@@ -1,17 +1,16 @@
 {
  "counts": {
   "by_verdict": {
-   "baseline-failed": 10,
-   "different": 3,
-   "equivalent": 200,
-   "equivalent-with-differences": 5,
+   "baseline-failed": 11,
+   "different": 6,
+   "equivalent": 199,
+   "equivalent-with-differences": 4,
    "matches-baseline-failure": 16,
-   "no-output": 6,
-   "stub-matches-failure": 2
+   "no-output": 6
   },
   "dags": 242,
-  "strict_substantive": 119,
-  "strict_thin": 81,
+  "strict_substantive": 178,
+  "strict_thin": 21,
   "with_digest": 242
  },
  "dags": {
@@ -21,10 +20,12 @@
     "caveats": 0,
     "deferred": true,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "no-output: the converter deferred this DAG",
    "kind": "n/a",
+   "observed_by": [],
    "thin": null,
    "unobserved": [],
    "verdict": "no-output"
@@ -35,21 +36,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset2_producer": {
@@ -58,12 +54,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "the baseline failed for an environmental reason (ASSET_NOT_FOUND): 2026-11-27T17:48:58.238295Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
+   "detail": "the baseline failed for an environmental reason (ASSET_NOT_FOUND): 2026-11-27T22:06:49.224671Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "files",
     "http",
     "s3",
@@ -80,21 +80,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_alias_example_alias_consumer_with_no_taskflow": {
@@ -103,21 +98,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_alias_example_alias_producer": {
@@ -126,21 +116,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_alias_example_alias_producer_with_no_taskflow": {
@@ -149,21 +134,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_consumes_1": {
@@ -172,21 +152,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_consumes_1_and_2": {
@@ -197,21 +172,25 @@
     "degraded": [
      "consuming_2"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "3cd6255926",
+      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG consume_1_and_2_with_a",
+      "kind": "degraded",
+      "task": "consuming_2"
+     }
+    ]
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_consumes_1_never_scheduled": {
@@ -222,21 +201,25 @@
     "degraded": [
      "consuming_3"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "7c95643198",
+      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG consume_1_and_2_with_a",
+      "kind": "degraded",
+      "task": "consuming_3"
+     }
+    ]
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_consumes_unknown_never_scheduled": {
@@ -245,21 +228,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_produces_1": {
@@ -268,21 +246,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_produces_2": {
@@ -291,21 +264,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_s3_bucket_consumer": {
@@ -314,21 +282,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_s3_bucket_consumer_with_no_taskflow": {
@@ -337,21 +300,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_s3_bucket_producer": {
@@ -360,21 +318,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_s3_bucket_producer_with_no_taskflow": {
@@ -383,69 +336,63 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_with_extra_by_context": {
    "baseline": "ok",
    "converter": {
-    "caveats": 0,
+    "caveats": 1,
     "deferred": false,
-    "degraded": [],
-    "stubs": []
+    "degraded": [
+     "asset_with_extra_by_context"
+    ],
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "7029b7aa15",
+      "head": "the asset s3/output/_1_txt is also produced by DAG asset_with_extra_by_yield; Dagster allows one pro",
+      "kind": "degraded",
+      "task": "asset_with_extra_by_context"
+     }
+    ]
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_with_extra_by_yield": {
    "baseline": "ok",
    "converter": {
-    "caveats": 1,
+    "caveats": 0,
     "deferred": false,
-    "degraded": [
-     "asset_with_extra_by_yield"
-    ],
-    "stubs": []
+    "degraded": [],
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::asset_with_extra_from_classic_operator": {
@@ -456,22 +403,34 @@
     "degraded": [
      "asset_with_extra_from_classic_operator"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "76c55c186d",
+      "head": "the asset s3/output/_1_txt is also produced by DAG asset_with_extra_by_yield; Dagster allows one pro",
+      "kind": "degraded",
+      "task": "asset_with_extra_from_classic_operator"
+     },
+     {
+      "callbacks": true,
+      "declared": false,
+      "h": "e2ef307d8e",
+      "head": "task callbacks or hooks ['post_execute'] were not converted (on_skipped_callback, pre_execute and po",
+      "kind": "degraded",
+      "task": "asset_with_extra_from_classic_operator"
+     }
+    ]
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "behaviour differs in: calls",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
-   "verdict": "equivalent"
+   "thin": false,
+   "unobserved": [],
+   "verdict": "different"
   },
   "apache_airflow::child_dag": {
    "baseline": "ok",
@@ -479,10 +438,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -493,20 +457,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "differs only in: stdout",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "values"
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent-with-differences"
   },
   "apache_airflow::compute_player_odds": {
@@ -515,21 +475,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::conditional_asset_and_time_based_timetable": {
@@ -538,46 +493,34 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::consume_1_and_2_with_asset_expressions": {
    "baseline": "ok",
    "converter": {
-    "caveats": 1,
+    "caveats": 0,
     "deferred": false,
-    "degraded": [
-     "consume_1_and_2_with_asset_expressions"
-    ],
-    "stubs": []
+    "degraded": [],
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::consume_1_or_2_with_asset_expressions": {
@@ -588,44 +531,54 @@
     "degraded": [
      "consume_1_or_2_with_asset_expressions"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "b3ec0429cc",
+      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG consume_1_and_2_with_a",
+      "kind": "degraded",
+      "task": "consume_1_or_2_with_asset_expressions"
+     }
+    ]
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::consume_1_or_both_2_and_3_with_asset_expressions": {
    "baseline": "ok",
    "converter": {
-    "caveats": 0,
+    "caveats": 1,
     "deferred": false,
-    "degraded": [],
-    "stubs": []
+    "degraded": [
+     "consume_1_or_both_2_and_3_with_asset_expressions"
+    ],
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "95372ece77",
+      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG consume_1_and_2_with_a",
+      "kind": "degraded",
+      "task": "consume_1_or_both_2_and_3_with_asset_expressions"
+     }
+    ]
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::consumes_asset_decorator": {
@@ -634,21 +587,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::daily_inference": {
@@ -657,10 +605,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -671,10 +624,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -685,10 +643,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -699,21 +662,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::example_asset_with_watchers": {
@@ -722,10 +680,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -736,10 +699,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -750,10 +719,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -764,12 +738,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -787,12 +765,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -810,12 +792,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -837,10 +823,40 @@
      "empty_task_2",
      "should_run"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "34c2cb206d",
+      "head": "depends_on_past (a run waiting for the previous run's task) is not enforced",
+      "kind": "degraded",
+      "task": "empty_task_1"
+     },
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "c08e6a9350",
+      "head": "depends_on_past (a run waiting for the previous run's task) is not enforced",
+      "kind": "degraded",
+      "task": "should_run"
+     },
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "fbce22404f",
+      "head": "depends_on_past (a run waiting for the previous run's task) is not enforced",
+      "kind": "degraded",
+      "task": "empty_task_2"
+     }
+    ]
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -851,12 +867,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -871,13 +891,64 @@
   "apache_airflow::example_branch_operator": {
    "baseline": "baseline-failed",
    "converter": {
-    "caveats": 0,
+    "caveats": 5,
     "deferred": false,
-    "degraded": [],
-    "stubs": []
+    "degraded": [
+     "branching_venv",
+     "venv_a",
+     "venv_b",
+     "venv_c",
+     "venv_d"
+    ],
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "1e9de4fee9",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_d"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "b9601194e1",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_a"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "d2cc16fa90",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "branching_venv"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "edad970728",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_c"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "f8438c9fb5",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_b"
+     }
+    ]
    },
    "detail": "environmental (virtualenv-build): the baseline failed on a virtualenv / external-interpreter task (branching_venv): Airflow builds that environment with pip, which needs a package index or a wheelhouse for numpy~=1.26.0 (and, for a pinned old version, an interpreter it supports), or an interpreter path, that the offline sandbox does not have; the route runs the same task in-process, so nothing was compared",
    "kind": "substantive",
+   "observed_by": [
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "baseline-failed"
@@ -885,13 +956,65 @@
   "apache_airflow::example_branch_python_operator_decorator": {
    "baseline": "baseline-failed",
    "converter": {
-    "caveats": 0,
+    "caveats": 5,
     "deferred": false,
-    "degraded": [],
-    "stubs": []
+    "degraded": [
+     "branching_virtualenv",
+     "venv_a",
+     "venv_b",
+     "venv_c",
+     "venv_d"
+    ],
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "1e9de4fee9",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_d"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "38f59511ab",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "branching_virtualenv"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "b9601194e1",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_a"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "edad970728",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_c"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "f8438c9fb5",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_b"
+     }
+    ]
    },
    "detail": "environmental (virtualenv-build): the baseline failed on a virtualenv / external-interpreter task (branching_virtualenv): Airflow builds that environment with pip, which needs a package index or a wheelhouse for numpy~=1.26.0 (and, for a pinned old version, an interpreter it supports), or an interpreter path, that the offline sandbox does not have; the route runs the same task in-process, so nothing was compared",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "baseline-failed"
@@ -902,10 +1025,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -916,10 +1044,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -930,21 +1064,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::example_dynamic_task_mapping": {
@@ -953,10 +1082,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -967,10 +1102,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -981,20 +1122,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "matches-baseline-failure"
   },
   "apache_airflow::example_kubernetes_executor": {
@@ -1003,10 +1140,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "the baseline failed for an environmental reason (FileNotFoundError): 2026-11-27T17:50:13.055167Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
+   "detail": "the baseline failed for an environmental reason (FileNotFoundError): 2026-11-27T22:08:02.437114Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "baseline-failed"
@@ -1017,10 +1160,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1031,10 +1180,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1045,10 +1199,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1059,21 +1218,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::example_params_trigger_ui": {
@@ -1082,10 +1236,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1096,10 +1256,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "matches-baseline-failure"
@@ -1110,10 +1276,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1124,10 +1296,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1138,10 +1315,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1152,10 +1334,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1166,10 +1354,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1180,10 +1373,14 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1194,21 +1391,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::example_skip_dag": {
@@ -1217,21 +1409,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::example_task_group": {
@@ -1240,10 +1427,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1254,10 +1446,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1268,10 +1466,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1282,10 +1485,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1296,21 +1504,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::example_task_state_store_async": {
@@ -1319,12 +1522,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "the baseline failed for an environmental reason (InProcessSupervisorComms' object has no attribute 'asend'): 2026-11-27T17:50:45.419256Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
+   "detail": "the baseline failed for an environmental reason (InProcessSupervisorComms' object has no attribute 'asend'): 2026-11-27T22:08:37.909309Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "commands",
     "files",
     "http",
     "s3",
@@ -1341,10 +1547,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1355,12 +1566,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -1378,10 +1593,17 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1392,12 +1614,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -1415,10 +1641,17 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1429,21 +1662,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::example_xcom_args_with_operators": {
@@ -1452,10 +1680,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1466,21 +1700,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::ingest_region_stats": {
@@ -1489,10 +1718,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1503,21 +1737,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::ingest_team_a_player_stats": {
@@ -1526,21 +1755,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::latest_only": {
@@ -1549,12 +1773,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -1572,12 +1800,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -1595,21 +1827,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::mapped_task_loop": {
@@ -1618,10 +1845,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1632,10 +1864,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1646,21 +1883,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::partial_override_loop": {
@@ -1669,21 +1901,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::player_odds_quality_check_wont_ever_to_trigger": {
@@ -1692,10 +1919,12 @@
     "caveats": 0,
     "deferred": true,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "no-output: the converter deferred this DAG",
    "kind": "n/a",
+   "observed_by": [],
    "thin": null,
    "unobserved": [],
    "verdict": "no-output"
@@ -1706,21 +1935,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::read_asset_event_from_classic": {
@@ -1729,12 +1953,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "files",
     "http",
     "s3",
@@ -1751,10 +1979,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1765,10 +1998,12 @@
     "caveats": 0,
     "deferred": true,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "no-output: the converter deferred this DAG",
    "kind": "n/a",
+   "observed_by": [],
    "thin": null,
    "unobserved": [],
    "verdict": "no-output"
@@ -1779,10 +2014,12 @@
     "caveats": 0,
     "deferred": true,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "no-output: the converter deferred this DAG",
    "kind": "n/a",
+   "observed_by": [],
    "thin": null,
    "unobserved": [],
    "verdict": "no-output"
@@ -1793,10 +2030,12 @@
     "caveats": 0,
     "deferred": true,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "no-output: the converter deferred this DAG",
    "kind": "n/a",
+   "observed_by": [],
    "thin": null,
    "unobserved": [],
    "verdict": "no-output"
@@ -1807,10 +2046,12 @@
     "caveats": 0,
     "deferred": true,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "no-output: the converter deferred this DAG",
    "kind": "n/a",
+   "observed_by": [],
    "thin": null,
    "unobserved": [],
    "verdict": "no-output"
@@ -1821,10 +2062,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1835,10 +2081,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1849,21 +2100,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::team_c_player_stats": {
@@ -1872,21 +2118,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::team_ml_consumer": {
@@ -1895,10 +2136,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1909,10 +2155,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1923,21 +2174,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::tutorial": {
@@ -1946,21 +2192,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "apache_airflow::tutorial_dag": {
@@ -1969,10 +2210,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -1983,10 +2229,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "matches-baseline-failure"
@@ -1997,10 +2248,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2011,10 +2267,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2025,10 +2286,17 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2039,10 +2307,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2053,10 +2326,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2067,21 +2345,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-10-example-dags::basic_dataset_schedule_upstream_1": {
@@ -2090,21 +2363,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-10-example-dags::basic_dataset_schedule_upstream_2": {
@@ -2113,21 +2381,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-10-example-dags::dag_test_example": {
@@ -2136,10 +2399,17 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2150,12 +2420,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline failed in `dag.test()` on a deferrable task (t1, deferrable=True): dag.test() has no triggerer to hand the wait to and does not give `execute_complete` the kwargs the deferral carries (or never runs a `start_from_trigger` operator's `execute`), so Airflow's own harness fails here whatever the DAG's code does",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "commands",
     "files",
     "http",
     "s3",
@@ -2172,10 +2445,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline failed in `dag.test()` on a deferrable task (never_meet_a_worker, deferrable=True): dag.test() has no triggerer to hand the wait to and does not give `execute_complete` the kwargs the deferral carries (or never runs a `start_from_trigger` operator's `execute`), so Airflow's own harness fails here whatever the DAG's code does",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "baseline-failed"
@@ -2188,21 +2466,25 @@
     "degraded": [
      "(dag)"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "efcd0c65a9",
+      "head": "the DAG is scheduled on an asset alias that the extractor could not resolve to assets; it converts w",
+      "kind": "degraded",
+      "task": ""
+     }
+    ]
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-10-example-dags::downstream_on_alias_dtm": {
@@ -2213,21 +2495,25 @@
     "degraded": [
      "(dag)"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "efcd0c65a9",
+      "head": "the DAG is scheduled on an asset alias that the extractor could not resolve to assets; it converts w",
+      "kind": "degraded",
+      "task": ""
+     }
+    ]
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-10-example-dags::downstream_on_alias_dtm_bucket_4": {
@@ -2236,21 +2522,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-10-example-dags::downstream_on_dataset_A": {
@@ -2259,21 +2540,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-10-example-dags::fetch_extra_info": {
@@ -2286,13 +2562,42 @@
      "get_extra_inlet_bash_callable",
      "get_extra_triggering_run_bash_callable",
      "get_extra_triggering_run_bash_jinja"
+    ],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "100c873cc0",
+      "head": "bash_command is not a string (a callable or another object)",
+      "kind": "stub",
+      "task": "get_extra_inlet_bash_callable"
+     },
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "6b113758ce",
+      "head": "template uses ['triggering_dataset_events'], which the runtime does not provide",
+      "kind": "stub",
+      "task": "get_extra_triggering_run_bash_jinja"
+     },
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "91f50967d3",
+      "head": "bash_command is not a string (a callable or another object)",
+      "kind": "stub",
+      "task": "get_extra_triggering_run_bash_callable"
+     }
     ]
    },
-   "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way; BUT the route's failing step is a loud converter stub, not converted code (Failure: dagster._core.definitions.events.Failure: AIRFLOW-CAVEAT: bash_command is not a string (a callable or another o): not a success",
+   "detail": "behaviour differs in: calls",
    "kind": "substantive",
+   "observed_by": [
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
-   "verdict": "stub-matches-failure"
+   "verdict": "different"
   },
   "astronomer_2-10-example-dags::run_if_skip_if_example": {
    "baseline": "ok",
@@ -2300,10 +2605,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2314,10 +2624,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2328,10 +2643,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2342,21 +2662,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-10-example-dags::xcom_concat_taskflow": {
@@ -2365,10 +2680,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2379,10 +2700,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2393,10 +2720,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2407,10 +2739,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2421,10 +2758,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2435,21 +2778,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-4-example-dags::dataset_upstream1": {
@@ -2458,21 +2796,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-4-example-dags::dataset_upstream2": {
@@ -2481,21 +2814,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-4-example-dags::datasets_ml_example_publish": {
@@ -2504,20 +2832,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "matches-baseline-failure"
   },
   "astronomer_2-5-example-dags::downstream_datasets_taskflow_toy": {
@@ -2526,10 +2850,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2540,10 +2869,17 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2554,10 +2890,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2568,10 +2909,17 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2582,10 +2930,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "matches-baseline-failure"
@@ -2596,10 +2950,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2610,10 +2970,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2624,10 +2989,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2640,13 +3010,26 @@
     "degraded": [
      "(dag)"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": true,
+      "declared": false,
+      "h": "a3486f3c12",
+      "head": "DAG-level callbacks ['sla_miss_callback'] were not converted (Airflow's sla_miss_callback has no Dag",
+      "kind": "degraded",
+      "task": ""
+     }
+    ]
    },
-   "detail": "differs only in: stdout",
+   "detail": "behaviour differs in: calls",
    "kind": "substantive",
+   "observed_by": [
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
-   "verdict": "equivalent-with-differences"
+   "verdict": "different"
   },
   "astronomer_2-6-example-dags::continuous_toy": {
    "baseline": "ok",
@@ -2656,10 +3039,24 @@
     "degraded": [
      "(dag)"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "2e1e31a60f",
+      "head": "ContinuousTimetable (a new run as soon as the last finishes) became a schedule every minute; limit i",
+      "kind": "degraded",
+      "task": ""
+     }
+    ]
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2670,10 +3067,14 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2684,10 +3085,14 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2698,12 +3103,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "files",
     "http",
     "s3",
@@ -2722,10 +3131,24 @@
     "degraded": [
      "return_n"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "1671324984",
+      "head": "max_active_tis_per_dagrun is not enforced",
+      "kind": "degraded",
+      "task": "return_n"
+     }
+    ]
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2736,10 +3159,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2750,20 +3178,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "matches-baseline-failure"
   },
   "astronomer_2-6-example-dags::trigger_with_params": {
@@ -2772,10 +3196,14 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2786,10 +3214,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2800,10 +3233,14 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2814,10 +3251,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2828,10 +3270,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2842,10 +3289,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2856,12 +3308,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -2879,12 +3335,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -2902,12 +3362,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -2925,10 +3389,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2939,10 +3408,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2953,10 +3427,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -2967,26 +3446,34 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-8-example-dags::deltalake_example": {
-   "baseline": "by-design-failure",
+   "baseline": "baseline-failed",
    "converter": {
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "behaviour differs in: outcome, tasks, failure",
+   "detail": "environmental (xcom-serialization): reading an XCom through Airflow's serialization failed on the Airflow side (xcom read failed: AttributeError: module 'airflow.serialization.serializers.deltalake' has no attribute 'stringify'): a serializer module installed in the baseline interpreter does not match its Airflow version, so the baseline's values are unreadable and nothing was compared",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "commands",
     "files",
     "http",
     "s3",
@@ -2995,7 +3482,7 @@
     "stdout",
     "values"
    ],
-   "verdict": "different"
+   "verdict": "baseline-failed"
   },
   "astronomer_2-8-example-dags::docs_example_dag": {
    "baseline": "by-design-failure",
@@ -3003,10 +3490,14 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
    "kind": "substantive",
+   "observed_by": [
+    "http"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "matches-baseline-failure"
@@ -3017,10 +3508,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "matches-baseline-failure"
@@ -3028,13 +3524,65 @@
   "astronomer_2-8-example-dags::new_branching_decorators_example": {
    "baseline": "baseline-failed",
    "converter": {
-    "caveats": 0,
+    "caveats": 5,
     "deferred": false,
-    "degraded": [],
-    "stubs": []
+    "degraded": [
+     "branching_virtualenv",
+     "venv_a",
+     "venv_b",
+     "venv_c",
+     "venv_d"
+    ],
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "353ad48189",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_a"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "7299739ef6",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_d"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "9572eb75c9",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "branching_virtualenv"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "c58ecc2f27",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_b"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "fa19df2f0d",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_c"
+     }
+    ]
    },
    "detail": "environmental (virtualenv-build): the baseline failed on a virtualenv / external-interpreter task (branching_virtualenv): Airflow builds that environment with pip, which needs a package index or a wheelhouse for numpy~=1.24.4 (and, for a pinned old version, an interpreter it supports), or an interpreter path, that the offline sandbox does not have; the route runs the same task in-process, so nothing was compared",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "baseline-failed"
@@ -3045,10 +3593,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3059,10 +3613,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "files",
+    "http"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3073,10 +3633,14 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3087,10 +3651,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "http",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3101,10 +3670,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3115,10 +3689,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3129,10 +3708,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3145,20 +3729,25 @@
     "degraded": [
      "(dag)"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "39e431a24f",
+      "head": "max_consecutive_failed_dag_runs (auto-pause after failures is not mapped)",
+      "kind": "degraded",
+      "task": ""
+     }
+    ]
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "matches-baseline-failure"
   },
   "astronomer_2-9-example-dags::toy_custom_names_dynamic_tasks_taskflow": {
@@ -3167,10 +3756,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "matches-baseline-failure"
@@ -3181,10 +3775,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "matches-baseline-failure"
@@ -3195,10 +3794,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3209,10 +3813,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3223,10 +3832,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "matches-baseline-failure"
@@ -3237,21 +3851,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_2-9-example-dags::toy_taskflow_bash": {
@@ -3260,10 +3869,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3274,10 +3889,14 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3288,10 +3907,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3302,10 +3926,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3316,10 +3945,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3330,10 +3964,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3346,12 +3985,25 @@
     "degraded": [],
     "stubs": [
      "validate_etag"
+    ],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "dcd951fb05",
+      "head": "callable depends on an Airflow import (airflow.AirflowException)",
+      "kind": "stub",
+      "task": "validate_etag"
+     }
     ]
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "files",
     "http",
     "s3",
@@ -3370,12 +4022,25 @@
     "degraded": [],
     "stubs": [
      "print_info"
+    ],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "f665e35f25",
+      "head": "callable uses the Airflow API (a direct airflow reference)",
+      "kind": "stub",
+      "task": "print_info"
+     }
     ]
    },
    "detail": "behaviour differs in: outcome, tasks",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -3392,10 +4057,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3406,21 +4076,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_airflow-testing-ebook-companion::test_policies_dag": {
@@ -3429,20 +4094,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "matches-baseline-failure"
   },
   "astronomer_astro-ide-example-dags-airflow3::child_dag": {
@@ -3451,10 +4112,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3465,10 +4131,17 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3479,10 +4152,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3493,10 +4172,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3507,12 +4191,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -3530,12 +4218,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -3553,12 +4245,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -3573,13 +4269,64 @@
   "astronomer_astro-ide-example-dags-airflow3::example_branch_operator": {
    "baseline": "baseline-failed",
    "converter": {
-    "caveats": 0,
+    "caveats": 5,
     "deferred": false,
-    "degraded": [],
-    "stubs": []
+    "degraded": [
+     "branching_venv",
+     "venv_a",
+     "venv_b",
+     "venv_c",
+     "venv_d"
+    ],
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "1e9de4fee9",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_d"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "b9601194e1",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_a"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "d2cc16fa90",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "branching_venv"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "edad970728",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_c"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "f8438c9fb5",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_b"
+     }
+    ]
    },
    "detail": "environmental (virtualenv-build): the baseline failed on a virtualenv / external-interpreter task (branching_venv): Airflow builds that environment with pip, which needs a package index or a wheelhouse for numpy~=1.26.0 (and, for a pinned old version, an interpreter it supports), or an interpreter path, that the offline sandbox does not have; the route runs the same task in-process, so nothing was compared",
    "kind": "substantive",
+   "observed_by": [
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "baseline-failed"
@@ -3587,13 +4334,65 @@
   "astronomer_astro-ide-example-dags-airflow3::example_branch_python_operator_decorator": {
    "baseline": "baseline-failed",
    "converter": {
-    "caveats": 0,
+    "caveats": 5,
     "deferred": false,
-    "degraded": [],
-    "stubs": []
+    "degraded": [
+     "branching_virtualenv",
+     "venv_a",
+     "venv_b",
+     "venv_c",
+     "venv_d"
+    ],
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "1e9de4fee9",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_d"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "38f59511ab",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "branching_virtualenv"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "b9601194e1",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_a"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "edad970728",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_c"
+     },
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "f8438c9fb5",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "venv_b"
+     }
+    ]
    },
    "detail": "environmental (virtualenv-build): the baseline failed on a virtualenv / external-interpreter task (branching_virtualenv): Airflow builds that environment with pip, which needs a package index or a wheelhouse for numpy~=1.26.0 (and, for a pinned old version, an interpreter it supports), or an interpreter path, that the offline sandbox does not have; the route runs the same task in-process, so nothing was compared",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "baseline-failed"
@@ -3601,13 +4400,28 @@
   "astronomer_astro-ide-example-dags-airflow3::example_python_decorator": {
    "baseline": "by-design-failure",
    "converter": {
-    "caveats": 0,
+    "caveats": 1,
     "deferred": false,
-    "degraded": [],
-    "stubs": []
+    "degraded": [
+     "virtualenv_python"
+    ],
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "a8c2c1184f",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "virtualenv_python"
+     }
+    ]
    },
    "detail": "differs only in: stdout",
    "kind": "substantive",
+   "observed_by": [
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent-with-differences"
@@ -3615,13 +4429,28 @@
   "astronomer_astro-ide-example-dags-airflow3::example_python_operator": {
    "baseline": "by-design-failure",
    "converter": {
-    "caveats": 0,
+    "caveats": 1,
     "deferred": false,
-    "degraded": [],
-    "stubs": []
+    "degraded": [
+     "virtualenv_python"
+    ],
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": true,
+      "h": "a8c2c1184f",
+      "head": "DAGSTER HAS NO DYNAMIC PER-STEP VIRTUALENV (Airflow builds one with pip when the task runs), and thi",
+      "kind": "degraded",
+      "task": "virtualenv_python"
+     }
+    ]
    },
    "detail": "differs only in: stdout",
    "kind": "substantive",
+   "observed_by": [
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent-with-differences"
@@ -3632,10 +4461,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3646,10 +4480,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3660,10 +4499,14 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3674,12 +4517,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -3697,12 +4544,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -3720,10 +4571,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3734,21 +4590,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_ded-ultimate-guide-to-dags::launch_window_history": {
@@ -3759,10 +4610,24 @@
     "degraded": [
      "(dag)"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "39e431a24f",
+      "head": "max_consecutive_failed_dag_runs (auto-pause after failures is not mapped)",
+      "kind": "degraded",
+      "task": ""
+     }
+    ]
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3775,12 +4640,24 @@
     "degraded": [
      "(dag)"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "39e431a24f",
+      "head": "max_consecutive_failed_dag_runs (auto-pause after failures is not mapped)",
+      "kind": "degraded",
+      "task": ""
+     }
+    ]
    },
-   "detail": "behaviour differs in: outcome, tasks, values",
+   "detail": "behaviour differs in: outcome, tasks, values, calls",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "commands",
     "failure",
     "files",
     "http",
@@ -3796,10 +4673,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3810,10 +4692,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3824,10 +4711,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3838,10 +4730,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3852,10 +4749,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3866,10 +4768,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3880,10 +4787,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3894,10 +4806,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3908,10 +4825,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3922,10 +4845,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3936,10 +4864,17 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3950,10 +4885,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3968,10 +4908,43 @@
      "decommission.decommission_iss_mission",
      "mission_control.establish_comms"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "123409149f",
+      "head": "depends_on_past (a run waiting for the previous run's task) is not enforced",
+      "kind": "degraded",
+      "task": "decommission.decommission_iss_mission"
+     },
+     {
+      "callbacks": true,
+      "declared": false,
+      "h": "9890778f6b",
+      "head": "task callbacks or hooks ['on_failure_callback'] were not converted (on_skipped_callback, pre_execute",
+      "kind": "degraded",
+      "task": "mission_control.establish_comms"
+     },
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "fe979cb0cb",
+      "head": "the asset current_astronauts is also produced by DAG example_astronauts; Dagster allows one producer",
+      "kind": "degraded",
+      "task": "crew_roster.get_astronauts"
+     }
+    ]
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "http",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3982,10 +4955,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -3996,12 +4975,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "the baseline fails and the error is not environmental: the DAG's own code fails; the route fails the same way; BUT the route's failing step is a loud converter stub, not converted code (NotImplementedError: NotImplementedError: xcom_pull of another DAG's (or a prior run's) return value: declare that asset): not a success",
+   "detail": "behaviour differs in: calls",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "commands",
     "files",
     "http",
     "s3",
@@ -4010,7 +4992,7 @@
     "stdout",
     "values"
    ],
-   "verdict": "stub-matches-failure"
+   "verdict": "different"
   },
   "astronomer_quickstart-etl-with-airflow-videos::example_astronauts": {
    "baseline": "ok",
@@ -4018,10 +5000,17 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -4032,10 +5021,17 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "http",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -4046,21 +5042,17 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands",
     "values"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "astronomer_sample_open_lineage_dags::openlineage_base_complex_dag": {
@@ -4072,10 +5064,33 @@
      "section_1.section_2.task_6",
      "task_4"
     ],
-    "stubs": []
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": true,
+      "declared": false,
+      "h": "a16688f88a",
+      "head": "task callbacks or hooks ['on_success_callback'] were not converted (on_skipped_callback, pre_execute",
+      "kind": "degraded",
+      "task": "section_1.section_2.task_6"
+     },
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "f4cdaa6faa",
+      "head": "max_active_tis_per_dagrun is not enforced",
+      "kind": "degraded",
+      "task": "task_4"
+     }
+    ]
    },
    "detail": "differs only in: stdout",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent-with-differences"
@@ -4086,10 +5101,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -4100,12 +5120,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -4123,12 +5147,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -4146,12 +5174,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -4169,21 +5201,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "matsudan_airflow-dag-examples::example_dataset_producer_with_and_condition": {
@@ -4192,21 +5219,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "matsudan_airflow-dag-examples::example_dataset_producer_with_or_condition": {
@@ -4215,21 +5237,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
-   "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
-   "kind": "thin",
-   "thin": true,
-   "unobserved": [
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "stdout",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "commands"
    ],
+   "thin": false,
+   "unobserved": [],
    "verdict": "equivalent"
   },
   "matsudan_airflow-dag-examples::example_dtm_non_taskflow_api": {
@@ -4238,10 +5255,15 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "commands",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"
@@ -4252,12 +5274,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -4275,12 +5301,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches; only the outcome and structure were observable (thin)",
    "kind": "thin",
+   "observed_by": [],
    "thin": true,
    "unobserved": [
+    "calls",
+    "commands",
     "failure",
     "files",
     "http",
@@ -4298,10 +5328,16 @@
     "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": []
+    "stubs": [],
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "stdout",
+    "values"
+   ],
    "thin": false,
    "unobserved": [],
    "verdict": "equivalent"

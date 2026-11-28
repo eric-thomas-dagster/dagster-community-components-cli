@@ -54,7 +54,7 @@ def _text(b: Any) -> str:
 
 
 class Sandbox:
-    def __init__(self, root: Path, connections: dict[str, str] | None = None, variables: dict[str, str] | None = None, sleep_cap: float | None = None, moto: bool = True, seed: dict[str, str] | None = None, trace: dict[str, Any] | None = None) -> None:
+    def __init__(self, root: Path, connections: dict[str, str] | None = None, variables: dict[str, str] | None = None, sleep_cap: float | None = None, moto: bool = True, seed: dict[str, str] | None = None, http_shapes: dict[str, Any] | None = None, plugins: str | None = None, moto_server: str | None = None, s3_buckets: list[str] | None = None, trace: dict[str, Any] | None = None) -> None:
         self.root = Path(root).resolve()
         self.cwd = self.root / "cwd"
         self.home = self.root / "home"
@@ -64,6 +64,11 @@ class Sandbox:
         self.variables = variables or {}
         self.sleep_cap = sleep_cap
         self.moto_on = moto
+        self.http_shapes = http_shapes or {}                                         # url substring -> JSON body the HTTP stand-in answers with (the real API's shape), for DAGs whose logic reads the response
+        self.moto_server = moto_server                                               # path of a Python with `moto[server]`: S3 is then a local moto SERVER (AWS_ENDPOINT_URL), which the async clients (s3fs, aiobotocore) can reach; the in-process mock cannot serve them
+        self.s3_buckets = s3_buckets or []                                           # buckets that exist (empty) before the run, for DAGs that expect their bucket
+        self._moto_proc: Any = None
+        self.plugins = plugins                                                       # a folder used as Airflow's plugins folder
         self.seed = seed or {}                                                       # repo-relative path -> source file: copied into the cwd, as the DAG's project files are where an Airflow project runs
         self.seed_hash: dict[str, str] = {}
         self.trace_cfg = trace if (trace and os.environ.get("EVAL_TRACE", "1") != "0") else None      # {"roots": [...], "exclude": [...], "cap": n}: the call and command trace (call_trace.py); EVAL_TRACE=0 switches it off
@@ -81,6 +86,8 @@ class Sandbox:
         env.update({"HOME": str(self.home), "TMPDIR": str(self.tmp), "TZ": "UTC", "PYTHONHASHSEED": "0", "AIRFLOW_HOME": str(self.root / "airflow_home"), "DAGSTER_HOME": str(self.root / "dagster_home"),
                     "AIRFLOW__CORE__LOAD_EXAMPLES": "False", "AWS_ACCESS_KEY_ID": "eval-placeholder", "AWS_SECRET_ACCESS_KEY": "eval-placeholder",
                     "AWS_DEFAULT_REGION": "us-east-1", "AWS_SESSION_TOKEN": "eval-placeholder", "NO_PROXY": "*", "DO_NOT_TRACK": "1", "SCARF_ANALYTICS": "false"})
+        if self.plugins:
+            env["AIRFLOW__CORE__PLUGINS_FOLDER"] = str(self.plugins)
         for k in [k for k in env if k.startswith(("AIRFLOW_CONN_", "AIRFLOW_VAR_"))]:
             del env[k]
         defaults = {"sqlite_default": f"sqlite:///{self.data / 'app.db'}", "http_default": "http://eval-http.test", "smtp_default": "smtp://eval-smtp.test:25", "aws_default": "aws://"}
@@ -144,6 +151,12 @@ class Sandbox:
         real, cap = time.sleep, self.sleep_cap
         time.sleep = lambda s: real(min(float(s), cap))                              # type: ignore[assignment]
 
+    def _shape(self, url: str) -> bytes:
+        for sub, body in self.http_shapes.items():
+            if sub in str(url):
+                return json.dumps(body).encode()
+        return b'{"ok": true}'
+
     def _patch_http(self) -> None:
         sb = self
         try:
@@ -155,7 +168,7 @@ class Sandbox:
                 sb.http.append({"method": request.method, "url": request.url, "body": _text(body), "content_type": request.headers.get("Content-Type", "")})
                 r = Response()
                 r.status_code = 200
-                r._content = b'{"ok": true}'
+                r._content = sb._shape(request.url)
                 r.headers["Content-Type"] = "application/json"
                 r.url = request.url
                 r.request = request
@@ -186,7 +199,7 @@ class Sandbox:
 
                 def info(self) -> Any:
                     return self.headers
-            return R(b'{"ok": true}')
+            return R(sb._shape(url))
         ur.OpenerDirector.open = open_                                               # type: ignore[method-assign]
 
     def _patch_smtp(self) -> None:
@@ -226,6 +239,24 @@ class Sandbox:
     def _start_moto(self) -> None:
         if not self.moto_on:
             return
+        if self.moto_server:
+            import socket
+            import subprocess
+            with socket.socket() as so:
+                so.bind(("127.0.0.1", 0))
+                port = so.getsockname()[1]
+            self._moto_proc = subprocess.Popen([self.moto_server, "-m", "moto.server", "-H", "127.0.0.1", "-p", str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            url = f"http://127.0.0.1:{port}"
+            for _ in range(100):
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            os.environ.update({"AWS_ENDPOINT_URL": url, "AWS_ENDPOINT_URL_S3": url, "NO_PROXY": "*"})
+            self.notes.append(f"S3 is a local moto server at {url}")
+            self._seed_buckets()
+            return
         try:
             from moto import mock_aws
         except ImportError:
@@ -233,6 +264,18 @@ class Sandbox:
             return
         self._moto = mock_aws()
         self._moto.start()
+        self._seed_buckets()
+
+    def _seed_buckets(self) -> None:
+        if not self.s3_buckets:
+            return
+        try:
+            import boto3
+            c = boto3.client("s3", region_name="us-east-1")
+            for b in self.s3_buckets:
+                c.create_bucket(Bucket=b)
+        except Exception as e:  # noqa: BLE001
+            self.notes.append(f"could not create the profile's buckets: {type(e).__name__}: {str(e)[:100]}")
 
     # ---- snapshot ------------------------------------------------------------------------------------------------------------------------
     def _files(self) -> dict[str, dict[str, Any]]:
@@ -273,7 +316,7 @@ class Sandbox:
         return out
 
     def _s3(self) -> dict[str, Any]:
-        if self._moto is None:
+        if self._moto is None and self._moto_proc is None:
             return {}
         out: dict[str, Any] = {}
         try:
@@ -303,6 +346,11 @@ class Sandbox:
         return {"files": files, "sqlite": sq, "http": http, "smtp": smtp, "s3": self._s3(), "notes": self.notes}
 
     def stop(self) -> None:
+        if self._moto_proc is not None:
+            try:
+                os.killpg(self._moto_proc.pid, 9)
+            except Exception:  # noqa: BLE001
+                pass
         if self._moto is not None:
             try:
                 self._moto.stop()

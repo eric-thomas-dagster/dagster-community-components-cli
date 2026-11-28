@@ -222,7 +222,7 @@ def test_save_takes_the_freshest_behavior_per_dag_across_work_dirs(tmp_path, cap
     s = json.loads(out.read_text())
     assert s["counts"]["dags"] == 4 and s["counts"]["by_verdict"]["stub-matches-failure"] == 1 and s["counts"]["strict_thin"] == 1 and s["counts"]["strict_substantive"] == 1
     a = s["dags"]["r::a"]
-    assert a["verdict"] == "equivalent" and a["kind"] == "substantive" and a["converter"] == {"deferred": False, "stubs": ["t"], "degraded": ["u"], "caveats": 2}
+    assert a["verdict"] == "equivalent" and a["kind"] == "substantive" and {k: v for k, v in a["converter"].items() if k != "texts"} == {"deferred": False, "stubs": ["t"], "degraded": ["u"], "caveats": 2} and len(a["converter"]["texts"]) == 2
     assert s["dags"]["r::b"]["kind"] == "thin" and s["dags"]["r::b"]["unobserved"] == ["files"]
     assert s["dags"]["r::c"]["kind"] == "n/a" and s["dags"]["r::c"]["converter"] is None
 

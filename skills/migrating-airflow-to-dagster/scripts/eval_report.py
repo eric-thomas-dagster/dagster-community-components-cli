@@ -167,6 +167,30 @@ def failed_by_design_lines(recs: list[dict[str, Any]], route: str) -> list[str]:
     return L
 
 
+def strict_caveated_lines(recs: list[dict[str, Any]], route: str = "converter") -> list[str]:
+    """The DAGs judged strictly `equivalent` whose converter report carries degraded caveats, as their own group (from `converter_caveats` in behavior.json): the observed behaviour matched, but something was declared not converted; the ones that
+    drop a callback are marked, because a callback that never fires is not an observable difference in a run that does not fail."""
+    import verdict_snapshot as V
+    rows = []
+    for r in recs:
+        if not r["behavior"] or r["baseline_failed"] or r["verdicts"].get(route) != "equivalent" or "converter_caveats" not in r["behavior"]:
+            continue
+        deg = [c for c in r["behavior"]["converter_caveats"] if c.get("kind") == "degraded"]
+        if deg:
+            rows.append((r, deg))
+    if not rows:
+        return []
+    cb = [x for x in rows if any(V.CALLBACKS.search(str(c.get("reason"))) for c in x[1])]
+    L = [f"### `{route}`: strict but caveated ({len(rows)} DAGs, {len(cb)} drop callbacks)", "",
+         "Judged `equivalent`, and the converter's report declares at least one degraded caveat for the DAG. Read `equivalent` here as: what the run observed matched; the caveat says what the run could not see.", "",
+         "| DAG | thin | callbacks dropped | degraded caveats |", "|---|---|---|---|"]
+    for r, deg in sorted(rows, key=lambda x: x[0]["dag_id"]):
+        drops = any(V.CALLBACKS.search(str(c.get("reason"))) for c in deg)
+        L.append(f"| `{r['dag_id']}` | {'thin' if thin(r, route) else 'substantive'} | {'yes' if drops else 'no'} | " + "; ".join(f"{(c.get('task') or '(dag)')}: {str(c.get('reason'))[:90]}" for c in deg[:3]).replace("|", "/") + " |")
+    L.append("")
+    return L
+
+
 def route_environment_lines(recs: list[dict[str, Any]], route: str) -> list[str]:
     """Routes that failed on a module their environment does not have: an install is needed, whatever the converter did."""
     rows = [(r["dag_id"], (route_x(r, route).get("rollup") or {}).get("route_missing_modules")) for r in recs if r["behavior"] and (route_x(r, route).get("rollup") or {}).get("route_missing_modules")]
@@ -579,6 +603,12 @@ def render(a: argparse.Namespace) -> str:
     A("")
     for route in ("converter", "rewrite"):
         for ln in strict_unobserved_lines(recs, route):
+            A(ln)
+    scl = strict_caveated_lines(recs, "converter")
+    if scl:
+        A("## Strict but caveated")
+        A("")
+        for ln in scl:
             A(ln)
     envl = [ln for route in ("converter", "rewrite") for ln in route_environment_lines(recs, route)]
     if envl:

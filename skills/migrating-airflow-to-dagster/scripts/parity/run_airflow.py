@@ -19,10 +19,10 @@ cfg = json.loads(Path(sys.argv[1]).read_text())
 sys.path.insert(0, str(Path(__file__).parent))
 from sandbox import Sandbox  # noqa: E402
 
-sb = Sandbox(Path(cfg["sandbox"]["root"]), cfg["sandbox"].get("connections"), cfg["sandbox"].get("variables"), cfg["sandbox"].get("sleep_cap"), seed=cfg["sandbox"].get("seed"), trace=cfg["sandbox"].get("trace")).install()
+sb = Sandbox(Path(cfg["sandbox"]["root"]), cfg["sandbox"].get("connections"), cfg["sandbox"].get("variables"), cfg["sandbox"].get("sleep_cap"), seed=cfg["sandbox"].get("seed"), http_shapes=cfg["sandbox"].get("http_shapes"), plugins=cfg["sandbox"].get("plugins"), moto_server=cfg["sandbox"].get("moto_server"), s3_buckets=cfg["sandbox"].get("s3_buckets"), trace=cfg["sandbox"].get("trace")).install()
 repo = cfg["repo_root"]
 sys.path.insert(0, repo)
-for extra in cfg.get("pythonpath", []):
+for extra in cfg.get("pythonpath", []) + cfg["sandbox"].get("pythonpath", []):
     sys.path.insert(0, extra)
 
 
@@ -101,14 +101,77 @@ def alarm(*_):
     raise TO()
 
 
+PROFILE = cfg.get("profile") or {}
+res["profile"] = {k: v for k, v in PROFILE.items() if k not in ("http_shapes",)} or None
+
+
+def cap_retries(d):
+    """profile `retry_cap`: retry_delay 0 on every task (the retry count is kept), so a failing task is classified at its first failure instead of waiting out `up_for_retry` until the timeout."""
+    import datetime as _dt
+    for t in d.tasks:
+        try:
+            t.retry_delay = _dt.timedelta(0)
+            t.max_retry_delay = None
+            t.retry_exponential_backoff = False
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def test_kw():
+    """with partners, one fixed logical date for every `dag.test()` (a sensor on a partner's task looks for the same logical date)."""
+    if not PROFILE.get("partners"):
+        return {}
+    global LD
+    if LD is None:
+        from datetime import datetime, timezone
+        LD = datetime.now(timezone.utc).replace(microsecond=0)
+    return {("execution_date" if AF2 else "logical_date"): LD}
+
+
+LD = None
+
+
+def run_partners():
+    """profile `partners`: run each partner DAG first, in the same project and metadata database, so a sensor or a reader of what it produces finds it (what an Airflow deployment has already done)."""
+    for pd_ in PROFILE.get("partners") or []:
+        pf = Path(repo, pd_["file"]) if not Path(pd_["file"]).is_absolute() else Path(pd_["file"])
+        try:
+            try:
+                pbag = DagBag(dag_folder=str(pf), include_examples=False, safe_mode=False)
+            except TypeError:
+                pbag = DagBag(dag_folder=str(pf), safe_mode=False)
+            pdag = pbag.dags.get(pd_["dag_id"])
+            if pdag is None:
+                res["errors"].append(f"harness note: partner DAG {pd_['dag_id']} not loaded")
+                continue
+            if not AF2:
+                for k in [k for k in pbag.dags if k != pd_["dag_id"]]:
+                    del pbag.dags[k]
+                sync_bag_to_db(pbag, "dags-folder", None)
+            if pd_.get("mode") == "sync":                                    # a trigger target only has to exist in the metadata database (dag.test() never runs a triggered run)
+                if AF2:
+                    pbag.sync_to_db()
+                res.setdefault("partners", {})[pd_["dag_id"]] = "synced"
+                continue
+            if PROFILE.get("retry_cap"):
+                cap_retries(pdag)
+            pr = pdag.test(**test_kw())
+            res.setdefault("partners", {})[pd_["dag_id"]] = str(getattr(pr, "state", None))
+        except BaseException as e:  # noqa: BLE001
+            res.setdefault("partners", {})[pd_["dag_id"]] = f"{type(e).__name__}: {str(e)[:200]}"
+
+
 if dag is not None:
+    if PROFILE.get("retry_cap"):
+        cap_retries(dag)
     signal.signal(signal.SIGALRM, alarm)
     signal.alarm(int(cfg.get("timeout_s", 300)))
     trace_data = None
     try:
         sb.trace_start()                                                             # the observation layer: user calls and commands, from the run start (the DAG file is already imported)
         try:
-            dr = dag.test()
+            run_partners()
+            dr = dag.test(run_conf=PROFILE["run_conf"], **test_kw()) if PROFILE.get("run_conf") else dag.test(**test_kw())
         finally:
             trace_data = sb.trace_stop()
         if dr is None:

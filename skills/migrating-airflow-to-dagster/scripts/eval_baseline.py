@@ -28,8 +28,9 @@ def one(a: argparse.Namespace, row: dict[str, Any]) -> tuple[str, dict[str, Any]
     work = a.work.resolve()
     spec, _ = C.make_spec(work, row)
     base = work / "baselines" / C.safe(row["key"])
+    profile = E.load_profile(getattr(a, "profile", None), row["key"])
     res = E.execute(base / "out", base / "sandboxes", spec, row["dag_id"], C.dag_file(work, a.manifest_data, row), work / "repos" / row["repo"],
-                    a.venv_2 if row["airflow"] == "2" else a.venv_3, sys.executable, None, base / "none", [], a.timeout, seed=E.seed_for(C.dag_file(work, a.manifest_data, row), work / "repos" / row["repo"]))
+                    a.venv_2 if row["airflow"] == "2" else a.venv_3, sys.executable, None, base / "none", [], a.timeout, seed=E.seed_for(C.dag_file(work, a.manifest_data, row), work / "repos" / row["repo"], profile), profile=profile)
     cls, why = res["baseline"]["class"]
     a1 = json.loads((base / "out" / "airflow1.json").read_text()) if (base / "out" / "airflow1.json").exists() else {}
     return row["key"], {"class": cls, "reason": why[:300], "seconds": res["seconds"], "state": a1.get("state"), "tasks": {t: v.get("state") for t, v in (a1.get("tasks") or {}).items()}}
@@ -45,6 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=int, default=150)
     ap.add_argument("--only", nargs="*")
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--profile", type=Path, help="per-DAG harness options (parity/harness_cfg.py): retry cap, seeded folders, plugins folder, run_conf, HTTP shapes, SQLite connection remap, partner DAGs")
     ap.add_argument("--rerun-not-ok", action="store_true", help="run again every DAG whose recorded class is not ok (after the harness changed)")
     a = ap.parse_args(argv)
     a.manifest_data = C.load_manifest(a.manifest)

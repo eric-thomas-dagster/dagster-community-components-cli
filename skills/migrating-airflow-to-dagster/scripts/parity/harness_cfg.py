@@ -29,5 +29,47 @@ def safe_module(dag_id: str) -> str:
     return "_" + n if n[:1].isdigit() else n
 
 
-def sandbox_cfg(root: Path, spec: dict[str, Any], cap: float | None = None, seed: dict[str, str] | None = None, trace: dict[str, Any] | None = None) -> dict[str, Any]:
-    return {"trace": trace, "root": str(root), "connections": {c: conn_uri(c, root) for c in spec.get("connections", [])}, "variables": {v: "eval-variable" for v in spec.get("variables", [])}, "sleep_cap": cap, "seed": seed or {}}
+# Per-DAG harness options (the second pool's recoveries). Every option is OFF unless a profile names it, so the measurements made before them are unchanged; both sides of a comparison get the same profile.
+#   retry_cap     Airflow: every task's retry_delay is 0 (the retry count is kept), so a first failure is classified at once instead of waiting out `up_for_retry` until the timeout
+#   seed_dirs     repo-relative folders copied whole into the working directory (`include/`, `data/`: an Airflow project runs with its root as the cwd)
+#   plugins       repo-relative folder that is Airflow's plugins folder (custom timetables, priority-weight strategies)
+#   run_conf      the dag run's conf (Airflow: `dag.test(run_conf=...)`), for params without a usable default
+#   http_shapes   {url substring: JSON body}: the HTTP stand-in answers a URL containing the substring with that body (the real API's shape) instead of `{"ok": true}`; both sides
+#   sqlite_conns  connection ids that are remapped to the sandbox SQLite database (SQL operators then run on SQLite); a DAG whose baseline then fails by design is not used
+#   moto_server   path of a Python that has `moto[server]`: S3 is a local moto server (AWS_ENDPOINT_URL) so s3fs / ObjectStoragePath work; the in-process mock cannot serve async clients
+#   s3_buckets    bucket names created (empty) before the run, for a DAG that expects its bucket to exist
+#   pythonpath    repo-relative folders put on sys.path (a project whose DAG files import siblings that live in the dags folder above them)
+#   partners      [{"dag_id", "file"}]: DAGs run first, in the same project and metadata database, for a DAG that waits on or reads what another DAG produces
+PROFILE_KEYS = ("retry_cap", "seed_dirs", "plugins", "run_conf", "http_shapes", "sqlite_conns", "partners", "pythonpath", "moto_server", "s3_buckets")
+
+
+def load_profile(path: Path | None, key: str) -> dict[str, Any]:
+    """the profile of one DAG key from a JSON file {"*": defaults, "<repo>::<dag_id>": {...}} (the entry overrides the defaults); {} when there is no file or no entry."""
+    import json
+    if path is None or not Path(path).exists():
+        return {}
+    d = json.loads(Path(path).read_text())
+    prof = {**(d.get("*") or {}), **(d.get(key) or {})}
+    bad = sorted(set(prof) - set(PROFILE_KEYS) - {"note"})
+    if bad:
+        raise ValueError(f"unknown harness profile option(s) {bad} for {key}")
+    return prof
+
+
+def sandbox_cfg(root: Path, spec: dict[str, Any], cap: float | None = None, seed: dict[str, str] | None = None, trace: dict[str, Any] | None = None, profile: dict[str, Any] | None = None, repo_root: Path | None = None) -> dict[str, Any]:
+    profile = profile or {}
+    conns = {c: conn_uri(c, root) for c in spec.get("connections", [])}
+    for c in profile.get("sqlite_conns") or []:
+        conns[c] = f"sqlite:///{root / 'data' / 'app.db'}"
+    out = {"trace": trace, "root": str(root), "connections": conns, "variables": {v: "eval-variable" for v in spec.get("variables", [])}, "sleep_cap": cap, "seed": seed or {}}
+    if profile.get("http_shapes"):
+        out["http_shapes"] = profile["http_shapes"]
+    if profile.get("moto_server"):
+        out["moto_server"] = profile["moto_server"]
+    if profile.get("s3_buckets"):
+        out["s3_buckets"] = list(profile["s3_buckets"])
+    if profile.get("pythonpath") and repo_root is not None:
+        out["pythonpath"] = [str(Path(repo_root) / p) for p in profile["pythonpath"]]
+    if profile.get("plugins") and repo_root is not None:
+        out["plugins"] = str(Path(repo_root) / profile["plugins"])
+    return out

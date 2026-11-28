@@ -23,8 +23,8 @@ cfg = json.loads(Path(sys.argv[1]).read_text())
 sys.path.insert(0, str(Path(__file__).parent))
 from sandbox import Sandbox  # noqa: E402
 
-sb = Sandbox(Path(cfg["sandbox"]["root"]), cfg["sandbox"].get("connections"), cfg["sandbox"].get("variables"), cfg["sandbox"].get("sleep_cap", 0.05), seed=cfg["sandbox"].get("seed"), trace=cfg["sandbox"].get("trace")).install()          # the project files the DAG reads (`include/...`) are in the route's working directory too, as in Airflow's
-for p in cfg.get("pythonpath", []):
+sb = Sandbox(Path(cfg["sandbox"]["root"]), cfg["sandbox"].get("connections"), cfg["sandbox"].get("variables"), cfg["sandbox"].get("sleep_cap", 0.05), seed=cfg["sandbox"].get("seed"), http_shapes=cfg["sandbox"].get("http_shapes"), plugins=cfg["sandbox"].get("plugins"), moto_server=cfg["sandbox"].get("moto_server"), s3_buckets=cfg["sandbox"].get("s3_buckets"), trace=cfg["sandbox"].get("trace")).install()          # the project files the DAG reads (`include/...`) are in the route's working directory too, as in Airflow's
+for p in cfg.get("pythonpath", []) + cfg["sandbox"].get("pythonpath", []):
     sys.path.insert(0, p)
 if cfg.get("repo_root"):
     sys.path.append(cfg["repo_root"])
@@ -208,6 +208,17 @@ try:
 
     with dg.DagsterInstance.ephemeral() as inst:
         try:
+            for pd_ in ((cfg.get("profile") or {}).get("partners") or []) if cfg["kind"] == "converter" else []:
+                # profile `partners`: the partner DAG's converted assets are materialized first in the same instance (what the Airflow side did with the partner DAG), so a reader of what it produces finds it
+                if pd_.get("mode") == "sync":
+                    continue
+                try:
+                    pm = importlib.import_module(f"{cfg['converter'].get('pkg', 'pkg')}.defs.{safe(pd_['dag_id'])}")
+                    pa = [v for v in vars(pm).values() if isinstance(v, dg.AssetsDefinition) and not isinstance(v, dg.AssetChecksDefinition)]
+                    pr_ = dg.materialize(pa, instance=inst, resources=resources or None, raise_on_error=False)
+                    res.setdefault("partners", {})[pd_["dag_id"]] = "success" if pr_.success else "failed"
+                except BaseException as e:  # noqa: BLE001
+                    res.setdefault("partners", {})[pd_["dag_id"]] = f"{type(e).__name__}: {str(e)[:200]}"
             job = None
             if cfg["kind"] == "rewrite" and cfg["dag_id"] in [j.name for j in jobs]:
                 d2 = defs if defs is not None else dg.Definitions(assets=assets, asset_checks=checks, jobs=jobs, schedules=schedules, sensors=sensors, resources=resources or None)

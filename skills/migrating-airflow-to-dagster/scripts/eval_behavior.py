@@ -30,7 +30,7 @@ import rewrite_project as RPJ
 
 sys.path.insert(0, str(C.HERE / "parity"))
 import behavior_compare as B  # noqa: E402
-from harness_cfg import conn_uri, safe_module, sandbox_cfg, trace_cfg  # noqa: E402,F401
+from harness_cfg import conn_uri, load_profile, safe_module, sandbox_cfg, trace_cfg  # noqa: E402,F401
 
 PARITY = C.HERE / "parity"
 
@@ -94,9 +94,19 @@ def converter_taskmap(rep: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def seed_for(dag_path: Path, root: Path) -> dict[str, str]:
-    """the project files the DAG needs (imports and named data files, as in the worker's source/ folder), by repo-relative path: the sandbox copies them into the cwd for every route."""
-    return {str(f.relative_to(root)): str(f) for f in C.local_deps(root, dag_path)}
+def seed_for(dag_path: Path, root: Path, profile: dict[str, Any] | None = None) -> dict[str, str]:
+    """the project files the DAG needs (imports and named data files, as in the worker's source/ folder), by repo-relative path: the sandbox copies them into the cwd for every route.
+    A profile's `seed_dirs` (repo-relative folders such as `include/`) are copied whole, as an Airflow project runs with its root as the working directory (files over 5 MB are left out)."""
+    out = {str(f.relative_to(root)): str(f) for f in C.local_deps(root, dag_path)}
+    for d in (profile or {}).get("seed_dirs") or []:
+        base = Path(root) / d
+        for f in sorted(base.rglob("*")) if base.is_dir() else []:
+            if f.is_file() and f.stat().st_size <= 5_000_000 and not any(x in {".git", "__pycache__"} for x in f.parts):
+                out.setdefault(str(f.relative_to(root)), str(f))
+    return out
+
+
+PROFILE_FILE: Path | None = None                                              # set by --profile: per-DAG harness options (parity/harness_cfg.py PROFILE_KEYS)
 
 
 def run_one(a: argparse.Namespace, entry: dict[str, Any], key: str) -> dict[str, Any]:
@@ -115,9 +125,10 @@ def run_one(a: argparse.Namespace, entry: dict[str, Any], key: str) -> dict[str,
             stratum = EC.converter_stratum(rep)[0]
         if stratum != "deferred":
             conv = {"src": src, "report": rep}
+    profile = load_profile(PROFILE_FILE, key)
     res = execute(priv / "behavior" / name, priv / "sandboxes" / name, spec, row["dag_id"], C.dag_file(work, manifest, row), work / "repos" / row["repo"],
                   a.venv_2 if row["airflow"] == "2" else a.venv_3, a.dagster_python, conv, work / a.run / name / "out" / entry["project"], routes, a.timeout, a.sleep_cap,
-                  deferred=stratum == "deferred", seed=seed_for(C.dag_file(work, manifest, row), work / "repos" / row["repo"]), extra_runs=earlier_baseline_runs(work, a.run, name), trace=not getattr(a, "no_trace", False))
+                  deferred=stratum == "deferred", seed=seed_for(C.dag_file(work, manifest, row), work / "repos" / row["repo"], profile), extra_runs=earlier_baseline_runs(work, a.run, name), trace=not getattr(a, "no_trace", False), profile=profile)
     res.update({"key": key, "stratum": stratum, "manifest_stratum": row["converter"], "pattern": row["pattern"], "repo": row["repo"]})
     (priv / "behavior" / name / "behavior.json").write_text(json.dumps(res, indent=1, sort_keys=True, default=str) + "\n")
     return res
@@ -137,7 +148,7 @@ def earlier_baseline_runs(work: Path, run: str, name: str) -> list[dict[str, Any
 
 
 def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path: Path, root: Path, af_py: str, dagster_python: str, conv: dict[str, Any] | None, project: Path,
-            routes: list[str], timeout: int = 300, cap: float | None = None, deferred: bool = False, seed: dict[str, str] | None = None, extra_runs: list[dict[str, Any]] | None = None, trace: bool = True) -> dict[str, Any]:
+            routes: list[str], timeout: int = 300, cap: float | None = None, deferred: bool = False, seed: dict[str, str] | None = None, extra_runs: list[dict[str, Any]] | None = None, trace: bool = True, profile: dict[str, Any] | None = None) -> dict[str, Any]:
     """The four executions and the comparison for one DAG. `conv` is {"src": converted source dir, "report": the converter's report entry} or None; `project` is the rewrite's project root."""
     out_dir, sb, dag_path, root, project = (Path(p).resolve() for p in (out_dir, sb, dag_path, root, project))
     af_py, dagster_python = str(Path(af_py).absolute()), str(Path(dagster_python).absolute())          # absolute, but not resolved: a virtualenv's python is a symlink and its bin directory must stay on the PATH
@@ -150,7 +161,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
     path_with = lambda py: {"PATH": str(Path(py).parent) + os.pathsep + os.environ.get("PATH", "")}      # noqa: E731  # `python`, `uv`, `dbt` of the route's own environment are on the PATH
     for label in ("airflow1", "airflow2"):
         r = fresh(sb / label)
-        cfg = {"dag_file": str(dag_path), "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([root, dag_path.parent]) if trace else None), "out": str(out_dir / f"{label}.json"), "timeout_s": timeout}
+        cfg = {"dag_file": str(dag_path), "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([root, dag_path.parent]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / f"{label}.json"), "timeout_s": timeout}
         (r / "config.json").write_text(json.dumps(cfg))
         (out_dir / f"{label}.json").unlink(missing_ok=True)
         (out_dir / f"{label}.trace.json").unlink(missing_ok=True)
@@ -164,7 +175,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
             notes["converter"] = "no-output: the converter produced nothing for this DAG"
         else:
             r = fresh(sb / "converter")
-            cfg = {"kind": "converter", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([conv["src"] / "pkg" / "defs" / f"{safe_module(dag_id)}.py", root]) if trace else None), "out": str(out_dir / "converter.json"), "timeout_s": timeout, "converter": {"src": str(conv["src"]), "pkg": "pkg"}}
+            cfg = {"kind": "converter", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([conv["src"] / "pkg" / "defs" / f"{safe_module(dag_id)}.py", root]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / "converter.json"), "timeout_s": timeout, "converter": {"src": str(conv["src"]), "pkg": "pkg"}}
             (r / "config.json").write_text(json.dumps(cfg))
             (out_dir / "converter.json").unlink(missing_ok=True)
             (out_dir / "converter.trace.json").unlink(missing_ok=True)
@@ -175,7 +186,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
         else:
             r = fresh(sb / "rewrite")
             py = project / ".venv" / "bin" / "python"
-            cfg = {"kind": "rewrite", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([project / "src", root], [project / ".venv"]) if trace else None), "out": str(out_dir / "rewrite.json"), "timeout_s": timeout, "rewrite": {"project": str(project), "module": None}}
+            cfg = {"kind": "rewrite", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([project / "src", root], [project / ".venv"]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / "rewrite.json"), "timeout_s": timeout, "rewrite": {"project": str(project), "module": None}}
             (r / "config.json").write_text(json.dumps(cfg))
             (out_dir / "rewrite.json").unlink(missing_ok=True)
             (out_dir / "rewrite.trace.json").unlink(missing_ok=True)
@@ -189,6 +200,17 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
 
     return assess(out_dir, spec, dag_id, rep, project, routes, notes, killed, elapsed, extra_runs)
 
+
+
+PROCESS_OUTPUT_CAP = 400_000
+
+
+def process_output_error(text: str) -> str:
+    """What Airflow printed about a failed run, as classifier input. The WHOLE log (head and tail when it is longer than the cap): a fixed tail window made the class depend on the log's length (timestamp digits moved the
+    window, and the same FileNotFoundError was read as environmental or as the DAG's own failure depending on the run)."""
+    if len(text) > PROCESS_OUTPUT_CAP:
+        text = text[:PROCESS_OUTPUT_CAP // 2] + "\n[... log cut ...]\n" + text[-PROCESS_OUTPUT_CAP // 2:]
+    return "[process output] " + text
 
 
 def assess(out_dir: Path, spec: dict[str, Any], dag_id: str, rep: dict[str, Any] | None, project: Path, routes: list[str], notes: dict[str, str], killed: dict[str, str | None], elapsed: float | None,
@@ -213,7 +235,7 @@ def assess(out_dir: Path, spec: dict[str, Any], dag_id: str, rep: dict[str, Any]
     for a_, label in ((a1, "airflow1"), (a2, "airflow2")):                    # the process output holds what Airflow printed about a failed task
         lg = out_dir / f"{label}.log"
         if lg.exists() and "success" not in str(a_.get("state", "")).lower():
-            a_.setdefault("errors", []).append("[process output] " + lg.read_text(errors="replace")[-2500:])
+            a_.setdefault("errors", []).append(process_output_error(lg.read_text(errors="replace")))
     for a_, label in ((a1, "airflow1"), (a2, "airflow2")):                    # what the original printed, from the process output (the printed-output comparison; also baked into kits made from this run)
         lg = out_dir / f"{label}.log"
         if lg.exists() and a_.get("state") is not None:
@@ -223,6 +245,8 @@ def assess(out_dir: Path, spec: dict[str, Any], dag_id: str, rep: dict[str, Any]
             if raw:
                 (out_dir / f"{label}.json").write_text(json.dumps({**raw, "stdout_lines": a_["stdout_lines"]}, indent=1, default=str))
     result: dict[str, Any] = {"dag_id": dag_id, "airflow": a1.get("airflow_version"), "seconds": elapsed, "routes": {}, "trace_stats": trace_stats}
+    if rep is not None:
+        result["converter_caveats"] = rep.get("caveats") or []                 # the converter's own caveats for this DAG (kind, task, reason): the report's strict-but-caveated group and the snapshot's caveat text read them
     for route in routes:
         if route in notes:
             result["routes"][route] = {"rollup": {"verdict": "no-output", "why": notes[route]}, "dimensions": {}}
@@ -317,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--routes", default="converter,rewrite")
         p.add_argument("--conv-dir", type=Path, help="where to cache the converter's --return-all output (default <work>/conv); point it at a fresh folder to convert with the CURRENT converter")
         p.add_argument("--timeout", type=int, default=300)
+        p.add_argument("--profile", type=Path, help="JSON file of per-DAG harness options {\"*\": defaults, \"<repo>::<dag_id>\": {...}} (parity/harness_cfg.py)")
         p.add_argument("--no-trace", action="store_true", help="do not record the call and command trace (the observation layer)")
         if n == "one":
             p.add_argument("--key", required=True)
@@ -324,8 +349,9 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--jobs", type=int, default=3)
             p.add_argument("--only", nargs="*")
     a = ap.parse_args(argv)
-    global CONV_DIR
+    global CONV_DIR, PROFILE_FILE
     CONV_DIR = getattr(a, "conv_dir", None)
+    PROFILE_FILE = getattr(a, "profile", None)
     if a.cmd == "batch":
         return batch(a)
     if a.cmd == "recompare":
