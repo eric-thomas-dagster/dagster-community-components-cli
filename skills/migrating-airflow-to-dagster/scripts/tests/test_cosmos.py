@@ -20,8 +20,8 @@ import cosmos_ops as K  # noqa: E402
 
 FIX = HERE / "fixtures_cosmos"
 # the committed IR names the DAG file as /opt/airflow/dags/...; the converter reads the callable's module from that path, so point it at the real file
-IR = json.loads((FIX / "ir.json").read_text().replace("/opt/airflow/dags/", f"{FIX}/dags/"))
-IR["dags"].sort(key=lambda d: ["shop_mixed", "shop_dbt_dag", "shop_operators"].index(d["dag_id"]))       # the first DAG to use a dbt project keeps the plain asset keys
+IR = json.loads((FIX / "ir.json").read_text().replace("/opt/airflow/dags/", f"{FIX}/dags/").replace("shop_dbt_dag", "shop_zdbt_dag"))
+IR["dags"].sort(key=lambda d: ["shop_mixed", "shop_operators", "shop_zdbt_dag"].index(d["dag_id"]))       # the converter orders DAGs by id, and the first DAG to use a dbt project keeps the plain asset keys: shop_mixed sorts first (shop_dbt_dag was renamed shop_zdbt_dag for that)
 
 
 def ir_with(**changes):
@@ -58,7 +58,7 @@ def test_fixture_ir_holds_cosmos_settings_and_no_paths_or_secrets():
     run = next(t for t in mixed["tasks"] if t["task_id"] == "transform.customer_totals_run")
     assert run["cosmos"]["kind"] == "run" and run["cosmos"]["group_root"] == "transform" and run["cosmos"]["node"]["unique_id"] == "model.shop.customer_totals"
     assert run["operator_class"] is None                                   # Cosmos operators are mapped, not copied
-    assert dag_of("shop_dbt_dag")["cosmos_groups"][0]["group"] == ""
+    assert dag_of("shop_zdbt_dag")["cosmos_groups"][0]["group"] == ""
 
 
 def test_node_keys_follow_dagster_dbt_defaults():
@@ -146,7 +146,7 @@ def test_per_task_operators_in_container_modes_are_steps_with_the_note():
 
 
 def test_a_container_that_runs_something_other_than_dbt_stays_a_loud_stub():
-    d = dag_of("shop_dbt_dag", container_ir("docker", override=["/bin/bash", "-c", "make nightly"]))
+    d = dag_of("shop_zdbt_dag", container_ir("docker", override=["/bin/bash", "-c", "make nightly"]))
     new, clusters, stubs = K.plan(d, {}, "dbt")
     assert clusters == [] and set(stubs) == {t["task_id"] for t in d["tasks"]}
     assert all("custom entrypoint or command that is not dbt" in r and "make nightly" in r for r in stubs.values())
@@ -157,7 +157,7 @@ def test_a_container_that_runs_something_other_than_dbt_stays_a_loud_stub():
 
 
 def test_node_converters_and_other_operators_still_stub():
-    d2 = dag_of("shop_dbt_dag", ir_with())
+    d2 = dag_of("shop_zdbt_dag", ir_with())
     d2["cosmos_groups"][0]["render"]["node_converters"] = True
     assert K.plan(d2, {}, "dbt")[2] and "node_converters" in next(iter(K.plan(d2, {}, "dbt")[2].values()))
     d3 = dag_of("shop_operators", ir_with())
@@ -170,7 +170,7 @@ def test_node_converters_and_other_operators_still_stub():
 def test_conversion_report_and_component_yaml(tmp_path):
     rep = convert(tmp_path, IR)
     dags = rep["dags"]
-    assert {k: v["status"] for k, v in dags.items()} == {"shop_operators": "converted", "shop_dbt_dag": "converted", "shop_mixed": "converted"}
+    assert {k: v["status"] for k, v in dags.items()} == {"shop_operators": "converted", "shop_zdbt_dag": "converted", "shop_mixed": "converted"}
     mixed = dags["shop_mixed"]
     assert mixed["keys"] == [["shop_mixed", "extract"], ["shop_mixed", "publish"], ["customer_totals"], ["stg_orders"]]
     assert mixed["cosmos"][0]["keys"] == ["customer_totals", "stg_orders"] and mixed["cosmos"][0]["upstream_keys"] == ["shop_mixed/extract"]
@@ -182,20 +182,20 @@ def test_conversion_report_and_component_yaml(tmp_path):
     assert 'deps: ["raw_orders", "shop_mixed/extract"]' in text            # post_processing replaces deps, so the dbt parent is listed again
     assert 'project_dir: "../../dbt/dbt_shop"' in text
     # a second Cosmos group over the same project would collide on asset keys: it is keyed under by_<dag>/
-    assert dags["shop_dbt_dag"]["cosmos"][0]["prefix"] == "by_shop_dbt_dag"
-    assert 'key_prefix: "by_shop_dbt_dag"' in (tmp_path / "pkg" / "defs" / "shop_dbt_dag_dbt" / "defs.yaml").read_text()
+    assert dags["shop_zdbt_dag"]["cosmos"][0]["prefix"] == "by_shop_zdbt_dag"
+    assert 'key_prefix: "by_shop_zdbt_dag"' in (tmp_path / "pkg" / "defs" / "shop_zdbt_dag_dbt" / "defs.yaml").read_text()
     mixed_src = (tmp_path / "pkg" / "defs" / "shop_mixed.py").read_text()
     reasons = " ".join(c["reason"] for c in mixed["caveats"])
     assert "AFTER_ALL" in reasons                                          # the behaviour difference is stated
-    assert "retries" not in " ".join(c["reason"] for c in dags["shop_dbt_dag"]["caveats"])        # retries are a behaviour change stated in a note, not a degraded unit
-    dag_src = (tmp_path / "pkg" / "defs" / "shop_dbt_dag.py").read_text()
+    assert "retries" not in " ".join(c["reason"] for c in dags["shop_zdbt_dag"]["caveats"])        # retries are a behaviour change stated in a note, not a degraded unit
+    dag_src = (tmp_path / "pkg" / "defs" / "shop_zdbt_dag.py").read_text()
     assert "'dagster/max_retries': '2'" in dag_src and "dbt retry" in dag_src and "run_retries.enabled" in dag_src       # the DAG's retries became run retries on the job
-    assert dags["shop_dbt_dag"]["cosmos"][0]["retries"] == 2
+    assert dags["shop_zdbt_dag"]["cosmos"][0]["retries"] == 2
     assert "model-level lineage" in " ".join(c["reason"] for c in dags["shop_operators"]["caveats"])
     assert "dagster-dbt" in mixed["requirements"]
     assert (tmp_path / "pkg" / "converted_requirements.txt").read_text().split() == ["dagster-dbt"]
     proj = rep["dbt"]["projects"]["dbt_shop"]
-    assert proj["used_unchanged"] is True and proj["converter_changes"] == ["asset keys are prefixed `by_shop_dbt_dag/` (the component's key_prefix; no model file changes)"]       # only what the converter changes
+    assert proj["used_unchanged"] is True and proj["converter_changes"] == ["asset keys are prefixed `by_shop_zdbt_dag/` (the component's key_prefix; no model file changes)"]       # only what the converter changes
     assert "used unchanged" in mixed_src
     assert rep["dbt"]["projects"]["dbt_shop"]["environment"] == ["SHOP_DUCKDB_PATH"] and rep["dbt"]["projects"]["dbt_shop"]["expected_path"] == "pkg/dbt/dbt_shop"
     assert "dbt_shop" in (tmp_path / "pkg" / "defs" / "shop_operators.py").read_text()
@@ -205,7 +205,7 @@ def test_conversion_report_and_component_yaml(tmp_path):
     ("after_each", ["build"], "", False), ("build", ["build"], "", False),
     ("after_all", ["build"], "", True), ("none", ["build"], "resource_type:test", False)])
 def test_test_behavior_mapping(behavior, expect_cli, expect_exclude, degraded):
-    d = dag_of("shop_dbt_dag", ir_with())
+    d = dag_of("shop_zdbt_dag", ir_with())
     d["cosmos_groups"][0]["render"]["test_behavior"] = behavior
     c = K.plan(d, {}, "dbt")[1][0]
     assert c["cli_args"][0] == expect_cli[0] and expect_exclude in c["exclude"]
@@ -213,7 +213,7 @@ def test_test_behavior_mapping(behavior, expect_cli, expect_exclude, degraded):
 
 
 def test_profile_mapping_becomes_env_var_profiles_and_never_copies_values():
-    d = dag_of("shop_dbt_dag", ir_with())
+    d = dag_of("shop_zdbt_dag", ir_with())
     d["cosmos_groups"][0]["profile"] = {"profile_name": "wh", "target_name": "prod", "profiles_yml_filepath": None, "mapping": {
         "class": "SnowflakePasswordProfileMapping", "conn_id": "snowflake_default", "dbt_profile_type": "snowflake",
         "dbt_fields": ["account", "database", "password", "user", "warehouse"], "secret_fields": ["password"],
@@ -228,7 +228,7 @@ def test_profile_mapping_becomes_env_var_profiles_and_never_copies_values():
 
 
 def test_profiles_file_outside_the_project_is_not_copied():
-    d = dag_of("shop_dbt_dag", ir_with())
+    d = dag_of("shop_zdbt_dag", ir_with())
     d["cosmos_groups"][0]["profile"]["profiles_yml_filepath"] = "/secrets/profiles.yml"
     c = K.plan(d, {}, "dbt")[1][0]
     assert c["profile"]["generated"] == {} and c["profile"]["profiles_dir"] == "dbt_profiles/shop"
@@ -272,6 +272,11 @@ def _project(tmp_path, monkeypatch, ir):
     monkeypatch.setenv("DAGSTER_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("DAGSTER_IS_DEV_CLI", "1")                              # the dbt component refreshes its manifest when it loads in dev
     (tmp_path / "home").mkdir()
+    # write the manifest before loading: every DbtProjectComponent over this project needs it, and which component loads (and prepares it) first depends on directory order
+    dbt_dir = tmp_path / "pkg" / "dbt" / "dbt_shop"
+    dbt_bin = Path(sys.executable).parent / "dbt"
+    subprocess.run([str(dbt_bin) if dbt_bin.exists() else "dbt", "parse", "--project-dir", str(dbt_dir), "--profiles-dir", str(dbt_dir)],
+                   check=True, capture_output=True, env=dict(os.environ))
     monkeypatch.syspath_prepend(str(tmp_path))
     from dagster.components import load_defs
     import importlib
@@ -300,11 +305,11 @@ def test_converted_cosmos_dags_load_with_model_level_lineage(project):
     assert deps("customer_totals") == ["stg_customers", "stg_orders"]                  # the model graph Cosmos had as tasks
     assert deps("stg_orders") == ["raw_orders", "shop_mixed/extract"]                  # the upstream Airflow task is kept next to the dbt parent
     assert deps("shop_mixed/publish") == ["customer_totals"]                           # and so is the task after the group
-    assert deps("by_shop_dbt_dag/customer_totals") == ["by_shop_dbt_dag/stg_customers", "by_shop_dbt_dag/stg_orders"]
+    assert deps("by_shop_zdbt_dag/customer_totals") == ["by_shop_zdbt_dag/stg_customers", "by_shop_zdbt_dag/stg_orders"]
     assert deps("shop_operators/build_totals") == ["shop_operators/run_staging"]
     assert len(list(defs.resolve_asset_graph().asset_check_keys)) == 6                 # dbt tests are asset checks
-    assert {j.name for j in defs.jobs} == {"shop_dbt_dag", "shop_mixed", "shop_operators"}
-    assert {s.name for s in defs.schedules} == {"shop_dbt_dag_schedule", "shop_mixed_schedule"}
+    assert {j.name for j in defs.jobs} == {"shop_zdbt_dag", "shop_mixed", "shop_operators"}
+    assert {s.name for s in defs.schedules} == {"shop_zdbt_dag_schedule", "shop_mixed_schedule"}
 
 
 def test_converted_cosmos_dags_run_dbt_against_duckdb(project, tmp_path):
@@ -315,11 +320,11 @@ def test_converted_cosmos_dags_run_dbt_against_duckdb(project, tmp_path):
     con = duckdb.connect(str(tmp_path / "shop.duckdb"), read_only=True)
     assert con.execute("select customer_id, total, orders from customer_totals order by 1").fetchall() == [(10, 39.5, 2), (11, 99.99, 1), (12, 5.0, 1)]
     con.close()
-    for name in ("shop_mixed", "shop_dbt_dag"):                                            # the groups: dbt build through the component
+    for name in ("shop_mixed", "shop_zdbt_dag"):                                            # the groups: dbt build through the component
         r = defs.get_job_def(name).execute_in_process(raise_on_error=False)
         assert r.success, (name, [str(e.event_specific_data.error)[:500] for e in r.get_step_failure_events()])
     ran = {e.step_key for e in r.all_events if e.step_key and e.is_step_success}
-    assert "shop_dbt_dag_dbt" in ran
+    assert "shop_zdbt_dag_dbt" in ran
     checks = [e for e in r.all_events if e.event_type_value == "ASSET_CHECK_EVALUATION"]
     assert len(checks) == 3 and all(e.event_specific_data.passed for e in checks)             # dbt tests ran as asset checks and passed
 

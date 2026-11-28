@@ -35,8 +35,8 @@ def returns_command(name):
     return f"echo hello {name}"
 
 
-def uses_prev_ds(triggering_asset_events):
-    return triggering_asset_events
+def uses_prev_ds(expanded_ti_count):
+    return expanded_ti_count
 
 
 def wants_ds(ds, suffix="x"):

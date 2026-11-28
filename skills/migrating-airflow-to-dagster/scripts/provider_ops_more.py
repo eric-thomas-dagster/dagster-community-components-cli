@@ -418,6 +418,149 @@ def spark_submit(conn_env, application, args, opts, env_vars, binary="spark-subm
     if proc.returncode != 0:
         raise dg.Failure(description=f"spark-submit exited {proc.returncode}", metadata={"stderr": proc.stderr[-4000:], "command": " ".join(cmd)})
     return proc.stdout[-2000:]
+
+
+# ---- provider hooks that only wrap boto3 / requests, for callables that construct them ------------------------------------------------
+class AwsBaseHook:
+    """AwsBaseHook / AwsGenericHook (and the hooks built on them) as boto3 calls: the AIRFLOW_CONN_<ID> connection (login = access key, password = secret key, extra = region_name,
+    endpoint_url, aws_session_token, profile_name, config_kwargs) is turned into a boto3 session. A connection id that is not defined means boto3's default credential chain, as in
+    Airflow (which only logs a warning). Not mirrored, and loud: assume-role connections (role_arn), `verify` other than None, deferrable clients."""
+
+    def __init__(self, aws_conn_id="aws_default", verify=None, region_name=None, client_type=None, resource_type=None, config=None, **kwargs):
+        if kwargs:
+            raise NotImplementedError(f"AwsBaseHook arguments not mirrored: {sorted(kwargs)}")
+        if verify is not None:
+            raise NotImplementedError("AwsBaseHook(verify=...) is not mirrored")
+        self.aws_conn_id, self._region_name, self._client_type, self._resource_type, self._config = aws_conn_id, region_name, client_type, resource_type, config
+        self._session = None
+
+    @property
+    def conn_config(self):
+        """The connection as Airflow's AwsConnectionWrapper shows it: the credentials, region, endpoint and the extra dict."""
+        try:
+            conn = Connection.get(self.aws_conn_id) if self.aws_conn_id else None
+        except AirflowNotFoundException:
+            conn = None
+        extra = conn.extra_dejson if conn is not None else {}
+        if extra.get("role_arn"):
+            raise NotImplementedError("AWS connection with role_arn (assume role) is not mirrored: configure the role in the boto3 default chain (AWS_ROLE_ARN / a profile) instead")
+        return types.SimpleNamespace(
+            aws_access_key_id=(conn.login if conn is not None else None) or extra.get("aws_access_key_id"),
+            aws_secret_access_key=(conn.password if conn is not None else None) or extra.get("aws_secret_access_key"),
+            aws_session_token=extra.get("aws_session_token"), region_name=self._region_name or extra.get("region_name"), endpoint_url=extra.get("endpoint_url"),
+            profile_name=extra.get("profile_name"), config_kwargs=extra.get("config_kwargs") or {}, extra_config=extra, conn_id=self.aws_conn_id)
+
+    @property
+    def region_name(self):
+        return self.conn_config.region_name
+
+    def get_session(self, region_name=None):
+        import boto3
+        c = self.conn_config
+        return boto3.session.Session(aws_access_key_id=c.aws_access_key_id, aws_secret_access_key=c.aws_secret_access_key, aws_session_token=c.aws_session_token,
+                                     region_name=region_name or c.region_name, profile_name=c.profile_name if not c.aws_access_key_id else None)
+
+    def _botocore_config(self, config):
+        if config is not None or self.conn_config.config_kwargs:
+            from botocore.config import Config
+            return config if config is not None else Config(**self.conn_config.config_kwargs)
+        return None
+
+    def get_client_type(self, client_type=None, region_name=None, config=None, deferrable=False):
+        if deferrable:
+            raise NotImplementedError("deferrable AWS clients are not mirrored")
+        name = client_type or self._client_type
+        if not name:
+            raise ValueError("client_type is required")
+        return self.get_session(region_name).client(name, endpoint_url=self.conn_config.endpoint_url, config=self._botocore_config(config or self._config))
+
+    def get_resource_type(self, resource_type=None, region_name=None, config=None):
+        name = resource_type or self._resource_type
+        if not name:
+            raise ValueError("resource_type is required")
+        return self.get_session(region_name).resource(name, endpoint_url=self.conn_config.endpoint_url, config=self._botocore_config(config or self._config))
+
+    get_resource = get_resource_type
+
+    @property
+    def conn(self):
+        if self._client_type:
+            return self.get_client_type()
+        if self._resource_type:
+            return self.get_resource_type()
+        raise ValueError("AwsBaseHook.conn needs client_type or resource_type; use get_client_type(...) / get_resource_type(...)")
+
+    def get_conn(self):
+        return self.conn
+
+    def get_credentials(self, region_name=None):
+        return self.get_session(region_name).get_credentials()
+
+    def test_connection(self):
+        try:
+            self.get_session().client("sts", endpoint_url=self.conn_config.endpoint_url).get_caller_identity()
+            return True, "Connection successfully tested"
+        except Exception as e:  # noqa: BLE001
+            return False, str(e)
+
+
+class AwsGenericHook(AwsBaseHook):
+    pass
+
+
+for _cls in (AwsBaseHook, AwsGenericHook):          # a hook prints as `<airflow.providers.amazon.aws.hooks.base_aws.AwsGenericHook object at ...>`: keep the class path callables may print or log
+    _cls.__module__ = "airflow.providers.amazon.aws.hooks.base_aws"
+
+
+class HttpHook:
+    """HttpHook on requests with the AIRFLOW_CONN_<ID> connection (host, schema, port, login, password, extra = headers). `run` mirrors the hook: GET sends data as the query,
+    other methods as the body, and an HTTP error status raises unless `extra_options={"check_response": False}`."""
+
+    def __init__(self, method="POST", http_conn_id="http_default", auth_type=None, tcp_keep_alive=True, **kwargs):
+        if auth_type is not None or kwargs:
+            raise NotImplementedError(f"HttpHook arguments not mirrored: {sorted(({'auth_type': auth_type} if auth_type is not None else {}) | kwargs)}")
+        self.method, self.http_conn_id, self.base_url = method.upper(), http_conn_id, ""
+
+    def get_conn(self, headers=None):
+        import requests
+        c = Connection.get(self.http_conn_id)
+        session = requests.Session()
+        host = c.host or ""
+        schema = c.schema or "http"
+        self.base_url = (host if "://" in host else f"{schema}://{host}") + (f":{c.port}" if c.port else "")
+        if c.login:
+            session.auth = (c.login, c.password or "")
+        session.headers.update(c.extra_dejson.get("headers", {k: v for k, v in c.extra_dejson.items() if isinstance(v, str)}) if c.extra else {})
+        session.headers.update(headers or {})
+        return session
+
+    def url_from_endpoint(self, endpoint):
+        if self.base_url and not self.base_url.endswith("/") and endpoint and not endpoint.startswith("/"):
+            return self.base_url + "/" + endpoint
+        if self.base_url and self.base_url.endswith("/") and endpoint and endpoint.startswith("/"):
+            return self.base_url + endpoint[1:]
+        return (self.base_url or "") + (endpoint or "")
+
+    def run(self, endpoint=None, data=None, headers=None, extra_options=None, **request_kwargs):
+        import requests
+        opts = extra_options or {}
+        session = self.get_conn(headers)
+        url = self.url_from_endpoint(endpoint)
+        if self.method == "GET":
+            req = requests.Request(self.method, url, params=data, headers=headers, **request_kwargs)
+        elif self.method == "HEAD":
+            req = requests.Request(self.method, url, headers=headers, **request_kwargs)
+        else:
+            req = requests.Request(self.method, url, data=data, headers=headers, **request_kwargs)
+        prepped = session.prepare_request(req)
+        settings = session.merge_environment_settings(prepped.url, proxies=opts.get("proxies", {}), stream=opts.get("stream"), verify=opts.get("verify"), cert=opts.get("cert"))
+        response = session.send(prepped, timeout=opts.get("timeout"), allow_redirects=opts.get("allow_redirects", True), **settings)
+        if opts.get("check_response", True):
+            response.raise_for_status()
+        return response
+
+
+HttpHook.__module__ = "airflow.providers.http.hooks.http"
 '''
 
 

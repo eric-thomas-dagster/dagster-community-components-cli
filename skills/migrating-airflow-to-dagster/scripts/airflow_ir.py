@@ -196,6 +196,8 @@ def _timetable(dag: Any) -> dict[str, Any]:
         out["interval_seconds"] = interval.total_seconds()
     out["summary"] = str(getattr(tt, "summary", ""))[:200]
     cond = getattr(tt, "asset_condition", None) or getattr(tt, "dataset_condition", None)
+    if type(cond).__name__ in ("_NullDataset", "_NullAsset"):          # a time-based timetable's "no asset condition" placeholder: it has no name, only a memory address
+        cond = None
     if cond is not None:
         out["assets"], out["asset_logic"] = _asset_leaves(cond)
         out["asset_tree"] = _asset_tree(cond)
@@ -242,6 +244,17 @@ def _overridden_hooks(task: Any) -> list[str]:
         # `pre_execute=` and `@task.run_if` / `skip_if` store the hook in a private attribute; a subclass may override the method
         if getattr(task, f"_{h}_hook", None) or h in vars(task) or getattr(type(task), h, None) is not getattr(BaseOperator, h, None):
             out.append(h)
+    return out
+
+
+def _hook_fns(task: Any) -> dict[str, list[Any]]:
+    """`pre_execute=` / `post_execute=` callables given to an operator (kept as `_pre_execute_hook` / `_post_execute_hook`). Airflow's own wrappers (`@task.run_if`, `skip_if`) are not copied: the converter
+    runs those as the skip condition."""
+    out: dict[str, list[Any]] = {}
+    for h in ("pre_execute", "post_execute"):
+        fn = getattr(task, f"_{h}_hook", None)
+        if callable(fn) and not str(getattr(fn, "__module__", "") or "").startswith("airflow"):
+            out[h] = [_callable_info(fn)]
     return out
 
 
@@ -347,7 +360,7 @@ def _sensor_ir(task: Any) -> dict[str, Any] | None:
            "silent_fail": bool(getattr(task, "silent_fail", False)), "never_fail": bool(getattr(task, "never_fail", False))}
     td = getattr(task, "target_datetime", None)
     if td is not None:
-        out["target_datetime"] = td.isoformat()
+        out["target_datetime"] = td.replace(year=2000, month=1, day=1).isoformat()        # a TimeSensor's target is built from today's date: only the wall-clock time is meaningful, and the date would make two extractions differ
     return out
 
 
@@ -561,8 +574,8 @@ def _task_ir(task: Any) -> dict[str, Any]:
         "pool_slots": getattr(task, "pool_slots", 1), "retry_exponential_backoff": bool(getattr(task, "retry_exponential_backoff", False)),
         "max_retry_delay_s": task.max_retry_delay.total_seconds() if getattr(task, "max_retry_delay", None) else None,
         "sla_s": task.sla.total_seconds() if getattr(task, "sla", None) else None,
-        "callback_fns": {a: [_callable_info(f) for f in (getattr(task, a, None) if isinstance(getattr(task, a, None), (list, tuple)) else [getattr(task, a, None)])
-                              if callable(f)] for a in ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_execute_callback") if getattr(task, a, None)},
+        "callback_fns": {**_hook_fns(task), **{a: [_callable_info(f) for f in (getattr(task, a, None) if isinstance(getattr(task, a, None), (list, tuple)) else [getattr(task, a, None)])
+                              if callable(f)] for a in ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_execute_callback") if getattr(task, a, None)}},
         "callbacks": [a for a in ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback", "on_execute_callback")
                       if getattr(task, a, None)] + _overridden_hooks(task),
         "outlets": [str(getattr(o, "uri", None) or getattr(o, "name", None) or o) for o in (getattr(task, "outlets", None) or [])],
@@ -710,7 +723,9 @@ def main(argv: list[str] | None = None) -> int:
                 dags.append(_dag_ir(dag, folder))
             except Exception as e:                      # never lose a DAG silently
                 errors[f"{dag.dag_id} (IR extraction)"] = f"{type(e).__name__}: {e}"[:300]
-    a.out.write_text(json.dumps({"airflow_version": airflow.__version__, "dags": dags, "import_errors": errors}, indent=1, default=str) + "\n")
+    dags.sort(key=lambda d: (d["dag_id"], str(d.get("file"))))      # the DagBag's order is not stable between processes: the IR is, so the converted output is too
+    text = json.dumps({"airflow_version": airflow.__version__, "dags": dags, "import_errors": dict(sorted(errors.items()))}, indent=1, default=str) + "\n"
+    a.out.write_text(re.sub(r" at 0x[0-9a-f]{6,}", "", text))                 # the default repr of an object carries its memory address: different in every process
     print(f"IR: {len(dags)} DAGs, {sum(len(d['tasks']) for d in dags)} tasks, {len(errors)} problem(s); Airflow {airflow.__version__}")
     return 0
 

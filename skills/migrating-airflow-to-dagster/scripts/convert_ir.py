@@ -63,22 +63,25 @@ KNOWN_CTX = CONTEXT_PARAMS | {"ts_nodash", "ts_nodash_with_tz", "prev_ds", "prev
                               "next_execution_date", "prev_data_interval_start_success", "prev_data_interval_end_success", "macros", "var", "conn",
                               "inlets", "outlets", "templates_dict", "test_mode", "map_index_template", "triggering_asset_events",
                               "triggering_dataset_events", "inlet_events", "outlet_events", "tomorrow_ds", "yesterday_ds", "expanded_ti_count",
-                              "prev_start_date_success", "prev_end_date_success", "loop", "asset_state_store"}
+                              "prev_start_date_success", "prev_end_date_success", "loop", "asset_state_store", "reason"}
 SUPPORTED_CTX = {"ds", "ds_nodash", "ts", "ts_nodash", "logical_date", "execution_date", "data_interval_start", "data_interval_end",
                  "run_id", "params", "dag", "task", "ti", "task_instance", "dag_run", "conf", "outlet_events", "inlet_events",
                  "next_ds", "next_ds_nodash", "next_execution_date", "prev_ds", "prev_ds_nodash", "prev_execution_date",     # Airflow 2 macros
                  "tomorrow_ds", "tomorrow_ds_nodash", "yesterday_ds", "yesterday_ds_nodash", "ts_nodash_with_tz",
                  "prev_data_interval_start_success", "prev_data_interval_end_success", "task_instance_key_str", "task_state_store", "asset_state_store",
+                 "triggering_asset_events", "triggering_dataset_events", "prev_start_date_success", "prev_end_date_success",
                  "context", "var", "conn", "test_mode"}                                                                  # `test_mode` is False (a scheduled / triggered run, not `airflow tasks test`); `context`: the context dict itself, `var` / `conn`: Variables and Connections from the environment
 JINJA_VARS = SUPPORTED_CTX | {"macros", "var"}
 USER_MACROS: set[str] = set()     # the DAG's `user_defined_macros` names (set per DAG): a template may use them
-CTX_ATTRS = {"dag_run": {"run_id", "conf", "logical_date", "execution_date", "dag_id", "partition_key", "partition_date", "state"}, "dag": {"dag_id"}, "task": {"task_id", "dag_id", "render_template", "params"},
+CTX_ATTRS = {"dag_run": {"run_id", "conf", "logical_date", "execution_date", "dag_id", "partition_key", "partition_date", "state", "run_after", "data_interval_start", "data_interval_end",
+                         "start_date", "end_date", "queued_at", "clear_number", "run_type", "external_trigger"}, "dag": {"dag_id"}, "task": {"task_id", "dag_id", "render_template", "params"},
              "ti": {"dag_id", "task_id", "run_id", "try_number", "map_index", "xcom_pull", "xcom_push", "state"},
              "task_instance": {"dag_id", "task_id", "run_id", "try_number", "map_index", "xcom_pull", "xcom_push", "state"}}
 SUPPORTED_MACROS = {"ds_add", "ds_format", "ds_format_locale", "datetime", "timedelta", "json", "yaml", "time", "uuid", "random", "dateutil"}
 SHIM_IMPORTS = {(m, "WeekDay") for m in ("airflow.providers.standard.utils.weekday", "airflow.utils.weekday")} | {("airflow.sdk", "LoopDecision"), ("airflow.models", "Variable"), ("airflow.sdk", "Variable"), ("airflow.models.variable", "Variable"),
                 ("airflow.operators.python", "get_current_context"), ("airflow.sdk", "get_current_context"),
-                ("airflow.providers.amazon.aws.hooks.s3", "S3Hook"), ("airflow.hooks.base", "BaseHook"), ("airflow.hooks.base_hook", "BaseHook"), ("airflow.sdk", "BaseHook"),
+                ("airflow.providers.amazon.aws.hooks.s3", "S3Hook"), ("airflow.hooks.base", "BaseHook"), ("airflow.providers.amazon.aws.hooks.base_aws", "AwsBaseHook"), ("airflow.providers.amazon.aws.hooks.base_aws", "AwsGenericHook"),
+                ("airflow.providers.http.hooks.http", "HttpHook"), ("airflow.hooks.http_hook", "HttpHook"), ("airflow.hooks.base_hook", "BaseHook"), ("airflow.sdk", "BaseHook"),
                 ("airflow.exceptions", "AirflowNotFoundException"), ("airflow.sdk.exceptions", "AirflowNotFoundException")} | \
     {(m, "Connection") for m in ("airflow.models", "airflow.models.connection", "airflow.sdk", "airflow.sdk.definitions.connection")} | \
     {(m, "ObjectStoragePath") for m in ("airflow.io.path", "airflow.sdk", "airflow.sdk.io", "airflow.sdk.io.path")} | \
@@ -112,6 +115,9 @@ COSMOS_STEP = {"CosmosDbtStep"}      # a per-task Cosmos operator, run through d
 PROV_STEPS = PROV - P.SENSOR_TYPES          # the ones that run as a step of their own (the sensor is a polling step)
 
 
+HOOK_KINDS = ("pre_execute", "post_execute")        # operator hooks that run around the task body (not through @on_hooks)
+
+
 class Defer(Exception):
     pass
 
@@ -123,6 +129,7 @@ CATCHUP = "defer"      # --catchup defer | ignore: what to do with catchup=True 
 ALL_DAG_IDS: set[str] = set()
 TASK_TYPES: dict[tuple[str, str], str] = {}
 PARTITION_START = "2025-01-01"   # --partition-start: where partitioned assets begin (Airflow's partitions have no start; Dagster needs one)
+XDAG_TARGETS: set[tuple[str, str]] = set()          # (dag id, task id) whose return value another converted DAG pulls with xcom_pull(dag_id=...): it is stored, kept as its own asset
 TASK_KEYS: dict[tuple[str, str], list[str]] = {}    # (dag id, task id) -> the asset key of that task, for dependencies between DAGs (ExternalTaskSensor)
 DAG_LEAVES: dict[str, list[list[str]]] = {}          # dag id -> the asset keys of its last tasks
 ASSET_NAMES: dict[str, str] = {}      # an Airflow asset name -> its URI, so a reference by name (Asset.ref(name=...)) gets the same key as the producer's outlet
@@ -1093,6 +1100,39 @@ def build_task_catalog(ir: dict[str, Any]) -> None:
         DAG_LEAVES[d["dag_id"]] = leaves
 
 
+def xdag_pulls(t: dict[str, Any], own_dag: str) -> list[tuple[str, str]]:
+    """(dag id, task id) pairs a callable pulls the RETURN VALUE of from another DAG: `xcom_pull(dag_id="a", task_ids="b" | ["b", ...])` with literal ids (the key is "return_value" or absent)."""
+    src = (t.get("callable") or {}).get("source")
+    if not src:
+        return []
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    out: list[tuple[str, str]] = []
+    for n in ast.walk(tree):
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "xcom_pull"):
+            continue
+        kw = {k.arg: k.value for k in n.keywords if k.arg}
+        d, ids, key = kw.get("dag_id"), kw.get("task_ids"), kw.get("key")
+        if not (isinstance(d, ast.Constant) and isinstance(d.value, str) and d.value != own_dag):
+            continue
+        if key is not None and not (isinstance(key, ast.Constant) and key.value == "return_value"):
+            continue
+        if isinstance(ids, ast.Constant) and isinstance(ids.value, str):
+            out.append((d.value, ids.value))
+        elif isinstance(ids, (ast.List, ast.Tuple)) and ids.elts and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in ids.elts):
+            out += [(d.value, e.value) for e in ids.elts]
+    return list(dict.fromkeys(out))
+
+
+def build_xdag_targets(ir: dict[str, Any]) -> None:
+    XDAG_TARGETS.clear()
+    for d in ir["dags"]:
+        for t in d["tasks"]:
+            XDAG_TARGETS.update(x for x in xdag_pulls(t, d["dag_id"]) if x in TASK_KEYS)
+
+
 def external_sensor_targets(t: dict[str, Any], dag_ids: set[str], types: dict[tuple[str, str], str]) -> tuple[list[str], list[str]]:
     """(references to the assets an ExternalTaskSensor waits for, reasons it cannot be converted)."""
     a, tf = t.get("args") or {}, t.get("template_fields") or {}
@@ -1806,6 +1846,13 @@ def normalise_provider_tasks(dag: dict[str, Any]) -> dict[str, Any]:
     return {**dag, "tasks": out}
 
 
+def bash_callable(t: dict[str, Any]) -> dict[str, Any] | None:
+    """The callable of a BashOperator whose `bash_command` is a function of (context, jinja_env) (Airflow calls it when the task renders its fields), when the IR holds its source."""
+    cmd = (t.get("template_fields") or {}).get("bash_command")
+    info = (t.get("callable_arg_info") or {}).get("bash_command")
+    return info if isinstance(cmd, dict) and "repr" in cmd and info and info.get("source") else None
+
+
 def tname(t: dict[str, Any]) -> str:
     return t.get("orig_type") or t["type"]
 
@@ -1883,7 +1930,13 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 except Defer as e:
                     return str(e)
             if t["type"] in BASH and not t.get("is_mapped") and not isinstance(((t.get("template_files") or {}).get("bash_command") or (t.get("template_fields") or {}).get("bash_command")), str):
-                return "bash_command is not a string (a callable or another object)"
+                if bash_callable(t) and not (t.get("template_files") or {}).get("bash_command"):
+                    try:
+                        resolve_callable(bash_callable(t), set(), {}, context_arg=True)
+                    except Defer as e:
+                        return f"bash_command is a function that cannot be copied: {e}"
+                else:
+                    return "bash_command is not a string (a callable or another object)"
             _, jprob = jinja_vars(task_templates(t))
             return jprob
         stubbed = {t["task_id"]: soft_reason(t) for t in dag["tasks"]}
@@ -1904,6 +1957,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         else:
             reasons.append(f"schedule type {tt['class']} ({why})")
     triggers: list[str] = []
+    continuous = False
+    max_failed_done = False
+    per_run_limits: dict[str, int] = {}                       # task -> max_active_tis_per_dagrun
+    elided_dop: list[str] = []                                # EmptyOperators with depends_on_past (nothing runs, so nothing to guard)
     rt_producer = False                                       # a PartitionedAtRuntime DAG: its outlets are dynamically partitioned assets
     trig_mode = "eager"
     trig_tree: Any = None
@@ -1960,9 +2017,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     elif tt["kind"] == "partitioned_at_runtime":
         tt = {**tt, "kind": "manual", "cron": None}                  # launched on demand: the key comes from the launch or from the task
         rt_producer = True
-    elif tt["class"] == "ContinuousTimetable" and CAVEATS != "off":
-        tt = {**tt, "kind": "cron_trigger", "cron": "* * * * *"}
-        caveats.append({"task": "", "kind": "degraded", "reason": "ContinuousTimetable (a new run as soon as the last finishes) became a schedule every minute; limit it to one run at a time with a run-queue tag limit"})
+    elif tt["class"] == "ContinuousTimetable":
+        tt = {**tt, "kind": "manual", "cron": None}
+        continuous = True                                       # a sensor requests the next run when no run of the job is in progress (Airflow's ContinuousTimetable: max_active_runs=1, a new run as soon as the last ends)
+
     elif tt["class"] == "AfterWorkdayTimetable" and CAVEATS != "off":
         tt = {**tt, "kind": "cron_data_interval", "cron": "0 0 * * 2-6"}
         caveats.append({"task": "", "kind": "degraded", "reason": "AfterWorkdayTimetable became the cron `0 0 * * 2-6` (each weekday's interval, run after it ends); holidays are not modeled"})
@@ -2014,8 +2072,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             run_timeout = int(dt_["seconds"])                  # a tag Dagster's run monitoring reads: the deployment must enable run monitoring
         else:
             reasons.append("dagrun_timeout (not readable as a number of seconds)")
-    if ds.get("max_consecutive_failed_dag_runs"):
-        soften("max_consecutive_failed_dag_runs (auto-pause after failures is not mapped)")
+    max_failed = int(ds.get("max_consecutive_failed_dag_runs") or 0)          # enforced by the schedule where it is a plain cron one (see the emission below); otherwise a stated gap
     if ds.get("render_template_as_native_obj"):
         soften("render_template_as_native_obj (templates render to strings here, not to Python objects)")
     if dag.get("catchup") and tt["kind"] in ("cron_trigger", "cron_data_interval"):
@@ -2048,10 +2105,18 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 if flag == "depends_on_past" and DOP_GUARD and not mplan and not ppart and ty in PY_TASKS | BASH | BASH_DEC | PROV_STEPS | S3_OPS | SNOWFLAKE_OPS:
                     dop_tasks.add(tid)            # asset form: the library's step-event guard runs first in the step
                     soften(f"{tid}: depends_on_past is checked by failing the step when the previous run of the task failed (Airflow waits instead); a first run, or a run after a success, goes ahead", tid)
+                elif flag == "depends_on_past" and ty in ELIDED:
+                    pass                          # an EmptyOperator runs nothing that could fail: the wait on its previous instance has nothing to guard (stated in the notes at the end of the DAG)
+                    elided_dop.append(tid)
                 else:
                     soften(f"{tid}: {why}", tid)
         if t.get("max_active_tis_per_dagrun"):
-            soften(f"{tid}: max_active_tis_per_dagrun is not enforced", tid)
+            if _pos(t["max_active_tis_per_dagrun"]) is not None:
+                per_run_limits[tid] = _pos(t["max_active_tis_per_dagrun"])        # an in-run tag limit in the job's multiprocess executor (see the job)
+                soften(f"{tid}: max_active_tis_per_dagrun={per_run_limits[tid]} is enforced by the job's multiprocess executor (at most {per_run_limits[tid]} steps of this task at once within a run); "
+                       "a run launched with another executor (in-process, or a custom one) does not apply it", tid)
+            else:
+                soften(f"{tid}: max_active_tis_per_dagrun is not enforced", tid)
         mtis = t.get("max_active_tis_per_dag")
         if mtis:
             if _pos(mtis) is None or t.get("pool"):
@@ -2064,12 +2129,12 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             soften(f"{tid}: pool_slots={t['pool_slots']} is not enforced (one slot is used)", tid)
         runif_ = bool(re.search(r"@task\.(?:run_if|skip_if)\(", (t.get("callable") or {}).get("source", "")))      # `@task.run_if` / `skip_if` ARE a pre_execute hook, and the converter runs them as the skip condition (af_run_if)
         cbs = [c for c in (t.get("callbacks") or []) if not (t["is_mapped"] and c in ("pre_execute", "post_execute")) and not (runif_ and c == "pre_execute")]   # a mapped wrapper overrides them; mapping already defers
-        cb_ok = ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_execute_callback")       # converted (asset form only): @on_hooks for the first three, a call at the start of the step for on_execute
+        cb_ok = ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_execute_callback", "pre_execute", "post_execute")       # converted (asset form only): @on_hooks for the first three, a call at the start of the step for on_execute, pre_execute / post_execute around the task body
         unsupported = [c for c in cbs if c not in cb_ok or not (t.get("callback_fns") or {}).get(c)]
         in_graph = bool(cbs and (mplan and mplan["mode"] == "graph"))
         if unsupported or in_graph:
             what_ = cbs if in_graph else unsupported
-            soften(f"{tid}: task callbacks or hooks {what_} were not converted (on_skipped_callback, pre_execute and post_execute have no Dagster equivalent; the callbacks that are converted need the asset form)", tid)
+            soften(f"{tid}: task callbacks or hooks {what_} were not converted (on_skipped_callback, a pre_execute / post_execute that is a method override of a custom operator class is not copied; the callbacks that are converted need the asset form)", tid)
             if CAVEATS != "off" and in_graph:
                 t["callback_fns"] = {}
         if t.get("execution_timeout_s") and ty not in BASH | BASH_DEC:
@@ -2156,6 +2221,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
 
     keyparts: dict[str, list[str]] = {}
     rt_outlets: dict[str, list[str]] = {}                    # task -> the key of the dynamically partitioned asset it records partitions of
+    shared_outlets: dict[str, list[str]] = {}                # task -> the key it shares with another DAG's producer: its own asset is `<key>/by_<dag>`, and each run also records a materialization of the shared key
     for t in real:
         keyparts[t["task_id"]] = key_from_asset(t["outlets"][0]) if t["outlets"] else [safe(dag_id)] + [safe(p) for p in t["task_id"].split(".")]
         if rt_producer and t["outlets"] and "/".join(keyparts[t["task_id"]]) in RUNTIME_PARTS:     # the step is its own asset; the partitioned asset it feeds is separate
@@ -2165,8 +2231,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         if k in produced and produced[k] != dag_id:
             if CAVEATS == "off":
                 raise Defer(f"{t['task_id']}: asset key {k} is already produced by DAG {produced[k]} (one producer per asset)")
+            shared_outlets[t["task_id"]] = list(keyparts[t["task_id"]])
             keyparts[t["task_id"]] = [*keyparts[t["task_id"]], "by_" + safe(dag_id)]      # a second producer gets its own asset under the first one's key
-            caveats.append({"task": t["task_id"], "kind": "degraded", "reason": f"the asset {k} is also produced by DAG {produced[k]}; Dagster allows one producer per asset, so this DAG's output is {k}/by_{safe(dag_id)}"})
+            caveats.append({"task": t["task_id"], "kind": "degraded", "reason": f"the asset {k} is also produced by DAG {produced[k]}; Dagster allows one producer per asset, so this DAG's output is {k}/by_{safe(dag_id)}; "
+                            f"each run of this task also records a materialization of {k}, so what depends on {k} (automation, lineage freshness) sees this DAG's updates too"})
             k = "/".join(keyparts[t["task_id"]])
     # Several tasks naming the same outlet: if they form a strict chain, the LAST one produces the asset and the earlier ones
     # become ordinary step assets. Unordered writers need an owner decision (Dagster allows one producer per asset).
@@ -2216,6 +2284,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         consumed |= xcom_refs(t.get("op_args")) | xcom_refs(t.get("op_kwargs")) | xcom_refs(t["template_fields"])
     if pplan and pplan.get("producer"):
         consumed.add(pplan["producer"])                       # the producer returns the list the fan-out reads
+    consumed |= {tid_ for (d_, tid_) in XDAG_TARGETS if d_ == dag_id}          # another DAG reads this task's return value
     own_keys = {"/".join(v) for v in keyparts.values()}
     external: set[tuple[str, ...]] = set()
     resources: set[str] = set()
@@ -2264,6 +2333,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     raise Defer(str(e)) from e
                 isolation[tid] = iso
                 resolved[tid] = (code, sup, meta)
+            elif ty in BASH and bash_callable(t):                           # bash_command=fn(context, jinja_env): the function is copied and called in the step to compute the command
+                code, sup = resolve_callable(bash_callable(t), shims_used, meta, context_arg=True)
+                resolved[tid] = (code, sup, meta)
+                ctx_tasks.add(tid)
             elif ty in PY_TASKS | BASH_DEC | BRANCH | SHORT | SENSOR_CALL:
                 code, sup = resolve_callable(t.get("callable"), shims_used, meta)
                 resolved[tid] = (code, sup, meta)
@@ -2346,7 +2419,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     for t in real:
         for kind, fns in (t.get("callback_fns") or {}).items():
             for k, info in enumerate(fns):
-                fn_name = f"_af_cb_{safe(t['task_id'])}_{kind[3:-9]}_{k}"
+                fn_name = f"_af_cb_{safe(t['task_id'])}_{kind if kind in HOOK_KINDS else kind[3:-9]}_{k}"
                 if copy_callback(info, fn_name, t["task_id"], kind):
                     cb_code.setdefault(t["task_id"], []).append((kind, fn_name))
     for kind, fns in (dag.get("callback_fns") or {}).items():
@@ -2537,6 +2610,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 GROUP_ITEM[0] = "gitem"
             fname = safe("op_" + tid)
             deco = [f"name={safe(dag_id) + '__' + safe(tid)!r}"]
+            if tid in per_run_limits:
+                deco.append(f"tags={{'airflow/task': {dag_id + '.' + tid!r}}}")
             if t["retries"]:                                            # declared even when a failure guard (fail_aware) raises the RetryRequested itself: the policy then states the same limit and delay
                 deco.append(f"retry_policy=dg.RetryPolicy(max_retries={t['retries']}, delay={retry_delay_s(t)}{', backoff=dg.Backoff.EXPONENTIAL' if t.get('retry_exponential_backoff') else ''})")
             if t["pool"]:
@@ -2844,6 +2919,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 why = "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
             elif t["outlets"] or t["inlets"]:
                 why = "its output is persisted under an asset key (outlets or inlets)"
+            elif (dag["dag_id"], tid) in XDAG_TARGETS:
+                why = "another DAG reads its return value (xcom_pull with dag_id), so it keeps its own asset"
             elif ty not in foldable | BASH or t.get("_caveat") or t.get("is_mapped"):
                 why = f"{tname(t)} is an external or special step (storage, warehouse, sensor, trigger, branch, mapped, stub), kept as its own asset"
             elif len(cons[tid]) != 1:
@@ -2929,14 +3006,25 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         if pplan and pplan["kind"] == "xcom" and tid in pplan["args"]:
             data.add(pplan["producer"])                       # the mapped task finds its item in the producer's list
         ctxn = "ctx" if tid in ctx_tasks else None
+        xpulls: dict[tuple[str, str], list[str]] = {}         # another DAG's task whose return value this one pulls: the step reads that asset's latest stored value through the IO manager
+        if ctxn and not (pplan or ppart):
+            for x_ in [x for tt_ in [t, *[tasks[f] for f in chain_]] for x in xdag_pulls(tt_, dag_id)]:
+                if x_ in XDAG_TARGETS and TASK_KEYS[x_] != keyparts[tid]:
+                    xpulls.setdefault(x_, TASK_KEYS[x_])
         ctx_line = (f"    ctx = af_context(context, {dag_id!r}, {tid!r}, {({**dag_params, **(t.get('params') or {})})!r}, "
                     "{" + ", ".join(f"{u!r}: {params[u]}" for u in ordered if u in data) + "}"
-                    + (", keys=" + repr({u: keyparts[u] for u in ti_inputs[tid]}) if ti_inputs.get(tid) else "") + ")\n") if ctxn else ""
+                    + (", keys=" + repr({u: keyparts[u] for u in ti_inputs[tid]}) if ti_inputs.get(tid) else "")
+                    + (", xdag=" + repr(xpulls) if xpulls else "") + ")\n") if ctxn else ""
         args = ["    context: dg.AssetExecutionContext"] + [f"    {params[u]}" for u in ordered if u in data]
         deco = [f"key={keyparts[tid]!r}", f"group_name={safe(dag_id)!r}"]
+        if tid in per_run_limits:
+            deco.append(f"op_tags={{'airflow/task': {dag_id + '.' + tid!r}}}")
         if data:
             deco.append("ins={" + ", ".join(f"{params[u]!r}: dg.AssetIn(key={keyparts[u]!r})" for u in ordered if u in data) + "}")
         deps = [keyparts[u] for u in ups if u not in data]
+        for x_ in xpulls:
+            if x_[0] in ALL_DAG_IDS and "/".join(TASK_KEYS[x_]) not in own_keys:
+                external.add(tuple(TASK_KEYS[x_]))
         for inl in t["inlets"]:
             k = key_from_asset(inl)
             if k == keyparts[tid]:
@@ -2951,6 +3039,9 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 if "/".join(k) not in own_keys:
                     external.add(tuple(k))
                 deps.append(k)
+        deps += [k_ for k_ in xpulls.values() if k_ not in deps]            # the producing DAG's asset: a dependency (lineage), read through the IO manager
+        if xpulls:
+            deco.append("required_resource_keys={'io_manager'}")
         if deps:
             deco.append("deps=[" + ", ".join(f"dg.AssetKey({d!r})" for d in deps) + "]")
         if ppart and ppart.get("via"):
@@ -2977,16 +3068,30 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         ret_none = tid not in consumed and not (RETURN_ALL and ty in PY_TASKS | BASH | BASH_DEC)
         if ty in BASH | BASH_DEC and t.get("do_xcom_push") is False:
             ret_none = True                                   # Airflow pushes nothing, so a downstream pull gets None
+        if any(k_ == "post_execute" for k_, _ in cb_code.get(tid, [])) and ty in BASH | BASH_DEC | PY_TASKS:
+            ret_none = False                                  # post_execute receives the task's return value
         if ty in BASH:
             cmd = (t.get("template_files") or {}).get("bash_command") or t["template_fields"].get("bash_command")
-            if not isinstance(cmd, str):
+            callable_cmd = bool(bash_callable(t) and not isinstance(cmd, str))
+            if not isinstance(cmd, str) and not callable_cmd:
                 raise Defer(f"{tid}: bash_command is not a string")
             env = t["template_fields"].get("env")
             env_expr = expr(env, params, ctxn) if env else "None"
-            body = (ctx_line + f"    {'' if ret_none else 'return '}run_shell(context, {expr(cmd, params, ctxn)}, env={env_expr}, "
+            if callable_cmd:
+                fcode, fsup, _ = resolved[tid]
+                for sline in fsup:
+                    support.setdefault(sline, len(support))
+                fpy = "_af_cmd_" + safe(tid)
+                cmd_pre = re.sub(r"^(async\s+)?def\s+\w+", lambda mm: f"def {fpy}", fcode, count=1) + "\n\n\n"
+                cmd_line = f"    _cmd = af_bash_command(ctx, {fpy})\n"
+                cmd_expr = "_cmd"
+            else:
+                cmd_pre = cmd_line = ""
+                cmd_expr = expr(cmd, params, ctxn)
+            body = (ctx_line + cmd_line + f"    {'' if ret_none else 'return '}run_shell(context, {cmd_expr}, env={env_expr}, "
                     f"cwd={expr(t['template_fields'].get('cwd'), params, ctxn)}, timeout={t.get('execution_timeout_s')!r}{', xcom_json=True' if AF_MAJOR >= 3 else ''}{skx(t)})")
             deco.append("kinds={'shell'}")
-            pre = ""
+            pre = cmd_pre
         elif ty in TRIGGER:
             conf = t["template_fields"].get("conf")
             if isinstance(conf, dict) and "repr" in conf and CAVEATS != "off":      # a callable or object: the run is launched without it
@@ -3142,6 +3247,16 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             if execs:                                           # on_execute_callback: called at the start of every attempt, before the task's own code
                 adapters += f"def {ad}_execute(context):\n{ctx_new}{state_line('running')}" + "".join(f"    {fn}(ctx)\n" for fn in execs) + "\n\n"
                 body = f"    {ad}_execute(context)\n" + body
+            pres_ = [fn for kind, fn in cb_code[tid] if kind == "pre_execute"]
+            posts_ = [fn for kind, fn in cb_code[tid] if kind == "post_execute"]
+            if pres_ or posts_:                                 # pre_execute(context) runs before the task body and post_execute(context, result) after it, with the body's return value (as Airflow does);
+                # outlet_events set in a hook are flushed to the asset's materialization metadata
+                inner_ = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
+                body = (f"    _hctx = af_context(context, {dag_id!r}, {tid!r}, {({**dag_params, **(t.get('params') or {})})!r}, {{}})\n"
+                        + "".join(f"    af_hook(_hctx, {fn}, 'pre_execute')\n" for fn in pres_)
+                        + f"    def _run():\n{inner_}\n    _result = _run()\n"
+                        + "".join(f"    af_hook(_hctx, {fn}, 'post_execute', {'_result if _result is not None else \'\'' if ty in BASH else '_result'})\n" for fn in posts_)
+                        + "    return _result")
             if fails or retries_cb:
                 adapters += f"def {ad}_failure(context, exc):\n{ctx_new}    ctx['exception'] = exc\n"
                 if fails:
@@ -3178,6 +3293,11 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         if tid in dop_tasks:
             body = "    af_depends_on_past(context)\n" + body
         body = sla_wrap(body, t, "/".join(keyparts[tid]))
+        if tid in shared_outlets and not (pplan or ppart):
+            inner_ = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
+            body = (f"    def _run():\n{inner_}\n    _result = _run()\n"
+                    f"    context.log_event(dg.AssetMaterialization(asset_key=dg.AssetKey({shared_outlets[tid]!r}), metadata={{'airflow_dag': {dag_id!r}, 'airflow_task': {tid!r}, 'written_by_asset': {'/'.join(keyparts[tid])!r}}}))\n"
+                    "    return _result")
         if tid in rt_outlets:
             inner_ = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
             body = f"    def _run():\n{inner_}\n    _result = _run()\n    af_runtime_partition_tag(context, {rt_outlets[tid]!r})\n    return _result"
@@ -3223,7 +3343,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
 
     blocks.extend(check_blocks)
     keys = [keyparts[t["task_id"]] for t in real] + ([[safe(dag_id), "run_check"]] if graph_outs else []) + cosmos_keys
-    imports = (["import itertools"] if gplan else []) + ["import dagster as dg"] + (["from dagster_community_components import on_hooks"] if any(k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) else []) \
+    imports = (["import itertools"] if gplan else []) + ["import dagster as dg"] + (["from dagster_community_components import on_hooks"] if any(k not in HOOK_KINDS and k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) else []) \
         + (["from dagster_community_components import PartitionWindowSensorComponent"] if ppart and ppart.get("via") else []) + ["", "from ..runtime import *  # noqa: F401,F403"]
     mod = [f'"""Converted from Airflow DAG `{dag_id}` ({dag["file"]}) by convert_ir.py.', "", note, '"""', *imports, ""]
     if support:
@@ -3268,8 +3388,23 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()):
         notes.append("ObjectStoragePath became a pathlib.Path (file://) or a universal_pathlib UPath (s3://, gs://, ...): install universal-pathlib and the fsspec backend; a connection id in the URI "
                      "reads AIRFLOW_CONN_<ID> and fails loudly if it is not set. A file:// path is the absolute path seen when the IR was extracted: point it where the data lives")
+    if shims_used & {"AwsBaseHook", "AwsGenericHook"}:
+        notes.append("callables use AwsBaseHook / AwsGenericHook through a boto3 shim: the AIRFLOW_CONN_<CONN_ID> connection (login, password, extra region_name / endpoint_url / aws_session_token) becomes the boto3 session, "
+                     "and an undefined connection id means boto3's default credential chain, as in Airflow; assume-role connections raise")
+    if "HttpHook" in shims_used:
+        notes.append("callables use HttpHook through a requests shim reading the AIRFLOW_CONN_<CONN_ID> connection (host, schema, port, login, password, extra headers)")
     if "S3Hook" in shims_used:
         notes.append("callables use S3Hook through a compatibility shim (default AWS credentials; the connection id is not applied)")
+    if elided_dop:
+        notes.append(f"depends_on_past on the empty task(s) {', '.join(elided_dop)} is not modelled: they run nothing (their instance cannot fail), so the wait on the previous run's instance has nothing to guard")
+    if max_failed and tt["kind"] == "manual" and not (triggers or continuous or rt_producer or ppart):
+        notes.append(f"max_consecutive_failed_dag_runs={max_failed} has no effect here: the DAG has no schedule, and Airflow's auto-pause only stops runs the scheduler creates (a manual trigger still runs)")
+        max_failed_done = True
+    if continuous:
+        notes.append("ContinuousTimetable became a sensor that requests a run of this job whenever none is in progress (it ticks every 10 s, so a new run starts within that interval of the last one ending); "
+                     "turn the sensor on to start the loop")
+    if triggers and not (ppart and ppart.get("via")):
+        mod += [f"af_triggers({dag_id!r}, {{{', '.join(f'{ref_!r}: {key_from_asset(ref_)!r}' for ref_ in triggers)}}})", ""]
     if notes:
         mod[1:1] = ["", *[f"NOTE: {n}" for n in notes]]
     out = "\n".join(mod) + "\n\n" + "\n\n".join(blocks) + "\n"
@@ -3279,9 +3414,11 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     cosmos_retries = max((c["retries"] for c in cosmos_clusters), default=0)       # the dbt component has no retry-policy field: Cosmos task retries become run retries
     job_tags = {**({"airflow/dag_id": dag_id} if max_runs else {}), **({"dagster/max_runtime": str(run_timeout)} if run_timeout else {}),
                 **({"dagster/max_retries": str(cosmos_retries)} if cosmos_retries else {})}
+    exec_cfg: dict[str, Any] = {**({"max_concurrent": max_tasks} if max_tasks else {}),
+                                **({"tag_concurrency_limits": [{"key": "airflow/task", "value": f"{dag_id}.{k_}", "limit": n_} for k_, n_ in per_run_limits.items()]} if per_run_limits else {})}
     out += (f"\n{safe(dag_id)}_job = dg.define_asset_job({safe(dag_id)!r}, selection=[dg.AssetKey(k) for k in {job_keys!r}]{pd_arg}"
             + (f", tags={job_tags!r}" if job_tags else "")
-            + (f", executor_def=dg.multiprocess_executor.configured({{'max_concurrent': {max_tasks}}})" if max_tasks else "") + ")\n")
+            + (f", executor_def=dg.multiprocess_executor.configured({exec_cfg!r})" if exec_cfg else "") + ")\n")
     for kind_ in dict.fromkeys(k_ for k_, _ in dag_cb):             # DAG-level callbacks: a run-status sensor on this DAG's job (needs the sensor daemon), one per kind, calling every function of that kind
         status_ = "SUCCESS" if kind_ == "on_success_callback" else "FAILURE"
         nm_ = f"{safe(dag_id)}_{kind_}"
@@ -3312,13 +3449,22 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 f"execution_timezone={ppart['info']['tz']!r})\n"
                 f"def {safe(dag_id)}_schedule(context):\n"
                 f"    return dg.RunRequest(partition_key={part_var}.get_partition_key_for_timestamp(context.scheduled_execution_time.timestamp()))\n")
-    elif tt["kind"] in ("cron_trigger", "cron_data_interval") and uses_ctx:
+    elif continuous:
+        out += (f"\n\n@dg.sensor(name={safe(dag_id) + '_continuous'!r}, job={safe(dag_id)}_job, minimum_interval_seconds=10)\n"
+                f"def {safe(dag_id)}_continuous(context):\n    return af_continuous(context, {safe(dag_id)!r})\n")
+    elif tt["kind"] in ("cron_trigger", "cron_data_interval") and (uses_ctx or max_failed):
+        if max_failed:
+            caveats.append({"task": "", "kind": "degraded", "reason": f"max_consecutive_failed_dag_runs={max_failed}: Airflow auto-pauses the DAG after {max_failed} consecutive failed runs until a person unpauses it; here the schedule "
+                            f"skips its ticks while the job's last {max_failed} finished runs all failed, and resumes once one run (a manual launch, say) succeeds"})
+            max_failed_done = True
         sem = "data_interval" if tt["kind"] == "cron_data_interval" else "trigger"
         out += (f"\n{safe(dag_id)}_schedule = airflow_schedule({safe(dag_id) + '_schedule'!r}, {safe(dag_id)}_job, "
-                f"{tt['cron']!r}, {tz_name(tt['timezone'])!r}, {sem!r})\n")
+                f"{tt['cron']!r}, {tz_name(tt['timezone'])!r}, {sem!r}" + (f", max_failed={max_failed}" if max_failed else "") + ")\n")
     elif tt["kind"] in ("cron_trigger", "cron_data_interval"):
         out += (f"\n{safe(dag_id)}_schedule = dg.ScheduleDefinition(name={safe(dag_id) + '_schedule'!r}, job={safe(dag_id)}_job, "
                 f"cron_schedule={tt['cron']!r}, execution_timezone={tz_name(tt['timezone'])!r})\n")
+    if max_failed and not max_failed_done:
+        caveats.append({"task": "", "kind": "degraded", "reason": "max_consecutive_failed_dag_runs (auto-pause after failures) is not mapped for this kind of schedule"})
     for k in own_keys | {"/".join(x) for x in cosmos_keys}:
         produced[k] = dag_id
     ext_ops = SENSORS | TRIGGER | ISOLATED | ISOLATED_BRANCH | PROV | S3_OPS | SNOWFLAKE_OPS | COSMOS_STEP
@@ -3345,7 +3491,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"),
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
                  "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})),
-                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if uses_ctx and tt["kind"] == "cron_data_interval" else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({"dagster-community-components"} if any(k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
+                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if uses_ctx and tt["kind"] == "cron_data_interval" else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({"dagster-community-components"} if any(k not in HOOK_KINDS and k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
                  "cosmos": cosmos_out, "cosmos_steps": cosmos_steps, "cosmos_files": cosmos_files,
                  "isolated": {k_: {"kind": v_["kind"], "requirements": v_["requirements"], **({"python_env": v_["spec"].get("python_env"), "python": v_["spec"].get("python")} if v_["spec"] and v_["spec"]["kind"] == "external" else {}),
                                    **({"script": v_["script"][0]} if v_["script"] else {})} for k_, v_ in isolation.items()},
@@ -3397,10 +3543,12 @@ def run_shell(context: dg.AssetExecutionContext, command: str, env: Optional[dic
     return last
 
 
+import collections.abc as _abc
 import contextvars
 import datetime as _dt
 import inspect
 import json
+import logging
 import re
 import types
 
@@ -3416,6 +3564,7 @@ class _TaskInstance:
         self._dg_run_id = run_id                             # Dagster's run id (event lookups); `run_id` is replaced by the Airflow-style id in af_context
         self._ctx, self._keys = context, keys or {}
         self._rv = _MISSING
+        self._xdag = {}                                      # {(dag id, task id): asset key path}: other converted DAGs' return values this step may pull (see af_context)
         self.state = "running"                               # a callback adapter sets it ('running', 'success', 'failed', 'up_for_retry') before calling the callback
         self.map_index = -1                                  # Airflow's value for a task that is not mapped; a mapped op sets its index (see af_context)
 
@@ -3438,6 +3587,9 @@ class _TaskInstance:
             # another DAG's value, or a PRIOR run's: in Dagster that is the latest materialization of the asset that task became. A value pushed under a key is metadata on it;
             # the DAG's own return value cannot be read this way (load that asset as an input instead), so it stays loud.
             ids = [task_ids] if isinstance(task_ids, str) else list(task_ids)
+            if key == "return_value" and dag_id not in (None, self.dag_id) and all((dag_id, i) in self._xdag for i in ids):
+                vals = [self._pull_asset_value(self._xdag[(dag_id, i)], dag_id, i) for i in ids]      # the other DAG's asset: the value its latest run returned
+                return vals[0] if isinstance(task_ids, str) else _pulled(vals)
             if key == "return_value":
                 raise NotImplementedError("xcom_pull of another DAG's (or a prior run's) return value: declare that asset as an input (deps / AssetIn) or use context.instance to load it; only values pushed under a key (asset metadata) are mirrored")
             vals = [self._pull_latest(dag_id or self.dag_id, i, key, default) for i in ids]
@@ -3452,6 +3604,16 @@ class _TaskInstance:
                 self._warn(i)
             vals.append(self._up.get(i, default))
         return vals[0] if isinstance(task_ids, str) else _pulled(vals)
+
+    def _pull_asset_value(self, key, dag_id, task_id):
+        """The value of another converted DAG's task: its asset's latest materialization, loaded through the IO manager that stored it (a missing one fails, naming the asset)."""
+        ak = dg.AssetKey(key)
+        rec = self._ctx.instance.get_latest_materialization_event(ak)
+        if rec is None:
+            raise dg.Failure(description=f"xcom_pull(dag_id={dag_id!r}, task_ids={task_id!r}): the asset {ak.to_user_string()} that task became has never been materialized, so there is no return value "
+                                         "to read (Airflow would return None). Materialize it first, or make this DAG depend on it.")
+        out = dg.build_output_context(step_key=rec.step_key or "xdag", name="result", asset_key=ak, run_id=rec.run_id)
+        return self._ctx.resources.io_manager.load_input(dg.build_input_context(asset_key=ak, upstream_output=out))
 
     def _pull_latest(self, dag_id, task_id, key, default):
         """the metadata `key` on the latest materialization (any run) of the asset (dag_id, task_id) became (default key path: [dag_id, task_id]); None when it was never materialized, as Airflow returns None."""
@@ -3652,7 +3814,53 @@ class _TaskShim:
         return content
 
 
-def af_context(context, dag_id, task_id, params, upstream, keys=None):
+_AF_LOG: contextvars.ContextVar = contextvars.ContextVar("airflow_task_log", default=None)
+
+
+class _TaskLogHandler(logging.Handler):
+    """Airflow's `airflow.task` logger is the task log; here it is the step's Dagster log (the step that called af_context last in this thread)."""
+
+    def emit(self, record):
+        log = _AF_LOG.get()
+        if log is not None:
+            try:
+                log.log(record.levelno, record.getMessage())
+            except Exception:                            # noqa: BLE001  the step that set this log has ended (its instance is gone): drop the line
+                _AF_LOG.set(None)
+
+
+def _route_task_logger(context):
+    lg = logging.getLogger("airflow.task")
+    if not any(isinstance(h, _TaskLogHandler) for h in lg.handlers):
+        lg.addHandler(_TaskLogHandler())
+        lg.setLevel(logging.INFO)                        # Airflow's task logger logs INFO and up
+    _AF_LOG.set(getattr(context, "log", None))
+
+
+def _prev_success(context, run):
+    """The previous successful run of this job, as Airflow's prev_*_success context members: the data interval it covered and when it started and ended (None when there was none)."""
+    out = {}
+    try:
+        inst = context.instance
+        rec = inst.get_run_record_by_id(run.run_id)
+        prev = inst.get_run_records(dg.RunsFilter(job_name=run.job_name, statuses=[dg.DagsterRunStatus.SUCCESS], created_before=rec.create_timestamp), limit=1)
+        if prev:
+            p, tags = prev[0], dict(prev[0].dagster_run.tags or {})
+            utc = _dt.timezone.utc
+            lo = _dt.datetime.fromisoformat(tags["airflow/logical_date"]) if tags.get("airflow/logical_date") else p.create_timestamp
+            hi = _dt.datetime.fromisoformat(tags["airflow/data_interval_end"]) if tags.get("airflow/data_interval_end") else lo
+            out = {"start": _iso(lo.astimezone(utc)), "end": _iso(hi.astimezone(utc)),
+                   "started": _iso(p.start_time and _dt.datetime.fromtimestamp(p.start_time, tz=utc)), "ended": _iso(p.end_time and _dt.datetime.fromtimestamp(p.end_time, tz=utc))}
+    except Exception:                                    # noqa: BLE001  no instance or run record (a bare context)
+        pass
+    return out
+
+
+class _Context(dict):
+    """Airflow's task `Context` is a mapping, not a dict; the same here (it is a dict underneath, so `**context` and `context['ti']` work, and a call trace can tell it from a plain dict)."""
+
+
+def af_context(context, dag_id, task_id, params, upstream, keys=None, xdag=None):
     """Rebuild the Airflow task context from the Dagster run. The logical date comes from run tags that airflow_schedule sets;
     a run without them (a manual run) uses the current time, as Airflow does for a manual trigger. ds is the UTC date of the
     logical date."""
@@ -3684,9 +3892,22 @@ def af_context(context, dag_id, task_id, params, upstream, keys=None):
     nxt = _dt.datetime.fromisoformat(tags["airflow/next_logical_date"]).astimezone(utc) if tags.get("airflow/next_logical_date") else (de if de != ld else ld)
     prv = _dt.datetime.fromisoformat(tags["airflow/prev_logical_date"]).astimezone(utc) if tags.get("airflow/prev_logical_date") else None
     one = _dt.timedelta(days=1)
+    ra = _dt.datetime.fromisoformat(tags["airflow/run_after"]).astimezone(utc) if tags.get("airflow/run_after") else de      # when the run became due: the tick of a schedule, the end of the window of a partition, the moment of a manual run (= its logical date)
+    if window is not None and not tags.get("airflow/run_after"):
+        ra = max(window.end.astimezone(utc), ld)
+    prev_ok = _prev_success(context, run)
     conf = json.loads(tags.get("airflow/conf", "{}"))
     run_id = run.run_id if run is not None else context.run_id        # context.run_id is deprecated in current Dagster
+    started = None
+    try:
+        started = context.instance.get_run_record_by_id(run.run_id).create_timestamp
+    except Exception:                                    # noqa: BLE001
+        pass
+    started = (started or _dt.datetime.now(utc)).astimezone(utc)
+    run_type = "scheduled" if tags.get("airflow/logical_date") else ("asset_triggered" if "dagster/from_automation_condition" in tags else "manual")
+    _route_task_logger(context)
     ti = _TaskInstance(dag_id, task_id, run_id, getattr(context, "retry_number", 0) + 1, upstream, context, keys)
+    ti._xdag = xdag or {}
     af_run_id = tags.get("airflow/run_id") or f"{'scheduled' if tags.get('airflow/logical_date') else 'manual'}__{ld.isoformat()}"      # Airflow's `<run type>__<logical date>`; Dagster's own id stays the key for event lookups
     ti.run_id = af_run_id
     try:                                                 # a dynamically mapped op: the mapping key is `i<index>` (see the fan-out op), which is Airflow's map_index
@@ -3704,19 +3925,23 @@ def af_context(context, dag_id, task_id, params, upstream, keys=None):
         pass
     if pkey is None:
         pkey = tags.get("airflow/partition_key")           # a run launched for a partition key the producer records itself
-    return {"ds": ds, "ds_nodash": ds.replace("-", ""), "ts": ld.isoformat(), "ts_nodash": ld.strftime("%Y%m%dT%H%M%S"),
+    return _Context({"ds": ds, "ds_nodash": ds.replace("-", ""), "ts": ld.isoformat(), "ts_nodash": ld.strftime("%Y%m%dT%H%M%S"),
             "logical_date": _iso(ld), "execution_date": _iso(ld), "data_interval_start": _iso(ld), "data_interval_end": _iso(de),
             "run_id": af_run_id, "params": {k: v for k, v in dict(params or {}).items() if k != "__macros__"}, "conf": conf, **dict((params or {}).get("__macros__") or {}),
             "next_execution_date": _iso(nxt), "next_ds": nxt.strftime("%Y-%m-%d"), "next_ds_nodash": nxt.strftime("%Y%m%d"),
             "prev_execution_date": _iso(prv), "prev_ds": prv.strftime("%Y-%m-%d") if prv else None, "prev_ds_nodash": prv.strftime("%Y%m%d") if prv else None,
             "tomorrow_ds": (ld + one).strftime("%Y-%m-%d"), "tomorrow_ds_nodash": (ld + one).strftime("%Y%m%d"),
             "yesterday_ds": (ld - one).strftime("%Y-%m-%d"), "yesterday_ds_nodash": (ld - one).strftime("%Y%m%d"),
-            "ts_nodash_with_tz": ld.strftime("%Y%m%dT%H%M%S%z"), "task_instance_key_str": f"{dag_id}__{task_id}__{ld.strftime('%Y%m%d')}", "prev_data_interval_start_success": None, "prev_data_interval_end_success": None,
+            "ts_nodash_with_tz": ld.strftime("%Y%m%dT%H%M%S%z"), "task_instance_key_str": f"{dag_id}__{task_id}__{ld.strftime('%Y%m%d')}", "prev_data_interval_start_success": prev_ok.get("start"), "prev_data_interval_end_success": prev_ok.get("end"),
+            "prev_start_date_success": prev_ok.get("started"), "prev_end_date_success": prev_ok.get("ended"),
             "dag": types.SimpleNamespace(dag_id=dag_id), "task": _TaskShim(task_id, dag_id, params), "test_mode": False, "ti": ti, "task_instance": ti,
-            "dag_run": types.SimpleNamespace(state="running", run_id=af_run_id, conf=conf, logical_date=ld, execution_date=ld, dag_id=dag_id, partition_key=pkey, partition_date=pdate),
+            "dag_run": types.SimpleNamespace(state="running", run_id=af_run_id, conf=conf, logical_date=ld, execution_date=ld, dag_id=dag_id, partition_key=pkey, partition_date=pdate,
+                                             run_after=_iso(ra), data_interval_start=_iso(ld), data_interval_end=_iso(de), start_date=_iso(started), end_date=None, queued_at=_iso(started), clear_number=0,
+                                             run_type=run_type, external_trigger=run_type == "manual"),
             "partition_key": pkey, "outlet_events": _OutletEvents(context), "inlet_events": _InletEvents(context),
+            "triggering_asset_events": (_te := _TriggeringEvents(context, dag_id)), "triggering_dataset_events": _te,
             "task_state_store": _TaskStateStore(dag_id, task_id, run_id, ti.map_index), "asset_state_store": _AssetStateStore(),
-            "var": _VarNamespace(), "conn": _ConnNamespace()}
+            "var": _VarNamespace(), "conn": _ConnNamespace()})
 
 
 def call_with_context(fn, args, kwargs, ctx):
@@ -3756,6 +3981,7 @@ def call_with_context(fn, args, kwargs, ctx):
         return result
     finally:
         _AF_CTX.reset(token)
+        _AF_LOG.set(None)                                # the step's log is not the task logger's target any more
 
 
 def get_current_context():
@@ -3843,7 +4069,22 @@ def render(ctx, text):
     return env.from_string(text).render(**{"var": _VarNamespace(), **ctx}, macros=macros)
 
 
-def airflow_schedule(name, job, cron, tz, semantics):
+def af_continuous(context, job_name):
+    """ContinuousTimetable: a new run as soon as the last one ends. Requests a run of the job when none is queued or in progress, otherwise skips the tick."""
+    active = context.instance.get_runs(dg.RunsFilter(job_name=job_name, statuses=[dg.DagsterRunStatus.QUEUED, dg.DagsterRunStatus.NOT_STARTED, dg.DagsterRunStatus.STARTING,
+                                                                                  dg.DagsterRunStatus.STARTED, dg.DagsterRunStatus.CANCELING]), limit=1)
+    if active:
+        return dg.SkipReason(f"run {active[0].run_id[:8]} of {job_name} is still in progress")
+    return dg.RunRequest(tags={"airflow/run_after": _dt.datetime.now(_dt.timezone.utc).isoformat()})
+
+
+def af_paused_by_failures(instance, job_name, limit):
+    """max_consecutive_failed_dag_runs: True when the job's last `limit` finished runs all failed."""
+    done = instance.get_runs(dg.RunsFilter(job_name=job_name, statuses=[dg.DagsterRunStatus.SUCCESS, dg.DagsterRunStatus.FAILURE, dg.DagsterRunStatus.CANCELED]), limit=limit)
+    return len(done) == limit and all(r.status == dg.DagsterRunStatus.FAILURE for r in done)
+
+
+def airflow_schedule(name, job, cron, tz, semantics, max_failed=0):
     """A cron schedule whose runs carry the Airflow logical date as tags. semantics: "trigger" (Airflow 3: logical date = the tick)
     or "data_interval" (Airflow 2: the run covers the interval that ended at the tick, so the logical date is the previous tick)."""
     if semantics == "data_interval":
@@ -3858,10 +4099,12 @@ def airflow_schedule(name, job, cron, tz, semantics):
         croniter = None                         # only the next/prev macros need it outside data-interval schedules
 
     def execution_fn(ctx):
+        if max_failed and af_paused_by_failures(ctx.instance, job.name, max_failed):
+            return dg.SkipReason(f"paused: the last {max_failed} runs of {job.name} all failed (max_consecutive_failed_dag_runs); a successful run resumes the schedule")
         tick = ctx.scheduled_execution_time
         logical = croniter(cron, tick).get_prev(_dt.datetime) if semantics == "data_interval" else tick
         utc = _dt.timezone.utc
-        tags = {"airflow/logical_date": logical.astimezone(utc).isoformat(), "airflow/data_interval_end": tick.astimezone(utc).isoformat()}
+        tags = {"airflow/logical_date": logical.astimezone(utc).isoformat(), "airflow/data_interval_end": tick.astimezone(utc).isoformat(), "airflow/run_after": tick.astimezone(utc).isoformat()}
         if croniter is not None:                # the schedule's previous and next logical dates (the prev_ds / next_ds macros)
             tags["airflow/prev_logical_date"] = croniter(cron, logical).get_prev(_dt.datetime).astimezone(utc).isoformat()
             tags["airflow/next_logical_date"] = (tick if semantics == "data_interval" else croniter(cron, tick).get_next(_dt.datetime)).astimezone(utc).isoformat()
@@ -4897,8 +5140,61 @@ def af_runtime_partition_tag(context, key):
 class _InletEvent:
     def __init__(self, record):
         self.timestamp = record.timestamp
+        self.run_id = record.run_id
         mat = record.asset_materialization
         self.extra = {k: getattr(v, "value", v) for k, v in (mat.metadata if mat else {}).items()}
+
+
+_AF_TRIGGERS = {}
+
+
+def af_triggers(dag_id, refs):
+    """Registered by a converted DAG module that an asset update triggers: {Airflow asset reference: Dagster asset key path}."""
+    _AF_TRIGGERS[dag_id] = refs
+
+
+class _TriggeringEvents(_abc.Mapping):
+    """`triggering_asset_events` / `triggering_dataset_events`: {asset reference: [events that triggered this run]}, empty for a run nothing triggered (a manual run), as in Airflow.
+    A run Dagster's automation launched (tag dagster/from_automation_condition) gets, for each triggering asset, its materializations since the last earlier run of the same job
+    started (all of them when there was none) and before this run was created; each event has `.extra` (the materialization metadata), `.timestamp` and `.run_id` (the Dagster run that
+    materialized it; Airflow's `source_dag_run` is not recorded)."""
+
+    def __init__(self, context, dag_id):
+        self._ctx, self._dag_id, self._data = context, dag_id, None
+
+    def _load(self):
+        if self._data is not None:
+            return self._data
+        self._data = {}
+        refs = _AF_TRIGGERS.get(self._dag_id) or {}
+        run = getattr(self._ctx, "run", None)
+        if not refs or "dagster/from_automation_condition" not in dict(getattr(run, "tags", None) or {}):
+            return self._data
+        instance = self._ctx.instance
+        upper = lower = None
+        try:
+            rec = instance.get_run_record_by_id(run.run_id)
+            upper = rec.create_timestamp.timestamp()
+            earlier = instance.get_run_records(dg.RunsFilter(job_name=run.job_name, created_before=rec.create_timestamp), limit=1)
+            lower = earlier[0].create_timestamp.timestamp() if earlier else None
+        except Exception:                                    # noqa: BLE001  no run record (a bare context)
+            pass
+        for ref, key in refs.items():
+            records = instance.get_event_records(dg.EventRecordsFilter(event_type=dg.DagsterEventType.ASSET_MATERIALIZATION, asset_key=dg.AssetKey(key)), limit=200, ascending=False)
+            events = [_InletEvent(r) for r in reversed(list(records)) if (lower is None or r.timestamp > lower) and (upper is None or r.timestamp <= upper)]
+            if events:
+                self._data[ref] = events
+        return self._data
+
+    def __getitem__(self, ref):
+        data = self._load()
+        return data[getattr(ref, "uri", None) or getattr(ref, "name", None) or ref]
+
+    def __iter__(self):
+        return iter(self._load())
+
+    def __len__(self):
+        return len(self._load())
 
 
 class _InletEvents:
@@ -5073,6 +5369,31 @@ RUNTIME += IS.RUNTIME
 DOP_GUARD = PE.status("depends_on_past", "STEP_FAILURE") == "VERIFIED"      # emitted only while the library still says VERIFIED; otherwise the old degraded caveat
 RUNTIME += ("\n\n" + PE.pull("depends_on_past", ["_latest_id", "previous_run_failed"]) if DOP_GUARD else "\n\nprevious_run_failed = None") + '''
 
+def af_bash_command(ctx, fn):
+    """`bash_command=fn`: Airflow calls fn(context=, jinja_env=) when it renders the task's fields and runs what it returns (a string; the result is not rendered again)."""
+    import jinja2
+    from jinja2.sandbox import SandboxedEnvironment
+    token = _AF_CTX.set(ctx)
+    try:
+        out = fn(context=ctx, jinja_env=SandboxedEnvironment(undefined=jinja2.StrictUndefined, extensions=["jinja2.ext.do"]))
+    finally:
+        _AF_CTX.reset(token)
+    if not isinstance(out, str):
+        raise TypeError(f"the bash_command function {fn.__name__} returned {type(out).__name__}, not a command string (Airflow fails the task the same way)")
+    return out
+
+
+def af_hook(ctx, fn, kind, *result):
+    """An operator's pre_execute(context) / post_execute(context, result): called with the rebuilt task context; outlet_events set inside are written as metadata on the asset."""
+    token = _AF_CTX.set(ctx)
+    try:
+        fn(ctx, *result)
+    finally:
+        _AF_CTX.reset(token)
+    if "outlet_events" in ctx:
+        ctx["outlet_events"].flush()
+
+
 def af_depends_on_past(context):
     """depends_on_past=True: Airflow waits for the previous run's instance of this task; here the step fails when its previous run failed (waits become fails)."""
     if previous_run_failed(context):
@@ -5121,10 +5442,12 @@ def main(argv: list[str] | None = None) -> int:
     DATASET_KEYS = a.dataset_keys
     CATCHUP = a.catchup
     ir = json.loads(a.ir.read_text())
+    ir["dags"] = sorted(ir["dags"], key=lambda d: (d["dag_id"], str(d.get("file"))))        # the IR's DAG order must not change the output (producer collisions, file layout)
     PARTITION_START_SET = a.partition_start
     globals()["PARTITION_START"] = PARTITION_START_SET
     build_partition_catalog(ir)
     build_task_catalog(ir)
+    build_xdag_targets(ir)
     global ALL_DAG_IDS, TASK_TYPES
     ALL_DAG_IDS = {d["dag_id"] for d in ir["dags"]}
     TASK_TYPES = {(d["dag_id"], t["task_id"]): t["type"] for d in ir["dags"] for t in d["tasks"]}
