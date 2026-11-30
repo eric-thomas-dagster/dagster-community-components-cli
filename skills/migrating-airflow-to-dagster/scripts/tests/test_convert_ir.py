@@ -126,7 +126,7 @@ def test_s3_operators_map_to_runtime_helpers():
     (lambda d: d["tasks"][0].update(max_active_tis_per_dag=1, pool="p"), "together with a named pool"),
     (lambda d: d["tasks"][0].update(max_active_tis_per_dagrun=1), "max_active_tis_per_dagrun"),
     (lambda d: d["tasks"][0].update(template_fields={"bash_command": "echo {{ macros.nope(ds) }}"}), "macros"),
-    (lambda d: d["tasks"][0].update(type="PythonOperator", execution_timeout_s=30.0), "execution_timeout on a non-shell task"),
+    (lambda d: d["tasks"][0].update(type="S3ListOperator", execution_timeout_s=30.0), "execution_timeout on a non-shell task"),
 ])
 # updated: the template-variable case now uses conn (var.value.x is supported by the runtime since the macros/var fix)
 def test_unsupported_constructs_defer_the_whole_dag_with_a_reason(mut, why):

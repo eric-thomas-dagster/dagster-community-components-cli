@@ -37,7 +37,9 @@ def _jsonable(v: Any, depth: int = 0) -> Any:
         return v
     if depth > 4:
         return {"repr": repr(v)[:200]}
-    if isinstance(v, (list, tuple, set)):
+    if isinstance(v, (set, frozenset)):                       # iteration order depends on the process (hash seed): sorted by the JSON text of each member, so two extractions agree
+        return sorted((_jsonable(x, depth + 1) for x in v), key=lambda x: json.dumps(x, sort_keys=True, default=str))
+    if isinstance(v, (list, tuple)):
         return [_jsonable(x, depth + 1) for x in v]
     if isinstance(v, dict):
         return {str(k): _jsonable(x, depth + 1) for k, x in v.items()}
@@ -182,6 +184,30 @@ def _asset_tree(cond: Any) -> Any:
     return {"op": "and" if ("All" in name or "And" in name) else "or", "items": [_asset_tree(o) for o in objs]}
 
 
+def _asset_watchers(cond: Any) -> dict[str, list[dict[str, Any]]]:
+    """Airflow 3 `Asset(..., watchers=[AssetWatcher(name=, trigger=)])` among the leaves of a schedule condition: {asset ref: [{name, trigger: {class, kwargs}}]}. The trigger is read through its
+    own `serialize()` (class path and keyword arguments), so the converter sees exactly what the triggerer would run."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    objs = getattr(cond, "objects", None)
+    if objs is not None:
+        for o in objs:
+            out.update(_asset_watchers(o))
+        return out
+    ws = getattr(cond, "watchers", None)
+    if not ws:
+        return out
+    ref = str(getattr(cond, "uri", None) or getattr(cond, "name", None) or cond)
+    for w in ws:
+        trig = getattr(w, "trigger", None)
+        try:
+            cls_path, kwargs = trig.serialize()
+        except Exception as e:                                  # noqa: BLE001
+            out.setdefault(ref, []).append({"name": getattr(w, "name", None), "trigger": {"class": type(trig).__name__, "error": f"{type(e).__name__}: {e}"}})
+            continue
+        out.setdefault(ref, []).append({"name": getattr(w, "name", None), "trigger": {"class": cls_path, "kwargs": _jsonable(kwargs)}})
+    return out
+
+
 def _timetable(dag: Any) -> dict[str, Any]:
     tt = getattr(dag, "timetable", None)
     cls = type(tt).__name__ if tt is not None else "None"
@@ -201,6 +227,9 @@ def _timetable(dag: Any) -> dict[str, Any]:
     if cond is not None:
         out["assets"], out["asset_logic"] = _asset_leaves(cond)
         out["asset_tree"] = _asset_tree(cond)
+        watchers = _asset_watchers(cond)
+        if watchers:
+            out["watchers"] = watchers
     else:                                                   # Airflow 2.4 to 2.8: a plain list of datasets, all required
         listed = getattr(tt, "datasets", None) or getattr(dag, "dataset_triggers", None)
         if listed is not None and hasattr(listed, "objects"):               # 2.9: a DatasetAll / DatasetAny condition
@@ -339,7 +368,7 @@ def _class_info(cls: type) -> dict[str, Any] | None:
     mro = [c.__name__ for c in cls.__mro__[1:] if c is not object]          # the base classes, nearest first: a subclass that adds no behaviour is the stock operator it extends
     try:
         return {"name": cls.__name__, "module": cls.__module__, "file": inspect.getsourcefile(cls), "source": textwrap.dedent(inspect.getsource(cls)),
-                "template_fields": list(getattr(cls, "template_fields", ()) or ()), "mro": mro}
+                "template_fields": sorted(getattr(cls, "template_fields", ()) or ()), "mro": mro}
     except (OSError, TypeError) as e:
         return {"name": cls.__name__, "module": cls.__module__, "source_error": repr(e)[:120], "mro": mro}
 
@@ -359,9 +388,43 @@ def _sensor_ir(task: Any) -> dict[str, Any] | None:
            "soft_fail": bool(getattr(task, "soft_fail", False)), "exponential_backoff": bool(getattr(task, "exponential_backoff", False)),
            "silent_fail": bool(getattr(task, "silent_fail", False)), "never_fail": bool(getattr(task, "never_fail", False))}
     td = getattr(task, "target_datetime", None)
+    if td is None and type(getattr(task, "target_time", None)).__name__ == "time":          # Airflow 2: a naive time of day in the DAG's timezone
+        import datetime as _d
+        expr0 = _clock_target_expr(task)
+        if expr0 is not None:
+            td = _d.datetime.combine(_d.date.today(), task.target_time)
     if td is not None:
-        out["target_datetime"] = td.replace(year=2000, month=1, day=1).isoformat()        # a TimeSensor's target is built from today's date: only the wall-clock time is meaningful, and the date would make two extractions differ
+        expr = _clock_target_expr(task)
+        if expr is not None:                                  # the source computes the target from the clock (`now() + 1h`): Airflow fixes it when the DAG file is parsed. Recorded as an offset from that moment,
+            import datetime as _d                              # rounded to a minute, so two extractions give the same IR; the value itself is a wall-clock reading and is not kept
+            now = _d.datetime.now(td.tzinfo) if td.tzinfo else _d.datetime.now()
+            out["target_datetime"] = "2000-01-01T00:00:00+00:00"
+            out["target_clock"] = {"offset_seconds": int(round((td - now).total_seconds() / 60.0)) * 60, "expr": expr}
+        else:
+            out["target_datetime"] = td.replace(year=2000, month=1, day=1).isoformat()        # a TimeSensor's target is built from today's date: only the wall-clock time is meaningful, and the date would make two extractions differ
     return out
+
+
+def _clock_target_expr(task: Any) -> str | None:
+    """The source text of a TimeSensor's `target_time` when it reads the clock (`now`, `utcnow`, `today`), else None (a literal time, or a source that cannot be found)."""
+    import ast
+    import re as _re
+    try:
+        path = getattr(getattr(task, "dag", None), "fileloc", None) or getattr(task, "file_path", None)
+        tree = ast.parse(Path(path).read_text())
+    except (OSError, SyntaxError, TypeError, ValueError):
+        return None
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in ("TimeSensor", "TimeSensorAsync")]
+    for c in calls:
+        kws = {k.arg: k.value for k in c.keywords}
+        tid = kws.get("task_id")
+        if (isinstance(tid, ast.Constant) and tid.value != task.task_id) or (tid is not None and not isinstance(tid, ast.Constant) and len(calls) > 1):
+            continue
+        val = kws.get("target_time") or kws.get("target_datetime") or (c.args[0] if c.args else None)
+        text = ast.unparse(val) if val is not None else ""
+        if _re.search(r"\b(now|utcnow|today)\b", text):
+            return text
+    return None
 
 
 def _loop_ir(task: Any) -> dict[str, Any] | None:
@@ -585,7 +648,7 @@ def _task_ir(task: Any) -> dict[str, Any]:
         "params": _task_params(task),
         "mapped_group": _mapped_group(task),
     }
-    for f in getattr(task, "template_fields", ()) or ():
+    for f in sorted(getattr(task, "template_fields", ()) or ()):         # a set on some operators (hash-seed order): sorted, so the IR bytes do not depend on the process
         if hasattr(task, f):
             t["template_fields"][f] = _jsonable(getattr(task, f, None))
     # constructor arguments (many are not template fields, e.g. a Snowflake operator's stage and table)
@@ -596,6 +659,11 @@ def _task_ir(task: Any) -> dict[str, Any]:
                 if base.__name__ in _ISOLATED_BASES:
                     own |= set(inspect.signature(base.__init__).parameters) - _BASE_PARAMS - {"self", "args", "kwargs", "python_callable"}
         t["args"] = {n: _jsonable(getattr(task, n)) for n in sorted(own) if hasattr(task, n) and not callable(getattr(task, n, None))}
+        tc_ = (t.get("sensor") or {}).get("target_clock")
+        if tc_:                                              # the target time read from the clock: the argument is the source expression, not the reading
+            for n_ in ("target_time", "target_datetime"):
+                if n_ in t["args"]:
+                    t["args"][n_] = {"clock": tc_["expr"]}
         if t["operator_class"]:                              # a user-defined operator whose own __init__ names a parameter that the instance keeps under another name (`deferrable=` stored as `_defer`) or that Airflow's
             given = getattr(task, "_BaseOperator__init_kwargs", None) or {}          # BaseOperator also has: the class reads it, so the value the DAG passed is kept
             explicit = set(inspect.signature(type(task).__init__).parameters) - {"self", "args", "kwargs", "task_id", "dag", "task_group"}

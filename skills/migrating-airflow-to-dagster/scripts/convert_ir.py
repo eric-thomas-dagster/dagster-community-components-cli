@@ -82,7 +82,8 @@ SHIM_IMPORTS = {(m, "WeekDay") for m in ("airflow.providers.standard.utils.weekd
                 ("airflow.operators.python", "get_current_context"), ("airflow.sdk", "get_current_context"),
                 ("airflow.providers.amazon.aws.hooks.s3", "S3Hook"), ("airflow.hooks.base", "BaseHook"), ("airflow.providers.amazon.aws.hooks.base_aws", "AwsBaseHook"), ("airflow.providers.amazon.aws.hooks.base_aws", "AwsGenericHook"),
                 ("airflow.providers.http.hooks.http", "HttpHook"), ("airflow.hooks.http_hook", "HttpHook"), ("airflow.hooks.base_hook", "BaseHook"), ("airflow.sdk", "BaseHook"),
-                ("airflow.exceptions", "AirflowNotFoundException"), ("airflow.sdk.exceptions", "AirflowNotFoundException")} | \
+                ("airflow.exceptions", "AirflowNotFoundException"), ("airflow.sdk.exceptions", "AirflowNotFoundException"),
+                ("airflow.exceptions", "AirflowTaskTimeout"), ("airflow.sdk.exceptions", "AirflowTaskTimeout")} | \
     {(m, "Connection") for m in ("airflow.models", "airflow.models.connection", "airflow.sdk", "airflow.sdk.definitions.connection")} | \
     {(m, "ObjectStoragePath") for m in ("airflow.io.path", "airflow.sdk", "airflow.sdk.io", "airflow.sdk.io.path")} | \
     {(m, "BaseNotifier") for m in ("airflow.notifications.basenotifier", "airflow.sdk.bases.notifier", "airflow.sdk")} | \
@@ -445,6 +446,16 @@ def resolve_operator_class(info: dict[str, Any] | None, shims: set[str] | None =
     return body_src, [needed[k] for k in sorted(needed)]
 
 
+def _strip_asset_watchers(node: ast.AST) -> str | None:
+    """`name = Asset(..., watchers=[...])` (or Dataset): the same assignment without `watchers`, or None when the node is not that."""
+    val = getattr(node, "value", None)
+    if not (isinstance(node, ast.Assign) and isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id in ("Asset", "Dataset")
+            and any(k.arg == "watchers" for k in val.keywords)):
+        return None
+    val.keywords = [k for k in val.keywords if k.arg != "watchers"]
+    return ast.unparse(node)
+
+
 def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None, meta: dict[str, Any] | None = None,
                      context_arg: bool = False) -> tuple[str, list[str]]:
     """(function source without decorators, support blocks in source order). Raises Defer with the reason.
@@ -553,6 +564,11 @@ def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None,
             if re.fullmatch(r"\s*\w+\s*=\s*\w+\.getLogger\(\s*['\"]airflow\.task['\"]\s*\)\s*", idx.seg(node)):     # `t_log = logging.getLogger("airflow.task")`: only a logger name, no Airflow code
                 needed[node.lineno] = idx.seg(node)
                 need(_loads(node), name)
+                continue
+            watch_stripped = _strip_asset_watchers(node)
+            if watch_stripped is not None:                       # `Asset(..., watchers=[AssetWatcher(...)])`: the watchers belong to the schedule (a sensor), the callable only needs the asset
+                needed[node.lineno] = watch_stripped
+                need(_loads(ast.parse(watch_stripped)), name)
                 continue
             if mentions_airflow(idx.seg(node)):
                 raise Defer(f"{name!r} (used by the callable) depends on Airflow")
@@ -749,7 +765,8 @@ def expr(v: Any, params: dict[str, str], ctx: str | None = None) -> str:
                 return f"Dataset({a_['uri']!r}, {expr(a_.get('extra'), params, ctx)})"
             return f"Asset(name={a_.get('name')!r}, uri={a_.get('uri')!r}, extra={expr(a_.get('extra'), params, ctx)})"
         if "repr" in v:
-            raise Defer(f"argument {v['repr'][:60]!r} cannot be serialised")
+            hint = " (an IR extracted before pass 5 holds Dataset / Asset / ObjectStoragePath arguments as reprs: re-extract it with the current extractor)" if re.match(r"(Dataset|Asset|ObjectStoragePath)\(|<.*ObjectStoragePath", v["repr"]) else ""
+            raise Defer(f"argument {v['repr'][:60]!r} cannot be serialised{hint}")
         if "seconds" in v:
             return repr(v["seconds"])
         return "{" + ", ".join(f"{k!r}: {expr(x, params, ctx)}" for k, x in v.items()) + "}"
@@ -1656,8 +1673,8 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
                 import datetime as _d
                 import zoneinfo
                 tzn = summary.get("timezone") or "UTC"
-                if not sn.get("target_datetime"):
-                    return None
+                if not sn.get("target_datetime") or sn.get("target_clock"):
+                    return None                                  # a target computed from the clock at parse time is not a time of day
                 at = _d.datetime.fromisoformat(sn["target_datetime"]).astimezone(zoneinfo.ZoneInfo(tzn)).time()
                 if at.second or at.microsecond:
                     return None                                  # time_of_day has minute precision
@@ -2137,8 +2154,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             soften(f"{tid}: task callbacks or hooks {what_} were not converted (on_skipped_callback, a pre_execute / post_execute that is a method override of a custom operator class is not copied; the callbacks that are converted need the asset form)", tid)
             if CAVEATS != "off" and in_graph:
                 t["callback_fns"] = {}
-        if t.get("execution_timeout_s") and ty not in BASH | BASH_DEC:
-            soften(f"{tid}: execution_timeout on a non-shell task is not enforced (a Python callable cannot be interrupted safely)", tid)
+        if t.get("execution_timeout_s") and ty not in BASH | BASH_DEC | PY_TASKS | BRANCH | SHORT:
+            soften(f"{tid}: execution_timeout on a non-shell task is not enforced (only Python tasks, bash tasks and the container and pod operators enforce it)", tid)
         if len(t["outlets"]) > 1:
             reasons.append(f"{tid}: {len(t['outlets'])} outlets")
         h_ = P.handler_for(t)
@@ -2165,6 +2182,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 reasons.append(f"{tid}: FileSensor with the connection {(t.get('args') or {}).get('fs_conn_id')!r} (its base path is not available)")
             if ty == "TimeSensor" and not sn.get("target_datetime"):
                 reasons.append(f"{tid}: TimeSensor target time not found")
+            if ty == "TimeSensor" and sn.get("target_clock"):
+                soften(f"{tid}: target_time is computed from the clock in the DAG file ({sn['target_clock']['expr']}): Airflow fixes it when the file is parsed; here it is fixed when the converted module is imported, offset {sn['target_clock']['offset_seconds']} s from that moment (the extraction-time reading is not kept, so two extractions give the same IR)", tid)
             if ty == "TimeDeltaSensor" and "delta" not in (t.get("args") or {}):
                 reasons.append(f"{tid}: TimeDeltaSensor delta not found")
             if sn.get("soft_fail") and not (mplan and mplan["mode"] == "graph"):
@@ -2332,6 +2351,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 except ValueError as e:
                     raise Defer(str(e)) from e
                 isolation[tid] = iso
+                if t.get("execution_timeout_s") and iso.get("spec") is not None:
+                    soften(f"{tid}: execution_timeout on a task run in another interpreter (Pipes) is not enforced: the parent step waits for the child process", tid)
                 resolved[tid] = (code, sup, meta)
             elif ty in BASH and bash_callable(t):                           # bash_command=fn(context, jinja_env): the function is copied and called in the step to compute the command
                 code, sup = resolve_callable(bash_callable(t), shims_used, meta, context_arg=True)
@@ -2491,8 +2512,12 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         elif ty == "TimeSensor":
             import datetime as _d
             import zoneinfo
-            target = _d.datetime.fromisoformat(sn["target_datetime"]).astimezone(zoneinfo.ZoneInfo(tzn)).time().isoformat()
-            setup = f"    target = time_sensor_target({target!r}, {tzn!r})\n"
+            if sn.get("target_clock"):                                    # the source computes the target from the clock: fixed once, when this module is imported (Airflow: when the DAG file is parsed)
+                support.setdefault(f"_AF_TARGET_{safe(tid)} = af_utcnow() + af_timedelta(seconds={sn['target_clock']['offset_seconds']!r})      # source: {sn['target_clock']['expr']}", len(support))
+                setup = f"    target = _AF_TARGET_{safe(tid)}\n"
+            else:
+                target = _d.datetime.fromisoformat(sn["target_datetime"]).astimezone(zoneinfo.ZoneInfo(tzn)).time().isoformat()
+                setup = f"    target = time_sensor_target({target!r}, {tzn!r})\n"
             check = "af_utcnow() > target"
         else:                                                          # TimeDeltaSensor
             d = a.get("delta")
@@ -2652,6 +2677,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     ops.append(re.sub(r"^(async\s+)?def\s+\w+", lambda mm: f"{mm.group(1) or ''}def {pyname}", code, count=1) + "\n")
                     if meta.get("async"):
                         ops.append(f"{pyname} = af_sync({pyname})\n")
+                    if t.get("execution_timeout_s") and ty in PY_TASKS | BRANCH | SHORT:
+                        ops.append(f"{pyname} = af_timeout({pyname}, {t['execution_timeout_s']!r}, {tid!r})\n")
                     for run_, cond_ in meta.get("conds") or []:
                         ops.append(f"{pyname} = af_run_if({pyname}, {cond_}, run={run_!r})\n")
                     if iso and iso["env_vars"]:
@@ -3132,6 +3159,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 code = re.sub(r"^(async\s+)?def\s+\w+", lambda mm: f"{mm.group(1) or ''}def {pyname}", code, count=1)
                 if meta.get("async"):
                     code += f"\n\n\n{pyname} = af_sync({pyname})"
+                if t.get("execution_timeout_s") and ty in PY_TASKS | BRANCH | SHORT:
+                    code += f"\n\n\n{pyname} = af_timeout({pyname}, {t['execution_timeout_s']!r}, {tid!r})"
                 if iso and iso["env_vars"]:
                     code += f"\n\n\n{pyname} = af_with_env({pyname}, {iso['env_vars']!r})"
             arg_caveat = ""
@@ -3403,6 +3432,19 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     if continuous:
         notes.append("ContinuousTimetable became a sensor that requests a run of this job whenever none is in progress (it ticks every 10 s, so a new run starts within that interval of the last one ending); "
                      "turn the sensor on to start the loop")
+    for ref_, ws_ in (tt.get("watchers") or {}).items():                # asset watchers: which ones become a sensor (emitted below) and which stay a caveat
+        for w_ in ws_:
+            tr_ = w_.get("trigger") or {}
+            kw_ = tr_.get("kwargs") or {}
+            if str(tr_.get("class", "")).endswith("AwaitMessageTrigger") and ref_ in triggers and not tr_.get("error"):
+                nm_ = f"{safe(dag_id)}_{safe(w_.get('name') or 'watcher')}"
+                notes.append(f"asset watcher {w_.get('name')!r} on {ref_!r} (Kafka topics {kw_.get('topics')}) became the sensor {nm_}: it consumes the topics with confluent-kafka (connection {kw_.get('kafka_config_id') or 'kafka_default'} "
+                             "read from AIRFLOW_CONN_*, its extras are the consumer config), passes each message to apply_function and records an asset event per accepted message; the DAG's tasks run on that event. "
+                             "Preserved: topics, apply_function and its arguments, the connection's config, commit_offset. Not preserved: the triggerer's async loop, `poll_interval` below 5 s, and the event payload "
+                             "(an `AssetMaterialization` with topic, partition, offset and `str(payload)` as metadata; `triggering_asset_events` gives those)")
+            else:
+                caveats.append({"task": "", "kind": "degraded", "reason": f"asset watcher {w_.get('name')!r} on {ref_!r} uses the trigger {tr_.get('class')} ({tr_.get('error') or json.dumps(kw_, default=str)[:120]}), which has no "
+                                "sensor mapping here: nothing watches the source, so the DAG runs only when something else records an event on the asset (a Dagster sensor polling the same source, a manual materialization)"})
     if triggers and not (ppart and ppart.get("via")):
         mod += [f"af_triggers({dag_id!r}, {{{', '.join(f'{ref_!r}: {key_from_asset(ref_)!r}' for ref_ in triggers)}}})", ""]
     if notes:
@@ -3425,6 +3467,16 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         fns_ = [f_ for k_, f_ in dag_cb if k_ == kind_]
         out += (f"\n\n@dg.run_status_sensor(name={nm_!r}, run_status=dg.DagsterRunStatus.{status_}, monitored_jobs=[{safe(dag_id)}_job], default_status=dg.DefaultSensorStatus.RUNNING)\n"
                 f"def {nm_}(context):\n    af_dag_callbacks(context, {dag_id!r}, {('success' if status_ == 'SUCCESS' else 'failed')!r}, [{', '.join(fns_)}])\n")
+    for ref_, ws_ in (tt.get("watchers") or {}).items():                # asset watchers: a sensor that polls the watcher's trigger source and records the asset event
+        for w_ in ws_:
+            tr_ = w_.get("trigger") or {}
+            kw_ = tr_.get("kwargs") or {}
+            if str(tr_.get("class", "")).endswith("AwaitMessageTrigger") and ref_ in triggers and not tr_.get("error"):
+                nm_ = f"{safe(dag_id)}_{safe(w_.get('name') or 'watcher')}"
+                out += (f"\n\n@dg.sensor(name={nm_!r}, minimum_interval_seconds={max(int(kw_.get('poll_interval') or 5), 5)}, default_status=dg.DefaultSensorStatus.RUNNING)\n"
+                        f"def {nm_}(context):\n    return af_kafka_watcher(context, {nm_!r}, {key_from_asset(ref_)!r}, {kw_.get('topics')!r}, apply_function={kw_.get('apply_function')!r}, "
+                        f"apply_args={kw_.get('apply_function_args') or []!r}, apply_kwargs={kw_.get('apply_function_kwargs') or {}!r}, kafka_config_id={kw_.get('kafka_config_id') or 'kafka_default'!r}, "
+                        f"poll_timeout={kw_.get('poll_timeout') or 1!r}, commit_offset={kw_.get('commit_offset', True)!r})\n")
     if pplan and pplan["kind"] == "xcom":
         out += (f"\n{safe(dag_id)}_items_job = dg.define_asset_job({safe(dag_id) + '_items'!r}, selection=[dg.AssetKey(k) for k in {mapped_keys!r}], "
                 f"partitions_def={safe(dag_id)}_items)\n"
@@ -4078,6 +4130,47 @@ def af_continuous(context, job_name):
     return dg.RunRequest(tags={"airflow/run_after": _dt.datetime.now(_dt.timezone.utc).isoformat()})
 
 
+def af_kafka_watcher(context, name, asset_key, topics, apply_function=None, apply_args=(), apply_kwargs=None, kafka_config_id="kafka_default", poll_timeout=1, commit_offset=True,
+                     max_messages=100):
+    """An `AssetWatcher` on the Kafka provider's `AwaitMessageTrigger` (what `MessageQueueTrigger("kafka://...")` resolves to): consume the topics with confluent-kafka (the client the provider
+    uses, the connection's extras are the consumer config), pass each message to `apply_function` (a dotted path, imported now; no function: every message counts) and, for a truthy result,
+    record an asset event on the watched asset. The eager condition of the DAG's tasks then runs the DAG, one run per evaluation that saw events."""
+    import importlib
+    try:
+        from confluent_kafka import Consumer
+    except ImportError:
+        return dg.SkipReason("confluent-kafka is not installed (pip install confluent-kafka): the Kafka watcher cannot poll")
+    fn = None
+    if apply_function:
+        mod_, _, attr_ = str(apply_function).rpartition(".")
+        try:
+            fn = getattr(importlib.import_module(mod_), attr_)
+        except (ImportError, AttributeError) as e:
+            raise RuntimeError(f"the watcher's apply_function {apply_function!r} cannot be imported ({e}): put the module on the code location's path") from e
+    conf = dict(Connection.get(kafka_config_id).extra_dejson)
+    conf.setdefault("group.id", "dagster_" + name)
+    conf["enable.auto.commit"] = False
+    consumer = Consumer(conf)
+    events = []
+    try:
+        consumer.subscribe(list(topics))
+        msgs = consumer.consume(num_messages=max_messages, timeout=poll_timeout) or []
+        for m in msgs:
+            if m.error():
+                raise RuntimeError(f"Kafka error on {topics}: {m.error()}")
+            payload = fn(m, *(apply_args or ()), **(apply_kwargs or {})) if fn else m.value()
+            if payload:
+                events.append(dg.AssetMaterialization(asset_key=dg.AssetKey(asset_key), metadata={"topic": str(m.topic()), "partition": int(m.partition()), "offset": int(m.offset()),
+                                                                                                  "payload": str(payload)[:500]}))
+        if commit_offset and msgs:
+            consumer.commit(asynchronous=False)
+    finally:
+        consumer.close()
+    if not events:
+        return dg.SkipReason(f"no message on {list(topics)} that apply_function accepts")
+    return dg.SensorResult(asset_events=events)
+
+
 def af_paused_by_failures(instance, job_name, limit):
     """max_consecutive_failed_dag_runs: True when the job's last `limit` finished runs all failed."""
     done = instance.get_runs(dg.RunsFilter(job_name=job_name, statuses=[dg.DagsterRunStatus.SUCCESS, dg.DagsterRunStatus.FAILURE, dg.DagsterRunStatus.CANCELED]), limit=limit)
@@ -4401,6 +4494,10 @@ class AirflowException(Exception):
     """Stands in for Airflow's exception so converted callables that raise it need no Airflow import."""
 
 
+class AirflowTaskTimeout(AirflowException):
+    """Raised in a task that ran past its `execution_timeout` (Airflow's exception of the same name): the attempt fails and the retry policy applies."""
+
+
 class AirflowSkipException(AirflowException):
     """Raised by a task to skip itself: in the graph form the step becomes a skipped step."""
 
@@ -4503,6 +4600,22 @@ class BaseHook:
 class _FilePath(type(__import__("pathlib").Path())):
     """A local ObjectStoragePath. Airflow 2's (universal_pathlib 0.2) `rename` / `replace` read a RELATIVE target as a sibling (relative to the parent directory); Airflow 3's read it against the working directory, like pathlib."""
 
+    @property
+    def fs(self):                                            # ObjectStoragePath.fs: the fsspec filesystem (`conn.register_filesystem(path.fs)` in duckdb code)
+        try:
+            import fsspec
+        except ImportError as e:
+            raise ImportError("`.fs` on a local ObjectStoragePath needs `pip install fsspec`") from e
+        return fsspec.filesystem("file")
+
+    @property
+    def protocol(self):
+        return "file"
+
+    @property
+    def key(self):
+        return os.path.abspath(str(self)).lstrip("/")
+
     def rename(self, target):
         if AF_RT_MAJOR < 3 and isinstance(target, (str, os.PathLike)) and not os.path.isabs(target):
             target = self.parent / os.path.normpath(target)
@@ -4520,7 +4633,7 @@ def ObjectStoragePath(path, conn_id=None, **storage_options):
     connection the backend's default credentials apply, as in Airflow."""
     import pathlib
     from urllib.parse import urlsplit
-    text = str(path)
+    text = path.uri if isinstance(path, Asset) else str(path)         # Airflow 2.9+: an ObjectStoragePath built from a Dataset / Asset uses its URI
     parts = urlsplit(text)
     if not parts.scheme or parts.scheme == "file":
         # `file://include/bears` is the RELATIVE path include/bears (fsspec's local filesystem reads the host part as the first segment), resolved against the task's working directory
@@ -4739,6 +4852,47 @@ def af_snowflake_mapped(context, op_type, conn, overrides, f):
         return snowflake_run(context, conn, ov, [copy_into_sql(**kw)])
     sql = f.get("sql")
     return snowflake_run(context, conn, ov, [sql] if isinstance(sql, str) else list(sql or []), split=True)
+
+
+def af_timeout(fn, seconds, label=""):
+    """`execution_timeout` on a Python task, enforced in the step. In the main thread a SIGALRM interval timer raises AirflowTaskTimeout in the running code (it interrupts `time.sleep`, blocking
+    reads and ordinary Python); in any other thread (SIGALRM works only in the main thread) a watchdog thread raises it asynchronously in the step's thread, which takes effect the next time that
+    thread runs Python bytecode (a long C call such as a blocking socket read is not interrupted until it returns). The exception is a failed attempt, so the task's retries apply, as in Airflow."""
+    import functools
+    import signal
+    import threading
+
+    msg = f"Timeout of {seconds} s exceeded (execution_timeout{' of ' + label if label else ''})"
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        if hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread():
+            def _alarm(signum, frame):
+                raise AirflowTaskTimeout(msg)
+            old = signal.signal(signal.SIGALRM, _alarm)
+            signal.setitimer(signal.ITIMER_REAL, float(seconds))
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, old)
+        import ctypes
+        tid = threading.get_ident()
+        fired = []
+
+        def _fire():
+            fired.append(True)
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(tid), ctypes.py_object(AirflowTaskTimeout))
+        timer = threading.Timer(float(seconds), _fire)
+        timer.daemon = True
+        timer.start()
+        try:
+            return fn(*args, **kwargs)
+        except AirflowTaskTimeout as e:
+            raise AirflowTaskTimeout(msg) from e if not e.args else e
+        finally:
+            timer.cancel()
+    return run
 
 
 def af_sync(fn):
@@ -5188,7 +5342,7 @@ class _TriggeringEvents(_abc.Mapping):
 
     def __getitem__(self, ref):
         data = self._load()
-        return data[getattr(ref, "uri", None) or getattr(ref, "name", None) or ref]
+        return data.get(getattr(ref, "uri", None) or getattr(ref, "name", None) or ref, [])         # Airflow's accessor is a defaultdict(list): an asset with no event is an empty list
 
     def __iter__(self):
         return iter(self._load())
