@@ -209,6 +209,10 @@ def _used_in_return(v: str, ret: str | None) -> bool:
 AIRFLOW_ONLY_EXC: dict[str, set[str] | None] = {"AirflowTaskTimeout": {"TimeoutError"}, "AirflowSensorTimeout": {"TimeoutError"}, "AirflowException": None, "AirflowFailException": None}  # original's class -> builtin classes that stand for it (None: any)
 
 
+def _is_wild(v: Any) -> bool:
+    return isinstance(v, str) and v in WILD
+
+
 def _compat(a: tuple, b: tuple, lists: bool = False, ws: bool = False, positional: bool = False, ctx: dict[str, Any] | None = None, used: set[str] | None = None) -> bool:
     """two normalised events agree: the same arguments by name (an opaque value matches a plain one), the same return, the same exception class. `lists`: a tuple and a list with the same items agree.
     `ws`: values equal once runs of whitespace are collapsed (a multi-line string literal the converter re-indented when it copied the function one level out).
@@ -232,18 +236,34 @@ def _compat(a: tuple, b: tuple, lists: bool = False, ws: bool = False, positiona
     fold = (ctx or {}).get("fold_vals") or set()
     # the route's values in order against the original's; an original value the route does not take is accepted only when a route-only function returns it (folded into the body)
     skipped: list[Any] = []
+    extra_opaque: list[str] = []
+    injected: list[str] = []
+    rw = bool((ctx or {}).get("extra_return"))                                             # the rewrite route (the rules below are rewrite only)
     i = 0
     for k, v in ia:
+        if rw and i < len(ib) and _is_wild(ib[i][1]) and not _is_wild(v):                  # the route's leading parameter is an opaque object the original built itself (a client, a session): skip it to the route value that equals this one
+            j = next((j for j in range(i + 1, len(ib)) if not _is_wild(ib[j][1]) and _eqv(v, ib[j][1], lists, ws)), None)
+            if j is not None:
+                i = j
+                extra_opaque.append(k)
         if i < len(ib) and _eqv(v, ib[i][1], lists, ws):
             i += 1
         elif v not in TRIVIAL and (any(_eqv(v, f, lists, ws) for f in fold) or _used_in_return(v, b[1])):
             skipped.append(v)
+        elif rw and v in (None, "None") and any(isinstance(x, str) and x.startswith("<path ") for _, x in ia):   # a `None` parameter beside the injected path (`my_conn_id=None`): nothing the rewrite has to take
+            skipped.append(v)
+        elif rw and isinstance(v, str) and v.startswith("<path "):                          # an inlet / dataset path Airflow injected into the function: the rewrite reads the same path itself
+            skipped.append(v)
+            injected.append(v)
         else:
             return False
-    if i != len(ib):
+    leftover = i != len(ib)
+    if leftover and not (rw and (len(da) > len(ia) or extra_opaque)):                       # route arguments the original did not have: only where the original took the framework's context (the rewrite passes explicitly what the function read from it)
         return False
     ret_ok = _eqv(a[1], b[1], lists, ws)
-    gen = extra_ret = False
+    gen = extra_ret = to_exec = False
+    if not ret_ok and rw and a[1] not in TRIVIAL and b[1] in ("None", None) and a[1] in ((ctx or {}).get("ro_args") or set()):   # `@task.bash`: the original returns the command, the rewrite hands it to its own executor helper
+        ret_ok = to_exec = True
     if not ret_ok and (ctx or {}).get("extra_return") and a[1] in ("None", None) and b[1] not in ("None", None, GENERATOR):
         ret_ok = extra_ret = True
     if not ret_ok and b[1] == GENERATOR and a[1] != GENERATOR and (a[1] in ("None", None) or a[1] in ((ctx or {}).get("gen_ok") or set())):
@@ -261,6 +281,14 @@ def _compat(a: tuple, b: tuple, lists: bool = False, ws: bool = False, positiona
             used.add("generator")
         if extra_ret:
             used.add("extra-return")
+        if injected:
+            used.add("injected-path")
+        if leftover:
+            used.add("route-extra-args")
+        if extra_opaque:
+            used.add("opaque-leading")
+        if to_exec:
+            used.add("to-executor")
     return True
 
 
@@ -276,6 +304,10 @@ POSITIONAL_NOTES = {
     "params": "argument names are not compared for a rewrite or a renamed function: the VALUES are compared in positional order (Dagster passes an upstream value under the upstream asset's name)",
     "carrier": "an added or removed `context` / `*_context` / `kwargs` parameter is not an argument (Dagster passes `context` first; the framework's context is not a user value): dropped on both sides before the positional comparison",
     "fold-arg": "an argument value of the original that the route does not pass is either the return value of a route-only function the route calls itself (a value computed at parse time or in another task, folded into the function body) or a text constant that shows in what the route's function returns (a default folded into the body): not blamed; the rest of the call still has to match",
+    "injected-path": "REWRITE ONLY: an argument of the original that is a path Airflow injected (a Dataset / inlet / `ObjectStoragePath` parameter) is not passed by the rewrite, which reads the same path itself",
+    "route-extra-args": "REWRITE ONLY: the original's function took the framework's context; the rewrite passes explicit values (a task id, a client) where the function used to read them from it",
+    "opaque-leading": "REWRITE ONLY: the route's function has a leading opaque parameter (a client or session the original built inside the function); the values after it are compared",
+    "to-executor": "REWRITE ONLY: the original's function returned a command string (`@task.bash`) and the rewrite's function returns nothing because it hands the same string to its own executor helper",
     "extra-return": "REWRITE ONLY: the original's function returned None (no consumer can depend on the value) and the route's function returns a value (a Dagster asset carries its input or result so it can be materialised and loaded): the extra return value is not compared; arguments and the call count still are",
     "generator": "a route function that is a generator (a multi_asset: only the call is recorded, its yield is not) stands for an original that returned None, or whose return is the return of the route-only function named `<function>_...` (the decision split out of the generator)",
 }
@@ -476,6 +508,7 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
             hit = [n for n, evs in ro_ev.items() if fr and fr <= {e[1] for e in evs}]
             if len(hit) == 1:
                 folded[f] = hit[0]
+    ro_args = {str(v) for evs in ro_ev.values() for e in evs for v in json.loads(e[0]).values()}       # argument values the route-only functions were called with
     fold_vals = {e[1] for evs in ro_ev.values() for e in evs if e[1] not in TRIVIAL and e[1] != GENERATOR}
     notes: set[str] = set()
     diffs: list[dict[str, Any]] = []
@@ -542,7 +575,7 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
             compared_fn.append(fn)
             calls_compared += len(b1[fn])
             continue
-        ctx_ = {"fold_vals": fold_vals, "gen_ok": gen_ok.get(fn, set()), "extra_return": route_kind == "rewrite"}
+        ctx_ = {"fold_vals": fold_vals, "gen_ok": gen_ok.get(fn, set()), "extra_return": route_kind == "rewrite", "ro_args": ro_args}
         miss, extra = match_events(b1[fn], paired[fn], notes, ctx_)
         if (miss or extra) and route_kind == "rewrite":
             # REWRITE ONLY: the route function with the original's NAME is a thin wrapper (a Dagster asset `print_num()` that calls `print_num_impl(19)`), and the original's calls are the calls of ONE route-only function

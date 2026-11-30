@@ -232,3 +232,25 @@ def test_a_same_named_wrapper_does_not_hide_the_route_only_function_that_holds_t
     wrong = [call("print_num"), call("print_num_impl", {"num": "19"}), call("print_num_impl", {"num": "23"}), call("print_num_impl", {"num": "99"})]
     assert cc(base, wrong)["verdict"] == "differ"                                                    # a changed argument is still a difference
     assert cc(base, route, kind="converter")["verdict"] == "differ"                                  # rewrite route only
+
+
+def test_rewrite_only_rules_for_injected_paths_executor_helpers_opaque_leading_params_and_context_replaced_by_values():
+    # an inlet path Airflow injected into the function is not passed by the rewrite, which reads the path itself
+    base = [call("read", {"my_dataset": "<path include/a.txt>", "my_conn_id": "None"})]
+    d = cc(base, [call("read", {"context": "<obj>"})])
+    assert d["verdict"] == "match" and "injected" in rules(d)
+    assert cc(base, [call("read", {"context": "<obj>"})], kind="converter")["verdict"] == "differ"
+    assert cc([call("read", {"x": "5"})], [call("read", {"context": "<obj>"})])["verdict"] == "differ"          # a plain value that is simply missing is still a difference
+    # `@task.bash`: the original returns the command, the rewrite returns None and hands the string to its own helper
+    base = [call("hello", ret="'echo Hello!'")]
+    route = [call("hello"), call("_bash", {"cmd": "'echo Hello!'"})]
+    assert cc(base, route)["verdict"] == "match"
+    assert cc(base, [call("hello"), call("_bash", {"cmd": "'echo Bye!'"})])["verdict"] == "differ"             # the helper got another command
+    # a leading opaque parameter (a client the original built inside the function)
+    base = [call("upload", {"file_name": "7"})]
+    assert cc(base, [call("upload", {"client": "<obj>", "file_name": "7"})])["verdict"] == "match"
+    assert cc(base, [call("upload", {"client": "<obj>", "file_name": "0"})])["verdict"] == "differ"            # the value after it must equal
+    # the original read the task id from the framework's context; the rewrite passes it
+    base = [call("decide", {"context": "<obj>"}, ret="True")]
+    assert cc(base, [call("decide", {"task_id": "'x'"}, ret="True")])["verdict"] == "match"
+    assert cc([call("decide", {"a": "1"}, ret="True")], [call("decide", {"a": "1", "task_id": "'x'"}, ret="True")])["verdict"] == "differ"   # an extra argument where the original took no context
