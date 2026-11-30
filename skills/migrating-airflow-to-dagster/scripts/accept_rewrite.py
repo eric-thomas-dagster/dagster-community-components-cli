@@ -21,6 +21,9 @@ Gates (all must pass; a gate that cannot run FAILS, it is never skipped silently
   9. decision record       the header has a `Decision record:` section with `- <behaviour>: preserved | not preserved: <why>` for every behaviour the spec flags (skip/branch, trigger rules, retries, pools,
                            sensor modes, depends_on_past, failure semantics, mapped tasks); `not preserved` needs a reason. The declared losses are recorded in the gate result.
 
+ADVISORY output (never a failure, never changes a result or the exit code): a gate's result may carry `advice` lines, printed as `advice  <gate>: ...`: a lost ordering declared for a task with a trigger rule
+(points at rewrite-patterns/trigger_rules.py `all_done_tail`), and `calls` mismatches of user functions from the behaviour comparison (function, both counts).
+
 With `--manifest`, every unit of the DAG gets `route: rewrite` and the gate results. All gates passed: pending or deferred units are advanced with the evidence. Any gate failed: the units that are not
 already complete stay or become `deferred` with the failure, and the converter's output (if any) remains the fallback. A unit the converter already completed keeps `route: converter` and gets a
 `rewrite_attempt` note. Nothing is marked complete without the gates.
@@ -239,6 +242,35 @@ def g_tasks(spec: dict[str, Any], header: str, summary: dict[str, Any]) -> dict[
                 else f"missing from the header: {missing}; named without replaced/folded/dropped/merged: {nostatus}; asset not found among the loaded asset keys: {unresolved}")
 
 
+GATED_RULES = {"all_done", "all_failed", "one_failed", "one_success", "none_failed", "none_failed_min_one_success", "none_failed_or_skipped", "none_skipped", "always"}
+LOST_EDGE = re.compile(r"dependenc|ordering|\border\b|\bedges?\b|upstream|no longer wait|does not wait|not wait", re.I)
+
+
+def advice_trigger_rules(spec: dict[str, Any], header: str) -> list[str]:
+    """ADVICE only (never a failure): a decision-record line that declares a lost dependency or ordering while the spec has a task with a non-default trigger rule: the all_done tail keeps the edges."""
+    gated = sorted(f"{t['task_id']} ({t['trigger_rule']})" for t in spec.get("tasks") or [] if t.get("trigger_rule") in GATED_RULES)
+    if not gated:
+        return []
+    lost = sorted(b for b, v in RP.parse_record(header).items() if v["verdict"] in ("not preserved", "fallback") and LOST_EDGE.search(v["reason"]))
+    if not lost:
+        return []
+    return [f"the decision record declares a lost dependency or ordering ({', '.join(lost)}) and the DAG has tasks with a trigger rule other than all_success: {', '.join(gated[:6])}. "
+            "reference/rewrite-patterns/trigger_rules.py `all_done_tail` keeps the edges (a graph_asset join over every upstream, run whatever the upstream states); try it before declaring the ordering not preserved"]
+
+
+def advice_calls(dims: dict[str, Any]) -> list[str]:
+    """ADVICE only: the `calls` dimension of the behaviour comparison (user-function call counts and arguments), one line per function with both counts. It is read from the comparison result the task_states gate already computed."""
+    c = dims.get("calls") or {}
+    if c.get("verdict") != "differ":
+        return []
+    out = []
+    for d in (c.get("evidence") or {}).get("differences", []):
+        n_o = d.get("original_calls", d.get("original", d.get("calls_in_original")))
+        n_r = d.get("route_calls", d.get("route", 0 if d.get("difference") == "the route never called it" else None))
+        out.append(f"calls: `{d.get('function')}` was called {n_o} time(s) in Airflow and {n_r} time(s) in the rewrite ({d.get('difference')}); make its calls match (loops, overrides and mapped steps call the original function once per item or gate)")
+    return out
+
+
 def g_states(spec: dict[str, Any], project: Path, baseline: Path | None, source: Path | None, header: str) -> dict[str, Any]:
     if baseline is None or not (Path(baseline) / "airflow1.json").exists():
         return gate("task_states", True, "not run (no Airflow baseline for this DAG was given)")
@@ -265,13 +297,20 @@ def g_states(spec: dict[str, Any], project: Path, baseline: Path | None, source:
     n = dims.get("tasks", {}).get("compared", 0)
     nd = (dims.get("tasks", {}).get("evidence") or {}).get("nondeterministic_baseline") or {}
     note = (f"; {len(accepted)} folded not-taken task(s) accepted as a representation difference (declared)" if accepted and not problems else "") + (f"; {len(nd)} task(s) `nondeterministic: not compared` (the Airflow baseline's runs disagree on them)" if nd else "")
-    return gate("task_states", not problems, (f"{n} task(s) compared; outcome, failure behaviour and effects match Airflow" + note) if not problems else "; ".join(problems)[:900])
+    g = gate("task_states", not problems, (f"{n} task(s) compared; outcome, failure behaviour and effects match Airflow" + note) if not problems else "; ".join(problems)[:900])
+    advice = advice_calls(dims)
+    if advice:
+        g["advice"] = advice
+    return g
 
 
 def g_decision(spec: dict[str, Any], header: str) -> dict[str, Any]:
     ok, detail, declared = RP.check_record(spec, header)
     g = gate("decision_record", ok, detail)
     g["declared"] = declared
+    advice = advice_trigger_rules(spec, header)
+    if advice:
+        g["advice"] = advice
     return g
 
 
@@ -329,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
     out.write_text(json.dumps({"dag_id": spec["dag_id"], "module": a.module, "passed": all(r["passed"] for r in results), "gates": results}, indent=1) + "\n")
     for r in results:
         print(f"{'PASS' if r['passed'] else 'FAIL'}  {r['gate']}: {r['detail']}")
+        for adv in r.get("advice") or []:
+            print(f"advice  {r['gate']}: {adv}")          # never a failure: it does not change a gate's result or the exit code
     if a.manifest:
         m = json.loads(a.manifest.read_text())
         st = record(m, spec["dag_id"], results)

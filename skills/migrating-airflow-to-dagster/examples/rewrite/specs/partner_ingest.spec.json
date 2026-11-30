@@ -135,6 +135,7 @@
    "task_id": "publish"
   }
  ],
+ "mapped_groups": [],
  "must_preserve": [
   "the dependencies between tasks (what must finish before what), including trigger rules, which branch or skip decisions are taken, and the effects of the branch taken and none of the branch not taken",
   "each task's end state in Airflow (success, failed, skipped, upstream_failed): `skipped` is kept, or its loss is declared in the rewrite's decision record",
@@ -228,6 +229,7 @@
    "is_mapped": false,
    "is_setup": false,
    "is_teardown": false,
+   "mapped_group": null,
    "max_active_tis_per_dag": null,
    "op_args": [],
    "op_kwargs": {},
@@ -293,6 +295,7 @@
    "is_mapped": false,
    "is_setup": false,
    "is_teardown": false,
+   "mapped_group": null,
    "max_active_tis_per_dag": null,
    "op_args": [
     {
@@ -352,6 +355,7 @@
    "is_mapped": false,
    "is_setup": false,
    "is_teardown": false,
+   "mapped_group": null,
    "max_active_tis_per_dag": null,
    "op_args": [],
    "op_kwargs": {},
@@ -417,6 +421,7 @@
    "is_mapped": false,
    "is_setup": false,
    "is_teardown": false,
+   "mapped_group": null,
    "max_active_tis_per_dag": null,
    "op_args": [
     {
@@ -492,6 +497,7 @@
    "is_mapped": false,
    "is_setup": false,
    "is_teardown": false,
+   "mapped_group": null,
    "max_active_tis_per_dag": null,
    "op_args": [],
    "op_kwargs": {},

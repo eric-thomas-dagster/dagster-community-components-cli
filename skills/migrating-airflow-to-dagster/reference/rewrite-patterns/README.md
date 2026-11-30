@@ -72,7 +72,8 @@ matters, the alternative is a graph asset (`@dg.graph_asset`) with one op per st
 | ShortCircuitOperator, `@task.short_circuit` | `short_circuit.md`, `short_circuit.py` | an operator name containing `ShortCircuit` |
 | AirflowSkipException, exit code 99, `skip_on_exit_code` | `skip.md`, `skip.py` | `AirflowSkipException` or `skip_on_exit_code`/`99` in a callable or bash command |
 | trigger rules other than `all_success` | `trigger_rules.md`, `trigger_rules.py` | a task `trigger_rule` that is not `all_success`; setup/teardown tasks |
-| `expand`, `expand_kwargs`, `map` | `mapped_tasks.md`, `mapped_tasks.py` | `is_mapped` / `expand` on a task |
+| `expand`, `expand_kwargs`, `map`, mapped task groups | `mapped_tasks.md`, `mapped_tasks.py` | `is_mapped` / `expand` on a task; `.expand(` / `map_indexes=` in a callable; a dynamic-mapping tag |
+| mapped instances that skip (`AirflowSkipException` in a mapped task or `.map()` function) | `mapped_skip.md`, `mapped_skip.py` | a mapped task whose callable or expand-argument source has a skip signal |
 | sensors with `timeout`, `soft_fail`, `mode` | `sensors.md`, `sensors.py` | a task with `sensor` facts or an operator name containing `Sensor` |
 | `depends_on_past`, `wait_for_downstream` | `depends_on_past.md`, `depends_on_past.py` | `depends_on_past` on a task |
 | TriggerDagRunOperator, ExternalTaskSensor, asset-triggered schedule | `cross_dag.md`, `cross_dag.py` | an operator name with `TriggerDagRun` / `ExternalTask`, or `schedule.assets` |

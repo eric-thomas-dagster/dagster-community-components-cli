@@ -739,5 +739,5 @@ def test_mapped_task_group_maps_a_graph_over_the_items_one_step_per_task_per_ite
     m.ITEMS["groups"] = ["US", "CH"]
     r, mat, _ = run([m.mapped_group])
     st = steps(r)
-    assert r.success and r.asset_value(dg.AssetKey("mapped_group")) == ["extracted-CH", "extracted-US"]
+    assert r.success and r.asset_value(dg.AssetKey("mapped_group")) == ["extracted-US", "extracted-CH"]                         # item order, the pulled list of Airflow
     assert all(st[f"mapped_group.group_body.{t}[{k}]"] == "STEP_SUCCESS" for t in ("group_extract", "group_write") for k in ("us", "ch"))

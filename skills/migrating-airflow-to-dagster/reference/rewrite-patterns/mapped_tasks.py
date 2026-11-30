@@ -1,12 +1,4 @@
-"""Pattern: dynamic task mapping (`.expand(...)`).
-
-FALLBACK: a plain loop inside the asset that owns the mapped task: one pass per item, results collected into a list (what Airflow's XCom list of the mapped instances is). Retries apply to the
-asset, not to one item; say so. An EMPTY expansion: Airflow marks the mapped task `skipped` and its all_success downstream skipped; here the loop does nothing and returns [], so downstream
-code must handle [] (`if not items: return` to reproduce the skip).
-NATIVE (preferred): a graph asset with `DynamicOut(is_required=False)`, `.map` and `.collect` (below): one step per item, decided at run time, a retry per item. Verified: with ZERO items the dynamic output is
-not yielded, the steps below `.map()` / `.collect()` are SKIPPED, the run SUCCEEDS and the asset is not materialized: Airflow's skip on an empty `expand`. (With the default `DynamicOut()` the collecting step instead
-runs with `[]`: `fan_out_required` below.) The loop is the fallback when the native form is not verified for the case or failed a gate, or when the items are trivial and share one failure boundary.
-"""
+"""Pattern: dynamic task mapping (`.expand(...)`). NATIVE: graph asset with `DynamicOut(is_required=False)`, `.map`, `.collect` (below; zero items skips everything below, the run succeeds). FALLBACK: the loop `mapped_in_python`."""
 import dagster as dg
 
 
@@ -61,31 +53,32 @@ def mapped_no_result() -> None:
     return collect_none_results(fan_out_none().map(process_item_no_result).collect())
 
 
-# --- a MAPPED TASK GROUP (`@task_group ... .expand(country=[...])`): map a `@dg.graph` (the group body) over the items; one step per task per item, the collected list is the group's value ----------------
+# --- a MAPPED TASK GROUP (`@task_group ... .expand(country=[...])`): a `@dg.graph` (the group body) mapped over the items; the collected list is in item order (`map_indexes=1` is `collected[1]`) ---
 @dg.op(out=dg.DynamicOut(is_required=False))
 def fan_out_groups():
-    for c in ITEMS["groups"]:
-        yield dg.DynamicOutput(c, mapping_key=c.lower())
+    for i, c in enumerate(ITEMS["groups"]):
+        yield dg.DynamicOutput((i, c), mapping_key=c.lower())                  # carry the index: the collector restores Airflow's order
 
 
 @dg.op
-def group_extract(country: str) -> str:
-    return f"extracted-{country}"
+def group_extract(item) -> tuple:
+    i, country = item
+    return i, f"extracted-{country}"                                       # a member task of the group, called once per item
 
 
 @dg.op
-def group_write(country: str, data: str) -> str:
-    return data                                                           # a downstream task in the group
+def group_write(extracted: tuple) -> tuple:
+    return extracted                                                       # a downstream task in the group (an S3 write, ...): one step per item as well
 
 
 @dg.graph
-def group_body(country):
-    return group_write(country, group_extract(country))
+def group_body(item):
+    return group_write(group_extract(item))
 
 
 @dg.op
 def collect_groups(results: list) -> list:
-    return sorted(results)                                                # Airflow's pulled list over the map indexes (order is not guaranteed: sort or key by item)
+    return [v for _, v in sorted(results)]                                 # values in item order: [US, CH]; `[1]` is what `map_indexes=1` pulled (Airflow: `[CH]`)
 
 
 @dg.graph_asset
@@ -121,7 +114,7 @@ def mapped_with_a_failure() -> list[int]:
     return collect_items(fan_out_failing().map(process_item_failing).collect())
 
 
-# ALTERNATIVE when the items are known ahead and each should be a tracked, re-runnable unit: DynamicPartitionsDefinition (a sensor or the code adds the keys).
+# ALTERNATIVE: items known ahead, each a tracked re-runnable unit: DynamicPartitionsDefinition.
 items = dg.DynamicPartitionsDefinition(name="mapped_items")
 
 

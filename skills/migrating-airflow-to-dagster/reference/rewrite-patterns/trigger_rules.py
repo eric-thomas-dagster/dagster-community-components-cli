@@ -61,4 +61,37 @@ def on_failure(context: dg.RunFailureSensorContext):
     return dg.RunRequest(run_key=context.dagster_run.run_id)
 
 
-defs = dg.Definitions(assets=[cleanup_after, risky], jobs=[failure_handler], sensors=[on_failure])
+# --- an all_done / none_failed TAIL BELOW A TASK THAT CAN SKIP (exit 99, AirflowSkipException, a short circuit's guarded task): keep its edges to every upstream ------------------------------------
+# A plain asset below a skipped upstream is skipped, and dropping the edge loses Airflow's ordering. Make the tail a graph_asset taking every upstream as an input, each through a pass-through op; the fan-in list
+# holds the upstreams that materialized (verified). The skipping task is an optional-output generator (skipped = not materialized). Below a FAILED upstream the tail still cannot run in the same run.
+SKIPS = {"v": True}
+
+
+@dg.asset(output_required=False)
+def may_skip():
+    if SKIPS["v"]:
+        return                                                          # exit 99 / AirflowSkipException: not materialized, skipped
+    yield dg.Output("done")
+
+
+@dg.asset
+def plain_upstream() -> str:
+    return "done"
+
+
+@dg.op
+def passthru(x):
+    return x
+
+
+@dg.op
+def tail_op(upstreams: list) -> str:
+    return f"ran after {len(upstreams)} upstream(s)"
+
+
+@dg.graph_asset
+def all_done_tail(may_skip: str, plain_upstream: str) -> str:
+    return tail_op([passthru(may_skip), passthru(plain_upstream)])      # one pass-through per upstream; every upstream skipped: the tail is skipped
+
+
+defs = dg.Definitions(assets=[cleanup_after, risky, may_skip, plain_upstream, all_done_tail], jobs=[failure_handler], sensors=[on_failure])

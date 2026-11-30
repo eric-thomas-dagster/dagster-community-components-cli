@@ -1,6 +1,6 @@
 """The rewrite route's pattern library: which patterns a DAG's spec shows, the text injected into its prompt, and the decision-record format the gate checks.
 
-    detect(spec)            -> ordered pattern names the spec shows (`branching`, `short_circuit`, `skip`, `trigger_rules`, `mapped_tasks`, `sensors`, `depends_on_past`)
+    detect(spec)            -> ordered pattern names the spec shows (`branching`, `short_circuit`, `skip`, `trigger_rules`, `mapped_tasks`, `mapped_skip`, `sensors`, `depends_on_past`)
     render(names)           -> markdown for the prompt: each pattern's `.md` and its working `.py` from `reference/rewrite-patterns/` (every .py is executed by tests/test_rewrite_patterns.py)
     flagged(spec)           -> the non-obvious behaviours the spec flags (each needs a line in the header's decision record)
     parse_record(docstring) -> {behaviour: {"verdict": "preserved" | "not preserved", "reason": str}} from the header's `Decision record:` section
@@ -22,7 +22,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 PATTERN_DIRS = [HERE.parent / "reference" / "rewrite-patterns", HERE / "rewrite-patterns"]      # the repository layout, then a flat copy next to the script
 SKIP_SRC = re.compile(r"AirflowSkipException|skip_on_exit_code|exit\s+99|\.skip_if\(|\.run_if\(")
-ORDER = ["branching", "short_circuit", "skip", "trigger_rules", "mapped_tasks", "sensors", "depends_on_past", "cross_dag", "pools", "xcom", "task_groups", "templating_config", "venv_pipes", "timeouts_sla", "latest_only"]
+ORDER = ["branching", "short_circuit", "skip", "trigger_rules", "mapped_tasks", "mapped_skip", "sensors", "depends_on_past", "cross_dag", "pools", "xcom", "task_groups", "templating_config", "venv_pipes", "timeouts_sla", "latest_only"]
 
 # behaviour -> (regex that recognises its line in the record, what flags it in the spec)
 BEHAVIOURS = {
@@ -44,6 +44,24 @@ BEHAVIOURS = {
 }
 
 
+MAPPED_HINT = re.compile(r"\.expand\(|\.expand_kwargs\(|map_indexes\s*=")      # a mapped TASK GROUP's members are not marked mapped in the spec: the source of a pull (`map_indexes=`) or a tag still shows it
+MAPPED_TAG = re.compile(r"dynamic[\s_-]*(task[\s_-]*)?mapp|mapped[\s_-]*task|task[\s_-]*mapping", re.I)
+
+
+def _mapped_hint(spec: dict[str, Any]) -> bool:
+    """True when the spec shows a mapped task group. A spec with a `mapped_groups` key (dag_spec.py) is exact: a group is mapped when the list is non-empty. An older spec has no such key, so the hints decide: `map_indexes=` / `.expand(` in a callable, a tag or a description about dynamic task mapping."""
+    if "mapped_groups" in spec:           # a current spec records mapped task groups exactly: no guessing from text
+        return bool(spec["mapped_groups"]) or any(t.get("mapped_group") for t in spec.get("tasks") or [])
+    if any(MAPPED_TAG.search(str(x)) for x in (spec.get("tags") or [])) or MAPPED_TAG.search(str(spec.get("description") or "")):
+        return True
+    return any(MAPPED_HINT.search(_src(t)) for t in spec.get("tasks") or [])
+
+
+def _mapped_skip(t: dict[str, Any]) -> bool:
+    """A mapped task whose instances can skip: AirflowSkipException / exit 99 in its callable or in the `.map()` / expand-argument functions (the spec's `expand` field holds their source)."""
+    return bool(t.get("is_mapped") or t.get("expand")) and bool(SKIP_SRC.search(_src(t) + " " + str(t.get("expand") or "")))
+
+
 VENV_OP = re.compile(r"Virtualenv|ExternalPython|PythonExternal|DockerOperator|_DockerDecorated|KubernetesPod|_KubernetesDecorated")      # virtualenv, external_python (incl. the decorated class names), docker / kubernetes operators
 
 
@@ -61,7 +79,9 @@ def detect(spec: dict[str, Any]) -> list[str]:
             found.add("branching")
         if "ShortCircuit" in op:
             found.add("short_circuit")
-        if SKIP_SRC.search(_src(t)):
+        if _mapped_skip(t):
+            found.add("mapped_skip")          # instances that skip are dropped from the mapped result (`mapped_skip.md`); skip.md's sentinel form is for a task that skips as a whole
+        elif SKIP_SRC.search(_src(t)):
             found.add("skip")
         if (t.get("trigger_rule") or "all_success") != "all_success" or t.get("is_setup") or t.get("is_teardown"):
             found.add("trigger_rules")
@@ -91,6 +111,10 @@ def detect(spec: dict[str, Any]) -> list[str]:
             found.add("sensors")
     if (spec.get("schedule") or {}).get("assets"):
         found.add("cross_dag")
+    if _mapped_hint(spec):
+        found.add("mapped_tasks")
+    if "mapped_skip" in found:
+        found.add("mapped_tasks")
     return [n for n in ORDER if n in found]
 
 
@@ -98,7 +122,7 @@ def flagged(spec: dict[str, Any]) -> list[str]:
     tasks = spec.get("tasks") or []
     pats = set(detect(spec))
     out = []
-    if pats & {"branching", "short_circuit", "skip"}:
+    if pats & {"branching", "short_circuit", "skip", "mapped_skip"}:
         out.append("skip/branch")
     if "trigger_rules" in pats:
         out.append("trigger rules")
@@ -110,7 +134,7 @@ def flagged(spec: dict[str, Any]) -> list[str]:
         out.append("sensor modes")
     if "depends_on_past" in pats:
         out.append("depends_on_past")
-    if "mapped_tasks" in pats:
+    if pats & {"mapped_tasks", "mapped_skip"}:
         out.append("mapped tasks")
     if "cross_dag" in pats:
         out.append("cross-DAG triggers")
@@ -148,10 +172,10 @@ def _read(name: str, ext: str) -> str:
 # Rows of the "what Dagster can express" table that matter per pattern (the first four rows, the plain states, are always kept)
 ROW_FOR = {
     "branching": r"branch|join|skip", "short_circuit": r"short\s*circuit|branch|join", "skip": r"skip|sentinel", "trigger_rules": r"all_done|one_failed|all_failed|upstream_failed|failure",
-    "mapped_tasks": r"mapped|dynamic", "sensors": r"sensor|wait|deferred|queued|poll", "depends_on_past": r"depends_on_past", "cross_dag": r"TriggerDagRun|ExternalTask|asset trigger",
+    "mapped_tasks": r"mapped|dynamic", "mapped_skip": r"mapped|dynamic", "sensors": r"sensor|wait|deferred|queued|poll", "depends_on_past": r"depends_on_past", "cross_dag": r"TriggerDagRun|ExternalTask|asset trigger",
     "pools": r"pool", "xcom": r"xcom", "task_groups": r"taskgroup", "templating_config": r"$^", "venv_pipes": r"$^", "timeouts_sla": r"$^", "latest_only": r"$^",
 }
-SKIP_FAMILY = {"branching", "short_circuit", "skip", "mapped_tasks"}
+SKIP_FAMILY = {"branching", "short_circuit", "skip", "mapped_tasks", "mapped_skip"}
 
 
 def _state_table(names: list[str]) -> str:

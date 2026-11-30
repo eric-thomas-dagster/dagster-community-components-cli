@@ -118,6 +118,14 @@
     {
      "claim": "registry conditional_asset 0.10.194, short_circuit mode: decision asset is the gate key with `_decision` on its last part (`g/gate` -> `g/gate_decision`, metadata passed); the gate asset is materialized only when the callable is truthy",
      "status": "VERIFIED"
+    },
+    {
+     "claim": "several short-circuit tasks from one callable via a factory: the callable is called once per gate, only the false gate's guarded asset is skipped (tests/test_rewrite_defects.py)",
+     "status": "VERIFIED"
+    },
+    {
+     "claim": "registry conditional_asset 0.10.194: three short_circuit instances in one project load and run; the callable is called once each (tests/test_rewrite_defects.py, against the registry venv)",
+     "status": "VERIFIED"
     }
    ],
    "dagster_cannot_express": [
@@ -189,6 +197,10 @@
     {
      "claim": "an asset or step below a failed one (and a fan-in join below a failed op) is not executed in the same run; there is no all_done step with its own state after a failure",
      "status": "VERIFIED"
+    },
+    {
+     "claim": "all_done / none_failed tail as a graph_asset with a pass-through op per upstream runs below an optional-output asset that was skipped, keeps the graph edge to it, and is skipped when no upstream materialized (`all_done_tail`)",
+     "status": "VERIFIED"
     }
    ],
    "dagster_cannot_express": [
@@ -203,7 +215,7 @@
     "expand_kwargs",
     "partial().expand"
    ],
-   "detected_by": "task is_mapped or expand",
+   "detected_by": "task is_mapped or expand; or `.expand(` / `map_indexes=` in a callable, or a dynamic-mapping tag/description (a mapped task group's members are not marked mapped)",
    "doc": "mapped_tasks.md",
    "code": [
     "mapped_tasks.py"
@@ -238,10 +250,45 @@
     {
      "claim": "a @dg.graph (task group body) mapped over a DynamicOut and collected in a graph_asset runs one step per task per item and collects the group's return values",
      "status": "VERIFIED"
+    },
+    {
+     "claim": "mapped task group: the collected list is in item order when each item carries its index (`collected[1]` is what `map_indexes=1` pulled)",
+     "status": "VERIFIED"
     }
    ],
    "dagster_cannot_express": [
     "Airflow's skipped mapped task with 0 instances unless the collecting step has an optional output"
+   ]
+  },
+  {
+   "id": "mapped_skip",
+   "airflow_features": [
+    "AirflowSkipException in a mapped task or a .map() function",
+    "exit 99 in a mapped bash task"
+   ],
+   "detected_by": "a mapped task (is_mapped / expand) whose callable or expand-argument source has a skip signal",
+   "doc": "mapped_skip.md",
+   "code": [
+    "mapped_skip.py"
+   ],
+   "native_form": "DynamicOut(is_required=False) + a mapped op with Out(is_required=False) that yields nothing for a skipped item; index-keyed values sorted in the collector",
+   "fallback_form": "filter a sentinel in the collect callable (registry dynamic_fanout_asset) or in a loop",
+   "claims": [
+    {
+     "claim": "a mapped op with Out(is_required=False) that returns without yielding drops that item from the collected list (success items only, in index order: Airflow's XCom list)",
+     "status": "VERIFIED"
+    },
+    {
+     "claim": "every item skipped: the collecting step is STEP_SKIPPED, the run succeeds and the asset is not materialized",
+     "status": "VERIFIED"
+    },
+    {
+     "claim": "registry dynamic_fanout_asset 0.10.194: a sentinel returned by the process callable and filtered in collect_callable_path gives the success-only list",
+     "status": "VERIFIED"
+    }
+   ],
+   "dagster_cannot_express": [
+    "a per-item skipped state (the step ends success with no output)"
    ]
   },
   {

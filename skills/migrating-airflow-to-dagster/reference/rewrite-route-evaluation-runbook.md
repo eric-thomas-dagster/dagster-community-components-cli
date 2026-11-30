@@ -128,3 +128,7 @@ What an arm C result must NOT be compared to: the cold arms on the whole sample.
 ## Prompt version
 
 The kits of `stage1`, `stage1b` and `stage2a` were built with the previous `rewrite_prompt.py`. The prompt now has the resource-first rule, per-family registry-resource tables, a registry-search checklist and is smaller (`reference/rewrite-route.md`, "The prompt after stage 2a"). A run built after that change must say so next to its numbers; do not compare it to stage 2a as if only the workers differed. `eval_kit.py make` still calls `rewrite_prompt.render` with the default options (no converter project, spec pasted).
+
+## Note after the stage 2a re-score
+
+The pattern library gained `mapped_skip`, an `all_done_tail` form, a call-counting short-circuit factory and wider mapped-group detection after the call/command re-score (`rewrite-route.md`, last section). The five DAGs named there are the only evidence; no worker has run on the changed prompt. A later run should re-render those five prompts and compare `calls`, `values` and `dependencies` first.

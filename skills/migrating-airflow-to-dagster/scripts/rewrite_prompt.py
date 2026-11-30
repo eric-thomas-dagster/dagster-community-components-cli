@@ -140,6 +140,8 @@ def render(spec: dict, spec_md: str, converter_module: str | None, project: str,
     resources = (rewrite_resources.RESOURCE_RULE.format(version=rewrite_resources.REGISTRY_VERSION) + ("\n\n" + rewrite_resources.resource_table(fams) if fams else "")) + "\n"
     checklist = rewrite_resources.checklist_text(spec, pat_names)
     full = bool(set(pat_names) & rewrite_patterns.SKIP_FAMILY)
+    calls_hint = (" For this DAG (mapped steps, a branch, a skip or a gate) run `tools/compare_behavior.py` when your folder has it and make its `calls` dimension match: each user function is called as often, with the same arguments, "
+                  "as in Airflow (once per item or gate, not once for all); the gate output lists mismatches as `advice`.") if full else ""
     if converter_project and start_mode:
         ref = converter_section(converter_project)
         intro_conv = "A converter's project is the starting point (section 6): improve it, do not transcribe the Airflow source."
@@ -221,7 +223,7 @@ Accepted only when `python3 scripts/accept_rewrite.py --spec rewrite/{d}.spec.js
 through the project's loader, a job named `{d}` exists, the schedule's cron and timezone equal Airflow's, and a DAG without external systems materializes and every asset check passes (when the Airflow baseline shows the DAG's own run failing, the rewrite must fail too, in a step); (3) asset checks present
 where the source supports them (at least {len((cv.get('asset_checks') or []))} here); (4) parity: the same outcome and value as Airflow for every task the header says is `replaced by` an asset (a `folded into` task has no value of its own); (5) no secret values; (6) no invented APIs: every import and
 component `type:` resolves; (7) every Airflow task is accounted for in the header and its asset exists in the loaded definitions; (8) **task states**: each task's final state (success, failed, skipped, upstream_failed) and observable effects against Airflow's where a baseline is available (a folded task with
-state `skipped`, a branch not taken, is accepted ONLY when the decision record declares it); (9) **decision record**: the `Decision record:` section covers every behaviour the spec flags. A failed gate stays deferred with the failure recorded; fix it and run again. Never mark a unit complete yourself.
+state `skipped`, a branch not taken, is accepted ONLY when the decision record declares it); (9) **decision record**: the `Decision record:` section covers every behaviour the spec flags. A failed gate stays deferred with the failure recorded; fix it and run again. Never mark a unit complete yourself.{calls_hint}
 
 ## 6. {("The converter's project (starting point)" if start_mode else "The converter's project (read-only reference)") if converter_project else "The converter's output"}
 

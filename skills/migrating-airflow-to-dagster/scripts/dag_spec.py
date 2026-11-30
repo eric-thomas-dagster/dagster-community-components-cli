@@ -97,7 +97,7 @@ def task_fact(t: dict[str, Any]) -> dict[str, Any]:
         "retries": t.get("retries") or 0, "retry_delay_s": t.get("retry_delay_s"), "retry_exponential_backoff": bool(t.get("retry_exponential_backoff")), "pool": t.get("pool"), "pool_slots": t.get("pool_slots"),
         "execution_timeout_s": t.get("execution_timeout_s"), "trigger_rule": t.get("trigger_rule"), "owner": t.get("owner"), "queue": t.get("queue"),
         "depends_on_past": bool(t.get("depends_on_past")), "wait_for_downstream": bool(t.get("wait_for_downstream")), "max_active_tis_per_dag": t.get("max_active_tis_per_dag"),
-        "is_mapped": bool(t.get("is_mapped")), "expand": t.get("expand"), "is_setup": bool(t.get("is_setup")), "is_teardown": bool(t.get("is_teardown")),
+        "is_mapped": bool(t.get("is_mapped")), "expand": t.get("expand"), "mapped_group": t.get("mapped_group"), "is_setup": bool(t.get("is_setup")), "is_teardown": bool(t.get("is_teardown")),
         "sensor": t.get("sensor"), "sla_s": t.get("sla_s"), "callbacks": sorted(t.get("callbacks") or []),
         "arguments": mask({**(t.get("args") or {}), **(t.get("template_fields") or {})}), "callable_args": sorted((t.get("callable_args") or {}).keys()),
         "callable_arg_sources": {k: {"name": (v or {}).get("name"), "source": mask_source((v or {}).get("source") or "")} for k, v in sorted((t.get("callable_arg_info") or {}).items())},
@@ -151,6 +151,17 @@ ACCEPTABLE = [
 ]
 
 
+def mapped_groups(dag: dict[str, Any], tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The mapped task groups (`@task_group.expand(...)`): the group id, what it iterates over (`form`, `expand`: the expand arguments as the IR records them) and its member task ids. A member's own `mapped_group` field
+    names the group, so a member is marked mapped even though Airflow does not report the member as a mapped task. `[]` when the DAG has none (the key is always present in a current spec: its absence means an old spec)."""
+    ids = {t["mapped_group"] for t in tasks if t.get("mapped_group")} | set((dag.get("mapped_groups") or {}))
+    out = []
+    for gid in sorted(ids):
+        g = (dag.get("mapped_groups") or {}).get(gid) or {}
+        out.append({"group": gid, "form": g.get("form"), "expand": mask(g.get("args") or {}), "members": sorted(t["task_id"] for t in tasks if t.get("mapped_group") == gid)})
+    return out
+
+
 def build(dag: dict[str, Any], report: dict[str, Any] | None, manifest: dict[str, Any] | None, parity: dict[str, Any] | None, airflow_version: str | None) -> dict[str, Any]:
     tasks = [task_fact(t) for t in sorted(dag["tasks"], key=lambda t: t["task_id"])]
     tt = dag.get("timetable") or {}
@@ -163,7 +174,7 @@ def build(dag: dict[str, Any], report: dict[str, Any] | None, manifest: dict[str
         "schedule": {"kind": tt.get("kind"), "cron": tt.get("cron"), "interval_seconds": tt.get("interval_seconds"), "timezone": tt.get("timezone"), "assets": [a for a in (tt.get("assets") or []) if "object at 0x" not in str(a)] or None, "asset_logic": tt.get("asset_logic") if [a for a in (tt.get("assets") or []) if "object at 0x" not in str(a)] else None,
                      "catchup": dag.get("catchup"), "start_date": dag.get("start_date"), "max_active_runs": dag.get("max_active_runs"), "settings": dag.get("dag_settings"), "has_dag_callbacks": dag.get("has_callbacks")},
         "default_args": mask(dag.get("default_args") or {}), "user_defined_macros": mask(dag.get("user_defined_macros") or {}), "user_defined_macro_functions": dag.get("user_defined_macro_functions") or [], "params": mask(dag.get("params") or {}),
-        "tasks": tasks,
+        "tasks": tasks, "mapped_groups": mapped_groups(dag, tasks),
         "edges": sorted([u, t["task_id"]] for t in tasks for u in t["upstream"]),
         "value_flow": sorted([s, t["task_id"]] for t in tasks for s in t["reads_value_from"]),
         "assets_out": sorted({o for t in tasks for o in t["outlets"]}), "assets_in": sorted({i for t in tasks for i in t["inlets"]} | {a for a in (tt.get("assets") or []) if "object at 0x" not in str(a)}),
@@ -211,6 +222,8 @@ def render_md(s: dict[str, Any]) -> str:
               f"- connections: {t['connections'] or 'none'}; Variables: {t['variables'] or 'none'}"]
         if t["is_mapped"] or t["expand"]:
             L.append(f"- dynamic mapping: `{json.dumps(t['expand'], sort_keys=True, default=str)[:400]}`")
+        if t.get("mapped_group"):
+            L.append(f"- MAPPED TASK GROUP: this task runs once per item of the mapped group `{t['mapped_group']}` (see \"Mapped task groups\")")
         if t["sensor"]:
             L.append(f"- sensor: `{json.dumps(t['sensor'], sort_keys=True)}`")
         if t["cosmos"]:
@@ -227,6 +240,8 @@ def render_md(s: dict[str, Any]) -> str:
             if t["op_args"] or t["op_kwargs"]:
                 L.append(f"- called with args `{json.dumps(t['op_args'], default=str)[:400]}` kwargs `{json.dumps(t['op_kwargs'], default=str)[:400]}`")
         L.append("")
+    if s.get("mapped_groups"):
+        L += ["## Mapped task groups (`@task_group.expand(...)`)", ""] + [f"- group `{g['group']}` ({g['form']}): expand `{json.dumps(g['expand'], sort_keys=True, default=str)[:400]}`; members (each runs once per item): {', '.join(g['members']) or 'none'}" for g in s["mapped_groups"]] + [""]
     if s["cosmos_groups"]:
         L += ["## dbt (Cosmos)", ""] + [f"- group `{g['group']}` ({g['cosmos_type']}): project `{g['project_name']}`, render `{json.dumps(g['render'], sort_keys=True, default=str)}`, execution `{json.dumps(g['execution'], sort_keys=True)}`, vars `{json.dumps(g['dbt_vars'], sort_keys=True)}`, "
                                           f"profile `{json.dumps(g['profile'])}`, {len(g['nodes'])} nodes" for g in s["cosmos_groups"]] + [""]

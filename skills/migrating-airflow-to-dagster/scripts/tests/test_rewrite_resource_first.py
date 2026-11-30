@@ -147,7 +147,7 @@ def test_pattern_docs_state_the_conditional_asset_decision_assets_and_index_mark
     assert "g/gate_decision" in s and "`passed`" in s and "default when the guarded work needs ops" in s
     idx = json.loads((SKILL / "reference" / "rewrite-patterns" / "index.json").read_text())
     claims = [c["claim"] for p in idx["patterns"] for c in p["claims"] if "conditional_asset" in c["claim"]]
-    assert len(claims) == 3 and all(c["status"] == "VERIFIED" for p in idx["patterns"] for c in p["claims"] if "conditional_asset" in c["claim"])
+    assert len(claims) == 4 and all(c["status"] == "VERIFIED" for p in idx["patterns"] for c in p["claims"] if "conditional_asset" in c["claim"])
 
 
 def registry_python():
