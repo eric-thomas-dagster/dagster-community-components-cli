@@ -11,6 +11,14 @@ Dimension `calls`
        a. the same name;
        b. `_af_<safe task id>` (the converter's name for a task's callable) -> the callable name of that task in the spec;
        c. the same body fingerprint (the converter copies a function's body and renames it `_af_<task>` / `_af_cb_...`), when exactly one Airflow function has it.
+       d. representation pairing of what is still unpaired, each only when the partner is unique on both sides, the reason shown in `paired_by`: the route function is named `safe(<task id>)` (`<group>_<task>`);
+          its name differs only by decoration (`norm_name`: leading `_`, `af_`, suffixes `_asset` `_op` `_task` `_step` `_instance` `_fn` `_func` `_impl`); it has the same non-trivial return values (not `None`, a
+          stub answer, 0, 1 ...). A pair still has to agree on arguments, returns and call count.
+     Arguments are compared by NAME first; failing that by POSITION and VALUE (parameter names ignored, `context` / `*_context` / `kwargs` carriers dropped on both sides; an original value the route does not
+     pass is accepted only when it is the return of a route-only function or a text constant that shows in the route function's return). A route generator (multi_asset: only the call is recorded) stands
+     for an original that returned None or whose return is the return of a route-only `<name>_...` function (the decision split out). REWRITE only: an original that returned None against a route function that
+     returns a value; an original function folded into exactly one route-only function (one to one: call counts compared; several into one: listed `folded: not compared`). Every rule used is named in
+     `representation_rules_applied`.
      Route-only names that match `SHIM_NAMES` are the converter's generated wrappers (`t_*` assets, `chk_*` checks, `op_*` graph ops, `fan_*` / `collect_*` / `pick_*` / `pack_*` / `group_*` loop helpers,
      `*_graph_body`): ignored by an explicit allowlist. Any other route-only function is listed as `route_only`.
   4. Per paired function: the multiset of (arguments, return, exception) must be equal (an `<obj>` matches a plain value). A missing or extra call is a difference.
@@ -135,7 +143,7 @@ def norm_event(e: dict[str, Any], run_epoch: float | None, partition_key: str | 
     args = {k: mask(read_partition_key(norm_value(v), partition_key), run_epoch) for k, v in (e.get("args") or {}).items() if not (k.startswith("**") and k[2:] in CONTEXT_KEYS)}
     if args.get("test_mode") in ("None", "False"):
         args["test_mode"] = "False"                                          # `dag.test()` hands out test_mode=None, a real run False: neither is test mode
-    return json.dumps(args, sort_keys=True), mask(read_partition_key(norm_value(e.get("ret")), partition_key), run_epoch), e.get("exc")
+    return json.dumps(args), mask(read_partition_key(norm_value(e.get("ret")), partition_key), run_epoch), e.get("exc")      # the parameters' order is kept: the positional comparison reads it
 
 
 def _wild_match(a: str | None, b: str | None) -> bool:
@@ -151,48 +159,139 @@ def _wild_match(a: str | None, b: str | None) -> bool:
     return False
 
 
-def _compat(a: tuple, b: tuple, lists: bool = False, ws: bool = False) -> bool:
+TRIVIAL = {None, "None", "True", "False", "", "''", '""', "0", "1", "[]", "{}", "()", "{'ok': True}", '{"ok": true}', "'{\"ok\": true}'"}      # a stub's own answer (the sandbox's HTTP stand-in) says nothing about which function made it
+SUFFIXES = ("_asset", "_op", "_task", "_step", "_instance", "_fn", "_func", "_impl")
+GENERATOR = "<generator>"
+
+
+def is_carrier(name: str) -> bool:
+    """a parameter that carries the framework's context and no user value: Dagster hands `context` first, a `**kwargs` collects the rest."""
+    n = name.lstrip("*")
+    return n in ("context", "kwargs") or n.endswith("_context")
+
+
+def norm_name(name: str) -> str:
+    """a function's name with a converter's or a rewrite's decoration removed: leading underscores and `af_`, trailing `_asset` / `_op` / `_task` / `_step` / `_instance` / `_fn` / `_func` / `_impl`."""
+    n = name.lower().lstrip("_")
+    n = n[3:] if n.startswith("af_") else n
+    for _ in range(3):
+        for suf in SUFFIXES:
+            if n.endswith(suf) and len(n) > len(suf):
+                n = n[: -len(suf)]
+                break
+        else:
+            break
+    return n
+
+
+def _eqv(x: Any, y: Any, lists: bool, ws: bool) -> bool:
+    def t(v: Any) -> Any:
+        if isinstance(v, str):
+            v = tuples_as_lists(v) if lists else v
+            v = " ".join(v.split()) if ws else v
+        return v
+    x, y = t(x), t(y)
+    if _wild_match(x, y):
+        return True
+    if ws and isinstance(x, str) and isinstance(y, str):                       # a long string is cut at 200 characters (the cut falls at another word once the indentation differs): the shorter, without its length marker, is a prefix of the longer
+        xs, ys = re.sub(r"'?\.\.\.\(len \d+\)$", "", x).rstrip(" "), re.sub(r"'?\.\.\.\(len \d+\)$", "", y).rstrip(" ")
+        short, long_ = sorted((xs, ys), key=len)
+        return len(short) >= 60 and long_.startswith(short) and ("...(len" in x or "...(len" in y)
+    return False
+
+
+def _used_in_return(v: str, ret: str | None) -> bool:
+    """a constant the original passed as an argument (`greeting='Hello'`) that the route's function no longer takes shows in the text the route's function returns: it is used inside the body (a default folded in)."""
+    m = re.fullmatch(r"(['\"])(.{2,})\1", v, re.S)
+    return bool(m and ret and m.group(2) in ret)
+
+
+def _compat(a: tuple, b: tuple, lists: bool = False, ws: bool = False, positional: bool = False, ctx: dict[str, Any] | None = None, used: set[str] | None = None) -> bool:
     """two normalised events agree: the same arguments by name (an opaque value matches a plain one), the same return, the same exception class. `lists`: a tuple and a list with the same items agree.
-    `ws`: values equal once runs of whitespace are collapsed (a multi-line string literal the converter re-indented when it copied the function one level out)."""
+    `ws`: values equal once runs of whitespace are collapsed (a multi-line string literal the converter re-indented when it copied the function one level out).
+    `positional` (the route's side may rename its parameters): the framework's context carriers (`context`, `*_context`, `kwargs`) are dropped on both sides and the argument VALUES are compared in positional
+    order, whatever the parameters are called (Dagster passes an upstream value under the upstream asset's name). `ctx['fold_vals']`: values of the original that the route computes inside the function (an
+    argument that is the return of a route-only function). `ctx['gen_ok']`: returns of the original that a route's generator (a multi_asset: only the call is recorded) may stand for. `used` collects the rules that were needed."""
     if a[2] != b[2]:
         return False
     da, db = json.loads(a[0]), json.loads(b[0])
-    if set(da) != set(db):
+    if not positional:
+        if set(da) != set(db):
+            return False
+        return all(_eqv(da[k], db[k], lists, ws) for k in da) and _eqv(a[1], b[1], lists, ws)
+    ia = [(k, v) for k, v in da.items() if not is_carrier(k)]
+    ib = [(k, v) for k, v in db.items() if not is_carrier(k)]
+    fold = (ctx or {}).get("fold_vals") or set()
+    # the route's values in order against the original's; an original value the route does not take is accepted only when a route-only function returns it (folded into the body)
+    skipped: list[Any] = []
+    i = 0
+    for k, v in ia:
+        if i < len(ib) and _eqv(v, ib[i][1], lists, ws):
+            i += 1
+        elif v not in TRIVIAL and (any(_eqv(v, f, lists, ws) for f in fold) or _used_in_return(v, b[1])):
+            skipped.append(v)
+        else:
+            return False
+    if i != len(ib):
         return False
-    def t(x: Any) -> Any:
-        if isinstance(x, str):
-            x = tuples_as_lists(x) if lists else x
-            x = " ".join(x.split()) if ws else x
-        return x
-
-    def eq(x: Any, y: Any) -> bool:
-        x, y = t(x), t(y)
-        if _wild_match(x, y):
-            return True
-        if ws and isinstance(x, str) and isinstance(y, str):                   # a long string is cut at 200 characters (the cut falls at another word once the indentation differs): the shorter, without its length marker, is a prefix of the longer
-            xs, ys = re.sub(r"'?\.\.\.\(len \d+\)$", "", x).rstrip(" "), re.sub(r"'?\.\.\.\(len \d+\)$", "", y).rstrip(" ")
-            short, long_ = sorted((xs, ys), key=len)
-            return len(short) >= 60 and long_.startswith(short) and ("...(len" in x or "...(len" in y)
+    ret_ok = _eqv(a[1], b[1], lists, ws)
+    gen = extra_ret = False
+    if not ret_ok and (ctx or {}).get("extra_return") and a[1] in ("None", None) and b[1] not in ("None", None, GENERATOR):
+        ret_ok = extra_ret = True
+    if not ret_ok and b[1] == GENERATOR and a[1] != GENERATOR and (a[1] in ("None", None) or a[1] in ((ctx or {}).get("gen_ok") or set())):
+        ret_ok, gen = True, True
+    if not ret_ok:
         return False
-    return all(eq(da[k], db[k]) for k in da) and eq(a[1], b[1])
+    if used is not None:
+        if [k for k, _ in ia] != [k for k, _ in ib] and not skipped:
+            used.add("params")
+        if len(da) != len(ia) or len(db) != len(ib):
+            used.add("carrier")
+        if skipped:
+            used.add("fold-arg")
+        if gen:
+            used.add("generator")
+        if extra_ret:
+            used.add("extra-return")
+    return True
 
 
-def match_events(base: list[tuple], route: list[tuple], notes: set[str] | None = None) -> tuple[list[tuple], list[tuple]]:
-    """(baseline events with no route partner, route events with no baseline partner): exact matches first, then an opaque value matching a plain one, then a tuple matching a list (noted)."""
+PAIR_NOTES = {
+    "task id": "a route function named after the task's id (`<group>_<task>` for a task in a group) stands for the task's callable: paired, reason in `paired_by`",
+    "normalised name": "a route function whose name differs only by decoration (leading underscore, `af_`, a suffix such as `_asset`, `_op`, `_step`, `_instance`) stands for the Airflow function: paired when unique on both sides, reason in `paired_by`",
+    "return values": "an unpaired Airflow function and the one unpaired route function with the same non-trivial return values (in the same number of calls) are paired: reason in `paired_by`; their arguments and calls are still compared",
+}
+
+
+POSITIONAL_NOTES = {
+    "params": "argument names are not compared for a rewrite or a renamed function: the VALUES are compared in positional order (Dagster passes an upstream value under the upstream asset's name)",
+    "carrier": "an added or removed `context` / `*_context` / `kwargs` parameter is not an argument (Dagster passes `context` first; the framework's context is not a user value): dropped on both sides before the positional comparison",
+    "fold-arg": "an argument value of the original that the route does not pass is either the return value of a route-only function the route calls itself (a value computed at parse time or in another task, folded into the function body) or a text constant that shows in what the route's function returns (a default folded into the body): not blamed; the rest of the call still has to match",
+    "extra-return": "REWRITE ONLY: the original's function returned None (no consumer can depend on the value) and the route's function returns a value (a Dagster asset carries its input or result so it can be materialised and loaded): the extra return value is not compared; arguments and the call count still are",
+    "generator": "a route function that is a generator (a multi_asset: only the call is recorded, its yield is not) stands for an original that returned None, or whose return is the return of the route-only function named `<function>_...` (the decision split out of the generator)",
+}
+
+
+def match_events(base: list[tuple], route: list[tuple], notes: set[str] | None = None, ctx: dict[str, Any] | None = None) -> tuple[list[tuple], list[tuple]]:
+    """(baseline events with no route partner, route events with no baseline partner): exact matches first, then an opaque value matching a plain one, then a tuple matching a list (noted), then the positional
+    comparison (parameter names ignored, context carriers dropped; noted)."""
     cb, cr = Counter(base), Counter(route)
     exact = cb & cr
     rb, rr = list((cb - exact).elements()), list((cr - exact).elements())
-    for lists, ws in ((False, False), (True, False), (False, True)):
+    for lists, ws, positional in ((False, False, False), (True, False, False), (False, True, False), (False, False, True), (True, False, True), (False, True, True)):
         if rb and rr and len(rb) * len(rr) <= 160000:
             for e in list(rb):
                 for i, r in enumerate(rr):
-                    if _compat(e, r, lists, ws):
+                    used: set[str] = set()
+                    if _compat(e, r, lists, ws, positional, ctx, used):
                         rb.remove(e)
                         rr.pop(i)
                         if notes is not None and lists:
                             notes.add("a tuple argument or return reached the route as a list with the same items (Airflow's in-memory mapped zip against a Dagster dynamic output): not a difference")
                         if notes is not None and ws:
                             notes.add("a value differs only in whitespace: a multi-line string literal is re-indented when the converter copies the function out of the DAG body (a minor converter artefact; harmless for a shell command, not for a string whose indentation matters)")
+                        if notes is not None:
+                            notes.update(POSITIONAL_NOTES[u] for u in used)
                         break
     return rb, rr
 
@@ -270,9 +369,16 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
         if (t.get("callable") or {}).get("name"):
             callers.setdefault(t["callable"]["name"], []).append(t["task_id"])
     paired: dict[str, list[tuple]] = {}
-    route_only: dict[str, int] = {}
+    ro_ev: dict[str, list[tuple]] = {}                                        # route-only functions (not the converter's wrappers) and their events
     shims: dict[str, int] = {}
+
+    def add_ro(n: str, ev: tuple) -> None:
+        if SHIM_NAMES.search(n):
+            shims[n] = shims.get(n, 0) + 1
+        else:
+            ro_ev.setdefault(n, []).append(ev)
     how: dict[str, str] = {}
+    rn: dict[str, set[str]] = {}                                              # Airflow function -> the route names that stand for it
     leftover: dict[str, list[tuple[str, tuple]]] = {}                         # body fingerprint -> route events no name or task accounts for
     for c in tr["calls"]:
         if is_jinja_template_code(c):
@@ -287,10 +393,10 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
             if c["fp"] in fp_names and any(f in b1 for f in fp_names[c["fp"]]):
                 leftover.setdefault(c["fp"], []).append((n, ev))
             else:
-                bucket = shims if SHIM_NAMES.search(n) else route_only
-                bucket[n] = bucket.get(n, 0) + 1
+                add_ro(n, ev)
             continue
         paired.setdefault(target, []).append(ev)
+        rn.setdefault(target, set()).add(n)
         how.setdefault(f"{n}->{target}" if n != target else target, via)
     # a copy the converter renamed pairs by body: one Airflow function with that body pairs with it directly; several (a DAG that defines the same one-line body under many names) pair as a POOL: the
     # Airflow functions with that body that no route function accounts for by name, against the route events with that body
@@ -298,19 +404,70 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
     for fp, evs in leftover.items():
         cands = sorted(f for f in fp_names[fp] if f in b1 and f not in paired)
         if not cands:
-            for n, _ in evs:
-                bucket = shims if SHIM_NAMES.search(n) else route_only
-                bucket[n] = bucket.get(n, 0) + 1
+            for n, e in evs:
+                add_ro(n, e)
             continue
         if len(cands) == 1:
             paired.setdefault(cands[0], []).extend(e for _, e in evs)
             for n, _ in evs:
+                rn.setdefault(cands[0], set()).add(n)
                 how.setdefault(f"{n}->{cands[0]}", "body")
         else:
             pooled[fp] = cands
             for n, _ in evs:
                 how.setdefault(f"{n}->pool({', '.join(cands[:3])}{', ...' if len(cands) > 3 else ''})", "body (pooled: the body is shared by several functions)")
     pool_events = {fp: [e for _, e in leftover[fp]] for fp in pooled}
+    # representation: a route function that no name, task or body accounts for, paired with an unpaired Airflow function by (1) the task's id (`<group>_<task>` for a task in a group), (2) the name without the
+    # decoration (`_add_one`, `regional_stats_breakdown_asset`), (3) the same non-trivial return values, each only when the partner is unique on both sides; the reason is reported next to the pair
+    in_pool = {f for cands in pooled.values() for f in cands}
+    rules_used: set[str] = set()
+
+    def nontriv_rets(evs: list[tuple]) -> list[str]:
+        return sorted(str(e[1]) for e in evs if e[1] not in TRIVIAL and e[1] != GENERATOR)
+
+    def pair_stage(reason: str, key: Any) -> None:
+        unp = [f for f in sorted(b1) if f not in paired and f not in in_pool]
+        prop: dict[str, list[str]] = {}
+        for f in unp:
+            for n in ro_ev:
+                if key(f, n):
+                    prop.setdefault(f, []).append(n)
+        claimed = Counter(n for ns in prop.values() for n in ns if len(ns) == 1)
+        for f, ns in prop.items():
+            if len(ns) == 1 and claimed[ns[0]] == 1 and ns[0] in ro_ev:
+                n = ns[0]
+                paired.setdefault(f, []).extend(ro_ev.pop(n))
+                rn.setdefault(f, set()).add(n)
+                how[f"{n}->{f}"] = reason
+                rules_used.add(reason)
+    pair_stage("task id", lambda f, n: any(n == safe(t) for t in callers.get(f, [])))
+    pair_stage("normalised name", lambda f, n: norm_name(n) == norm_name(f))
+    pair_stage("return values", lambda f, n: bool(nontriv_rets(b1[f])) and nontriv_rets(b1[f]) == nontriv_rets(ro_ev[n]))
+    # a route function that is a generator (a multi_asset) with its decision split out into a route-only `<name>_...`: that function's returns stand for the generator's
+    gen_ok: dict[str, set[str]] = {}
+    split_helpers: dict[str, str] = {}
+    for f, names in rn.items():
+        for n in sorted(names):
+            if any(e[1] == GENERATOR for e in paired.get(f, [])):
+                for m in sorted(ro_ev):
+                    if m.startswith(n + "_") and any(e[1] in {b[1] for b in b1[f]} for e in ro_ev[m]):
+                        gen_ok.setdefault(f, set()).update(e[1] for e in ro_ev[m])
+                        split_helpers[m] = f
+                        break
+    for m in split_helpers:
+        ro_ev.pop(m, None)
+    # a rewrite folds functions (rewrite route only): an Airflow function that no name, task, body or return pairs, whose non-trivial return values are all among the returns of exactly ONE route-only function,
+    # is "folded" into it; its call count is compared with that function's only when the fold is one to one (one Airflow function into one route function), otherwise it is listed with the reason
+    folded: dict[str, str] = {}
+    if route_kind == "rewrite":
+        for f in sorted(b1):
+            if f in paired or f in in_pool or f in nd:
+                continue
+            fr = set(nontriv_rets(b1[f]))
+            hit = [n for n, evs in ro_ev.items() if fr and fr <= {e[1] for e in evs}]
+            if len(hit) == 1:
+                folded[f] = hit[0]
+    fold_vals = {e[1] for evs in ro_ev.values() for e in evs if e[1] not in TRIVIAL and e[1] != GENERATOR}
     notes: set[str] = set()
     diffs: list[dict[str, Any]] = []
     counted_only: list[str] = []
@@ -320,7 +477,7 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
     nontrivial = 0
     unaccounted: list[dict[str, Any]] = []
     excused: list[str] = []
-    in_pool = {f for cands in pooled.values() for f in cands}
+    folded_rows: list[str] = []
 
     def nontriv(evs: list[tuple]) -> int:
         return sum(1 for e in evs if json.loads(e[0]) or e[1] not in (None, "None"))
@@ -348,6 +505,20 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
                 excused.append(f"{fn}: every task that names it ({', '.join(owners[:3])}) is excused ({'; '.join(sorted({(excused_tasks or {})[o] for o in owners}))[:100]})")
                 continue
             row = {"function": fn, "calls_in_original": len(b1[fn]), "example": _show(b1[fn][0])[:200], "tasks": owners[:4]}
+            if fn in folded:
+                g = folded[fn]
+                into = sorted(f for f, n in folded.items() if n == g)
+                if len(into) == 1:
+                    if len(b1[fn]) == len(ro_ev[g]):
+                        folded_rows.append(f"{fn} -> {g}: folded one to one, {len(b1[fn])} call(s) each")
+                    else:
+                        folded_rows.append(f"{fn} -> {g}: folded one to one, call counts differ")
+                        diffs.append({"function": fn, "difference": f"folded into `{g}` (one to one) but the call count differs", "original_calls": len(b1[fn]), "route_calls": len(ro_ev[g]), "example": row["example"]})
+                    calls_compared += len(b1[fn])
+                    compared_fn.append(f"{fn} (folded into {g})")
+                else:
+                    folded_rows.append(f"{fn} -> {g}: folded: not compared (several original functions ({', '.join(into[:3])}) fold into the same route function)")
+                continue
             if route_kind == "rewrite":
                 unaccounted.append({**row, "listed_only": "a rewrite folds and rewrites functions freely"})
             else:
@@ -361,7 +532,7 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
             compared_fn.append(fn)
             calls_compared += len(b1[fn])
             continue
-        miss, extra = match_events(b1[fn], paired[fn], notes)
+        miss, extra = match_events(b1[fn], paired[fn], notes, {"fold_vals": fold_vals, "gen_ok": gen_ok.get(fn, set()), "extra_return": route_kind == "rewrite"})
         compared_fn.append(fn)
         calls_compared += len(b1[fn])
         nontrivial += nontriv(b1[fn])
@@ -369,7 +540,9 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
             diffs.append({"function": fn, "difference": "calls differ", "missing_in_route": [_show(e)[:220] for e in miss[:3]], "extra_in_route": [_show(e)[:220] for e in extra[:3]], "original_calls": len(b1[fn]), "route_calls": len(paired[fn])})
     ev = {k: v for k, v in {
         "paired_by": dict(sorted(how.items())[:12]),
-        "route_only": dict(sorted(route_only.items())[:12]),
+        "route_only": {n: len(e) for n, e in sorted(ro_ev.items())[:12]},
+        "folded": folded_rows[:8],
+        "decision_split_out_of_generator": {m: f for m, f in sorted(split_helpers.items())} or None,
         "converter_wrappers_ignored": sorted(shims)[:8],
         "count_only_nondeterministic": counted_only[:8],
         "excluded": excluded[:8],
@@ -378,6 +551,8 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
         "partition_key_read_as_None": pk if pk else None,
         "representation_rules_applied": sorted(notes),
     }.items() if v}
+    for r in rules_used:
+        notes.add(PAIR_NOTES[r])
     if diffs:
         return _dim(DIFFER, evidence={"differences": diffs[:10], **ev}, functions=len(compared_fn), calls=calls_compared)
     if not compared_fn:
