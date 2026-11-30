@@ -34,7 +34,15 @@ def main() -> int:
                 conns[cid] = "sqlite:///{root}/data/app.db" if "sqlite" in cid.lower() else f"generic://eval-host.test/{cid}"
     root = Path(tempfile.mkdtemp(prefix="sandbox_"))
     conns = {k: v.replace("{root}", str(root)) for k, v in conns.items()}
-    cfg = {"kind": "rewrite", "dag_id": a.dag_id, "out": str(root / "result.json"), "timeout_s": a.timeout, "sandbox": {"root": str(root), "connections": conns, "variables": {}, "seed": {str(f.relative_to(a.source)): str(f) for f in sorted(a.source.rglob("*")) if f.is_file()} if a.source else {}},
+    sys.path.insert(0, str(HERE))
+    from harness_cfg import kit_profile
+    profile = kit_profile(HERE)                                                          # the measurement's retry cap, buckets and HTTP shapes for this DAG (tools/profile.json)
+    sb = {"root": str(root), "connections": conns, "variables": {}, "seed": {str(f.relative_to(a.source)): str(f) for f in sorted(a.source.rglob("*")) if f.is_file()} if a.source else {}}
+    if profile.get("http_shapes"):
+        sb["http_shapes"] = profile["http_shapes"]
+    if profile.get("s3_buckets"):
+        sb["s3_buckets"] = list(profile["s3_buckets"])
+    cfg = {"kind": "rewrite", "dag_id": a.dag_id, "out": str(root / "result.json"), "timeout_s": a.timeout, "profile": profile, "sandbox": sb,
            "rewrite": {"project": str(a.project.resolve()), "module": a.module}}
     (root / "config.json").write_text(json.dumps(cfg))
     r = subprocess.run([sys.executable, str(HERE / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True)

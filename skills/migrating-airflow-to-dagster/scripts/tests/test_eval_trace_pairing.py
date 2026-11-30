@@ -211,3 +211,24 @@ def test_recorded_short_circuit_check_condition_is_counted_three_against_one():
 @pytest.mark.parametrize("name", ["pool_example", "task_group_mapping_and_pulling_usecase"])
 def test_recorded_defects_that_show_elsewhere_are_not_made_to_match_here(name):
     assert recorded(name)["verdict"] != "match"
+
+
+def test_an_airflow_only_exception_class_matches_the_builtin_a_rewrite_raises_but_not_a_converter_or_a_success():
+    base = [call("slow_task", exc="AirflowTaskTimeout")]
+    assert cc(base, [call("slow_task", exc="TimeoutError")])["verdict"] == "match"
+    assert "exists only in Airflow" in rules(cc(base, [call("slow_task", exc="TimeoutError")]))
+    assert cc(base, [call("slow_task", exc="ValueError")])["verdict"] == "differ"                 # a timeout is not a ValueError
+    assert cc(base, [call("slow_task", ret="1")])["verdict"] == "differ"                          # the route did not fail
+    assert cc(base, [call("slow_task", exc="TimeoutError")], kind="converter")["verdict"] == "differ"
+    assert cc([call("t", exc="AirflowException")], [call("t", exc="RuntimeError")])["verdict"] == "match"
+
+
+def test_a_same_named_wrapper_does_not_hide_the_route_only_function_that_holds_the_originals_calls():
+    base = [call("print_num", {"num": "19"}), call("print_num", {"num": "23"}), call("print_num", {"num": "42"})]
+    route = [call("print_num"), call("print_num_impl", {"num": "19"}), call("print_num_impl", {"num": "23"}), call("print_num_impl", {"num": "42"})]
+    d = cc(base, route)
+    assert d["verdict"] == "match", d
+    assert (d["evidence"].get("wrapper_repaired") or [""])[0].startswith("print_num: the route's `print_num` is a wrapper")
+    wrong = [call("print_num"), call("print_num_impl", {"num": "19"}), call("print_num_impl", {"num": "23"}), call("print_num_impl", {"num": "99"})]
+    assert cc(base, wrong)["verdict"] == "differ"                                                    # a changed argument is still a difference
+    assert cc(base, route, kind="converter")["verdict"] == "differ"                                  # rewrite route only

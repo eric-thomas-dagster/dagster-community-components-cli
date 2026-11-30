@@ -150,6 +150,20 @@ def _sandbox_environment(monkeypatch, tmp_path):
     (tmp_path / "data").mkdir(exist_ok=True)
     for k, v in ENV.items():
         monkeypatch.setenv(k, v.replace("{TMP}", str(tmp_path)))
+    # a declared retry delay is kept in the code and not waited out in a test (the behaviour harness caps it the same way); only the wait is capped
+    from dagster._core.definitions.policy import RetryPolicy
+    monkeypatch.setattr(RetryPolicy, "calculate_delay", lambda self, attempt_num: 0)
+    _rr_init = dg.RetryRequested.__init__
+    monkeypatch.setattr(dg.RetryRequested, "__init__", lambda self, max_retries=1, seconds_to_wait=None: _rr_init(self, max_retries=max_retries, seconds_to_wait=0 if seconds_to_wait else seconds_to_wait))
+    for k, v in {"AWS_ACCESS_KEY_ID": "testing", "AWS_SECRET_ACCESS_KEY": "testing", "AWS_DEFAULT_REGION": "us-east-1"}.items():
+        monkeypatch.setenv(k, v)
+    try:                                                                                # S3 calls in a test go to moto when it is installed (as in the behaviour sandbox), never to a network
+        from moto import mock_aws
+    except ImportError:
+        yield
+        return
+    with mock_aws():
+        yield
 
 
 def _defs():

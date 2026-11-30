@@ -206,6 +206,9 @@ def _used_in_return(v: str, ret: str | None) -> bool:
     return bool(m and ret and m.group(2) in ret)
 
 
+AIRFLOW_ONLY_EXC: dict[str, set[str] | None] = {"AirflowTaskTimeout": {"TimeoutError"}, "AirflowSensorTimeout": {"TimeoutError"}, "AirflowException": None, "AirflowFailException": None}  # original's class -> builtin classes that stand for it (None: any)
+
+
 def _compat(a: tuple, b: tuple, lists: bool = False, ws: bool = False, positional: bool = False, ctx: dict[str, Any] | None = None, used: set[str] | None = None) -> bool:
     """two normalised events agree: the same arguments by name (an opaque value matches a plain one), the same return, the same exception class. `lists`: a tuple and a list with the same items agree.
     `ws`: values equal once runs of whitespace are collapsed (a multi-line string literal the converter re-indented when it copied the function one level out).
@@ -213,7 +216,12 @@ def _compat(a: tuple, b: tuple, lists: bool = False, ws: bool = False, positiona
     order, whatever the parameters are called (Dagster passes an upstream value under the upstream asset's name). `ctx['fold_vals']`: values of the original that the route computes inside the function (an
     argument that is the return of a route-only function). `ctx['gen_ok']`: returns of the original that a route's generator (a multi_asset: only the call is recorded) may stand for. `used` collects the rules that were needed."""
     if a[2] != b[2]:
-        return False
+        # REWRITE ONLY: an exception class that exists only in Airflow (AirflowTaskTimeout, AirflowException, AirflowFailException) cannot be raised by a Dagster project; the same failure raised as a builtin
+        # (TimeoutError for a timeout, any exception for the generic ones) is the same behaviour. Whether the task failed at all is compared separately (outcome, task states, failure).
+        if not ((ctx or {}).get("extra_return") and a[2] in AIRFLOW_ONLY_EXC and b[2] and not b[2].startswith("Airflow") and (AIRFLOW_ONLY_EXC[a[2]] is None or b[2] in AIRFLOW_ONLY_EXC[a[2]])):
+            return False
+        if used is not None:
+            used.add("exc")
     da, db = json.loads(a[0]), json.loads(b[0])
     if not positional:
         if set(da) != set(db):
@@ -264,6 +272,7 @@ PAIR_NOTES = {
 
 
 POSITIONAL_NOTES = {
+    "exc": "an exception class that exists only in Airflow (AirflowTaskTimeout, AirflowException, AirflowFailException) is the same failure as the builtin the rewrite raises (TimeoutError for a timeout, any exception for the generic ones): a Dagster project cannot raise it",
     "params": "argument names are not compared for a rewrite or a renamed function: the VALUES are compared in positional order (Dagster passes an upstream value under the upstream asset's name)",
     "carrier": "an added or removed `context` / `*_context` / `kwargs` parameter is not an argument (Dagster passes `context` first; the framework's context is not a user value): dropped on both sides before the positional comparison",
     "fold-arg": "an argument value of the original that the route does not pass is either the return value of a route-only function the route calls itself (a value computed at parse time or in another task, folded into the function body) or a text constant that shows in what the route's function returns (a default folded into the body): not blamed; the rest of the call still has to match",
@@ -478,6 +487,7 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
     unaccounted: list[dict[str, Any]] = []
     excused: list[str] = []
     folded_rows: list[str] = []
+    wrapper_rows: list[str] = []
 
     def nontriv(evs: list[tuple]) -> int:
         return sum(1 for e in evs if json.loads(e[0]) or e[1] not in (None, "None"))
@@ -532,7 +542,17 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
             compared_fn.append(fn)
             calls_compared += len(b1[fn])
             continue
-        miss, extra = match_events(b1[fn], paired[fn], notes, {"fold_vals": fold_vals, "gen_ok": gen_ok.get(fn, set()), "extra_return": route_kind == "rewrite"})
+        ctx_ = {"fold_vals": fold_vals, "gen_ok": gen_ok.get(fn, set()), "extra_return": route_kind == "rewrite"}
+        miss, extra = match_events(b1[fn], paired[fn], notes, ctx_)
+        if (miss or extra) and route_kind == "rewrite":
+            # REWRITE ONLY: the route function with the original's NAME is a thin wrapper (a Dagster asset `print_num()` that calls `print_num_impl(19)`), and the original's calls are the calls of ONE route-only function
+            # (the same arguments in order, the same returns, the same count): the original function is that one. The wrapper's own calls are then the framework's, not a difference.
+            for m in sorted(ro_ev):
+                m_miss, m_extra = match_events(b1[fn], ro_ev[m], set(), ctx_)
+                if not m_miss and not m_extra and ro_ev[m] and nontriv(b1[fn]):
+                    wrapper_rows.append(f"{fn}: the route's `{fn}` is a wrapper; the original's {len(b1[fn])} call(s) match `{m}` ({len(ro_ev[m])} call(s))")
+                    miss, extra = [], []
+                    break
         compared_fn.append(fn)
         calls_compared += len(b1[fn])
         nontrivial += nontriv(b1[fn])
@@ -542,6 +562,7 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
         "paired_by": dict(sorted(how.items())[:12]),
         "route_only": {n: len(e) for n, e in sorted(ro_ev.items())[:12]},
         "folded": folded_rows[:8],
+        "wrapper_repaired": wrapper_rows[:8] or None,
         "decision_split_out_of_generator": {m: f for m, f in sorted(split_helpers.items())} or None,
         "converter_wrappers_ignored": sorted(shims)[:8],
         "count_only_nondeterministic": counted_only[:8],

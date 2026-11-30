@@ -28,7 +28,7 @@ sys.path.insert(0, str(HERE))
 if (HERE.parent / "rewrite_project.py").exists():                       # the repository layout; in a worker kit everything is flat in tools/
     sys.path.insert(0, str(HERE.parent))
 import behavior_compare as B  # noqa: E402
-from harness_cfg import sandbox_cfg  # noqa: E402
+from harness_cfg import kit_profile, sandbox_cfg  # noqa: E402
 
 
 def load_baseline(d: Path) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -41,7 +41,8 @@ def run_rewrite(project: Path, spec: dict[str, Any], dag_id: str, source: Path |
     project = Path(project).resolve()
     root = Path(tempfile.mkdtemp(prefix="compare_sandbox_"))
     seed = {str(f.relative_to(source)): str(f) for f in sorted(Path(source).rglob("*")) if f.is_file()} if source and Path(source).exists() else {}
-    cfg = {"kind": "rewrite", "dag_id": dag_id, "repo_root": None, "sandbox": sandbox_cfg(root, spec, None, seed), "out": str(root / "result.json"), "timeout_s": timeout, "rewrite": {"project": str(project), "module": None}}
+    profile = kit_profile(HERE)
+    cfg = {"kind": "rewrite", "dag_id": dag_id, "repo_root": None, "profile": profile, "sandbox": sandbox_cfg(root, spec, None, seed, profile=profile), "out": str(root / "result.json"), "timeout_s": timeout, "rewrite": {"project": str(project), "module": None}}
     (root / "config.json").write_text(json.dumps(cfg))
     venv_py = project / ".venv" / "bin" / "python"
     py = python or (str(venv_py) if venv_py.exists() else sys.executable)

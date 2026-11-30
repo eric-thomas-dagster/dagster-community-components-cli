@@ -160,6 +160,7 @@ FEEDBACK_A = """## Behaviour feedback: run it, read it, iterate
 """ + "```\ncd out/{project} && .venv/bin/python ../../tools/compare_behavior.py --project . --spec ../../spec.json --source ../../source\n```\n\nAirflow is not needed: the original DAG was run in real Airflow when this kit was built; its results are in `tools/baseline/`. The tool runs your project in the sandbox, then prints each dimension (outcome, each\ntask's state, values, files, SQLite rows, HTTP requests, mails, S3 objects, failure behaviour, schedule, retries, pools, dependencies, job) as `match`, `DIFFERENT` or `not compared`, and for DIFFERENT\nexactly what differs. **Iterate until every DIFFERENT dimension is fixed or explicitly justified** (a `not preserved: <why>` line in the decision record and a sentence in `WORKER_REPORT.md`). If the\ntool says Airflow itself failed in the sandbox (a missing package, no network), that is not yours to fix: a rewrite that fails the same way is correct. Each run of the tool after a change is an attempt.\nAfter you finish, the harness measures the same thing and the result is what counts.\n\n"
 
 
+KIT_PROFILE_KEYS = ("retry_cap", "http_shapes", "s3_buckets", "run_conf", "sqlite_conns")
 TOOLS_TOP = ("accept_rewrite.py", "gen_tests.py", "status.py", "rewrite_patterns.py", "rewrite_project.py")
 TOOLS_PARITY = ("sandbox.py", "run_dagster.py", "run_in_sandbox.py", "behavior_compare.py", "harness_cfg.py", "compare_behavior.py", "call_trace.py", "trace_compare.py")
 
@@ -332,6 +333,9 @@ def make(a: argparse.Namespace) -> int:
             shutil.copy2(HERE / f, d / "tools" / f)
         for f in TOOLS_PARITY:
             shutil.copy2(HERE / "parity" / f, d / "tools" / f)
+        kit_profile = {k: v for k, v in profile.items() if k in KIT_PROFILE_KEYS}                  # what the worker's own sandbox runs can reproduce: the same retry cap, buckets, HTTP shapes and run conf the measurement uses
+        if kit_profile:
+            (d / "tools" / "profile.json").write_text(json.dumps(kit_profile, indent=1, sort_keys=True) + "\n")
         # the baseline is always obtained (the harness uses it after the worker finishes); only arm A's kit holds it
         base_note = bake_baseline(a, work, manifest, row, name, spec, priv / "baseline" / name)
         if arm in ("A", "C"):

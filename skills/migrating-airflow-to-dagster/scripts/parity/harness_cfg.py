@@ -73,3 +73,10 @@ def sandbox_cfg(root: Path, spec: dict[str, Any], cap: float | None = None, seed
     if profile.get("plugins") and repo_root is not None:
         out["plugins"] = str(Path(repo_root) / profile["plugins"])
     return out
+
+
+def kit_profile(tools_dir: Path) -> dict[str, Any]:
+    """the profile the kit builder shipped in a worker kit's tools/profile.json ({} when the DAG has none): the worker's own sandbox runs then use the retry cap, buckets and HTTP shapes the measurement uses."""
+    import json
+    f = Path(tools_dir) / "profile.json"
+    return json.loads(f.read_text()) if f.exists() else {}

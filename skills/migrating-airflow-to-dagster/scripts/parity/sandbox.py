@@ -266,14 +266,27 @@ class Sandbox:
         self._moto.start()
         self._seed_buckets()
 
+    def _via_moto_python(self, code: str) -> str:
+        """run `code` under the moto server's interpreter (it has boto3, which moto needs) against the local moto server. The route under test may run in a project interpreter without boto3 (a rewrite's own virtualenv); the harness's own S3 seeding and snapshot must not depend on it."""
+        import subprocess
+        r = subprocess.run([self.moto_server, "-c", code], capture_output=True, text=True, timeout=60, env=dict(os.environ))
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "exit " + str(r.returncode))
+        return r.stdout
+
     def _seed_buckets(self) -> None:
         if not self.s3_buckets:
             return
         try:
-            import boto3
-            c = boto3.client("s3", region_name="us-east-1")
-            for b in self.s3_buckets:
-                c.create_bucket(Bucket=b)
+            try:
+                import boto3
+                c = boto3.client("s3", region_name="us-east-1")
+                for b in self.s3_buckets:
+                    c.create_bucket(Bucket=b)
+            except ImportError:
+                if not self.moto_server:
+                    raise
+                self._via_moto_python("import boto3\nc = boto3.client('s3', region_name='us-east-1')\nfor b in %r:\n    c.create_bucket(Bucket=b)" % (list(self.s3_buckets),))
         except Exception as e:  # noqa: BLE001
             self.notes.append(f"could not create the profile's buckets: {type(e).__name__}: {str(e)[:100]}")
 
@@ -320,7 +333,20 @@ class Sandbox:
             return {}
         out: dict[str, Any] = {}
         try:
-            import boto3
+            try:
+                import boto3
+            except ImportError:                                                        # the route's interpreter has no boto3 (a rewrite's own virtualenv): read the bucket state through the moto server's interpreter
+                if not self.moto_server:
+                    raise
+                code = ("import boto3, hashlib, json\nc = boto3.client('s3', region_name='us-east-1')\nout = {}\n"
+                        "for b in c.list_buckets().get('Buckets', []):\n    keys = []\n"
+                        "    for page in c.get_paginator('list_objects_v2').paginate(Bucket=b['Name']):\n        keys += [o['Key'] for o in page.get('Contents', [])]\n"
+                        "    if not keys:\n        out[b['Name'] + '/'] = ['empty-bucket', 0]\n"
+                        "    for k in keys:\n        body = c.get_object(Bucket=b['Name'], Key=k)['Body'].read()\n        out[b['Name'] + '/' + k] = [hashlib.sha256(body).hexdigest(), len(body)]\n"
+                        "print(json.dumps(out))")
+                for k, (sha, size) in json.loads(self._via_moto_python(code).strip().splitlines()[-1]).items():
+                    out[k] = {"sha": sha if sha == "empty-bucket" else sha[:16], "size": size}
+                return out
             c = boto3.client("s3", region_name="us-east-1")
             for b in c.list_buckets().get("Buckets", []):
                 keys = []
