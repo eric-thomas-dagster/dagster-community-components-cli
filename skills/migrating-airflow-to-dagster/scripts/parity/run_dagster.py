@@ -30,6 +30,17 @@ if cfg.get("repo_root"):
     sys.path.append(cfg["repo_root"])
 import dagster as dg  # noqa: E402
 
+if (cfg.get("profile") or {}).get("retry_cap"):
+    # profile `retry_cap`, converter route: the same cap Airflow gets (retry delay 0, the retry count kept). Only the WAIT is capped, at execution time: the policies keep their declared `delay`/`backoff`,
+    # so the structure recorded below (and compared on the declared retries and delay) is the converter's real output.
+    from dagster._core.definitions.policy import RetryPolicy as _RP  # noqa: E402
+    _RP.calculate_delay = lambda self, attempt_num: 0                                   # type: ignore[method-assign]
+    _rr_init = dg.RetryRequested.__init__
+
+    def _rr_capped(self, max_retries=1, seconds_to_wait=None):
+        _rr_init(self, max_retries=max_retries, seconds_to_wait=0 if seconds_to_wait else seconds_to_wait)
+    dg.RetryRequested.__init__ = _rr_capped                                             # type: ignore[method-assign]
+
 safe = lambda n: re.sub(r"\W", "_", n) if not re.sub(r"\W", "_", n)[:1].isdigit() else "_" + re.sub(r"\W", "_", n)  # noqa: E731
 res = {"dag_id": cfg["dag_id"], "kind": cfg["kind"], "dagster_version": dg.__version__, "state": None, "assets": {}, "error": None, "notes": [], "structure": {}, "checks": [], "observed": None, "load": None}
 

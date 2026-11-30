@@ -30,7 +30,7 @@ def safe_module(dag_id: str) -> str:
 
 
 # Per-DAG harness options (the second pool's recoveries). Every option is OFF unless a profile names it, so the measurements made before them are unchanged; both sides of a comparison get the same profile.
-#   retry_cap     Airflow: every task's retry_delay is 0 (the retry count is kept), so a first failure is classified at once instead of waiting out `up_for_retry` until the timeout
+#   retry_cap     every task's retry delay is 0 (the retry count is kept), on BOTH routes (Airflow: `retry_delay`; converter: the retry policy's and `RetryRequested`'s wait, capped at execution time while the declared delay stays recorded), so a first failure is classified at once instead of waiting out `up_for_retry` until the timeout
 #   seed_dirs     repo-relative folders copied whole into the working directory (`include/`, `data/`: an Airflow project runs with its root as the cwd)
 #   plugins       repo-relative folder that is Airflow's plugins folder (custom timetables, priority-weight strategies)
 #   run_conf      the dag run's conf (Airflow: `dag.test(run_conf=...)`), for params without a usable default

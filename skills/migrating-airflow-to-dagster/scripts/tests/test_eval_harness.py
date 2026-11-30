@@ -567,3 +567,37 @@ def test_converter_taskmap_maps_folded_steps_and_marks_glue_dropped():
     tm = EB.converter_taskmap({"task_keys": {"a": "d/b", "b": "d/b"}, "folded": {"a": "b"}, "glue": ["start"]})
     assert tm == {"a": {"mode": "folded", "asset": "d/b"}, "b": {"mode": "replaced", "asset": "d/b"}, "start": {"mode": "dropped", "asset": None}}
 
+
+
+RETRY_BODY = '''
+import dagster as dg
+
+
+@dg.asset(retry_policy=dg.RetryPolicy(max_retries=2, delay=300))
+def flaky(context):
+    if context.retry_number < 2:
+        raise RuntimeError("again")
+    return "ok"
+'''
+
+
+def test_retry_cap_profile_caps_the_converter_routes_wait_but_records_the_declared_delay(tmp_path):
+    """profile retry_cap applies to the converter route too: a 300 s retry delay is not waited out, the route's recorded policy still says 300 s (the comparison reads the declared delay)."""
+    import subprocess
+    import time
+    src = tmp_path / "src"
+    defs = src / "pkg" / "defs"
+    defs.mkdir(parents=True)
+    (src / "pkg" / "__init__.py").write_text("")
+    (defs / "__init__.py").write_text("")
+    (defs / "d.py").write_text(RETRY_BODY)
+    cfg = {"kind": "converter", "dag_id": "d", "repo_root": str(tmp_path), "out": str(tmp_path / "out.json"), "timeout_s": 60, "converter": {"src": str(src), "pkg": "pkg"}, "profile": {"retry_cap": True},
+           "sandbox": {"root": str(tmp_path / "sb"), "connections": {}, "variables": {}, "sleep_cap": None, "seed": {}}}
+    (tmp_path / "cfg.json").write_text(json.dumps(cfg))
+    t0 = time.time()
+    subprocess.run([sys.executable, str(SCRIPTS / "parity" / "run_dagster.py"), str(tmp_path / "cfg.json")], check=True, capture_output=True, cwd=tmp_path)
+    r = json.loads((tmp_path / "out.json").read_text())
+    assert time.time() - t0 < 120
+    assert r["state"] == "success" and r["assets"]["flaky"]["state"] == "success", r
+    pol = r["structure"]["assets"]["flaky"]["retry"]
+    assert pol[0]["max_retries"] == 2 and pol[0]["delay_s"] == 300
