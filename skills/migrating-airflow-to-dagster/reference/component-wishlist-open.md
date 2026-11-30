@@ -1,40 +1,30 @@
 # Open gaps for the components (handoff, gaps only)
 
-Re-checked against `dagster-community-components` **0.10.196** (released 2026-11-30; the previous version of this list was written against 0.10.194 and overlapped heavily with the Wave C1–C4 work). Each line below was either run or read in the 0.10.196 package; "run" means executed, "read" means checked in `component.py` or `schema.json`. Items the 0.10.195 and 0.10.196 releases closed are listed once at the end and are not asks.
+Re-checked against `dagster-community-components` **0.10.197** (released 2026-11-30; earlier versions of this list were written against 0.10.194 and 0.10.196 and overlapped with the Wave C work). Each line below was either run or read in the 0.10.197 package; "run" means executed, "read" means checked in `component.py` or `schema.json`. Items the 0.10.195 to 0.10.197 releases closed are listed once at the end and are not asks.
 
 ## Open
 
-| # | Where | What happens in 0.10.196 | Ask |
+| # | Where | What happens in 0.10.197 | Ask |
 |---|---|---|---|
-| 1 | **Every component with `retry_policy_backoff`: 663 of 723 `component.py` files** (`shell_command_asset`, `abinitio_run_asset`, `arm_template_asset`, ...) | **A fixed retry delay cannot be set, and it is Airflow's default** (`retries=3, retry_delay=5min` waits a fixed 5 minutes). The field is documented as `'linear'` or `'exponential'` with default `exponential`; the code does `Backoff[self.retry_policy_backoff.upper()]` and `dagster.Backoff` has only `LINEAR` and `EXPONENTIAL`. **Run:** `retry_policy_backoff="fixed"` raises `KeyError 'FIXED'`; `linear` builds. The exponential default also changes the wait the original had. A rewrite worker patched its local copy of `shell_command_asset` to get past it | accept `fixed` (or `null`) and build `RetryPolicy(max_retries, delay)` with no backoff; make `fixed` the default. One shared helper would fix all 663 |
-| 2 | `emr_resource.submit_step_and_wait` | adds one step per call, `Steps=[{...}]` with a single name; no `execution_role_arn` (read) | accept a list of steps in one `add_job_flow_steps` request and `execution_role_arn`, as `EmrAddStepsOperator` does |
-| 3 | `bigquery_ddl_resource` | credentials come from an inline dict, a path or an environment variable (the variable form is new); no Application Default Credentials (read) | fall back to ADC when none is given |
-| 4 | `sql_url_resource.execute` | `autocommit` and `max_rows` exist now; there is no `return_last` for a multi-statement string (read) | only if multi-statement text should go in one call; the converter splits today |
-| 5 | `smtp_resource.send_email` | `html_body` (HTML-only now works) and custom headers are there; there is no `mime_subtype` for the main body (read) | low priority |
-| 6 | `pubsub_resource` | every method is idempotent, so Airflow's `fail_if_exists` and `fail_if_not_exists` have no counterpart; no message ordering option on the publisher (read) | optional flags |
-| 7 | `enhanced_data_quality_checks` | `distinct_check` exists; a column check with `equal_to` / `geq_to` / `leq_to` plus `tolerance` has no direct field (only `cross_table_tolerance` and the uniqueness tolerances were found). **Not re-run** | confirm, then add a tolerance to the column checks so the converter can write the component YAML for `SQLColumnCheckOperator` |
-| 8 | GCS-to-GCS copy | `gcs_object_resource` has upload, download, list, delete and exists, but no copy or sync; no `gcs_copy_asset` (read) | a `copy` method (and `sync_buckets`) for `GCSToGCSOperator` and `GCSSynchronizeBucketsOperator` |
-| 9 | Discord webhook, `BeamRunPythonPipelineOperator` | no component found (searched the package for `discord` and `beam`) | a Discord resource; a Beam runner |
-| 10 | `BigQueryInsertJobOperator` | `bigquery_query_asset` returns a DataFrame and takes no job configuration | a component or resource method that takes the BigQuery job configuration |
-| 11 | dbt: `enriched_dbt_project` and `post_processing` | `attributes.deps` replaces an asset's dependencies instead of adding to them (checked on 0.10.194: a root dbt model lost its dbt parent when an upstream task was added); no `extra_deps` / append mode found in 0.10.196 (read). **Not re-run** | an append mode for `deps` (upstream Dagster and `enriched_dbt_project`) |
-| 12 | dbt: Cosmos `profile_mapping` | no profile-mapping table or component found (read) | a connection type to dbt profile fields table, read from the environment |
-| 13 | `dagster-airlift` 0.29.31 | the REST client is hard-coded to `/api/v1`; Airflow 3 serves `/api/v2`, so peer and observe cannot read an Airflow 3 instance | upstream `dagster-airlift` |
-| 14 | `dagster-component add <id>` | asks `Continue? [Y/n]` and has no `--yes`, so a non-interactive worker gets `Aborted!` (carried from 0.10.194; not re-run) | a `--yes` flag |
+| 1 | **660 components with `retry_policy_backoff`** (everything except `shell_command_asset`, which is fixed) | `shell_command_asset` now takes `fixed` (the default, `RetryPolicy(max_retries, delay)` with no backoff): **run**, `fixed`, `null` and the default all build with `backoff=None`. The other **661** `component.py` files still do `Backoff[self.retry_policy_backoff.upper()]` with default `exponential`, so `fixed` raises `KeyError 'FIXED'` there and the default waits exponentially, not Airflow's fixed delay (read, counted in the installed package) | one shared helper (as in `shell_command_asset`) used by all of them; the converter emits `retry_policy_*` only for the components that accept `fixed` until then |
+| 2 | `bigquery_ddl_resource` | credentials come from an inline dict, a path or an environment variable; no Application Default Credentials (read) | fall back to ADC when none is given |
+| 3 | `sql_url_resource.execute` | no `return_last` for a multi-statement string (read; `autocommit`, `max_rows` and `execute_many` exist) | only if multi-statement text should go in one call; the converter splits today |
+| 4 | dbt: `enriched_dbt_project` and `post_processing` | `attributes.deps` replaces an asset's dependencies instead of adding to them (checked on 0.10.194: a root dbt model lost its dbt parent when an upstream task was added); no `extra_deps` or append mode found in 0.10.197 (read). **Not re-run** | an append mode for `deps` (upstream Dagster and `enriched_dbt_project`) |
+| 5 | `dagster-airlift` 0.29.31 | the REST client is hard-coded to `/api/v1`; Airflow 3 serves `/api/v2`, so peer and observe cannot read an Airflow 3 instance | upstream `dagster-airlift` |
+| 6 | `dagster-component add <id>` | asks `Continue? [Y/n]` and has no `--yes` (carried from 0.10.194; the CLI is not in the component package, **not re-checked**) | a `--yes` flag |
+| 7 | `emr_resource` | `execution_role_arn` is there now; whether one request can add several steps was not confirmed (`submit_step_and_wait` takes `step_name`, a helper takes `steps: List`) | confirm a list-of-steps call for `EmrAddStepsOperator` |
 
 ## Not run against the real system (treat as unproven)
 
-`k8s_job_asset` (new fields), `databricks_jobs_resource`, the Slack token path and `ssh_resource` were run only mocked. `airbyte_sync_trigger_job` supports the self-hosted `/api/v1/` basic-auth API only.
+`k8s_job_asset` (new fields), `databricks_jobs_resource`, the Slack token path, `ssh_resource`, `discord_resource` and `beam_pipeline_resource` were run only mocked or not run at all. `airbyte_sync_trigger_job` supports the self-hosted `/api/v1/` basic-auth API only. `fivetran_sync_trigger_job` calls the documented endpoint, not run against the live API.
 
-## Closed by 0.10.195 and 0.10.196 (re-verified; not asks)
+## Closed by 0.10.195 to 0.10.197 (re-verified; not asks)
 
-- `shell_command_asset` `cron_schedule` with a slash asset name: **run**, builds `sh__a_schedule`.
-- `dbt_cloud_resource`: `disable_schedule_on_trigger` is now a field.
-- `conditional_asset`: two branch instances under one parent derive `decision_<leaves>`; `decision_asset_key` is in `schema.json` and the README.
-- `enhanced_data_quality_checks`: `_is_polars` no longer matches pandas 3.1 (reads `hasattr(df, 'select')` only as a last fallback).
-- `fivetran_sync_trigger_job`: calls `POST /v1/connections/{id}/sync` with `force` in the body. **Not run against the live API**; the converter can map `FivetranOperator` to it.
-- `sql_asset`: `sqlparse` is in `requirements.txt`; `ssh_asset` lists `environment`; `job_name` is no longer required in the trigger-job schemas; `smtp_resource/tests` has an `__init__.py`.
-- `slack_resource.post_message`: `channel` on the webhook path now raises instead of being ignored (modern webhooks have no channel override), so the converter must omit it and say so.
-- `smtp_resource`: HTML-only message and custom headers. `sql_url_resource`: `exec_driver_sql` and `autocommit`. `dataproc_resource.ensure_cluster`: `cluster_config_overrides` takes the real `ClusterConfig` shape. `ssh_resource`: RSA, Ed25519 and ECDSA keys, `working_dir` quoted, host and username literal or environment variable. `lambda_resource.invoke`: dict, list, string or bytes payload. `spark_submit_resource`: `keytab`, `principal`, `proxy_user`. `databricks_jobs_resource`: `poll_interval_seconds`. `http_resource`: `timeout_seconds` falls back only when `None`. GCS object operations: `gcs_object_resource`.
+- `shell_command_asset`: fixed retry delay (**run**), and a slash asset name with `cron_schedule` (**run**).
+- `emr_resource.execution_role_arn`; `smtp_resource` `mime_subtype`, HTML-only and custom headers; `pubsub_resource` message ordering and `fail_if_exists`; `discord_resource` and `beam_pipeline_resource` exist; `gcs_copy_asset` exists and `gcs_object_resource.copy`; `bigquery_ddl_resource.run_job_configuration` (a raw job configuration passthrough, for `BigQueryInsertJobOperator`); `dbt_command_resource` has `profile_mapping_for_connection` (a Cosmos-style connection to dbt profile table); `enhanced_data_quality_checks` has a range check with `target_value` and `tolerance_check_type` (`equal_to`, and the one-sided forms).
+- `dbt_cloud_resource` `disable_schedule_on_trigger`; `conditional_asset` decision keys and `decision_asset_key` in the schema; `enhanced_data_quality_checks` no longer routes pandas 3.1 frames down the polars path; `fivetran_sync_trigger_job` endpoint; the `sql_asset` `sqlparse` requirement, `ssh_asset` `environment` and the trigger-job `job_name` schemas; `smtp_resource/tests`.
+- `slack_resource.post_message`: `channel` on the webhook path now raises instead of being ignored (modern webhooks have no channel override), so the converter omits it and says so.
+- Resource gaps closed earlier: `sql_url_resource` `exec_driver_sql` and `autocommit`; `dataproc_resource` real `ClusterConfig` via `cluster_config_overrides`; `ssh_resource` key types and quoting; `lambda_resource` payloads; `spark_submit_resource` `keytab`, `principal`, `proxy_user`; `databricks_jobs_resource` `poll_interval_seconds`; `http_resource` `timeout_seconds`; `gcs_object_resource` upload, download, list, delete, exists.
 
 ## Not asked for
 
