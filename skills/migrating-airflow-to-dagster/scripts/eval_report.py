@@ -368,6 +368,10 @@ def render(a: argparse.Namespace) -> str:
     A("")
     A(who)
     A("")
+    if any(r.get("arm") == "C" for r in recs):
+        A("**Arm C in this report:** the workers of arm C (feedback tool and baseline as in arm A) were ALSO given the converter's project for their own DAG, read-only, under `reference/converter/` (its report entry and generated module), and the prompt text differs "
+          "(converter section, reference mode). They were not told to avoid converter output for that folder. Do not compare an arm C number with a cold arm on different DAGs; compare it with arm A on the same DAGs (`eval_paired.py`).")
+        A("")
     A(f"**Sample.** {len(recs)} DAGs ({', '.join(a.runs)}), drawn by a seeded, stratified sampler from the {('%d DAGs of the corpus that are eligible for behaviour comparison' % sum(1 for r in manifest['dags'] if r.get('eligible'))) if manifest else 'eligible corpus'}. "
       "**All are public example DAGs** (Astronomer example repositories, Apache Airflow's own example DAGs and a few others): teaching DAGs, chosen by what they could run without a real external system. This is not an estate; "
       "read the numbers as what the two routes do on these DAGs and nothing about yours.")

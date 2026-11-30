@@ -132,3 +132,28 @@ The kits of `stage1`, `stage1b` and `stage2a` were built with the previous `rewr
 ## Note after the stage 2a re-score
 
 The pattern library gained `mapped_skip`, an `all_done_tail` form, a call-counting short-circuit factory and wider mapped-group detection after the call/command re-score (`rewrite-route.md`, last section). The five DAGs named there are the only evidence; no worker has run on the changed prompt. A later run should re-render those five prompts and compare `calls`, `values` and `dependencies` first.
+
+## rw1: the new prompt, with and without the converter as reference, and a fresh sample
+
+Three runs, one worker per DAG per run (so tokens are measured per DAG). Kits are built outside the repository by `$WORK/rw1/build_rw1.py` with the current scripts; the generic worker text is `$WORK/rw1/WORKER_PROMPT.md` (one kit path per worker); `$WORK/rw1/manifest.json` lists every kit (run, arm, DAG key, path, group, launch batch) and `$WORK/rw1/launch_order.txt` the kit paths interleaved so a batch of 8 mixes the runs.
+
+| run | DAGs | arm | what |
+|---|---|---|---|
+| `rw1a` | the second pool (31: baselines ok 26, by design 5; none hung or baseline-failed) | A | feedback tool and baseline, no converter reference |
+| `rw1c` | the same 31 | C | arm A plus the converter at 9eb28db, held out for these DAGs (`conv_pool2/`), read-only in `reference/converter/` |
+| `rw1f` | 20 drawn at random (seed 20261202) from the fresh1 and fresh2 DAGs with a usable baseline, stratified by the pass 11 converter verdict: 8 strict-substantive, 6 strict-thin or equivalent-with-differences, 6 non-strict | A | prompts and patterns were never tuned on them |
+
+Kit changes for this experiment (`eval_kit.py`): `make --profile <harness_profile.json>` puts a DAG's `seed_dirs` into its `source/` and adds one line to TASK.md saying what the measured sandbox provides that the kit's runner does not (pre-created S3 buckets, response shapes, retry delays 0); the profile itself is applied only by the scoring harness, since `tools/compare_behavior.py` has no profile option; the arm C reference finds a module whose name starts with an underscore (a dag id starting with a digit) and refuses a `converted` DAG with no module; `check` no longer reads a DAG id that is also an Airflow argument name (`execution_timeout`) in generated reference code as a leak (it still flags a `dag_id=` / `job_name=` value or a `defs/<id>.py` path). The pool2 runs use `--work $WORK/work_p11_pool2` (its manifest, extracted IRs, harness profile), with `rw1a`, `rw1c` and their `-private` folders linked there; `rw1f` uses `--work $WORK`.
+
+Scoring, no tokens (`$WORK/rw1/score.sh`):
+
+```bash
+$WORK/rw1/score.sh rw1a ; $WORK/rw1/score.sh rw1c ; $WORK/rw1/score.sh rw1f   # gates, behaviour (rewrite route, trace on, dg2 interpreter, pool2 harness profile), per-run report in $WORK/rw1/report_<run>.md
+$WORK/rw1/score.sh paired                                                       # eval_paired.py (+ eval_cost.py when ledger.json exists): $WORK/rw1/paired_rw1a_rw1c.{md,json}, cost_rw1a_rw1c.md
+```
+
+`eval_paired.py` pairs two runs over the same DAGs (a DAG counts when both runs scored it and its baseline ran): exact two-sided McNemar on strict, strict-substantive and either-form equivalence, Newcombe's paired interval for the difference (method 10, no continuity correction: approximate at this size), a per-DAG table (run A, run C, the converter's verdict from `--conv-snapshot`, the pass 11 verdict from `--p11-snapshot`) and the HYBRID policy: converter where it is strict-substantive (zero tokens), else the rewrite arm; shares covered at zero tokens and overall strict and strict-substantive rates for a fallback of A, of C, and of the better of the two per DAG (an upper bound chosen after the fact), next to converter-only and each arm alone.
+
+`eval_cost.py` reads `$WORK/rw1/ledger.json`, a list with one row per worker agent: `{"kit": "<kit path or folder name>", "arm": "A|C", "run": "rw1a|rw1c|rw1f", "agent_id": "...", "tokens": N, "tool_uses": N, "duration_ms": N}`. A kit is (run, folder name); two rows for one kit (a relaunch) are summed; a kit without a row is listed, never counted as zero. `eval_cost.py report --ledger ... --paired paired.json` gives tokens per DAG by run (mean / median), tokens per strict and per strict-substantive result, and the hybrid's tokens (only the DAGs the converter did not convert strict-substantive) against rewriting every DAG; `eval_cost.py emit --ledger ... --run rw1f --out costs.json` writes the file `eval_report.py --costs` reads.
+
+Do not read the arm C number as a ranking of the converter: the arms differ in prompt text as well as in the reference, and workers vary. Say next to any number that the prompt is the one at the commit the kits were built from.

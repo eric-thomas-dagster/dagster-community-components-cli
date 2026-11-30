@@ -38,6 +38,9 @@ from typing import Any
 import eval_common as C
 import rewrite_prompt
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "parity"))
+from harness_cfg import load_profile  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 CONVERTER_MARKERS = ("AIRFLOW-CAVEAT", "Converted from Airflow DAG", "af_caveat(", "from ..runtime import", "convert_ir.py", "converted_requirements")
 FORBIDDEN_FILES = ("runtime.py", "report.json", "conversion_report.json", "converted_requirements.txt")
@@ -89,7 +92,7 @@ Passing the gates does not mean the behaviour is right.
 - There is no network. HTTP through `requests` or `urllib` is answered with 200 `{{"ok": true}}` and recorded (method, URL, body). `smtplib` is a recorder. S3 through boto3 is a local stand-in (moto).
   SQLite files are real. `time.sleep` is real.
 - Try it: `out/{project}/.venv/bin/python tools/run_in_sandbox.py --project out/{project} --dag-id {dag_id} --spec spec.json --source source` runs your job there and prints outcomes, values, files, requests.
-
+{profile_note}
 ## Rules
 
 1. Use the `dagster-expert` and `dagster-community-components` skills (load them by name; the second is also at `{dcc_skill}`). Search the registry (`dagster-component search ... --json`) for each stage before writing
@@ -222,7 +225,10 @@ def converter_reference(conv_dir: Path, repo: str, spec: dict[str, Any], dest: P
         for k in [k for k in rep if k not in ("dags", "schema", "version")]:
             rep.pop(k)
         (dest / "report.json").write_text(clean_baseline(C.scrub(json.dumps(rep, indent=1, sort_keys=True), work)) + "\n")
-        mods = sorted(src.glob(f"src/*/defs/{rewrite_prompt.safe_id(spec['dag_id'])}.py"))
+        names = {rewrite_prompt.safe_id(spec["dag_id"]), C.safe(spec["dag_id"])}           # the converter names the module with `safe` (a leading digit gets `_`); the prompt's id may not
+        mods = sorted({m for n in names for m in src.glob(f"src/*/defs/{n}.py")})
+        if not mods and (dags[spec["dag_id"]].get("status") or "converted") != "deferred":
+            raise FileNotFoundError(f"{spec['dag_id']}: the report says `{dags[spec['dag_id']].get('status')}` but no module {sorted(names)} exists under {src}/src/*/defs/")
         files = mods + sorted(src.glob("src/*/runtime.py"))
         for f in files:
             t = dest / f.relative_to(src)
@@ -233,6 +239,36 @@ def converter_reference(conv_dir: Path, repo: str, spec: dict[str, Any], dest: P
                 f.chmod(0o444)
         return f"copied from {rp.parent.name} ({len(files)} file(s) and the DAG's report entry)"
     raise FileNotFoundError(f"no converter project under {conv_dir} has a report entry for {spec['dag_id']} (repo {repo})")
+
+
+def profile_note(profile: dict[str, Any]) -> str:
+    """One TASK.md bullet for a DAG whose measurement runs with a harness profile (per-DAG sandbox options, `parity/harness_cfg.py`): what the measured sandbox provides that the kit's own sandbox runner does not. Empty without a profile."""
+    bits = []
+    if profile.get("s3_buckets"):
+        bits.append("the S3 buckets " + ", ".join(f"`{b}`" for b in profile["s3_buckets"]) + " already exist (empty); the original ran with them. Do not create or delete them: your code must work whether or not it is the one that creates them")
+    if profile.get("http_shapes"):
+        bits.append("HTTP calls to some URLs get a response body shaped like the real API's (the original ran against the same); your local runner answers `{\"ok\": true}` to everything, so a rewrite that parses such a body will fail locally: write it for the real shape the spec and source show")
+    if profile.get("moto_server"):
+        bits.append("S3 is served by a local moto server that the original also used")
+    if profile.get("seed_dirs"):
+        bits.append("the repository folder(s) " + ", ".join(f"`{d}/`" for d in profile["seed_dirs"]) + " are copied whole into the working directory (they are in `source/`)")
+    if profile.get("plugins") or profile.get("pythonpath"):
+        bits.append("the original ran with its plugins folder / its `dags` folder on the Python path (what it imports is in `source/`)")
+    if profile.get("retry_cap"):
+        bits.append("retry delays are set to 0 on both sides (the retry COUNT is kept): keep the declared delay in the code, do not rely on waiting")
+    return "- The measurement's sandbox also provides, beyond the runner above: " + "; ".join(bits) + ".\n" if bits else ""
+
+
+def seed_profile_dirs(root: Path, profile: dict[str, Any], dest_root: Path) -> list[str]:
+    """A profile's `seed_dirs` (repo-relative folders the measurement copies whole into the working directory) are put in the kit's `source/` as well, so the worker's own sandbox sees the same files. Files over 5 MB are left out."""
+    out: list[str] = []
+    for d in profile.get("seed_dirs") or []:
+        base = root / d
+        for f in sorted(base.rglob("*")) if base.is_dir() else []:
+            if f.is_file() and f.stat().st_size <= 5_000_000 and ".git" not in f.parts and "__pycache__" not in f.parts:
+                C.copy_tree_file(root, f, dest_root)
+                out.append(str(f.relative_to(root)))
+    return out
 
 
 def worker_dir(work: Path, run: str, name: str) -> Path:
@@ -290,6 +326,8 @@ def make(a: argparse.Namespace) -> int:
         deps = C.local_deps(root, src)
         for f in deps:
             C.copy_tree_file(root, f, d / "source")
+        profile = load_profile(getattr(a, "profile", None), e["key"])
+        seeded = seed_profile_dirs(root, profile, d / "source")
         for f in TOOLS_TOP:
             shutil.copy2(HERE / f, d / "tools" / f)
         for f in TOOLS_PARITY:
@@ -302,13 +340,13 @@ def make(a: argparse.Namespace) -> int:
         else:
             (d / "tools" / "compare_behavior.py").unlink(missing_ok=True)
             shutil.rmtree(d / "tools" / "baseline", ignore_errors=True)
-        fmt = dict(dag_id=row["dag_id"], project=project, module=module, dcc_skill=dcc)
+        fmt = dict(dag_id=row["dag_id"], project=project, module=module, dcc_skill=dcc, profile_note=profile_note(profile))
         (d / "TASK.md").write_text(TASK_MD.format(**fmt, **arm_text(arm, fmt)))
         (d / "WORKER_REPORT.md").write_text(REPORT_MD.format(dag_id=row["dag_id"], project=project, report_behaviour=(REPORT_BEHAVIOUR_A if arm == "A" else REPORT_BEHAVIOUR_B)))
         (priv / "specs").mkdir(exist_ok=True)
         (priv / "specs" / f"{name}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n")
         index[e["key"]] = {"arm": arm, "group": e.get("group"), "baseline": base_note, "converter_reference": conv_note, "dir": name, "dag_id": row["dag_id"], "project": project, "module": module, "stratum": e["stratum"], "pattern": e["pattern"], "repo": row["repo"],
-                           "source_file": str(src.relative_to(root)), "local_deps": [str(f.relative_to(root)) for f in deps]}
+                           "source_file": str(src.relative_to(root)), "local_deps": [str(f.relative_to(root)) for f in deps], "seeded": seeded, "profile": {k: v for k, v in profile.items() if k != "moto_server"}}
     (priv / "kit_index.json").write_text(json.dumps(index, indent=1, sort_keys=True) + "\n")
     (priv / "kit_meta.json").write_text(json.dumps({"dcc_skill": dcc, "sample_seed": sample.get("seed"), "sample_label": sample.get("label")}, indent=1) + "\n")
     (work / a.run / "README.md").write_text(f"# Rewrite kit `{a.run}`\n\nOne folder per DAG. Open only your own folder and read its `TASK.md` first. {len(index)} DAGs.\n")
@@ -364,7 +402,13 @@ def check_dir(d: Path, own_id: str, others: list[str], banned_paths: list[str], 
         if rel.parts[0] in ("source",):
             continue
         for o in others:
-            if o != own_id and len(o) > 6 and re.search(rf"(?<![\w-]){re.escape(o)}(?![\w-])", text) and not re.search(rf"(?<![\w-]){re.escape(o)}(?![\w-])", own_src):
+            if o == own_id or len(o) <= 6 or re.search(rf"(?<![\w-]){re.escape(o)}(?![\w-])", own_src):
+                continue
+            if in_ref:                                                           # generated code: a DAG id that is also a common Airflow argument name (`execution_timeout`) is not a leak; flag a `dag_id=` / `job_name=` value or a module path only
+                hit = re.search(rf"dag_id\W{{1,4}}{re.escape(o)}\b|defs/{re.escape(o)}\.py|\bdefs\.{re.escape(o)}\b|job_name\W{{1,4}}{re.escape(o)}\b", text)
+            else:
+                hit = re.search(rf"(?<![\w-]){re.escape(o)}(?![\w-])", text)
+            if hit:
                 out.append(f"{d.name}: {rel} names another sampled DAG `{o}`")
     return out
 
@@ -467,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--baseline-from", help="an earlier run of the same DAGs whose raw Airflow results to bake into each kit (its <work>/<RUN>-private/behavior/<dag>/airflow{1,2}.json)")
     m.add_argument("--venv-2")
     m.add_argument("--venv-3")
+    m.add_argument("--profile", type=Path, help="the measurement's per-DAG harness profile (JSON, `parity/harness_cfg.py`): a DAG's `seed_dirs` are put in its kit's source/ and TASK.md says what the measured sandbox provides")
     c = sub.add_parser("check")
     c.add_argument("--work", type=Path, required=True)
     c.add_argument("--run", required=True)
