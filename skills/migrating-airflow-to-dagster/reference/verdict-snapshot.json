@@ -2,14 +2,14 @@
  "counts": {
   "by_verdict": {
    "baseline-failed": 11,
-   "different": 6,
-   "equivalent": 199,
-   "equivalent-with-differences": 4,
+   "different": 3,
+   "equivalent": 201,
+   "equivalent-with-differences": 5,
    "matches-baseline-failure": 16,
    "no-output": 6
   },
   "dags": 242,
-  "strict_substantive": 178,
+  "strict_substantive": 180,
   "strict_thin": 21,
   "with_digest": 242
  },
@@ -57,7 +57,7 @@
     "stubs": [],
     "texts": []
    },
-   "detail": "the baseline failed for an environmental reason (ASSET_NOT_FOUND): 2026-11-27T22:06:49.224671Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
+   "detail": "the baseline failed for an environmental reason (Asset with name asset1_producer not found): 2026-11-30T15:27:56.251253Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
    "kind": "thin",
    "observed_by": [],
    "thin": true,
@@ -167,22 +167,11 @@
   "apache_airflow::asset_consumes_1_and_2": {
    "baseline": "ok",
    "converter": {
-    "caveats": 1,
+    "caveats": 0,
     "deferred": false,
-    "degraded": [
-     "consuming_2"
-    ],
+    "degraded": [],
     "stubs": [],
-    "texts": [
-     {
-      "callbacks": false,
-      "declared": false,
-      "h": "3cd6255926",
-      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG consume_1_and_2_with_a",
-      "kind": "degraded",
-      "task": "consuming_2"
-     }
-    ]
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
@@ -206,8 +195,8 @@
      {
       "callbacks": false,
       "declared": false,
-      "h": "7c95643198",
-      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG consume_1_and_2_with_a",
+      "h": "8e247e3d72",
+      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG asset_consumes_1_and_2",
       "kind": "degraded",
       "task": "consuming_3"
      }
@@ -351,35 +340,6 @@
   "apache_airflow::asset_with_extra_by_context": {
    "baseline": "ok",
    "converter": {
-    "caveats": 1,
-    "deferred": false,
-    "degraded": [
-     "asset_with_extra_by_context"
-    ],
-    "stubs": [],
-    "texts": [
-     {
-      "callbacks": false,
-      "declared": false,
-      "h": "7029b7aa15",
-      "head": "the asset s3/output/_1_txt is also produced by DAG asset_with_extra_by_yield; Dagster allows one pro",
-      "kind": "degraded",
-      "task": "asset_with_extra_by_context"
-     }
-    ]
-   },
-   "detail": "every compared dimension matches",
-   "kind": "substantive",
-   "observed_by": [
-    "calls"
-   ],
-   "thin": false,
-   "unobserved": [],
-   "verdict": "equivalent"
-  },
-  "apache_airflow::asset_with_extra_by_yield": {
-   "baseline": "ok",
-   "converter": {
     "caveats": 0,
     "deferred": false,
     "degraded": [],
@@ -395,10 +355,39 @@
    "unobserved": [],
    "verdict": "equivalent"
   },
+  "apache_airflow::asset_with_extra_by_yield": {
+   "baseline": "ok",
+   "converter": {
+    "caveats": 1,
+    "deferred": false,
+    "degraded": [
+     "asset_with_extra_by_yield"
+    ],
+    "stubs": [],
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "bb4970f6c5",
+      "head": "the asset s3/output/_1_txt is also produced by DAG asset_with_extra_by_context; Dagster allows one p",
+      "kind": "degraded",
+      "task": "asset_with_extra_by_yield"
+     }
+    ]
+   },
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "calls"
+   ],
+   "thin": false,
+   "unobserved": [],
+   "verdict": "equivalent"
+  },
   "apache_airflow::asset_with_extra_from_classic_operator": {
    "baseline": "ok",
    "converter": {
-    "caveats": 2,
+    "caveats": 1,
     "deferred": false,
     "degraded": [
      "asset_with_extra_from_classic_operator"
@@ -408,29 +397,22 @@
      {
       "callbacks": false,
       "declared": false,
-      "h": "76c55c186d",
-      "head": "the asset s3/output/_1_txt is also produced by DAG asset_with_extra_by_yield; Dagster allows one pro",
-      "kind": "degraded",
-      "task": "asset_with_extra_from_classic_operator"
-     },
-     {
-      "callbacks": true,
-      "declared": false,
-      "h": "e2ef307d8e",
-      "head": "task callbacks or hooks ['post_execute'] were not converted (on_skipped_callback, pre_execute and po",
+      "h": "43e5a803a9",
+      "head": "the asset s3/output/_1_txt is also produced by DAG asset_with_extra_by_context; Dagster allows one p",
       "kind": "degraded",
       "task": "asset_with_extra_from_classic_operator"
      }
     ]
    },
-   "detail": "behaviour differs in: calls",
+   "detail": "every compared dimension matches",
    "kind": "substantive",
    "observed_by": [
+    "calls",
     "commands"
    ],
    "thin": false,
    "unobserved": [],
-   "verdict": "different"
+   "verdict": "equivalent"
   },
   "apache_airflow::child_dag": {
    "baseline": "ok",
@@ -508,11 +490,22 @@
   "apache_airflow::consume_1_and_2_with_asset_expressions": {
    "baseline": "ok",
    "converter": {
-    "caveats": 0,
+    "caveats": 1,
     "deferred": false,
-    "degraded": [],
+    "degraded": [
+     "consume_1_and_2_with_asset_expressions"
+    ],
     "stubs": [],
-    "texts": []
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "0a15797009",
+      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG asset_consumes_1_and_2",
+      "kind": "degraded",
+      "task": "consume_1_and_2_with_asset_expressions"
+     }
+    ]
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
@@ -536,8 +529,8 @@
      {
       "callbacks": false,
       "declared": false,
-      "h": "b3ec0429cc",
-      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG consume_1_and_2_with_a",
+      "h": "f4c7227f8e",
+      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG asset_consumes_1_and_2",
       "kind": "degraded",
       "task": "consume_1_or_2_with_asset_expressions"
      }
@@ -565,8 +558,8 @@
      {
       "callbacks": false,
       "declared": false,
-      "h": "95372ece77",
-      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG consume_1_and_2_with_a",
+      "h": "93a80a2215",
+      "head": "the asset s3/consuming_2_task/asset_other_unknown_txt is also produced by DAG asset_consumes_1_and_2",
       "kind": "degraded",
       "task": "consume_1_or_both_2_and_3_with_asset_expressions"
      }
@@ -677,11 +670,38 @@
   "apache_airflow::example_asset_with_watchers": {
    "baseline": "ok",
    "converter": {
-    "caveats": 0,
+    "caveats": 3,
     "deferred": false,
-    "degraded": [],
+    "degraded": [
+     "(dag)"
+    ],
     "stubs": [],
-    "texts": []
+    "texts": [
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "82f25aabc5",
+      "head": "asset watcher 'test_asset_watcher' on 'example_asset' uses the trigger airflow.providers.standard.tr",
+      "kind": "degraded",
+      "task": ""
+     },
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "d403fca924",
+      "head": "asset watcher 'us_flag_watcher' on 'region_us_flag' uses the trigger airflow.providers.standard.trig",
+      "kind": "degraded",
+      "task": ""
+     },
+     {
+      "callbacks": false,
+      "declared": false,
+      "h": "ed34f90395",
+      "head": "asset watcher 'eu_flag_watcher' on 'region_eu_flag' uses the trigger airflow.providers.standard.trig",
+      "kind": "degraded",
+      "task": ""
+     }
+    ]
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
@@ -816,11 +836,9 @@
   "apache_airflow::example_branch_dop_operator_v3": {
    "baseline": "ok",
    "converter": {
-    "caveats": 3,
+    "caveats": 1,
     "deferred": false,
     "degraded": [
-     "empty_task_1",
-     "empty_task_2",
      "should_run"
     ],
     "stubs": [],
@@ -828,26 +846,10 @@
      {
       "callbacks": false,
       "declared": false,
-      "h": "34c2cb206d",
-      "head": "depends_on_past (a run waiting for the previous run's task) is not enforced",
-      "kind": "degraded",
-      "task": "empty_task_1"
-     },
-     {
-      "callbacks": false,
-      "declared": false,
       "h": "c08e6a9350",
       "head": "depends_on_past (a run waiting for the previous run's task) is not enforced",
       "kind": "degraded",
       "task": "should_run"
-     },
-     {
-      "callbacks": false,
-      "declared": false,
-      "h": "fbce22404f",
-      "head": "depends_on_past (a run waiting for the previous run's task) is not enforced",
-      "kind": "degraded",
-      "task": "empty_task_2"
      }
     ]
    },
@@ -1143,7 +1145,7 @@
     "stubs": [],
     "texts": []
    },
-   "detail": "the baseline failed for an environmental reason (FileNotFoundError): 2026-11-27T22:08:02.437114Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
+   "detail": "the baseline failed for an environmental reason (FileNotFoundError): 2026-11-30T15:29:13.627680Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
    "kind": "substantive",
    "observed_by": [
     "calls",
@@ -1525,7 +1527,7 @@
     "stubs": [],
     "texts": []
    },
-   "detail": "the baseline failed for an environmental reason (InProcessSupervisorComms' object has no attribute 'asend'): 2026-11-27T22:08:37.909309Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
+   "detail": "the baseline failed for an environmental reason (InProcessSupervisorComms' object has no attribute 'asend'): 2026-11-30T15:29:47.810789Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
    "kind": "thin",
    "observed_by": [],
    "thin": true,
@@ -2555,44 +2557,16 @@
   "astronomer_2-10-example-dags::fetch_extra_info": {
    "baseline": "by-design-failure",
    "converter": {
-    "caveats": 3,
+    "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": [
-     "get_extra_inlet_bash_callable",
-     "get_extra_triggering_run_bash_callable",
-     "get_extra_triggering_run_bash_jinja"
-    ],
-    "texts": [
-     {
-      "callbacks": false,
-      "declared": false,
-      "h": "100c873cc0",
-      "head": "bash_command is not a string (a callable or another object)",
-      "kind": "stub",
-      "task": "get_extra_inlet_bash_callable"
-     },
-     {
-      "callbacks": false,
-      "declared": false,
-      "h": "6b113758ce",
-      "head": "template uses ['triggering_dataset_events'], which the runtime does not provide",
-      "kind": "stub",
-      "task": "get_extra_triggering_run_bash_jinja"
-     },
-     {
-      "callbacks": false,
-      "declared": false,
-      "h": "91f50967d3",
-      "head": "bash_command is not a string (a callable or another object)",
-      "kind": "stub",
-      "task": "get_extra_triggering_run_bash_callable"
-     }
-    ]
+    "stubs": [],
+    "texts": []
    },
-   "detail": "behaviour differs in: calls",
+   "detail": "behaviour differs in: tasks, failure",
    "kind": "substantive",
    "observed_by": [
+    "calls",
     "stdout"
    ],
    "thin": false,
@@ -3034,22 +3008,11 @@
   "astronomer_2-6-example-dags::continuous_toy": {
    "baseline": "ok",
    "converter": {
-    "caveats": 1,
+    "caveats": 0,
     "deferred": false,
-    "degraded": [
-     "(dag)"
-    ],
+    "degraded": [],
     "stubs": [],
-    "texts": [
-     {
-      "callbacks": false,
-      "declared": false,
-      "h": "2e1e31a60f",
-      "head": "ContinuousTimetable (a new run as soon as the last finishes) became a schedule every minute; limit i",
-      "kind": "degraded",
-      "task": ""
-     }
-    ]
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
@@ -3136,8 +3099,8 @@
      {
       "callbacks": false,
       "declared": false,
-      "h": "1671324984",
-      "head": "max_active_tis_per_dagrun is not enforced",
+      "h": "a9154cec05",
+      "head": "max_active_tis_per_dagrun=2 is enforced by the job's multiprocess executor (at most 2 steps of this ",
       "kind": "degraded",
       "task": "return_n"
      }
@@ -3580,7 +3543,6 @@
    "detail": "environmental (virtualenv-build): the baseline failed on a virtualenv / external-interpreter task (branching_virtualenv): Airflow builds that environment with pip, which needs a package index or a wheelhouse for numpy~=1.24.4 (and, for a pinned old version, an interpreter it supports), or an interpreter path, that the offline sandbox does not have; the route runs the same task in-process, so nothing was compared",
    "kind": "substantive",
    "observed_by": [
-    "calls",
     "stdout"
    ],
    "thin": false,
@@ -3734,8 +3696,8 @@
      {
       "callbacks": false,
       "declared": false,
-      "h": "39e431a24f",
-      "head": "max_consecutive_failed_dag_runs (auto-pause after failures is not mapped)",
+      "h": "de83c9f219",
+      "head": "max_consecutive_failed_dag_runs=5: Airflow auto-pauses the DAG after 5 consecutive failed runs until",
       "kind": "degraded",
       "task": ""
      }
@@ -4017,39 +3979,20 @@
   "astronomer_airflow-testing-ebook-companion::my_dag_task_flow": {
    "baseline": "ok",
    "converter": {
-    "caveats": 1,
+    "caveats": 0,
     "deferred": false,
     "degraded": [],
-    "stubs": [
-     "print_info"
-    ],
-    "texts": [
-     {
-      "callbacks": false,
-      "declared": false,
-      "h": "f665e35f25",
-      "head": "callable uses the Airflow API (a direct airflow reference)",
-      "kind": "stub",
-      "task": "print_info"
-     }
-    ]
+    "stubs": [],
+    "texts": []
    },
-   "detail": "behaviour differs in: outcome, tasks",
-   "kind": "thin",
-   "observed_by": [],
-   "thin": true,
-   "unobserved": [
-    "calls",
-    "commands",
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite",
-    "values"
+   "detail": "every compared dimension matches",
+   "kind": "substantive",
+   "observed_by": [
+    "stdout"
    ],
-   "verdict": "different"
+   "thin": false,
+   "unobserved": [],
+   "verdict": "equivalent"
   },
   "astronomer_airflow-testing-ebook-companion::my_dag_traditional": {
    "baseline": "ok",
@@ -4605,22 +4548,11 @@
   "astronomer_ded-ultimate-guide-to-dags::launch_window_history": {
    "baseline": "ok",
    "converter": {
-    "caveats": 1,
+    "caveats": 0,
     "deferred": false,
-    "degraded": [
-     "(dag)"
-    ],
+    "degraded": [],
     "stubs": [],
-    "texts": [
-     {
-      "callbacks": false,
-      "declared": false,
-      "h": "39e431a24f",
-      "head": "max_consecutive_failed_dag_runs (auto-pause after failures is not mapped)",
-      "kind": "degraded",
-      "task": ""
-     }
-    ]
+    "texts": []
    },
    "detail": "every compared dimension matches",
    "kind": "substantive",
@@ -4635,37 +4567,21 @@
   "astronomer_ded-ultimate-guide-to-dags::planet_conditions": {
    "baseline": "ok",
    "converter": {
-    "caveats": 1,
+    "caveats": 0,
     "deferred": false,
-    "degraded": [
-     "(dag)"
-    ],
+    "degraded": [],
     "stubs": [],
-    "texts": [
-     {
-      "callbacks": false,
-      "declared": false,
-      "h": "39e431a24f",
-      "head": "max_consecutive_failed_dag_runs (auto-pause after failures is not mapped)",
-      "kind": "degraded",
-      "task": ""
-     }
-    ]
+    "texts": []
    },
-   "detail": "behaviour differs in: outcome, tasks, values, calls",
-   "kind": "thin",
-   "observed_by": [],
-   "thin": true,
-   "unobserved": [
-    "commands",
-    "failure",
-    "files",
-    "http",
-    "s3",
-    "smtp",
-    "sqlite"
+   "detail": "differs only in: stdout",
+   "kind": "substantive",
+   "observed_by": [
+    "calls",
+    "values"
    ],
-   "verdict": "different"
+   "thin": false,
+   "unobserved": [],
+   "verdict": "equivalent-with-differences"
   },
   "astronomer_ded-ultimate-guide-to-dags::top_level_code": {
    "baseline": "ok",
@@ -4921,15 +4837,15 @@
      {
       "callbacks": true,
       "declared": false,
-      "h": "9890778f6b",
-      "head": "task callbacks or hooks ['on_failure_callback'] were not converted (on_skipped_callback, pre_execute",
+      "h": "490dd2703f",
+      "head": "task callbacks or hooks ['on_failure_callback'] were not converted (on_skipped_callback, a pre_execu",
       "kind": "degraded",
       "task": "mission_control.establish_comms"
      },
      {
       "callbacks": false,
       "declared": false,
-      "h": "fe979cb0cb",
+      "h": "d8b4fba880",
       "head": "the asset current_astronauts is also produced by DAG example_astronauts; Dagster allows one producer",
       "kind": "degraded",
       "task": "crew_roster.get_astronauts"
@@ -5069,16 +4985,16 @@
      {
       "callbacks": true,
       "declared": false,
-      "h": "a16688f88a",
-      "head": "task callbacks or hooks ['on_success_callback'] were not converted (on_skipped_callback, pre_execute",
+      "h": "76cc07d3ee",
+      "head": "task callbacks or hooks ['on_success_callback'] were not converted (on_skipped_callback, a pre_execu",
       "kind": "degraded",
       "task": "section_1.section_2.task_6"
      },
      {
       "callbacks": false,
       "declared": false,
-      "h": "f4cdaa6faa",
-      "head": "max_active_tis_per_dagrun is not enforced",
+      "h": "90d641a7ae",
+      "head": "max_active_tis_per_dagrun=2 is enforced by the job's multiprocess executor (at most 2 steps of this ",
       "kind": "degraded",
       "task": "task_4"
      }
