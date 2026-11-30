@@ -1,5 +1,7 @@
 # What the components need to do (handoff to the components session)
 
+**Only the open gaps are in `component-wishlist-open.md`; this file keeps the evidence and the closed items.**
+
 The converter turns existing orchestrator DAGs into Dagster definitions. It owns the translation: it reads the DAG, works out what each part does, and writes generated code. This file lists what the components could still do for it, in Dagster terms. None of it is specific to one orchestrator.
 
 Measured on 292 DAGs from 14 public example repos: 284 convert and 8 are deferred (5 of those are runtime-partition mappings). About 225 of the 284 convert with nothing stubbed; about 60 contain at least one stubbed task. The corpus is mostly teaching examples, so use the ranking, not the percentages.
@@ -140,3 +142,4 @@ For each component, the harness runs the original operator with the external sys
 - `dagster-component add <id>` asks `Continue? [Y/n]` before copying files and has no `--yes` flag (`--auto-install` only covers the pip requirements), so a non-interactive worker or script gets `Aborted!`. A `--yes` / `--no-input` flag would let agents and CI use it without `yes |`.
 - `shell_command_asset` prints `$ <command>` to standard output before running the command. That is fine, but it is an extra printed line next to the original's output: the harness's printed-output comparison tolerates extra lines, so it costs nothing here, and it is noted so nobody removes the output lines that matter.
 - `shell_command_asset` now has `cron_schedule`, `schedule_job_name` and `schedule_default_status` (0.10.194), so a one-component DAG is one file. One defect: with a slash-delimited `asset_name` and no `schedule_job_name` it raises `"sh/a_schedule" is not a valid name`; set `schedule_job_name`.
+- `shell_command_asset` cannot express a FIXED retry delay, which is Airflow's default (`retries=3, retry_delay=5min` is a fixed wait). `retry_policy_backoff` is documented as `'linear'` or `'exponential'` with default `exponential`, and the code does `Backoff[self.retry_policy_backoff.upper()]` (checked against 0.10.194: `dagster.Backoff` has only `LINEAR` and `EXPONENTIAL`), so `fixed` raises `KeyError`. Asking for: `retry_policy_backoff: null` or `fixed` meaning `RetryPolicy(max_retries, delay)` with no backoff, and the default `fixed` (a worker rewriting `retries_dag` patched its local copy for this; the exponential default also changes the wait the original had).
