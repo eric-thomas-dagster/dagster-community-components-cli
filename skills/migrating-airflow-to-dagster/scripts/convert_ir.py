@@ -49,6 +49,7 @@ import connections as CN
 import cosmos_ops as K
 import gen_tests as G
 import isolation_ops as IS
+import partition_keymap as PK
 import pattern_emit as PE
 import provider_ops as P
 import provider_ops_more
@@ -134,6 +135,7 @@ XDAG_TARGETS: set[tuple[str, str]] = set()          # (dag id, task id) whose re
 TASK_KEYS: dict[tuple[str, str], list[str]] = {}    # (dag id, task id) -> the asset key of that task, for dependencies between DAGs (ExternalTaskSensor)
 DAG_LEAVES: dict[str, list[list[str]]] = {}          # dag id -> the asset keys of its last tasks
 ASSET_NAMES: dict[str, str] = {}      # an Airflow asset name -> its URI, so a reference by name (Asset.ref(name=...)) gets the same key as the producer's outlet
+USES_KEYMAP = [False]   # a converted DAG uses a partition mapper over producer-chosen keys: partition_keymap.RUNTIME is written into runtime.py
 RUNTIME_PARTS: dict[str, str] = {}   # asset key -> dynamic partitions name, for assets whose producer chooses the partition key while it runs (PartitionedAtRuntime)
 PARTITIONS: dict[str, dict] = {}   # asset key -> its time partitioning, from the partition timetables in the IR (filled by build_partition_catalog)
 AF_MAJOR = 2             # the Airflow major version of the IR being converted (set from the IR): Airflow 3 parses a shell task's output as JSON
@@ -1027,6 +1029,8 @@ def partitions_code(info: dict[str, Any]) -> str:
     """Dagster's own time partitions for a grain. `end_offset=1` includes the window that is running now: Airflow's run at a tick works on that tick's partition."""
     if info.get("dynamic"):
         return f"dg.DynamicPartitionsDefinition(name={info['dynamic']!r})"
+    if info.get("static"):
+        return f"dg.StaticPartitionsDefinition({list(info['static'])!r})"
     tz, start, g = info["tz"], info["start"], info["grain"]
     if g == "hourly" and len(start) == 10:
         start += "-00:00"                                # Dagster's hourly partitions take a start in the hourly key format
@@ -1100,6 +1104,43 @@ def rollup_or_fan_out(kind: str, args: dict[str, Any], up: dict[str, Any]) -> tu
         via["direction"] = wa.get("direction") or "forward"
     info = {"grain": down, "tz": up["tz"], "start": up["start"], **({"offset": 1} if down in ("weekly", "monthly") else {}), "via": via}
     return info, None
+
+
+def keymap_plan(dag_id: str, tt: dict[str, Any], leaves: list[str], logic: str | None) -> tuple[bool, dict[str, Any] | None, str | None]:
+    """(applies, plan, why not): a partition-triggered DAG whose mapper is not the time-to-time mapping handled elsewhere: a producer-chosen (dynamic) upstream with a non-identity
+    mapper, or a mapper per upstream asset. The plan carries one mapper spec per upstream asset, how its keys are read, the downstream partition set and the sensor's mode."""
+    ser = (tt.get("partition") or {}).get("__var") or {}
+    default = ser.get("default_partition_mapper")
+    config = ser.get("partition_mapper_config") or []
+    keys = ["/".join(key_from_asset(a)) for a in leaves]
+    dyn = [RUNTIME_PARTS.get(k) for k in keys]
+    if not config and not (any(dyn) and mapper_kind(default)[0] != "IdentityMapper"):
+        return False, None, None
+    by_key: dict[str, Any] = {}
+    for pair in config:
+        a, m = pair[0], pair[1]
+        ref = a.get("uri") if a.get("__type") == "asset" else a.get("name")
+        by_key["/".join(key_from_asset(ref))] = m
+    ups, why = [], None
+    for a, k, dn in zip(leaves, keys, dyn):
+        spec, why = PK.spec_from_mapper(by_key.get(k, default))
+        if spec is None:
+            return True, None, why
+        if not dn and PARTITIONS.get(k) is None:
+            return True, None, f"the upstream asset {k} is neither a time-partitioned asset converted in this run nor a producer-chosen (dynamic) partition set"
+        ups.append({"key": key_from_asset(a), "spec": spec, "time": None if dn else PARTITIONS[k]["grain"], "dynamic": dn})
+    if len(ups) > 1 and logic not in ("all", "any"):
+        return True, None, "a nested AND/OR schedule over assets with partition mappers"
+    rollup = [PK.is_rollup(u["spec"]) for u in ups]
+    if any(rollup) and len(ups) > 1:
+        return True, None, "a rollup over several upstream assets (the sensor watches one)"
+    mode = "rollup" if any(rollup) else ("align" if len(ups) > 1 and logic == "all" else "each")
+    statics = [PK.static_down_keys(u["spec"]) for u in ups]
+    static = statics[0] if mode != "align" and len(ups) == 1 or (mode != "align" and all(x == statics[0] for x in statics)) else None
+    if mode == "align" and statics[0] is not None and all(x == statics[0] for x in statics):
+        static = statics[0]
+    down_dynamic = None if static else safe(dag_id) + "_keys"
+    return True, {"ups": ups, "mode": mode, "down_static": static, "down_dynamic": down_dynamic}, None
 
 
 def build_task_catalog(ir: dict[str, Any]) -> None:
@@ -1185,6 +1226,7 @@ def build_partition_catalog(ir: dict[str, Any]) -> None:
     DAGs through their mappers (repeated until nothing new, so a chain of consumers resolves)."""
     PARTITIONS.clear()
     RUNTIME_PARTS.clear()
+    USES_KEYMAP[0] = False
     ASSET_NAMES.clear()
     dags = ir["dags"]
     for d in dags:
@@ -1997,19 +2039,17 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         leaves, logic = tt.get("assets") or [], tt.get("asset_logic")
         if tt["kind"] == "partitioned_asset":
             ser = (tt.get("partition") or {}).get("__var") or {}
-            if ser.get("partition_mapper_config"):
-                reasons.append("PartitionedAssetTimetable with a mapper per asset (not converted yet)")
+            km_applies, km_plan, km_why = keymap_plan(dag_id, tt, leaves, logic)
             outs = [mapped_partitions(PARTITIONS.get("/".join(key_from_asset(a))), ser.get("default_partition_mapper")) for a in leaves]
             rt_names = {RUNTIME_PARTS.get("/".join(key_from_asset(a))) for a in leaves}
-            if leaves and None not in rt_names and len(rt_names) == 1:           # the upstream's partition keys are chosen at run time
-                if mapper_kind(ser.get("default_partition_mapper"))[0] != "IdentityMapper":
-                    mk_ = mapper_kind(ser.get('default_partition_mapper'))[0]
-                    reasons.append(f"a runtime-partitioned upstream (the producer chooses partition keys while it runs: dynamic partitions) with the {mk_}: "
-                                   + ("each upstream key fans out to several downstream keys" if mk_ == "FanOutMapper" else "several upstream keys roll up into one downstream key" if mk_ == "RollupMapper" else "a non-identity mapping")
-                                   + ". Not converted: Dagster has no built-in mapping between dynamic partition sets of different keys (only the identity mapping is converted); the equivalent is a custom "
-                                   "`dg.PartitionMapping` subclass on the downstream asset's `AssetDep` plus a sensor that adds the downstream keys, which depends on how Airflow's mapper derives them from the key")
+            if km_applies:
+                if km_plan is None:
+                    reasons.append(f"partition mapper not converted: {km_why}")
                 else:
-                    ppart = {"role": "consumer", "info": {"dynamic": next(iter(rt_names)), "grain": "dynamic", "start": "", "tz": "UTC"}, "via": None}
+                    info_ = {"dynamic": km_plan["down_dynamic"], "grain": "dynamic", "start": "", "tz": "UTC"} if km_plan["down_dynamic"] else {"static": km_plan["down_static"], "grain": "static", "start": "", "tz": "UTC"}
+                    ppart = {"role": "consumer", "info": info_, "via": None, "keymap": km_plan}
+            elif leaves and None not in rt_names and len(rt_names) == 1:           # the upstream's partition keys are chosen at run time
+                ppart = {"role": "consumer", "info": {"dynamic": next(iter(rt_names)), "grain": "dynamic", "start": "", "tz": "UTC"}, "via": None}
             elif any(o[0] is None for o in outs):
                 reasons.extend(dict.fromkeys(o[1] for o in outs if o[0] is None))
             elif any(same_partitions(o[0]) != same_partitions(outs[0][0]) for o in outs):
@@ -3070,8 +3110,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         if xpulls:
             deco.append("required_resource_keys={'io_manager'}")
         if deps:
-            deco.append("deps=[" + ", ".join(f"dg.AssetKey({d!r})" for d in deps) + "]")
-        if ppart and ppart.get("via"):
+            km_by = {"/".join(u_["key"]): u_ for u_ in (ppart or {}).get("keymap", {}).get("ups", [])}
+            deco.append("deps=[" + ", ".join((f"dg.AssetDep(dg.AssetKey({d!r}), partition_mapping=AfKeyMapping({json.dumps(km_by['/'.join(d)]['spec'])!r}, {km_by['/'.join(d)]['time']!r}))"
+                                              if "/".join(d) in km_by else f"dg.AssetKey({d!r})") for d in deps) + "]")
+        if ppart and (ppart.get("via") or ppart.get("keymap")):
             pass                                              # the partition window sensor requests this asset's runs
         elif triggers and trig_mode == "tree" and tid in roots:
             deco.append("automation_condition=" + tree_condition(trig_tree))
@@ -3383,7 +3425,17 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         mod += ["\n\n".join(cb_blocks), ""]
     if ppart:
         mod += [f"{part_var} = {partitions_code(ppart['info'])}", ""]
-        if ppart["info"].get("dynamic"):
+        if ppart.get("keymap"):
+            USES_KEYMAP[0] = True
+            km_ = ppart["keymap"]
+            notes.append("the assets are partitioned by "
+                         + (f"the static keys {km_['down_static']}" if km_["down_static"] else f"the dynamic partition set {km_['down_dynamic']!r} (the sensor {safe(dag_id)}_partition_keys registers each key)")
+                         + "; the upstream partitions each downstream partition reads follow Airflow's mapper through `AfKeyMapping`, a `dg.PartitionMapping` subclass: "
+                         + "; ".join(f"{'/'.join(u_['key'])}: {PK.describe(u_['spec'])}" for u_ in km_["ups"])
+                         + ". The sensor requests a run when Airflow's scheduler would queue one"
+                         + (" (every upstream event)" if km_["mode"] == "each" else " (the window complete, or the wait policy's minimum met)" if km_["mode"] == "rollup" else " (every upstream asset has an event for the same mapped key)")
+                         + ". Not preserved: Airflow's `batch_asset_events`, and the asset-triggering run's `triggering_asset_events` payload for a window")
+        elif ppart["info"].get("dynamic"):
             notes.append(f"the assets are partitioned by the dynamic partition set {ppart['info']['dynamic']!r}, whose keys the upstream producer registers while it runs; "
                          "the assets update for each key the upstream records (Airflow's identity partition mapping)")
         else:
@@ -3490,6 +3542,11 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 f"def {safe(dag_id)}_schedule(context):\n"
                 f"    tick = context.scheduled_execution_time.isoformat()\n"
                 f"    return [dg.RunRequest(run_key=f'{{tick}}:{{k}}', partition_key=k) for k in {safe(dag_id)}_items.get_partition_keys()]\n")
+    elif ppart and ppart.get("keymap"):
+        km_ = ppart["keymap"]
+        cfg_ = {"ups": [{"key": u_["key"], "spec": u_["spec"], "time": u_["time"]} for u_ in km_["ups"]], "mode": km_["mode"], "down_dynamic": km_["down_dynamic"], "down_static": km_["down_static"]}
+        out += (f"\n\n{safe(dag_id)}_keymap = {cfg_!r}\n\n\n@dg.sensor(name={safe(dag_id) + '_partition_keys'!r}, job={safe(dag_id)}_job, minimum_interval_seconds=30, default_status=dg.DefaultSensorStatus.RUNNING)\n"
+                f"def {safe(dag_id)}_partition_keys(context):\n    return af_keymap_tick(context, {safe(dag_id)}_keymap)\n")
     elif ppart and ppart.get("via"):
         v = ppart["via"]
         up_key = "/".join(key_from_asset(triggers[0]))
@@ -5760,6 +5817,9 @@ def main(argv: list[str] | None = None) -> int:
     supported = ELIDED | PY_TASKS | BASH | BASH_DEC | S3_OPS | SNOWFLAKE_OPS | PROV | P.SQL_OPS | set(P.ALIASES)
     ops = Counter(t["type"] for d in ir["dags"] for t in d["tasks"])
     report["operators"] = {ty: {"tasks": n, "mapped_by_converter": ty in supported, **(HINTS.get(ty) or ({"registry": [OPERATOR_COMPONENTS[ty]]} if ty in OPERATOR_COMPONENTS else {}))} for ty, n in ops.most_common()}
+    if USES_KEYMAP[0]:                              # a DAG used a partition mapper over producer-chosen keys (known only after the DAGs are converted)
+        rt_ = a.out_dir.parent / "runtime.py"
+        rt_.write_text(rt_.read_text() + PK.RUNTIME)
     a.report.write_text(json.dumps(report, indent=1) + "\n")
     c = Counter(v["status"] for v in report["dags"].values())
     print(f"{c['converted']} converted, {c['deferred']} deferred of {len(report['dags'])} DAGs; resources {sorted(resources | sf_resources)}; external assets {len(ext)}")

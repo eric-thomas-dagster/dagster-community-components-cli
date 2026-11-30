@@ -413,3 +413,15 @@ Every item has a test in `scripts/tests/test_converter_pass10.py` that runs the 
 **Tests** (`test_converter_pass11.py`, 9; the retry_cap harness test is in `test_eval_harness.py`): Dataset / ObjectStoragePath arguments run end to end (the file is written, `.fs` exists); the re-extract hint; notifier instances (task level overrides `default_args`); the Kafka watcher (the extractor's watcher record, the sensor name, events for the accepted messages only, offsets in metadata, one commit, the consumer closed, a skip when nothing is accepted, the downstream task runs in a manual run); an unmapped trigger stays a caveat naming it; a timeout fails an attempt and the retry succeeds, a task with no retry fails with `AirflowTaskTimeout`, a task under its limit is untouched; the watchdog path from a worker thread; a set-valued `template_fields` gives byte-identical IRs under four hash seeds, keys sorted.
 
 **Not done.** Event-driven schedules whose trigger is not Kafka (SQS, Redis, MQTT, file and time triggers), a payload that reaches the DAG as `triggering_asset_events[...].extra`, `execution_timeout` on provider operators and Pipes tasks, the dynamic-partition mapper DAGs (no Dagster 1.13 form was built or run), the DAG-level notifier running inside the run (it stays a run-status sensor).
+
+## Stage 2a, pass 12: dynamic-partition mappers
+
+All 242 DAGs and all pool2 DAGs are training data. This pass was run against fresh IRs (`W/work_p12_{stage2a,fresh1,fresh2}`, converter live, harness pinned at b8dc2ad).
+
+| # | Class | What changed | DAGs run alone (verdict) |
+|---|---|---|---|
+| 1 | The six deferred partition-mapper DAGs | `scripts/partition_keymap.py`: a mapper spec (Identity, AllowedKey, FixedKey, Product, StartOf Hour/Day/Month/Year, Rollup, FanOut; Segment/Day/Week/Month windows; WaitForAll/MinimumCount), `AfKeyMapping` (a `dg.PartitionMapping` subclass, whitelisted for serdes when possible) on the `AssetDep`, and the sensor `<dag>_partition_keys` that registers downstream dynamic keys and requests runs. Eager automation is not used for these DAGs. Per-asset mapper configs convert too (a time-partitioned upstream's Dagster key is read as Airflow's `%Y-%m-%dT%H:%M:%S`) | `aggregate_regional_sales`, `regional_stats_breakdown`, `scatter_live_region_to_segments`, `segment_region_stats_early_rollup`, `segment_region_stats_rollup`, `player_odds_quality_check_wont_ever_to_trigger`: no-output to **equivalent** (each alone, `eval_behavior.py batch --only`) |
+
+Tests (`test_converter_pass12.py`, 10, real Airflow 3.4 extraction, Dagster 1.13 runs): rollup waits for every segment, MinimumCount fires early once per cycle, fan-out requests one run per segment, product registers and runs `us|2026-06-14`, allowed key skips `mars`, the mapping methods (upstream and downstream, required-but-nonexistent), aligned assets fire, incompatible per-asset mappers never fire.
+
+**Not done in this pass (not started):** graph-form `depends_on_past` and task callbacks, asset-alias schedules, `sla_miss_callback`.
