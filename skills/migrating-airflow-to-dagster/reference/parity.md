@@ -70,7 +70,7 @@ A DAG whose tasks write no file, row, request or mail, print nothing and pass no
 
 ### Regression guard: `scripts/verdict_snapshot.py`
 
-`reference/verdict-snapshot.json` holds one entry per measured DAG (converter route): verdict (`stub-matches-failure` separately), reason, `thin` or `substantive` (what was not observed when thin), baseline class and a digest of the converter report (stubbed and degraded tasks, caveat count, deferred). It was seeded from the burn-down data (work_v9 stage2a, work_fresh1c, work_fresh2b, work_stage1c): 242 DAGs, 177 strict (97 substantive, 80 thin).
+`reference/verdict-snapshot.json` holds one entry per measured DAG (converter route): verdict (`stub-matches-failure` separately), reason, `thin` or `substantive` (what was not observed when thin), baseline class and a digest of the converter report (stubbed and degraded tasks, caveat count, deferred). It was seeded from the burn-down data (work_v9 stage2a, work_fresh1c, work_fresh2b, work_stage1c): 242 DAGs, 177 strict (97 substantive, 80 thin). Re-saved after converter pass 12 (2026-11-30): 207 strict (186 substantive, 21 thin), 5 equivalent-with-differences, 16 matches-baseline-failure, 3 different, 11 baseline-failed, 0 no-output.
 
 ```
 cd scripts
