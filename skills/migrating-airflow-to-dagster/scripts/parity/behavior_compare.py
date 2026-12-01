@@ -224,6 +224,9 @@ def baseline_class(a1: dict[str, Any], a2: dict[str, Any] | None, spec: dict[str
     if XCOM_SERIALIZATION.search(text):
         return "baseline-failed", ("environmental (xcom-serialization): reading an XCom through Airflow's serialization failed on the Airflow side "
                                    f"({next(ln for ln in text.splitlines() if XCOM_SERIALIZATION.search(ln))[:200].strip()}): a serializer module installed in the baseline interpreter does not match its Airflow version, so the baseline's values are unreadable and nothing was compared")
+    if spec and (spec.get("tasks") or []) and not (a1.get("tasks") or {}):
+        return "baseline-failed", ("the baseline executed no task: Airflow's run ended `success` with no task instance (a `start_date` in the future or an `end_date` in the past puts the run's logical date outside the DAG's window, "
+                                   "so `dag.test()` schedules nothing): there is no behaviour to compare, and a route that runs the tasks would look `different` for it")
     state = (airflow_overall(a1, spec)[0] if spec else str(a1.get("state", ""))).lower()
     if "success" in state:
         if a2 and "success" not in (airflow_overall(a2, spec)[0] if spec else str(a2.get("state", ""))).lower():

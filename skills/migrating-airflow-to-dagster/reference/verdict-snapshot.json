@@ -2,9 +2,9 @@
  "counts": {
   "by_verdict": {
    "baseline-failed": 11,
-   "different": 3,
+   "different": 2,
    "equivalent": 207,
-   "equivalent-with-differences": 5,
+   "equivalent-with-differences": 6,
    "matches-baseline-failure": 16
   },
   "dags": 242,
@@ -59,7 +59,7 @@
     "stubs": [],
     "texts": []
    },
-   "detail": "the baseline failed for an environmental reason (Asset with name asset1_producer not found): 2026-11-30T19:55:25.837031Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
+   "detail": "the baseline failed for an environmental reason (Asset with name asset1_producer not found): 2026-12-01T22:08:47.741392Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
    "kind": "thin",
    "observed_by": [],
    "thin": true,
@@ -1147,7 +1147,7 @@
     "stubs": [],
     "texts": []
    },
-   "detail": "the baseline failed for an environmental reason (FileNotFoundError): 2026-11-30T19:56:45.614395Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
+   "detail": "the baseline failed for an environmental reason (FileNotFoundError): 2026-12-01T22:10:06.126426Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
    "kind": "substantive",
    "observed_by": [
     "calls",
@@ -1529,7 +1529,7 @@
     "stubs": [],
     "texts": []
    },
-   "detail": "the baseline failed for an environmental reason (InProcessSupervisorComms' object has no attribute 'asend'): 2026-11-30T19:57:20.795034Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
+   "detail": "the baseline failed for an environmental reason (InProcessSupervisorComms' object has no attribute 'asend'): 2026-12-01T22:10:41.657919Z [info     ] Found credentials in environment variables. [botocore.credentials] loc=credentials.py:1263",
    "kind": "thin",
    "observed_by": [],
    "thin": true,
@@ -3010,14 +3010,15 @@
      }
     ]
    },
-   "detail": "behaviour differs in: calls",
+   "detail": "differs only in: stdout",
    "kind": "substantive",
    "observed_by": [
+    "calls",
     "values"
    ],
    "thin": false,
    "unobserved": [],
-   "verdict": "different"
+   "verdict": "equivalent-with-differences"
   },
   "astronomer_2-6-example-dags::continuous_toy": {
    "baseline": "ok",

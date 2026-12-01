@@ -343,7 +343,8 @@ def test_task_callbacks_functions_and_notifier_instances_run_with_a_ti_state_and
         sctx = dg.build_run_status_sensor_context(sensor_name=sensor.name, dagster_event=ev.dagster_event, dagster_instance=inst, dagster_run=run)
         sensor(sctx)
         lines = log.read_text().splitlines()
-        assert "dag_bad:failed:True:task_failure" in lines and "note:dagfail:-:-" in lines      # a DAG callback has no task instance: the notifier ran with the minimal context
+        # an Airflow 2 DAG callback's context carries the run's first task instance (`context["ti"]`; checked against Airflow 2.11, where a DAG callback that reads it runs), so the notifier sees that task and a failed state
+        assert "dag_bad:failed:True:task_failure" in lines and "note:dagfail:good:failed" in lines
 
 
 def test_dag_callback_success_sensor_runs_on_a_successful_run_and_sla_miss_callback_is_reported_not_preserved(tmp_path):

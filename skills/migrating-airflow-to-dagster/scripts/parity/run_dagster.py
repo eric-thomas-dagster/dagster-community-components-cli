@@ -48,6 +48,28 @@ res = {"dag_id": cfg["dag_id"], "kind": cfg["kind"], "dagster_version": dg.__ver
 trace_data = None
 
 
+def fire_run_status_sensors(r_):
+    """Airflow's `dag.test()` runs a DAG's `on_success_callback` / `on_failure_callback` when the run ends; the converter writes them as Dagster run-status sensors, which a sensor daemon would fire after the run.
+    There is no daemon here, so each run-status sensor whose status is the run's final status is called once with the run's own end event (Dagster's documented test API), inside the traced call, so its calls
+    are observed like Airflow's. A sensor that raises is noted, not fatal."""
+    try:
+        from dagster._core.definitions.run_status_sensor_definition import RunStatusSensorDefinition
+    except ImportError:
+        return
+    final = dg.DagsterRunStatus.SUCCESS if r_.success else dg.DagsterRunStatus.FAILURE
+    end = next((e for e in reversed(r_.all_events) if e.event_type_value in ("PIPELINE_SUCCESS", "PIPELINE_FAILURE", "RUN_SUCCESS", "RUN_FAILURE")), None)
+    if end is None:
+        return
+    run = r_.dagster_run
+    res["notes"].append("run-status sensors: " + ", ".join(f"{x.name}:{getattr(x, '_run_status', None)}" for x in sensors) + f"; run ended {final.value}") if sensors else None
+    for s_ in [x for x in sensors if isinstance(x, RunStatusSensorDefinition) and getattr(x, "_run_status", None) == final]:
+        try:
+            s_(dg.build_run_status_sensor_context(sensor_name=s_.name, dagster_event=end, dagster_instance=inst, dagster_run=run))
+            res["notes"].append(f"fired the run-status sensor `{s_.name}` ({final.value}) after the run, as the daemon would")
+        except Exception as e_:  # noqa: BLE001
+            res["notes"].append(f"the run-status sensor `{s_.name}` raised {type(e_).__name__}: {str(e_)[:100]}")
+
+
 def ident(key):
     return key.to_user_string()
 
@@ -241,7 +263,11 @@ try:
                     pk = {"partition_key": k_} if k_ else {}
                     res["notes"].append(f"the job is partitioned: ran partition {pk.get('partition_key')}")
                 res["partition_key"] = pk.get("partition_key")
-                r = traced(lambda: job.execute_in_process(instance=inst, **pk, **kwargs))
+                def _run_job_and_fire():
+                    r_ = job.execute_in_process(instance=inst, **pk, **kwargs)
+                    fire_run_status_sensors(r_)
+                    return r_
+                r = traced(_run_job_and_fire)
             else:
                 if cfg["kind"] == "rewrite":
                     res["notes"].append(f"no job named `{cfg['dag_id']}`: every asset was materialized")
@@ -252,7 +278,11 @@ try:
                     pk = {"partition_key": k_} if k_ else {}
                     res["notes"].append(f"assets are partitioned: ran partition {pk.get('partition_key')}")
                 res["partition_key"] = pk.get("partition_key")
-                r = traced(lambda: dg.materialize(assets + checks, instance=inst, resources=resources or None, **pk, **kwargs))
+                def _materialize_and_fire():
+                    r_ = dg.materialize(assets + checks, instance=inst, resources=resources or None, **pk, **kwargs)
+                    fire_run_status_sensors(r_)
+                    return r_
+                r = traced(_materialize_and_fire)
             res["state"] = "success" if r.success else "failed"
             ev = r.all_events
             mat = {e.asset_key.to_user_string() for e in r.get_asset_materialization_events()}

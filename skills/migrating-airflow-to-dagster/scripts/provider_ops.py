@@ -74,11 +74,48 @@ HTTP_OPTIONS = {"timeout", "verify", "check_response", "allow_redirects"}
 HTTP_OPS = {"HttpOperator", "SimpleHttpOperator", "HttpSensor"}
 
 
+
+_CHECK_NAMES = {"json", "re", "datetime", "math"}
+
+
+def _carriable_check(t: dict[str, Any]) -> dict[str, Any] | None:
+    """An HttpSensor `response_check` the converter can carry: its source is known, it takes the response (one parameter, `response`, plus an optional `**kwargs`/context), has no closure, and every name it reads is a
+    builtin, a parameter or a local, or one of `json` / `re` / `datetime` / `math` (the step imports those). Anything else (a helper from the DAG file, a Variable read) stays a stub: it needs the DAG's own code."""
+    info = (t.get("callable_arg_info") or {}).get("response_check")
+    if not info or not info.get("source") or info.get("closure"):
+        return None
+    import ast
+    import builtins
+    try:
+        tree = ast.parse(info["source"])
+    except SyntaxError:
+        return None
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef)), None)
+    if fn is None or not fn.args.args:
+        return None
+    known = {a.arg for a in fn.args.args + fn.args.kwonlyargs} | ({fn.args.kwarg.arg} if fn.args.kwarg else set()) | ({fn.args.vararg.arg} if fn.args.vararg else set())
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            known.add(n.id)
+        elif isinstance(n, (ast.FunctionDef, ast.Lambda)) and n is not fn:
+            known |= {a.arg for a in n.args.args}
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            known.add(n.name)
+        elif isinstance(n, ast.comprehension):
+            for m in ast.walk(n.target):
+                if isinstance(m, ast.Name):
+                    known.add(m.id)
+    free = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} - known - set(dir(builtins)) - _CHECK_NAMES
+    return None if free else {"source": info["source"], "name": fn.name}
+
+
 def _http_check(t: dict[str, Any]) -> tuple[list[str], list[str]]:
     a, ca = _a(t), t.get("callable_args") or {}
     stubs: list[str] = []
     for k in ("response_check", "response_filter", "pagination_function"):
         if k in ca:
+            if k == "response_check" and t["type"] == "HttpSensor" and _carriable_check(t) is not None:
+                continue                                    # carried: the function's source runs on the response in `http_poke`
             stubs.append(f"{k} is a function ({ca[k]}); the converter does not carry it into the step")
     if not _empty(a.get("auth_type")):
         stubs.append("auth_type is set (the connection's login and password are not applied through it here)")
@@ -104,7 +141,8 @@ def _http_build(t: dict[str, Any], ex: Callable[[Any], str]) -> Prov:
     common = f"{conn!r}, {(a.get('method') or ('GET' if t['type'] == 'HttpSensor' else 'POST'))!r}, {ex(a.get('endpoint'))}"
     if t["type"] == "HttpSensor":
         codes = [str(c) for c in (a.get("response_error_codes_allowlist") or [])]
-        call = (f"http_poke({common}, {ex(a.get('request_params'))}, {ex(a.get('headers'))}, {opts!r}, {codes!r})")
+        chk = _carriable_check(t) if "response_check" in (t.get("callable_args") or {}) else None
+        call = (f"http_poke({common}, {ex(a.get('request_params'))}, {ex(a.get('headers'))}, {opts!r}, {codes!r}" + (f", response_check_src={chk['source']!r}, response_check_name={chk['name']!r}" if chk else "") + ")")
         return Prov(call, "http", conn)
     call = f"http_run(context, {common}, {ex(a.get('data'))}, {ex(a.get('headers'))}, {opts!r}, {bool(a.get('log_response'))!r})"
     return Prov("return " + call, "http", conn, kinds_tag="http")
@@ -501,9 +539,21 @@ def _http_session(conn_id):
     return session
 
 
+def _base_from_airflow_conn_env(conn_id):
+    """The base URL from Airflow's own connection variable (`AIRFLOW_CONN_<ID>=http://host:port`), which a migrated deployment often still has: scheme, host and port (credentials stay out of the URL)."""
+    uri = os.environ.get("AIRFLOW_CONN_" + _envname(conn_id))
+    if not uri or "://" not in uri:
+        return None
+    from urllib.parse import urlsplit
+    u = urlsplit(uri)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return None
+    return f"{u.scheme}://{u.hostname}" + (f":{u.port}" if u.port else "")
+
+
 def _http_url(conn_id, endpoint):
     """HttpHook.url_from_endpoint: the connection's base URL and the endpoint joined with exactly one slash."""
-    base = _need_env(_envname(conn_id) + "_BASE_URL", f"HTTP connection {conn_id}")
+    base = os.environ.get(_envname(conn_id) + "_BASE_URL") or _base_from_airflow_conn_env(conn_id) or _need_env(_envname(conn_id) + "_BASE_URL", f"HTTP connection {conn_id}")
     if base and not base.endswith("/") and endpoint and not endpoint.startswith("/"):
         return base + "/" + endpoint
     if base and base.endswith("/") and endpoint and endpoint.startswith("/"):
@@ -566,14 +616,22 @@ def http_resource_call(resource, method, endpoint, data=None, headers=None, opti
     return result.body
 
 
-def http_poke(conn_id, method, endpoint, params, headers, options, allowed_codes):
-    """HttpSensor.poke without a response_check: true once the request succeeds; the allowed error codes (404 by default) mean not yet."""
+def http_poke(conn_id, method, endpoint, params, headers, options, allowed_codes, response_check_src=None, response_check_name=None):
+    """HttpSensor.poke: true once the request succeeds (and `response_check(response)` is true, when the DAG gave one); the allowed error codes (404 by default) mean not yet."""
     try:
-        _http_send(conn_id, method, endpoint, params, headers, options or {})
+        response = _http_send(conn_id, method, endpoint, params, headers, options or {})
     except dg.Failure as e:
         if str(e.description).startswith(tuple(allowed_codes)):
             return False
         raise
+    if response_check_src:                                 # the DAG's own check, carried as source (its names were checked at conversion: builtins, json, re, datetime, math only)
+        import datetime
+        import json
+        import math
+        import re
+        ns = {"json": json, "re": re, "datetime": datetime, "math": math}
+        exec(response_check_src, ns)                       # noqa: S102
+        return bool(ns[response_check_name](response))
     return True
 
 

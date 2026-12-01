@@ -82,7 +82,7 @@ SUPPORTED_MACROS = {"ds_add", "ds_format", "ds_format_locale", "datetime", "time
 SHIM_IMPORTS = {(m, "WeekDay") for m in ("airflow.providers.standard.utils.weekday", "airflow.utils.weekday")} | {("airflow.sdk", "LoopDecision"), ("airflow.models", "Variable"), ("airflow.sdk", "Variable"), ("airflow.models.variable", "Variable"),
                 ("airflow.operators.python", "get_current_context"), ("airflow.sdk", "get_current_context"),
                 ("airflow.providers.amazon.aws.hooks.s3", "S3Hook"), ("airflow.hooks.base", "BaseHook"), ("airflow.providers.amazon.aws.hooks.base_aws", "AwsBaseHook"), ("airflow.providers.amazon.aws.hooks.base_aws", "AwsGenericHook"),
-                ("airflow.providers.http.hooks.http", "HttpHook"), ("airflow.hooks.http_hook", "HttpHook"), ("airflow.hooks.base_hook", "BaseHook"), ("airflow.sdk", "BaseHook"),
+                ("airflow.providers.http.hooks.http", "HttpHook"), ("airflow.hooks.http_hook", "HttpHook"), ("airflow.providers.sqlite.hooks.sqlite", "SqliteHook"), ("airflow.hooks.base_hook", "BaseHook"), ("airflow.sdk", "BaseHook"),
                 ("airflow.exceptions", "AirflowNotFoundException"), ("airflow.sdk.exceptions", "AirflowNotFoundException"),
                 ("airflow.exceptions", "AirflowTaskTimeout"), ("airflow.sdk.exceptions", "AirflowTaskTimeout")} | \
     {(m, "Connection") for m in ("airflow.models", "airflow.models.connection", "airflow.sdk", "airflow.sdk.definitions.connection")} | \
@@ -1867,6 +1867,9 @@ def stock_base(t: dict[str, Any]) -> str | None:
     return next((b for b in oc["mro"] if b in known), None)
 
 
+ASYNC_SENSOR_ALIASES = {"TimeSensorAsync": "TimeSensor", "TimeDeltaSensorAsync": "TimeDeltaSensor"}
+
+
 def normalise_provider_tasks(dag: dict[str, Any]) -> dict[str, Any]:
     """Give provider operators that share a handler one type: SimpleHttpOperator is HttpOperator, and SQL operators on a connection that is not Snowflake
     (SQLExecuteQueryOperator, PostgresOperator, MySqlOperator, ...) are `SqlQuery`. The type the DAG used stays in `orig_type` for messages."""
@@ -1874,6 +1877,9 @@ def normalise_provider_tasks(dag: dict[str, Any]) -> dict[str, Any]:
     for t in dag["tasks"]:
         ty = t["type"]
         new = None
+        if ty in ASYNC_SENSOR_ALIASES:                      # `TimeSensorAsync` / `TimeDeltaSensorAsync`: the same wait as the sync sensor, handed to the triggerer; converted as the polling step (Dagster has no triggerer)
+            t = {**t, "type": ASYNC_SENSOR_ALIASES[ty], "orig_type": ty}
+            ty = t["type"]
         base_ = stock_base(t)
         if base_:                                           # `class MyBash(BashOperator): def __init__(...)`: nothing but the constructor differs, so the task is the stock operator (the instance's own settings are already in the IR)
             t = {**t, "type": base_, "orig_type": ty, "operator_class": None}
@@ -2120,6 +2126,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             continue                                          # mapped below: a per-run executor limit
         if k == "max_active_runs" and max_runs is not None:
             continue                                          # mapped below: a run tag plus a deployment concurrency limit
+        if k == "concurrency" and v == ds.get("max_active_tasks") and max_tasks is not None:
+            continue                                          # `concurrency=` is the old name of `max_active_tasks` (the same limit, mapped above)
         if v not in (None, default, 0) and not (isinstance(v, dict)):
             reasons.append(f"{k}={v} (a concurrency limit that is not mapped)")
     run_timeout = None
@@ -3518,7 +3526,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         nm_ = f"{safe(dag_id)}_{kind_}"
         fns_ = [f_ for k_, f_ in dag_cb if k_ == kind_]
         out += (f"\n\n@dg.run_status_sensor(name={nm_!r}, run_status=dg.DagsterRunStatus.{status_}, monitored_jobs=[{safe(dag_id)}_job], default_status=dg.DefaultSensorStatus.RUNNING)\n"
-                f"def {nm_}(context):\n    af_dag_callbacks(context, {dag_id!r}, {('success' if status_ == 'SUCCESS' else 'failed')!r}, [{', '.join(fns_)}])\n")
+                f"def {nm_}(context):\n    af_dag_callbacks(context, {dag_id!r}, {('success' if status_ == 'SUCCESS' else 'failed')!r}, [{', '.join(fns_)}], first_task={next(iter(tasks), None)!r})\n")
     for ref_, ws_ in (tt.get("watchers") or {}).items():                # asset watchers: a sensor that polls the watcher's trigger source and records the asset event
         for w_ in ws_:
             tr_ = w_.get("trigger") or {}
@@ -3846,10 +3854,10 @@ class BaseNotifier:
         self.notify(args[-1])
 
 
-def af_dag_callbacks(context, dag_id, state, fns):
+def af_dag_callbacks(context, dag_id, state, fns, first_task=None):
     """Run a DAG's `on_success_callback` / `on_failure_callback` functions from a Dagster run-status sensor, with the context dict Airflow hands them (the parts a Dagster run can supply:
     dag, dag_id, run_id, dag_run (run_id, dag_id, state, conf, logical_date), logical_date, execution_date, ds, ts, params, conf, reason, exception = the run failure message). Not provided:
-    task_instance / ti (a DAG callback has none in Airflow 3), the DAG object's own attributes."""
+    task_instance / ti are supplied for Airflow 2 DAGs only (a namespace for the DAG's first task: task_id, state, run_id; an Airflow 2 DAG callback has one), and a DAG callback has none in Airflow 3; the DAG object's own attributes are not provided."""
     run = context.dagster_run
     ld = None
     try:
@@ -3861,6 +3869,10 @@ def af_dag_callbacks(context, dag_id, state, fns):
     ctx = {"dag": types.SimpleNamespace(dag_id=dag_id), "dag_id": dag_id, "run_id": run.run_id, "dag_run": dag_run, "logical_date": ld, "execution_date": ld,
            "ds": ld.astimezone(_dt.timezone.utc).strftime("%Y-%m-%d"), "ts": ld.isoformat(), "params": {}, "conf": {},
            "reason": "success" if state == "success" else "task_failure", "exception": None if state == "success" else getattr(context.dagster_event, "message", None)}
+    if AF_RT_MAJOR < 3 and first_task:                    # Airflow 2 builds a DAG callback's context from the run's first task instance, so `context["ti"]` / `context["task_instance"]` exist there (Airflow 3 passes none)
+        ti = types.SimpleNamespace(task_id=first_task, dag_id=dag_id, run_id=run.run_id, state="success" if state == "success" else "failed", try_number=1, map_index=-1,
+                                   xcom_pull=lambda *a, **k: None, xcom_push=lambda *a, **k: None)
+        ctx["ti"] = ctx["task_instance"] = ti
     for fn in fns:
         fn(ctx)
 
@@ -4100,6 +4112,10 @@ def get_current_context():
     return ctx
 
 
+class AirflowRuntimeError(Exception):
+    """airflow.sdk.exceptions.AirflowRuntimeError (Airflow 3's task SDK): the error a missing Variable or Connection raises."""
+
+
 class Variable:
     """Airflow Variables from the environment (AIRFLOW_VAR_<KEY>), which is what Airflow's own environment backend reads."""
 
@@ -4109,6 +4125,8 @@ class Variable:
         if v is None:
             d = default if default is not _MISSING else default_var
             if d is _MISSING:
+                if AF_RT_MAJOR >= 3:
+                    raise AirflowRuntimeError(f"VARIABLE_NOT_FOUND: {{'key': {key!r}}}")      # what Airflow 3's task SDK raises for a missing Variable
                 raise KeyError(f"Variable {key} does not exist")
             return d
         return json.loads(v) if deserialize_json else v
@@ -4589,7 +4607,7 @@ class Connection:
         self.conn_type = (parts.scheme or "").replace("-", "_") or self.conn_type
         if self.conn_type == "postgresql":
             self.conn_type = "postgres"
-        self.host = unquote(parts.hostname) if parts.hostname else None
+        self.host = unquote(parts.hostname) if parts.hostname else ""        # Airflow gives "" (not None) for a URI with no host, e.g. sqlite:///path
         self.login = unquote(parts.username) if parts.username else None
         self.password = unquote(parts.password) if parts.password else None
         self.port = parts.port
@@ -4652,6 +4670,68 @@ class BaseHook:
     @classmethod
     def get_connection(cls, conn_id):
         return Connection.get(conn_id)
+
+
+class SqliteHook(BaseHook):
+    """Compatibility shim for the commonly used part of Airflow's SqliteHook, on Python's own `sqlite3`: the database file comes from the connection (`AIRFLOW_CONN_<ID>=sqlite:///path/to.db`). Methods:
+    get_conn, get_records, get_first, run, insert_rows, get_pandas_df, get_uri. Errors are sqlite3's own, as in Airflow."""
+
+    conn_name_attr = "sqlite_conn_id"
+    default_conn_name = "sqlite_default"
+
+    def __init__(self, sqlite_conn_id="sqlite_default", **kwargs):
+        self.sqlite_conn_id = sqlite_conn_id
+
+    def get_uri(self):
+        var = "AIRFLOW_CONN_" + "".join(c if c.isalnum() or c == "_" else "_" for c in self.sqlite_conn_id).upper()
+        uri = os.environ.get(var)
+        if not uri:
+            raise AirflowNotFoundException(f"The conn_id `{self.sqlite_conn_id}` isn't defined (set {var}=sqlite:///path/to.db)")
+        return uri
+
+    def _path(self):
+        rest = self.get_uri().split("sqlite://", 1)[-1].split("?", 1)[0]
+        return "/" + rest.lstrip("/") if rest.startswith("//") else rest or ":memory:"
+
+    def get_conn(self):
+        import sqlite3
+        return sqlite3.connect(self._path())
+
+    def get_records(self, sql, parameters=None):
+        with self.get_conn() as conn:
+            cur = conn.execute(sql, parameters or ())
+            return cur.fetchall()
+
+    def get_first(self, sql, parameters=None):
+        with self.get_conn() as conn:
+            return conn.execute(sql, parameters or ()).fetchone()
+
+    def run(self, sql, autocommit=False, parameters=None, handler=None, split_statements=False, return_last=True):
+        conn = self.get_conn()
+        try:
+            last = None
+            for stmt in ([sql] if isinstance(sql, str) else list(sql)):
+                cur = conn.execute(stmt, parameters or ())
+                if handler is not None:
+                    last = handler(cur)
+            conn.commit()
+            return last
+        finally:
+            conn.close()
+
+    def insert_rows(self, table, rows, target_fields=None, commit_every=1000, replace=False, **kwargs):
+        rows = [tuple(r) for r in rows]
+        if not rows:
+            return
+        cols = f" ({', '.join(target_fields)})" if target_fields else ""
+        stmt = f"{'REPLACE' if replace else 'INSERT'} INTO {table}{cols} VALUES ({','.join('?' * len(rows[0]))})"
+        with self.get_conn() as conn:
+            conn.executemany(stmt, rows)
+
+    def get_pandas_df(self, sql, parameters=None, **kwargs):
+        import pandas as pd
+        with self.get_conn() as conn:
+            return pd.read_sql(sql, conn, params=parameters, **kwargs)
 
 
 class _FilePath(type(__import__("pathlib").Path())):

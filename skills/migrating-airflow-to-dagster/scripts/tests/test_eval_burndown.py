@@ -330,3 +330,12 @@ def test_a_max_active_tis_per_dag_pool_is_not_a_pool_difference_but_a_wrong_or_e
     ok = pools(a=["shared"], c=["d__c"])
     bad = pools(a=["shared"], b=["shared"])
     assert ok == B.MATCH and bad == B.DIFFER
+
+
+def test_a_baseline_that_executed_no_task_is_not_a_usable_baseline():
+    import behavior_compare as B
+    spec = {"tasks": [{"task_id": "a", "operator": "PythonOperator"}]}
+    cls, why = B.baseline_class({"state": "success", "tasks": {}, "error": None, "errors": []}, None, spec)
+    assert cls == "baseline-failed" and "executed no task" in why
+    cls, _ = B.baseline_class({"state": "success", "tasks": {"a": {"state": "success"}}, "error": None, "errors": []}, None, spec)
+    assert cls == "ok"

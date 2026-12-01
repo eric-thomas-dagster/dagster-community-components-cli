@@ -654,6 +654,15 @@ def _task_ir(task: Any) -> dict[str, Any]:
     # constructor arguments (many are not template fields, e.g. a Snowflake operator's stage and table)
     try:
         own = set(inspect.signature(type(task).__init__).parameters) - _BASE_PARAMS - {"self", "args", "kwargs"}
+        if not own:                                         # a class that only forwards **kwargs (the deprecated `SimpleHttpOperator(HttpOperator)`, an alias subclass): the settings are its parent's parameters
+            for base in type(task).__mro__[1:]:
+                if base.__name__ in ("BaseOperator", "BaseSensorOperator", "object") or "__init__" not in vars(base):
+                    if base.__name__ in ("BaseOperator", "BaseSensorOperator", "object"):
+                        break
+                    continue
+                own |= set(inspect.signature(base.__init__).parameters) - _BASE_PARAMS - {"self", "args", "kwargs"}
+                if own:
+                    break
         if type(task).__name__ in _DECORATED_ISOLATED:      # `@task.virtualenv(requirements=...)`, `@task.docker(image=...)`: the decorated class takes **kwargs, the settings are the wrapped operator's own parameters
             for base in type(task).__mro__[1:]:
                 if base.__name__ in _ISOLATED_BASES:
