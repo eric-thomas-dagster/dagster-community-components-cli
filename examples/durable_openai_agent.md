@@ -22,6 +22,17 @@ Scenario 2 — human-in-the-loop park/resume
          ├─ run PARKS (succeeds, doesn't fail): RunState checkpointed, pending record written
          ├─ a human (or slack_approval_gate / teams_approval_gate) writes the decision token
          └─ account_action_agent_approval_resume_sensor resumes -> archive_old_record actually runs
+
+Scenario 3 — same replay journal, StateStoreResource-backed
+
+  resilient_notifier_agent  (state_store_resource_key: durable_agent_state)
+         │
+         ├─ turn 1: LLM decides to call send_priority_alert(message=...)    [journaled via StateStoreResource.set]
+         ├─ send_priority_alert FAILS (simulated transient error, by design)
+         ├─ Dagster retry_policy retries the step -- a FRESH subprocess
+         ├─ turn 1 REPLAYS via StateStoreResource.get -- no new OpenAI API call
+         ├─ send_priority_alert is called again -- succeeds
+         └─ turn 2: LLM reports success                                   [real API call]
 ```
 
 ## Run
@@ -39,8 +50,9 @@ The script:
 4. Materializes `oncall_notifier_agent`, forcing the real retry, and prints the `journal_model_replays` metadata that proves the already-decided LLM turn wasn't re-billed.
 5. Materializes `account_action_agent` (parks), hand-writes the decision token exactly the way the pending record's own `approve_by_writing` block describes, then drives the resume directly (in production the generated `account_action_agent_approval_resume_sensor` does this on its own poll interval — the script skips waiting on it).
 6. Prints `data/archived_records.log` to prove the side effect only exists after approval.
+7. Registers a `StateStoreResourceComponent` (`data/state_store.json`) and materializes `resilient_notifier_agent` — the same forced-retry shape as scenario 1, but with `state_store_resource_key` set, so the replay journal is read/written through `StateStoreResource.get`/`.set` instead of a plain `journal_dir` path. Prints the same `journal_model_replays` proof, then a short "under the hood" snippet that replays the same mechanism directly (a real OpenAI call + a real `StateStoreResource`) to show the literal journal entry — a flat `{run_id}:{asset_name}:model:{fingerprint}` key — sitting in the resource's own backing file.
 
-Cost: a few cents at most — `gpt-4o-mini`, `max_turns: 3`, three total materializations.
+Cost: a few cents at most — `gpt-4o-mini`, `max_turns: 3`, five total materializations (two of which force a real retry) plus one resume.
 
 ## Scenario 1 in detail: proving the replay, not just the retry
 
@@ -87,6 +99,26 @@ attributes:
 ```
 
 Drop either into `src/$PKG/defs/account_action_gate/defs.yaml` next to the two `defs.yaml`s the setup script writes, swap in real Slack/Teams credentials, and the exact same pending record this demo hand-approves gets approved by a reaction in chat instead.
+
+## Scenario 3 in detail: the same journal, a different backend
+
+`resilient_notifier_agent` proves the replay guarantee holds identically when `state_store_resource_key` is set — same metadata, same `journal_model_replays: 1`:
+
+```
+status: completed
+turns_run: 2
+journal_model_replays: 1
+journal_tool_replays: 0
+final_output: I sent the priority alert: "Priority alert: payments-service error rate has exceeded 5%."
+```
+
+The journal is cleared from the resource on a fully successful run, same as a plain `journal_dir` file would be (a later unrelated run must never read stale cached turns) — so `data/state_store.json` is empty right after this materialization finishes, by design. To show the literal entry that lived there mid-retry, the script replays the exact same mechanism directly (a real OpenAI call, a real `StateStoreResource`) and prints the raw key it wrote:
+
+```
+peek-demo-run:peek_asset:model:e55cfeb946585fa06551311bbb1ad91187b793bfce7e220dc8845b0d0a2be5e9
+```
+
+A flat `{run_id}:{asset_name}:model:{fingerprint}` key, not a nested `journal_dir`-style subfolder — this is what makes it portable to any `fsspec`-backed `storage_uri` (`s3://`, `gs://`, ...), which is the actual point of this backend: a distributed executor that spins a fresh pod per retry attempt has no shared local disk, but it can all point at the same `StateStoreResource`. See the [`state_store_resource`](https://dagster-component-ui.vercel.app/c/state_store_resource) component README for the resource's own `get`/`set`/`delete`/`clear` contract.
 
 ## Why Dagster has no "pause" (and why that's fine)
 
