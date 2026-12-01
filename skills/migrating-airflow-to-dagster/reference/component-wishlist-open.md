@@ -6,8 +6,7 @@ Re-checked against `dagster-community-components` **0.10.200** (earlier versions
 
 | # | Where | What happens | Ask |
 |---|---|---|---|
-| 1 | `dagster-airlift` 0.29.31 | the REST client is hard-coded to `/api/v1`; Airflow 3 serves `/api/v2`, so peer and observe cannot read an Airflow 3 instance (read) | upstream `dagster-airlift` (not a component) |
-| 2 | converter side (ours, not the components') | with 0.10.200 every component accepts `fixed`, so the converter can emit `retry_policy_*` for all of them | our follow-up, not an ask |
+| – | none | no open asks for the components | – |
 
 Everything else from the 0.10.197 list is closed in 0.10.200 (read in the installed package; the dbt row is read only, not re-run): `retry_policy_backoff` now defaults to `fixed` and no `Backoff[...upper()]` call is left (0 of 661 files); `bigquery_ddl_resource` falls back to Application Default Credentials; `sql_url_resource` has `get_records`, `get_first`, `get_pandas_df`, `insert_rows` and `return_last`; `enriched_dbt_project` `asset_overrides[...].depends_on` appends to the dbt deps; `emr_resource` adds several steps in one `add_job_flow_steps` call; `dagster-component add --yes` exists in the CLI source.
 
@@ -24,5 +23,7 @@ Everything else from the 0.10.197 list is closed in 0.10.200 (read in the instal
 - Resource gaps closed earlier: `sql_url_resource` `exec_driver_sql` and `autocommit`; `dataproc_resource` real `ClusterConfig` via `cluster_config_overrides`; `ssh_resource` key types and quoting; `lambda_resource` payloads; `spark_submit_resource` `keytab`, `principal`, `proxy_user`; `databricks_jobs_resource` `poll_interval_seconds`; `http_resource` `timeout_seconds`; `gcs_object_resource` upload, download, list, delete, exists.
 
 ## Not asked for
+
+`dagster-airlift` supports Airflow 2.x only (its REST client uses `/api/v1`); it does not support Airflow 3 and that is outside this project, so the skill routes Airflow 3 sources to the converter (see `airlift.md`).
 
 Human-in-the-loop operators (pause, wait for a person's choice, continue) are not something Dagster can do today; the converter stubs them with a caveat. Per-step dbt retries and running dbt in a container image are better handled by `dbt retry`, Dagster's run retries and the code location's own environment.
