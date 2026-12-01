@@ -188,7 +188,7 @@ def build_checklist(dag_id: str, manifest: dict[str, Any], rep: dict[str, Any], 
         rows.append(("dbt profile and project environment", "dbt reads them when it runs", ", ".join(f"`{e}`" for e in cosm_env)))
     if rows:
         L += ["| What Airflow had | Where it is read in Dagster | Set in the Dagster deployment |", "|---|---|---|"] + [f"| {a} | {b} | {c} |" for a, b, c in rows] + [""]
-        L += ["- [ ] Every name above exists as a secret or environment variable in the Dagster deployment (`dg plus create env`, or your secret store), with its value set by its owner; none is committed to the repo",
+        L += ["- [ ] Every name above exists as a secret or environment variable in the Dagster deployment (your deployment's environment configuration or secret store), with its value set by its owner; none is committed to the repo",
               "- [ ] Values were NOT copied out of Airflow by this tooling: rotate them if they were pasted anywhere on the way", ""]
     else:
         L += ["- The converter found no connection or Variable use in this DAG." + ("" if ir_dag else " (Without `--ir`, Variables read inside callables are not detected: check by hand.)"), ""]

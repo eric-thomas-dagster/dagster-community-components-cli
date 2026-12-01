@@ -2226,8 +2226,6 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             sn = t.get("sensor") or {}
             if sn.get("exponential_backoff") or sn.get("silent_fail") or sn.get("never_fail"):
                 reasons.append(f"{tid}: a sensor with exponential_backoff, silent_fail or never_fail")
-            if ty == "FileSensor" and (t.get("args") or {}).get("fs_conn_id", "fs_default") != "fs_default":
-                reasons.append(f"{tid}: FileSensor with the connection {(t.get('args') or {}).get('fs_conn_id')!r} (its base path is not available)")
             if ty == "TimeSensor" and not sn.get("target_datetime"):
                 reasons.append(f"{tid}: TimeSensor target time not found")
             if ty == "TimeSensor" and sn.get("target_clock"):
@@ -2556,7 +2554,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         elif ty == "BashSensor":
             check = f"bash_sensor({expr(tf.get('bash_command'), params, ctxn)}, {tf.get('env')!r}, {a.get('retry_exit_code')!r})"
         elif ty == "FileSensor":
-            check = f"file_sensor({expr(tf.get('filepath'), params, ctxn)}, {bool(a.get('recursive'))!r})"
+            check = f"file_sensor({expr(tf.get('filepath'), params, ctxn)}, {bool(a.get('recursive'))!r}, {a.get('fs_conn_id') or 'fs_default'!r})"
         elif ty == "TimeSensor":
             import datetime as _d
             import zoneinfo
@@ -5249,11 +5247,16 @@ def bash_sensor(command, env, retry_exit_code):
     return False
 
 
-def file_sensor(filepath, recursive):
-    """FileSensor.poke with the default `fs_default` connection (base path /): a file matching the glob, or a directory that holds files."""
+def file_sensor(filepath, recursive, fs_conn_id="fs_default"):
+    """FileSensor.poke: a file matching the glob, or a directory that holds files, under the connection's base path (`extra` `path`, as Airflow's FSHook reads it). The default `fs_default`
+    needs no variable (base path /); any other connection is read from AIRFLOW_CONN_<ID> and is loud when it is missing."""
     import glob
     import os
-    for path in glob.glob(os.path.join("/", filepath), recursive=recursive):
+    if fs_conn_id == "fs_default" and _conn_env_name(fs_conn_id) not in os.environ:
+        base = "/"
+    else:
+        base = Connection.get(fs_conn_id).extra_dejson.get("path", "")
+    for path in glob.glob(os.path.join(base, filepath), recursive=recursive):
         if os.path.isfile(path):
             return True
         for _, _, files in os.walk(path):
@@ -5874,10 +5877,10 @@ def main(argv: list[str] | None = None) -> int:
         pools.update(v.get("pools") or {})
     if limits or pools:
         text = ("# Concurrency settings from the Airflow DAGs. They are enforced only when applied to the deployment.\n"
-                "# 1) max_active_runs -> run queue tag limits: merge into run_coordinator.config in dagster.yaml (or the Dagster+ deployment settings).\n"
+                "# 1) max_active_runs -> run queue tag limits: merge into run_coordinator.config in dagster.yaml (or your deployment's settings).\n"
                 "tag_concurrency_limits:\n" + "".join(f"  - key: airflow/dag_id\n    value: {k!r}\n    limit: {n}\n" for k, n in sorted(limits.items())) +
                 "# 2) pools (Airflow pools and max_active_tis_per_dag) -> Dagster pools, shared by every run. Apply each with:\n"
-                "#      dagster instance concurrency set <pool> <limit>      (or in the Dagster+ deployment settings)\n"
+                "#      dagster instance concurrency set <pool> <limit>      (or in your deployment's settings)\n"
                 "pools:\n" + "".join(f"  {k}: {n if n is not None else 'null  # set to the slot count of this Airflow pool (it lives in the Airflow metadata database)'}\n"
                                        for k, n in sorted(pools.items())))
         (a.out_dir.parent / "concurrency_limits.yaml").write_text(text)

@@ -37,7 +37,7 @@ dagster schedule start shop_dbt_dag_schedule
 |---|---|---|
 | dbt profile and project environment | dbt reads them when it runs | `SHOP_DUCKDB_PATH` |
 
-- [ ] Every name above exists as a secret or environment variable in the Dagster deployment (`dg plus create env`, or your secret store), with its value set by its owner; none is committed to the repo
+- [ ] Every name above exists as a secret or environment variable in the Dagster deployment (your deployment's environment configuration or secret store), with its value set by its owner; none is committed to the repo
 - [ ] Values were NOT copied out of Airflow by this tooling: rotate them if they were pasted anywhere on the way
 
 ## 4. Schedule and timezone check

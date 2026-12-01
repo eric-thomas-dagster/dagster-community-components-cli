@@ -43,3 +43,16 @@ def test_sqlitehook_is_loud_when_the_connection_is_not_defined(monkeypatch):
 
 def test_the_async_time_sensor_is_an_alias_of_the_time_sensor():
     assert C.ASYNC_SENSOR_ALIASES.get("TimeSensorAsync") == "TimeSensor"
+
+
+def test_file_sensor_reads_its_base_path_from_the_named_connection(tmp_path, monkeypatch):
+    import json
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "a.csv").write_text("x")
+    rt = _rt()
+    monkeypatch.setenv("AIRFLOW_CONN_MY_FS", json.dumps({"conn_type": "fs", "extra": {"path": str(tmp_path)}}))
+    assert rt["file_sensor"]("in/a.csv", False, "my_fs") and not rt["file_sensor"]("in/b.csv", False, "my_fs")
+    monkeypatch.delenv("AIRFLOW_CONN_NOPE_FS", raising=False)
+    with pytest.raises(rt["AirflowNotFoundException"], match="AIRFLOW_CONN_NOPE_FS"):
+        rt["file_sensor"]("x", False, "nope_fs")
+    assert rt["file_sensor"](str(tmp_path / "in" / "a.csv").lstrip("/"), False)               # fs_default: base path /

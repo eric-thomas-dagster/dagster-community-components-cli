@@ -43,7 +43,7 @@ This skill covers the migration method. It does not duplicate Dagster or Airflow
 | Schedules, timezones | `references/automation/schedules.md` |
 | Dataset triggers, sensors, `depends_on_past`, cross-DAG waits | `references/automation/choosing-automation.md`, `references/automation/declarative-automation/INDEX.md`, `references/automation/sensors/` |
 | Provider operators (Snowflake, S3, dbt, Spark, ...) | `references/integrations/INDEX.md`, then the registry search below |
-| Variables, Connections, secrets | `references/env-vars.md`, `references/cli/plus/INDEX.md` |
+| Variables, Connections, secrets | `references/env-vars.md` |
 | Gates (`dg check defs`, `dg list defs --json`, `dg launch`) | `references/cli/check.md`, `references/cli/list-defs.md`, `references/cli/launch.md` |
 | Components for repeated DAG shapes (dag-factory) | `references/components/` |
 
@@ -72,7 +72,9 @@ The `migrating-airflow-2-to-3` skill is only needed when the source is Airflow 2
 
 ### Phase 0: Preflight
 
-Load `dagster-expert` (and the Airflow skill if the user has one). Confirm the Airflow version (2.x or 3.x), how DAGs are defined (plain Python, TaskFlow, dag-factory YAML, Cosmos), where they run (self-managed, MWAA, Composer, Astro: `reference/hosted-airflow.md` says how to get the DAG files, the Airflow version, the packages and the Connection and Variable names from each), the target Dagster setup (project layout, Dagster+ or open source), and repo access. Baseline the Airflow test suite; record pre-existing failures so they are not blamed on the migration.
+**Install first.** The converted code imports `jinja2` (templated fields) and `croniter` (schedules) at run time, and the scripts read YAML, so install them with Dagster before anything else: `uv pip install dagster dagster-webserver dagster-dg-cli jinja2 croniter pyyaml`. Add the extras the DAGs need: `requests` for HTTP, `boto3` or `dagster-aws` for S3, `sqlalchemy` plus the database driver for SQL, `dagster-snowflake`, `dagster-dbt`, and `dagster-community-components` for registry components. The scanner and extractor also need Airflow itself (2.x or 3.x, whichever the DAGs were written for) in a separate virtual environment.
+
+Load `dagster-expert` (and the Airflow skill if the user has one). Confirm the Airflow version (2.x or 3.x), how DAGs are defined (plain Python, TaskFlow, dag-factory YAML, Cosmos), where they run (self-managed, MWAA, Composer, Astro: `reference/hosted-airflow.md` says how to get the DAG files, the Airflow version, the packages and the Connection and Variable names from each), the target Dagster setup (project layout; self-hosted open source or a hosted deployment), and repo access. Baseline the Airflow test suite; record pre-existing failures so they are not blamed on the migration.
 
 ### Phase 1: Inventory (read-only)
 
@@ -145,7 +147,7 @@ python3 scripts/status.py defer   manifest.json A031 --reason "custom timetable;
 
 ### Phase 5: Platform layer
 
-Connections: `scripts/connections_to_resources.py connections.json` turns `airflow connections export --format json` (or the names-only list) into a resources section and a `.env.example` with variable names only, and never reads a secret value (`reference/conversion.md`, "Connections export"); then variables to environment variables or secrets (`dg plus create env`, never in the repo), Connections to resources, pools to Dagster pools (limits configured in Dagster), `default_args` retries to `RetryPolicy`, alerts and callbacks to alert policies or failure sensors, deployment to Dagster+ (see the CI/CD walkthrough in this repo's `examples/`).
+Connections: `scripts/connections_to_resources.py connections.json` turns `airflow connections export --format json` (or the names-only list) into a resources section and a `.env.example` with variable names only, and never reads a secret value (`reference/conversion.md`, "Connections export"); then variables to environment variables or secrets (your deployment's secret store or environment configuration, never in the repo), Connections to resources, pools to Dagster pools (limits configured in Dagster), `default_args` retries to `RetryPolicy`, alerts and callbacks to alert policies or failure sensors, deployment to your Dagster host, self-hosted or hosted (see the CI/CD walkthrough in this repo's `examples/`).
 
 ### Phase 6: Side by side, then cutover
 

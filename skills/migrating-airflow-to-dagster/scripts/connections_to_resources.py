@@ -105,7 +105,7 @@ def render_resources(rows: list[dict]) -> str:
 
 
 def render_env(rows: list[dict]) -> str:
-    lines = ["# Variable NAMES only. Fill the values in your deployment's secret store (`dg plus create env`, or your own); never commit a value.", ""]
+    lines = ["# Variable NAMES only. Fill the values in your deployment's secret store (your deployment's environment configuration or secret store); never commit a value.", ""]
     seen: set[str] = set()
     for r in rows:
         lines.append(f"# {r['conn_id']} ({r['conn_type'] or 'type unknown'} -> {r['kind']})" + (f": {r['note']}" if r["note"] else ""))

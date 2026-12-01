@@ -117,10 +117,28 @@ def cap_retries(d):
             pass
 
 
-def test_kw():
+def window_kw(dag):
+    """`dag.test()` with no logical date uses now. A `start_date` in the future or an `end_date` in the past (often inside `default_args`) puts now outside the DAG's window, so Airflow
+    schedules nothing and there is no behaviour to compare. Run it at a logical date inside the window instead: the start date for a future start, the day before the end date for a past end."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    tasks = list(getattr(dag, "tasks", []) or [])                                    # `default_args` puts start_date / end_date on the tasks, not on the DAG
+    starts = [x for x in [getattr(dag, "start_date", None)] + [getattr(t, "start_date", None) for t in tasks] if x]
+    ends = [x for x in [getattr(dag, "end_date", None)] + [getattr(t, "end_date", None) for t in tasks] if x]
+    start, end = (min(starts) if starts else None), (min(ends) if ends else None)
+    key = "execution_date" if AF2 else "logical_date"
+    if start and start > now:
+        return {key: start}
+    if end and end < now:
+        ld = end - timedelta(days=1)
+        return {key: max(ld, start) if start else ld}
+    return {}
+
+
+def test_kw(dag=None):
     """with partners, one fixed logical date for every `dag.test()` (a sensor on a partner's task looks for the same logical date)."""
     if not PROFILE.get("partners"):
-        return {}
+        return window_kw(dag) if dag is not None else {}
     global LD
     if LD is None:
         from datetime import datetime, timezone
@@ -155,7 +173,7 @@ def run_partners():
                 continue
             if PROFILE.get("retry_cap"):
                 cap_retries(pdag)
-            pr = pdag.test(**test_kw())
+            pr = pdag.test(**test_kw(pdag))
             res.setdefault("partners", {})[pd_["dag_id"]] = str(getattr(pr, "state", None))
         except BaseException as e:  # noqa: BLE001
             res.setdefault("partners", {})[pd_["dag_id"]] = f"{type(e).__name__}: {str(e)[:200]}"
@@ -171,7 +189,7 @@ if dag is not None:
         sb.trace_start()                                                             # the observation layer: user calls and commands, from the run start (the DAG file is already imported)
         try:
             run_partners()
-            dr = dag.test(run_conf=PROFILE["run_conf"], **test_kw()) if PROFILE.get("run_conf") else dag.test(**test_kw())
+            dr = dag.test(run_conf=PROFILE["run_conf"], **test_kw(dag)) if PROFILE.get("run_conf") else dag.test(**test_kw(dag))
         finally:
             trace_data = sb.trace_stop()
         if dr is None:
