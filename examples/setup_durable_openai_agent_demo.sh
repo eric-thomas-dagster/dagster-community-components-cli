@@ -54,6 +54,16 @@ PKG="$(ls src/ | head -1)"
 
 uv add --dev -q dagster-dg-cli dagster-webserver
 uv add -q 'openai-agents>=0.26.0' 'openai>=1.30.0'
+# protobuf==6.33.6 -- NOT arbitrary. Confirmed live (2026-12-01): the latest `dagster`
+# pulls protobuf 7.x, but Dagster+ Serverless's own injected OpenTelemetry
+# auto-instrumentation layer ships an OLDER protobuf runtime (6.33.6) and crash-loops
+# the code server at boot (`VersionError: Detected incompatible Protobuf Gencode/Runtime
+# versions`) on the gencode/runtime mismatch. Pinning protobuf down to the exact version
+# Serverless's sidecar already provides resolves cleanly against `dagster`'s own
+# constraint (no need to downgrade dagster itself) and fixes the crash. Local
+# `dg dev`/materialize runs work fine either way; this matters specifically if you
+# deploy this demo to Dagster+ Serverless.
+uv add -q 'protobuf==6.33.6'
 
 # --- 2. Install durable_openai_agent via the CLI -------------------------
 echo ">>> Installing durable_openai_agent"
