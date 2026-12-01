@@ -1,18 +1,15 @@
 # Open gaps for the components (handoff, gaps only)
 
-Re-checked against `dagster-community-components` **0.10.197** (released 2026-11-30; earlier versions of this list were written against 0.10.194 and 0.10.196 and overlapped with the Wave C work). Each line below was either run or read in the 0.10.197 package; "run" means executed, "read" means checked in `component.py` or `schema.json`. Items the 0.10.195 to 0.10.197 releases closed are listed once at the end and are not asks.
+Re-checked against `dagster-community-components` **0.10.200** (earlier versions of this list were written against 0.10.194 and 0.10.196 and overlapped with the Wave C work). Each line below was either run or read in the 0.10.200 package; "run" means executed, "read" means checked in `component.py` or `schema.json`. Items the 0.10.195 to 0.10.197 releases closed are listed once at the end and are not asks.
 
 ## Open
 
-| # | Where | What happens in 0.10.197 | Ask |
+| # | Where | What happens | Ask |
 |---|---|---|---|
-| 1 | **660 components with `retry_policy_backoff`** (everything except `shell_command_asset`, which is fixed) | `shell_command_asset` now takes `fixed` (the default, `RetryPolicy(max_retries, delay)` with no backoff): **run**, `fixed`, `null` and the default all build with `backoff=None`. The other **661** `component.py` files still do `Backoff[self.retry_policy_backoff.upper()]` with default `exponential`, so `fixed` raises `KeyError 'FIXED'` there and the default waits exponentially, not Airflow's fixed delay (read, counted in the installed package) | each component adds the same `fixed` handling in its own `component.py` (components do not share helpers, so this is per-component; start with the ones the converter emits `retry_policy_*` for: the SQL, HTTP, SSH, Spark, Databricks and dbt components); the converter emits `retry_policy_*` only for the components that accept `fixed` until then |
-| 2 | `bigquery_ddl_resource` | credentials come from an inline dict, a path or an environment variable; no Application Default Credentials (read) | fall back to ADC when none is given |
-| 3 | `sql_url_resource` (SQLite and other DB-API hooks) | no `return_last` for a multi-statement string; `execute` returns `list[dict]` only, so code written for `SqliteHook`/`PostgresHook` (`get_records`/`get_first` tuples, `get_pandas_df`, `insert_rows`, `run` with several statements) has no matching call (read; `autocommit`, `max_rows` and `execute_many` exist). `sqlite:///path` works as the URL, so a separate sqlite component is not needed | `return_last` or a multi-statement call, plus tuple-row and DataFrame return options and an `insert_rows(table, rows)` helper; until then the converter keeps a `SqliteHook` shim for hook calls inside Python tasks |
-| 4 | dbt: `enriched_dbt_project` and `post_processing` | `attributes.deps` replaces an asset's dependencies instead of adding to them (checked on 0.10.194: a root dbt model lost its dbt parent when an upstream task was added); no `extra_deps` or append mode found in 0.10.197 (read). **Not re-run** | an append mode for `deps` (upstream Dagster and `enriched_dbt_project`) |
-| 5 | `dagster-airlift` 0.29.31 | the REST client is hard-coded to `/api/v1`; Airflow 3 serves `/api/v2`, so peer and observe cannot read an Airflow 3 instance | upstream `dagster-airlift` |
-| 6 | `dagster-component add <id>` | asks `Continue? [Y/n]` and has no `--yes` (carried from 0.10.194; the CLI is not in the component package, **not re-checked**) | a `--yes` flag |
-| 7 | `emr_resource` | `execution_role_arn` is there now; whether one request can add several steps was not confirmed (`submit_step_and_wait` takes `step_name`, a helper takes `steps: List`) | confirm a list-of-steps call for `EmrAddStepsOperator` |
+| 1 | `dagster-airlift` 0.29.31 | the REST client is hard-coded to `/api/v1`; Airflow 3 serves `/api/v2`, so peer and observe cannot read an Airflow 3 instance (read) | upstream `dagster-airlift` (not a component) |
+| 2 | converter side (ours, not the components') | with 0.10.200 every component accepts `fixed`, so the converter can emit `retry_policy_*` for all of them | our follow-up, not an ask |
+
+Everything else from the 0.10.197 list is closed in 0.10.200 (read in the installed package; the dbt row is read only, not re-run): `retry_policy_backoff` now defaults to `fixed` and no `Backoff[...upper()]` call is left (0 of 661 files); `bigquery_ddl_resource` falls back to Application Default Credentials; `sql_url_resource` has `get_records`, `get_first`, `get_pandas_df`, `insert_rows` and `return_last`; `enriched_dbt_project` `asset_overrides[...].depends_on` appends to the dbt deps; `emr_resource` adds several steps in one `add_job_flow_steps` call; `dagster-component add --yes` exists in the CLI source.
 
 ## Not run against the real system (treat as unproven)
 
