@@ -532,6 +532,45 @@ def test_inject_schema_comment_idempotent(tmp_path: Path):
 # ── --as-package flag ─────────────────────────────────────────────────────────
 
 
+def test_cli_add_prompts_without_yes(tmp_path: Path):
+    """Without --yes/--auto-install, `add` asks Continue? and honours 'n'."""
+    runner = CliRunner()
+    with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
+        "dagster_component_cli.cli.fetch_component_files"
+    ) as mock_fetch, patch(
+        "dagster_component_cli.cli.find_project_root"
+    ) as mock_root:
+        MockReg.return_value = _registry_with(SAMPLE_MANIFEST)
+        mock_fetch.return_value = {"component.py": b"# stub\n"}
+        mock_root.return_value = None
+        result = runner.invoke(
+            main, ["add", "postgres_resource", "--target-dir", str(tmp_path)], input="n\n"
+        )
+    assert result.exit_code == 1
+    assert "Aborted" in result.output
+    assert not (tmp_path / "component.py").exists()
+
+
+def test_cli_add_yes_skips_prompt_without_stdin(tmp_path: Path):
+    """--yes proceeds with no input at all (doesn't hang waiting on stdin) and
+    doesn't force pip-install behavior the way --auto-install does."""
+    runner = CliRunner()
+    with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
+        "dagster_component_cli.cli.fetch_component_files"
+    ) as mock_fetch, patch(
+        "dagster_component_cli.cli.find_project_root"
+    ) as mock_root:
+        MockReg.return_value = _registry_with(SAMPLE_MANIFEST)
+        mock_fetch.return_value = {"component.py": b"# stub\n"}
+        mock_root.return_value = None
+        result = runner.invoke(
+            main,
+            ["add", "postgres_resource", "--target-dir", str(tmp_path), "--yes", "--no-install"],
+        )
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "component.py").exists()
+
+
 def test_cli_add_as_package_writes_stub(tmp_path: Path):
     """--as-package should write a stub defs.yaml with the dotted type, no file copy."""
     runner = CliRunner()

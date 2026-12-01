@@ -54,7 +54,8 @@ Install a component into your project. Auto-detects your project root, picks a s
 ```bash
 dagster-component add postgres_resource
 dagster-component add s3_parquet_io_manager --target-dir ./resources/io
-dagster-component add github_ingestion --auto-install         # don't prompt
+dagster-component add github_ingestion --auto-install         # don't prompt (incl. pip install)
+dagster-component add kafka_sink --yes                        # skip only the Continue? prompt
 dagster-component add great_expectations_check --no-install   # skip pip install
 dagster-component add snowflake_resource --manager uv         # use uv even if pip is on PATH
 ```

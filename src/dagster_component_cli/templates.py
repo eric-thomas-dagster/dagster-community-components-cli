@@ -88,6 +88,7 @@ dagster-component schema <id> --format json    # raw JSON — pipe into jq, etc.
 dagster-component add <id>                     # install into this project
 dagster-component add <id>@v1.2.0              # install pinned to a tag
 dagster-component add <id>@a1b2c3d             # install pinned to a commit SHA
+dagster-component add <id> --yes               # skip the Continue? prompt (scripted use)
 dagster-component list                         # what's installed in this project
 dagster-component list --available             # full registry listing
 dagster-component remove <id>                  # uninstall (only removes CLI-installed dirs)
@@ -112,7 +113,9 @@ several will hang or mislead if you don't:
 - **Pass `--auto-install` to `init` and `add`, or they prompt and hang
   forever unattended.** Every AI-driven invocation should include the
   flag: `dagster-component init --auto-install`,
-  `dagster-component add <id> --auto-install`.
+  `dagster-component add <id> --auto-install`. If you want to skip only
+  the `Continue?` confirmation on `add` without changing pip-install
+  behavior, use `--yes` instead: `dagster-component add <id> --yes`.
 - **`dagster-component init` does NOT scaffold a Dagster project.** It
   writes AI-tool config (CLAUDE.md / .cursorrules /
   .github/copilot-instructions.md) and wires the `registry_modules`

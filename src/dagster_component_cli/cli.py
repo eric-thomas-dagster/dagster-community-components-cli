@@ -88,6 +88,12 @@ def main(ctx: click.Context, registry_url: str | None, refresh: bool) -> None:
     help="Install pip requirements without prompting.",
 )
 @click.option(
+    "--yes",
+    is_flag=True,
+    help="Skip confirmation prompts (for non-interactive/scripted use). Unlike "
+    "--auto-install, this does not change pip-install behavior.",
+)
+@click.option(
     "--manager",
     type=click.Choice(["auto", "uv", "pip"]),
     default="auto",
@@ -111,6 +117,7 @@ def add(
     force: bool,
     no_install: bool,
     auto_install: bool,
+    yes: bool,
     manager: str,
     as_package: bool,
 ) -> None:
@@ -134,6 +141,7 @@ def add(
         dagster-component add s3_parquet_io_manager@v1.2.0           # pinned to a tag
         dagster-component add one_hot_encoding@a1b2c3d               # pinned to a commit SHA
         dagster-component add postgres_resource --as-package         # use the pypi package
+        dagster-component add s3_parquet_io_manager --yes            # non-interactive/scripted use
     """
     if as_package:
         _add_as_package(
@@ -143,6 +151,7 @@ def add(
             force=force,
             no_install=no_install,
             auto_install=auto_install,
+            yes=yes,
             manager=manager,
         )
         return
@@ -204,8 +213,8 @@ def add(
         for p in pip_packages:
             console.print(f"  • {p}")
 
-    # Confirm unless explicitly auto / forced
-    if not auto_install and not click.confirm("\nContinue?", default=True):
+    # Confirm unless explicitly auto / forced / --yes
+    if not auto_install and not yes and not click.confirm("\nContinue?", default=True):
         console.print("[yellow]Aborted.[/yellow]")
         sys.exit(1)
 
@@ -1511,6 +1520,7 @@ def _add_as_package(
     force: bool,
     no_install: bool,
     auto_install: bool,
+    yes: bool,
     manager: str,
 ) -> None:
     """Install a component via the `dagster-community-components` PyPI package.
@@ -1550,7 +1560,7 @@ def _add_as_package(
         console.print(
             "[yellow]·[/yellow] [bold]dagster-community-components[/bold] is not installed."
         )
-        if auto_install or click.confirm(
+        if auto_install or yes or click.confirm(
             "Install it now (pip install dagster-community-components)?", default=True
         ):
             rc = install_requirements(["dagster-community-components"], manager=manager)

@@ -880,7 +880,7 @@ fi
 # (or use the scaffold path). We warn if a mismatch is detected.
 if [ -n "$LOCATION_NAME_EXPLICIT" ] && [ -n "$INPLACE" ]; then
     _EXISTING_LOC=$(grep -E '^code_location_name' "$INPLACE_DIR/pyproject.toml" 2>/dev/null \
-        | head -1 | sed -E 's/^code_location_name[[:space:]]*=[[:space:]]*"?([^"]*)"?.*$/\1/')
+        | head -1 | sed -E 's/^code_location_name[[:space:]]*=[[:space:]]*"?([^"]*)"?.*$/\1/' || echo "")
     if [ -n "$_EXISTING_LOC" ] && [ "$_EXISTING_LOC" != "$LOCATION_NAME" ]; then
         echo "⚠ --location-name '$LOCATION_NAME' can't override the project's own"
         echo "  code_location_name = \"$_EXISTING_LOC\" from pyproject.toml. Edit"
