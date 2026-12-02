@@ -9,6 +9,26 @@ Migrate honestly and incrementally: StreamSets stays authoritative until parity 
 
 A deterministic CLI enumerates and converts (so completeness does not depend on you); you handle the judgment calls the converter flags.
 
+## Install first
+
+Before anything else, in the skill directory:
+
+```
+uv sync --extra dev          # the converter CLI `streamsets-to-dagster`, plus what its tests need
+```
+
+| You use | Also install (in the generated project; `convert` writes its `pyproject.toml`) |
+|---|---|
+| any generated project | `dagster`, `sqlalchemy`; `uv sync` in the output directory |
+| registry components (tier 1b, HTTP/Kafka sink assets, `--dataframe-route`, Transformer route) | `dagster-community-components>=0.10.188` (the newest release is the one the wishlist was checked against: 0.10.200), plus `polars`, `pandas`, `pyarrow` |
+| S3, JDBC, Salesforce, Delta Lake origins and destinations | `fsspec`, `s3fs`, the database driver (`pymysql`, `psycopg2-binary`, ...), `simple-salesforce`, `databricks-sqlalchemy` |
+| JavaScript evaluators | `quickjs` (only to compare against the transpiled Python) |
+| Kafka, Elasticsearch, MongoDB | `confluent-kafka` / `kafka-python`, `elasticsearch`, `pymongo` |
+| Encrypt/Decrypt Fields, Geolocation | `aws-encryption-sdk`, `maxminddb` |
+| parity tests against a real engine | a running Data Collector and `SDC_PARITY_URL` (`docs/PARITY.md`); without it those tests skip |
+
+Check names and signatures of registry components against the installed package, never from memory.
+
 ## The fact that shapes everything
 
 StreamSets pipelines are *record streams*: a pipeline is usually a continuously running job, and its origins resume from stored offsets. A Dagster run is a *batch*. So a pipeline is one of:
@@ -40,6 +60,8 @@ When a Data Collector pipeline's only destination is an HTTP Client or Kafka Pro
 6. **Hand-written code is labelled.** A stage replaced with `--override` is a REVIEW unit, not a translation. Write it with a test; the original script or stage config stays in the manifest.
 6a. **State losses plainly.** Offsets, error destinations, event handlers, batch sizes and execution mode are listed as behavior changes in the report.
 7. **Prefer registry components.** When a stage recurs and the registry has a component for it (Salesforce, Kafka, Delta, Sling replication, S3 to database), use it instead of growing generated code (`reference/mapping.md`, `reference/component-wishlist.md`).
+8. **Resource first.** A stage that calls a service (database, HTTP, cloud storage, SaaS API, broker) uses a Dagster resource: a `*_resource` component from the registry (`sql_url_resource`, `aws_s3_resource`, `http_resource`, `kafka_resource`, `elasticsearch_resource`, `mongodb_resource`, `salesforce_resource`, `snowflake_resource`, `databricks_sql_resource`), or an integration-library resource. The call itself is plain Python inside the asset. A small shim or a loud stub is the last resort. Today the generated code uses registry resources for Elasticsearch, MongoDB and the HTTP/Kafka sink components; JDBC, S3, Salesforce and Delta Lake stages call SQLAlchemy, fsspec and simple-salesforce directly inside the runtime, and moving them onto resources is not done. `convert` writes the stage-to-resource table (`cutover/cutover-index.md`) with the environment names each one reads.
+9. **Harness artifacts before converter bugs.** Before blaming the converter for a difference or a failure, check: `SDC_DRY_RUN` left on, a missing `SDC_SECRET_*`, `SDC_SQLALCHEMY_URL_*` or `SDC_PARAM_*`, a parity test that skipped for want of an engine (a skip is not a pass), the engine started without `--ulimit nofile`, a stage library not installed, an input that read nothing because a stored offset had already consumed it.
 
 ## Workflow
 
@@ -84,11 +106,17 @@ For each JUDG and NONE unit: fix it, or `status defer <unit> --reason "..."`. Th
 streamsets-to-dagster status summary out/migration_manifest.json
 ```
 
+### Phase 5: Cutover
+
+`convert` also writes `.env.example` (variable names only, never values) and `cutover/`: one checklist per pipeline and `cutover-index.md` with the connection-to-resource table. Regenerate after status changes with `streamsets-to-dagster cutover migration_manifest.json`. The tool only writes markdown. Stopping a StreamSets pipeline or job, enabling a Dagster schedule, and decommissioning are steps for a person, one pipeline at a time, each with the owner's explicit approval; the checklist lists blockers (stubs, pending and deferred units) first. Set the names in your deployment's environment configuration or secret store.
+
+Regression guard: `streamsets-to-dagster snapshot check tests/fixtures/sdc` compares converter results with `reference/regression-snapshot.json` and exits 1 on a worse result (`snapshot save` re-seeds it after a deliberate change). It covers the six committed samples and says nothing about parity.
+
 ## Do not
 
 - Do not say a pipeline is migrated because the project loads. Gates 1-4 prove structure; only a parallel run proves behavior.
 - JavaScript evaluators are transpiled to Python automatically (`scripts/<stage>.py`); read the generated module before trusting it. Do not translate a Groovy evaluator by guessing: it runs on a JVM, or you read the script (in the manifest notes), rewrite it in Python with a test, and pass it with `--override`. A Jython evaluator runs as written under CPython: still read it.
-- - Do not assume encrypted data cannot be read after the move: Encrypt and Decrypt Fields ciphertext is compatible in both directions (user-supplied keys checked against Data Collector 6.4.1; AWS KMS not exercised). Get the key (the export drops it) and say which date or time fields are encrypted: those are not supported yet.
+- Do not assume encrypted data cannot be read after the move: Encrypt and Decrypt Fields ciphertext is compatible in both directions (user-supplied keys checked against Data Collector 6.4.1; AWS KMS not exercised). Get the key (the export drops it) and say which date or time fields are encrypted: those are not supported yet.
 - Do not run a continuous pipeline as a scheduled batch without the customer's decision on lag and ordering.
 
 ## Reference
@@ -96,4 +124,6 @@ streamsets-to-dagster status summary out/migration_manifest.json
 - `reference/mapping.md`: stage and EL catalog, verified versus assumed.
 - `reference/corpus-results.md`: what the converter does to the public sample pipelines.
 - `reference/component-wishlist.md`: registry components that would remove generated code.
+- `reference/component-wishlist-open.md`: open asks only, checked against registry 0.10.200 (`component-wishlist.md` is the evidence).
+- `docs/PARITY.md`: how to run the real-engine tests, and the five verdicts for reporting them.
 - `docs/migration-intake.md`: what to ask the customer for.

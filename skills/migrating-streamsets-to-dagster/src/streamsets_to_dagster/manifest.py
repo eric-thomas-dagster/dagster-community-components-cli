@@ -32,7 +32,8 @@ def build_manifest(result: Result) -> dict:
             "notes": item.notes,
             "expected": item.expected,
         })
-    return {"version": 1, "units": units, "questions": result.questions}
+    pipelines = {t: {k: m.get(k) for k in ("asset", "shape", "streaming", "stubs", "secrets")} for t, m in result.meta.get("pipelines", {}).items()}
+    return {"version": 1, "units": units, "questions": result.questions, "pipelines": pipelines, "connections": result.meta.get("connections", {})}
 
 
 def save(manifest: dict, path: Path) -> None:

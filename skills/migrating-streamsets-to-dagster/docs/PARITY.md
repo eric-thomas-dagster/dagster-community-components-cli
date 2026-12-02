@@ -3,6 +3,22 @@
 The converter is checked against a running Data Collector, not only against documentation. `tests/test_sdc_parity.py` feeds the same records through the same stage configuration in Data Collector (REST preview) and in
 the converted runtime and compares output records, field order, header attributes and error counts. 14 cases pass; the first run found six real differences, now fixed (`reference/mapping.md`, "Verified against a real Data Collector").
 
+## Verdicts: what a result means, and what it did not observe
+
+Use these five and no others when reporting a comparison. An unrunnable original is never a pass and never a failure.
+
+| Verdict | Meaning here |
+|---|---|
+| equivalent | the engine and the converted runtime produced the same output records, field order, header attributes and error counts for the sampled input |
+| equivalent-with-differences | same, except for a difference written down in `reference/mapping.md` (for example offsets, error destinations, batch size) |
+| fails-the-same-way-as-the-source | both reject the input (record error or stage error) with the same count and reason |
+| source-could-not-run | no engine, wrong image or version, a missing stage library, or a service that was not up: the case is **skipped**, not counted as a pass or a failure |
+| not-comparable | the stage has no engine-side check at all (Directory and File Tail origins, CDC origins, Kafka, Elasticsearch, MongoDB, Groovy, EL functions outside the sampled set) |
+
+A pass observed one batch of the records the test feeds through one stage configuration. It did **not** observe: stored offsets and resumption, batch boundaries and volume, concurrency or ordering across batches, error destinations and event handlers, rolling and file layout, credentials and network behaviour against the customer's systems, or the customer's data. Phase 4 of `SKILL.md` (a parallel run on a bounded input) is the evidence for those.
+
+`tests/test_sdc_parity*.py` skip when `SDC_PARITY_URL` is not set: a run without an engine reports them as skipped (source-could-not-run), and a report that says "parity passed" from such a run is wrong.
+
 ## Which Data Collector
 
 | Image | Activation | Use |

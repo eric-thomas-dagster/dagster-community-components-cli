@@ -49,11 +49,15 @@ def convert_cmd(export_dir: str, out_dir: str | None, pkg: str, overrides: tuple
         raise click.ClickException(str(e))
     out = Path(out_dir or pkg)
     write_project(result, out, pkg)
-    mf.save(mf.build_manifest(result), out / "migration_manifest.json")
+    manifest = mf.build_manifest(result)
+    mf.save(manifest, out / "migration_manifest.json")
     counts: dict[str, int] = {}
     for i in result.items:
         counts[i.status] = counts.get(i.status, 0) + 1
     click.echo(f"wrote {out}/  ({', '.join(f'{v} {k}' for k, v in counts.items())})")
+    from . import cutover
+    cutover.write_all(manifest, out / "cutover", out / ".env.example")
+    click.echo(f"wrote {out}/.env.example (names only) and {out}/cutover/ (one checklist per pipeline)")
     click.echo(f"see {out}/MIGRATION.md; then: cd {out} && uv sync && uv run dg check defs")
 
 
@@ -154,6 +158,42 @@ def status_reopen(manifest_file: str, unit_id: str, reason: str) -> None:
     m = mf.load(Path(manifest_file))
     mf.reopen(m, unit_id, reason)
     mf.save(m, Path(manifest_file))
+
+
+@main.command("cutover")
+@click.argument("manifest_file", type=click.Path(exists=True, dir_okay=False))
+@click.option("--out-dir", default="cutover")
+@click.option("--env-file", default=".env.example", help="Names-only environment file to write")
+def cutover_cmd(manifest_file: str, out_dir: str, env_file: str) -> None:
+    """Regenerate the per-pipeline cutover checklists, the connection table and .env.example (names only) from the manifest. Changes nothing else."""
+    from . import cutover
+    paths = cutover.write_all(mf.load(Path(manifest_file)), Path(out_dir), Path(env_file))
+    click.echo(f"wrote {len(paths)} file(s) under {out_dir}/ and {env_file}")
+
+
+@main.group("snapshot")
+def snapshot_grp() -> None:
+    """Regression guard over converter results (not a parity verdict)."""
+
+
+@snapshot_grp.command("save")
+@click.argument("export_dir", type=click.Path(exists=True))
+@click.option("--out", "out_file", default="reference/regression-snapshot.json")
+def snapshot_save(export_dir: str, out_file: str) -> None:
+    from . import snapshot
+    snap = snapshot.save(export_dir, Path(out_file))
+    click.echo(f"wrote {out_file}: {len(snap['units'])} units")
+
+
+@snapshot_grp.command("check")
+@click.argument("export_dir", type=click.Path(exists=True))
+@click.option("--snapshot", "snap_file", default="reference/regression-snapshot.json")
+def snapshot_check(export_dir: str, snap_file: str) -> None:
+    """Exit 1 when any unit is worse than in the snapshot."""
+    from . import snapshot
+    text, ok = snapshot.check(export_dir, Path(snap_file))
+    click.echo(text)
+    raise SystemExit(0 if ok else 1)
 
 
 @main.command("report")

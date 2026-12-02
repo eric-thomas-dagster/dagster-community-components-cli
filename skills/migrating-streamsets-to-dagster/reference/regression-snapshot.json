@@ -1,0 +1,82 @@
+{
+ "pipelines": {
+  "AWS Marketplace Data": {
+   "shape": "batch",
+   "stubs": []
+  },
+  "AWS Marketplace Data - Disbursed": {
+   "shape": "batch",
+   "stubs": []
+  },
+  "Drift Synchronization for Hive": {
+   "shape": "batch",
+   "stubs": [
+    "HadoopFS_01",
+    "HiveMetadata_01",
+    "HiveMetastore_01",
+    "HiveQuery_01"
+   ]
+  },
+  "MySQL CDC to Delta Lake": {
+   "shape": "unbounded",
+   "stubs": [
+    "MySQLBinaryLog_01"
+   ]
+  },
+  "MySQL Schema replication to Delta Lake": {
+   "shape": "batch",
+   "stubs": []
+  },
+  "Salesforce Accounts to Databricks Delta Lake": {
+   "shape": "batch",
+   "stubs": []
+  }
+ },
+ "units": {
+  "pipeline|AWS Marketplace Data": {
+   "caveat": "caveats",
+   "class": "JUDG"
+  },
+  "pipeline|AWS Marketplace Data - Disbursed": {
+   "caveat": "caveats",
+   "class": "JUDG"
+  },
+  "pipeline|Drift Synchronization for Hive": {
+   "caveat": "stubs",
+   "class": "JUDG"
+  },
+  "pipeline|MySQL CDC to Delta Lake": {
+   "caveat": "stubs",
+   "class": "NONE"
+  },
+  "pipeline|MySQL Schema replication to Delta Lake": {
+   "caveat": "caveats",
+   "class": "JUDG"
+  },
+  "pipeline|Salesforce Accounts to Databricks Delta Lake": {
+   "caveat": "caveats",
+   "class": "JUDG"
+  },
+  "stage|Drift Synchronization for Hive / HadoopFS_01 (HdfsDTarget)": {
+   "caveat": "stub",
+   "class": "NONE"
+  },
+  "stage|Drift Synchronization for Hive / HiveMetadata_01 (HiveMetadataDProcessor)": {
+   "caveat": "stub",
+   "class": "NONE"
+  },
+  "stage|Drift Synchronization for Hive / HiveMetastore_01 (HiveMetastoreDTarget)": {
+   "caveat": "stub",
+   "class": "NONE"
+  },
+  "stage|Drift Synchronization for Hive / HiveQuery_01 (HiveQueryDExecutor)": {
+   "caveat": "stub",
+   "class": "NONE"
+  },
+  "stage|MySQL CDC to Delta Lake / MySQLBinaryLog_01 (MysqlDSource)": {
+   "caveat": "stub",
+   "class": "NONE"
+  }
+ },
+ "version": 1
+}

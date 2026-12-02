@@ -23,3 +23,7 @@ See `skills/migrating-streamsets-to-dagster/SKILL.md` for the workflow, `referen
 Tests: `uv run pytest` (add `SDC_PARITY_URL=...` to also run the 14 parity cases against a real Data Collector) (114 pass without an engine; with a Data Collector the parity cases run too, and one is an expected failure until the registry's `data_masking` hashes native bytes; all six sample pipelines are converted and run end to end, against in-memory S3, SQLite, a fake Salesforce client and local files).
 
 The six sample pipelines in `tests/fixtures/sdc` are from the public StreamSets `pipeline-library` (Apache License 2.0).
+
+## Cutover files and regression guard
+
+`convert` writes `.env.example` (names only), `cutover/cutover-<pipeline>.md` and `cutover/cutover-index.md` (connection-to-resource table); `streamsets-to-dagster cutover MANIFEST` regenerates them. `streamsets-to-dagster snapshot check tests/fixtures/sdc` exits 1 if converter results got worse than `reference/regression-snapshot.json`.

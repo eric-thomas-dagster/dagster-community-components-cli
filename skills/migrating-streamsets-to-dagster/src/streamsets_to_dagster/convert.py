@@ -942,6 +942,8 @@ def convert(est: Estate, pkg: str = "streamsets_migrated", overrides: dict | Non
             res.files["defs/streamsets_engine/defs.yaml"] = y
             res.meta["engine_tier1"] = engine_action
     res.questions = build_questions(est, res)
+    from .cutover import collect
+    res.meta["connections"] = collect(est)
     return res
 
 

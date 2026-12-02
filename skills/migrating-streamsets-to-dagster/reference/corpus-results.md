@@ -15,6 +15,14 @@ There is no larger corpus and no Transformer export, so these numbers describe t
 Every Delta Lake run writes to SQLite, standing in for Databricks: the generated SQL is tested, the Databricks dialect and COPY INTO semantics are not.
 "Runs end to end" means the converted stage graph moves the data the way the tests describe; it has not been compared with a real StreamSets run.
 
+## Training and held-out data, and what the numbers are
+
+Every corpus below was read while the converter was being built, so **all of it is training data**: the six samples (`tests/fixtures/sdc`, also the regression fixtures), the 27 public exports (read to learn property names and shapes; their stage counts rose as fixes were made against them), the 17 default-config pipelines, and the 14 trial exports. There is **no held-out set**, so there is no held-out headline number: the 99% above is coverage of training data, not a prediction for a new estate. A held-out measurement needs exports nobody read while fixing; set some aside before the next round and report that number first.
+
+Cap units per source. The vendor's 14 pipelines are 14 of the 27 public exports and dominate the JavaScript and HTTP stage counts; any percentage over that sample should be reported per source or with at most a few pipelines from one source. The 27 are not redistributed, so a capped figure cannot be recomputed from this repository.
+
+Report comparisons with the five verdicts in `docs/PARITY.md` (equivalent, equivalent-with-differences, fails-the-same-way-as-the-source, source-could-not-run, not-comparable). The rows above marked "Runs end to end" are runs of the converted graph against fakes and local services, not comparisons with a real Data Collector: they are `not-comparable`, not `equivalent`. The regression snapshot (`reference/regression-snapshot.json`) covers only the six committed samples and records converter output, not parity.
+
 ## A second sample: 27 other public exports
 
 27 more pipeline exports from public GitHub repositories (tutorials, demos and one vendor's agent pipelines, 14 of the 27) were used to learn real property

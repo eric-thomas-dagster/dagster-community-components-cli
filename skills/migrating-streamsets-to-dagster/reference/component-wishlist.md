@@ -1,3 +1,5 @@
+> The open asks are in `component-wishlist-open.md` (checked against 0.10.200). This file is the evidence behind them.
+
 # What the StreamSets skill still needs from the components session
 
 Checked against `dagster-community-components` **0.10.188**. Most of the earlier asks now exist; this file keeps only what is open, and says for each existing component how far it has been checked.
