@@ -1,0 +1,183 @@
+{
+ "class_fqid": "com-snaplogic-pipeline_9",
+ "snode_id": "x",
+ "instance_id": "p-1",
+ "instance_version": 1,
+ "link_map": {
+  "l1": {
+   "src_id": "a",
+   "src_view_id": "output0",
+   "dst_id": "b",
+   "dst_view_id": "input0"
+  },
+  "l2": {
+   "src_id": "b",
+   "src_view_id": "output0",
+   "dst_id": "c",
+   "dst_view_id": "input0",
+   "isGoto": true,
+   "link_label": "back"
+  }
+ },
+ "link_serial": 2,
+ "path_id": "/org/proj/shared",
+ "target_runtime": "standard",
+ "property_map": {
+  "info": {
+   "label": {
+    "value": "mini"
+   },
+   "author": {
+    "value": "someone@example.com"
+   }
+  },
+  "error": {
+   "error_behavior": {
+    "value": "none"
+   }
+  },
+  "input": {},
+  "output": {},
+  "settings": {
+   "param_table": {
+    "value": [
+     {
+      "key": {
+       "value": "limit"
+      },
+      "value": {
+       "value": "10"
+      },
+      "data_type": {
+       "value": "integer"
+      },
+      "required": {
+       "value": true
+      },
+      "capture": {
+       "value": false
+      },
+      "description": {
+       "value": "row cap"
+      }
+     }
+    ]
+   },
+   "imports": {
+    "value": []
+   },
+   "error_pipeline": {
+    "value": null
+   }
+  }
+ },
+ "render_map": {},
+ "snap_map": {
+  "a": {
+   "class_id": "com-snaplogic-snaps-binary-simpleread",
+   "class_version": 1,
+   "instance_id": "a",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Read"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "url": {
+      "expression": false,
+      "value": "file:///tmp/in.csv"
+     }
+    },
+    "input": {},
+    "output": {
+     "output0": {
+      "label": {
+       "value": "output0"
+      },
+      "view_type": {
+       "value": "document"
+      }
+     }
+    }
+   }
+  },
+  "b": {
+   "class_id": "com-snaplogic-snaps-transform-datatransform",
+   "class_version": 1,
+   "instance_id": "b",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Map"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "limit": {
+      "expression": true,
+      "value": "_limit"
+     }
+    },
+    "input": {
+     "input0": {
+      "label": {
+       "value": "input0"
+      },
+      "view_type": {
+       "value": "document"
+      }
+     }
+    },
+    "output": {
+     "output0": {
+      "label": {
+       "value": "output0"
+      },
+      "view_type": {
+       "value": "document"
+      }
+     }
+    }
+   }
+  },
+  "c": {
+   "class_id": "com-snaplogic-snaps-binary-write",
+   "class_version": 1,
+   "instance_id": "c",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Write"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {},
+    "input": {
+     "input0": {
+      "label": {
+       "value": "input0"
+      },
+      "view_type": {
+       "value": "document"
+      }
+     }
+    },
+    "output": {}
+   }
+  }
+ }
+}

@@ -1,0 +1,15 @@
+# Design notes
+
+## Observed `.slp` shape (from 65 real exports)
+
+JSON. Top level: `snap_map` (instance id to snap), `link_map`, `property_map` (`info` with `label`/`author`, `error`, `input`, `output`, `settings`), `render_map` (canvas layout, ignored). Two flavours: classic (`class_id: com-snaplogic-pipeline`, `class_version`) and a newer one with `class_fqid` ("com-snaplogic-pipeline_9"), `snode_id`, `path_id`, `target_runtime`. Some files also carry `ai_map` or `flow_map`; the loader ignores them.
+
+Pipeline `settings`: `param_table` (parameters: `key`, `value`, `data_type`, `required`, `capture`, `description`), `imports`, `error_pipeline`, `error_param_table`, `suspendable`, `cache_pipelines`, `test_pipeline`, `tags`. The pipeline's own name is not always in `info.label` (one real sample has it empty).
+
+Snap: `class_id`, `class_version`, `instance_id`, `property_map` with `info.label`, `settings` (leaves are `{value, expression}`; `expression: true` means an expression), `input`/`output`/`error` views, `account.account_ref.value` (`label`, `ref_class_id`; no credentials). Link: `src_id`, `src_view_id`, `dst_id`, `dst_view_id`, optional `isGoto`, `link_label`.
+
+## Decisions
+
+- The loader models only what was seen; unknown top-level keys are ignored, dangling links become warnings, a file without `snap_map` or with invalid JSON raises `SlpError`.
+- Account references keep the label and class only. Never copy a secret; none were seen in `.slp` account refs.
+- No converter yet: see `SKILL.md` for the planned phases and `reference/mapping.md` for the proposed targets.

@@ -1,0 +1,74 @@
+"""Typed model of a SnapLogic pipeline export (.slp).
+
+Every field here was read from real .slp samples (see docs/DESIGN.md); anything not seen is not modelled.
+Settings are kept as the raw `{"value": ..., "expression": bool}` leaves reduced to `Setting`, so a later converter can tell a literal from an expression.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Setting:
+    """One snap or pipeline setting. `expression` is True when SnapLogic marks the value as an expression (evaluated at run time), not a literal."""
+    value: Any
+    expression: bool = False
+
+
+@dataclass(frozen=True)
+class AccountRef:
+    """A snap's reference to an Account (the connection object). Only the label and class are kept; credentials never live in a .slp."""
+    label: str | None
+    ref_class_id: str | None
+
+
+@dataclass(frozen=True)
+class Snap:
+    instance_id: str
+    class_id: str
+    class_version: int | None
+    label: str | None
+    settings: dict[str, Setting]
+    account: AccountRef | None
+    input_views: tuple[str, ...]
+    output_views: tuple[str, ...]
+    error_behavior: str | None   # "fail", "ignore", "route to error view" and so on, as exported
+
+
+@dataclass(frozen=True)
+class Link:
+    src_id: str
+    src_view: str
+    dst_id: str
+    dst_view: str
+    is_goto: bool = False
+    label: str | None = None
+
+
+@dataclass(frozen=True)
+class Parameter:
+    key: str
+    default: Any
+    data_type: str | None
+    required: bool
+    description: str | None
+
+
+@dataclass
+class Pipeline:
+    name: str | None
+    class_id: str            # "com-snaplogic-pipeline" (the fqid shape's "com-snaplogic-pipeline_9" is split)
+    class_version: int | None
+    source_path: str | None  # the file or the export's own path_id when present
+    path_id: str | None
+    author: str | None
+    parameters: list[Parameter] = field(default_factory=list)
+    snaps: list[Snap] = field(default_factory=list)
+    links: list[Link] = field(default_factory=list)
+    error_pipeline: Any = None
+    imports: Any = None
+    warnings: list[str] = field(default_factory=list)
+
+    def snap(self, instance_id: str) -> Snap | None:
+        return next((s for s in self.snaps if s.instance_id == instance_id), None)

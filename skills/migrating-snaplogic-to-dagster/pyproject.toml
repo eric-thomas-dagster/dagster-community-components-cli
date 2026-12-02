@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "snaplogic-to-dagster"
+version = "0.0.1"
+description = "Foundation for migrating SnapLogic pipelines (.slp exports) to Dagster: loader, corpus inventory, mapping reference. No converter yet."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["click>=8.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# Needed once a converter exists, and to load the registry SnapLogic component in tier 1:
+registry = ["dagster>=1.11", "dagster-dg-cli", "dagster-community-components>=0.10.200"]
+
+[project.scripts]
+snaplogic-to-dagster = "snaplogic_to_dagster.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/snaplogic_to_dagster"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
