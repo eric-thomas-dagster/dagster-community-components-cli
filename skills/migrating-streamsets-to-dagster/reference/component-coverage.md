@@ -46,7 +46,7 @@ No Python stage in the fixtures could move to a component without changing behav
 
 1. A record-graph pipeline passes records (maps with lanes, events and per-stage error policies), while every registry transform and sink takes a DataFrame asset. The only seam that exists today is the single trailing destination (`_split_sink`), and the fixtures' destinations (Delta Lake, JDBC, Null) are not HTTP or Kafka.
 2. Where a component has the right fields, the semantics differ (`JdbcDTarget` drops unmatched fields; `dataframe_to_table` would fail), or are unchecked against a Data Collector (`dataframe_to_databricks` merge and COPY INTO).
-3. The expression stages (13 of 37 are Expression, Field Mapper or Selector) are blocked by EL, not by a missing component: a translator from EL to SQL or polars expressions is converter work.
+3. The expression stages (13 of 37 are Expression, Field Mapper or Selector) are not blocked by el.py (every expression in them already translates to Python for the record graph). They are blocked from a component by the lack of an EL-to-DataFrame form wired into the emitter. `el.translate_polars` now exists for the column-wise subset, but is not wired in, so nothing changed. See `el-coverage.md` for the column-wise vs record-wise split (stages: 17 column-wise, 20 record-wise) and the decision on an EL component.
 
 ## Asks that came out of this (per component, also in `component-wishlist-open.md`)
 

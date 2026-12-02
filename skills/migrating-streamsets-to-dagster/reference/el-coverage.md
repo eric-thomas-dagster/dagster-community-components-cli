@@ -1,0 +1,150 @@
+# StreamSets expression language (EL): coverage, column-wise vs record-wise, and the component question
+
+## How this was measured, and what was not
+
+- Source of the function list: **the StreamSets documentation could not be fetched** (docs.streamsets.com returned HTTP 403 to automated requests; the public source repository was not reachable either). The "documented" column below is the author's recollection of the Data Collector function reference (string, math, time, record, pipeline, runtime, file, job, miscellaneous, field-mapper namespaces), not a re-read of the pages. Treat any function not seen in a fixture as "probably documented as listed"; check it before relying on it.
+- Occurrence counts are exact, over the six fixtures in `tests/fixtures/sdc` (160 `${...}` bodies, 74 distinct). They include config properties that are never evaluated by the converter (for example the Databricks `str:unescapeJava('\n')` newline default).
+- Nothing was run against a Data Collector. "Translated" means: the converter emits Python that passes unit tests derived from documentation and from the JSP EL rules; it does not mean the result was compared with StreamSets output.
+
+## Correction to the premise of this task
+
+The component-coverage audit says 13 of 37 stages are "blocked by EL". Re-measured: **they are not blocked by el.py.** Every EL expression inside those 13 stages (Expression Evaluator, Field Mapper, Stream Selector) already translates to Python, and those stages already run in the record graph. What the audit meant is that they cannot become a registry component, because components take DataFrame columns and the converter had no EL-to-DataFrame form. That form now exists for the column-wise subset (`el.translate_polars`, below) but is **not wired into the emitter** (`components_plan`, `--dataframe-route`), so no stage's emission changed. See "Results on the fixtures".
+
+## Per function table
+
+Status key: **T** translated and tested (record-wise `translate`); **T+V** also has a column-wise polars form (`translate_polars`); **D** deterministic and translatable, not done; **E** needs engine semantics (loud TODO carrying the original expression). "Fixture count" is occurrences.
+
+| Function / form | Fixture count | Status | Notes |
+|---|---|---|---|
+| `record:value(path)` | 16 | T+V (top-level path only) | missing field is null record-wise; a missing DataFrame column raises, so the column must exist |
+| `record:valueOrDefault`, `record:exists` | 0 | T | |
+| `record:attribute(name)` | 19 | T | header attribute: record-wise only, no column |
+| `record:attributeOrDefault` | 0 | T | |
+| `record:eventType()` | 2 | T | |
+| `record:fieldAttribute*`, `record:type`, `record:id` | 0 | E | field attributes, StreamSets type names, engine record ids have no representation. Loud TODO |
+| `str:toUpper`, `str:toLower`, `str:trim` | 2 (toLower) | T+V | `trim`: Java trims chars <= U+0020, Python/polars strip Unicode whitespace; AMBIGUOUS |
+| `str:length`, `str:isNullOrEmpty` | 0 | T+V | |
+| `str:concat` | 14 | T+V | null treated as empty (matches `interp`) |
+| `str:replace` (literal) | 5 | T+V | |
+| `str:replaceAll` | 3 | T+V (literal pattern, replacement without `$`/`\`) | Java vs Rust regex: lookaround, backreferences, possessive, `\p` refused |
+| `str:contains`, `startsWith`, `endsWith`, `indexOf` | 0 | T (V for the first three) | |
+| `str:matches` | 2 | T+V | whole-string match |
+| `str:regExCapture` | 8 | T+V | whole-string match, no match gives `""`: AMBIGUOUS, mapping.md says verify |
+| `str:substring` | 3 | T+V (literal non-negative bounds) | Java throws on out-of-range, Python/polars clamp; AMBIGUOUS |
+| `str:truncate` | 0 | T | |
+| `str:unescapeJava` | 7 | **T (new)** | commons-lang unescapeJava; null gives null |
+| `str:substringBefore`, `substringAfter`, `lastIndexOf` | 0 | **T (new)** | commons-lang / Java String semantics |
+| `str:split`, `str:splitKV` | 0 | E (refused) | separator semantics not verifiable |
+| `str:urlEncode`, `str:urlDecode` | 0 | E (refused) | Java `URLEncoder` is not Python `quote_plus` |
+| `math:abs`, `ceil`, `floor`, `round`, `max`, `min` | 0 | T (abs, ceil, floor, round: V) | `math:round` fixed to Java half-up (was Python banker's); `abs`/`max`/`min` now coerce numeric strings |
+| `math:sqrt`, `pow`, `log`, `log10`, `exp` | 0 | **T (new)** | Java edge cases (NaN, -Infinity) |
+| other `math:` (trig, `cbrt`, `hypot`, ...) | 0 | D | not done: no fixture or request |
+| `time:now()` | 2 | T | per-record in StreamSets; not vectorizable (would change the value) |
+| `time:createDateFromString*`, `extractStringFromDate`, `dateTimeToMilliseconds`, `millisecondsToDateTime`, `dateTimeZoneOffset` | 0 | T | Java date pattern to strptime is a subset (`_JAVA` table); AMBIGUOUS beyond it |
+| `time:extractStringFromDateTZ`, `extractLongFromDate`, other `time:` | 0 | E / D | refused or not done |
+| `YYYY()`, `MM()`, `DD()`, `hh()`, `mm()`, `ss()` | 2, 2, 2, 1, 0, 0 | T | datetime helpers of the Hive/HDFS path templates; UTC |
+| `uuid()` | 1 | T | per-record; not vectorizable |
+| `pipeline:id`, `title`, `name` | 6 (title) | T+V | values from `fx.PIPELINE` |
+| `pipeline:version` | 0 | **T (new)** | needs `fx.PIPELINE['version']`, else a loud KeyError |
+| `pipeline:user` | 0 | E | |
+| `runtime:conf(name)` | 0 | T+V | env var `SDC_RUNTIME_CONF_<NAME>`; |
+| `runtime:resourcesDirPath`, `loadResource`, `availableProcessors` | 0 | E | |
+| `sdc:id()` | 3 | **T (new)** | env var `SDC_ID`, loud if unset |
+| `sdc:hostname()` | 0 | **T (new)** | |
+| `file:fileName`, `parentPath`, `pathElement`, `removeExtension` | 1 (pathElement) | T | |
+| `f:name`, `f:value`, `f:path`, `f:type`, `f:index`, `f:parentPath` | 2 name, 4 value | T; f:name and f:value in Field Mapper also T+V | `f:type` returns the Python type name, not the StreamSets type: AMBIGUOUS |
+| `field:field()` | 2 | E (refused) | exists only in the Hive Metadata column-info context |
+| `emptyMap()`, `emptyList()` | 0 | T | |
+| runtime parameter reference (`${NAME}`) | ~101 | T (V as `pl.lit(C[...])`) | |
+| time units `SECONDS`..`DAYS` | 25 | T | |
+| `==`, `!=` (and `eq`, `ne`) | 7 | T; V for string/string and any-vs-non-numeric-literal | numeric-string coercion record-wise (`fx.eq`); column-wise refuses numeric comparison of unknown types |
+| `<` `>` `<=` `>=` | 2 | T; V | |
+| `&&` `\|\|` `!` (and `and`, `or`, `not`), `?:` | 0 | T; V for boolean operands | |
+| `+` `-` `*` | 2 (+), 25 (* with units) | T; V (strict float cast, null as 0) | integer vs double result type: AMBIGUOUS |
+| `/` `%` (`div`, `mod`) | 0 | T; **not** V | division by zero and result type not verified |
+| `empty` | 0 | T; V | |
+
+"Needs engine semantics" proper, in the sense of values only the Data Collector holds: `sdc:id` (env-configurable here), `pipeline:user`, `runtime:*` host properties, record ids, field attributes, StreamSets type names. Everything else on the list is deterministic.
+
+## Null and coercion policy (AMBIGUOUS, stated once)
+
+The JSP EL specification coerces a null `String` argument to `""` and a null number to `0` in arithmetic. The converter's `fx` string functions instead propagate `None` (`str:toUpper(null)` is null), `concat` and interpolation treat null as `""`, arithmetic treats null as 0, and comparisons follow `fx.eq`. Whether the Data Collector's functions follow the spec for null strings was **not checked**. The column-wise forms copy `fx`, so the two agree with each other (differential tests) but neither is verified. First thing to check against a Data Collector: `${str:toUpper(record:value('/missing'))}` on a record without that field.
+
+## What changed in the code
+
+- `el.py`: added `sdc:id`, `sdc:hostname`, `pipeline:version`, `str:unescapeJava`, `str:substringBefore`, `str:substringAfter`, `str:lastIndexOf`, `math:sqrt/pow/log/log10/exp`; added `REFUSED` (functions that are known but refused with a TODO carrying the original expression); added `translate_polars` and `NotColumnwise` (column-wise form).
+- `runtime.py` (`fx`): the new functions; **fixed** `math:round` (Java `Math.round` is half-up: 2.5 gives 3, Python's `round` gave 2); `math:abs/max/min` now coerce numeric strings (previously `abs("7")` raised).
+- `tests/test_el_functions.py`: 57 tests; docstrings mark each AMBIGUOUS assumption.
+
+## Column-wise vs record-wise: classification of the fixtures
+
+Rule. **(a) column-wise**: the stage's effect on each record depends only on that record's field values (and run constants), so it can be a vectorized DataFrame op or registry component with no change to results. **(b) record-wise**: it depends on header attributes, event lanes, per-record routing or ordering, per-record side effects, or per-record error handling.
+
+### Stages (37)
+
+| Stage type | Count | Class | Why |
+|---|---|---|---|
+| Field Mapper (names: 2; values: 2) | 4 | (a) | rename by expression is computed once per column name; value expression is per cell |
+| Expression Evaluator, field expressions only | 2 | (a) | |
+| Expression Evaluator with a header attribute (reading `record:attribute` or writing one) | 4 | (b) | header attributes ride on the record, not in a column |
+| Stream Selector | 3 | (b) | predicates read header attributes (`table`, `sdc.operation.type`, `sdc.event.type`); lanes route records |
+| Field Remover | 2 | (a) | |
+| Field Flattener | 2 | (a) | |
+| Databricks Delta Lake destination | 3 | (a) | sink of a table |
+| JDBC Producer | 2 | (a) | with the "drop unmatched fields" difference already listed |
+| Trash (Null) | 1 | (a) | |
+| Salesforce origin (bounded query) | 1 | (a) | |
+| Amazon S3 origin | 2 | (b) | per-object order, offsets, `finished-file` events |
+| Table JDBC origin | 2 | (b) | per-table offsets, `no-more-data` events |
+| JDBC Query executor | 2 | (b) | one query per event record |
+| Pipeline Finisher | 1 | (b) | event driven |
+| Groovy evaluator | 1 | (b) | record-level script |
+| Hive Metadata, HDFS, Hive Metastore, Hive Query | 4 | (b) | schema-drift records and event lanes |
+| MySQL binlog origin | 1 | (b) | unbounded stream |
+| **Total** | **37** | **(a) 17, (b) 20** | |
+
+### EL uses inside the 13 expression stages (25 expressions)
+
+| Use | Count | Class | Vectorized form emitted by `translate_polars` |
+|---|---|---|---|
+| Expression field expression | 11 | (a) 9, (b) 2 | yes for the 9 (substring, regExCapture with a parameter-built regex, concat, constant); the 2 read `record:attribute('Name')` |
+| Expression header attribute | 4 | (b) | no |
+| Field Mapper name mapping | 2 | (a) | evaluated per column name with the scalar translator (no DataFrame needed) |
+| Field Mapper value mapping and condition | 2 + 2 | (a) | yes (`str:matches(f:value(), ...)`, `0.0 + f:value()`) |
+| Stream Selector lane predicate | 4 | (b) | no (header attributes) |
+
+Totals: of 25 EL uses in the blocked stages, **15 column-wise** (13 vectorized by `translate_polars`, plus the 2 name mappings that need no vectorization) and **10 record-wise**.
+
+## Results on the fixtures
+
+- Re-ran the converter on the six fixtures after the changes: the generated project differs only in `runtime.py` (the new functions). `migration_manifest.json`, `MIGRATION.md` and all stage emissions are byte-identical, so `regression-snapshot.json` and `component-coverage.md` numbers are **deliberately unchanged**: 0 of the 13 "blocked" stages changed emission, because (1) they were never blocked in the record graph and (2) the vectorized translator is not yet connected to the emitter that would turn them into a `polars_pipeline`/component.
+- Fixture EL that did not translate before: `sdc:id` (3, now translated), `str:unescapeJava` (7, now translated), `field:field` (2, refused deliberately: Hive Metadata context, in stubbed stages). None of them sat in a stage that ran.
+- Even if wired, a vectorized route can take at most the 6 stages classed (a) among the 13 (4 Field Mappers, 2 Expression Evaluators), and only when the whole pipeline is a DataFrame pipeline; every fixture pipeline also contains (b) stages (origins with events, selectors, executors), which is why no pipeline qualifies today.
+- Tests: 178 passed, 3 failed (the 3 pre-existing registry-import failures), 41 skipped.
+
+## Is a registry component for EL warranted?
+
+Counts from above: 17 of 37 stages (46%) are column-wise, 20 (54%) record-wise; inside the expression stages 15 of 25 EL uses are column-wise. But **in none of the six pipelines are all stages column-wise**, and the column-wise stages sit between record-wise origins and event consumers. A DataFrame component covers a pipeline only if every stage is column-wise or the (b) stages stay outside it, so the marginal value of components is concentrated in the middle segment of a pipeline (field expressions, renames, removals, flattening, sinks).
+
+Decision:
+
+1. **Keep EL translation in the converter** for the record graph (the translation already exists and is tested), and **use `translate_polars` to emit a vectorized step** for the (a) subset: the translated column expressions are plain polars and can run inside an existing `polars_pipeline` `with_columns`/`filter`/`rename` step, so no EL interpreter is needed at run time. Next code step (not done here): have `components_plan.stage_ops` call `translate_polars` for Expression/Field Mapper stages and return the polars expression as the op, falling back to today's "no op" when `NotColumnwise` is raised.
+2. **A registry `el_expression` component is not warranted for the column-wise 46%**: it would re-implement a translator per component (components share no helpers) to do what polars expressions already do. Evidence: 13 of 15 column-wise EL uses in the fixtures are covered by `str:`, `math:`, concat/constant and comparison forms that map one-to-one onto polars.
+3. **A record-stream component is the only thing that would close the (b) 54%, and the fixtures do not justify asking for a general one.** Of the 20 record-wise stages, 12 (origins, executors, finisher, Hive) are not expression problems at all; the expression-related (b) stages are the 4 Expression Evaluators with header attributes and the 3 Stream Selectors (7 stages), all driven by header attributes and event type. That is a header-attribute model, not an EL model.
+
+Concrete ask for the components session, small and conditional on the above being useful to them (field-level):
+
+- `polars_pipeline` (or a new transform): a step `kind: set_attribute` / a convention that a header attribute is a reserved column `__attr_<name>` carried through the pipeline and dropped by sinks, plus a `route` step that splits a frame into named output frames by predicate (`lanes: [{name, predicate_sql_or_polars, default: bool}]`, a default lane taking rows matched by none). With these, Expression Evaluators with header attributes and Stream Selectors (7 of the 13) become expressible; the `${record:attribute(...)}` reads become column reads.
+- `polars_pipeline` `with_columns` accepting a polars expression string per output column (`expr: "<polars expression>"`, evaluated with `pl` in scope) if it does not already; this is what `translate_polars` emits. Check the installed component's fields before asking: this pass did not re-read `polars_pipeline`'s field list.
+- No EL evaluator component; if the components session wants a record-wise one anyway, the minimal fields would be `expression` (EL text), `output_column`, `on_error: drop|null|fail`, but it would need to embed an interpreter equivalent to `el.py` plus `fx` (about 800 lines) and is not recommended on this evidence.
+
+Evidence limit: six public sample pipelines. The 27 public and 14 trial exports described in `corpus-results.md` are not in this repository and were not re-counted, so the (a)/(b) split is a sample, not an estate figure.
+
+## Open verification (needs a Data Collector)
+
+1. Null handling of string functions (above).
+2. `str:regExCapture` no-match result and whole-string vs find semantics.
+3. `str:substring` out of range (error record or clamp).
+4. Integer vs double result types of `+ - * math:ceil math:floor`.
+5. `math:round` result type (Java `Math.round` returns a long).
+6. `str:trim` whitespace set; `str:replaceAll` replacement escapes (`$1`) are a different syntax in Java and Python; the record-wise `fx.replace_all` uses Python `re.sub` and so does not honor `$1` (not changed in this pass).

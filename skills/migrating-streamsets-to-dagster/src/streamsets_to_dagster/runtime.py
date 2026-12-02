@@ -229,9 +229,108 @@ class fx:
         m = re.fullmatch(pattern, str(s))       # StreamSets documents a whole-string match; verify against your version (mapping.md)
         return m.group(int(group)) if m else ""
 
-    m_abs, m_ceil = staticmethod(abs), staticmethod(lambda x: int(-(-float(x) // 1)))
-    m_floor, m_round = staticmethod(lambda x: int(float(x) // 1)), staticmethod(lambda x: int(round(float(x))))
-    m_max, m_min = staticmethod(max), staticmethod(min)
+    @staticmethod
+    def unescape_java(s):
+        """Java String-literal unescapes (\\n \\t \\r \\b \\f \\' \\" \\\\ \\uXXXX, octal). null -> null (commons-lang unescapeJava(null))."""
+        if s is None:
+            return None
+        s = str(s)
+        out, i = [], 0
+        simple = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "'": "'", '"': '"', "\\": "\\"}
+        while i < len(s):
+            c = s[i]
+            if c != "\\" or i + 1 >= len(s):
+                out.append(c)
+                i += 1
+                continue
+            n = s[i + 1]
+            if n in simple:
+                out.append(simple[n])
+                i += 2
+            elif n == "u":
+                h = s[i + 2:i + 6]
+                if len(h) == 4 and all(x in "0123456789abcdefABCDEF" for x in h):
+                    out.append(chr(int(h, 16)))
+                    i += 6
+                else:
+                    raise ValueError(f"unable to parse unicode escape in {s!r}")
+            elif n in "01234567":
+                j = i + 1
+                while j < len(s) and j < i + 4 and s[j] in "01234567":
+                    j += 1
+                out.append(chr(int(s[i + 1:j], 8)))
+                i = j
+            else:
+                out.append(n)          # commons-lang drops the backslash of an unknown escape
+                i += 2
+        return "".join(out)
+
+    @staticmethod
+    def substring_before(s, sep):
+        """commons-lang StringUtils.substringBefore: separator not found -> the whole string; null -> null."""
+        if s is None:
+            return None
+        s = str(s)
+        i = s.find(str(sep)) if sep else -1
+        return s if i < 0 else s[:i]
+
+    @staticmethod
+    def substring_after(s, sep):
+        """commons-lang StringUtils.substringAfter: separator not found -> empty string; null -> null."""
+        if s is None:
+            return None
+        s = str(s)
+        i = s.find(str(sep)) if sep else -1
+        return "" if i < 0 else s[i + len(str(sep)):]
+
+    last_index_of = staticmethod(lambda s, sub: str(s).rfind(sub))
+
+    @staticmethod
+    def _java_math(fn, *xs):
+        """Java Math semantics at the edges: domain errors give NaN, overflow gives +-Infinity (Python raises)."""
+        import math
+        try:
+            return fn(*[float(x) for x in xs])
+        except ValueError:
+            return float("nan")
+        except OverflowError:
+            return float("inf")
+
+    m_sqrt = staticmethod(lambda x: fx._java_math(lambda v: __import__("math").sqrt(v), x))
+    m_pow = staticmethod(lambda x, y: fx._java_math(lambda a, b: __import__("math").pow(a, b), x, y))
+    m_exp = staticmethod(lambda x: fx._java_math(lambda v: __import__("math").exp(v), x))
+    m_log10 = staticmethod(lambda x: -float("inf") if float(x) == 0 else fx._java_math(lambda v: __import__("math").log10(v), x))
+    m_log = staticmethod(lambda x: -float("inf") if float(x) == 0 else fx._java_math(lambda v: __import__("math").log(v), x))
+
+    @staticmethod
+    def sdc_id():
+        """`sdc:id()` is the Data Collector's id. Here: environment variable SDC_ID (set it to the id the pipelines were registered under)."""
+        if "SDC_ID" not in os.environ:
+            raise KeyError("set SDC_ID (sdc:id())")
+        return os.environ["SDC_ID"]
+
+    sdc_hostname = staticmethod(lambda: __import__("socket").gethostname())
+
+    @staticmethod
+    def pipeline_version():
+        if "version" not in fx.PIPELINE:
+            raise KeyError("fx.PIPELINE has no 'version' (pipeline:version())")
+        return fx.PIPELINE["version"]
+
+    @staticmethod
+    def _n(x):
+        """EL numeric coercion of a string field value: integral text stays int, otherwise float (null -> 0, JSP EL rule)."""
+        if x is None:
+            return 0
+        if isinstance(x, str):
+            return int(x) if re.fullmatch(r"\s*-?\d+\s*", x) else float(x)
+        return x
+
+    m_abs = staticmethod(lambda x: abs(fx._n(x)))
+    m_max = staticmethod(lambda a, b: max(fx._n(a), fx._n(b)))
+    m_min = staticmethod(lambda a, b: min(fx._n(a), fx._n(b)))
+    m_ceil = staticmethod(lambda x: int(-(-float(x) // 1)))
+    m_floor, m_round = staticmethod(lambda x: int(float(x) // 1)), staticmethod(lambda x: int(float(x) // 1 + (1 if float(x) - float(x) // 1 >= 0.5 else 0)))   # Java Math.round: floor(x + 0.5), half up (not Python banker's round)
 
     @staticmethod
     def time_now():
