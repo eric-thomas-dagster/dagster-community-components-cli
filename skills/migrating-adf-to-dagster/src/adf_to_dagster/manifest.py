@@ -32,7 +32,10 @@ def build_manifest(result: Result) -> dict:
             "notes": item.notes,
             "expected": item.expected,
         })
-    return {"version": 1, "units": units, "questions": result.questions}
+    m = {"version": 1, "units": units, "questions": result.questions}
+    if result.meta.get("cutover"):
+        m["cutover"] = result.meta["cutover"]
+    return m
 
 
 def save(manifest: dict, path: Path) -> None:

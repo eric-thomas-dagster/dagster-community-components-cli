@@ -1731,6 +1731,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     full = header + "\n".join(code) + "\n" + "".join(sched_code) + tail
     res = Result(code=full, items=items, meta=meta, files=files)
     res.questions = pipeline_questions(factory, meta)
+    from . import cutover
+    meta["cutover"] = cutover.build(factory, res)
     return res
 
 

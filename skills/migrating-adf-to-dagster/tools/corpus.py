@@ -40,54 +40,74 @@ def units(root: Path):
             yield f
 
 
+def measure(u: Path, n: int, verbose: bool = False) -> dict:
+    """Convert one factory and dry-run each pipeline. Returns {"kinds": Counter-able list of "kind:status", "records": {pipeline: record}, "stubs": [(type, why)], "crash": str}.
+
+    A record holds the pipeline's classification (MECH/JUDG/NONE), its stub and note counts and a dry-run `outcome`:
+    ok | stub (ADF-CAVEAT) | fail-activity (an unconditional Fail activity, as in ADF) | split (component assets, not run here) | UNEXPECTED.
+    """
+    out: dict = {"kinds": [], "records": {}, "stubs": [], "crash": ""}
+    f = load(u)
+    if not f.pipelines:
+        out["crash"] = "no pipelines"
+        return out
+    res = convert(f, pkg=f"corp{n}")
+    from adf_to_dagster.manifest import CLASSIFICATION
+    out["kinds"] = [f"{i.kind}:{i.status}" for i in res.items]
+    items = {i.source: i for i in res.items if i.kind == "pipeline"}
+    for m in res.meta["pipelines"].values():
+        for t, name, why in m["stubs"]:
+            out["stubs"].append((t, why.split(":")[0][:90] if t != "Copy" else why[:100]))
+    with tempfile.TemporaryDirectory() as d:
+        write_project(res, Path(d), f"corp{n}")
+        sys.path.insert(0, str(Path(d) / "src"))
+        try:
+            mod = importlib.import_module(f"corp{n}.defs.adf")
+        finally:
+            sys.path.pop(0)
+        for name, m in res.meta["pipelines"].items():
+            it = items[name]
+            rec = {"class": CLASSIFICATION.get(it.status, "NONE"), "stubs": len(m["stubs"]), "notes": len(it.notes), "outcome": "", "error": ""}
+            if m.get("split"):
+                rec["outcome"] = "split"
+            else:
+                try:
+                    getattr(mod, f"run_{m['asset']}")({}, log=lambda s: None)
+                    rec["outcome"] = "ok"
+                except Exception as e:             # noqa: BLE001
+                    cls = type(e).__name__
+                    rec["outcome"] = {"AdfCaveat": "stub", "AdfFail": "fail-activity"}.get(cls, "UNEXPECTED")
+                    if rec["outcome"] == "UNEXPECTED":
+                        rec["error"] = f"{cls}: {str(e)[:200]}"
+            out["records"][name] = rec
+    return out
+
+
 def main():
     root = Path(sys.argv[1])
     verbose = "--verbose" in sys.argv
     tot = collections.Counter()
     reasons = collections.Counter()
-    acts = collections.Counter()
     crashes = []
     n = 0
+    label = {"ok": "dry run ok", "stub": "dry run stub (ADF-CAVEAT)", "fail-activity": "dry run Fail activity", "UNEXPECTED": "dry run UNEXPECTED"}
     for u in units(root):
         n += 1
         try:
-            f = load(u)
-            if not f.pipelines:
-                tot["factories without pipelines"] += 1
-                continue
-            res = convert(f, pkg=f"corp{n}")
-            for i in res.items:
-                tot[f"{i.kind}:{i.status}"] += 1
-            for m in res.meta["pipelines"].values():
-                for t, name, why in m["stubs"]:
-                    reasons[(t, why.split(":")[0][:90] if t != "Copy" else why[:100])] += 1
-            with tempfile.TemporaryDirectory() as d:
-                write_project(res, Path(d), f"corp{n}")
-                sys.path.insert(0, str(Path(d) / "src"))
-                try:
-                    mod = importlib.import_module(f"corp{n}.defs.adf")
-                finally:
-                    sys.path.pop(0)
-                for name, m in res.meta["pipelines"].items():
-                    if m.get("split"):
-                        tot["pipelines split"] += 1
-                        continue
-                    fn = getattr(mod, f"run_{m['asset']}")
-                    try:
-                        fn({}, log=lambda s: None)
-                        tot["dry run ok"] += 1
-                    except Exception as e:             # noqa: BLE001
-                        cls = type(e).__name__
-                        if cls == "AdfCaveat":
-                            tot["dry run stub (ADF-CAVEAT)"] += 1
-                        elif cls == "AdfFail":
-                            tot["dry run Fail activity"] += 1
-                        else:
-                            tot["dry run UNEXPECTED"] += 1
-                            crashes.append((str(u), name, f"{cls}: {str(e)[:200]}"))
+            r = measure(u, n, verbose)
         except Exception as e:                         # noqa: BLE001
             tot["CRASH"] += 1
             crashes.append((str(u), "", "".join(traceback.format_exception_only(type(e), e)).strip()[:300] + ("\n" + traceback.format_exc()[-600:] if verbose else "")))
+            continue
+        if r["crash"]:
+            tot["factories without pipelines"] += 1
+            continue
+        tot.update(r["kinds"])
+        reasons.update(r["stubs"])
+        for name, rec in r["records"].items():
+            tot["pipelines split" if rec["outcome"] == "split" else label[rec["outcome"]]] += 1
+            if rec["outcome"] == "UNEXPECTED":
+                crashes.append((str(u), name, rec["error"]))
     print(f"factories: {n}")
     for k, v in sorted(tot.items()):
         print(f"  {v:5d} {k}")
@@ -100,4 +120,5 @@ def main():
             print("  ", *c)
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -1,3 +1,5 @@
+> Evidence trail. The open asks live in `component-wishlist-open.md`; this file records what was asked, delivered and adopted.
+
 # What the ADF converter needs from the components session
 
 Written against registry 0.10.178 and measured on 584 public pipelines from 10 repos (`corpus-results.md`): 429 dry-run clean, 125 stubs, 29 that fail by design (an unconditional Fail activity). The sources are samples and one framework (procfwk is 275 of the 584), not an estate, so use the ranking, not the percentages. Everything below was read from the components' code and READMEs; apart from `fabric_workspace` (proven with a customer), none of them has been run against a live service by us.

@@ -22,4 +22,6 @@ uv run adf-to-dagster status summary out/migration_manifest.json
 - `docs/DESIGN.md`, `docs/migration-intake.md` (what to ask a customer for).
 - `tools/survey.py`: sizes up a folder of ADF JSON (activity mix, functions, Copy pairs).
 - `tools/corpus.py`: converts every template in a folder as its own factory, imports the result and dry-runs each pipeline; `reference/corpus-results.md` has the numbers for 584 pipelines from 10 public repos (433 dry-run clean, 0 unexpected failures).
-- `tests/`: 512 tests; `tests/fixtures/` has Microsoft's public samples (MIT, see its README) and a synthetic factory (`synthetic/`) that exercises every translated activity.
+- `src/adf_to_dagster/cutover.py`: writes `CONNECTIONS.md` (linked service to Dagster resource), a names-only `.env.example`, `CUTOVER.md` (per-pipeline checklist) and `DEFERRED.md` next to the converted project; `adf-to-dagster cutover <manifest>` regenerates them.
+- `tools/verdict_snapshot.py` and `reference/verdict-snapshot.json`: per-pipeline result over `tests/fixtures`; `check` exits 1 on a worse result. `reference/component-wishlist-open.md` is the gaps-only list for the components repo.
+- `tests/`: 517 tests; `tests/fixtures/` has Microsoft's public samples (MIT, see its README) and a synthetic factory (`synthetic/`) that exercises every translated activity.

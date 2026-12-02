@@ -29,3 +29,29 @@ Bugs a real repo exposed that Microsoft's samples did not: a pipeline named `01-
 5. A Databricks linked service with a parameterised cluster size (`@linkedService().NumWorkers`).
 
 Re-run it after any converter change: `uv run python tools/corpus.py <dir>`; the aim is zero crashes and zero unexpected dry-run failures, and a shrinking stub list.
+
+## What a result means (verdicts)
+
+No ADF run exists in this project (no Azure subscription), so no pipeline is ever "equivalent to ADF" here. Each pipeline gets one of these outcomes; `tools/verdict_snapshot.py` records them.
+
+| Outcome | Meaning | What it did NOT observe |
+|---|---|---|
+| ok (dry run) | the generated code compiled, loaded and ran once with `ADF_DRY_RUN=1` | any behavior against ADF or a live service; web calls and SQL were logged, not sent |
+| fail-activity | an unconditional `Fail` activity ran and failed, as it does in ADF (fails the same way as the source, by construction) | the failure message and custom error code against a real run |
+| split | became registry-component assets; the gates load them offline | execution of those assets |
+| stub | failed with `ADF-CAVEAT`: loud and honest, the work is not done | - |
+| UNEXPECTED | anything else: a converter bug | - |
+
+The other verdicts used for a source that can be run (equivalent, equivalent-with-differences, source-could-not-run) do not apply until someone compares a real ADF run. A pipeline ADF could not run (for example one whose linked service is missing from the export) is not-comparable, never a pass or a failure.
+
+## Training data and held-out
+
+Every repo in the table above was read to drive fixes, so all of it is training data; there is no held-out set, and the 433 dry-run-clean figure must not be quoted as a held-out result. To get one, convert a repo that was never read, and report that number first. The corpus is not committed (only Microsoft's samples, in `tests/fixtures`), so per-repo capping is not applied here: procfwk is 275 of 584, so use the per-repo rows, not the total.
+
+## Regression guard
+
+`reference/verdict-snapshot.json` holds each pipeline's class, stub count, note count and outcome over `tests/fixtures`. Check a change with `uv run python tools/verdict_snapshot.py check` (exit 1 on a worse outcome or class, more stubs, more stated differences, or a missing pipeline; `tests/test_cutover.py` runs it). Accept an intended change with `save`. For a larger corpus: `tools/verdict_snapshot.py save|check <dir>` with `--out` or `--snapshot` pointing outside the skill.
+
+## Check the harness before blaming the converter
+
+An UNEXPECTED dry-run failure is often not a converter bug. Check first: a global parameter or `ADF_CONN_*` name that is unset (the dry run substitutes a placeholder, a real run raises); an ARM `[parameters('x')]` value the template does not default (the activity becomes a stub by design); a linked service missing from the export (the factory was exported without it); a loop whose items are empty in a dry run; a baseline that ran nothing.

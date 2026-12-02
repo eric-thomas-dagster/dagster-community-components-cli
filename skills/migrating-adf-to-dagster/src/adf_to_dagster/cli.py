@@ -40,7 +40,9 @@ def convert_cmd(factory_dir: str, out_dir: str | None, pkg: str) -> None:
     for i in result.items:
         counts[i.status] = counts.get(i.status, 0) + 1
     click.echo(f"wrote {out}/  ({', '.join(f'{v} {k}' for k, v in counts.items())})")
-    click.echo(f"see {out}/MIGRATION.md; then: cd {out} && uv sync && uv run dg check defs")
+    from . import cutover
+    cutover.write_all(mf.load(out / "migration_manifest.json"), out)
+    click.echo(f"see {out}/MIGRATION.md, CONNECTIONS.md, CUTOVER.md, DEFERRED.md and .env.example (names only); then: cd {out} && uv sync && uv run dg check defs")
 
 
 @main.command("inventory")
@@ -151,6 +153,18 @@ def report_cmd(manifest_file: str, out_file: str) -> None:
     """Regenerate MIGRATION.md (dispositions and the Needs-your-input list) from the manifest."""
     Path(out_file).write_text(mf.render_report(mf.load(Path(manifest_file))))
     click.echo(f"wrote {out_file}")
+
+
+@main.command("cutover")
+@click.argument("manifest_file", type=click.Path(exists=True, dir_okay=False))
+@click.option("--out-dir", default=None, help="Where to write .env.example, CONNECTIONS.md, CUTOVER.md and DEFERRED.md (default: next to the manifest)")
+def cutover_cmd(manifest_file: str, out_dir: str | None) -> None:
+    """Regenerate the connections table, names-only .env.example, per-pipeline cutover checklist and deferred list from the manifest."""
+    from . import cutover
+    m = mf.load(Path(manifest_file))
+    if not m.get("cutover"):
+        raise click.ClickException("this manifest has no cutover record (made by an older version); re-run convert or inventory")
+    click.echo("wrote " + ", ".join(cutover.write_all(m, Path(out_dir) if out_dir else Path(manifest_file).parent)))
 
 
 if __name__ == "__main__":

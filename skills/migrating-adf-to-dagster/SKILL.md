@@ -5,6 +5,28 @@ description: Guide for migrating Azure Data Factory (ADF) pipelines, triggers, l
 
 # Azure Data Factory to Dagster migration
 
+## Install first
+
+Install before anything else (the package is `adf-to-dagster` in this skill's directory; Python 3.10 or newer):
+
+```
+uv sync --extra dev          # click, pyyaml, plus Dagster and the registry components for the gates and tests
+```
+
+Add extras by what the factory uses; the generated project's own `pyproject.toml` lists the ones it needs (`uv sync` in the output folder installs them):
+
+| Feature in the factory | Install |
+|---|---|
+| any generated project, `validate` gates | `dagster`, `dagster-dg-cli` |
+| registry components (SSIS, Synapse, Fabric, semantic model refresh, SQL copy, `warehouse_pipeline`) | `dagster-community-components>=0.10.179` (names in this skill were checked against 0.10.200) |
+| SQL activities and SQL Copy | `sqlalchemy` and the driver your connection URL names (for example `pyodbc`, `psycopg2`) |
+| blob or ADLS storage, S3 | `fsspec` with `adlfs` or `s3fs` |
+| Parquet, Excel | `pyarrow`, `openpyxl`; delimited text and JSON need `pandas` |
+| Databricks notebooks | `databricks-sdk` |
+| managed identity, Synapse, Fabric | `azure-identity`, plus `azure-synapse-artifacts` and `azure-mgmt-synapse` for Synapse |
+
+Secrets and credentials are supplied through your deployment's environment configuration or secret store, never from the export.
+
 Migrate honestly and incrementally: ADF stays authoritative until parity is shown, every source object gets an explicit disposition, and semantic differences are documented, never papered over.
 
 A deterministic CLI enumerates and converts (so completeness does not depend on you); you handle the judgment calls the converter flags.
@@ -26,7 +48,7 @@ A project often uses both: tier 1 for the whole factory, tier 2 pipeline by pipe
 4. **Do not invent ADF semantics.** `reference/mapping.md` lists what is verified and what is not. Anything outside it gets checked against Microsoft's documentation or a real export first, and the finding is recorded.
 5. **Fix classes, not instances.** If the same conversion pattern fails repeatedly, fix the converter, regenerate, re-validate. Do not hand-patch each unit.
 6. **State losses plainly.** Timeouts, window dependencies, parallel branches and every other difference are listed in the report as behavior changes.
-7. **Prefer registry components.** When the same gap recurs (Copy, SSIS, Synapse, storage steps), ask for a component (`reference/component-wishlist.md`) instead of growing generated code.
+7. **Prefer registry components, resources first.** An ADF construct that calls a service (linked service, Web, SQL, storage, Databricks) becomes a resource (registry `*_resource` or an integration library) and plain Python in the asset; check names and fields against the installed package, not memory. When the same gap recurs (Copy, SSIS, Synapse, storage steps), add it to `reference/component-wishlist-open.md` (gaps only; `component-wishlist.md` is the evidence) instead of growing generated code.
 
 ## Workflow
 
@@ -75,12 +97,19 @@ A MECH unit passing means the structure matches and the dry run executed, not th
 
 For each pending JUDG or NONE unit: read its notes, port or fix it, re-run `validate`, then `status advance <manifest> U005 --evidence "..."` or `status defer <manifest> U009 --reason "..."`. Run `status summary` until it exits zero. Regenerate the report with `report`.
 
-### Phase 5: Parallel run and cutover
+### Phase 5: Connections, parallel run and cutover
 
-Start the Dagster schedules while ADF's triggers are still on, compare outputs and run times for a full cycle (include a month end if any pipeline is monthly), then stop the ADF trigger one pipeline at a time. Nothing in this tool does the comparison.
+`convert` (and `adf-to-dagster cutover migration_manifest.json`, which regenerates them after `status` changes) writes four files next to the project:
+
+- `CONNECTIONS.md`: each linked service, its Dagster resource (a registry `*_resource` or an integration library; the call itself is plain Python in the asset), the environment names it needs, and which pipelines use it. A linked service type with no resource says so; write a small shim or keep the loud stub.
+- `.env.example`: environment variable **names only**, never values. Set values in your deployment's environment configuration or secret store.
+- `CUTOVER.md`: one checklist per pipeline: disposition, environment set, network path (self-hosted integration runtime), parallel run, stopping the ADF trigger, rollback. Every step that starts a schedule or stops an ADF trigger needs the owner's explicit approval, one pipeline (or ADF folder) at a time.
+- `DEFERRED.md`: every unit not complete, with its reason.
+
+Start the Dagster schedules (they begin stopped) while ADF's triggers are still on, compare outputs and run times for a full cycle (include a month end if any pipeline is monthly), then stop the ADF trigger, one pipeline at a time. Keep the ADF trigger, do not delete it, until the Dagster schedule has run cleanly. Nothing in this tool does the comparison.
 
 ## What is verified, and what is not
 
-The converter has been run over 584 pipelines from 10 public repos (`reference/corpus-results.md`): no crashes, no unexpected dry-run failures, 412 clean dry runs. That finds converter bugs; it does not show behavior matches ADF. Behavior is checked a second way: every expression example, all 26 schedule recurrences, the pipeline-outcome rule, the Copy format and mapping defaults, the storage-filter and REST-pagination examples and tumbling-window anchoring in Microsoft's own documentation run as tests (`reference/mapping.md`), which is the only ground truth available without an Azure subscription.
+The converter has been run over 584 pipelines from 10 public repos (`reference/corpus-results.md`): no crashes, no unexpected dry-run failures, 433 clean dry runs. That finds converter bugs; it does not show behavior matches ADF, and the corpus is training data (no held-out set; see `reference/corpus-results.md`, which also defines what each outcome does not observe). `tools/verdict_snapshot.py check` guards against a worse result over `tests/fixtures`. Behavior is checked a second way: every expression example, all 26 schedule recurrences, the pipeline-outcome rule, the Copy format and mapping defaults, the storage-filter and REST-pagination examples and tumbling-window anchoring in Microsoft's own documentation run as tests (`reference/mapping.md`), which is the only ground truth available without an Azure subscription.
 
 See `reference/mapping.md`. In short: control flow, variables, expressions, SQL (Lookup, Script with bound parameters, stored procedure), web calls (managed identity included), Azure Function calls, Office 365 mail, Delete, GetMetadata, Validation and file Lookups are translated and covered by tests and dry runs; DatabricksNotebook runs through the Databricks SDK; SSIS packages, Synapse notebooks and Spark jobs, Fabric notebooks (also callable inline through the registry's Fabric client) and SQL-to-SQL Copy become registry-component assets when the pipeline can be split (`reference/mapping.md`, Splitting), which loads offline and is dry-run by the gates but has never run against a live service; Copy is translated for the common pairs (file copies and conversions between delimited text, JSON, Parquet and Excel; REST to file; files into SQL; SQL to files; SQL to SQL) and is a stub for application connectors and warehouse or Lakehouse sinks; Mapping Data Flows are translated in-process when their script uses only source, sink, select, filter, derive, sort, aggregate, join, union, exists, lookup, conditional split, surrogate key, rank, alter row, window, pivot, unpivot and flatten (parse, call, assert, column patterns and `byName` make the flow a stub), exact but not Spark-fast; HDInsight Spark activities are loud stubs (as are component-backed ones in a pipeline that cannot be split); event triggers are not generated. Nothing has run against a live Azure factory.

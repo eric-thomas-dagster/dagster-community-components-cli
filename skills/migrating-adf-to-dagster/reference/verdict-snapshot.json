@@ -1,0 +1,236 @@
+{
+ "arm/databricks_notebook.json::Data Anonymization with Presidio on Databricks": {
+  "class": "JUDG",
+  "stubs": 2,
+  "notes": 3,
+  "outcome": "stub"
+ },
+ "arm/foreach_lookup_copy.json::BulkCopyfromDB_with_ControlTable": {
+  "class": "JUDG",
+  "stubs": 2,
+  "notes": 3,
+  "outcome": "stub"
+ },
+ "arm/stored_proc_s3_copy.json::BulkCopyFromS3": {
+  "class": "MECH",
+  "stubs": 0,
+  "notes": 0,
+  "outcome": "ok"
+ },
+ "arm/stored_proc_s3_copy.json::CopyFolderPartitionFromS3": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "arm/until_if_wait_fail_web.json::RunSynapseWebActivityPipeline": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 2,
+  "outcome": "fail-activity"
+ },
+ "native::adf_First_Pipeline": {
+  "class": "NONE",
+  "stubs": 2,
+  "notes": 5,
+  "outcome": "stub"
+ },
+ "native::adf_Second_Pipeline": {
+  "class": "NONE",
+  "stubs": 4,
+  "notes": 4,
+  "outcome": "stub"
+ },
+ "synthetic::01-Numbered": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::BlobToLocal": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::CalledSsis": {
+  "class": "NONE",
+  "stubs": 1,
+  "notes": 1,
+  "outcome": "stub"
+ },
+ "synthetic::CallsSsis": {
+  "class": "MECH",
+  "stubs": 0,
+  "notes": 0,
+  "outcome": "stub"
+ },
+ "synthetic::Child": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 2,
+  "outcome": "ok"
+ },
+ "synthetic::Completed": {
+  "class": "MECH",
+  "stubs": 0,
+  "notes": 0,
+  "outcome": "ok"
+ },
+ "synthetic::Consumer": {
+  "class": "MECH",
+  "stubs": 0,
+  "notes": 0,
+  "outcome": "ok"
+ },
+ "synthetic::CopyFiles": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::Coupled": {
+  "class": "JUDG",
+  "stubs": 1,
+  "notes": 1,
+  "outcome": "stub"
+ },
+ "synthetic::CsvToAvro": {
+  "class": "NONE",
+  "stubs": 1,
+  "notes": 1,
+  "outcome": "stub"
+ },
+ "synthetic::CsvToParquet": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::CsvToSql": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::DoIfElse": {
+  "class": "MECH",
+  "stubs": 0,
+  "notes": 0,
+  "outcome": "ok"
+ },
+ "synthetic::DoIfSkipElse": {
+  "class": "MECH",
+  "stubs": 0,
+  "notes": 0,
+  "outcome": "ok"
+ },
+ "synthetic::Etl": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 3,
+  "outcome": "split"
+ },
+ "synthetic::FabricDyn": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 2,
+  "outcome": "ok"
+ },
+ "synthetic::FabricFlow": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 2,
+  "outcome": "split"
+ },
+ "synthetic::FabricPbi": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 2,
+  "outcome": "split"
+ },
+ "synthetic::FailurePath": {
+  "class": "JUDG",
+  "stubs": 1,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::Ineligible": {
+  "class": "JUDG",
+  "stubs": 2,
+  "notes": 3,
+  "outcome": "split"
+ },
+ "synthetic::Msi": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::Notebook": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::Orchestrator": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::ParquetToSql": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::Producer": {
+  "class": "MECH",
+  "stubs": 0,
+  "notes": 0,
+  "outcome": "ok"
+ },
+ "synthetic::Reformat": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 3,
+  "outcome": "ok"
+ },
+ "synthetic::SqlSync": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::SqlToCsv": {
+  "class": "MECH",
+  "stubs": 0,
+  "notes": 0,
+  "outcome": "ok"
+ },
+ "synthetic::SqlToParquet": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::Storage": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 1,
+  "outcome": "ok"
+ },
+ "synthetic::TryCatch": {
+  "class": "MECH",
+  "stubs": 0,
+  "notes": 0,
+  "outcome": "ok"
+ },
+ "synthetic::Unhandled": {
+  "class": "MECH",
+  "stubs": 0,
+  "notes": 0,
+  "outcome": "fail-activity"
+ }
+}
