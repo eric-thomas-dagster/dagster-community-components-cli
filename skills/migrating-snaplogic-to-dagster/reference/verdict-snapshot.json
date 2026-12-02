@@ -1,0 +1,470 @@
+{
+ "entries": {
+  "09ea635017da": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "103d79a85077": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "12835e2c78ab": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "13ced20dfbd3": {
+   "snaps": 1,
+   "native": 1,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "20603328b043": {
+   "snaps": 4,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "22898e9f4314": {
+   "skipped": true
+  },
+  "2ab900930e71": {
+   "snaps": 24,
+   "native": 3,
+   "native-with-todo": 12,
+   "stub": 4,
+   "unsupported": 5
+  },
+  "2cf0e49cf724": {
+   "snaps": 9,
+   "native": 2,
+   "native-with-todo": 5,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "2edd1866d56e": {
+   "snaps": 3,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "2f51c7e86ebf": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "317f590a1213": {
+   "snaps": 9,
+   "native": 0,
+   "native-with-todo": 4,
+   "stub": 0,
+   "unsupported": 5
+  },
+  "327d40019824": {
+   "skipped": true
+  },
+  "3ad27acd24c9": {
+   "snaps": 7,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 1,
+   "unsupported": 3
+  },
+  "3be98cd9e97a": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "3f53d6fc7e5d": {
+   "snaps": 4,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "4341459ad637": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "47f09382d0ed": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "4c8d0adb22bf": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 2,
+   "unsupported": 2
+  },
+  "4d248e4fb138": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "4f16de348015": {
+   "snaps": 7,
+   "native": 3,
+   "native-with-todo": 3,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "54a95e4ebe8b": {
+   "snaps": 5,
+   "native": 2,
+   "native-with-todo": 1,
+   "stub": 2,
+   "unsupported": 0
+  },
+  "54f61dd5d9b6": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "5653e82bcb92": {
+   "snaps": 3,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "579f33b6fa83": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 2,
+   "unsupported": 0
+  },
+  "5b45a7397f6f": {
+   "snaps": 6,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 4,
+   "unsupported": 2
+  },
+  "5c73c6bbc858": {
+   "snaps": 3,
+   "native": 1,
+   "native-with-todo": 0,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "5ec44d170a71": {
+   "snaps": 12,
+   "native": 2,
+   "native-with-todo": 2,
+   "stub": 4,
+   "unsupported": 4
+  },
+  "69f8eb3513a7": {
+   "snaps": 20,
+   "native": 8,
+   "native-with-todo": 5,
+   "stub": 6,
+   "unsupported": 1
+  },
+  "6d13261f8067": {
+   "snaps": 21,
+   "native": 3,
+   "native-with-todo": 3,
+   "stub": 3,
+   "unsupported": 12
+  },
+  "6e655570c6f1": {
+   "snaps": 12,
+   "native": 2,
+   "native-with-todo": 4,
+   "stub": 3,
+   "unsupported": 3
+  },
+  "6eb95fb9d3f7": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "72635e2f944c": {
+   "snaps": 3,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "7e0fa13498de": {
+   "snaps": 5,
+   "native": 1,
+   "native-with-todo": 0,
+   "stub": 3,
+   "unsupported": 1
+  },
+  "81c9c1f1367b": {
+   "snaps": 6,
+   "native": 4,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "87eef729b820": {
+   "snaps": 5,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "8bacaec613f6": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 2,
+   "unsupported": 0
+  },
+  "8c75200195fe": {
+   "snaps": 3,
+   "native": 3,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "91485372941c": {
+   "snaps": 28,
+   "native": 2,
+   "native-with-todo": 14,
+   "stub": 12,
+   "unsupported": 0
+  },
+  "91dd18668469": {
+   "snaps": 5,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "98fb719235e4": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "99c741e7d61d": {
+   "snaps": 11,
+   "native": 1,
+   "native-with-todo": 7,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "a3127d2492e4": {
+   "snaps": 6,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "a618af1a531a": {
+   "snaps": 8,
+   "native": 5,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "aabf62fb5a8c": {
+   "snaps": 3,
+   "native": 2,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "aaed50ef7d13": {
+   "snaps": 33,
+   "native": 7,
+   "native-with-todo": 13,
+   "stub": 10,
+   "unsupported": 3
+  },
+  "ab8cd3289784": {
+   "snaps": 42,
+   "native": 11,
+   "native-with-todo": 15,
+   "stub": 13,
+   "unsupported": 3
+  },
+  "abc5eb8faca9": {
+   "snaps": 3,
+   "native": 2,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "ac7b2c45bd38": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "b36bf76f4ac2": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 0,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "b8f7129611d8": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "b9071c9a0830": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 2,
+   "unsupported": 0
+  },
+  "c93e3ea67ed4": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "c9d303e3d436": {
+   "snaps": 31,
+   "native": 9,
+   "native-with-todo": 8,
+   "stub": 12,
+   "unsupported": 2
+  },
+  "cd0512e1c205": {
+   "snaps": 14,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 3,
+   "unsupported": 9
+  },
+  "d09a0f86b6c8": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "db75cc1c08fa": {
+   "snaps": 2,
+   "native": 1,
+   "native-with-todo": 0,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "e69ee845db5b": {
+   "snaps": 13,
+   "native": 2,
+   "native-with-todo": 9,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "e7bf79c810b6": {
+   "snaps": 5,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "e83020485f26": {
+   "snaps": 7,
+   "native": 4,
+   "native-with-todo": 2,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "e8572619a9da": {
+   "skipped": true
+  },
+  "ee7d32662f23": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "f10009d18745": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "f3dcabfa401d": {
+   "snaps": 23,
+   "native": 2,
+   "native-with-todo": 3,
+   "stub": 3,
+   "unsupported": 15
+  },
+  "f7e0af92777c": {
+   "snaps": 9,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 1,
+   "unsupported": 6
+  },
+  "fdc45755aede": {
+   "snaps": 10,
+   "native": 1,
+   "native-with-todo": 8,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "ff7fbb5a426f": {
+   "snaps": 5,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 3
+  }
+ },
+ "total": {
+  "pipelines": 63,
+  "skipped": 3,
+  "snaps": 487,
+  "native": 99,
+  "native-with-todo": 168,
+  "stub": 114,
+  "unsupported": 106,
+  "native_pct": 20.3,
+  "converted_pct": 54.8
+ },
+ "project_loads": {
+  "ok": true,
+  "assets": 63
+ },
+ "label": "converted and tested against documented behavior only; training-set numbers (the mapper was built from this corpus)"
+}

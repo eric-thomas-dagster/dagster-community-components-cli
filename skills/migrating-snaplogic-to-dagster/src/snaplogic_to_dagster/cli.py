@@ -1,4 +1,4 @@
-"""snaplogic-to-dagster command line. Foundation only: load and inventory. There is no converter yet."""
+"""snaplogic-to-dagster command line: show, inventory, convert."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,7 +11,7 @@ from .loader import SlpError, load
 
 @click.group()
 def main():
-    """Assess SnapLogic .slp exports for a move to Dagster (no converter yet)."""
+    """Assess and convert SnapLogic .slp exports to a Dagster project (tested against documented behavior only)."""
 
 
 @main.command("show")
@@ -45,3 +45,26 @@ def inventory(corpus, out, top):
         click.echo(f"wrote {out}: {inv.files} pipelines, {inv.snaps} snaps, {len(inv.occurrences)} classes")
     else:
         click.echo(text)
+
+
+@main.command("convert")
+@click.argument("sources", nargs=-1, required=True, type=click.Path(exists=True))
+@click.option("--out", required=True, type=click.Path(file_okay=False), help="Output project directory.")
+@click.option("--pkg", default="snaplogic_project", show_default=True, help="Python package name of the generated project.")
+def convert(sources, out, pkg):
+    """Convert .slp files (or folders of them) to a Dagster project and print each pipeline's component coverage."""
+    from .convert import convert_files
+    paths: list[Path] = []
+    for s in sources:
+        p = Path(s)
+        paths += sorted(p.rglob("*.slp")) if p.is_dir() else [p]
+    proj = convert_files(paths, Path(out), pkg)
+    for r in proj.pipelines:
+        c = r.coverage()
+        click.echo(f"{r.slug}: {c['snaps']} snaps: {c['native']} native, {c['native-with-todo']} native-with-todo, {c['stub']} stub, {c['unsupported']} unsupported "
+                   f"({c['native_pct']}% native, {c['converted_pct']}% converted)")
+    for s in proj.skipped:
+        click.echo(f"skipped {s['source']}: {s['reason']}")
+    t = proj.coverage()
+    click.echo(f"TOTAL {t['pipelines']} pipelines, {t['snaps']} snaps: {t['native_pct']}% native, {t['converted_pct']}% converted incl. TODO. "
+               f"Converted and tested against documented behavior only; equivalence to SnapLogic is not claimed.")

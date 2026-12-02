@@ -69,3 +69,22 @@ def test_snapshot_flags_a_worse_result():
     new["pipelines"]["AWS Marketplace Data"]["stubs"].append("X_01")
     res = snapshot.compare(old, new)
     assert len(res["regressions"]) == 2 and not snapshot.compare(old, old)["regressions"]
+
+
+def test_every_pipeline_carries_a_component_coverage_score(manifest):
+    from streamsets_to_dagster.manifest import render_report
+    pipes = manifest["pipelines"]
+    assert pipes and all(p.get("coverage") for p in pipes.values())
+    for p in pipes.values():
+        c = p["coverage"]
+        assert c["component"] + c["python"] + c["stub"] == c["stages"]
+    assert pipes["Drift Synchronization for Hive"]["coverage"]["stub"] == 4        # the four Hive/HDFS stages are loud stubs
+    assert "## Component coverage per pipeline" in render_report(manifest)
+
+
+def test_a_split_destination_counts_as_one_component_stage():
+    from test_destination_split import HTTP, _pipe
+    name, conf = HTTP
+    est = _pipe(name, {**conf, "conf.resourceUrl": "http://127.0.0.1:1/in"})
+    c = build_manifest(convert(est, "cov"))["pipelines"]["Split Demo"]["coverage"]
+    assert (c["stages"], c["component"], c["python"], c["stub"]) == (2, 1, 1, 0) and c["component_share"] == 0.5

@@ -19,6 +19,7 @@ CLASSIFICATION = {CONVERTED: "MECH", REVIEW: "JUDG"}
 def build_manifest(result: Result) -> dict:
     units = []
     for n, item in enumerate(result.items, 1):
+        cov = result.coverage.get(item.source) if item.kind in ("chain", "process_definition") else None      # a call row is "chain/call", never a chain or process name
         units.append({
             "id": f"U{n:03d}",
             "kind": item.kind,
@@ -31,6 +32,7 @@ def build_manifest(result: Result) -> dict:
             "reason": "",
             "notes": item.notes,
             "expected": item.expected,
+            **({"coverage": cov} if cov else {}),
         })
     return {"version": 1, "units": units, "questions": result.questions}
 
@@ -96,6 +98,13 @@ def render_report(manifest: dict) -> str:
         cls = u["classification"] + (f" ({u['caveat']})" if u.get("caveat") else "")
         lines.append(f"| {u['id']} | {u['kind']} | {u['source']} | {u['artifact']} | {cls} | "
                      f"{u['status']} | {detail.replace('|', '/')} |")
+    cov = [(u["source"], u["coverage"]) for u in manifest["units"] if u.get("coverage")]
+    if cov:
+        lines += ["", "## Component coverage per chain", "",
+                  "How each chain's calls are emitted: registry-component assets (a step inside a task-chain asset counts as a component), generated Python or loud stubs. "
+                  "The share is components over calls; it measures use of registry components, not how much was translated.", "",
+                  "| Chain or process | Calls | Component | Python | Stub | Component share |", "|---|---|---|---|---|---|"]
+        lines += [f"| {s} | {c['calls']} | {c['component']} | {c['python']} | {c['stub']} | {c['component_share']:.0%} |" for s, c in cov]
     from .questions import render_questions
     lines += render_questions(manifest.get("questions") or {})
     return "\n".join(lines) + "\n"

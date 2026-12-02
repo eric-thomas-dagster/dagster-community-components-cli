@@ -20,7 +20,9 @@ Input is Data Collector or Control Hub pipeline JSON (a file, a folder, or a `.z
 
 See `skills/migrating-streamsets-to-dagster/SKILL.md` for the workflow, `reference/mapping.md` for what is translated and what is only assumed, and `reference/corpus-results.md` for results on the public samples (six pipelines; no larger corpus exists).
 
-Tests: `uv run pytest` (add `SDC_PARITY_URL=...` to also run the 14 parity cases against a real Data Collector) (114 pass without an engine; with a Data Collector the parity cases run too, and one is an expected failure until the registry's `data_masking` hashes native bytes; all six sample pipelines are converted and run end to end, against in-memory S3, SQLite, a fake Salesforce client and local files).
+`reference/component-coverage.md` has, per stage class, how many fixture stages are registry components, record-graph Python or stubs, and which registry component could take each; `MIGRATION.md` and the manifest give the same mix per pipeline (`coverage`).
+
+Tests: `uv run pytest` (add `SDC_PARITY_URL=...` to also run the 14 parity cases against a real Data Collector) (121 pass and 3 fail without an engine, the 3 failures predate this work: the skill's own venv resolves a registry without `DataframeToHttpComponent` and `StreamSetsEngineComponent` as top-level names; with a Data Collector the parity cases run too, and one is an expected failure until the registry's `data_masking` hashes native bytes; all six sample pipelines are converted and run end to end, against in-memory S3, SQLite, a fake Salesforce client and local files).
 
 The six sample pipelines in `tests/fixtures/sdc` are from the public StreamSets `pipeline-library` (Apache License 2.0).
 

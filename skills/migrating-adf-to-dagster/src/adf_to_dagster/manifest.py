@@ -19,6 +19,7 @@ CLASSIFICATION = {CONVERTED: "MECH", REVIEW: "JUDG"}
 def build_manifest(result: Result) -> dict:
     units = []
     for n, item in enumerate(result.items, 1):
+        cov = (result.meta.get("pipelines", {}).get(item.source) or {}).get("coverage") if item.kind == "pipeline" else None
         units.append({
             "id": f"U{n:03d}",
             "kind": item.kind,
@@ -31,6 +32,7 @@ def build_manifest(result: Result) -> dict:
             "reason": "",
             "notes": item.notes,
             "expected": item.expected,
+            **({"coverage": cov} if cov else {}),
         })
     m = {"version": 1, "units": units, "questions": result.questions}
     if result.meta.get("cutover"):
@@ -98,6 +100,13 @@ def render_report(manifest: dict) -> str:
         cls = u["classification"] + (f" ({u['caveat']})" if u.get("caveat") else "")
         lines.append(f"| {u['id']} | {u['kind']} | {u['source']} | {u['artifact']} | {cls} | "
                      f"{u['status']} | {detail.replace('|', '/')} |")
+    cov = [(u["source"], u["coverage"]) for u in manifest["units"] if u.get("coverage")]
+    if cov:
+        lines += ["", "## Component coverage per pipeline", "",
+                  "How each pipeline's activities are emitted: registry-component assets, generated Python (runtime helpers and control flow) or loud stubs. "
+                  "The share is components over activities; it measures use of registry components, not how much was translated.", "",
+                  "| Pipeline | Activities | Component | Python | Stub | Component share |", "|---|---|---|---|---|---|"]
+        lines += [f"| {s} | {c['activities']} | {c['component']} | {c['python']} | {c['stub']} | {c['component_share']:.0%} |" for s, c in cov]
     from .questions import render_questions
     lines += render_questions(manifest.get("questions") or {})
     return "\n".join(lines) + "\n"

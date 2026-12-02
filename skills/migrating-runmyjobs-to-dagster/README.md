@@ -30,9 +30,9 @@ uv run runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-pro
 ## Layout
 
 - `src/runmyjobs_to_dagster/`: the converter (`convert.py`, `extract_*.py`, `validate.py`, `manifest.py`, `cli.py`) and `rewrite/` (`spec.py` analyze, `prompt.py`, `accept.py` gates, `equivalence.py`, `introspect.py`)
-- `reference/`: `mapping.md`, `dagster-targets.md`, `component-wishlist.md`, `rewrite-route.md`
+- `reference/`: `mapping.md`, `dagster-targets.md`, `component-coverage.md` (per construct: component, Python or stub, with the registry component that could take it), `component-wishlist.md`, `rewrite-route.md`
 - `examples/rewrite/`: specs, prompts, gate results, converter output and rewritten project per fixture set
-- `tests/`: `uv run --extra dev pytest` (needs `dg` in the environment for the `accept` tests, which take about 90 s). 76 tests.
+- `tests/`: `uv run --extra dev pytest` (needs `dg` in the environment for the `accept` tests, which take about 90 s). 77 tests. `MIGRATION.md` ends its table with a per-chain component-coverage table (the same numbers are in the manifest as `coverage`).
 
 ## Mapping
 

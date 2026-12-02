@@ -210,6 +210,15 @@ def window_cron(props: dict) -> tuple[str | None, list[str]]:
 # pipeline code generation
 # ----------------------------------------------------------------------------------------------------------------------------------------------
 
+def coverage(total: int, components: int, stubs: int) -> dict:
+    """Per-pipeline emission mix over its activities: registry-component assets, generated Python (runtime helpers, control flow) and loud stubs.
+    `component_share` is components / total, so a pipeline of control flow and inline copies scores 0.0 even when it is fully translated: it measures how much
+    of the pipeline runs as registry components, not how much was translated."""
+    python = max(total - components - stubs, 0)
+    return {"activities": total, "component": components, "python": python, "stub": stubs,
+            "component_share": round(components / total, 3) if total else 0.0}
+
+
 class _Stub(Exception):
     pass
 
@@ -1571,6 +1580,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             "asset": asset, "stubs": g.stubs, "unresolved": unresolved, "params": list(p.parameters), "used_ls": sorted(g.used_ls),
             "web_auth": g.web_auth, "uses_identity": g.uses_identity, "uses_fabric": g.uses_fabric, "uses_pandas": g.uses_pandas, "uses_parquet": g.uses_parquet, "uses_excel": g.uses_excel, "uses_mail": g.uses_mail, "used_fn": dict(g.used_fn), "used_dbx": sorted(g.used_dbx), "used_flows": sorted(g.used_flows), "flow_components": sorted(g.flow_components), "used_fs": dict(g.used_fs), "called": p.name in called, "triggers": [t.name for t, _ in by_pipe.get(p.name, [])],
             "partitioned": has_part, "types": sorted({t for t, _, _ in g.stubs}), "split": nodes is not None,
+            "coverage": coverage(g.total, sum(1 for n in nodes if n.kind == "component") if nodes is not None else 0, len(g.stubs)),
             "components": [{"kind": c.kind, "activity": c.activity, "key": keystr(c.key), "workspace": c.spec.get("workspace", ""), "linked_service": c.spec.get("linked_service", "")} for c in comps.values()] if nodes is not None else [],
         }
 

@@ -80,3 +80,17 @@ def test_verdict_snapshot_matches_and_detects_regressions(monkeypatch):
     del worse[next(x for x in worse if x not in (k, k2))]
     res = vs.compare(snap, worse)
     assert len(res["regressions"]) == 3      # outcome, stub count, and the missing one
+
+
+def test_every_pipeline_unit_carries_a_component_coverage_score(man):
+    pipes = [u for u in man["units"] if u["kind"] == "pipeline"]
+    assert pipes and all("coverage" in u for u in pipes)
+    for u in pipes:
+        c = u["coverage"]
+        assert c["component"] + c["python"] + c["stub"] == c["activities"]
+        assert c["component_share"] == (round(c["component"] / c["activities"], 3) if c["activities"] else 0.0)
+    by = {u["source"]: u["coverage"] for u in pipes}
+    assert by["FabricPbi"]["component"] == 1 and by["FabricPbi"]["component_share"] == 1.0      # a lone refresh is one component asset
+    assert by["CopyFiles"]["component"] == 0 and by["CopyFiles"]["python"] == 1                 # an inline file copy is Python
+    assert by["CalledSsis"]["stub"] == 1
+    assert "## Component coverage per pipeline" in mf.render_report(man)

@@ -712,6 +712,13 @@ def workload_shape(p: Pipeline) -> tuple[str, str]:
     return "batch", "bounded: runs to completion, fits a Dagster run"
 
 
+def coverage(stages: int, components: int, stubs: int) -> dict:
+    """Per-pipeline emission mix over its stages: stages run by a registry component, stages in the generated record graph (including hand-written overrides)
+    and loud stubs. `component_share` is components over stages: use of registry components, not how much was translated."""
+    python = max(stages - components - stubs, 0)
+    return {"stages": stages, "component": components, "python": python, "stub": stubs, "component_share": round(components / stages, 3) if stages else 0.0}
+
+
 def _stub_call(s: Stage, why: str) -> str:
     return (f"rt.stub(run, {s.instance!r}, {why!r}, inputs={s.inputs!r}, outputs={s.outputs!r}, events={s.events!r}, "
             f"is_origin={s.role == 'origin'})")
@@ -859,6 +866,7 @@ def {name}(context: dg.AssetExecutionContext):
                  Item("pipeline", p.title, name, status, "stubs" if stubs else ("caveats" if caveats else ""), notes + caveats + [caveats_cp],
                       {"asset": name, "deps": []} if not sink_asset else {"asset": name, "deps": [], "assets": [{"asset": name, "deps": []}, {"asset": sink_asset, "deps": [name]}]}))
     return code, name, {"sink_component": sink_asset, "component_plan": cp, "shape": shape, "translated": translated, "stages": stage_count, "stubs": [(s.instance, w) for s, w in stubs], "caveats": caveats,
+                        "coverage": coverage(stage_count, 1 if sink_asset else 0, len(stubs)),
                         "streaming": streaming, "secrets": secrets, "constants": list(consts), "status": status}
 
 
@@ -913,7 +921,8 @@ def convert(est: Estate, pkg: str = "streamsets_migrated", overrides: dict | Non
                                       {"assets": comp_assets}))
                 res.meta.setdefault("pipelines", {})[title] = {"translated": len(p.stages), "stages": len(p.stages), "stubs": [], "caveats": built["notes"], "streaming": [],
                                                                "secrets": list(p.secret_constants), "constants": list(p.constants), "status": REVIEW, "asset": ", ".join(names),
-                                                               "component_plan": {"ready": True, "gaps": [], "ops": [], "origin": "", "destinations": []}, "components": True, "shape": workload_shape(p)[0]}
+                                                               "component_plan": {"ready": True, "gaps": [], "ops": [], "origin": "", "destinations": []}, "components": True, "shape": workload_shape(p)[0],
+                                                               "coverage": coverage(len(p.stages), len(p.stages), 0)}
                 continue
             res.meta.setdefault("component_gap", {})[title] = gap
         if dataframe_route and not any(t == title for t, _ in (overrides or {})):
@@ -929,7 +938,7 @@ def convert(est: Estate, pkg: str = "streamsets_migrated", overrides: dict | Non
                                       {"asset": b["name"], "deps": [], **({"assets": [{"asset": b["name"], "deps": [b["name"] + "_frame"]}, {"asset": b["name"] + "_frame", "deps": []}]} if len(b["yamls"]) > 1 else {})}))
                 metas[title] = {"translated": len(p.stages), "stages": len(p.stages), "stubs": [], "caveats": b["notes"], "streaming": [], "secrets": list(p.secret_constants),
                                 "constants": list(p.constants), "status": REVIEW, "asset": b["name"], "components": True, "shape": workload_shape(p)[0],
-                                "component_plan": {"ready": True, "gaps": [], "ops": [], "origin": "", "destinations": []}}
+                                "component_plan": {"ready": True, "gaps": [], "ops": [], "origin": "", "destinations": []}, "coverage": coverage(len(p.stages), len(p.stages), 0)}
                 continue
         code, name, meta = convert_pipeline(p, res.items, overrides, res.files)
         chunks.append(code)

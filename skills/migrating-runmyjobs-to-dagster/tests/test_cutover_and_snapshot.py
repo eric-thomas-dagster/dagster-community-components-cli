@@ -83,3 +83,16 @@ def test_snapshot_check_command_exits_1_on_regression(tmp_path):
     p.write_text(json.dumps(snap))
     res = CliRunner().invoke(main, ["snapshot", "check", "--snapshot", str(p)])
     assert res.exit_code == 1
+
+
+def test_chain_and_process_units_carry_a_component_coverage_score():
+    from runmyjobs_to_dagster.manifest import build_manifest, render_report
+    man = build_manifest(convert(load_model(FIX / "linear_chain.yaml"), output="components"))
+    scored = [u for u in man["units"] if u.get("coverage")]
+    assert scored and all(u["kind"] in ("chain", "process_definition") for u in scored)
+    for u in scored:
+        c = u["coverage"]
+        assert c["component"] + c["python"] + c["stub"] == c["calls"]
+    assert "## Component coverage per chain" in render_report(man)
+    py = build_manifest(convert(load_model(FIX / "linear_chain.yaml"), output="python"))
+    assert all(u["coverage"]["component"] == 0 for u in py["units"] if u.get("coverage"))      # python output has no component form

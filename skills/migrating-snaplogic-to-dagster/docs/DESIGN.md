@@ -12,4 +12,4 @@ Snap: `class_id`, `class_version`, `instance_id`, `property_map` with `info.labe
 
 - The loader models only what was seen; unknown top-level keys are ignored, dangling links become warnings, a file without `snap_map` or with invalid JSON raises `SlpError`.
 - Account references keep the label and class only. Never copy a secret; none were seen in `.slp` account refs.
-- No converter yet: see `SKILL.md` for the planned phases and `reference/mapping.md` for the proposed targets.
+- The converter (`convert.py`) emits one graph asset per pipeline (snap = op, link = dependency), registry resource components per Account, and loud stubs for what it cannot convert. Its own design decisions: strict runtime (no guessed coercion), a small translated expression subset, every unconverted unit fails with `SNAPLOGIC-CAVEAT`. See `SKILL.md` and `reference/mapping.md`.

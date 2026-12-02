@@ -32,7 +32,7 @@ def build_manifest(result: Result) -> dict:
             "notes": item.notes,
             "expected": item.expected,
         })
-    pipelines = {t: {k: m.get(k) for k in ("asset", "shape", "streaming", "stubs", "secrets")} for t, m in result.meta.get("pipelines", {}).items()}
+    pipelines = {t: {k: m.get(k) for k in ("asset", "shape", "streaming", "stubs", "secrets", "coverage")} for t, m in result.meta.get("pipelines", {}).items()}
     return {"version": 1, "units": units, "questions": result.questions, "pipelines": pipelines, "connections": result.meta.get("connections", {})}
 
 
@@ -96,6 +96,13 @@ def render_report(manifest: dict) -> str:
         cls = u["classification"] + (f" ({u['caveat']})" if u.get("caveat") else "")
         lines.append(f"| {u['id']} | {u['kind']} | {u['source']} | {u['artifact']} | {cls} | "
                      f"{u['status']} | {detail.replace('|', '/')} |")
+    cov = [(t, p["coverage"]) for t, p in (manifest.get("pipelines") or {}).items() if p.get("coverage")]
+    if cov:
+        lines += ["", "## Component coverage per pipeline", "",
+                  "How each pipeline's stages are emitted: run by a registry component, in the generated record graph (Python) or loud stubs. "
+                  "The share is components over stages; it measures use of registry components, not how much was translated.", "",
+                  "| Pipeline | Stages | Component | Python | Stub | Component share |", "|---|---|---|---|---|---|"]
+        lines += [f"| {t} | {c['stages']} | {c['component']} | {c['python']} | {c['stub']} | {c['component_share']:.0%} |" for t, c in cov]
     from .questions import render_questions
     lines += render_questions(manifest.get("questions") or {})
     return "\n".join(lines) + "\n"

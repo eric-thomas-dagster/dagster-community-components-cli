@@ -1,0 +1,167 @@
+"""Converter tests. Everything asserted is "converted and tested against documented behavior only": no SnapLogic engine exists locally.
+
+The load and run tests need a Python with dagster and dagster-community-components (SNAPLOGIC_TEST_PY, default: the reg200 venv) and are skipped without one.
+The corpus test needs ~/snaplogic-corpus (local only, not redistributable) and is skipped without it.
+"""
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from snaplogic_to_dagster.convert import convert_files
+
+FIX = Path(__file__).parent / "fixtures"
+CORPUS = Path.home() / "snaplogic-corpus" / "files"
+REG_PY = Path(os.environ.get("SNAPLOGIC_TEST_PY", Path.home() / "airflow-eval-scratch/venvs/reg200/bin/python"))
+
+
+def _has(mod: str) -> bool:
+    return REG_PY.exists() and subprocess.run([str(REG_PY), "-c", f"import {mod}"], capture_output=True).returncode == 0
+
+
+needs_dagster = pytest.mark.skipif(not _has("dagster_community_components"), reason="no Python with dagster-community-components (set SNAPLOGIC_TEST_PY)")
+
+
+def _slp(snaps: dict, links: list[tuple], params: list[tuple] = ()) -> dict:
+    return {"class_id": "com-snaplogic-pipeline", "class_version": 1,
+            "snap_map": snaps,
+            "link_map": {f"l{i}": {"src_id": a, "src_view_id": av, "dst_id": b, "dst_view_id": bv} for i, (a, av, b, bv) in enumerate(links)},
+            "property_map": {"info": {"label": {"value": "synthetic"}}, "settings": {"param_table": {"value": [
+                {"key": {"value": k}, "value": {"value": v}, "data_type": {"value": "string"}, "required": {"value": False}} for k, v in params]}}}}
+
+
+def _snap(iid, cls, label, settings, ins=(), outs=("output0",)):
+    return {"class_id": "com-snaplogic-snaps-" + cls, "class_version": 1, "instance_id": iid,
+            "property_map": {"info": {"label": {"value": label}}, "error": {"error_behavior": {"value": "fail"}},
+                             "settings": settings, "input": {v: {} for v in ins}, "output": {v: {} for v in outs}}}
+
+
+def _lit(v):
+    return {"value": v, "expression": False}
+
+
+def _ex(v):
+    return {"value": v, "expression": True}
+
+
+def runnable_pipeline() -> dict:
+    """JSON Generator -> Mapper -> Filter -> JSON Formatter -> File Writer, on a hand-written synthetic pipeline (not a SnapLogic export)."""
+    mapping = {"mappingRoot": {"value": "$"}, "mappingTable": {"value": [
+        {"expression": {"expression": True, "value": "$name"}, "targetPath": {"value": "$full_name"}},
+        {"expression": {"expression": True, "value": "$qty"}, "targetPath": {"value": "$qty"}},
+        {"expression": {"expression": True, "value": '"item-" + $name'}, "targetPath": {"value": "$label"}}]}}
+    snaps = {
+        "a": _snap("a", "transform-jsongenerator", "Gen", {"editable_content": _lit('[{"name":"x","qty":1},{"name":"y","qty":5}]'), "arrayElementsAsDocuments": _lit(True)}),
+        "b": _snap("b", "transform-datatransform", "Map", {"transformations": mapping, "passThrough": _lit(False), "nullSafeAccess": _lit(False)}, ins=("input0",)),
+        "c": _snap("c", "flow-filter", "Keep", {"filterExpression": _ex("$qty > 1")}, ins=("input0",)),
+        "d": _snap("d", "transform-jsonformatter", "Fmt", {"formatSingleDocument": _lit(False), "jsonLines": _lit(False), "prettyPrint": _lit(False), "contentPath": _lit("$")}, ins=("input0",)),
+        "e": _snap("e", "binary-write", "Write", {"filename": _ex('"out_" + _suffix + ".json"'), "fileAction": _lit("OVERWRITE"), "createDir": _lit(True)}, ins=("input0",), outs=()),
+    }
+    return _slp(snaps, [("a", "output0", "b", "input0"), ("b", "output0", "c", "input0"), ("c", "output0", "d", "input0"), ("d", "output0", "e", "input0")], [("suffix", "r1")])
+
+
+def test_fixtures_coverage_and_pack(tmp_path):
+    proj = convert_files(sorted(FIX.glob("*.slp")), tmp_path / "p")
+    by = {r.slug: r for r in proj.pipelines}
+    assert set(by) == {"load_azurewasb_to_sf", "mini_pipeline", "scd2_s3_to_sf"}
+    # the two Apache-2.0 exports are ELT/Snowflake pipelines: nothing in them converts, and every snap says so
+    assert by["load_azurewasb_to_sf"].coverage()["converted_pct"] == 0
+    assert by["scd2_s3_to_sf"].coverage()["converted_pct"] == 0
+    assert by["scd2_s3_to_sf"].coverage()["snaps"] == 6
+    # honesty: every non-native snap is listed, every stub op fails loudly
+    deferred = (tmp_path / "p" / "DEFERRED.md").read_text()
+    for r in proj.pipelines:
+        for o in r.outcomes:
+            if o.status != "native":
+                assert o.label in deferred
+    src = (tmp_path / "p/src/snaplogic_project/defs/scd2_s3_to_sf.py").read_text()
+    assert src.count("sl.caveat(") >= 6
+    cutover = (tmp_path / "p" / "CUTOVER.md").read_text()
+    assert "component coverage:" in cutover and "not claimed" in cutover and "SnapLogicProjectComponent" in cutover
+    cov = json.loads((tmp_path / "p" / "coverage.json").read_text())
+    assert cov["total"]["snaps"] == sum(p["coverage"]["snaps"] for p in cov["pipelines"].values())
+    assert "equivalence is not claimed" in cov["label"]
+    env = (tmp_path / "p" / ".env.example").read_text()
+    assert all(line.endswith("=") or line.startswith("#") or not line for line in env.splitlines())    # names only, never a value
+
+
+def test_runnable_pipeline_statuses(tmp_path):
+    f = tmp_path / "synthetic.slp"
+    f.write_text(json.dumps(runnable_pipeline()))
+    proj = convert_files([f], tmp_path / "p")
+    cov = proj.pipelines[0].coverage()
+    # JSON Formatter is native-with-todo on purpose: its document framing follows the setting names and was not compared with SnapLogic
+    assert cov["snaps"] == 5 and cov["native"] == 4 and cov["native-with-todo"] == 1 and cov["converted_pct"] == 100.0, proj.pipelines[0].outcomes
+    # the link graph is the Dagster graph
+    src = (tmp_path / "p/src/snaplogic_project/defs/synthetic.py").read_text()
+    assert "r01 = s01_map(i0=r00)" in src and "r04 = s04_write(i0=r03)" in src
+
+
+@needs_dagster
+def test_runnable_pipeline_loads_and_runs(tmp_path):
+    f = tmp_path / "synthetic.slp"
+    f.write_text(json.dumps(runnable_pipeline()))
+    out = tmp_path / "p"
+    convert_files([f], out)
+    root = tmp_path / "files"
+    script = ("import dagster as dg\n"
+              "from snaplogic_project import snaplogic_rt as sl\n"
+              "from snaplogic_project.defs import synthetic as m\n"
+              "r = dg.materialize([m.synthetic_asset], resources={'sl_params_synthetic': sl.ParamsResource(values_json=m.PARAM_DEFAULTS)})\n"
+              "assert r.success\n")
+    env = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(root), "DAGSTER_HOME": str(tmp_path / "home")}
+    (tmp_path / "home").mkdir()
+    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr[-2000:]
+    assert json.loads((root / "out_r1.json").read_text()) == [{"full_name": "y", "qty": 5, "label": "item-y"}]
+
+
+@needs_dagster
+def test_stub_fails_loudly(tmp_path):
+    snaps = {"a": _snap("a", "transform-multijoin", "Join", {}, ins=("input0",))}
+    f = tmp_path / "stubby.slp"
+    f.write_text(json.dumps(_slp(snaps, [])))
+    out = tmp_path / "p"
+    proj = convert_files([f], out)
+    assert proj.pipelines[0].outcomes[0].status == "stub"
+    script = ("import dagster as dg\n"
+              "from snaplogic_project import snaplogic_rt as sl\n"
+              "from snaplogic_project.defs import stubby as m\n"
+              "r = dg.materialize([m.stubby_asset], resources={'sl_params_stubby': sl.ParamsResource(values_json=m.PARAM_DEFAULTS)}, raise_on_error=False)\n"
+              "assert not r.success\n"
+              "print(' '.join(str(e.event_specific_data) for e in r.all_events if e.is_failure))\n")
+    env = {**os.environ, "PYTHONPATH": str(out / "src"), "DAGSTER_HOME": str(tmp_path / "h")}
+    (tmp_path / "h").mkdir()
+    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr[-2000:]
+    assert "SNAPLOGIC-CAVEAT" in p.stdout + p.stderr
+
+
+@pytest.mark.skipif(not CORPUS.exists(), reason="local corpus not present")
+def test_corpus_converts_and_loads(tmp_path):
+    """Training-set numbers: the converter was built from this corpus (public demo data), so these are not held-out results."""
+    out = tmp_path / "corpus"
+    proj = convert_files(sorted(CORPUS.glob("*.slp")), out)
+    t = proj.coverage()
+    assert t["pipelines"] == 63 and t["skipped"] == 3 and t["snaps"] == 487
+    assert t["native"] + t["native-with-todo"] + t["stub"] + t["unsupported"] == 487
+    assert 15 <= t["native_pct"] and 45 <= t["converted_pct"] <= 100        # floor guard, see reference/verdict-snapshot.json for exact numbers
+    if not _has("dagster_community_components"):
+        pytest.skip("no Python with dagster-community-components")
+    # The Redshift resource component imports dagster-aws and psycopg2 when it is built; without them, load every pipeline that does not use it.
+    files = sorted(CORPUS.glob("*.slp"))
+    if not (_has("dagster_aws") and _has("psycopg2")):
+        redshift = {r.source for r in proj.pipelines if any(a.component == "RedshiftResourceComponent" for a in r.accounts)}
+        files = [f for f in files if str(f) not in redshift]
+    out2 = tmp_path / "loadable"
+    p2 = convert_files(files, out2)
+    env = {**os.environ, "PYTHONPATH": str(out2 / "src"), "DAGSTER_HOME": str(tmp_path / "h")}
+    (tmp_path / "h").mkdir()
+    script = ("from snaplogic_project.definitions import defs\n"
+              "d = defs()\n"
+              "print('ASSETS', len(list(d.resolve_asset_graph().get_all_asset_keys())))\n")
+    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=out2, timeout=600)
+    assert p.returncode == 0, p.stderr[-3000:]
+    assert f"ASSETS {len(p2.pipelines)}" in p.stdout

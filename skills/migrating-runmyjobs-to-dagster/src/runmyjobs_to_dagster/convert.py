@@ -40,6 +40,15 @@ class Result:
     output: str = "python"          # python | components
     files: dict[str, str] = field(default_factory=dict)   # components output: path under src/<pkg>/ -> content
     questions: dict[str, list[str]] = field(default_factory=dict)   # per chain: what only the customer can answer (see questions.py)
+    coverage: dict[str, dict] = field(default_factory=dict)         # per chain (or standalone process): how its calls are emitted (see `coverage_of`)
+
+
+def coverage_of(counts: dict) -> dict:
+    """Emission mix of one chain's (or standalone process's) calls: registry-component assets (a step collapsed into a TaskChainAssetComponent counts as a
+    component), generated Python, loud stubs. `component_share` is components over calls: use of registry components, not how much was translated."""
+    c, p, s = counts.get("component", 0), counts.get("python", 0), counts.get("stub", 0)
+    total = c + p + s
+    return {"calls": total, "component": c, "python": p, "stub": s, "component_share": round(c / total, 3) if total else 0.0}
 
 
 def _literal(value) -> str:
@@ -477,6 +486,12 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
     target_item: dict[str, Item] = {}
     in_chain: set[str] = set()
     pools: dict[str, int | None] = {}
+    cov: dict[str, dict] = {}          # chain or process name -> coverage_of(...)
+    cur: dict = {"n": {}}              # the emission counts of the chain or process being converted
+
+    def tally(form: str) -> None:
+        cur["n"][form] = cur["n"].get(form, 0) + 1
+
     for q in model.queues.values():
         pools[slug(q.name)] = q.max_concurrency
 
@@ -502,6 +517,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                 dbt_mirrored.setdefault(plan.asset, set()).update(plan.deps)
                 dbt_ids[plan.asset] = plan.integ["job_id"]
                 dbt_plans.setdefault(plan.asset, []).append(plan)
+                tally("component")
                 return ""
         if comp and plan.kind == "stub" and plan.integ.get("sap"):
             plan.kind, plan.status, plan.stub_reason = "sap", REVIEW, ""
@@ -512,9 +528,12 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             doc = _emit_component(plan, pkg, files)
             if doc is not None:
                 docs.setdefault(group_dir, []).append(doc)
+                tally("component")
                 return ""
+            tally("stub" if plan.kind == "stub" else "python")
             fallback.append(_emit_python(plan))
             return "" if plan.kind == "stub" else ("generated Python trigger (this job id is not in --dbt-jobs, so the mirrored asset's key is unknown; run fetch-dbt-jobs and convert with --dbt-jobs)" if plan.kind == "dbt_cloud" else "no component form: generated Python")
+        tally("stub" if plan.kind == "stub" else "python")
         blocks.append(_emit_python(plan))
         if plan.run_window:
             return f"run_window {plan.run_window!r} is not enforced in python output (use --output components)"
@@ -533,10 +552,13 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         if chain.precondition:
             status, caveat = REVIEW, "degraded"
             notes.append(f"chain precondition {chain.precondition!r} not enforced; model as a schedule window or sensor")
+        cur["n"] = {}
+        cov[chain.name] = cur["n"]
         if comp and chains == "task":
             collapsed = _collapse_chain(chain, c_slug, model, pkg, files, status, notes)
             if isinstance(collapsed, tuple):
                 doc, names, status, caveat, rows = collapsed
+                cur["n"]["component"] = len(rows)
                 docs.setdefault(c_slug, []).append(doc)
                 items.extend(rows)
                 jobs[chain.name], job_assets[chain.name], target_dir[chain.name] = c_slug + "_job", names, c_slug      # the job needs a name other than the chain asset's op
@@ -680,6 +702,8 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         asset = slug(proc.name)
         group = slug(proc.application) or "runmyjobs"
         plan = _plan_call(asset=asset, proc=proc, call_params={}, group=group, deps=[], retries=None, notes=notes, source=f"process:{proc.name}")
+        cur["n"] = {}
+        cov[proc.name] = cur["n"]
         asset = mirror_dbt(plan, set(), notes)
         extra = emit(plan, group)
         if extra:
@@ -782,7 +806,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
 
     header = 'import dagster as dg\n\nfrom ..runtime import rmj_caveat, rmj_config, run_dbt_cloud, run_mail, run_python, run_shell, run_sql  # noqa: F401\n\n\n'
     if not comp:
-        return Result(code=header + "\n\n".join(blocks), items=items, pools=pools, questions=chain_questions(model))
+        return Result(code=header + "\n\n".join(blocks), items=items, pools=pools, questions=chain_questions(model), coverage={k: coverage_of(v) for k, v in cov.items()})
     if dbt_steps:
         workspace = {"account_id": "{{ env.DBT_CLOUD_ACCOUNT_ID }}", "project_id": "{{ env.DBT_CLOUD_PROJECT_ID }}",
                      "environment_id": "{{ env.DBT_CLOUD_ENVIRONMENT_ID }}", "token": "{{ env.DBT_CLOUD_TOKEN }}"}
@@ -853,7 +877,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
     if fallback:
         files["defs/python_assets/__init__.py"] = ""
         code = header.replace("from ..runtime", "from ...runtime") + "\n\n".join(fallback)
-    return Result(code=code, items=items, pools=pools, output="components", files=files, questions=chain_questions(model))
+    return Result(code=code, items=items, pools=pools, output="components", files=files, questions=chain_questions(model), coverage={k: coverage_of(v) for k, v in cov.items()})
 
 
 def write_project(result: Result, out_dir: Path, pkg: str) -> None:

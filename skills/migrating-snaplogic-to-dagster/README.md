@@ -1,30 +1,39 @@
 # snaplogic-to-dagster
 
-Foundation for migrating SnapLogic pipelines to Dagster. **Status: foundation only. There is no converter yet.** What exists:
+Migrate SnapLogic pipelines (`.slp` exports) to a Dagster project. **Status: deterministic converter, converted and tested against documented behavior only.** No SnapLogic engine was available (it needs a control-plane org), so no output is claimed equivalent to SnapLogic; every unit is native, native-with-todo, a loud stub, or unsupported, and nothing is dropped silently.
 
-- `loader`: parses a `.slp` export (JSON) into a small typed model (pipeline, snaps with `class_id` and settings, links, parameters). Written against real exports; see `docs/DESIGN.md` for the observed file shape.
-- `inventory`: counts snap classes across a directory of `.slp` files and writes `reference/snap-frequency.md`.
-- `reference/mapping.md`: for the most frequent snap classes, the Dagster target, tier and verdict, with what was run against the installed registry versus only read.
-- `SKILL.md`: how to use all of this (tiers, phases, hard rules).
+What exists:
+
+- `loader`, `inventory`: parse `.slp` into a typed model; count snap classes (`reference/snap-frequency.md`).
+- `convert`: one `graph_asset` per pipeline, one op per snap, one dependency per link. Service-calling snaps use a registry `*ResourceComponent` per Account (emitted as `defs.yaml`) with the call as plain Python in the op. Snaps it cannot convert faithfully stay in the graph as ops that fail with `SNAPLOGIC-CAVEAT: <reason>`.
+- `expr`: a small, strict translator for SnapLogic expressions; whatever it cannot prove safe becomes a loud TODO carrying the original text.
+- Cutover pack written next to the project: `coverage.json`, `CUTOVER.md` (with each pipeline's coverage line), `CONNECTIONS.md`, `.env.example` (names only), `DEFERRED.md`.
+- `tools/verdict_snapshot.py` and `reference/verdict-snapshot.json`: regression guard over the corpus with coverage numbers.
 
 ```bash
-uv run --extra dev pytest -q                                    # tests (two real Apache-2.0 samples are committed; the rest of the corpus is optional)
+uv run --extra dev pytest -q                                              # tests; load/run tests need SNAPLOGIC_TEST_PY (default: ~/airflow-eval-scratch/venvs/reg200/bin/python)
 uv run snaplogic-to-dagster show path/to/pipeline.slp
+uv run snaplogic-to-dagster convert path/to/exports --out build/project   # prints per-pipeline component coverage
 uv run snaplogic-to-dagster inventory ~/snaplogic-corpus/files --out reference/snap-frequency.md
+uv run python tools/verdict_snapshot.py check ~/snaplogic-corpus/files    # exit 1 on a regression
 ```
 
-The corpus is NOT in this directory (most sources declare no license); `docs/corpus.md` says how it was gathered and how to rebuild it. Set `SNAPLOGIC_CORPUS` to point the corpus test at another directory.
+Coverage statuses per snap: **native**, **native-with-todo**, **stub**, **unsupported** (definitions in `reference/mapping.md`). Corpus result (63 convertible pipelines, 487 snaps; public demo data that the mapper was built from, so these are training-set numbers): 20.3% native, 54.8% native or native-with-todo, 114 stubs, 106 unsupported. All 63 generated pipelines load with `dg list defs` when `dagster-aws`, `psycopg2` and `pymssql` are installed; in the stock reg200 venv 61 load (the Redshift resource component needs `dagster-aws` and `psycopg2`).
+
+The corpus is NOT in this directory (most sources declare no license); `docs/corpus.md` says how it was gathered. Two Apache-2.0 exports and one synthetic file are committed under `tests/fixtures`.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `SKILL.md` | the skill |
-| `src/snaplogic_to_dagster/` | `model.py`, `loader.py`, `inventory.py`, `cli.py` |
-| `tests/` | loader and inventory tests; `fixtures/` (see `fixtures/NOTICE.md` for provenance) |
+| `src/snaplogic_to_dagster/` | `model.py`, `loader.py`, `inventory.py`, `expr.py` (translator), `runtime.py` (copied into generated projects as `snaplogic_rt.py`), `convert.py`, `cutover.py`, `cli.py` |
+| `tests/` | loader, translator, converter, snapshot tests; `fixtures/` (see `fixtures/NOTICE.md`) |
+| `tools/verdict_snapshot.py` | corpus regression snapshot (`save`, `check`) |
 | `docs/DESIGN.md` | observed `.slp` shape, design decisions, what is not modelled |
-| `docs/corpus.md` | how the corpus was gathered, caps, licensing, held-out plan |
+| `docs/corpus.md` | how the corpus was gathered, caps, licensing, split plan |
 | `docs/migration-intake.md` | what to ask a customer for |
-| `reference/mapping.md` | snap class to Dagster target, tier, verdict |
+| `reference/mapping.md` | snap class to what the converter emits, status counts, translator subset |
 | `reference/snap-frequency.md` | generated frequency table |
+| `reference/verdict-snapshot.json` | per-pipeline status counts, keyed by file hash |
 | `reference/component-wishlist-open.md` | open asks for the components registry (gaps only) |
