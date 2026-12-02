@@ -278,8 +278,9 @@ _NUMLIKE = re.compile(r"\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*$")
 class _V:
     """Parser returning (python source of a polars expression, kind). kind: str | num | bool | any | strlit | numlit."""
 
-    def __init__(self, src: str, toks, field_ctx: bool = False):
+    def __init__(self, src: str, toks, field_ctx: bool = False, consts: dict | None = None, attrs=None):
         self.src, self.t, self.i, self.field_ctx = src, toks, 0, field_ctx
+        self.consts, self.attrs = consts, attrs
 
     def no(self, why):
         raise NotColumnwise(f"not column-wise: {why}; original expression: {self.src!r}")
@@ -392,6 +393,11 @@ class _V:
         """Python source of a run-constant string argument (a literal, a runtime parameter, or str:concat of those)."""
         if len(a) < 3:
             self.no(f"{what} needs a literal or run-constant argument")
+        if self.consts is not None:                                    # evaluate now: the emitted expression is run with no builtins (no `str`)
+            try:
+                return repr(eval(a[2], {"str": str, "C": self.consts}))
+            except Exception:
+                self.no(f"{what}: argument is not a run constant")
         return a[2]
 
     def _rx(self, a, what):
@@ -429,6 +435,10 @@ class _V:
             return f"pl.lit({_TIME_UNITS[v]})", "numlit"
         if v == "fields" or ":" in v:
             self.no(f"{v} is context-dependent")
+        if self.consts is not None:                                   # standalone mode (a defs.yaml has no `C`, no `fx`, no builtins): inline the parameter's current value
+            if v not in self.consts:
+                self.no(f"runtime parameter {v} has no value to inline")
+            return f"pl.lit({self.consts[v]!r})", "any", repr(str(self.consts[v]))
         return f"pl.lit(C[{v!r}])", "any", f"str(C[{v!r}])"          # a runtime parameter: its type is whatever the pipeline parameter holds
 
     def call(self, fn, a):
@@ -447,9 +457,17 @@ class _V:
             if not m:
                 self.no("record:value of a nested or indexed path (struct/list column handling is not defined here)")
             return f"pl.col({m.group(1)!r})", "any"
+        if fn == "record:attribute":
+            need(1)
+            name = self._lit_str(a[0], fn)
+            if self.attrs is None or name not in self.attrs:
+                self.no(f"record:attribute({name!r}): a header attribute is a column only when an earlier stage of the same DataFrame segment wrote it (origin and event attributes are not columns)")
+            return f"pl.col({ATTR_PREFIX + name!r})", "str"
         if fn in ("f:value", "f:name") and self.field_ctx:
             need(0)
             return ("pl.col(name)", "any") if fn == "f:value" else ("pl.lit(name)", "str")
+        if fn in ("pipeline:id", "pipeline:name", "pipeline:title", "pipeline:version", "sdc:id", "sdc:hostname", "runtime:conf") and self.consts is not None:
+            self.no(f"{fn} needs the run-time `fx` helpers, which a standalone polars_pipeline expression does not have")
         if fn in ("pipeline:id", "pipeline:name", "pipeline:title", "pipeline:version", "sdc:id", "sdc:hostname"):
             need(0)
             return f"pl.lit(fx.{FUNCS[fn]}())", "str", f"fx.{FUNCS[fn]}()"
@@ -514,18 +532,34 @@ class _V:
         self.no(f"function {fn}() has no vectorized form here")
 
 
-def translate_polars(v, *, field_ctx: bool = False) -> str:
-    """Polars expression source for a config value (a literal stays `pl.lit(...)`), or NotColumnwise carrying the original expression."""
+ATTR_PREFIX = "__attr_"          # a header attribute carried as a column; the planner drops these before any sink
+
+
+def translate_polars_kind(v, *, field_ctx: bool = False, consts: dict | None = None, attrs=None) -> tuple[str, str]:
+    """(polars expression source, kind) for a config value (a literal stays `pl.lit(...)`), or NotColumnwise carrying the original expression.
+
+    consts: when given, the source is standalone: runtime parameters are inlined as literals and anything that needs `fx` is refused, so it can be
+    evaluated with only `pl` in scope (what polars_pipeline's `with_columns.python_expressions` provides). attrs: names of header attributes that
+    earlier stages of the same segment wrote as `__attr_<name>` columns (record:attribute reads those; any other name is refused).
+    kind is str | num | bool | any | strlit | numlit."""
     if not isinstance(v, str) or "${" not in v:
-        return f"pl.lit({v!r})"
-    pieces = []
-    for kind, text in _split(v):
-        if kind == "lit":
+        return f"pl.lit({v!r})", "strlit"
+    parts = list(_split(v))
+    pieces, kind = [], "str"
+    for k, text in parts:
+        if k == "lit":
             pieces.append(f"pl.lit({text!r})")
             continue
-        p = _V(text, _tokens(text), field_ctx)
+        p = _V(text, _tokens(text), field_ctx, consts, attrs)
         out = p.ternary()
         if p.i != len(p.t):
             raise NotColumnwise(f"unexpected {p.peek()[1]!r} in {text!r}")
-        pieces.append(out[0] if len(pieces) == 0 and len(list(_split(v))) == 1 else f"({out[0]}).cast(pl.Utf8).fill_null('')")
-    return pieces[0] if len(pieces) == 1 else "pl.concat_str([" + ", ".join(pieces) + "])"
+        if len(parts) == 1:
+            return out[0], out[1]
+        pieces.append(f"({out[0]}).cast(pl.Utf8).fill_null('')")
+    return "pl.concat_str([" + ", ".join(pieces) + "])", kind
+
+
+def translate_polars(v, *, field_ctx: bool = False, consts: dict | None = None, attrs=None) -> str:
+    """Polars expression source for a config value; see translate_polars_kind."""
+    return translate_polars_kind(v, field_ctx=field_ctx, consts=consts, attrs=attrs)[0]

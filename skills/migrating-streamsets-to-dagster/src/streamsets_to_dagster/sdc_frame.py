@@ -1,7 +1,7 @@
 """Data Collector pipelines as one `polars_pipeline` (opt-in: `convert --dataframe-route`).
 
 Only a linear pipeline whose every stage the component can express: a raw-data or Directory origin with a header, processors that `components_plan.stage_ops` maps (Field Remover,
-Field Renamer, basic Field Type Converter, Dedup, replace-if-null), and a Local FS destination in CSV, JSON or Parquet. Anything else raises `Gap` and the pipeline stays a record
+Field Renamer, basic Field Type Converter, Dedup, replace-if-null, Expression Evaluator whose expressions translate column-wise), and a Local FS destination in CSV, JSON or Parquet. Anything else raises `Gap` and the pipeline stays a record
 graph. Unlike the record graph this has NOT been compared with a real Data Collector: error records, header attributes and record order are not reproduced.
 """
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import yaml
 
 from .components_plan import stage_ops
+from .el import ATTR_PREFIX
 from .model import Pipeline, slug
 
 
@@ -44,17 +45,22 @@ def build(p: Pipeline, consts: dict) -> dict:
         notes.append("a Directory origin keeps its place between runs; this reads every matching file on every run")
     else:
         raise Gap(f"origin {o.cls}")
-    ops = []
+    ops, attrs = [], set()
     dests = [s for s in order if s.role == "destination"]
     if len(dests) != 1 or dests[0].cls != "LocalFileSystemDTarget" or order[-1] is not dests[0]:
         raise Gap("needs one Local FS destination at the end")
     for s in order[1:-1]:
         if s.role != "processor":
             raise Gap(f"{s.instance}: {s.cls}")
-        o2, why = stage_ops(s)
+        o2, why = stage_ops(s, consts, attrs)
         if why or not o2:
             raise Gap(f"{s.instance}: {why or 'no op'}")
+        if any(x["op"] == "route" for x in o2):
+            raise Gap(f"{s.instance}: a Stream Selector fans out; this route builds one linear step")
         ops += o2
+    if attrs:                                                    # header attributes were carried as columns; no destination here reads them, so drop them before the sink
+        ops.append({"op": "drop", "columns": [ATTR_PREFIX + a for a in sorted(attrs)]})
+        notes.append(f"header attribute(s) {sorted(attrs)} were carried as {ATTR_PREFIX}* columns and dropped before the sink")
     d = dests[0].conf
     fmt = d.get("configs.dataFormat")
     if "${" in str(d.get("configs.dirPathTemplate")) or (d.get("configs.compression") or "NONE") != "NONE":
