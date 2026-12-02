@@ -5,6 +5,21 @@ description: Guide for migrating Redwood RunMyJobs (formerly SAP CPS / Redwood S
 
 # RunMyJobs to Dagster migration
 
+## Install first
+
+```
+uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.177 or later; checked against 0.10.200)
+```
+
+| Feature | Needs |
+|---|---|
+| `extract`, `inventory`, `convert`, `report`, `status`, `snapshot`, `env-example`, `cutover` | the base install only (no Dagster) |
+| `validate`, `accept`, `equivalence`, running the generated project | the `dev` extra (dagster, `dg`, the registry); generated projects pin their own copy in their `pyproject.toml` |
+| `fetch-ext`, `extract-json` | `RMJ_API_KEY`; `fetch` needs `RMJ_PASSWORD` (source-side only, never needed at run time) |
+| SQL, mail, SAP and dbt Cloud steps in the generated project | `RMJ_CONN_<NAME>`, `SMTP_*`, `SAP_*`, `DBT_CLOUD_*` in your deployment's environment configuration or secret store; `env-example` lists the names the project reads |
+
+Tests: `uv run --extra dev pytest -q` (about 2.5 minutes; the `accept` tests need `dg`). Two `tests/test_sap_xbp.py` tests fail against the registry the dev extra resolves (documented XBP call names differ); they were failing before the snapshot and cutover work.
+
 Migrate honestly and incrementally: RunMyJobs stays authoritative until parity is shown, every source object gets an explicit disposition, and semantic differences are documented, never papered over.
 
 A deterministic CLI enumerates and converts (so completeness does not depend on you); you handle the judgment calls the converter flags.
@@ -16,7 +31,7 @@ A deterministic CLI enumerates and converts (so completeness does not depend on 
 3. **Do not invent Redwood semantics.** `reference/mapping.md` lists what is verified and what is not. Anything outside it gets checked against the Redwood documentation (or a real export) before you rely on it, and the finding is recorded.
 4. **Fix classes, not instances.** If the same conversion pattern fails repeatedly, fix the converter (or the mapping rule), regenerate, and re-validate. Do not hand-patch each unit.
 5. **State losses plainly.** Preconditions, calendars and status handlers that are not enforced are listed in the report as behavior changes (a "degraded" caveat).
-6. **Prefer registry components.** `--output components` writes `dagster-community-components` YAML (`ShellCommandAssetComponent`, `SqlAssetComponent`, `TaskChainAssetComponent`, `EmailSendAssetComponent`, `SapJobTriggerAssetComponent`, `CronScheduleComponent`; needs registry 0.10.177 or later). Generated Python is for what no component covers (stubs and the in-chain dbt Cloud trigger). When the same gap recurs, ask for a component (`reference/component-wishlist.md`) instead of growing generated code.
+6. **Prefer registry components.** `--output components` writes `dagster-community-components` YAML (`ShellCommandAssetComponent`, `SqlAssetComponent`, `TaskChainAssetComponent`, `EmailSendAssetComponent`, `SapJobTriggerAssetComponent`, `CronScheduleComponent`; needs registry 0.10.177 or later). Generated Python is for what no component covers (stubs and the in-chain dbt Cloud trigger). When the same gap recurs, ask for a component (`reference/component-wishlist-open.md`) instead of growing generated code.
 
 ## Workflow
 
@@ -84,7 +99,24 @@ If a gate fails, retry with the validator output in context (cap around ten atte
 
 ### Phase 5: Side by side, then cutover
 
-Run Dagster alongside RunMyJobs on the same logical window. Compare run results and timing (row counts, file outputs, durations). The `runmyjobs_integration` component's reconciliation job is a starting point for drift checks. Cut over per application or chain: pause the RunMyJobs submit frame, enable the Dagster schedule; rollback is the reverse.
+Run Dagster alongside RunMyJobs on the same logical window. Compare run results and timing (row counts, file outputs, durations). The `runmyjobs_integration` component's reconciliation job is a starting point for drift checks. Cut over per application or chain: pause the RunMyJobs submit frame, enable the Dagster schedule; rollback is the reverse. Nothing is paused or enabled without the owner's explicit approval, one chain at a time.
+
+```
+runmyjobs-to-dagster env-example out --model model.yaml                      # out/.env.example (names only, never values) + out/env-resources.md (variable -> Dagster resource)
+runmyjobs-to-dagster cutover model.yaml out/migration_manifest.json --project out --out-dir cutover   # one checklist per chain + cutover-index.md
+```
+
+Each checklist starts with blockers (any unit not complete, any stub), then secrets by name, pool limits, the schedule and sensor check, the behavior that changed, the cutover and rollback steps, and the customer questions. Both commands only write text.
+
+**Resource-first.** A step that calls a service (database, mail server, SAP, dbt Cloud, HTTP, cloud storage) uses a Dagster resource, and the call is plain Python inside the asset: a registry `*_resource` component (`sql_url_resource`, `smtp_resource`, `sap_rfc_resource`, `dbt_cloud_resource`, `http_resource`) or an integration-library resource first; a small shim or a loud stub only when neither exists. Check names and fields against the installed package (`dagster-component info/schema`), never from memory. `env-resources.md` maps each variable to its resource.
+
+### Verdicts and what a pass means
+
+No run of the RunMyJobs original is compared anywhere in this skill, so none of its results is a behavior verdict. `validate` and `accept` say the structure, schedules, pools, retries and commands match the model and the project loads and, where safe, runs. `equivalence` compares the two routes against the model's facts, not against RunMyJobs runs. When you do run both systems side by side, record each unit as one of: equivalent; equivalent with differences (name them); fails the same way as the source; source could not run (not a pass and not a failure); not comparable. State what the comparison did not observe (side effects, timing, calendars, events).
+
+- **Training and held-out.** Every fixture under `tests/fixtures` was read while the extractor and converter were built, so all of them are training data and there is no held-out corpus. A conversion rate over them says nothing about unseen estates; the first held-out evidence is the customer's own export. Count units per source (not one big chain) when quoting a rate.
+- **Harness first.** Before blaming the converter for a failed gate or dry run, check: `RMJ_DRY_RUN` set or unset as intended, a missing `RMJ_CONN_<NAME>`, `end_date` already past on a schedule, a retry delay making a test slow, a model with no chains or no schedules (the extractor warns), and a baseline that ran nothing.
+- **Regression guard.** `runmyjobs-to-dagster snapshot check` converts every fixture, compares each unit with `reference/verdict-snapshot.json` (classification and caveat, structural only) and exits 1 when a unit got worse or disappeared. After an intended improvement run `snapshot save` and review the diff.
 
 ### Phase 6: Report
 
@@ -132,5 +164,8 @@ The spec holds only facts (inferred statements are marked *inferred*): every cal
 | `prompt` | Rewrite route: the prompt per unit and for the estate |
 | `accept` | Rewrite route: the acceptance gates; records `route: rewrite` and the gate result in the manifest |
 | `equivalence` | Compare the converter's and the rewrite's behavior per unit |
+| `env-example` | Names-only `.env.example` and a variable -> resource table for a generated project |
+| `cutover` | One cutover checklist per chain (writes text only) |
+| `snapshot save / check` | Regression snapshot of per-unit converter results over the fixtures; `check` exits 1 on a worse result |
 
-See `reference/component-wishlist.md` for the components the converter would use if they existed, and `reference/mapping.md` for the object mapping and its verification status, and `reference/dagster-targets.md` for what each Dagster target (pools, schedules, sensors, run-status sensors, declarative automation, freshness policies) does and how to configure it.
+`reference/component-wishlist-open.md` lists only the open asks for the components repo (checked against 0.10.200); `reference/component-wishlist.md` is the evidence behind it. See `reference/mapping.md` for the object mapping and its verification status, and `reference/dagster-targets.md` for what each Dagster target (pools, schedules, sensors, run-status sensors, declarative automation, freshness policies) does and how to configure it.

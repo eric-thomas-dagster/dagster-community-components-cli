@@ -943,7 +943,7 @@ def render_report(result: Result) -> str:
         lines += ["", "A pool's limit caps the steps running at once across all runs (the default granularity is `op`). "
                   "Pools have no limit until one is set. Apply the limits to the deployment:", "", "```bash"]
         lines += [f"dagster instance concurrency set {p} {lim}" for p, lim in limited.items()] or ["# no queue declared a limit"]
-        lines += ["```", "", "Or in `dagster.yaml` (open source) / deployment settings (Dagster+), and enable run monitoring so a cancelled "
+        lines += ["```", "", "Or in `dagster.yaml` (open source) / your deployment's concurrency settings, and enable run monitoring so a cancelled "
                   "or failed run releases its slots (without it a pool can deadlock):", "", "```yaml", "run_monitoring:",
                   "  enabled: true", "  free_slots_after_run_end_seconds: 300", "```"]
     lines += render_questions(result.questions)

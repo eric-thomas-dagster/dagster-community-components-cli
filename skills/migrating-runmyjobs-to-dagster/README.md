@@ -32,7 +32,7 @@ uv run runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-pro
 - `src/runmyjobs_to_dagster/`: the converter (`convert.py`, `extract_*.py`, `validate.py`, `manifest.py`, `cli.py`) and `rewrite/` (`spec.py` analyze, `prompt.py`, `accept.py` gates, `equivalence.py`, `introspect.py`)
 - `reference/`: `mapping.md`, `dagster-targets.md`, `component-wishlist.md`, `rewrite-route.md`
 - `examples/rewrite/`: specs, prompts, gate results, converter output and rewritten project per fixture set
-- `tests/`: `uv run --extra dev pytest` (needs `dg` in the environment for the `accept` tests, which take about 90 s). 70 tests (59 existing, 11 for the rewrite route and the command-registry check).
+- `tests/`: `uv run --extra dev pytest` (needs `dg` in the environment for the `accept` tests, which take about 90 s). 76 tests.
 
 ## Mapping
 
@@ -57,4 +57,6 @@ Output is a normal Dagster project: `src/<pkg>/defs/runmyjobs.py`, `MIGRATION.md
 
 The workflow for an agent is in `SKILL.md`: `inventory` → `convert` → `validate --advance` → resolve flagged units → `status summary` (must pass) → `report`.
 
-Every source object is either converted, converted with a stated caveat, or a stub that fails loudly with `RMJ-CAVEAT`; nothing is dropped silently. `reference/component-wishlist.md` lists what the community components could still do for the converter.
+Every source object is either converted, converted with a stated caveat, or a stub that fails loudly with `RMJ-CAVEAT`; nothing is dropped silently. `reference/component-wishlist-open.md` lists the open asks for the community components (gaps only); `reference/component-wishlist.md` is the evidence.
+
+Secrets and cutover: `env-example` writes a names-only `.env.example` and a variable-to-resource table; `cutover` writes one checklist per chain; `snapshot check` is the regression guard over the fixtures (`reference/verdict-snapshot.json`, tested in `tests/test_cutover_and_snapshot.py`).

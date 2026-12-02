@@ -1,0 +1,605 @@
+{
+ "note": "structural converter result per unit; not a behavior verdict",
+ "units": {
+  "car/process_definition/My_Job_Definition": {
+   "artifact": "my_job_definition",
+   "caveat": "stub",
+   "classification": "JUDG"
+  },
+  "car/queue/System": {
+   "artifact": "pool system",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_chains/chain/Forecast_Replenishment_Template": {
+   "artifact": "job forecast_replenishment_template",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_chains/chain/Full_FR_Run": {
+   "artifact": "job full_fr_run",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_chains/chain/Process_Negative_Stock_Template": {
+   "artifact": "asset process_negative_stock_template (TaskChainAssetComponent)",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/chain/ReplenishShop": {
+   "artifact": "asset replenishshop (TaskChainAssetComponent)",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/calculate replenishment (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__full_forecast_and_replenishment_run__replenish_shop_2__calculate_replenishment",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/confirmation truck loaded (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__full_forecast_and_replenishment_run__replenish_shop_2__confirmation_truck_loaded",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/count negative stock (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__process_negative_stock__count_negative_stock",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/create pids (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__process_negative_stock__create_pids",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/initialize (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__initialize",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/pick orders (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__full_forecast_and_replenishment_run__replenish_shop_2__pick_orders",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/post pids (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__post_pids",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/post posdm idocs (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__post_posdm_idocs",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/preparation run (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__full_forecast_and_replenishment_run__preparation_run",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/promotion forecast (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__full_forecast_and_replenishment_run__promotion_forecast",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/reprocess idocs in error (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__reprocess_idocs_in_error",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Forecast_Replenishment_Template/wait for truck (System_DoNothing)": {
+   "artifact": "forecast_replenishment_template__full_forecast_and_replenishment_run__replenish_shop_2__wait_for_truck",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Full_FR_Run/calculate replenishment (System_DoNothing)": {
+   "artifact": "full_fr_run__replenish_shop_2__calculate_replenishment",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Full_FR_Run/confirmation truck loaded (System_DoNothing)": {
+   "artifact": "full_fr_run__replenish_shop_2__confirmation_truck_loaded",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Full_FR_Run/pick orders (System_DoNothing)": {
+   "artifact": "full_fr_run__replenish_shop_2__pick_orders",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Full_FR_Run/preparation run (System_DoNothing)": {
+   "artifact": "full_fr_run__preparation_run",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Full_FR_Run/promotion forecast (System_DoNothing)": {
+   "artifact": "full_fr_run__promotion_forecast",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Full_FR_Run/wait for truck (System_DoNothing)": {
+   "artifact": "full_fr_run__replenish_shop_2__wait_for_truck",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Process_Negative_Stock_Template/count negative stock (System_DoNothing)": {
+   "artifact": "step count_negative_stock of asset process_negative_stock_template",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/Process_Negative_Stock_Template/create pids (System_DoNothing)": {
+   "artifact": "step create_pids of asset process_negative_stock_template",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/ReplenishShop/calculate replenishment (System_DoNothing)": {
+   "artifact": "step calculate_replenishment of asset replenishshop",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/ReplenishShop/confirmation truck loaded (System_DoNothing)": {
+   "artifact": "step confirmation_truck_loaded of asset replenishshop",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/ReplenishShop/pick orders (System_DoNothing)": {
+   "artifact": "step pick_orders of asset replenishshop",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_chains/process_definition/ReplenishShop/wait for truck (System_DoNothing)": {
+   "artifact": "step wait_for_truck of asset replenishshop",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_dm/chain/NIGHTLY": {
+   "artifact": "job nightly",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_dm/process_definition/NIGHTLY/extract_1 (EXTRACT)": {
+   "artifact": "nightly__extract_1",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_dm/process_definition/NIGHTLY/load_1 (LOAD)": {
+   "artifact": "nightly__load_1",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_dm/queue/Q1": {
+   "artifact": "pool q1",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_dm/schedule/JG": {
+   "artifact": "1 schedule(s)",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/chain/ISU_Core_Processing_Template": {
+   "artifact": "job isu_core_processing_template",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/chain/IS_1A_Read_Bill_Template": {
+   "artifact": "job is_1a_read_bill_template",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/chain/IS_2_Meter_Template": {
+   "artifact": "asset is_2_meter_template (TaskChainAssetComponent)",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/chain/IS_3_DailyBilling_Template": {
+   "artifact": "asset is_3_dailybilling_template (TaskChainAssetComponent)",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/chain/IS_4_BankInclearing_Template": {
+   "artifact": "job is_4_bankinclearing_template",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/chain/IS_5_DMS_Template": {
+   "artifact": "asset is_5_dms_template (TaskChainAssetComponent)",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/chain/IS_6_CreditCardProcessing_Template": {
+   "artifact": "asset is_6_creditcardprocessing_template (TaskChainAssetComponent)",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/arrears to prepaid (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__dept_management_1__arrears_to_prepaid",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/create parameter set (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_1__read_meters_2__create_parameter_set",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/division convertor (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_2__division_convertor",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/fica clearing locks (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_2__fica_clearing_locks",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/ftp dunning letters (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__dept_management_1__ftp_dunning_letters",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/is billing (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_1__is_billing",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/load cash receipts north (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_2__load_cash_receipts_north",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/load cash receipts other (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_2__load_cash_receipts_other",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/load cash receipts south (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_2__load_cash_receipts_south",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/load external data (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_1__read_meters_1__load_external_data",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/load smart meters (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_1__read_meters_1__load_smart_meters",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/prepaid invoices (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_2__prepaid_invoices",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/process credit cards (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_2__automatic_clearing_1__process_credit_cards",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/sd billing (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_1__read_meters_2__sd_billing",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/unread meter estimation (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__pre_processing_1__read_meters_1__unread_meter_estimation",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/ISU_Core_Processing_Template/update crm (System_DoNothing)": {
+   "artifact": "isu_core_processing_template__dept_management_1__update_crm",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_1A_Read_Bill_Template/create parameter set (System_DoNothing)": {
+   "artifact": "is_1a_read_bill_template__read_meters_2__create_parameter_set",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_1A_Read_Bill_Template/is billing (System_DoNothing)": {
+   "artifact": "is_1a_read_bill_template__is_billing",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_1A_Read_Bill_Template/load external data (System_DoNothing)": {
+   "artifact": "is_1a_read_bill_template__read_meters_1__load_external_data",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/process_definition/IS_1A_Read_Bill_Template/load smart meters (System_DoNothing)": {
+   "artifact": "is_1a_read_bill_template__read_meters_1__load_smart_meters",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_1A_Read_Bill_Template/sd billing (System_DoNothing)": {
+   "artifact": "is_1a_read_bill_template__read_meters_2__sd_billing",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_1A_Read_Bill_Template/unread meter estimation (System_DoNothing)": {
+   "artifact": "is_1a_read_bill_template__read_meters_1__unread_meter_estimation",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_2_Meter_Template/load external data (System_DoNothing)": {
+   "artifact": "step load_external_data of asset is_2_meter_template",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/process_definition/IS_2_Meter_Template/load smart meters (System_DoNothing)": {
+   "artifact": "step load_smart_meters of asset is_2_meter_template",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_2_Meter_Template/unread meter estimation (System_DoNothing)": {
+   "artifact": "step unread_meter_estimation of asset is_2_meter_template",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_3_DailyBilling_Template/create parameter set (System_DoNothing)": {
+   "artifact": "step create_parameter_set of asset is_3_dailybilling_template",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_3_DailyBilling_Template/sd billing (System_DoNothing)": {
+   "artifact": "step sd_billing of asset is_3_dailybilling_template",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_4_BankInclearing_Template/division convertor (System_DoNothing)": {
+   "artifact": "is_4_bankinclearing_template__division_convertor",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_4_BankInclearing_Template/fica clearing locks (System_DoNothing)": {
+   "artifact": "is_4_bankinclearing_template__fica_clearing_locks",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_4_BankInclearing_Template/load cash receipts north (System_DoNothing)": {
+   "artifact": "is_4_bankinclearing_template__load_cash_receipts_north",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_4_BankInclearing_Template/load cash receipts other (System_DoNothing)": {
+   "artifact": "is_4_bankinclearing_template__load_cash_receipts_other",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_4_BankInclearing_Template/load cash receipts south (System_DoNothing)": {
+   "artifact": "is_4_bankinclearing_template__load_cash_receipts_south",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_4_BankInclearing_Template/prepaid invoices (System_DoNothing)": {
+   "artifact": "is_4_bankinclearing_template__prepaid_invoices",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/process_definition/IS_4_BankInclearing_Template/process credit cards (System_DoNothing)": {
+   "artifact": "is_4_bankinclearing_template__automatic_clearing_1__process_credit_cards",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_5_DMS_Template/arrears to prepaid (System_DoNothing)": {
+   "artifact": "step arrears_to_prepaid of asset is_5_dms_template",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_isu/process_definition/IS_5_DMS_Template/ftp dunning letters (System_DoNothing)": {
+   "artifact": "step ftp_dunning_letters of asset is_5_dms_template",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_5_DMS_Template/update crm (System_DoNothing)": {
+   "artifact": "step update_crm of asset is_5_dms_template",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_isu/process_definition/IS_6_CreditCardProcessing_Template/process credit cards (System_DoNothing)": {
+   "artifact": "step process_credit_cards of asset is_6_creditcardprocessing_template",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_plan_to_produce/chain/Plan_to_Produce_Template": {
+   "artifact": "job plan_to_produce_template",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/integration/SAP connection": {
+   "artifact": "defs/integrations/defs.yaml",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/assign resources (System_DoNothing)": {
+   "artifact": "plan_to_produce_template__assign_resources",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/capacity calculation (System_DoNothing)": {
+   "artifact": "plan_to_produce_template__capacity_calculation",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/data collection & analysis (System_DoNothing)": {
+   "artifact": "plan_to_produce_template__data_collection_analysis",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/email sales (System_Mail_Send)": {
+   "artifact": "plan_to_produce_template__email_sales",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/email warehouse (System_Sleep)": {
+   "artifact": "plan_to_produce_template__email_warehouse",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/export erp data (SAP_AbapRun)": {
+   "artifact": "plan_to_produce_template__forecast_review__export_erp_data_2",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/generate work orders (System_Sleep)": {
+   "artifact": "plan_to_produce_template__generate_work_orders",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/labour cost calculation (System_Sleep)": {
+   "artifact": "plan_to_produce_template__cost_estimation_budgeting__labour_cost_calculation",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/mail notification (System_Mail_Send)": {
+   "artifact": "plan_to_produce_template__forecast_review__mail_notification",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/material cost calculation (System_Sleep)": {
+   "artifact": "plan_to_produce_template__cost_estimation_budgeting__material_cost_calculation",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/optimize schedules (System_DoNothing)": {
+   "artifact": "plan_to_produce_template__material_requirement_planning__optimize_schedules",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/pick lists daily (System_DoNothing)": {
+   "artifact": "plan_to_produce_template__forecast_review__pick_lists_daily",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/pick lists month end (System_DoNothing)": {
+   "artifact": "plan_to_produce_template__forecast_review__pick_lists_month_end",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/progress tracking (System_Sleep)": {
+   "artifact": "plan_to_produce_template__progress_tracking",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/quality control (System_DoNothing)": {
+   "artifact": "plan_to_produce_template__quality_control",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/reset month to date counters (System_DoNothing)": {
+   "artifact": "plan_to_produce_template__forecast_review__reset_month_to_date_counters",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/rmmrp010 (SAP_AbapRun)": {
+   "artifact": "plan_to_produce_template__material_requirement_planning__rmmrp010_2",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/rmplsc00 (SAP_AbapRun)": {
+   "artifact": "plan_to_produce_template__material_requirement_planning__rmplsc00_2",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/rub bw process chain (SAP_BW_ProcessChain)": {
+   "artifact": "plan_to_produce_template__forecast_review__rub_bw_process_chain",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/run data consildation in datasphere (System_DoNothing)": {
+   "artifact": "plan_to_produce_template__material_requirement_planning__run_data_consildation_in_datasphere",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/run ssis package (System_DoNothing)": {
+   "artifact": "plan_to_produce_template__forecast_review__run_ssis_package",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/step 3_1 (System_Mail_Send)": {
+   "artifact": "plan_to_produce_template__forecast_review__step_3_1",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/process_definition/Plan_to_Produce_Template/variance analysis (SAP_AbapRun)": {
+   "artifact": "plan_to_produce_template__cost_estimation_budgeting__variance_analysis",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "linear_chain.yaml/chain/FIN_MIXED_RETRY": {
+   "artifact": "job fin_mixed_retry",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "linear_chain.yaml/chain/FIN_NIGHTLY": {
+   "artifact": "asset fin_nightly (TaskChainAssetComponent)",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "linear_chain.yaml/file_event/FIN_FILE_ARRIVED": {
+   "artifact": "sensor fin_file_arrived -> job fin_nightly_job_on_fin_file_arrived",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "linear_chain.yaml/file_event/FIN_FILE_NO_CHECKS": {
+   "artifact": "sensor fin_file_no_checks -> job fin_mixed_retry_on_fin_file_no_checks",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "linear_chain.yaml/process_definition/FIN_MIXED_RETRY/alone (PUBLISH_ALONE)": {
+   "artifact": "fin_mixed_retry__alone",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "linear_chain.yaml/process_definition/FIN_MIXED_RETRY/pull (PULL)": {
+   "artifact": "fin_mixed_retry__pull",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "linear_chain.yaml/process_definition/FIN_NIGHTLY/publish (PUBLISH)": {
+   "artifact": "step publish of asset fin_nightly",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "linear_chain.yaml/process_definition/FIN_NIGHTLY/pull (PULL)": {
+   "artifact": "step pull of asset fin_nightly",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "linear_chain.yaml/process_definition/FIN_NIGHTLY/transform (TRANSFORM)": {
+   "artifact": "step transform of asset fin_nightly",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "linear_chain.yaml/queue/BATCH_QUEUE": {
+   "artifact": "pool batch_queue",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "linear_chain.yaml/schedule/FIN_SCHED": {
+   "artifact": "1 schedule(s)",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "rest_json/chain/NIGHTLY": {
+   "artifact": "job nightly",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "rest_json/process_definition/NIGHTLY/step_1_1 (EXTRACT)": {
+   "artifact": "nightly__step_1_1",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "rest_json/process_definition/NIGHTLY/step_2_1 (LOAD)": {
+   "artifact": "nightly__step_2_1",
+   "caveat": "",
+   "classification": "MECH"
+  },
+  "rest_json/queue/Q1": {
+   "artifact": "pool q1",
+   "caveat": "",
+   "classification": "MECH"
+  }
+ }
+}

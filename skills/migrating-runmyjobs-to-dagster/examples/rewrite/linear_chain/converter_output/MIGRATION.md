@@ -30,7 +30,7 @@ A pool's limit caps the steps running at once across all runs (the default granu
 dagster instance concurrency set batch_queue 3
 ```
 
-Or in `dagster.yaml` (open source) / deployment settings (Dagster+), and enable run monitoring so a cancelled or failed run releases its slots (without it a pool can deadlock):
+Or in `dagster.yaml` (open source) / your deployment's concurrency settings, and enable run monitoring so a cancelled or failed run releases its slots (without it a pool can deadlock):
 
 ```yaml
 run_monitoring:

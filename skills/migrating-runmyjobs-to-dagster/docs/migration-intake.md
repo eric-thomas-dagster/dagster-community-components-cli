@@ -38,7 +38,7 @@ This is the list of what we need to scope and run a migration of your RunMyJobs 
 6. **Who consumes the outputs, and what are the SLAs?** This decides what becomes an asset with freshness expectations versus a plain scheduled job.
 7. **How much RedwoodScript is there, and does it call libraries or other objects?** It is ported by hand or with assisted translation, and effort scales with volume.
 8. **Constraints on cutover:** change-freeze windows, audit and compliance requirements (run-history retention, approvals), how long the two systems can run in parallel, and the rollback expectation.
-9. **Dagster side:** Dagster+ Serverless or Hybrid, source control and CI conventions, naming and ownership standards, and where alerts should go.
+9. **Dagster side:** where Dagster will run (self-hosted or hosted, and who operates it), source control and CI conventions, naming and ownership standards, and where alerts should go.
 
 ## What we do with each answer
 

@@ -34,7 +34,7 @@ dagster instance concurrency set batch_queue 4
 dagster instance concurrency set db_queue 2
 ```
 
-Or in `dagster.yaml` (open source) / deployment settings (Dagster+), and enable run monitoring so a cancelled or failed run releases its slots (without it a pool can deadlock):
+Or in `dagster.yaml` (open source) / your deployment's concurrency settings, and enable run monitoring so a cancelled or failed run releases its slots (without it a pool can deadlock):
 
 ```yaml
 run_monitoring:

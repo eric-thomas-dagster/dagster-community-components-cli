@@ -433,3 +433,61 @@ def equivalence_cmd(spec_files: tuple[str, ...], converter_project: str, rewrite
     Path(out_file).write_text(render_md(results))
     Path(out_file).with_suffix(".json").write_text(json.dumps(results, indent=1, default=str) + "\n")
     click.echo(f"wrote {out_file} and {Path(out_file).with_suffix('.json')}")
+
+
+@main.command("env-example")
+@click.argument("project", type=click.Path(exists=True, file_okay=False))
+@click.option("--model", "model_file", default=None, type=click.Path(exists=True, dir_okay=False), help="Model YAML: adds RMJ_CONN_<NAME> for every SQL connection it names")
+@click.option("--out", "out_file", default=None, help="Default: <project>/.env.example (names only; the resource table is written next to it as env-resources.md)")
+def env_example_cmd(project: str, model_file: str | None, out_file: str | None) -> None:
+    """Write a names-only .env.example and a variable -> Dagster resource table for a generated project."""
+    from .cutover import env_names, render_env_example, render_resource_table
+    names = env_names(project, load_model(model_file) if model_file else None)
+    out = Path(out_file or Path(project) / ".env.example")
+    out.write_text(render_env_example(names))
+    (out.parent / "env-resources.md").write_text(render_resource_table(names))
+    click.echo(f"wrote {out} and {out.parent / 'env-resources.md'}: {len(names)} variable name(s), no values")
+
+
+@main.command("cutover")
+@click.argument("model_file", type=click.Path(exists=True, dir_okay=False))
+@click.argument("manifest_file", type=click.Path(exists=True, dir_okay=False))
+@click.option("--project", default=None, type=click.Path(exists=True, file_okay=False), help="Generated project: its environment variable names go into each checklist")
+@click.option("--out-dir", default="cutover")
+def cutover_cmd(model_file: str, manifest_file: str, project: str | None, out_dir: str) -> None:
+    """Write one cutover checklist per chain plus cutover-index.md. Prints actions for a person; changes nothing."""
+    from .cutover import env_names, render_cutover
+    model = load_model(model_file)
+    names = env_names(project or Path(manifest_file).parent, model)
+    files = render_cutover(model, mf.load(Path(manifest_file)), names)
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (Path(out_dir) / name).write_text(text)
+    click.echo(f"wrote {len(files)} file(s) to {out_dir}/ (nothing was paused, enabled or changed)")
+
+
+_SKILL_ROOT = Path(__file__).resolve().parents[2]
+
+
+@main.group("snapshot")
+def snapshot_grp() -> None:
+    """Regression guard: a committed snapshot of every unit's converter result over the fixtures."""
+
+
+@snapshot_grp.command("save")
+@click.option("--fixtures", default=str(_SKILL_ROOT / "tests" / "fixtures"), type=click.Path(exists=True, file_okay=False))
+@click.option("--out", "out_file", default=str(_SKILL_ROOT / "reference" / "verdict-snapshot.json"))
+def snapshot_save(fixtures: str, out_file: str) -> None:
+    from .snapshot import save
+    click.echo(f"wrote {out_file}: {save(Path(fixtures), Path(out_file))} unit(s)")
+
+
+@snapshot_grp.command("check")
+@click.option("--fixtures", default=str(_SKILL_ROOT / "tests" / "fixtures"), type=click.Path(exists=True, file_okay=False))
+@click.option("--snapshot", "snap", default=str(_SKILL_ROOT / "reference" / "verdict-snapshot.json"), type=click.Path(exists=True, dir_okay=False))
+def snapshot_check(fixtures: str, snap: str) -> None:
+    """Exit 1 when any unit got worse or a unit is no longer produced."""
+    from .snapshot import check
+    text, ok = check(Path(fixtures), Path(snap))
+    click.echo(text)
+    raise SystemExit(0 if ok else 1)

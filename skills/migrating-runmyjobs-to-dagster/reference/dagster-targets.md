@@ -10,7 +10,7 @@ What Dagster offers for the constructs in `mapping.md`, read from the Dagster do
   - CLI: `dagster instance concurrency set <pool> <n>`
   - UI: Deployments, Concurrency, "Add pool limit"
   - Open source: `dagster.yaml`, `concurrency.pools` (`default_limit: <n>` for all pools)
-  - Dagster+: the `concurrency` block in deployment settings (UI or `dagster-cloud` CLI)
+  - Hosted deployments: the concurrency settings your deployment exposes (check its documentation)
 - A slot held by a cancelled or failed run is **not** released by default, which can deadlock later runs. Enable run monitoring with `run_monitoring.enabled: true` and `free_slots_after_run_end_seconds: <n>`. Dagster recommends this whenever pools are used.
 - Not documented: whether work over the limit queues or fails. Test it before promising queue behavior to a customer.
 - The generated `MIGRATION.md` lists each pool with the exact `concurrency set` command and the run-monitoring snippet.
@@ -54,7 +54,7 @@ dg.FreshnessPolicy.cron(deadline_cron="0 6 * * *", lower_bound_delta=timedelta(h
 
 - Set with `@dg.asset(freshness_policy=...)` or on an `AssetSpec`; apply to many assets with `defs.map_asset_specs(func=lambda spec: dg.apply_freshness_policy(spec, policy, overwrite_existing=False))`.
 - Windows cannot be shorter than 60 seconds; `warn_window` must be shorter than `fail_window`.
-- In open source the feature is off until `dagster.yaml` has `freshness: {enabled: True}`. The docs call it under active development, so the API may change. Dagster+ can alert when an asset fails its policy. Not supported on source observable assets.
+- In open source the feature is off until `dagster.yaml` has `freshness: {enabled: True}`. The docs call it under active development, so the API may change. Whether a failed policy raises an alert depends on your deployment's alerting. Not supported on source observable assets.
 
 ## Sources
 
