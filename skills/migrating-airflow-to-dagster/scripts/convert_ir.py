@@ -76,8 +76,8 @@ JINJA_VARS = SUPPORTED_CTX | {"macros", "var"}
 USER_MACROS: set[str] = set()     # the DAG's `user_defined_macros` names (set per DAG): a template may use them
 CTX_ATTRS = {"dag_run": {"run_id", "conf", "logical_date", "execution_date", "dag_id", "partition_key", "partition_date", "state", "run_after", "data_interval_start", "data_interval_end",
                          "start_date", "end_date", "queued_at", "clear_number", "run_type", "external_trigger"}, "dag": {"dag_id"}, "task": {"task_id", "dag_id", "render_template", "params"},
-             "ti": {"dag_id", "task_id", "run_id", "try_number", "map_index", "xcom_pull", "xcom_push", "state"},
-             "task_instance": {"dag_id", "task_id", "run_id", "try_number", "map_index", "xcom_pull", "xcom_push", "state"}}
+             "ti": {"id", "dag_id", "task_id", "run_id", "try_number", "map_index", "xcom_pull", "xcom_push", "state"},
+             "task_instance": {"id", "dag_id", "task_id", "run_id", "try_number", "map_index", "xcom_pull", "xcom_push", "state"}}
 SUPPORTED_MACROS = {"ds_add", "ds_format", "ds_format_locale", "datetime", "timedelta", "json", "yaml", "time", "uuid", "random", "dateutil"}
 SHIM_IMPORTS = {(m, "WeekDay") for m in ("airflow.providers.standard.utils.weekday", "airflow.utils.weekday")} | {("airflow.sdk", "LoopDecision"), ("airflow.models", "Variable"), ("airflow.sdk", "Variable"), ("airflow.models.variable", "Variable"),
                 ("airflow.operators.python", "get_current_context"), ("airflow.sdk", "get_current_context"),
@@ -87,6 +87,7 @@ SHIM_IMPORTS = {(m, "WeekDay") for m in ("airflow.providers.standard.utils.weekd
                 ("airflow.exceptions", "AirflowTaskTimeout"), ("airflow.sdk.exceptions", "AirflowTaskTimeout")} | \
     {(m, "Connection") for m in ("airflow.models", "airflow.models.connection", "airflow.sdk", "airflow.sdk.definitions.connection")} | \
     {(m, "ObjectStoragePath") for m in ("airflow.io.path", "airflow.sdk", "airflow.sdk.io", "airflow.sdk.io.path")} | \
+    {(m, "BashOperator") for m in ("airflow.operators.bash", "airflow.providers.standard.operators.bash")} | \
     {(m, "BaseNotifier") for m in ("airflow.notifications.basenotifier", "airflow.sdk.bases.notifier", "airflow.sdk")} | \
     {(m, "BaseOperator") for m in ("airflow.models", "airflow.models.baseoperator", "airflow.sdk", "airflow.sdk.bases.operator")} | \
     {(m, n) for m in ("airflow", "airflow.sdk", "airflow.datasets", "airflow.assets", "airflow.sdk.definitions.asset", "airflow.datasets.metadata") for n in ("Asset", "Dataset", "Metadata", "AssetAlias", "DatasetAlias")} | \
@@ -516,7 +517,7 @@ def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None,
     meta["var_kw"] = fn.args.kwarg.arg if fn.args.kwarg else None
     meta["ctx_named"] = ctx_named
     meta["needs_ti"] = bool({"ti", "task_instance"} & set(ctx_named)) or bool(re.search(r"\bxcom_pull\b|\bti\b|\btask_instance\b", body_text))
-    _no_pull = re.sub(r"\b(?:ti|task_instance)\.(?:map_index|dag_id|task_id|run_id|try_number|xcom_push)\b", "", body_text)
+    _no_pull = re.sub(r"\b(?:ti|task_instance)\.(?:id|map_index|dag_id|task_id|run_id|try_number|xcom_push)\b", "", body_text)
     meta["needs_xcom"] = bool(re.search(r"\bxcom_pull\b|\bti\b|\btask_instance\b", _no_pull))           # `ti.map_index` and the like need the ti but pull nothing: only an xcom_pull needs the upstream values wired in
     meta["needs_ctx"] = bool(conds) or bool(ctx_named) or bool(fn.args.kwarg) or "get_current_context" in body_text or bool(re.search(r"\bMetadata\b|\boutlet_events\b|\binlet_events\b", body_text))
     idx = ModuleIndex(info["file"])
@@ -613,6 +614,7 @@ def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None,
     code_text = "\n".join(lines[start:])
     if file_used[0]:
         code_text = re.sub(r"\b__file__\b", "_AF_DAG_FILE", code_text)
+        needed = {k: (re.sub(r"\b__file__\b", "_AF_DAG_FILE", v) if isinstance(v, str) else v) for k, v in needed.items()}      # the module-level lines the callable uses (`root = dirname(abspath(__file__))`) too
         needed[-20_000_000] = (f"import os\n\n_AF_DAG_FILE = os.environ.get('AIRFLOW_DAG_FILE', {str(info['file'])!r})   # the original DAG file's path: set AIRFLOW_DAG_FILE where that file lives in "
                                "your deployment (`__file__` of the converted module would be a different file)")
     return code_text, [needed[k] for k in sorted(needed)]
@@ -725,6 +727,19 @@ def delta_to_cron(seconds: float | None, start_date: str | None) -> tuple[str | 
     return None, "an interval that is not a divisor of a day, a day or a week"
 
 
+def normalize_cron(tt: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """Dagster schedules take 5-field cron strings. Airflow's croniter also accepts a sixth (seconds, last) field: with seconds `0` it is the same
+    schedule without it; any other form has no Dagster schedule, so the job converts unscheduled (launch it on demand) with a stated gap."""
+    cron = tt["cron"].strip()
+    fields = cron.split()
+    if len(fields) == 5 or cron.startswith("@"):
+        return tt, None
+    if len(fields) == 6 and fields[5] == "0":
+        return {**tt, "cron": " ".join(fields[:5])}, None
+    return {**tt, "kind": "manual", "cron": None}, (f"the schedule {cron!r} has {len(fields)} fields: Dagster cron schedules take 5 (no seconds), so the job converts without a schedule "
+                                                    "(launch it on demand, or set the cadence you meant)")
+
+
 def tz_name(tz: str | None) -> str:
     if not tz or tz in ("None", "UTC", "Timezone('UTC')"):
         return "UTC"
@@ -774,6 +789,8 @@ def expr(v: Any, params: dict[str, str], ctx: str | None = None) -> str:
         return "{" + ", ".join(f"{k!r}: {expr(x, params, ctx)}" for k, x in v.items()) + "}"
     if isinstance(v, list):
         return "[" + ", ".join(expr(x, params, ctx) for x in v) + "]"
+    if isinstance(v, str) and ctx and (m_ := re.fullmatch(r"\{#dag_param#\}\{\{ params\.(\w+) \}\}", v)):
+        return f"{ctx}['params'][{m_.group(1)!r}]"            # a DagParam (a `@dag` function's argument, `dag.param(...)`): Airflow resolves it to the value itself, not to its string form
     if isinstance(v, str) and ctx and ("{{" in v or "{%" in v):
         return f"render({ctx}, {v!r})"            # only literal templates are rendered, never values passed in from upstream tasks
     return repr(v)
@@ -802,7 +819,8 @@ def jinja_vars(x: Any) -> tuple[set[str], str | None]:
             continue
         try:
             tree = env.parse(text)
-            names |= meta.find_undeclared_variables(tree)
+            assigned = {t_.name for t_ in tree.find_all(jinja2.nodes.Name) if t_.ctx == "store"}
+            names |= meta.find_undeclared_variables(tree) - assigned        # `{% set x %}` inside an `{% if %}` is visible after it at run time, which the undeclared-variable analysis does not see
             used = {n.attr for n in tree.find_all(jinja2.nodes.Getattr) if isinstance(n.node, jinja2.nodes.Name) and n.node.name == "macros"}
             if used - SUPPORTED_MACROS:
                 return names, f"template uses macros {sorted(used - SUPPORTED_MACROS)}, which the runtime does not provide"
@@ -2019,8 +2037,18 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         if cron:
             tt = {**tt, "kind": "cron_data_interval" if tt["class"] == "DeltaDataIntervalTimetable" else "cron_trigger", "cron": cron}
             catchup_note = (catchup_note + " " if catchup_note else "") + f"the interval schedule every {int(tt['interval_seconds'])} s is the cron `{cron}` (the interval divides the day and the start date is aligned)"
+        elif tt.get("interval_seconds") and tt["interval_seconds"] > 0 and dag.get("start_date"):
+            tt = {**tt, "kind": "interval", "semantics": "data_interval" if tt["class"] == "DeltaDataIntervalTimetable" else "trigger"}
+            catchup_note = (catchup_note + " " if catchup_note else "") + (f"the interval schedule every {int(tt['interval_seconds'])} s ({why}) has no cron form: a sensor requests one run at each "
+                                                                           f"boundary start_date + n x interval, with the Airflow logical date as run tags")
         else:
             reasons.append(f"schedule type {tt['class']} ({why})")
+    if tt.get("kind") in ("cron_trigger", "cron_data_interval") and isinstance(tt.get("cron"), str):
+        tt, cron_cav = normalize_cron(tt)
+        if cron_cav and CAVEATS != "off":
+            caveats.append({"task": "", "kind": "degraded", "reason": cron_cav})
+        elif cron_cav:
+            reasons.append(cron_cav)
     triggers: list[str] = []
     continuous = False
     max_failed_done = False
@@ -2030,7 +2058,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     trig_mode = "eager"
     trig_tree: Any = None
     ppart: dict[str, Any] | None = None                       # time partitions of this DAG's assets (Airflow 3.2+ partition timetables)
-    if tt["kind"] in ("cron_trigger", "cron_data_interval", "manual", "once"):
+    if tt["kind"] in ("cron_trigger", "cron_data_interval", "manual", "once", "interval"):
         pass
     elif tt["kind"] == "cron_partition":
         ser = (tt.get("partition") or {}).get("__var") or {}
@@ -2140,7 +2168,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     max_failed = int(ds.get("max_consecutive_failed_dag_runs") or 0)          # enforced by the schedule where it is a plain cron one (see the emission below); otherwise a stated gap
     if ds.get("render_template_as_native_obj"):
         soften("render_template_as_native_obj (templates render to strings here, not to Python objects)")
-    if dag.get("catchup") and tt["kind"] in ("cron_trigger", "cron_data_interval"):
+    if dag.get("catchup") and tt["kind"] in ("cron_trigger", "cron_data_interval", "interval"):
         if CATCHUP == "ignore" or CAVEATS != "off":
             if CATCHUP != "ignore":
                 caveats.append({"task": "", "kind": "degraded", "reason": "catchup=True: Airflow replays every interval since the start date; this schedule runs from now on (backfill history with Dagster partitions if needed)"})
@@ -3564,6 +3592,9 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 f"execution_timezone={ppart['info']['tz']!r})\n"
                 f"def {safe(dag_id)}_schedule(context):\n"
                 f"    return dg.RunRequest(partition_key={part_var}.get_partition_key_for_timestamp(context.scheduled_execution_time.timestamp()))\n")
+    elif tt["kind"] == "interval":
+        out += (f"\n{safe(dag_id)}_interval = airflow_interval_sensor({safe(dag_id) + '_interval'!r}, {safe(dag_id)}_job, {float(tt['interval_seconds'])!r}, "
+                f"{dag['start_date']!r}, {tt['semantics']!r})\n")
     elif continuous:
         out += (f"\n\n@dg.sensor(name={safe(dag_id) + '_continuous'!r}, job={safe(dag_id)}_job, minimum_interval_seconds=10)\n"
                 f"def {safe(dag_id)}_continuous(context):\n    return af_continuous(context, {safe(dag_id)!r})\n")
@@ -3597,7 +3628,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     elif any(is_custom(t) for t in real):
         mat_skip = "the DAG runs a user-defined operator class, which may reach external systems"
     sched_info: Any = {"cron": tt.get("cron"), "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None} if tt["kind"] in ("cron_trigger", "cron_data_interval") and not (ppart or pplan) else None
-    if ppart or pplan:
+    if ppart or pplan or tt["kind"] == "interval":
         sched_info = "unchecked"
     test_info = {"dag_id": dag_id, "job": safe(dag_id), "schedule": sched_info, "materialize_skip": mat_skip,
                  "needs_shell": any(t["type"] in BASH | BASH_DEC for t in real),
@@ -3666,9 +3697,21 @@ import json
 import logging
 import re
 import types
+import uuid as _uuid_mod
 
 _MISSING = object()
 _AF_CTX: contextvars.ContextVar = contextvars.ContextVar("airflow_context", default=None)
+
+
+class _DagRunView(types.SimpleNamespace):
+    """`dag_run` as templates and callables see it. Airflow 2 prints a DagRun as `<DagRun dag @ logical date: run id, state:running, queued_at: None. externally triggered: False>`
+    (a template such as `{{ dag_run }}` renders that text); Airflow 3 passes a plain data object, whose repr is the namespace's."""
+
+    def __repr__(self):
+        if AF_RT_MAJOR >= 3:
+            return super().__repr__()
+        queued = None if self.run_type == "manual" else self.queued_at
+        return f"<DagRun {self.dag_id} @ {self.logical_date}: {self.run_id}, state:{self.state}, queued_at: {queued}. externally triggered: {self.external_trigger}>"
 
 
 class _TaskInstance:
@@ -3682,6 +3725,11 @@ class _TaskInstance:
         self._xdag = {}                                      # {(dag id, task id): asset key path}: other converted DAGs' return values this step may pull (see af_context)
         self.state = "running"                               # a callback adapter sets it ('running', 'success', 'failed', 'up_for_retry') before calling the callback
         self.map_index = -1                                  # Airflow's value for a task that is not mapped; a mapped op sets its index (see af_context)
+
+    @property
+    def id(self):
+        """Airflow's task instance id (a UUID): stable for the same task, run and map index here."""
+        return _uuid_mod.uuid5(_uuid_mod.NAMESPACE_URL, f"airflow-ti/{self.dag_id}/{self.task_id}/{self.run_id}/{self.map_index}")
 
     def xcom_pull(self, task_ids=None, dag_id=None, key="return_value", include_prior_dates=False, map_indexes=None, default=None):
         if task_ids is None:
@@ -4054,7 +4102,7 @@ def af_context(context, dag_id, task_id, params, upstream, keys=None, xdag=None)
             "ts_nodash_with_tz": ld.strftime("%Y%m%dT%H%M%S%z"), "task_instance_key_str": f"{dag_id}__{task_id}__{ld.strftime('%Y%m%d')}", "prev_data_interval_start_success": prev_ok.get("start"), "prev_data_interval_end_success": prev_ok.get("end"),
             "prev_start_date_success": prev_ok.get("started"), "prev_end_date_success": prev_ok.get("ended"),
             "dag": types.SimpleNamespace(dag_id=dag_id), "task": _TaskShim(task_id, dag_id, params), "test_mode": False, "ti": ti, "task_instance": ti,
-            "dag_run": types.SimpleNamespace(state="running", run_id=af_run_id, conf=conf, logical_date=ld, execution_date=ld, dag_id=dag_id, partition_key=pkey, partition_date=pdate,
+            "dag_run": _DagRunView(state="running", run_id=af_run_id, conf=conf, logical_date=ld, execution_date=ld, dag_id=dag_id, partition_key=pkey, partition_date=pdate,
                                              run_after=_iso(ra), data_interval_start=_iso(ld), data_interval_end=_iso(de), start_date=_iso(started), end_date=None, queued_at=_iso(started), clear_number=0,
                                              run_type=run_type, external_trigger=run_type == "manual"),
             "partition_key": pkey, "outlet_events": _OutletEvents(context), "inlet_events": _InletEvents(context),
@@ -4248,6 +4296,35 @@ def af_paused_by_failures(instance, job_name, limit):
     """max_consecutive_failed_dag_runs: True when the job's last `limit` finished runs all failed."""
     done = instance.get_runs(dg.RunsFilter(job_name=job_name, statuses=[dg.DagsterRunStatus.SUCCESS, dg.DagsterRunStatus.FAILURE, dg.DagsterRunStatus.CANCELED]), limit=limit)
     return len(done) == limit and all(r.status == dg.DagsterRunStatus.FAILURE for r in done)
+
+
+def airflow_interval_sensor(name, job, interval_seconds, start, semantics):
+    """A fixed-interval schedule that is not a cron one (e.g. every 365 days and 6 hours), the way Airflow's DeltaDataIntervalTimetable / DeltaTriggerTimetable fire it: at the
+    boundaries start + n x interval. Each evaluation requests the latest boundary that has passed and no run has been requested for (the run key dedupes), carrying the logical date
+    as run tags: the interval's start for "data_interval" (runs after the interval ends, n >= 1), the boundary itself for "trigger" (n >= 0)."""
+    start_dt = _dt.datetime.fromisoformat(start)
+    if start_dt.tzinfo is None:
+        start_dt = start_dt.replace(tzinfo=_dt.timezone.utc)
+    step = _dt.timedelta(seconds=interval_seconds)
+
+    @dg.sensor(name=name, job=job, minimum_interval_seconds=60)
+    def interval_sensor(context):
+        now = _dt.datetime.now(_dt.timezone.utc)
+        n = int((now - start_dt) // step)
+        if n < (1 if semantics == "data_interval" else 0):
+            return dg.SkipReason(f"the first run is due at {(start_dt + step * (1 if semantics == 'data_interval' else 0)).isoformat()}")
+        boundary = start_dt + step * n
+        if context.cursor == boundary.isoformat():
+            return dg.SkipReason(f"the run for {boundary.isoformat()} was requested")
+        utc = _dt.timezone.utc
+        logical = boundary - step if semantics == "data_interval" else boundary
+        tags = {"airflow/logical_date": logical.astimezone(utc).isoformat(), "airflow/data_interval_end": boundary.astimezone(utc).isoformat(),
+                "airflow/run_after": boundary.astimezone(utc).isoformat(), "airflow/prev_logical_date": (logical - step).astimezone(utc).isoformat(),
+                "airflow/next_logical_date": (logical + step).astimezone(utc).isoformat()}
+        context.update_cursor(boundary.isoformat())
+        return dg.RunRequest(run_key=boundary.isoformat(), tags=tags)
+
+    return interval_sensor
 
 
 def airflow_schedule(name, job, cron, tz, semantics, max_failed=0):
@@ -4581,6 +4658,30 @@ class AirflowFailException(AirflowException):
 
 class AirflowNotFoundException(AirflowException):
     """Raised for a connection (or variable) that is not defined, as Airflow does."""
+
+
+class BashOperator:
+    """A BashOperator built and executed inside a task callable (`BashOperator(task_id=..., bash_command=...).execute(context)`): runs the command with `bash -c` as the operator does.
+    Called directly the command is NOT rendered as a template (Airflow renders only when the scheduler runs the task), so none is here. A non-zero exit raises AirflowException
+    (an exit code in `skip_on_exit_code` raises AirflowSkipException); the return value is the last stdout line."""
+
+    def __init__(self, *, bash_command, task_id=None, env=None, append_env=False, output_encoding="utf-8", skip_on_exit_code=99, cwd=None, **kwargs):
+        self.task_id, self.bash_command, self.env, self.append_env, self.cwd = task_id, bash_command, env, append_env, cwd
+        self.skip_on_exit_code = skip_on_exit_code
+        self.output_encoding = output_encoding
+
+    def execute(self, context=None):
+        full_env = {**os.environ, **{k: str(v) for k, v in self.env.items()}} if self.env and self.append_env else ({k: str(v) for k, v in self.env.items()} if self.env else dict(os.environ))
+        logging.getLogger(__name__).info("$ %s", self.bash_command)
+        proc = subprocess.run(["bash", "-c", self.bash_command], capture_output=True, env=full_env, cwd=self.cwd)
+        out = proc.stdout.decode(self.output_encoding, "replace")
+        skip = [self.skip_on_exit_code] if isinstance(self.skip_on_exit_code, int) else list(self.skip_on_exit_code or [])
+        if proc.returncode in skip:
+            raise AirflowSkipException(f"Bash command returned exit code {proc.returncode}. Skipping.")
+        if proc.returncode != 0:
+            raise AirflowException(f"Bash command failed. The command returned a non-zero exit code {proc.returncode}.")
+        lines = out.splitlines()
+        return lines[-1].rstrip() if lines else None
 
 
 def _conn_env_name(conn_id):
@@ -5069,7 +5170,8 @@ class LoopDecision:
 
 def af_loop_ti(task_id, map_index):
     """The `ti` a loop body's task is handed: its id and (for a mapped task) the item's position, as `ti.map_index`."""
-    return types.SimpleNamespace(task_id=task_id, map_index=-1 if map_index is None else map_index, try_number=1)
+    return types.SimpleNamespace(task_id=task_id, map_index=-1 if map_index is None else map_index, try_number=1,
+                                 id=_uuid_mod.uuid5(_uuid_mod.NAMESPACE_URL, f"airflow-ti/{task_id}/{map_index}"))
 
 
 class _LoopState:
@@ -5629,7 +5731,8 @@ def _render_deep(ctx, v):
 
 def run_operator(op, ctx):
     """Render the operator's template fields (as Airflow does before execute) and run it with the rebuilt task context."""
-    for f in getattr(op, "template_fields", ()) or ():
+    fields = getattr(op, "template_fields", ()) or ()
+    for f in ((fields,) if isinstance(fields, str) else fields):         # `template_fields = ("sql")` is a plain string: Airflow reads it as the one field
         if hasattr(op, f):
             setattr(op, f, _render_deep(ctx, getattr(op, f)))
     op._af_ctx = ctx

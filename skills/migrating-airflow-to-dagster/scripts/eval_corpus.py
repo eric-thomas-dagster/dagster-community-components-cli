@@ -70,6 +70,8 @@ BRANCH_OPS = re.compile(r"Branch|ShortCircuit")
 
 
 def sh(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess:
+    if kw.get("timeout"):                                                     # bounded: the whole process tree is killed at the limit (subprocess.run's timeout can hang on a grandchild holding the pipes)
+        return C.run_group(cmd, **kw)
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 

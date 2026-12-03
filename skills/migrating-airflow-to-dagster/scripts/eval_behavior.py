@@ -61,26 +61,26 @@ def converter_src(work: Path, row: dict[str, Any], conv_dir: Path | None = None,
         if dups:
             irp = out / "ir.deduped.json"
             irp.write_text(json.dumps(deduped))
-        subprocess.run([sys.executable, str(C.HERE / "convert_ir.py"), str(irp), "--out-dir", str(out / "src" / "pkg" / "defs"), "--report", str(rep), "--return-all"],
-                       capture_output=True, text=True, timeout=1800)
+        try:
+            C.run_group([sys.executable, str(C.HERE / "convert_ir.py"), str(irp), "--out-dir", str(out / "src" / "pkg" / "defs"), "--report", str(rep), "--return-all"], timeout=1800)
+        except subprocess.TimeoutExpired:
+            pass                                                              # no report: the DAG's converter route is recorded as no-output
     if not rep.exists():
         return out / "src", None
     return out / "src", json.loads(rep.read_text()).get("dags", {}).get(row["dag_id"])
 
 
+GRACE_S = 30                                                                  # the worker's own SIGALRM fires at `timeout`; the harness kills the tree this much later at the latest
+
+
 def launch(cmd: list[str], env: dict[str, str], timeout: int, log: Path) -> subprocess.Popen:
-    f = open(log, "w")
-    return subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, **env}, start_new_session=True)
+    with open(log, "w") as f:
+        return subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, **env}, start_new_session=True)
 
 
-def wait(p: subprocess.Popen, timeout: int) -> str | None:
-    try:
-        p.wait(timeout=timeout)
-        return None
-    except subprocess.TimeoutExpired:
-        os.killpg(p.pid, 9)
-        p.wait()
-        return f"killed after {timeout}s"
+def wait(p: subprocess.Popen, timeout: float) -> str | None:
+    """One worker, bounded by `timeout` seconds from now (the whole process tree is killed at the limit)."""
+    return C.wait_deadline({"p": p}, time.monotonic() + timeout)["p"]
 
 
 def rewrite_taskmap(project: Path, spec: dict[str, Any], route: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], str | None]:
@@ -156,6 +156,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
         conv = {**conv, "src": Path(conv["src"]).resolve()}
     out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
+    t0m = time.monotonic()
     procs: dict[str, tuple[subprocess.Popen, Path]] = {}
     base_env = {"PYTHONWARNINGS": "ignore"}
     path_with = lambda py: {"PATH": str(Path(py).parent) + os.pathsep + os.environ.get("PATH", "")}      # noqa: E731  # `python`, `uv`, `dbt` of the route's own environment are on the PATH
@@ -191,7 +192,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
             (out_dir / "rewrite.json").unlink(missing_ok=True)
             (out_dir / "rewrite.trace.json").unlink(missing_ok=True)
             procs["rewrite"] = (launch([str(py) if py.exists() else dagster_python, str(PARITY / "run_dagster.py"), str(r / "config.json")], {**base_env, **path_with(str(py) if py.exists() else dagster_python)}, timeout, out_dir / "rewrite.log"), r)
-    killed = {k: wait(p, timeout + 120) for k, (p, _) in procs.items()}
+    killed = C.wait_deadline({k: p for k, (p, _) in procs.items()}, t0m + timeout + GRACE_S)      # ONE deadline for all routes: the DAG's workers run concurrently, so the DAG is bounded by timeout + grace, not by routes x limit
     elapsed = round(time.time() - t0, 1)
     for _, r in procs.values():                                               # the metadata databases are the bulk of the disk and are not evidence; the cwd, data and results stay
         for sub in ("airflow_home", "dagster_home"):

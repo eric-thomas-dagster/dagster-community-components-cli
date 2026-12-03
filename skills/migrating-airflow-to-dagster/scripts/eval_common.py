@@ -15,8 +15,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -166,5 +169,72 @@ def python_for(a: Any, major: str) -> str:
     return (a.venv_2 if major == "2" else a.venv_3)
 
 
+def descendants(pid: int) -> list[int]:
+    """Every live descendant of `pid` (children, grandchildren, ...), whatever session or process group it moved to: found through the parent links of `ps`, not through the group."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    kids: dict[int, list[int]] = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            kids.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found, todo = [], [pid]
+    while todo:
+        for c in kids.get(todo.pop(), []):
+            found.append(c)
+            todo.append(c)
+    return found
+
+
+def kill_tree(p: subprocess.Popen) -> None:
+    """SIGKILL the worker's whole process tree: its process group (the worker was started in its own session) AND every descendant found by parent links (a grandchild that called setsid, as Airflow task runners and
+    DAG-started daemons do, is in another group), then reap the worker. Idempotent. The descendants are listed BEFORE the kill (once the parent is dead they are re-parented and no longer reachable)."""
+    victims = descendants(p.pid)
+    for target in (lambda: os.killpg(p.pid, signal.SIGKILL), *[(lambda v=v: os.kill(v, signal.SIGKILL)) for v in victims]):
+        try:
+            target()
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def wait_deadline(procs: dict[str, subprocess.Popen], deadline: float) -> dict[str, str | None]:
+    """Wait for ALL `procs` against ONE absolute deadline (`time.monotonic()` value): the whole set is bounded by it, not each process by a fresh limit in turn (sequential per-process waits added up to N x limit).
+    A process still running at the deadline has its whole tree killed and is reported as `timeout: ...`; every process's group is swept at the end so no leftover grandchild outlives the call."""
+    res: dict[str, str | None] = {}
+    for k, p in procs.items():
+        try:
+            p.wait(timeout=max(0.0, deadline - time.monotonic()))
+            res[k] = None
+        except subprocess.TimeoutExpired:
+            kill_tree(p)
+            res[k] = "timeout: process tree killed by the harness at the time limit"
+    for p in procs.values():                                                  # a worker that exited normally may have left a background grandchild in its group
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return res
+
+
+def run_group(cmd: list[str], timeout: float, env: dict[str, str] | None = None, cwd: str | None = None) -> subprocess.CompletedProcess:
+    """`subprocess.run(capture_output=True, timeout=...)` that really stops at the limit: the child runs in its own session, output goes to temporary files (no pipe a surviving grandchild can hold open, which made
+    `subprocess.run` block in its post-timeout `communicate()` indefinitely), and on timeout the whole process tree is killed before `subprocess.TimeoutExpired` is raised."""
+    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+        p = subprocess.Popen(cmd, stdout=out, stderr=err, text=True, env=env, cwd=cwd, start_new_session=True)
+        res = wait_deadline({"p": p}, time.monotonic() + timeout)
+        out.seek(0)
+        err.seek(0)
+        o, e = out.read(), err.read()
+    if res["p"]:
+        raise subprocess.TimeoutExpired(cmd, timeout, output=o, stderr=e)
+    return subprocess.CompletedProcess(cmd, p.returncode, o, e)
+
+
 def run_py(cmd: list[str], timeout: int, env: dict[str, str] | None = None, cwd: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env={**os.environ, **(env or {})}, cwd=cwd)
+    return run_group(cmd, timeout, env={**os.environ, **(env or {})}, cwd=cwd)

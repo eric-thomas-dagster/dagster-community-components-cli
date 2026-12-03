@@ -8,7 +8,9 @@ import collections
 import copy
 import json
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -601,3 +603,79 @@ def test_retry_cap_profile_caps_the_converter_routes_wait_but_records_the_declar
     assert r["state"] == "success" and r["assets"]["flaky"]["state"] == "success", r
     pol = r["structure"]["assets"]["flaky"]["retry"]
     assert pol[0]["max_retries"] == 2 and pol[0]["delay_s"] == 300
+
+
+# ---- per-worker timeout: the whole process tree dies at the limit ----
+
+_HANGING_WORKER = '''
+import os, subprocess, sys, time
+pidfile = sys.argv[1]
+same = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])                          # grandchild in the worker's group
+away = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], start_new_session=True)   # grandchild in its own session (escapes killpg)
+open(pidfile, "w").write(f"{same.pid} {away.pid}")
+print("started", flush=True)
+time.sleep(300)
+'''
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:                                                                      # a killed-but-unreaped zombie counts as dead
+        return "Z" not in subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+    except OSError:
+        return True
+
+
+def _wait_pids(pidfile: Path) -> list[int]:
+    for _ in range(100):
+        if pidfile.exists() and len(pidfile.read_text().split()) == 2:
+            return [int(x) for x in pidfile.read_text().split()]
+        time.sleep(0.05)
+    raise AssertionError("worker did not start its grandchildren")
+
+
+def _gone(pids: list[int]) -> bool:
+    for _ in range(100):
+        if not any(_alive(p) for p in pids):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_run_group_timeout_kills_grandchildren(tmp_path):
+    import eval_common as C
+    w = tmp_path / "w.py"
+    w.write_text(_HANGING_WORKER)
+    pf = tmp_path / "pids"
+    t0 = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        C.run_group([sys.executable, str(w), str(pf)], timeout=3)
+    assert time.monotonic() - t0 < 15                                         # subprocess.run would block here on the pipes the grandchildren hold
+    assert _gone(_wait_pids(pf))
+
+
+def test_wait_deadline_is_one_deadline_for_all_workers_and_kills_trees(tmp_path):
+    import eval_behavior as E
+    import eval_common as C
+    w = tmp_path / "w.py"
+    w.write_text(_HANGING_WORKER)
+    procs, pfs = {}, []
+    for i in range(3):
+        pf = tmp_path / f"pids{i}"
+        pfs.append(pf)
+        procs[f"r{i}"] = E.launch([sys.executable, str(w), str(pf)], {}, 3, tmp_path / f"r{i}.log")
+    t0 = time.monotonic()
+    res = C.wait_deadline(procs, t0 + 3)
+    took = time.monotonic() - t0
+    assert took < 10, took                                                    # 3 workers: ~1 limit, not 3 x limit in sequence
+    assert all(v and v.startswith("timeout") for v in res.values())
+    assert _gone([p for pf in pfs for p in _wait_pids(pf)])
+
+
+def test_wait_returns_none_for_a_worker_that_finishes(tmp_path):
+    import eval_behavior as E
+    p = E.launch([sys.executable, "-c", "print(1)"], {}, 5, tmp_path / "l.log")
+    assert E.wait(p, 20) is None

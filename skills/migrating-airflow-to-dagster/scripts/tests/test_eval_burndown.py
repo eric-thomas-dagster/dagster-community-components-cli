@@ -59,7 +59,7 @@ def test_the_converter_is_given_the_ir_of_the_file_airflow_runs(tmp_path, monkey
         seen["ir"] = json.loads(irp.read_text())
         rep = Path(cmd[cmd.index("--report") + 1])
         rep.write_text(json.dumps({"dags": {"top": {"status": "converted"}}}))
-    monkeypatch.setattr(EB.subprocess, "run", fake_run)
+    monkeypatch.setattr(EB.C, "run_group", fake_run)
     row = {"key": "r::top", "repo": "r", "airflow": "3", "dag_id": "top"}
     src, rep = EB.converter_src(tmp_path, row, tmp_path / "conv", manifest)
     assert [d["file"] for d in seen["ir"]["dags"]] == ["exercises/top.py", "other.py"]

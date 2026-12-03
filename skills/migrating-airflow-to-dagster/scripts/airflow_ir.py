@@ -43,6 +43,11 @@ def _jsonable(v: Any, depth: int = 0) -> Any:
         return [_jsonable(x, depth + 1) for x in v]
     if isinstance(v, dict):
         return {str(k): _jsonable(x, depth + 1) for k, x in v.items()}
+    if type(v).__name__ == "ParamsDict":                       # an operator's `params=`: a mapping of resolved values (the Param objects' defaults), not an opaque object
+        try:
+            return {str(k): _jsonable(x, depth + 1) for k, x in v.dump().items()}
+        except Exception:                                     # noqa: BLE001  a value that fails validation: keep the repr below
+            pass
     import datetime as _d
     import enum as _e
     if type(v).__name__ == "ArgNotSet":
@@ -57,7 +62,7 @@ def _jsonable(v: Any, depth: int = 0) -> Any:
     if name == "LiteralValue":                               # airflow.sdk.literal(): the string is not rendered as a template
         return "{% raw %}" + str(getattr(v, "value", "")) + "{% endraw %}"
     if name == "DagParam":                                    # `dag.param("x")` / a DAG param used as an argument: Airflow resolves it like `{{ params.x }}`
-        return "{{ params." + str(getattr(v, "_name", None) or getattr(v, "name", "")) + " }}"
+        return "{#dag_param#}{{ params." + str(getattr(v, "_name", None) or getattr(v, "name", "")) + " }}"      # the comment marks a resolved DagParam (a native value in Airflow), not a template the user wrote (a string)
     if name in ("Dataset", "Asset") and hasattr(v, "extra") and (hasattr(v, "uri") or hasattr(v, "name")):      # an Airflow Dataset/Asset passed to a callable: rebuilt as the converted runtime's small plain class
         return {"asset_obj": {"cls": name, "name": getattr(v, "name", None) if name == "Asset" else None, "uri": getattr(v, "uri", None), "extra": _jsonable(getattr(v, "extra", None), depth + 1)}}
     if name == "ObjectStoragePath":                           # str() is the full URI (`scheme://conn_id@bucket/key`); the converter rebuilds it with a pathlib / UPath shim
@@ -368,7 +373,7 @@ def _class_info(cls: type) -> dict[str, Any] | None:
     mro = [c.__name__ for c in cls.__mro__[1:] if c is not object]          # the base classes, nearest first: a subclass that adds no behaviour is the stock operator it extends
     try:
         return {"name": cls.__name__, "module": cls.__module__, "file": inspect.getsourcefile(cls), "source": textwrap.dedent(inspect.getsource(cls)),
-                "template_fields": sorted(getattr(cls, "template_fields", ()) or ()), "mro": mro}
+                "template_fields": sorted(getattr(cls, "template_fields", ()) or ()) if not isinstance(getattr(cls, "template_fields", ()), str) else [cls.template_fields], "mro": mro}
     except (OSError, TypeError) as e:
         return {"name": cls.__name__, "module": cls.__module__, "source_error": repr(e)[:120], "mro": mro}
 

@@ -408,7 +408,7 @@ def test_ir_records_mapped_custom_operator_class_partial_arguments_dag_param_and
     assert out.exists(), r.stderr[-800:]
     ts = {t["task_id"]: t for t in next(x for x in json.loads(out.read_text())["dags"] if x["dag_id"] == "ir_ops")["tasks"]}
     assert ts["m"]["operator_class"]["name"] == "MyOp" and ts["m"]["is_mapped"] and ts["m"]["args"] == {"n": 5}
-    assert ts["p"]["args"]["url"] == "{{ params.u }}" and ts["p"]["args"]["root"] == {"object_storage_path": "file:///tmp/x/y"}
+    assert ts["p"]["args"]["url"] == "{#dag_param#}{{ params.u }}" and ts["p"]["args"]["root"] == {"object_storage_path": "file:///tmp/x/y"}
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(out), "--out-dir", str(tmp_path / "pkg" / "defs"), "--report", str(tmp_path / "r.json")], check=True, capture_output=True)
     rep = json.loads((tmp_path / "r.json").read_text())["dags"]["ir_ops"]
     assert rep["status"] == "converted" and not [c for c in rep["caveats"] if c["kind"] == "stub"], rep["caveats"]
