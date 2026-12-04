@@ -14,8 +14,10 @@ schedule, retries, pools, dependencies, job. Writes `<work>/<run>-private/behavi
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,6 +35,91 @@ import behavior_compare as B  # noqa: E402
 from harness_cfg import conn_uri, load_profile, safe_module, sandbox_cfg, trace_cfg  # noqa: E402,F401
 
 PARITY = C.HERE / "parity"
+
+REQ_TIMEOUT_S = 600                                                           # one requirement-set install
+MODULE_ALIASES = {"pymongo": ["pymongo", "bson"], "psycopg2-binary": ["psycopg2"], "pyyaml": ["yaml"], "pillow": ["PIL"], "scikit-learn": ["sklearn"], "beautifulsoup4": ["bs4"], "python-dateutil": ["dateutil"]}
+_NAME = re.compile(r"[<>=!~;\[ ]")
+
+
+def req_name(r: str) -> str:
+    return _NAME.split(r.strip(), maxsplit=1)[0].lower().replace("_", "-")
+
+
+def requirement_lines(src: Path, rep: dict[str, Any] | None = None) -> list[str]:
+    """The converted project's requirements: its `converted_requirements.txt` (in `pkg/` beside `defs/`, or next to `src/`), narrowed to this DAG's own `requirements` when the report lists them."""
+    for f in (Path(src) / "pkg" / "converted_requirements.txt", Path(src) / "converted_requirements.txt"):
+        if f.exists():
+            lines = sorted({x.strip() for x in f.read_text().splitlines() if x.strip() and not x.strip().startswith("#")})
+            own = {req_name(r) for r in (rep or {}).get("requirements") or []}
+            return [x for x in lines if req_name(x) in own] or lines if own else lines
+    return []
+
+
+def overlay_root() -> Path:
+    return Path(os.environ.get("EVAL_REQ_OVERLAY_DIR") or Path.home() / ".cache" / "airflow-eval" / "overlays")
+
+
+PROBE = """import sys
+from importlib.metadata import version, PackageNotFoundError
+from packaging.requirements import Requirement
+bad = []
+for r in sys.argv[1:]:
+    q = Requirement(r)
+    try:
+        ok = q.specifier.contains(version(q.name), prereleases=True)
+    except PackageNotFoundError:
+        ok = False
+    if not ok:
+        bad.append(r)
+sys.exit(1 if bad else 0)
+"""
+
+
+def install_requirements(dagster_python: str, reqs: list[str], timeout: float = REQ_TIMEOUT_S, offline: bool | None = None, root: Path | None = None) -> dict[str, Any]:
+    """Make a converted project's requirements importable by `dagster_python` WITHOUT touching its (shared) environment: they are installed with `--target` into an overlay directory, cached per requirement set, whose
+    `site/` the caller puts on PYTHONPATH. Returns {"status": none|satisfied|cached|installed|offline|failed|timeout, "requirements", "overlay" (a path or None), "detail"}; never raises. A failure is an environment note."""
+    out: dict[str, Any] = {"status": "none", "requirements": list(reqs), "overlay": None, "detail": ""}
+    if not reqs:
+        return out
+    offline = os.environ.get("EVAL_OFFLINE", "") not in ("", "0") if offline is None else offline
+    key = hashlib.sha256(("\n".join(sorted(reqs)) + "|" + str(dagster_python)).encode()).hexdigest()[:16]
+    ov = (root or overlay_root()) / key
+    try:
+        if C.run_group([dagster_python, "-c", PROBE, *reqs], 120).returncode == 0:
+            return {**out, "status": "satisfied", "detail": "already installed in the Dagster environment"}
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    if (ov / ".ok").exists():
+        return {**out, "status": "cached", "overlay": str(ov)}
+    if offline:
+        return {**out, "status": "offline", "detail": "offline (EVAL_OFFLINE): requirements not installed"}
+    ov.mkdir(parents=True, exist_ok=True)
+    rf = ov / "requirements.txt"
+    rf.write_text("\n".join(reqs) + "\n")
+    uv = shutil.which("uv")
+    cmd = [uv, "pip", "install", "--python", str(dagster_python), "--target", str(ov / "site"), "-r", str(rf)] if uv else [str(dagster_python), "-m", "pip", "install", "--target", str(ov / "site"), "-r", str(rf)]
+    try:
+        r = C.run_group(cmd, timeout)
+    except subprocess.TimeoutExpired:
+        return {**out, "status": "timeout", "detail": f"install exceeded {timeout:.0f}s"}
+    except OSError as e:
+        return {**out, "status": "failed", "detail": f"{type(e).__name__}: {e}"}
+    if r.returncode != 0:
+        shutil.rmtree(ov / "site", ignore_errors=True)
+        return {**out, "status": "failed", "detail": (r.stderr or r.stdout).strip()[-600:]}
+    (ov / ".ok").write_text("\n".join(reqs) + "\n")
+    return {**out, "status": "installed", "overlay": str(ov)}
+
+
+def missing_module(text: str, reqs: list[str]) -> str | None:
+    """The requirement whose module the route's error says is missing (`No module named 'x'`), if any."""
+    for m in re.findall(r"No module named '([\w.]+)'", text):
+        top = m.split(".")[0].lower()
+        for r in reqs:
+            n = req_name(r)
+            if top in {n, n.replace("-", "_")} or top in {x.lower() for x in MODULE_ALIASES.get(n, [])}:
+                return r
+    return None
 
 
 def fresh(path: Path) -> Path:
@@ -169,18 +256,20 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
         procs[label] = (launch([af_py, "-W", "ignore", str(PARITY / "run_airflow.py"), str(r / "config.json")], {**base_env, **path_with(af_py)}, timeout, out_dir / f"{label}.log"), r)
     rep = (conv or {}).get("report")
     notes: dict[str, str] = {}
+    env_req: dict[str, Any] = {"status": "none", "requirements": [], "overlay": None, "detail": ""}
     if "converter" in routes:
         if deferred:
             notes["converter"] = "no-output: the converter deferred this DAG"
         elif conv is None or rep is None or rep.get("status") != "converted":
             notes["converter"] = "no-output: the converter produced nothing for this DAG"
         else:
+            env_req = install_requirements(dagster_python, requirement_lines(conv["src"], rep))
             r = fresh(sb / "converter")
             cfg = {"kind": "converter", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([conv["src"] / "pkg" / "defs" / f"{safe_module(dag_id)}.py", root]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / "converter.json"), "timeout_s": timeout, "converter": {"src": str(conv["src"]), "pkg": "pkg"}}
             (r / "config.json").write_text(json.dumps(cfg))
             (out_dir / "converter.json").unlink(missing_ok=True)
             (out_dir / "converter.trace.json").unlink(missing_ok=True)
-            procs["converter"] = (launch([dagster_python, str(PARITY / "run_dagster.py"), str(r / "config.json")], {**base_env, **path_with(dagster_python), "PYTHONPATH": os.pathsep.join([str(conv["src"]), str(root)])}, timeout, out_dir / "converter.log"), r)
+            procs["converter"] = (launch([dagster_python, str(PARITY / "run_dagster.py"), str(r / "config.json")], {**base_env, **path_with(dagster_python), "PYTHONPATH": os.pathsep.join([str(conv["src"]), str(root)] + ([str(Path(env_req["overlay"]) / "site")] if env_req["overlay"] else []))}, timeout, out_dir / "converter.log"), r)
     if "rewrite" in routes:
         if not (project / "src").exists():
             notes["rewrite"] = "no-output: the worker produced no project"
@@ -199,7 +288,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
             if "sandboxes" in r.parts and (r / sub).exists():
                 shutil.rmtree(r / sub, ignore_errors=True)
 
-    return assess(out_dir, spec, dag_id, rep, project, routes, notes, killed, elapsed, extra_runs)
+    return assess(out_dir, spec, dag_id, rep, project, routes, notes, killed, elapsed, extra_runs, environment=env_req if env_req["requirements"] else None)
 
 
 
@@ -215,7 +304,7 @@ def process_output_error(text: str) -> str:
 
 
 def assess(out_dir: Path, spec: dict[str, Any], dag_id: str, rep: dict[str, Any] | None, project: Path, routes: list[str], notes: dict[str, str], killed: dict[str, str | None], elapsed: float | None,
-           extra_runs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+           extra_runs: list[dict[str, Any]] | None = None, environment: dict[str, Any] | None = None) -> dict[str, Any]:
     """The comparison of one DAG's finished executions: reads the raw results in `out_dir` (airflow1/2.json, <route>.json, their `.trace.json` and `.log` files) and writes `behavior.json`. Split from `execute` so a
     comparison rule can be re-applied to recorded runs without running anything again (`recompare`)."""
     trace_stats: dict[str, Any] = {}
@@ -246,6 +335,8 @@ def assess(out_dir: Path, spec: dict[str, Any], dag_id: str, rep: dict[str, Any]
             if raw:
                 (out_dir / f"{label}.json").write_text(json.dumps({**raw, "stdout_lines": a_["stdout_lines"]}, indent=1, default=str))
     result: dict[str, Any] = {"dag_id": dag_id, "airflow": a1.get("airflow_version"), "seconds": elapsed, "routes": {}, "trace_stats": trace_stats}
+    if environment:
+        result["environment"] = {"converter_requirements": environment}          # what was installed (or why not) for the converted project: a missing package is an environment note, not a converter failure
     if rep is not None:
         result["converter_caveats"] = rep.get("caveats") or []                 # the converter's own caveats for this DAG (kind, task, reason): the report's strict-but-caveated group and the snapshot's caveat text read them
     for route in routes:
@@ -262,6 +353,12 @@ def assess(out_dir: Path, spec: dict[str, Any], dag_id: str, rep: dict[str, Any]
         else:
             tm, hdr = rewrite_taskmap(project, spec, r)
             r.setdefault("notes", []).append(f"header accounting read from {hdr}")
+        if route == "converter" and environment and environment.get("status") in ("failed", "timeout", "offline"):
+            miss = missing_module(str(r.get("error")) + "\n" + "\n".join(map(str, r.get("errors") or [])), environment.get("requirements") or [])
+            if miss:
+                why = f"environment: requirement {miss} could not be installed into the Dagster environment ({environment['status']}: {environment.get('detail', '')[:200]})"
+                result["routes"][route] = {"rollup": {"verdict": "not-comparable", "why": why}, "dimensions": {}, "environment_note": why}
+                continue
         if "left no result" in str(r.get("error")) and not r.get("assets"):
             result["routes"][route] = {"rollup": {"verdict": "not-comparable", "why": "harness: " + r["error"]}, "dimensions": {}}
             continue
