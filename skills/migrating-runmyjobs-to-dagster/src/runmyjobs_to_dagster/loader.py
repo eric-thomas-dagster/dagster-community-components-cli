@@ -29,6 +29,7 @@ def load_model(path: str | Path) -> Model:
     for p in data.get("process_definitions", []):
         p = dict(p)
         p["parameters"] = _params(p.get("parameters"))
+        p["run_window_exclude_dates"] = [str(d) for d in p.get("run_window_exclude_dates") or []]    # YAML reads 2026-12-25 as a date
         m.processes[p["name"]] = ProcessDef(**p)
 
     for c in data.get("chains", []):
@@ -43,13 +44,15 @@ def load_model(path: str | Path) -> Model:
         m.chains[c["name"]] = Chain(
             name=c["name"], application=c.get("application", ""),
             description=c.get("description", ""), steps=steps,
-            precondition=c.get("precondition"), run_window=c.get("run_window", ""), parameters=_params(c.get("parameters")),
+            precondition=c.get("precondition"), run_window=c.get("run_window", ""),
+            run_window_exclude_dates=[str(d) for d in c.get("run_window_exclude_dates") or []], parameters=_params(c.get("parameters")),
             inline=bool(c.get("inline", False)), notes=list(c.get("notes") or []),
         )
 
     for s in data.get("schedules", []):
         m.schedules.append(Schedule(**s))
 
+    m.unparsed = {str(k): [str(x) for x in (v or [])] for k, v in (data.get("unparsed_objects") or {}).items()}
     m.events = {str(k): str(v or "") for k, v in (data.get("events") or {}).items()}
     for fe in data.get("file_events", []):
         try:
@@ -69,6 +72,13 @@ def _validate(m: Model) -> None:
     for owner, w in [(f"process {p.name!r}", p.run_window) for p in m.processes.values()] + [(f"chain {c.name!r}", c.run_window) for c in m.chains.values()]:
         if w and not re.match(RUN_WINDOW_RE, w):
             errors.append(f"{owner}: run_window {w!r} must look like '22:00-23:59 America/New_York mon,tue'")
+    for owner, w, dates in ([(f"process {p.name!r}", p.run_window, p.run_window_exclude_dates) for p in m.processes.values()]
+                            + [(f"chain {c.name!r}", c.run_window, c.run_window_exclude_dates) for c in m.chains.values()]):
+        bad = [d for d in dates if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(d))]
+        if bad:
+            errors.append(f"{owner}: run_window_exclude_dates must be ISO dates YYYY-MM-DD, got {bad}")
+        if dates and not w:
+            errors.append(f"{owner}: run_window_exclude_dates needs a run_window (use '00:00-24:00 <tz>' for a whole-day calendar); the component ignores the dates otherwise")
     for p in m.processes.values():
         if any((not isinstance(c, int)) or c < 0 or c > 255 for c in p.success_exit_codes):
             errors.append(f"process {p.name!r}: success_exit_codes must be integers 0-255")

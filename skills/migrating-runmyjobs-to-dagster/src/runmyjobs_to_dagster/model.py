@@ -36,6 +36,7 @@ class ProcessDef:
     extraction_notes: list[str] = field(default_factory=list)  # attributes seen by an extractor but not converted
     success_exit_codes: list[int] = field(default_factory=list)  # extra exit codes counted as success (RunMyJobs return-code mapping to Completed)
     run_window: str = ""           # "HH:MM-HH:MM tz [day,day]": outside it the run is skipped, not failed (a RunMyJobs time window)
+    run_window_exclude_dates: list[str] = field(default_factory=list)   # ISO dates (YYYY-MM-DD) on which the window is closed (holidays, blackout days); needs run_window
 
 
 @dataclass
@@ -67,6 +68,7 @@ class Chain:
     inline: bool = False           # defined inside a call of another chain (a System_Internal_Chain wrapper): it only runs as part of that chain
     notes: list[str] = field(default_factory=list)   # attributes of the chain the extractor saw but did not convert
     run_window: str = ""            # "HH:MM-HH:MM tz [day,day]", from a time window the extractor could resolve or the hand-written model
+    run_window_exclude_dates: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -109,6 +111,7 @@ class Model:
     queues: dict[str, Queue] = field(default_factory=dict)
     file_events: list[FileEvent] = field(default_factory=list)
     events: dict[str, str] = field(default_factory=dict)         # RunMyJobs event definitions in the export: name -> description
+    unparsed: dict[str, list[str]] = field(default_factory=dict)  # object types present in the export that no extractor reads: type -> object names (each becomes a manifest unit)
 
 
 RUN_WINDOW_RE = r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}( [A-Za-z_]+/[A-Za-z_]+| UTC)?( (mon|tue|wed|thu|fri|sat|sun)(,(mon|tue|wed|thu|fri|sat|sun))*)?$"

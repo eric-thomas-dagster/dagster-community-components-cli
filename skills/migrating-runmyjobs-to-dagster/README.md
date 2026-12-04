@@ -32,7 +32,7 @@ uv run runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-pro
 - `src/runmyjobs_to_dagster/`: the converter (`convert.py`, `extract_*.py`, `validate.py`, `manifest.py`, `cli.py`) and `rewrite/` (`spec.py` analyze, `prompt.py`, `accept.py` gates, `equivalence.py`, `introspect.py`)
 - `reference/`: `mapping.md`, `dagster-targets.md`, `component-coverage.md` (per construct: component, Python or stub, with the registry component that could take it), `component-wishlist.md`, `rewrite-route.md`
 - `examples/rewrite/`: specs, prompts, gate results, converter output and rewritten project per fixture set
-- `tests/`: `uv run --extra dev pytest` (needs `dg` in the environment for the `accept` tests, which take about 90 s). 77 tests. `MIGRATION.md` ends its table with a per-chain component-coverage table (the same numbers are in the manifest as `coverage`).
+- `tests/`: `uv run --extra dev pytest` (needs `dg` in the environment for the `accept` tests, which take about 90 s). 85 tests, run against registry 0.10.206. `MIGRATION.md` ends its table with a per-chain component-coverage table (the same numbers are in the manifest as `coverage`).
 
 ## Mapping
 
@@ -41,9 +41,11 @@ uv run runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-pro
 | Process definition (OS) | `ShellCommandAssetComponent` (or an asset running the command) |
 | Process definition (SQL) | `SqlAssetComponent` with `connection_env` (or an asset running the SQL via SQLAlchemy) |
 | SAP_AbapRun, SAP_BW_ProcessChain | `SapJobTriggerAssetComponent` (components output; python output keeps a loud stub) |
-| System_Mail_Send | `EmailSendAssetComponent` (fixed recipient) or a generated SMTP step |
+| System_Mail_Send | `EmailSendAssetComponent` (a caller-supplied recipient or subject: `to_env_var` / `subject_env_var` or run config); a generated SMTP step for python output or a run-time body |
 | Process definition (RedwoodScript) | Loud stub asset (fails with `RMJ-CAVEAT`), source preserved; flagged for review |
 | Chain, steps and calls | Assets with `deps` between steps (calls in a step are parallel) and one job per chain |
+| Time window / calendar (hand-written in the model) | `run_window` plus `run_window_exclude_dates` on the component (skip, not fail) |
+| Object types the extractor does not read (TimeWindow, AlertSource, Library, ...) | a pending `unparsed_object` unit in the manifest (never dropped silently) |
 | Submit frame | `CronScheduleComponent` per element, with time zone and `end_date` (python output: `ScheduleDefinition`, end date listed as a caveat) |
 | Queue | Pool on each asset |
 | Chain parameter with no value in the export | python output: run config field on the asset (blank keeps the default); components output: noted only |

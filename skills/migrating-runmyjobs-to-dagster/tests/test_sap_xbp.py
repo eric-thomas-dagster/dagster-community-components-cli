@@ -25,6 +25,7 @@ def _converted_sap_component():
     cls = dcc._load_real_class("SapJobTriggerAssetComponent")
     allowed = set(cls.model_fields)
     attrs = {k: v for k, v in attrs.items() if k in allowed}
+    assert attrs.pop("dry_run") == "{{ env.RMJ_DRY_RUN == '1' }}"      # Dagster resolves this template at load time; here the component is built directly, so: false
     attrs.update(poll_interval_seconds=0.001, timeout_seconds=1)
     return cls(**attrs), sys.modules[cls.__module__], attrs
 

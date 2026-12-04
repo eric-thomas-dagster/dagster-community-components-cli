@@ -5,6 +5,7 @@ import pytest
 from runmyjobs_to_dagster.convert import CONVERTED, REVIEW, UNMAPPED, convert, render_report
 from runmyjobs_to_dagster.cron import element_to_cron
 from runmyjobs_to_dagster.loader import ModelError, load_model
+from runmyjobs_to_dagster.model import Call, Chain, Model, Param, ProcessDef, Step
 
 SAMPLE = Path(__file__).parent.parent / "src/runmyjobs_to_dagster/samples/sample_model.yaml"
 
@@ -148,7 +149,8 @@ def test_redwoodscript_stub_is_loud_and_counted_in_the_report():
 def test_components_output_uses_registry_components():
     result = convert(load_model(SAMPLE), output="components", pkg="demo")
     yaml_text = "\n".join(v for k, v in result.files.items() if k.endswith("defs.yaml"))
-    assert ".components.RmjShellCommandAssetComponent" in yaml_text            # a subclass of the registry shell component (dry-run mode)
+    assert "type: dagster_community_components.ShellCommandAssetComponent" in yaml_text   # the registry component itself, no project subclass
+    assert "Rmj" not in yaml_text and "dry_run: \"{{ env.RMJ_DRY_RUN == '1' }}\"" in yaml_text
     assert "dagster_community_components.CronScheduleComponent" in yaml_text
     assert 'pool: "batch_queue"' in yaml_text and "retry_policy_max_retries" in yaml_text
     assert "rmj_caveat(" in result.code                                  # stubs stay Python so they can fail loudly
@@ -183,17 +185,15 @@ def test_dry_run_renders_and_does_not_execute(tmp_path, monkeypatch):
     assert marker.exists()
 
 
-def test_components_project_has_dry_run_subclasses_and_registers_them(tmp_path):
-    from runmyjobs_to_dagster.convert import write_project
+def test_components_project_uses_registry_components_directly_with_a_dry_run_switch(tmp_path):
+    from runmyjobs_to_dagster.convert import MIN_REGISTRY, write_project
     result = convert(load_model(SAMPLE), output="components", pkg="demo")
     write_project(result, tmp_path / "out", "demo")
-    comps = (tmp_path / "out/src/demo/components.py").read_text()
-    assert "class RmjShellCommandAssetComponent" in comps and "class RmjSqlAssetComponent" in comps
-    assert "_load_real_class" in comps and "RMJ_DRY_RUN" in comps
-    assert 'registry_modules = ["demo.components"]' in (tmp_path / "out/pyproject.toml").read_text()
+    assert not (tmp_path / "out/src/demo/components.py").exists()                 # the Rmj* dry-run subclasses are gone (registry dry_run field)
+    toml = (tmp_path / "out/pyproject.toml").read_text()
+    assert "registry_modules" not in toml and f"dagster-community-components>={MIN_REGISTRY}" in toml
     yaml_text = "\n".join(v for k, v in result.files.items() if k.endswith("defs.yaml"))
-    assert "type: demo.components.RmjShellCommandAssetComponent" in yaml_text
-    assert "type: dagster_community_components.ShellCommandAssetComponent" not in yaml_text
+    assert "type: dagster_community_components.ShellCommandAssetComponent" in yaml_text and "components.Rmj" not in yaml_text
 
 
 def test_datamodel_objects_extract_and_convert(tmp_path):
@@ -316,7 +316,7 @@ def _doc(result, group):
 def test_linear_chain_becomes_one_task_chain_component():
     r = convert(load_model(LINEAR), output="components")
     doc = _doc(r, "fin_nightly")
-    assert "RmjTaskChainAssetComponent" in doc and doc.count("type: ") == 3          # the chain, its schedule and its file event sensor
+    assert "dagster_community_components.TaskChainAssetComponent" in doc and doc.count("type: ") == 3          # the chain, its schedule and its file event sensor
     assert '"success_exit_codes": [3]' in doc and "run_window" in doc and "pool: \"batch_queue\"" in doc
     assert "timeout_seconds: 900" in doc and "retry_policy_max_retries: 1" in doc    # step timeouts summed; Maximum Starts 2 -> 1 retry
     chain = next(i for i in r.items if i.kind == "chain" and i.source == "FIN_NIGHTLY")
@@ -330,7 +330,7 @@ def test_chain_with_differing_retries_stays_separate_assets():
     chain = next(i for i in r.items if i.kind == "chain" and i.source == "FIN_MIXED_RETRY")
     assert any("different retry counts" in n for n in chain.notes)
     doc = _doc(r, "fin_mixed_retry")
-    assert "RmjSqlAssetComponent" in doc and 'pool: "batch_queue"' in doc and "timeout_seconds: 120" in doc     # the SQL component takes pool/retry/timeout
+    assert "dagster_community_components.SqlAssetComponent" in doc and 'pool: "batch_queue"' in doc and "timeout_seconds: 120" in doc     # the SQL component takes pool/retry/timeout
     assert "run_window" in doc
 
 
@@ -549,9 +549,12 @@ def test_sap_is_a_loud_stub_mail_is_a_real_step_and_sleep_is_a_real_wait():
     assert "SapRFCResourceComponent" in r.files["defs/integrations/defs.yaml"]
     py = convert(load_car(CAR_P2P)[0], output="python")
     assert any(i.caveat == "stub" and "SAP" in " ".join(i.notes) and "RSUSR000" in " ".join(i.notes) for i in py.items)     # python output keeps the loud stub
-    mail = next(i for i in r.items if i.kind == "process_definition" and "System_Mail_Send" in i.source and "F&R Data Incomplete" in r.code)
-    assert "run_mail(context" in r.code and "F&R Data Incomplete" in r.code and "SMTP_HOST" in " ".join(n for i in r.items for n in i.notes)
+    mail_yaml = next(d for v in r.files.values() for d in v.split("\n---\n") if "EmailSendAssetComponent" in d and "F&R Data Incomplete" in d)
+    assert 'to_env_var: "RMJ_MAIL_' in mail_yaml and "\n  to:" not in mail_yaml                 # the caller supplied the recipient: env var or run config, no run_mail step
+    assert "run_mail(" not in r.code and "SMTP_HOST" in " ".join(n for i in r.items for n in i.notes)
+    assert any("run config ops." in n for i in r.items for n in i.notes if "System_Mail_Send" in i.source)
     assert not any("System_Mail_Send" in i.source and i.caveat == "stub" for i in r.items)
+    assert "run_mail(context" in py.code and "F&R Data Incomplete" in py.code                      # python output keeps the generated step
     assert "sleep" in "".join(r.files.values()) and 'RMJ_PARAM_MILLISECONDS' in "".join(r.files.values())
 
 
@@ -676,7 +679,7 @@ def test_mail_with_a_fixed_recipient_becomes_the_email_component_and_without_one
                     c.param_refs.pop("To", None)
     r = convert(model, output="components")
     text = "\n".join(v for k, v in r.files.items() if k.endswith("defs.yaml"))
-    assert "RmjEmailSendAssetComponent" in text and "ops@example.com" in text and "data@example.com" in text and "SMTPResourceComponent" in text
+    assert "EmailSendAssetComponent" in text and "to_env_var" not in text and "ops@example.com" in text and "data@example.com" in text and "SMTPResourceComponent" in text
     assert "run_mail(" not in r.code
 
 
@@ -695,3 +698,128 @@ def test_manifest_keeps_the_questions_so_the_report_command_reproduces_them():
     from runmyjobs_to_dagster.extract_car import load_car
     m = mf.build_manifest(convert(load_car(CAR_P2P)[0], output="components"))
     assert "## Needs your input" in mf.render_report(m)
+
+
+# ---- registry 0.10.206 adoption: run on Dagster, not only read -------------------------------------------------------------------------
+
+def _run_in_project(project, script, env=None):
+    """Load a generated project with dagster in a subprocess (this interpreter) and run `script`, which sees `defs`; returns stdout."""
+    import os, subprocess, sys
+    pre = ("import warnings, sys; warnings.filterwarnings('ignore'); sys.path.insert(0, 'src')\n"
+           "from pathlib import Path\nimport dagster as dg\n"
+           "pkg = next(p for p in Path('src').iterdir() if (p / 'defs').is_dir())\n"
+           "defs = dg.load_from_defs_folder(path_within_project=pkg)\njob = defs.get_implicit_global_asset_job_def()\n")
+    e = {k: v for k, v in os.environ.items() if k != "RMJ_DRY_RUN"}
+    e.update(env or {})
+    r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True, env=e)
+    assert r.returncode == 0, r.stderr[-1500:]
+    return "\n".join(ln for ln in r.stdout.splitlines() if ln.startswith("OUT "))
+
+
+def _project(tmp_path, model, pkg="demo"):
+    from runmyjobs_to_dagster.convert import write_project
+    write_project(convert(model, output="components", pkg=pkg), tmp_path / "out", pkg)
+    return tmp_path / "out"
+
+
+def test_dry_run_switch_is_the_registry_field_and_toggles_with_the_environment(tmp_path):
+    m = Model()
+    m.processes["Q"] = ProcessDef(name="Q", type="sql", command="select 1", connection="nope")
+    proj = _project(tmp_path, m)
+    script = "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n"
+    assert _run_in_project(proj, script, {"RMJ_DRY_RUN": "1"}) == "OUT True"        # rendered, not executed: no connection needed
+    assert _run_in_project(proj, script) == "OUT False"                               # unset: the SQL really runs and fails on the missing RMJ_CONN_NOPE
+
+
+def test_excluded_dates_skip_instead_of_failing_and_other_dates_run(tmp_path):
+    import datetime
+    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    ma, mb = tmp_path / "a", tmp_path / "b"
+    m = Model()
+    m.processes["A"] = ProcessDef(name="A", type="os", command=f"touch {ma}", run_window="00:00-24:00 UTC", run_window_exclude_dates=[today])
+    m.processes["B"] = ProcessDef(name="B", type="os", command=f"touch {mb}", run_window="00:00-24:00 UTC", run_window_exclude_dates=["2000-01-01"])
+    proj = _project(tmp_path, m)
+    assert "run_window_exclude_dates" in "".join(p.read_text() for p in proj.rglob("defs.yaml"))
+    assert _run_in_project(proj, "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n") == "OUT True"
+    assert not ma.exists() and mb.exists()
+
+
+def test_task_chain_takes_the_excluded_dates_and_loader_validates_them(tmp_path):
+    import datetime
+    from runmyjobs_to_dagster.loader import ModelError
+    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    mk = tmp_path / "step"
+    m = Model()
+    m.processes["S"] = ProcessDef(name="S", type="os", command=f"touch {mk}")
+    m.chains["CH"] = Chain(name="CH", run_window="00:00-24:00 UTC", run_window_exclude_dates=[today], steps=[Step(name="s", calls=[Call(name="c", process="S")])])
+    proj = _project(tmp_path, m)
+    assert "TaskChainAssetComponent" in "".join(p.read_text() for p in proj.rglob("defs.yaml"))
+    assert _run_in_project(proj, "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n") == "OUT True"
+    assert not mk.exists()
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("process_definitions:\n  - {name: P, type: os, command: x, run_window_exclude_dates: ['25/12/2026']}\n"
+                   "  - {name: Q, type: os, command: x, run_window_exclude_dates: [2026-12-25]}\n")
+    with pytest.raises(ModelError) as e:
+        load_model(bad)
+    assert "ISO dates" in str(e.value) and "needs a run_window" in str(e.value)
+
+
+def test_runtime_mail_recipient_resolves_from_run_config_or_env_and_fails_loudly_with_neither(tmp_path):
+    m = Model()
+    m.processes["System_Mail_Send"] = ProcessDef(name="System_Mail_Send", type="mail")
+    m.chains["CH"] = Chain(name="CH", parameters=[Param("To")], steps=[Step(name="s", calls=[
+        Call(name="note", process="System_Mail_Send", param_refs={"To": "To"}, params={"Subject": "done", "Text": "ok"})])])
+    proj = _project(tmp_path, m)
+    text = "".join(p.read_text() for p in proj.rglob("defs.yaml"))
+    assert 'to_env_var: "RMJ_MAIL_CH__NOTE_TO"'.replace("CH__NOTE", "CH_NOTE") in text and "run_mail" not in "".join(p.read_text() for p in proj.rglob("*.py") if p.name != "runtime.py")
+    script = ("k = dg.AssetKey('ch__note')\n"
+              "def go(**kw):\n    return job.execute_in_process(asset_selection=[k], raise_on_error=False, **kw).success\n"
+              "print('OUT', go(), go(run_config={'ops': {k.to_python_identifier(): {'config': {'to': ['a@x.com']}}}}))\n")
+    assert _run_in_project(proj, script, {"RMJ_DRY_RUN": "1"}) == "OUT False True"          # neither: clear failure; run config: sends (dry run)
+    assert _run_in_project(proj, script.replace("print('OUT', go(), ", "print('OUT', "), {"RMJ_DRY_RUN": "1", "RMJ_MAIL_CH_NOTE_TO": "a@x.com, b@x.com"}).startswith("OUT True")
+
+
+def test_mail_whose_body_is_supplied_at_run_time_stays_a_generated_step():
+    m = Model()
+    m.processes["System_Mail_Send"] = ProcessDef(name="System_Mail_Send", type="mail")
+    m.chains["CH"] = Chain(name="CH", parameters=[Param("Text")], steps=[Step(name="s", calls=[
+        Call(name="note", process="System_Mail_Send", param_refs={"Text": "Text"}, params={"To": "a@x.com", "Subject": "s"})])])
+    r = convert(m, output="components")
+    assert "run_mail(" in r.code                                    # the component takes no body from run config, so a field cannot cover this
+
+
+def test_gate4_refuses_a_registry_component_without_the_dry_run_switch(tmp_path):
+    from runmyjobs_to_dagster.validate import execute
+    d = tmp_path / "src/p/defs/x"
+    d.mkdir(parents=True)
+    (d / "defs.yaml").write_text("type: dagster_community_components.ShellCommandAssetComponent\nattributes:\n  asset_name: a\n  command: echo hi\n")
+    res = execute(tmp_path)
+    assert "no dry_run switch" in res.problem and not res.ran
+
+
+def test_env_names_find_the_mail_env_vars_and_the_dry_run_switch(tmp_path):
+    from runmyjobs_to_dagster.cutover import describe, env_names
+    proj = _project(tmp_path, Model(processes={"S": ProcessDef(name="S", type="os", command="echo")}))
+    (proj / "src/demo/defs/m").mkdir()
+    (proj / "src/demo/defs/m/defs.yaml").write_text('type: dagster_community_components.EmailSendAssetComponent\nattributes:\n  to_env_var: "RMJ_MAIL_X_TO"\n  subject_env_var: "RMJ_MAIL_X_SUBJECT"\n')
+    names = env_names(proj)
+    assert "RMJ_MAIL_X_TO" in names and "RMJ_MAIL_X_SUBJECT" in names and "RMJ_DRY_RUN" in names
+    assert "email_send_asset" in describe("RMJ_MAIL_X_TO")[1]
+
+
+def test_unparsed_object_types_become_manifest_units_instead_of_stderr_warnings(tmp_path):
+    from runmyjobs_to_dagster import manifest as mf
+    src = tmp_path / "car/TimeWindow"
+    src.mkdir(parents=True)
+    (src / "GLOBAL.Month_End.xml").write_text("<TimeWindow><Name>Month_End</Name></TimeWindow>")
+    (tmp_path / "car/Whatever").mkdir()
+    (tmp_path / "car/Whatever/a.xml").write_text("<Whatever><Name>W1</Name></Whatever>")
+    from runmyjobs_to_dagster.extract_car import load_car
+    model, warns = load_car(tmp_path / "car")
+    assert model.unparsed == {"TimeWindow": ["Month_End"], "Whatever": ["W1"]}
+    r = convert(model, output="components")
+    units = [i for i in r.items if i.kind == "unparsed_object"]
+    assert len(units) == 2 and all(i.status == UNMAPPED and i.caveat == "stub" for i in units)
+    assert any("run_window_exclude_dates" in " ".join(i.notes) for i in units)
+    done, ok = mf.summary(mf.build_manifest(r))
+    assert not ok and "unparsed_object" in done                      # pending until a person ports or defers it

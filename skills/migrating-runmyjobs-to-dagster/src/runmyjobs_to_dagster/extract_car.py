@@ -276,6 +276,7 @@ def load_car(path: str | Path) -> tuple[Model, list[str]]:
             unverified["JobGroup"] += 1
         else:
             skipped[root.tag] += 1
+            model.unparsed.setdefault(root.tag, []).append(_text(root, "Name") or name)
 
     for proc in model.processes.values():
         if proc.queue and proc.queue not in model.queues:

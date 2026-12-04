@@ -1,26 +1,30 @@
 # Open gaps for the components (handoff, gaps only)
 
-Re-checked against `dagster-community-components` **0.10.206** (venv `~/airflow-eval-scratch/venvs/reg206`). "Run" means executed in that venv; "read" means checked in `component.py` or `schema.json`. `component-wishlist.md` is the evidence file (history of what was asked and delivered); this file is only what is still open. Components do not share helpers, so each ask is per component.
+Re-checked against `dagster-community-components` **0.10.206** (read in `~/airflow-eval-scratch/venvs/reg206`; run in `~/airflow-eval-scratch/venvs/rmj206`, same release plus dagster-dbt 0.29.32 and Dagster 1.13.32). "Run" means executed in that venv; "read" means checked in `component.py` or `schema.json`. `component-wishlist.md` is the evidence file (history of what was asked and delivered); this file is only what is still open. Components do not share helpers, so each ask is per component.
 
 ## Open
 
 | # | Component | What happens | Ask |
 |---|---|---|---|
-| 1 | `shell_command_asset`, `sql_asset`, `task_chain_asset`, `sap_job_trigger_asset`, `email_send_asset` (`run_window`) | CHANGED, narrower. **Read** (0.10.206): `run_window_exclude_dates` now exists on `shell_command_asset`, `sql_asset`, `task_chain_asset`, `sap_job_trigger_asset` and `email_send_asset`, which covers an explicit list of excluded dates (holidays). Still open: a RunMyJobs time window can reference a named calendar (month-end, business days), and `run_window` stays `'HH:MM-HH:MM tz [days]'`; the converter keeps a named calendar as a "not enforced" caveat. The exclude-dates behavior itself was not run. | A named-calendar form, or a rule such as `last_business_day`, if the fixtures need it (an explicit date list may be enough for the converter to expand a calendar itself) |
+| 1 | `shell_command_asset`, `sql_asset`, `task_chain_asset`, `sap_job_trigger_asset`, `email_send_asset` (`run_window`) | NARROWER. **Run** (0.10.206): `run_window_exclude_dates` skips (does not fail) on an excluded date and runs on another date, on a shell asset and on a task chain. Still open: a RunMyJobs time window can reference a named calendar (month end, business days) and the field takes an explicit list of dates only, so the converter needs the dates written out in the model. | A rule such as `last_business_day` or `month_end`, if real exports need it (an explicit date list may be enough if the customer can supply it) |
+| 2 | `dbt_cloud_resource` (`DbtCloudResourceComponent`) | **Run** (0.10.206, dagster-dbt 0.29.32, mocked HTTP layer): a `dbt_cloud_trigger_job` asset (`asset_name`, `deps`) wired to this resource fails when materialized: `build_defs` passes `auth_token=dg.EnvVar(...)` to the legacy `DbtCloudResource`, which formats it into the `Authorization` header and raises Dagster's "direct access of EnvVar" error. The same asset with `dagster_dbt.DbtCloudClientResource(auth_token=dg.EnvVar(...))` registered under the same key ran to success and sent `Bearer <token>`. No live dbt Cloud account was used. | Resolve the env var to a string (or use `DbtCloudClientResource`) in `build_defs` |
+| 3 | `dbt_cloud_trigger_job` (asset form) | **Read** (0.10.206 field list and `build_defs`): with `asset_name` the asset has `deps` and `group_name` but no `pool`, retry policy, timeout or `dry_run`, so a RunMyJobs queue, restart handler and the gate-4 dry run cannot be expressed; the converter keeps its generated Python step for that reason. `schedule` and `tags` apply to the op-job shape only. | `pool`, `retry_policy_*`, `dry_run` on the asset shape |
+| 4 | `email_send_asset` | **Read** (`component.py`): the run-config schema holds `to`, `cc`, `bcc`, `subject` only, so a `System_Mail_Send` whose body (`Text`) comes from the caller stays a generated Python step. Not run. | `body` (and `html_body`) from run config or an env var |
 
 See `component-coverage.md` for the per-construct table (what is a component, what stays Python, and why).
 
 ## Closed in 0.10.206 (re-verified; not asks)
 
-- Old #2 `email_send_asset`: **run** (0.10.206, `dry_run`): with no `to` and no recipient anywhere the asset fails clearly at run time (`run success: False`), and with `ops.<asset>.config.to` set in run config it succeeds. `to`, `cc`, `bcc` and `subject` also take `*_env_var` fields (`to_env_var`, `cc_env_var`, `bcc_env_var`, `subject_env_var`) and `subject` is read from run config too; precedence is run config, then the field, then the env var (**read**). The converter's generated `run_mail` Python for a caller-supplied recipient can become the component (converter work). The required `resource_key` (the SMTP resource) is still a required field.
-- Old #3 `dbt_cloud_trigger_job`: **run**: `DbtCloudTriggerJobComponent` with `asset_name: trig`, `dbt_cloud_job_id: 1` and `deps: [up]` loads as an asset `trig` that depends on `up`; it has `asset_name`, `deps`, `wait_for_completion`, `steps_override` (a field diff of the exported class shows `asset_name` and `deps` were already present in 0.10.200, so the earlier row saying it was an op-job with no asset form was wrong, not a 0.10.206 change). It was not run against dbt Cloud.
-- Old #1 (part): `run_window_exclude_dates` on the four chain components and `email_send_asset`: **read** (see open row 1).
+- Old #2 `email_send_asset`: **run** (0.10.206): with no recipient anywhere the asset fails clearly; `ops.<asset>.config.to` in run config succeeds; `to_env_var` (comma-separated list) succeeds. The converter now emits it for a caller-supplied recipient or subject (`RMJ_MAIL_<ASSET>_TO`, `_SUBJECT`); `run_mail` Python remains only for python output and for a caller-supplied body (open #4). `resource_key` (the SMTP resource) is still required.
+- Old #3 `dbt_cloud_trigger_job` as an asset with `deps`: **run**: loads and, with a working resource, runs to success against a mocked API. It is NOT adopted by the converter (open #2 and #3 say why). `asset_name` and `deps` were already present in 0.10.200.
+- `dry_run` on every chain component, with `dry_run: "{{ env.RMJ_DRY_RUN == '1' }}"` resolved by Dagster at load: **run** (set: SQL passes with no connection; unset: it runs and fails). The converter's `Rmj*` subclasses are removed.
+- `run_window_exclude_dates`: **run** (see open #1).
 
 ## Closed in 0.10.200 (not re-run in 0.10.206)
 
 - `pool`, `run_window`, `dry_run`, retry policy and `timeout_seconds` are fields of `shell_command_asset`, `sql_asset`, `task_chain_asset` and `sap_job_trigger_asset` (**run**: model fields read from the installed classes); `email_send_asset` has `pool`, `run_window` and `dry_run` but no `timeout_seconds` (not needed for an SMTP send).
 - `shell_command_asset.success_exit_codes` (**read**); `filesystem_monitor_sensor` stability, minimum age and minimum size (**read**).
-- Subclassing an exported component name works (**run**: `class My(ShellCommandAssetComponent)` resolves its model). The generated `Rmj*` subclasses in `components.py` are now converter work, not a component ask: with `dry_run` on shell, SQL, SAP, email and task chain, they could be dropped (not done; they also read `RMJ_DRY_RUN`).
+- Subclassing an exported component name works (**run**: `class My(ShellCommandAssetComponent)` resolves its model). The generated `Rmj*` subclasses were dropped in the 0.10.206 round (see above).
 
 ## Converter-side, not asks
 
@@ -28,4 +32,4 @@ See `component-coverage.md` for the per-construct table (what is a component, wh
 
 ## Not run against the real system (treat as unproven)
 
-`SapJobTriggerAssetComponent` and `SapRFCResourceComponent` have never been run against a live SAP system (re-checked against 0.10.206: still NOT CHECKABLE here, needs a real SAP system). Two `tests/test_sap_xbp.py` tests fail against the installed registry (see SKILL.md, Install first).
+`SapJobTriggerAssetComponent` and `SapRFCResourceComponent` have never been run against a live SAP system (re-checked against 0.10.206: still NOT CHECKABLE here, needs a real SAP system). The three `tests/test_sap_xbp.py` tests (a fake XBP system written from SAP's documentation) pass on 0.10.206; that is not a live-SAP run.

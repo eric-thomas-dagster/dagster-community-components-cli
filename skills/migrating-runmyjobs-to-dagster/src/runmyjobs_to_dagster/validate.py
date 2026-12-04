@@ -5,8 +5,9 @@ Gate 2: `dg list defs --json` succeeds (definitions load).
 Gate 3: the loaded definitions match the manifest's expectations (assets, deps, jobs, schedules).
 Gate 4 (`execute`, opt-in): every asset runs once with RMJ_DRY_RUN=1: commands and SQL are rendered and logged but not executed, scripts
 are compiled, retries/pools/dependencies are exercised by Dagster itself. A stub must fail with RMJ-CAVEAT and nothing else may fail.
-Both outputs support it: the python runtime and the generated `components.py` (subclasses of the registry shell and SQL components) honor
-RMJ_DRY_RUN. A components project whose YAML points at the plain registry shell or SQL components would run the real commands, so it is refused.
+Both outputs support it: the python runtime honors RMJ_DRY_RUN, and every generated registry component carries
+`dry_run: "{{ env.RMJ_DRY_RUN == '1' }}"` (registry 0.10.206 `dry_run` field, resolved when the definitions load). A components project whose
+YAML has such a component without that switch would run the real commands, so it is refused.
 """
 from __future__ import annotations
 
@@ -136,14 +137,19 @@ def execute(project: Path) -> ExecResult:
     """Gate 4: run every asset once in dry-run mode."""
     res = ExecResult()
     import re
-    plain = [str(f.relative_to(project)) for f in (project / "src").rglob("defs.yaml")
-             if re.search(r"type:\s*dagster_community_components\.(ShellCommandAssetComponent|SqlAssetComponent|TaskChainAssetComponent|EnrichedDbtCloudWorkspaceComponent|EmailSendAssetComponent|SapJobTriggerAssetComponent)\b", f.read_text())]
+    docs = [(f, d) for f in (project / "src").rglob("defs.yaml") for d in f.read_text().split("\n---\n")]
+    plain = sorted({str(f.relative_to(project)) for f, d in docs
+                    if re.search(r"type:\s*dagster_community_components\.(ShellCommandAssetComponent|SqlAssetComponent|TaskChainAssetComponent|EnrichedDbtCloudWorkspaceComponent|EmailSendAssetComponent|SapJobTriggerAssetComponent)\b", d)
+                    and "RMJ_DRY_RUN" not in d})
     if plain:
-        res.problem = (f"gate 4 refused: {', '.join(plain)} use the plain registry shell, SQL or task chain component, which would run the real commands. "
-                       "Point them at the project's Rmj* subclasses (src/<pkg>/components.py), which honor the dry run")
+        res.problem = (f"gate 4 refused: {', '.join(plain)} have a registry component with no dry_run switch, which would run the real commands. "
+                       "Set `dry_run: \"{{ env.RMJ_DRY_RUN == '1' }}\"` on it (the converter does)")
         return res
+    # A mail asset whose recipient or subject is supplied at run time reads it from an env var; give those a placeholder so the dry run can resolve them.
+    mail_env = {m: ("dry run" if k.startswith("subject") else "dry-run@example.invalid")
+                for _, d in docs for k, m in re.findall(r"\b((?:to|cc|bcc|subject)_env_var):\s*\"?([A-Z][A-Z0-9_]+)", d)}
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
-                          env={**__import__("os").environ, "RMJ_DRY_RUN": "1"})
+                          env={**mail_env, **__import__("os").environ, "RMJ_DRY_RUN": "1"})
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("RMJ_EXEC_RESULT=")), None)
     if proc.returncode != 0 or line is None:
         res.problem = f"gate 4 could not run: {(proc.stderr or proc.stdout)[-1500:]}"

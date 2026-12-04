@@ -8,7 +8,7 @@ Class: MECH = converter output expected correct; JUDG = confirm or fix; REDESIGN
 |---|---|---|---|
 | Process definition, OS | `ShellCommandAssetComponent` (components output) or asset + subprocess | MECH | Parameters become `$name` substitutions and `RMJ_PARAM_*` env vars. `run_as` is not enforced (Dagster runs as the code-location user). |
 | Process definition, Python | script file run by `ShellCommandAssetComponent`, or asset + subprocess | MECH | Job type `Python` (named in the RunMyJobs MCP docs). Parameters become `RMJ_PARAM_*` env vars. |
-| Process definition, SQL | `SqlAssetComponent` (components output) or asset + SQLAlchemy | MECH | Components output needs a resource named after the connection (`postgres_resource` and similar); the python output needs a connection env var. A SQL step with a pool, retry or timeout stays generated Python (the SQL component has none of those). Only the shell path has been run against a real command. |
+| Process definition, SQL | `SqlAssetComponent` (components output) or asset + SQLAlchemy | MECH | Both outputs read a SQLAlchemy URL from `RMJ_CONN_<NAME>` (`connection_env`). The component takes pool, retry, timeout, run window and `dry_run`. Only the shell path has been run against a real command; SQL was dry-run (and run with a missing connection to see it fail). |
 | Process definition, RedwoodScript | loud stub asset (`RMJ-CAVEAT`), source in comments | JUDG (stub) | Port by hand or with the (planned) LLM pass. The stub fails until ported. |
 | Process definition, connector types (SAP, others) | loud stub | NONE (stub) | Needs a dedicated integration. |
 | Chain: steps run in order, calls in a step run in parallel | assets with deps from every call in the previous step; one job per chain | MECH | Calls from a step with no calls inherit the prior step's deps. |
@@ -23,7 +23,9 @@ Class: MECH = converter output expected correct; JUDG = confirm or fix; REDESIGN
 | Other status handlers | none (not parsed yet) | JUDG | `EventAutomationComponent` (`run_status` trigger with `launch_job`, `retry_run` or notify actions) or `@run_failure_sensor` / `@run_status_sensor`; see `dagster-targets.md`. |
 | Step or chain precondition (time window, REL expression) | none | JUDG | Candidates: schedule window, sensor, skip check inside the asset. |
 | Events (file, raised) | `FilesystemMonitorSensorComponent` for files; `EventAutomationComponent` (`emit_event` + `asset_materialized`) for raised events | not built | File events have poll interval, minimum size and age; the sensor checks them. See `dagster-targets.md`. |
-| Named calendars, nested time windows | schedule filter | not built | |
+| Time window with closed dates (holidays, blackout days) | `run_window` + `run_window_exclude_dates` on the component, hand-written in the model | JUDG | Run on 0.10.206: excluded date skips, other date runs. The extractor does not resolve TimeWindow objects; they appear as `unparsed_object` units. |
+| Named calendar rule (month end, business days), nested time windows | none | not built | the dates must be listed; see `component-wishlist-open.md` #1 |
+| Object types the extractor does not read | pending `unparsed_object` unit per type | NONE | Recorded in the model YAML (`unparsed_objects`) so the manifest names them. |
 | Process outputs (tables, files) | `metadata.produces` | not built | Real lineage needs external assets and table-level deps. |
 
 ## What the rewrite route does with the constructs the converter stubs or degrades
@@ -77,3 +79,20 @@ From a real `JobDefinition` XML (build 2023.2) and Redwood's description of the 
 - Queues link to process servers through queue providers (`executionSize`, `held`, `holdLevel`, `inclusive`, `timeWindow`); `executionSize` as a concurrency limit is a hypothesis.
 - Event definitions can be read and updated; events are raised and cleared by business key.
 - No tool for listing chains, schedules or time windows appears in the catalog.
+
+## Construct audit (what the converter handles, notes, or leaves open)
+
+Read from `extract_car.py`, `convert.py`, the fixtures and the tests. Redwood's own documentation could not be fetched from the machine used (`docs.cs.redwood.com` did not resolve); the behaviors in the last column come from search-result summaries of the 9.2.9 docs and are not verified against a real export.
+
+| Construct | Today | Open |
+|---|---|---|
+| Process definition types shell/bash/python/SQL/RedwoodScript | converted / stub | other definition types (JDBC, Oracle, extension types) fall to "unmapped" stubs by type name; no sample seen |
+| Chain steps and calls, nested chains, parameters and references | converted (inlined) | none known from the fixtures |
+| Step status handlers | restart step, mark completed, raise error mapped; any other action is a note | search summaries list Restart Chain, Request Restart, Continue and Otherwise: no sample, not mapped, noted only |
+| Preconditions (time window, REL expression) | noted, not enforced | needs the time window's content; hand-written `run_window` covers the hours and `run_window_exclude_dates` the closed dates |
+| Time window / calendar objects, alert sources, libraries, process servers, any other unread object type | recorded in the model as `unparsed_objects`, one pending `unparsed_object` unit each | converting them needs real samples |
+| Wait/raise events | wait events noted; file events hand-written | raised events not built |
+| Submit frames | daily and interval from the data model reference (unverified shape); weekly, monthly, cron hand-written | last day of month, named calendars |
+| Queues | pools (limits unverified) | |
+| Notifications / alerts | mail steps are components; alert sources are `unparsed_object` units | |
+| Library / definition packaging, export formats | CAR directory or zip, REST JSON | no other export format read |

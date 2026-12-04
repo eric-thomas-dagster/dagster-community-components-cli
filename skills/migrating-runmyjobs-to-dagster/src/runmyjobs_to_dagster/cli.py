@@ -185,6 +185,8 @@ def _dump_model(model: Model) -> str:
     }
     if model.events:
         data["events"] = dict(model.events)
+    if model.unparsed:
+        data["unparsed_objects"] = {k: list(v) for k, v in model.unparsed.items()}
     if model.file_events:
         data["file_events"] = [dataclasses.asdict(f) for f in model.file_events]
     return yaml.safe_dump(data, sort_keys=False, width=100)

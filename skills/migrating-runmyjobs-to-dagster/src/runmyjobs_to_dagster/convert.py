@@ -11,9 +11,19 @@ from .cron import element_to_cron
 from .integrations import detect, mirrored_asset_key
 from .model import Call, Chain, Model, Param, ProcessDef, Step
 from .questions import chain_questions, render_questions
-from .runtime import COMPONENTS_SOURCE, RUNTIME_SOURCE
+from .runtime import RUNTIME_SOURCE
 
 CONVERTED, REVIEW, UNMAPPED = "converted", "needs review", "unmapped"
+
+# Registry release this converter was last verified against (generated components were loaded and run on Dagster with it) and the oldest
+# release a generated project may pin: `to_env_var`/`subject_env_var` on email_send_asset, `run_window_exclude_dates` and `dry_run` on every
+# chain component first appear in 0.10.206 (read from the installed classes; the earlier releases were checked in earlier rounds).
+VERIFIED_REGISTRY = "0.10.206"
+MIN_REGISTRY = "0.10.206"
+
+# Every generated registry component takes its dry-run switch from the environment when the definitions load: gate 4 sets RMJ_DRY_RUN=1,
+# production leaves it unset (the expression is then false). Verified on 0.10.206: loads with the variable unset, set, and runs for real when unset.
+DRY_RUN_EXPR = "{{ env.RMJ_DRY_RUN == '1' }}"
 
 
 def slug(name: str) -> str:
@@ -124,9 +134,19 @@ class Plan:
     integ: dict = field(default_factory=dict)   # recognised integration details (dbt Cloud job id, HVR channel)
     exit_codes: list = field(default_factory=list)   # extra exit codes counted as success
     run_window: str = ""            # skip, not fail, outside this window (components output only)
+    exclude_dates: list = field(default_factory=list)   # ISO dates the run_window excludes (holidays, blackout days): run_window_exclude_dates
     ignore_failure: bool = False    # RunMyJobs 'mark completed' on error: log the failure and carry on
     config_params: list = field(default_factory=list)   # parameters with no value in the export: python output takes them as run config
 
+
+_UNPARSED_HINTS = {      # candidates only: what each object type would have to become; none of these is converted today
+    "TimeWindow": "a time window or calendar: copy its hours, days and closed dates into `run_window` / `run_window_exclude_dates` on the process or chain in the model YAML",
+    "AlertSource": "alerting: candidates are a run-failure sensor or an `EventAutomationComponent` notification action",
+    "Library": "library code that RedwoodScript or other definitions call: it travels with the RedwoodScript that uses it (port together)",
+    "ProcessServer": "a process server (where processes run): Dagster runs code in the code location; note which jobs depend on a server's host or OS user",
+    "Resource": "a resource lock: candidates are a Dagster pool (limit) per resource",
+    "Calendar": "a calendar: see TimeWindow",
+}
 
 _UNMAPPED_REASONS = {
     "sap": "SAP connector job (a RunMyJobs SAP built-in): it needs an SAP integration, in Dagster or through the RunMyJobs connector",
@@ -194,6 +214,7 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
     plan.retries = retries
     plan.exit_codes = list(proc.success_exit_codes)
     plan.run_window = proc.run_window
+    plan.exclude_dates = list(proc.run_window_exclude_dates)
     plan.meta = {"runmyjobs_source": source, "runmyjobs_application": proc.application}
     if proc.outputs:
         plan.meta["produces"] = ", ".join(proc.outputs)
@@ -278,8 +299,14 @@ def _render_params(text: str, params: dict) -> str:
     return string.Template(text).safe_substitute({k: v for k, v in params.items()})
 
 
+_DRY_RUN_TYPES = {"ShellCommandAssetComponent", "SqlAssetComponent", "TaskChainAssetComponent", "EmailSendAssetComponent",
+                  "SapJobTriggerAssetComponent", "EnrichedDbtCloudWorkspaceComponent"}
+
+
 def _component_doc(typ: str, attrs: dict, module: str = "dagster_community_components") -> str:
     import json
+    if typ in _DRY_RUN_TYPES:
+        attrs = {**attrs, "dry_run": DRY_RUN_EXPR}
     return (f"type: {module}.{typ}\nattributes:\n"
             + "\n".join(f"  {k}: {json.dumps(v)}" for k, v in attrs.items() if v is not None))
 
@@ -298,43 +325,62 @@ def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
         return None          # the registry's dbt Cloud trigger is an op-job, not an asset: generated Python (see component-wishlist)
     if plan.kind in ("os", "hvr_refresh"):
         cmd, env = _env_split(_wrap_ignore(_render_params(plan.command, plan.params)) if plan.ignore_failure else _render_params(plan.command, plan.params), plan.params)
-        return _component_doc("RmjShellCommandAssetComponent", {
+        return _component_doc("ShellCommandAssetComponent", {
             "asset_name": plan.asset, "command": cmd,
             "env_vars": env,
             "timeout_seconds": plan.timeout, "pool": plan.pool or None, "kinds": ["hvr" if plan.kind == "hvr_refresh" else "shell"],
-            "success_exit_codes": plan.exit_codes or None, "run_window": plan.run_window or None, **retry, **common}, f"{pkg}.components")
+            "success_exit_codes": plan.exit_codes or None, "run_window": plan.run_window or None,
+            "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
     if plan.kind == "python":
         files[f"scripts/{plan.asset}.py"] = _render_params(plan.command, plan.params)
         cmd, env = _env_split(_wrap_ignore(f"python src/{pkg}/scripts/{plan.asset}.py") if plan.ignore_failure else f"python src/{pkg}/scripts/{plan.asset}.py", plan.params)
-        return _component_doc("RmjShellCommandAssetComponent", {
+        return _component_doc("ShellCommandAssetComponent", {
             "asset_name": plan.asset, "command": cmd,
             "env_vars": env,
             "timeout_seconds": plan.timeout, "pool": plan.pool or None, "kinds": ["python"],
-            "success_exit_codes": plan.exit_codes or None, "run_window": plan.run_window or None, **retry, **common}, f"{pkg}.components")
+            "success_exit_codes": plan.exit_codes or None, "run_window": plan.run_window or None,
+            "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
     if plan.kind == "sap":
-        return _component_doc("RmjSapJobTriggerAssetComponent", {
+        return _component_doc("SapJobTriggerAssetComponent", {
             "asset_key": plan.asset, "sap_rfc_resource_key": "sap_rfc", **plan.integ["sap"], "kinds": ["sap"],
             # XBP's BAPI_XBP_JOB_STATUS_GET returns one character (SAP's XBP 6.10 documentation): F finished, A cancelled, R active, Y ready, S released, P scheduled
             **({"success_statuses": ["F", "FINISHED"], "failure_statuses": ["A", "ABORTED", "CANCELLED"]} if plan.integ["sap"]["target_type"] == "background_job" else {}),
-            "timeout_seconds": plan.timeout or None, "pool": plan.pool or None, "run_window": plan.run_window or None, **retry, **common}, f"{pkg}.components")
+            "timeout_seconds": plan.timeout or None, "pool": plan.pool or None, "run_window": plan.run_window or None,
+            "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
     if plan.kind == "mail":
         p = {k.lower(): ("" if v is None else str(v)) for k, v in plan.params.items()}
-        to = [a.strip() for a in p.get("to", "").replace(";", ",").split(",") if a.strip()]
-        if not to or "To" in plan.config_params or any("$" in a for a in to):
-            return None                      # the recipient is supplied at run time: the generated step takes it as run config
+        runtime_names = {n.lower() for n in plan.config_params}        # parameters with no value in the export: the caller supplies them
+        addrs = lambda key: [a.strip() for a in p.get(key, "").replace(";", ",").split(",") if a.strip()]   # noqa: E731
+        to, cc, bcc = addrs("to"), addrs("cc"), addrs("bcc")
+        subject = _render_params(p.get("subject", ""), plan.params)
         text = _render_params(p.get("text", ""), plan.params)
+        if "text" in runtime_names or "$" in text:
+            return None                      # the body is supplied at run time and the component takes none from run config: generated step
+        env = "RMJ_MAIL_" + re.sub(r"[^0-9A-Z]+", "_", plan.asset.upper()).strip("_")
+        runtime_to = not to or "to" in runtime_names or any("$" in a for a in to)
+        runtime_cc = "cc" in runtime_names or any("$" in a for a in cc)
+        runtime_bcc = "bcc" in runtime_names or any("$" in a for a in bcc)
+        runtime_subject = not subject or "subject" in runtime_names or "$" in subject
         html = text if text.lstrip().lower().startswith("<html") else None
-        cc = [a.strip() for a in p.get("cc", "").replace(";", ",").split(",") if a.strip()]
-        bcc = [a.strip() for a in p.get("bcc", "").replace(";", ",").split(",") if a.strip()]
-        return _component_doc("RmjEmailSendAssetComponent", {
-            "asset_key": plan.asset, "provider": "smtp", "resource_key": "smtp_resource", "to": to, "cc": cc or None, "bcc": bcc or None,
-            "subject": _render_params(p.get("subject", ""), plan.params), "body": "This message is HTML." if html else text, "html_body": html,
-            "kinds": ["email"], "pool": plan.pool or None, "run_window": plan.run_window or None, **retry, **common}, f"{pkg}.components")
+        fields = {"to": None if runtime_to else to, "to_env_var": f"{env}_TO" if runtime_to else None,
+                  "cc": None if runtime_cc else (cc or None), "cc_env_var": f"{env}_CC" if runtime_cc else None,
+                  "bcc": None if runtime_bcc else (bcc or None), "bcc_env_var": f"{env}_BCC" if runtime_bcc else None,
+                  "subject": None if runtime_subject else subject, "subject_env_var": f"{env}_SUBJECT" if runtime_subject else None}
+        said = [f"{k[:-8].upper()} from env var {v} or run config ops.{plan.asset}.config.{k[:-8]}" for k, v in fields.items() if k.endswith("_env_var") and v]
+        if said:
+            plan.meta["env_note"] = ("recipient/subject supplied at run time in RunMyJobs: here " + "; ".join(said)
+                                     + " (run config wins over the env var; the env var is a deployment-wide default, not per submission)")
+        return _component_doc("EmailSendAssetComponent", {
+            "asset_key": plan.asset, "provider": "smtp", "resource_key": "smtp_resource", **fields,
+            "body": "This message is HTML." if html else text, "html_body": html,
+            "kinds": ["email"], "pool": plan.pool or None, "run_window": plan.run_window or None,
+            "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
     if plan.kind == "sql":
-        return _component_doc("RmjSqlAssetComponent", {
+        return _component_doc("SqlAssetComponent", {
             "asset_key": plan.asset, "connection_env": plan.conn_env,
             "sql": _render_params(plan.command, plan.params), "kinds": ["sql"],
-            "pool": plan.pool or None, "timeout_seconds": plan.timeout, "run_window": plan.run_window or None, **retry, **common}, f"{pkg}.components")
+            "pool": plan.pool or None, "timeout_seconds": plan.timeout, "run_window": plan.run_window or None,
+            "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
     return None
 
 
@@ -381,6 +427,10 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
     windows.discard("")
     if len(windows) > 1:
         return "steps have different run windows"
+    excl = {tuple(p.exclude_dates) for _, p, _ in plans} | ({tuple(chain.run_window_exclude_dates)} if chain.run_window_exclude_dates else set())
+    excl.discard(())
+    if len(excl) > 1:
+        return "steps have different excluded dates"
     ids: set[str] = set()
     steps_doc: list[dict] = []
     rows: list[Item] = []
@@ -423,12 +473,12 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
     retries = first.retries
     retry = {"retry_policy_max_retries": retries, "retry_policy_delay_seconds": 60, "retry_policy_backoff": "linear"} if retries else {}
     tag = _tag_value(f"chain:{chain.name}")
-    doc = _component_doc("RmjTaskChainAssetComponent", {
+    doc = _component_doc("TaskChainAssetComponent", {
         "asset_key": c_slug, "steps": steps_doc, "group_name": c_slug,
         "description": ((chain.description + " ") if chain.description else "") + f"[RunMyJobs source: chain:{chain.name}]",
-        "run_window": window or None, "pool": first.pool or None, "timeout_seconds": total_timeout or None,
+        "run_window": window or None, "run_window_exclude_dates": list(excl.pop()) if excl else None, "pool": first.pool or None, "timeout_seconds": total_timeout or None,
         "asset_tags": {"runmyjobs_source": tag, **({"runmyjobs_application": _tag_value(chain.application)} if chain.application else {})},
-        **retry}, f"{pkg}.components")
+        **retry})
     notes.append(f"{len(steps_doc)} steps run in order as one asset and stop at the first failure; use chains=assets for one asset per call")
     return doc, [c_slug], status, caveat, rows
 
@@ -666,6 +716,8 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                         call_notes.append(extra)
                     if plan.meta.get("sap_note"):
                         call_notes.append(plan.meta.pop("sap_note"))
+                    if plan.meta.get("env_note"):
+                        call_notes.append(plan.meta.pop("env_note"))
                     if plan.status != before:               # emit() promoted a stub to a component (SAP)
                         st = plan.status
                     names.append(asset)
@@ -708,6 +760,8 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         extra = emit(plan, group)
         if extra:
             notes.append(extra)
+        if plan.meta.get("env_note"):
+            notes.append(plan.meta.pop("env_note"))
         if proc.name in scheduled:
             jobs[proc.name] = asset + "_job"
             job_assets[proc.name] = [asset]
@@ -798,6 +852,12 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
     if event_jobs:
         files["defs/jobs.py"] = "import dagster as dg\n\n\n@dg.definitions\ndef defs() -> dg.Definitions:\n    return dg.Definitions(jobs=[\n        " + ",\n        ".join(event_jobs) + ",\n    ])\n"
 
+    for tag, names in sorted(model.unparsed.items()):
+        hint = _UNPARSED_HINTS.get(tag, "no reader exists for this object type; send a sample so the extractor can be extended against it (never guess the XML)")
+        shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+        items.append(Item("unparsed_object", f"{tag} x{len(names)}: {shown}", "(none)", UNMAPPED,
+                          [f"{len(names)} {tag} object(s) in the export were not read, so nothing was converted from them: {hint}"], caveat="stub"))
+
     for q in model.queues.values():
         lim = f"limit {q.max_concurrency}" if q.max_concurrency else "no limit declared"
         items.append(Item("queue", q.name, f"pool {slug(q.name)}", CONVERTED if q.max_concurrency else REVIEW,
@@ -813,14 +873,14 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         creds = ("set DBT_CLOUD_ACCOUNT_ID, DBT_CLOUD_PROJECT_ID, DBT_CLOUD_ENVIRONMENT_ID, DBT_CLOUD_TOKEN; the component lists the account's jobs from the "
                  "API when the project loads, so `validate` needs them too")
         with_models = set(dbt_model_jobs or ())
-        cls = "RmjEnrichedDbtCloudWorkspaceComponent"
+        cls = "EnrichedDbtCloudWorkspaceComponent"
 
         def ws_doc(ids: set[int], mirror: str, models: bool, settings: dict) -> str:
             """One workspace component for a set of jobs. Without `models` the project's per-model assets are switched off (select matches nothing),
             so each Cloud job is priced and shown as one asset; with it the per-model lineage, checks and events stay on."""
             attrs = {"workspace": workspace, "mirror_jobs": mirror, "job_selection_include": " ".join(f"id:{i}" for i in sorted(ids)),
                      "select": None if models else "tag:__never_exists__", **settings}
-            doc = _component_doc(cls, attrs, f"{pkg}.components")
+            doc = _component_doc(cls, attrs)
             post = [(k, sorted(v)) for k, v in sorted(dbt_mirrored.items()) if v and dbt_ids[k] in ids]
             if post:
                 doc += "\npost_processing:\n  assets:\n" + "\n".join(
@@ -842,7 +902,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                 if it.expected.get("asset") in dbt_mirrored:
                     it.expected["deps"] = sorted(dbt_mirrored[it.expected["asset"]])
             items.append(Item("integration", "dbt Cloud jobs " + ", ".join(map(str, sorted(ids))), "defs/dbt_cloud/defs.yaml", REVIEW,
-                              ["RmjEnrichedDbtCloudWorkspaceComponent (mirror_jobs: executable) makes each job a materializable asset; " + creds
+                              ["EnrichedDbtCloudWorkspaceComponent (mirror_jobs: executable) makes each job a materializable asset; " + creds
                                + (f". Per-model assets are on for job(s) {', '.join(map(str, sorted(ids & with_models)))} and off for the rest (one asset per job)"
                                   if ids & with_models else ". Per-model assets are off: each job is one asset (use --dbt-model-jobs to keep them for a job)")],
                               {}, "degraded"))
@@ -852,19 +912,19 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             ids = set(dbt_steps)
             docs["dbt_cloud"] = [ws_doc(g, "both", models, {}) for g, models in ((ids - with_models, False), (ids & with_models, True)) if g]
             items.append(Item("integration", "dbt Cloud jobs " + ", ".join(map(str, sorted(ids))), "defs/dbt_cloud/defs.yaml", REVIEW,
-                              ["RmjEnrichedDbtCloudWorkspaceComponent (mirror_jobs: both) mirrors each job as an asset and a job; " + creds
+                              ["EnrichedDbtCloudWorkspaceComponent (mirror_jobs: both) mirrors each job as an asset and a job; " + creds
                                + ". To run the jobs through the mirrored asset instead of generated Python steps, run `fetch-dbt-jobs` and convert with --dbt-jobs"],
                               {}, "degraded"))
     alldocs = "\n".join(d for ds in docs.values() for d in ds)
     res_docs = []
-    if "RmjSapJobTriggerAssetComponent" in alldocs:
+    if "SapJobTriggerAssetComponent" in alldocs:
         res_docs.append(_component_doc("SapRFCResourceComponent", {"resource_key": "sap_rfc", "ashost": "{{ env.SAP_HOST or 'SET_SAP_HOST' }}",
                         "sysnr": "{{ env.SAP_SYSNR or 'SET_SAP_SYSNR' }}", "client": "{{ env.SAP_CLIENT or 'SET_SAP_CLIENT' }}",
                         "user": "{{ env.SAP_USER or 'SET_SAP_USER' }}", "passwd_env_var": "SAP_PASSWORD"}))
         items.append(Item("integration", "SAP connection", "defs/integrations/defs.yaml", REVIEW,
                           ["SapRFCResourceComponent reads SAP_HOST, SAP_SYSNR, SAP_CLIENT, SAP_USER and the password from SAP_PASSWORD; needs the SAP NetWeaver RFC SDK and pyrfc on the code location; "
                            "use mshost/sysid/group for a load-balanced system (a placeholder SET_* value loads but fails at run time)"], {}, "degraded"))
-    if "RmjEmailSendAssetComponent" in alldocs:
+    if "EmailSendAssetComponent" in alldocs:
         res_docs.append(_component_doc("SMTPResourceComponent", {"resource_key": "smtp_resource", "host": "{{ env.SMTP_HOST or 'SET_SMTP_HOST' }}", "username": "{{ env.SMTP_USER or 'SET_SMTP_USER' }}",
                         "password_env_var": "SMTP_PASSWORD"}))
         items.append(Item("integration", "SMTP connection", "defs/integrations/defs.yaml", REVIEW,
@@ -883,8 +943,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
 def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     comp = result.output == "components"
-    registry = f'registry_modules = ["{pkg}.components"]' if comp else ""
-    deps = '"dagster>=1.11", "sqlalchemy>=2"' + (', "dagster-community-components>=0.10.177"' if comp else "") + (', "dagster-dbt"' if "defs/dbt_cloud/defs.yaml" in result.files else "")
+    deps = '"dagster>=1.11", "sqlalchemy>=2"' + (f', "dagster-community-components>={MIN_REGISTRY}"' if comp else "") + (', "dagster-dbt"' if "defs/dbt_cloud/defs.yaml" in result.files else "")
     root = out_dir / "src" / pkg
     (root / "defs").mkdir(parents=True, exist_ok=True)
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\
@@ -909,7 +968,6 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
 
         [tool.dg.project]
         root_module = "{pkg}"
-        {registry}
         '''))
     (root / "__init__.py").write_text("")
     (root / "defs" / "__init__.py").write_text("")
@@ -925,7 +983,6 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
         '''))
     if comp:
-        (root / "components.py").write_text(COMPONENTS_SOURCE)
         for rel, content in result.files.items():
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)

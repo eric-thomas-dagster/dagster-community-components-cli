@@ -117,3 +117,11 @@ The rewrite route (`reference/rewrite-route.md`) writes units from scratch with 
 | A way to declare a pool's limit next to the assets (the limit is instance configuration; `EventAutomationComponent`'s `set_concurrency_limit` action sets it at run time) | every unit with a queue | the header lists `dagster instance concurrency set <pool> <n>` |
 
 Not a component gap but worth knowing: a component asset with a `run_window` skips outside the window, so the gate's materialization of such a unit at an arbitrary time proves the unit loads and exits cleanly, not that the command ran. The gate says so in its detail line.
+
+## Registry 0.10.206 round (converter adoption; evidence for `component-wishlist-open.md`)
+
+- Dry run: `dry_run: "{{ env.RMJ_DRY_RUN == '1' }}"` on plain registry components loads with the variable unset and set. **Run**: set, a SQL asset passes with no connection; unset, it runs and fails on the missing `RMJ_CONN_*`. The `Rmj*` subclasses and `components.py` were removed.
+- `email_send_asset` with `to_env_var`: **run** (no recipient: fails clearly; run config `to`: succeeds; env var with two addresses: succeeds; all in dry run, no SMTP server).
+- `run_window_exclude_dates`: **run** (shell asset and task chain skip on an excluded date; another date runs).
+- `dbt_cloud_trigger_job` (`asset_name`, `deps`): **run** with a mocked HTTP layer. With registry `dbt_cloud_resource` it fails (`dg.EnvVar` formatted into the header); with `dagster_dbt.DbtCloudClientResource` it succeeds. Not adopted by the converter (no pool, retry, timeout or dry run on the asset shape).
+

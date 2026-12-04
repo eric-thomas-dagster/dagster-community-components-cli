@@ -14,17 +14,18 @@ from .model import Model
 _ENV_PATTERNS = [
     re.compile(r"\b(RMJ_CONN_[A-Z0-9_]+)\b"),
     re.compile(r"\benv\.([A-Z][A-Z0-9_]+)"),
-    re.compile(r"(?:password_env_var|passwd_env_var|connection_env|token_env\w*|api_key_env\w*)[\"']?\s*[:=]\s*[\"']?([A-Z][A-Z0-9_]+)"),
+    re.compile(r"(?:password_env_var|passwd_env_var|connection_env|token_env\w*|api_key_env\w*|to_env_var|cc_env_var|bcc_env_var|subject_env_var)[\"']?\s*[:=]\s*[\"']?([A-Z][A-Z0-9_]+)"),
     re.compile(r"os\.environ(?:\.get)?[\[(]\s*[\"']([A-Z][A-Z0-9_]+)[\"']"),
     re.compile(r"os\.getenv\(\s*[\"']([A-Z][A-Z0-9_]+)[\"']"),
 ]
 # (name prefix or exact) -> (what it is for, the Dagster resource that carries it)
 _RESOURCES = [
     ("RMJ_CONN_", "database URL (SQLAlchemy) for the SQL steps of one RunMyJobs connection", "the SQL component's `connection_env` (no resource), or `sql_url_resource` when several assets share it"),
+    ("RMJ_MAIL_", "recipient, cc, bcc or subject of a System_Mail_Send whose caller supplied it in RunMyJobs (run config `ops.<asset>.config.*` overrides it)", "`email_send_asset` field `to_env_var` / `cc_env_var` / `bcc_env_var` / `subject_env_var`"),
     ("SMTP_", "SMTP server settings for System_Mail_Send", "`smtp_resource` (SMTPResourceComponent)"),
     ("SAP_", "SAP RFC login for SAP_AbapRun / SAP_BW_ProcessChain", "`sap_rfc_resource` (SapRFCResourceComponent)"),
     ("DBT_CLOUD_", "dbt Cloud account, environment and token for dbt Cloud steps", "`dbt_cloud_resource`, or the dbt Cloud workspace component"),
-    ("RMJ_DRY_RUN", "set to 1 to render commands and SQL without executing them (gate 4); leave unset in production", "none (a run-time switch)"),
+    ("RMJ_DRY_RUN", "set to 1 to render commands and SQL without executing them (gate 4); leave unset in production", "the `dry_run` field of each registry component (read from this variable when the definitions load)"),
 ]
 _HELPER_ENV = {"run_mail(context": ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_STARTTLS"],
                "run_dbt_cloud(context": ["DBT_CLOUD_ACCOUNT_ID", "DBT_CLOUD_TOKEN", "DBT_CLOUD_HOST"]}
