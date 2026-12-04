@@ -275,7 +275,7 @@ def _bash_dag(cmd):
     return dag([task("t", ty="BashOperator", template_fields={"bash_command": cmd})])
 
 
-@pytest.mark.parametrize("cmd,needle", [("cd /soda && soda scan -d wh -c configuration.yml checks", "soda scan"), ("cd /dbt && dbt build --models bv", "dbt command")])
+@pytest.mark.parametrize("cmd,needle", [("cd /soda && soda scan -d wh -c configuration.yml checks", "soda scan"), ("cd /dbt && dbt build --models bv | tee build.log", "kept as written: the command uses the shell operator `|`")])      # a dbt command that is one parseable line runs through dbt_command_resource (test_converter_dbt_shell.py)
 def test_soda_scan_and_dbt_commands_stay_commands_and_the_note_says_where_the_native_form_stands(cmd, needle):
     code, rep = C.convert_dag(_bash_dag(cmd), "note", {})
     assert cmd in code

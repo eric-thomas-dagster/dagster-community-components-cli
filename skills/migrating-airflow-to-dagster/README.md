@@ -52,7 +52,7 @@ Details and the full list are in [reference/conversion.md](reference/conversion.
 | Airflow | Dagster |
 |---|---|
 | `PythonOperator`, `@task` | Asset running the same function; its source is copied with only the imports, constants and helpers it uses |
-| `BashOperator`, `@task.bash` | Asset running the command with `bash -c` |
+| `BashOperator`, `@task.bash` | Asset running the command with `bash -c`. A BashOperator whose command is one `dbt run\|build\|test\|seed\|snapshot` (or `dbt source freshness`, alone or after `cd <dir> &&`) runs through the registry `dbt_command_resource` instead (`scripts/dbt_shell.py` parses `--select`, `--exclude`, `--full-refresh`, `--target`, `--vars`, `--project-dir`, `--profiles-dir`; other flags go to `extra_args`); a pipe, a chained command, a shell variable, `dbt deps`/`docs`/`run-operation` or a templated project directory keeps the shell command, with the reason in the module note. Run on Dagster against dbt-duckdb and compared with the same DAG in real Airflow (`reference/converter-triage.md`) |
 | `EmptyOperator` | Elided; edges rewired |
 | Value passed between tasks | Asset parameter (the IO manager carries it) |
 | S3 list, copy, delete (explicit keys), upload operators; `S3Hook` in callables | Assets calling boto through the `aws_*` resource; a mirrored `S3Hook` subset in `runtime.py` |

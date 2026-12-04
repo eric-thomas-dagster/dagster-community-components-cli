@@ -54,6 +54,7 @@ import partition_keymap as PK
 import pattern_emit as PE
 import provider_ops as P
 import provider_ops_more
+import dbt_shell as DBT
 import registry_map as RM
 
 provider_ops_more.register()          # more provider operators: Slack API, S3 key sensor, GCS, SSH, Docker, Lambda, BigQuery query jobs, Spark submit
@@ -697,8 +698,13 @@ def local_modules(mods: set[str], files: Any) -> set[str]:
 SHELL_TOOL_NOTES = [
     (r"\bsoda\s+scan\b", "runs `soda scan` as a shell command, kept as written (the command's exit code, `-v` variables, a directory of checks and a configuration path relative to the working directory all behave as before; soda-core and its data-source package must be installed in the code location). "
      "The Dagster-native forms, `dagster-soda` `SodaScanComponent` and the registry `SodaCheckComponent`, were run against soda-core 3.5.6 (the line that has `soda scan`) and report every check as failed (they read results through attributes of an object where soda-core 3 returns a dict, or call a method it does not have), so they are not used; see reference/component-wishlist-open.md"),
-    (r"\bdbt\s+(?:run|build|test|seed|snapshot)\b", "runs a dbt command as a shell command, kept as written. For per-model assets and checks use `DbtProjectComponent` (the converter writes it for Cosmos `DbtDag` / `DbtTaskGroup`); the registry `dbt_command_resource` runs one dbt command with `command`, `select`, `exclude`, `vars` and raises on a non-zero exit, but it is not emitted for a shell command (a command line with `cd`, `&&` or other flags is not parsed into its fields)"),
+    (DBT.DBT_LINE.pattern, "{dbt}"),
 ]
+DBT_RESOURCE_NOTE = ("runs `dbt {cmd}` through the registry resource `dbt_command_resource` (`DbtCommandResource.run`: command, select, exclude, full_refresh, target, vars, extra_args and the project directory parsed from the command line; "
+                     "it raises on a non-zero exit as the shell command did, and the step returns dbt's last stdout line as the BashOperator's XCom). `dbt` must be on PATH in the code location, with its adapter. "
+                     "For per-model assets, lineage and tests as asset checks use `DbtProjectComponent` (what the converter writes for Cosmos `DbtDag` / `DbtTaskGroup`)")
+DBT_SHELL_NOTE = ("runs a dbt command as a shell command, kept as written: {why}. For one dbt command per step the registry `dbt_command_resource` takes `command`, `select`, `exclude`, `full_refresh`, `target`, `vars`, `extra_args` and a project directory "
+                  "(`dbt <run|build|test|seed|snapshot>` or `dbt source freshness`, alone or after `cd <dir> &&`); for per-model assets and checks use `DbtProjectComponent`")
 
 
 def local_module_paths(mods: set[str], files: Any) -> dict[str, Path]:
@@ -1396,6 +1402,18 @@ def source_spec(a: dict[str, Any], tasks: dict[str, Any], why: list[str], tid: s
     return None
 
 
+def dbt_step_call(t: dict[str, Any]) -> Any:
+    """The parsed dbt command of a BashOperator the converter runs through dbt_command_resource (None: the task stays a shell command)."""
+    call = RM.dbt_shell_call(t)[0]
+    return None if call is None or RM.has_templates_in_attrs(call) else call
+
+
+def dbt_call_expr(t: dict[str, Any], call: Any, params: dict[str, str], ctxn: str | None) -> str:
+    """The call that runs a parsed dbt command through dbt_command_resource (`af_dbt_command` in runtime.py); Jinja in its values is rendered by the same `expr` as any other task's."""
+    ex_ = lambda v: expr(v, params, ctxn)
+    return f"af_dbt_command(context, {call.project_dir!r}, {call.profiles_dir!r}, {', '.join(RM.dbt_run_kwargs(call, t, ex_))}{', xcom_json=True' if AF_MAJOR >= 3 else ''})"
+
+
 def bash_skip_codes(t: dict[str, Any]) -> list[int]:
     a = t.get("args") or {}
     v = a.get("skip_on_exit_code", [99])
@@ -1702,7 +1720,8 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
                 container = build_(t, P._a(t))
             except RM.NoPlan as e:
                 container_why = str(e)
-        if ty == "BashOperator":
+        dbt_plan = RM.dbt_shell_plan(t, lambda v: expr(v, {}, None))[0] if ty == "BashOperator" else None     # `dbt <command> ...` in a shell command: dbt_command_resource inside a step (a line that is not parsed stays the shell component)
+        if ty == "BashOperator" and dbt_plan is None:
             cmd = (t.get("template_files") or {}).get("bash_command") or tf.get("bash_command")
             env, cwd = tf.get("env"), tf.get("cwd")
             if not isinstance(cmd, str) or not _plain([cmd, env, cwd]) or (env is not None and not isinstance(env, dict)):
@@ -1736,7 +1755,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
             step_caveats.append({"task": tid, "kind": "degraded", "reason": f"registry component {RM.COMPONENT_IDS[comp_]} " + (
                 "was run with the real execute_k8s_job (it builds the real Job) against a recording fake of the cluster calls, not a live cluster: check it against yours" if ty == "KubernetesPodOperator" else
                 "was run with the real execute_docker_container and docker-py against a fake Docker Engine API, not a live daemon: check it against yours")})
-        elif ty in STEP_TASKS or ty == "DockerOperator":          # a service call: an asset in defs/<dag>_steps.py that calls a resource in plain Python
+        elif ty in STEP_TASKS or ty == "DockerOperator" or dbt_plan is not None:          # a service call: an asset in defs/<dag>_steps.py that calls a resource in plain Python
             a_ = RM.prepare_args(t, P._a(t))
             try:
                 plain_view = [P.k8s_obj(a_), P.k8s_obj(tf)] if ty == "KubernetesPodOperator" else [a_, tf]       # a Kubernetes object is recorded as its repr: the shim reads it back
@@ -1746,7 +1765,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
                 return None
             ex_ = lambda v: expr(v, {}, None)
             try:
-                plan, no_plan = RM.plan_or_reason(t, ex_)
+                plan, no_plan = (dbt_plan, None) if dbt_plan is not None else RM.plan_or_reason(t, ex_)
                 if plan is None and (P.handler_for(t) is None or (ty in P.SENSOR_TYPES)):
                     return None                                   # an operator whose only conversion is a registry resource (or a sensor), and its arguments need more than the resource has: the Python route stubs it
                 if plan is not None:
@@ -2918,6 +2937,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                             f"        raise dg.Failure(description='a mapped command is run as written; templates inside mapped values are not rendered')\n"
                             f"    return run_shell(context, cmd, env=combo.get('env', {part.get('env')!r}), cwd=combo.get('cwd', {part.get('cwd')!r}), "
                             f"timeout={t.get('execution_timeout_s')!r}{', xcom_json=True' if AF_MAJOR >= 3 else ''}{skx(t)})")
+                elif (dcall := dbt_step_call(t)) is not None:             # `dbt <command> ...`: dbt_command_resource's run(), the command line parsed into its fields (templates rendered as for any other task)
+                    body = ctx_line + "    return " + dbt_call_expr(t, dcall, params, ctxn)
                 else:
                     cmd = (t.get("template_files") or {}).get("bash_command") or t["template_fields"].get("bash_command")
                     if not isinstance(cmd, str):
@@ -2926,7 +2947,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     body = (ctx_line + f"    return run_shell(context, {expr(cmd, params, ctxn)}, env={expr(env, params, ctxn) if env else 'None'}, "
                             f"cwd={expr(t['template_fields'].get('cwd'), params, ctxn)}, timeout={t.get('execution_timeout_s')!r}{', xcom_json=True' if AF_MAJOR >= 3 else ''}{skx(t)})")
             if ty in BASH | BASH_DEC and t.get("do_xcom_push") is False:      # nothing is pushed: the value downstream is None
-                body = body.replace("return run_shell(", "run_shell(") + "\n    return None"
+                body = body.replace("return run_shell(", "run_shell(").replace("return af_dbt_command(", "af_dbt_command(") + "\n    return None"
             prefix = "    if isinstance(item, Skipped):                               # a `.map()` function raised AirflowSkipException for this item: its mapped instance is skipped\n        return af_skip(context, False)\n" if m else ""
             if params:                                                  # skip semantics: branch choices, short-circuits and trigger rules
                 names = list(params.values())
@@ -3260,9 +3281,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             else:
                 cmd_pre = cmd_line = ""
                 cmd_expr = expr(cmd, params, ctxn)
-            body = (ctx_line + cmd_line + f"    {'' if ret_none else 'return '}run_shell(context, {cmd_expr}, env={env_expr}, "
+            dcall_ = dbt_step_call(t)                           # `dbt <command> ...`: dbt_command_resource's run()
+            body = (ctx_line + f"    {'' if ret_none else 'return '}{dbt_call_expr(t, dcall_, params, ctxn)}") if dcall_ is not None else (ctx_line + cmd_line + f"    {'' if ret_none else 'return '}run_shell(context, {cmd_expr}, env={env_expr}, "
                     f"cwd={expr(t['template_fields'].get('cwd'), params, ctxn)}, timeout={t.get('execution_timeout_s')!r}{', xcom_json=True' if AF_MAJOR >= 3 else ''}{skx(t)})")
-            deco.append("kinds={'shell'}")
+            deco.append("kinds={'dbt'}" if dcall_ is not None else "kinds={'shell'}")
             pre = cmd_pre
         elif ty in TRIGGER:
             conf = t["template_fields"].get("conf")
@@ -3450,7 +3472,9 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             prelude = ""
             for f_ in chain_:
                 ft = tasks[f_]
-                if ft["type"] in BASH:
+                if ft["type"] in BASH and dbt_step_call(ft) is not None:
+                    call_ = dbt_call_expr(ft, dbt_step_call(ft), params, None)
+                elif ft["type"] in BASH:
                     cmd_ = (ft.get("template_files") or {}).get("bash_command") or ft["template_fields"].get("bash_command")
                     envf = ft["template_fields"].get("env")
                     call_ = (f"run_shell(context, {expr(cmd_, params, None)}, env={expr(envf, params, None) if envf else 'None'}, cwd={expr(ft['template_fields'].get('cwd'), params, None)}, "
@@ -3579,7 +3603,14 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         text_ = " ".join(str(x) for x in ((t_.get("template_fields") or {}).get("bash_command"), (t_.get("template_files") or {}).get("bash_command"), (t_.get("callable") or {}).get("source")) if x)
         for pat_, msg_ in SHELL_TOOL_NOTES:
             if re.search(pat_, text_):
-                notes.append(f"{tid_}: {msg_}")
+                if msg_ == "{dbt}":                                  # a BashOperator's command line is parsed (dbt_shell.py): the resource, or the precise reason it stays a command
+                    call_, why_ = RM.dbt_shell_call(t_)
+                    if call_ is not None and dbt_step_call(t_) is not None:
+                        notes.append(f"{tid_}: " + DBT_RESOURCE_NOTE.format(cmd="source freshness" if call_.command == "source" else call_.command))
+                    else:
+                        notes.append(f"{tid_}: " + DBT_SHELL_NOTE.format(why=why_ or ("only the literal command line of a BashOperator is parsed (a mapped task, `@task.bash`, or dbt run from Python code stays a command)" if call_ is None else "the project or profiles directory is templated")))
+                else:
+                    notes.append(f"{tid_}: {msg_}")
     if shims_used & {"Connection", "BaseHook"}:
         notes.append("callables use Connection / BaseHook.get_connection through an environment shim: it reads AIRFLOW_CONN_<CONN_ID> (a URI or JSON, as Airflow's environment backend does) and "
                      "raises AirflowNotFoundException naming the variable when it is not set; the Dagster-native form is a ConfigurableResource fed from EnvVar")
@@ -3720,7 +3751,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"),
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
                  "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
-                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if uses_ctx and tt["kind"] == "cron_data_interval" else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({"dagster-community-components"} if any(k not in HOOK_KINDS and k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
+                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if uses_ctx and tt["kind"] == "cron_data_interval" else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if any(k not in HOOK_KINDS and k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
                  "cosmos": cosmos_out, "cosmos_steps": cosmos_steps, "cosmos_files": cosmos_files,
                  "isolated": {k_: {"kind": v_["kind"], "requirements": v_["requirements"], **({"python_env": v_["spec"].get("python_env"), "python": v_["spec"].get("python")} if v_["spec"] and v_["spec"]["kind"] == "external" else {}),
                                    **({"script": v_["script"][0]} if v_["script"] else {})} for k_, v_ in isolation.items()},
@@ -3766,6 +3797,37 @@ def run_shell(context: dg.AssetExecutionContext, command: str, env: Optional[dic
     lines = proc.stdout.splitlines() if proc.stdout else []
     last = lines[-1].rstrip() if lines else None
     if xcom_json and last is not None:                 # Airflow 3 stores the output as JSON when it parses as JSON (1 -> 1, '{"a": 1}' -> a dict)
+        try:
+            return json.loads(last)
+        except ValueError:
+            pass
+    return last
+
+
+def af_dbt_vars(text: Any) -> Any:
+    """`--vars` after Jinja is rendered: dbt reads it as YAML (JSON is YAML), and the resource wants a dict."""
+    import yaml
+    v = yaml.safe_load(text) if isinstance(text, str) else text
+    if not isinstance(v, dict):
+        raise dg.Failure(description=f"--vars must be a YAML or JSON mapping, got {text!r}")
+    return v
+
+
+def af_dbt_command(context: dg.OpExecutionContext, project_dir: str, profiles_dir: Optional[str] = None, xcom_json: bool = False, env_vars: Optional[dict[str, Any]] = None, **run_kwargs: Any) -> Any:
+    """A `dbt <command>` shell command run through the registry resource `dbt_command_resource` (DbtCommandResource.run), which raises dg.Failure on a non-zero exit.
+    Returns the last line dbt wrote to stdout, which is what a BashOperator pushes as its XCom."""
+    try:
+        from dagster_community_components.resources.dbt_command_resource.component import DbtCommandResource
+    except ImportError as e:
+        raise dg.Failure(description="dagster-community-components (the registry's dbt_command_resource) is not installed in this code location; `dbt` must be on PATH too") from e
+    res = DbtCommandResource(project_dir=project_dir, profiles_dir=profiles_dir)
+    if "log" in inspect.signature(res.run).parameters:      # newer releases stream dbt's output to the run log
+        run_kwargs["log"] = context.log
+    context.log.info(f"dbt_command_resource: {run_kwargs}")
+    out = res.run(env_vars={k: str(v) for k, v in (env_vars or {}).items()} or None, **run_kwargs)
+    lines = (out.get("stdout") or "").splitlines()
+    last = lines[-1].rstrip() if lines else None
+    if xcom_json and last is not None:
         try:
             return json.loads(last)
         except ValueError:

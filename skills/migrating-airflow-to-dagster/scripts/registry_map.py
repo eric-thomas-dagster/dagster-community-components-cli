@@ -23,6 +23,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+import dbt_shell as DBT
 import provider_ops as P
 
 VERIFIED_IN = "0.10.194"
@@ -65,6 +66,9 @@ OPERATOR_MAP: list[dict[str, str]] = [
      "why": "the component is self-hosted `/api/v1/` basic auth only (an Airbyte Cloud connection cannot be told from the IR) and does not wait unless wait_for_completion is set, where Airflow waits by default"},
     {"operator": "Cosmos per-task dbt operators, DbtRunOperator", "shape": "plain", "verdict": "existing Cosmos path (dagster-dbt DbtCliResource), not dbt_command_resource", "uses": "cosmos_ops.py",
      "why": "dbt_command_resource has no counterpart for Cosmos profile_mapping and the DbtCliResource path is already run; it would add nothing but lose the profile"},
+    {"operator": "BashOperator running `dbt run|build|test|seed|snapshot` or `dbt source freshness`", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "dbt_command_resource",
+     "why": "`run(command, select, exclude, full_refresh, target, vars, extra_args, cwd, env_vars)`; the command line is parsed by dbt_shell.py (a pipe, a second command, a shell variable or an unnamed project directory keep the shell command, with the reason in the report)",
+     "run": "RUN 0.10.194 and 0.10.200 (real dbt-core and dbt-duckdb)"},
     {"operator": "KubernetesPodOperator", "shape": "asset", "verdict": "keep asset component", "uses": "k8s_job_asset", "why": "a pod run to completion is a job; command, args, env, labels, node_selector, tolerations, affinity, volumes, kubeconfig and context travel; a template, a secret-valued env var, resource requests or the default kubeconfig keep the plain-Python shim", "run": "RUN 0.10.194 (real execute_k8s_job against a recording fake of the cluster calls)"},
     {"operator": "other provider operators", "shape": "plain", "verdict": "plain Python (existing shims)", "uses": "provider_ops.py handlers", "why": "no registry resource fits"},
 ]
@@ -76,7 +80,7 @@ RESOURCE_TYPE_IDS = {"HTTPResourceComponent": "http_resource", "DatabricksJobsRe
                      "SlackResourceComponent": "slack_resource", "SSHResourceComponent": "ssh_resource", "LambdaResourceComponent": "lambda_resource",
                      "SQLUrlResourceComponent": "sql_url_resource", "EmrResourceComponent": "emr_resource", "DataprocResourceComponent": "dataproc_resource",
                      "PubsubResourceComponent": "pubsub_resource", "AthenaResourceComponent": "athena_resource", "RedshiftDataApiResourceComponent": "redshift_data_api_resource",
-                     "BigQueryDdlResourceComponent": "bigquery_ddl_resource"}
+                     "BigQueryDdlResourceComponent": "bigquery_ddl_resource", "DbtCommandResourceComponent": "dbt_command_resource"}
 COMPONENT_IDS = {"DockerContainerAssetComponent": "docker_container_asset", "K8sJobAssetComponent": "k8s_job_asset"}      # asset components the converter emits (registry id)
 # operators with a resource plan but no plain-Python handler: with no plan (an argument the resource cannot carry) the DAG keeps the Python route, where the task is a stub
 PLAN_ONLY_TYPES = {"EmrAddStepsOperator", "EmrCreateJobFlowOperator", "EmrTerminateJobFlowOperator", "AthenaOperator", "RedshiftDataOperator",
@@ -1019,6 +1023,92 @@ def _bq_check(t, a, ex):
             "    raise dg.Failure(description=f\"Value check failed: expected {_r['actual_value']!r} to equal the pass value\", metadata={'query': _r['rendered_query']})")
     return Plan("BigQueryDdlResourceComponent", _bq_key(a), _bq_attrs(a), body, ["google-cloud-bigquery"],
                 caveats=[BQ_CAV, "the check query runs as standard SQL (Airflow's use_legacy_sql default is True)"])
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# dbt command run from a shell command (BashOperator): dbt_command_resource
+# ---------------------------------------------------------------------------------------------------------------------
+DBT_CAV = ("the dbt command runs through dbt_command_resource (`dbt` must be on PATH in the code location, with its adapter: pip install dbt-core and the adapter of your warehouse); it raises on a non-zero exit as the shell command did. "
+           "For per-model assets, lineage and tests as asset checks use `DbtProjectComponent` instead (it is what the converter writes for Cosmos `DbtDag` / `DbtTaskGroup`)")
+
+
+def dbt_shell_call(t: dict[str, Any]) -> tuple[DBT.DbtCall | None, str | None]:
+    """(call, None) for a BashOperator whose command line is one dbt command the resource can run, (None, reason) for a dbt command line that is not parsed, (None, None) for any other task."""
+    if (t.get("orig_type") or t["type"]) != "BashOperator" or t.get("is_mapped"):
+        return None, None
+    tf = t.get("template_fields") or {}
+    cmd = (t.get("template_files") or {}).get("bash_command") or tf.get("bash_command")
+    if not isinstance(cmd, str):
+        return None, None
+    cwd = tf.get("cwd")
+    call, why = DBT.explain(cmd, cwd if cwd is None or isinstance(cwd, str) else "{{ cwd }}")
+    if call is None:
+        return None, why
+    env = tf.get("env")
+    if env is not None and not isinstance(env, dict):
+        return None, "`env` is not a plain dict"
+    codes = (t.get("args") or {}).get("skip_on_exit_code", [99])
+    codes = [] if codes is None else [codes] if isinstance(codes, int) else list(codes)
+    if set(codes) - {99}:
+        return None, f"`skip_on_exit_code` is {codes}: the task skips on those exit codes, and the resource fails on every non-zero exit (only the default 99, which dbt never returns, is accepted)"
+    if isinstance(call.vars, dict) and _reserved_keys(call.vars):
+        return None, "`--vars` has a key the converter's own value encoding reserves (" + ", ".join(sorted(_reserved_keys(call.vars))) + ")"
+    return call, None
+
+
+def _reserved_keys(v: Any) -> set[str]:
+    """Keys of a nested dict that the IR encoding uses for non-plain values (`expr` would read them as references)."""
+    if isinstance(v, dict):
+        return ({"repr", "xcom_from", "seconds", "group_arg", "object_storage_path", "asset_obj"} & set(v)) | {k for x in v.values() for k in _reserved_keys(x)}
+    if isinstance(v, list):
+        return {k for x in v for k in _reserved_keys(x)}
+    return set()
+
+
+def dbt_resource_key(call: DBT.DbtCall) -> str:
+    import hashlib
+    h = hashlib.sha1(f"{call.project_dir}|{call.profiles_dir or ''}".encode()).hexdigest()[:6]
+    base = re.sub(r"\W", "_", call.project_dir.rstrip("/").rsplit("/", 1)[-1]).strip("_") or "project"
+    return f"{base}_{h}__dbt"
+
+
+def dbt_run_kwargs(call: DBT.DbtCall, t: dict[str, Any], ex: Callable[[Any], str]) -> list[str]:
+    """The keyword arguments of `DbtCommandResource.run` for a parsed call (values go through `ex`, the converter's own expression writer, so Jinja is rendered the way Airflow rendered it)."""
+    kw = [f"command={call.command!r}"]
+    for name in ("select", "exclude", "target"):
+        if getattr(call, name) is not None:
+            kw.append(f"{name}={ex(getattr(call, name))}")
+    if call.full_refresh:
+        kw.append("full_refresh=True")
+    if call.vars is not None:
+        kw.append(f"vars={ex(call.vars)}" if isinstance(call.vars, dict) else f"vars=af_dbt_vars({ex(call.vars)})")
+    if call.extra_args:
+        kw.append(f"extra_args={ex(call.extra_args)}")
+    if call.cwd:
+        kw.append(f"cwd={call.cwd!r}")
+    env = (t.get("template_fields") or {}).get("env")
+    if env:
+        kw.append(f"env_vars={ex({str(k): str(v) for k, v in env.items()})}")
+    if t.get("execution_timeout_s"):
+        kw.append(f"timeout_seconds={int(t['execution_timeout_s'])}")
+    return kw
+
+
+def dbt_shell_plan(t: dict[str, Any], ex: Callable[[Any], str]) -> tuple[Plan | None, str | None]:
+    """The resource plan of a BashOperator that runs one dbt command, or (None, reason)."""
+    call, why = dbt_shell_call(t)
+    if call is None:
+        return None, why
+    if has_templates_in_attrs(call):
+        return None, "the project or profiles directory is templated"
+    key = dbt_resource_key(call)
+    attrs = {"project_dir": call.project_dir, **({"profiles_dir": call.profiles_dir} if call.profiles_dir else {})}
+    body = f"_r = {_res(key)}.run({', '.join(dbt_run_kwargs(call, t, ex))})"
+    return Plan("DbtCommandResourceComponent", key, attrs, body, [], caveats=[DBT_CAV]), None
+
+
+def has_templates_in_attrs(call: DBT.DbtCall) -> bool:
+    return DBT.has_jinja(call.project_dir) or DBT.has_jinja(call.profiles_dir)
 
 
 def plan_or_reason(t: dict[str, Any], ex: Callable[[Any], str]) -> tuple[Plan | None, str | None]:

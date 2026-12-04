@@ -207,6 +207,7 @@ Writes `cutover-<dag_id>.md` for each converted DAG (pause plan, catchup and bac
 | `scripts/eval_corpus.py`, `eval_baseline.py`, `eval_sample.py`, `eval_kit.py`, `eval_gates.py`, `eval_behavior.py`, `eval_report.py` | The evaluation harness: corpus of public DAGs, baseline pre-flight, seeded stratified sample, cold-worker kit, gates, behaviour comparison against real Airflow (`parity/`), generated report |
 | `scripts/eval_paired.py`, `scripts/eval_cost.py` | Paired comparison of two rewrite runs over the same DAGs and tokens per DAG (written for the planned rw1 measurement; not run) |
 | `scripts/plan.py` | Wave plan from the manifest (and IR and report): pattern, complexity, path, wave, coarse effort, pilot; heuristic and deterministic |
+| `scripts/dbt_shell.py` | Parses a `dbt <command> ...` shell command line into the fields of the registry `dbt_command_resource` (or says why it cannot) |
 | `scripts/cosmos_ops.py` | The Cosmos mapping `convert_ir.py` uses (dbt component, dbt steps, profiles) |
 | `scripts/cutover.py` | One cutover checklist per converted DAG; writes markdown and prints commands, acts on nothing |
 | `scripts/apply_conversion.py` | Record the converter's outcome in the manifest (plans and deferrals) |
