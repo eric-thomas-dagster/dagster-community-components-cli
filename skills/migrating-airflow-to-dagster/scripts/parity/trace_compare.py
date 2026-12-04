@@ -38,6 +38,8 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
+CMD_CAP = 6000                                                          # keep equal to call_trace.CMD_CAP (a recorded command's text is cut there)
+
 MATCH, DIFFER, NOT = "match", "differ", "not-compared"
 WINDOW_S = 36 * 3600
 CONTEXT_KEYS = {"conf", "dag", "dag_run", "data_interval_end", "data_interval_start", "ds", "ds_nodash", "execution_date", "expanded_ti_count", "inlets", "outlets", "logical_date", "macros", "map_index_template",
@@ -95,7 +97,7 @@ def read_partition_key(text: str | None, key: str | None) -> str | None:
 
 
 SANDBOX_CWD = re.compile(r"(?:/[\w.@+-]+)*/sandboxes/[\w.-]+/[\w.-]+/cwd/")
-PENDULUM = [("<DateTime ", "<datetime "), ("<Date ", "<date "), ("<Time ", "<time "), ("<Duration ", "<timedelta ")]
+PENDULUM = [("<DateTime ", "<datetime "), ("<_PDate ", "<datetime "), ("<_IsoDatetime ", "<datetime "), ("<Date ", "<date "), ("<Time ", "<time "), ("<Duration ", "<timedelta ")]
 
 
 def norm_value(text: str | None) -> str | None:
@@ -381,7 +383,7 @@ def _incomplete(tr: dict[str, Any] | None, who: str) -> str | None:
     return None
 
 
-def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] | None, route: dict[str, Any], taskmap: dict[str, dict[str, Any]], route_kind: str, excused_tasks: dict[str, str] | None = None) -> dict[str, Any]:
+def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] | None, route: dict[str, Any], taskmap: dict[str, dict[str, Any]], route_kind: str, excused_tasks: dict[str, str] | None = None, nd_decisions: dict[str, str] | None = None) -> dict[str, Any]:
     t1, t2, tr = a1.get("calltrace"), (a2 or {}).get("calltrace"), route.get("calltrace")
     why = _incomplete(t1, "the original") or _incomplete(tr, "the route")
     if why:
@@ -399,6 +401,14 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
         for fn in set(b1) | set(b2):
             if Counter(b1.get(fn, [])) != Counter(b2.get(fn, [])):
                 nd[fn] = "call count" if len(b1.get(fn, [])) != len(b2.get(fn, [])) else "values"
+    # a decision callable whose own source draws a random number or reads the clock (spec-level knowledge, not luck of two baseline runs that happened to agree): its return values are nondeterministic, its call count is not
+    owners_of: dict[str, list[str]] = {}
+    for t in spec.get("tasks", []):
+        if (t.get("callable") or {}).get("name"):
+            owners_of.setdefault(t["callable"]["name"], []).append(t["task_id"])
+    for fn_, own_ in owners_of.items():
+        if nd_decisions and own_ and all(o in nd_decisions for o in own_):
+            nd.setdefault(fn_, "values")
     # pairing
     fp_names: dict[str, set[str]] = {}
     for c in t1["calls"]:
@@ -615,7 +625,10 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
 
 
 def _cmd_norm(cmd: str, run_epoch: float | None) -> str:
-    return re.sub(r"\s+", " ", mask(norm_value(cmd), run_epoch) or "").strip()
+    out = re.sub(r"\s+", " ", mask(norm_value(cmd), run_epoch) or "").strip()
+    if len(cmd) >= CMD_CAP:                                  # a command cut at the recording cap: a path of a different length on each side moves the cut, so only the part well before it is comparable
+        out = out[:CMD_CAP - 600]
+    return out
 
 
 NONDET_CMD = re.compile(r"\bRANDOM\b|/dev/u?random|\buuidgen\b|\bshuf\b")                  # a command whose own text draws a random number: its exit code and what runs after it are nondeterministic whatever two runs showed

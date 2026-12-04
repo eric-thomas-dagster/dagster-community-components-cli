@@ -39,6 +39,7 @@ import builtins
 import json
 import os
 import re
+import shutil
 import textwrap
 from collections import Counter
 from pathlib import Path
@@ -136,6 +137,7 @@ XDAG_TARGETS: set[tuple[str, str]] = set()          # (dag id, task id) whose re
 TASK_KEYS: dict[tuple[str, str], list[str]] = {}    # (dag id, task id) -> the asset key of that task, for dependencies between DAGs (ExternalTaskSensor)
 DAG_LEAVES: dict[str, list[list[str]]] = {}          # dag id -> the asset keys of its last tasks
 ASSET_NAMES: dict[str, str] = {}      # an Airflow asset name -> its URI, so a reference by name (Asset.ref(name=...)) gets the same key as the producer's outlet
+VENDORED = [False]      # the project's own helper modules were copied into project_modules/ (runtime.py then puts it on sys.path)
 USES_KEYMAP = [False]   # a converted DAG uses a partition mapper over producer-chosen keys: partition_keymap.RUNTIME is written into runtime.py
 RUNTIME_PARTS: dict[str, str] = {}   # asset key -> dynamic partitions name, for assets whose producer chooses the partition key while it runs (PartitionedAtRuntime)
 PARTITIONS: dict[str, dict] = {}   # asset key -> its time partitioning, from the partition timetables in the IR (filled by build_partition_catalog)
@@ -673,14 +675,79 @@ def ctor_expr(v: Any, params: dict[str, str]) -> str:
     return repr(v)
 
 
-def local_modules(mods: set[str], files: Any) -> set[str]:
-    """The imported modules that live next to a source file or in a folder above it (a project's own `include/`, `utils/`): they are not pip packages."""
+def _local_roots(files: Any) -> list[Path]:
+    """The folders Airflow keeps on sys.path for a DAG file: its own folder and the folders above it (the dags folder), and a `plugins/` folder beside any of them."""
     roots: list[Path] = []
     for f in ([files] if isinstance(files, str) else files):
         if f and Path(f).is_absolute():
             here = Path(f).resolve().parent
-            roots += [here, *here.parents[:4]]
+            for r in [here, *here.parents[:4]]:
+                roots.append(r)
+                if (r / "plugins").is_dir():
+                    roots.append(r / "plugins")
+    return roots
+
+
+def local_modules(mods: set[str], files: Any) -> set[str]:
+    """The imported modules that live next to a source file or in a folder above it (a project's own `include/`, `utils/`): they are not pip packages."""
+    roots = _local_roots(files)
     return {m for m in mods if any((r / f"{m}.py").exists() or (r / m).is_dir() for r in roots)}
+
+
+SHELL_TOOL_NOTES = [
+    (r"\bsoda\s+scan\b", "runs `soda scan` as a shell command, kept as written (the command's exit code, `-v` variables, a directory of checks and a configuration path relative to the working directory all behave as before; soda-core and its data-source package must be installed in the code location). "
+     "The Dagster-native forms, `dagster-soda` `SodaScanComponent` and the registry `SodaCheckComponent`, were run against soda-core 3.5.6 (the line that has `soda scan`) and report every check as failed (they read results through attributes of an object where soda-core 3 returns a dict, or call a method it does not have), so they are not used; see reference/component-wishlist-open.md"),
+    (r"\bdbt\s+(?:run|build|test|seed|snapshot)\b", "runs a dbt command as a shell command, kept as written. For per-model assets and checks use `DbtProjectComponent` (the converter writes it for Cosmos `DbtDag` / `DbtTaskGroup`); the registry `dbt_command_resource` runs one dbt command with `command`, `select`, `exclude`, `vars` and raises on a non-zero exit, but it is not emitted for a shell command (a command line with `cd`, `&&` or other flags is not parsed into its fields)"),
+]
+
+
+def local_module_paths(mods: set[str], files: Any) -> dict[str, Path]:
+    """Where each project-local module (see local_modules) lives: the first `<mod>.py` file or `<mod>/` package found next to a source file or in a folder above it, as Airflow's dags folder is on sys.path."""
+    roots = _local_roots(files)
+    out: dict[str, Path] = {}
+    for m in sorted(mods):
+        for r in roots:
+            if (r / f"{m}.py").is_file():
+                out[m] = r / f"{m}.py"
+                break
+            if (r / m).is_dir():
+                out[m] = r / m
+                break
+    return out
+
+
+def vendorable_local_modules(paths: dict[str, Path]) -> dict[str, Path]:
+    """The project-local modules that can be copied into the converted project unchanged: plain Python that does not itself import Airflow. Sibling modules they import are included (transitively)."""
+    import sys
+    out: dict[str, Path] = {}
+    pending = list(paths.items())
+    while pending:
+        m, p = pending.pop()
+        if m in out:
+            continue
+        pyfiles = [p] if p.is_file() else [q for q in p.rglob("*.py") if "__pycache__" not in q.parts]
+        texts = []
+        for q in pyfiles:
+            try:
+                texts.append(q.read_text())
+            except OSError:
+                return {}
+        if any(mentions_airflow(t) for t in texts):
+            continue
+        out[m] = p
+        for t in texts:
+            try:
+                tree = ast.parse(t)
+            except SyntaxError:
+                continue
+            for n in ast.walk(tree):
+                names = {a.name.split(".")[0] for a in n.names} if isinstance(n, ast.Import) else ({n.module.split(".")[0]} if isinstance(n, ast.ImportFrom) and n.module and n.level == 0 else set())
+                for x in names - set(sys.stdlib_module_names) - set(out):
+                    for cand in (p.parent / f"{x}.py", p.parent / x):
+                        if cand.exists() and x not in {m}:
+                            pending.append((x, cand))
+                            break
+    return out
 
 
 def third_party(support: dict[str, int]) -> set[str]:
@@ -1413,7 +1480,8 @@ def plan_graph(dag: dict[str, Any], tasks: dict[str, Any]) -> tuple[dict[str, An
         if e.get("form") not in ("expand", "expand_kwargs") or not e.get("args"):
             why.append(f"{tid}: dynamic task mapping with {e.get('form')} is not converted")
             continue
-        if e.get("fixed_unserializable") or e.get("op_args"):
+        fx = {k: v for k, v in (e.get("fixed_xcom") or {}).items() if v.get("key") == "return_value" and v.get("task_id") in tasks and v.get("task_id") != tid}      # a fixed argument that is another task's plain return value is an extra input of the mapped op
+        if set(e.get("fixed_unserializable") or []) - set(fx) or e.get("op_args"):
             why.append(f"{tid}: mapped task with fixed arguments that are not plain values")
             continue
         srcs: dict[str, tuple[str, Any]] = {}
@@ -1452,7 +1520,7 @@ def plan_graph(dag: dict[str, Any], tasks: dict[str, Any]) -> tuple[dict[str, An
             elif len(srcs) > 1 and any(x in tasks and tasks[x].get("is_mapped") for v in srcs.values() for x in src_leaves(v)):
                 why.append(f"{tid}: a cross product over the output of a mapped task")
             else:
-                mp[tid] = {"srcs": srcs, "fixed": e.get("fixed") or {}, "partial": e.get("partial") or {}, "mode": mode}
+                mp[tid] = {"srcs": srcs, "fixed": e.get("fixed") or {}, "partial": e.get("partial") or {}, "mode": mode, "fixed_xcom": {k: v["task_id"] for k, v in fx.items()}}
     if why:
         return None, why
     return {"mode": "graph", "mapped": mp, "groups": groups}, []
@@ -2293,7 +2361,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
 
     real = [t for t in dag["tasks"] if t["task_id"] not in elided]
     if not real and not cosmos_clusters:
-        raise Defer("only EmptyOperators: nothing to run")
+        raise Defer("the DAG has no tasks: nothing to run" if not dag["tasks"] else "only EmptyOperators: nothing to run")
     notes: list[str] = [catchup_note] if catchup_note else []
     if any(t["type"] == "LatestOnlyOperator" for t in tasks.values()):
         notes.append("LatestOnlyOperator is dropped: it skips runs that are not the latest, and a Dagster schedule does not catch up on missed ticks (a backfill you launch will run everything)")
@@ -2758,7 +2826,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     if iso and iso["env_vars"]:
                         ops.append(f"{pyname} = af_with_env({pyname}, {iso['env_vars']!r})\n")
                 if m:
-                    kw = f"{{**{m['fixed']!r}, **combo.get('op_kwargs', {{}})}}" if m["mode"] == "opargs" else f"{{**{m['fixed']!r}, **combo}}"
+                    fixed_ = f"{{**{m['fixed']!r}, " + "".join(f"{n_!r}: af_data({params[u_]}), " for n_, u_ in (m.get("fixed_xcom") or {}).items() if u_ in params) + "}"       # fixed values, and the outputs of the tasks a `.partial(x=task())` names
+                    kw = f"{{**{fixed_}, **combo.get('op_kwargs', {{}})}}" if m["mode"] == "opargs" else f"{{**{fixed_}, **combo}}"
                     posl = "list(item)" if m["mode"] == "args" else "list(combo.get('op_args', ()))" if m["mode"] == "opargs" else "[]"
                     inner = (f"call_with_context({pyname}, {posl}, {kw}, ctx)" if meta.get("needs_ctx")
                              else f"af_pipes_run(context, _AF_PIPES_{safe(tid)}, {posl}, {kw}, op=True)" if iso and iso["spec"] is not None
@@ -2858,13 +2927,13 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                             f"cwd={expr(t['template_fields'].get('cwd'), params, ctxn)}, timeout={t.get('execution_timeout_s')!r}{', xcom_json=True' if AF_MAJOR >= 3 else ''}{skx(t)})")
             if ty in BASH | BASH_DEC and t.get("do_xcom_push") is False:      # nothing is pushed: the value downstream is None
                 body = body.replace("return run_shell(", "run_shell(") + "\n    return None"
-            prefix = ""
+            prefix = "    if isinstance(item, Skipped):                               # a `.map()` function raised AirflowSkipException for this item: its mapped instance is skipped\n        return af_skip(context, False)\n" if m else ""
             if params:                                                  # skip semantics: branch choices, short-circuits and trigger rules
                 names = list(params.values())
                 setup_arg = (f", setup={[bool(tasks[u].get('is_setup')) for u in params]!r}" if t["trigger_rule"] == "all_done_setup_success" else "")
                 sc_flags = [(bool(tasks[u].get("short_circuit_hard", True)) if tasks[u]["type"] in SHORT else None) for u in params]
                 sc_arg = f", sc={sc_flags!r}" if any(f is not None for f in sc_flags) else ""
-                prefix = (f"    skip = af_gate(context, {t['trigger_rule']!r}, [{', '.join(names)}], {tid!r}{setup_arg}{sc_arg})\n    if skip is not None:\n        return skip\n"
+                prefix += (f"    skip = af_gate(context, {t['trigger_rule']!r}, [{', '.join(names)}], {tid!r}{setup_arg}{sc_arg})\n    if skip is not None:\n        return skip\n"
                           f"    {', '.join(names)} = {', '.join(f'af_data({n})' for n in names)}\n")
             skips = (ty in PY_TASKS | BASH_DEC | BRANCH | SHORT | SENSOR_CALL and resolved.get(tid, ("", [], {}))[2].get("skips")) or bash_skips(t)
             if skips and not fail_aware:
@@ -2927,7 +2996,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     dyn[tid] = f"d{i}"
                     lines.append(f"    d{i} = fan_{safe(tid)}({fan_args}).map(lambda item: {fname}(item{extra_call}))")
                 ops.append(f"@dg.op(name={safe(dag_id) + '__collect_' + safe(tid)!r})\ndef collect_{safe(tid)}(context, items):\n"
-                           "    items = list(items)\n    return items if items else af_skip(context, False)      # Airflow skips a mapped task that expands to nothing\n")
+                           "    return af_collect(context, items)      # an empty expansion skips the task; a skipped instance makes it count as skipped downstream\n")
                 lines.append(f"    v{i} = collect_{safe(tid)}(d{i}.collect())")
                 val[tid] = f"v{i}"
             else:
@@ -3169,7 +3238,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         fname = safe("t_" + tid)
         ty = t["type"]
         ret_none = tid not in consumed and not (RETURN_ALL and ty in PY_TASKS | BASH | BASH_DEC)
-        if ty in BASH | BASH_DEC and t.get("do_xcom_push") is False:
+        if ty in BASH | BASH_DEC | PY_TASKS and t.get("do_xcom_push") is False:
             ret_none = True                                   # Airflow pushes nothing, so a downstream pull gets None
         if any(k_ == "post_execute" for k_, _ in cb_code.get(tid, [])) and ty in BASH | BASH_DEC | PY_TASKS:
             ret_none = False                                  # post_execute receives the task's return value
@@ -3287,6 +3356,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 deco.append("kinds={'python'}")
             else:
                 body = ctx_line + (f"    return {inner}" if not ret_none or pipes_ else f"    {inner}")
+                if t.get("do_xcom_push") is False and ty in PY_TASKS and not pipes_:
+                    body += "\n    return None                                        # do_xcom_push=False: nothing is pushed, a downstream pull (also of one key) gets None"
                 deco.append("kinds={'python'}")
         elif ty in COSMOS_STEP:
             cs = t["cosmos_step"]
@@ -3394,6 +3465,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     fkws = {k: expr(v_, params, None) for k, v_ in (ft.get("op_kwargs") or {}).items()}
                     call_ = f"{fpy}(" + ", ".join(fpos + [f"{k}={v_}" for k, v_ in fkws.items()]) + ")"
                 prelude += f"    {params[f_]} = {call_}      # folded from Airflow task {f_!r}\n"
+                if ft.get("do_xcom_push") is False and ft["type"] in PY_TASKS:
+                    prelude += f"    {params[f_]} = None      # do_xcom_push=False: nothing is pushed\n"
             body = prelude + body
         if tid in dop_tasks:
             body = "    af_depends_on_past(context)\n" + body
@@ -3495,8 +3568,18 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             "and requests one run per item. Differences from Airflow: the items run as separate runs, so one failed item does not stop the others "
             "(Airflow also lets sibling mapped instances finish), but they no longer share a single DAG run, and dynamic partitions accumulate over time."))
     lm = local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})
+    lm_paths = local_module_paths(lm, {t["callable"].get("file") for t in real if t.get("callable")}) if lm else {}
+    lm_vendor = vendorable_local_modules(lm_paths)
     if lm:
-        notes.append(f"the copied code imports the project's own module(s) {sorted(lm)}: copy them into the Dagster project (they are not pip packages)")
+        if set(lm) <= set(lm_vendor):
+            notes.append(f"the copied code imports the project's own module(s) {sorted(lm)}: they are copied unchanged into project_modules/ next to runtime.py, which puts that folder on sys.path (they are not pip packages)")
+        else:
+            notes.append(f"the copied code imports the project's own module(s) {sorted(lm)}: copy them into the Dagster project (they are not pip packages)" + (f"; {sorted(set(lm) - set(lm_vendor))} import Airflow, so they were not copied" if lm_vendor != lm_paths else ""))
+    for tid_, t_ in tasks.items():                                  # shell commands that run a data-quality or transformation tool: kept as the command, with where the Dagster-native form stands
+        text_ = " ".join(str(x) for x in ((t_.get("template_fields") or {}).get("bash_command"), (t_.get("template_files") or {}).get("bash_command"), (t_.get("callable") or {}).get("source")) if x)
+        for pat_, msg_ in SHELL_TOOL_NOTES:
+            if re.search(pat_, text_):
+                notes.append(f"{tid_}: {msg_}")
     if shims_used & {"Connection", "BaseHook"}:
         notes.append("callables use Connection / BaseHook.get_connection through an environment shim: it reads AIRFLOW_CONN_<CONN_ID> (a URI or JSON, as Airflow's environment backend does) and "
                      "raises AirflowNotFoundException naming the variable when it is not set; the Dagster-native form is a ConfigurableResource fed from EnvVar")
@@ -3636,7 +3719,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                  "checks": check_list, "loadable_alone": not cosmos_keys}
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"),
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
-                 "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})),
+                 "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
                  "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if uses_ctx and tt["kind"] == "cron_data_interval" else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({"dagster-community-components"} if any(k not in HOOK_KINDS and k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
                  "cosmos": cosmos_out, "cosmos_steps": cosmos_steps, "cosmos_files": cosmos_files,
                  "isolated": {k_: {"kind": v_["kind"], "requirements": v_["requirements"], **({"python_env": v_["spec"].get("python_env"), "python": v_["spec"].get("python")} if v_["spec"] and v_["spec"]["kind"] == "external" else {}),
@@ -3656,6 +3739,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 from typing import Any, Optional
 
 import dagster as dg
@@ -3954,13 +4038,59 @@ def _pulled(vals):
     return LazySelectSequence(vals) if AF_RT_MAJOR < 3 else vals
 
 
-class _IsoDatetime(_dt.datetime):
+class _PDate(_dt.datetime):
+    """The dates of an Airflow context are pendulum DateTimes: a datetime plus the helpers templates and callables use (`data_interval_end.in_timezone("Asia/Seoul")`, `.to_date_string()`, `.add(days=1)`, `.start_of("month")`)."""
+
+    @classmethod
+    def _of(cls, x):
+        return cls(x.year, x.month, x.day, x.hour, x.minute, x.second, x.microsecond, x.tzinfo)
+
+    def in_timezone(self, tz):
+        import zoneinfo
+        return self._of(self.astimezone(zoneinfo.ZoneInfo(tz) if isinstance(tz, str) else tz))
+
+    in_tz = in_timezone
+
+    def to_date_string(self):
+        return self.strftime("%Y-%m-%d")
+
+    def to_datetime_string(self):
+        return self.strftime("%Y-%m-%d %H:%M:%S")
+
+    def to_iso8601_string(self):
+        return self.isoformat()
+
+    @property
+    def int_timestamp(self):
+        return int(self.timestamp())
+
+    def add(self, years=0, months=0, weeks=0, days=0, hours=0, minutes=0, seconds=0, microseconds=0):
+        from dateutil.relativedelta import relativedelta
+        return self._of(self + relativedelta(years=years, months=months, weeks=weeks, days=days, hours=hours, minutes=minutes, seconds=seconds, microseconds=microseconds))
+
+    def subtract(self, **kw):
+        return self.add(**{k: -v for k, v in kw.items()})
+
+    def start_of(self, unit):
+        order = ["year", "month", "day", "hour", "minute", "second"]
+        reset = {"month": 1, "day": 1, "hour": 0, "minute": 0, "second": 0}
+        return self._of(self.replace(microsecond=0, **{k: reset[k] for k in order[order.index(unit) + 1:]}))
+
+    def end_of(self, unit):
+        from dateutil.relativedelta import relativedelta
+        nxt = self.start_of(unit) + relativedelta(**{unit + "s": 1})
+        return self._of(nxt - _dt.timedelta(microseconds=1))
+
+
+class _IsoDatetime(_PDate):
     def __str__(self):
         return self.isoformat()
 
 
 def _iso(x):
-    return _IsoDatetime(x.year, x.month, x.day, x.hour, x.minute, x.second, x.microsecond, x.tzinfo) if AF_ISO_DT and isinstance(x, _dt.datetime) else x
+    if not isinstance(x, _dt.datetime):
+        return x
+    return (_IsoDatetime if AF_ISO_DT else _PDate)._of(x)
 
 
 class _TaskShim:
@@ -3996,12 +4126,45 @@ class _TaskLogHandler(logging.Handler):
                 _AF_LOG.set(None)
 
 
+class _ModuleLogHandler(logging.Handler):
+    """A task's own `logging.getLogger(__name__)` lines are in Airflow's task log too (the root logger carries the task handler there); here they go to the running step's Dagster log. Dagster's own loggers and `airflow.*`
+    (already routed) are skipped; outside a step a warning still reaches stderr, as Python's last-resort handler would."""
+
+    _busy = threading.local()
+
+    def emit(self, record):
+        if record.name.split(".")[0] in ("dagster", "dagster_shared", "airflow", "asyncio", "sqlalchemy", "alembic"):
+            return
+        if getattr(self._busy, "on", False):             # writing the step's log can itself log (the event store): never recurse into it
+            return
+        self._busy.on = True
+        try:
+            log = _AF_LOG.get() or dg.OpExecutionContext.get().log
+            log.log(record.levelno, record.getMessage())
+        except Exception:                                # noqa: BLE001  no step is running (or its instance is gone)
+            if record.levelno >= logging.WARNING:
+                logging.lastResort.handle(record)
+        finally:
+            self._busy.on = False
+
+
 def _route_task_logger(context):
     lg = logging.getLogger("airflow.task")
     if not any(isinstance(h, _TaskLogHandler) for h in lg.handlers):
         lg.addHandler(_TaskLogHandler())
         lg.setLevel(logging.INFO)                        # Airflow's task logger logs INFO and up
     _AF_LOG.set(getattr(context, "log", None))
+
+
+def _route_module_loggers():
+    root = logging.getLogger()
+    if not any(isinstance(h, _ModuleLogHandler) for h in root.handlers):
+        root.addHandler(_ModuleLogHandler())
+        if root.level == logging.NOTSET or root.level > logging.INFO:
+            root.setLevel(logging.INFO)                  # Airflow's root logger logs INFO and up
+
+
+_route_module_loggers()
 
 
 def _prev_success(context, run):
@@ -4168,6 +4331,11 @@ class Variable:
     @classmethod
     def get(cls, key, default_var=_MISSING, deserialize_json=False, default=_MISSING):
         v = os.environ.get("AIRFLOW_VAR_" + key.upper())
+        if v is not None and deserialize_json and AF_RT_MAJOR >= 3:
+            try:
+                return json.loads(v)
+            except ValueError:
+                v = None                       # Airflow 3's task SDK logs "Unable to retrieve variable from secrets backend" for a value that is not JSON and goes on as if the variable were missing
         if v is None:
             d = default if default is not _MISSING else default_var
             if d is _MISSING:
@@ -4581,6 +4749,20 @@ class Skipped:
         return "Skipped"
 
 
+class PartialSkip(list):
+    """The collected values of a mapped task some of whose instances were skipped (the values of the others): for a downstream's trigger rule the mapped task is skipped, the value is still the plain list."""
+
+
+def af_collect(context, items):
+    items = list(items)
+    if not items:
+        return af_skip(context, False)                   # Airflow skips a mapped task that expands to nothing
+    if any(isinstance(i, Skipped) for i in items):
+        context.add_output_metadata({"airflow/skipped_instances": sum(isinstance(i, Skipped) for i in items)})
+        return PartialSkip(i for i in items if not isinstance(i, Skipped))
+    return items
+
+
 class Failed:
     """A task that failed (after its retries). The run is failed at the end; steps whose trigger rule allows it still run."""
 
@@ -4967,6 +5149,8 @@ def _state(x):
         return "failed"
     if isinstance(x, UpstreamFailed) or (isinstance(x, list) and any(isinstance(i, UpstreamFailed) for i in x)):
         return "upstream_failed"
+    if isinstance(x, PartialSkip):                                              # a mapped task with a skipped instance counts as skipped for its downstream's trigger rule
+        return "skipped"
     return "success"
 
 
@@ -5206,13 +5390,14 @@ def af_loop(body, until, max_iterations):
 
 
 def af_map_items(fns, items):
-    """`.map(f)` on an XCom: each item through the functions in turn; an item whose function raises AirflowSkipException is left out, as Airflow skips that mapped task instance."""
+    """`.map(f)` on an XCom: each item through the functions in turn; an item whose function raises AirflowSkipException becomes a Skipped marker: Airflow skips that mapped task instance."""
     out = []
     for x in items:
         try:
             for f in fns:
                 x = f(x)
         except AirflowSkipException:
+            out.append(Skipped())                        # the mapped instance for this item exists and is skipped (its downstream under all_success is skipped too)
             continue
         out.append(x)
     return out
@@ -5840,6 +6025,7 @@ def main(argv: list[str] | None = None) -> int:
     CATCHUP = a.catchup
     ir = json.loads(a.ir.read_text())
     ir["dags"] = sorted(ir["dags"], key=lambda d: (d["dag_id"], str(d.get("file"))))        # the IR's DAG order must not change the output (producer collisions, file layout)
+    VENDORED[0] = False
     PARTITION_START_SET = a.partition_start
     globals()["PARTITION_START"] = PARTITION_START_SET
     build_partition_catalog(ir)
@@ -5877,6 +6063,14 @@ def main(argv: list[str] | None = None) -> int:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(text)
             summary = {**summary, "cosmos_files": sorted((summary.get("cosmos_files") or {}))}
+            for mod_, src_ in (summary.get("local_module_files") or {}).items():        # the project's own helper modules the copied code imports: vendored so the conversion runs on its own
+                vend = a.out_dir.parent / "project_modules"
+                vend.mkdir(exist_ok=True)
+                if Path(src_).is_dir():
+                    shutil.copytree(src_, vend / mod_, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                else:
+                    shutil.copy2(src_, vend / f"{mod_}.py")
+                VENDORED[0] = True
             for rel, text in (summary.get("external_files") or {}).items():          # wrapper scripts of tasks run through Pipes (external_python/<dag>__<task>.py), next to runtime.py
                 compile(text, rel, "exec")
                 dest = a.out_dir.parent / rel
@@ -6003,6 +6197,9 @@ def main(argv: list[str] | None = None) -> int:
     supported = ELIDED | PY_TASKS | BASH | BASH_DEC | S3_OPS | SNOWFLAKE_OPS | PROV | P.SQL_OPS | set(P.ALIASES)
     ops = Counter(t["type"] for d in ir["dags"] for t in d["tasks"])
     report["operators"] = {ty: {"tasks": n, "mapped_by_converter": ty in supported, **(HINTS.get(ty) or ({"registry": [OPERATOR_COMPONENTS[ty]]} if ty in OPERATOR_COMPONENTS else {}))} for ty, n in ops.most_common()}
+    if VENDORED[0]:
+        rt_ = a.out_dir.parent / "runtime.py"
+        rt_.write_text(rt_.read_text() + "\n\n# the project's own helper modules (copied unchanged from the Airflow project's dags folder, which Airflow keeps on sys.path)\nimport sys as _sys\nfrom pathlib import Path as _Path\n_PM = str(_Path(__file__).resolve().parent / \"project_modules\")\nif _PM not in _sys.path:\n    _sys.path.insert(0, _PM)\n")
     if USES_KEYMAP[0]:                              # a DAG used a partition mapper over producer-chosen keys (known only after the DAGs are converted)
         rt_ = a.out_dir.parent / "runtime.py"
         rt_.write_text(rt_.read_text() + PK.RUNTIME)

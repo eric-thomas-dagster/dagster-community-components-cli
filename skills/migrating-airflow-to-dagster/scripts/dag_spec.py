@@ -97,7 +97,7 @@ def task_fact(t: dict[str, Any]) -> dict[str, Any]:
         "retries": t.get("retries") or 0, "retry_delay_s": t.get("retry_delay_s"), "retry_exponential_backoff": bool(t.get("retry_exponential_backoff")), "pool": t.get("pool"), "pool_slots": t.get("pool_slots"),
         "execution_timeout_s": t.get("execution_timeout_s"), "trigger_rule": t.get("trigger_rule"), "owner": t.get("owner"), "queue": t.get("queue"),
         "depends_on_past": bool(t.get("depends_on_past")), "wait_for_downstream": bool(t.get("wait_for_downstream")), "max_active_tis_per_dag": t.get("max_active_tis_per_dag"),
-        "is_mapped": bool(t.get("is_mapped")), "expand": t.get("expand"), "mapped_group": t.get("mapped_group"), "is_setup": bool(t.get("is_setup")), "is_teardown": bool(t.get("is_teardown")),
+        "is_mapped": bool(t.get("is_mapped")), "expand": t.get("expand"), "mapped_group": t.get("mapped_group"), "is_setup": bool(t.get("is_setup")), "is_teardown": bool(t.get("is_teardown")), "on_failure_fail_dagrun": bool(t.get("on_failure_fail_dagrun")),
         "sensor": t.get("sensor"), "sla_s": t.get("sla_s"), "callbacks": sorted(t.get("callbacks") or []),
         "arguments": mask({**(t.get("args") or {}), **(t.get("template_fields") or {})}), "callable_args": sorted((t.get("callable_args") or {}).keys()),
         "callable_arg_sources": {k: {"name": (v or {}).get("name"), "source": mask_source((v or {}).get("source") or "")} for k, v in sorted((t.get("callable_arg_info") or {}).items())},

@@ -49,20 +49,20 @@ DEFERRAL_LIMIT = re.compile(r"execute_complete\(\) missing \d+ required|NotImple
 
 NONDET_SRC = re.compile(r"\brandom\.\w+|\bchoice\(|\brandint\(|\.minute\b|\.second\b|\.microsecond\b|datetime\.now\(|datetime\.utcnow\(|\bpendulum\.now\(|\btime\.time\(|\buuid\d?\(|\bnow\(\)")
 DECISION_OPS = re.compile(r"Branch|ShortCircuit")
+RAISES = re.compile(r"^\s*raise\b", re.M)
 
 
 def nondeterministic_decisions(spec: dict[str, Any]) -> dict[str, str]:
-    """task id -> why, for each DECISION task (a branch or short circuit) whose callable's source reads the clock (a minute, `now()`), a random number or a uuid: the baseline and a later run of the route can then take
+    """task id -> why, for each DECISION task (a branch or short circuit), or any task whose callable can `raise`, whose callable's source reads the clock (a minute, `now()`), a random number or a uuid: the baseline and a later run of the route can then take
     different branches through no fault of the route. Only the decision callable's own source counts (and the source of a function given as an argument); a DAG that merely uses the clock elsewhere does not trigger it."""
     out: dict[str, str] = {}
     for t in spec.get("tasks", []):
-        if not DECISION_OPS.search(t.get("operator") or ""):
-            continue
+        decision = bool(DECISION_OPS.search(t.get("operator") or ""))
         srcs = [(t.get("callable") or {}).get("source") or ""] + [(v or {}).get("source") or "" for v in (t.get("callable_arg_sources") or {}).values()]
         for s in srcs:
             m = NONDET_SRC.search(s)
-            if m:
-                out[t["task_id"]] = f"the decision reads `{m.group(0)}` (time or random)"
+            if m and (decision or RAISES.search(s)):         # a decision picks the path; a task that reads the clock or a random number AND can `raise` decides its own outcome (`if now.second % 2 == 0: raise`)
+                out[t["task_id"]] = f"the {'decision' if decision else 'task'} reads `{m.group(0)}` (time or random) and its outcome depends on it"
                 break
     return out
 
@@ -188,7 +188,7 @@ def truncated_same(a: str, b: str) -> bool:
     return len(short) >= TRUNCATION_MIN and long_.startswith(short)
 
 
-def compare_stdout(a1: dict[str, Any], a2: dict[str, Any] | None, route: dict[str, Any]) -> dict[str, Any]:
+def compare_stdout(a1: dict[str, Any], a2: dict[str, Any] | None, route: dict[str, Any], volatile_numbers: bool = False) -> dict[str, Any]:
     """The printed lines of the whole run, as multisets (the order and the task a line belongs to are not compared: Airflow's lines carry no reliable task attribution on the Dagster side). Controls against false positives:
     only plain printed lines count, volatile tokens are masked, only lines BOTH of the baseline's runs printed are required, and the route may print MORE than Airflow (its own `$ command` echo, progress lines): extra lines are
     listed, never a difference. A line Airflow printed that the route does not print is the difference. Without a printed-lines record on either side the dimension is not compared."""
@@ -202,6 +202,10 @@ def compare_stdout(a1: dict[str, Any], a2: dict[str, Any] | None, route: dict[st
         unstable = sorted(set(base) - set(need.elements()))
     else:
         unstable = []
+    if volatile_numbers:                                                    # a task of this DAG reads the clock or a random number (see nondeterministic_decisions): a line that is only a number is that value
+        for ln in [x for x in need if re.fullmatch(r"-?\d+(\.\d+)?", x.strip())]:
+            unstable.append(ln)
+            del need[ln]
     need = Counter({ln: 1 for ln in need})                                  # presence, not multiplicity: Airflow repeats the continuation lines of a multi-line print (the first line carries the log prefix and is dropped, the rest reappear once per log stream), so its counts are not the task's
     if not need:
         return dim(NOT, "the original printed no stable line to compare" + (f" ({len(unstable)} line(s) differ between its two runs)" if unstable else ""))
@@ -322,7 +326,24 @@ def airflow_overall(a1: dict[str, Any], spec: dict[str, Any]) -> tuple[str, str 
     rec = norm_state(a1.get("state"))
     tasks = a1.get("tasks") or {}
     down = {t["task_id"]: t.get("downstream") or [] for t in spec["tasks"]}
-    leaf_bad = [t for t, v in tasks.items() if not down.get(t) and norm_state(v.get("state")) in ("failed", "upstream_failed")]
+    by_id = {t["task_id"]: t for t in spec["tasks"]}
+    up = {t["task_id"]: t.get("upstream") or [] for t in spec["tasks"]}
+
+    def deciding(tid: str, seen: set[str]) -> list[str]:
+        """Airflow's DagRun state skips teardown tasks: a leaf that is a teardown is replaced by the non-teardown tasks upstream of it, and a failed teardown fails the run only when it says `on_failure_fail_dagrun`."""
+        if tid in seen:
+            return []
+        seen.add(tid)
+        t = by_id.get(tid) or {}
+        if not t.get("is_teardown"):
+            return [tid]
+        out = [tid] if t.get("on_failure_fail_dagrun") else []
+        for u in up.get(tid, []):
+            out += deciding(u, seen)
+        return out
+    leaves = [t for t in tasks if not down.get(t)]
+    deciders = sorted({d for lf in leaves for d in deciding(lf, set())})
+    leaf_bad = [t for t in deciders if t in tasks and norm_state(tasks[t].get("state")) in ("failed", "upstream_failed")]
     rule = "failed" if leaf_bad else "success"
     if rec in ("success", "failed") and rec != rule:
         return rule, f"Airflow recorded the run as {rec} but leaf task(s) {leaf_bad or 'none'} {'failed' if leaf_bad else 'all passed'}: the task states decide"
@@ -567,8 +588,8 @@ def compare(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] | None,
     for name in ("files", "sqlite", "http", "smtp", "s3"):
         dims[name] = compare_maps(name, base_o[name], rep_o[name] if rep_o else None, rt_o[name])
 
-    dims["stdout"] = compare_stdout(a1, a2, route)
-    dims["calls"] = TC.compare_calls(spec, a1, a2, route, taskmap, route_kind, excused_tasks)
+    dims["stdout"] = compare_stdout(a1, a2, route, volatile_numbers=bool(nd_dec))
+    dims["calls"] = TC.compare_calls(spec, a1, a2, route, taskmap, route_kind, excused_tasks, nd_dec)
     dims["commands"] = TC.compare_commands(a1, a2, route, route_kind, spec)
 
     # --- failure behaviour

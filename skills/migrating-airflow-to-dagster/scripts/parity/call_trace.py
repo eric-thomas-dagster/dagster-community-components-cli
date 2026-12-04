@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 CAP = 20000
+CMD_CAP = 6000                                                          # a recorded command's text; a longer one is cut here (and compared on a shorter prefix, see trace_compare._cmd_norm)
 MAX_STR, MAX_ITEMS, MAX_DEPTH, MAX_TOTAL = 200, 40, 5, 800
 SECRET = re.compile(r"(?i)((?:pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|authorization|auth|credential)s?\s*[=:]\s*)(?:\"[^\"]*\"|'[^']*'|\S+)|(?i:bearer)\s+\S+|(://[^/\s:@]+:)[^@/\s]+(@)")
 
@@ -128,10 +129,37 @@ def fingerprint(code: Any) -> str:
     return h[:12]
 
 
+def library_plugin_dirs(roots: list[str]) -> list[str]:
+    """Package directories under the roots that are an Airflow plugin shipped by a LIBRARY, not DAG logic: a `pyproject.toml` that declares `[project.entry-points."airflow.plugins"]` names the package (`dagfactory = "dagfactory.plugin:DagFactoryPlugin"`).
+    Its code is framework-invoked on lifecycle events (listeners, telemetry such as dag-factory's `emit_usage_metrics_if_enabled`), runs in the Airflow baseline only because the library is installed there, and is not something a conversion of the DAG should reproduce, so it is not user code."""
+    import re
+    out: list[str] = []
+    for r in roots:
+        base = Path(r)
+        for cand in (base, *([base.parent] if base.name in ("dags", "cwd") else [])):
+            pp = cand / "pyproject.toml"
+            if not pp.is_file():
+                continue
+            try:
+                text = pp.read_text()
+            except OSError:
+                continue
+            m = re.search(r"^\[project\.entry-points\.[\"']airflow\.plugins[\"']\]\s*\n((?:[^\[\n][^\n]*\n?)*)", text, re.M)
+            if not m:
+                continue
+            for line in m.group(1).splitlines():
+                v = re.search(r"=\s*[\"']([\w.]+)", line)
+                if v:
+                    d = cand / v.group(1).split(".")[0]
+                    if d.is_dir():
+                        out.append(str(d))
+    return out
+
+
 class Tracer:
     def __init__(self, roots: list[str], exclude: list[str] | None = None, cap: int = CAP) -> None:
         self.roots = tuple(str(Path(r).resolve()) for r in roots)
-        self.exclude = tuple(str(Path(r).resolve()) for r in (exclude or [])) + (_HERE,)
+        self.exclude = tuple(str(Path(r).resolve()) for r in [*(exclude or []), *library_plugin_dirs(list(roots))]) + (_HERE,)
         self.cap = cap
         self.calls: list[dict[str, Any]] = []
         self.commands: list[dict[str, Any]] = []
@@ -263,7 +291,7 @@ class Tracer:
                 text = " ".join(argv)
             added = sorted(k for k in (env or {}) if k not in os.environ) if isinstance(env, dict) else []
             cw = str(cwd) if cwd is not None else os.getcwd()
-            rec = {"cmd": mask_secrets(text)[:1500], "shell": bool(shell), "cwd": cw, "env_added": added[:40], "rc": None}
+            rec = {"cmd": mask_secrets(text)[:CMD_CAP], "shell": bool(shell), "cwd": cw, "env_added": added[:40], "rc": None}
             self.commands.append(rec)
             return rec
         except Exception as e:  # noqa: BLE001

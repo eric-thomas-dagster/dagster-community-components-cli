@@ -510,3 +510,15 @@ def test_a_long_string_re_indented_by_the_converter_is_compared_by_its_common_pr
     assert cc([call("f", {}, a)], [call("f", {}, c)])["verdict"] == "differ"
     jinja = call("root", {"context": "<obj>", "environment": "<obj>", "missing": "<obj>"}, "<generator>")
     assert cc([call("f", {}, "1"), jinja], [call("f", {}, "1")])["verdict"] == "match"
+
+
+# ---- library plugins are not user code ---------------------------------------------------------------------------------------------------------------------
+def test_an_airflow_plugin_package_shipped_by_a_library_is_not_user_code(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "some-lib"\n\n[project.entry-points."airflow.plugins"]\nsomelib = "somelib.plugin:SomePlugin"\n\n[tool.other]\nx = 1\n')
+    (tmp_path / "somelib").mkdir()
+    (tmp_path / "somelib" / "__init__.py").write_text("")
+    (tmp_path / "dags").mkdir()
+    assert CT.library_plugin_dirs([str(tmp_path)]) == [str(tmp_path / "somelib")]
+    assert CT.library_plugin_dirs([str(tmp_path / "dags")]) == [str(tmp_path / "somelib")]
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "plain"\n')
+    assert CT.library_plugin_dirs([str(tmp_path)]) == []                      # a project without the entry point loses nothing

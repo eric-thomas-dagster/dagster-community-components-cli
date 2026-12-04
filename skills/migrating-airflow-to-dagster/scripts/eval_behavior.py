@@ -165,6 +165,18 @@ def launch(cmd: list[str], env: dict[str, str], timeout: int, log: Path) -> subp
         return subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, **env}, start_new_session=True)
 
 
+ABS_SHARED_PATH = re.compile(r"(?<![\w:/.$}-])/(?:tmp|var/tmp|opt|data|mnt|srv|home/airflow|usr/local/airflow)/")
+
+
+def writes_shared_paths(dag_path: Path) -> bool:
+    """Whether the DAG's source names an absolute path outside its sandbox (`/tmp/report.txt`): every execution of it would then read and write the SAME file, so the executions must not overlap
+    (two concurrent baseline runs of a read-modify-write DAG corrupted each other's file and the route, run later alone, was compared with the race)."""
+    try:
+        return bool(ABS_SHARED_PATH.search(Path(dag_path).read_text(errors="replace")))
+    except OSError:
+        return False
+
+
 def wait(p: subprocess.Popen, timeout: float) -> str | None:
     """One worker, bounded by `timeout` seconds from now (the whole process tree is killed at the limit)."""
     return C.wait_deadline({"p": p}, time.monotonic() + timeout)["p"]
@@ -247,6 +259,8 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
     procs: dict[str, tuple[subprocess.Popen, Path]] = {}
     base_env = {"PYTHONWARNINGS": "ignore"}
     path_with = lambda py: {"PATH": str(Path(py).parent) + os.pathsep + os.environ.get("PATH", "")}      # noqa: E731  # `python`, `uv`, `dbt` of the route's own environment are on the PATH
+    serial = writes_shared_paths(dag_path)
+    kill_notes: dict[str, str | None] = {}
     for label in ("airflow1", "airflow2"):
         r = fresh(sb / label)
         cfg = {"dag_file": str(dag_path), "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([root, dag_path.parent]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / f"{label}.json"), "timeout_s": timeout}
@@ -254,6 +268,8 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
         (out_dir / f"{label}.json").unlink(missing_ok=True)
         (out_dir / f"{label}.trace.json").unlink(missing_ok=True)
         procs[label] = (launch([af_py, "-W", "ignore", str(PARITY / "run_airflow.py"), str(r / "config.json")], {**base_env, **path_with(af_py)}, timeout, out_dir / f"{label}.log"), r)
+        if serial:
+            kill_notes.update(C.wait_deadline({label: procs[label][0]}, time.monotonic() + timeout + GRACE_S))
     rep = (conv or {}).get("report")
     notes: dict[str, str] = {}
     env_req: dict[str, Any] = {"status": "none", "requirements": [], "overlay": None, "detail": ""}
@@ -265,11 +281,13 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
         else:
             env_req = install_requirements(dagster_python, requirement_lines(conv["src"], rep))
             r = fresh(sb / "converter")
-            cfg = {"kind": "converter", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([conv["src"] / "pkg" / "defs" / f"{safe_module(dag_id)}.py", root]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / "converter.json"), "timeout_s": timeout, "converter": {"src": str(conv["src"]), "pkg": "pkg"}}
+            cfg = {"kind": "converter", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([conv["src"] / "pkg" / "defs" / f"{safe_module(dag_id)}.py", conv["src"] / "pkg" / "project_modules", root]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / "converter.json"), "timeout_s": timeout, "converter": {"src": str(conv["src"]), "pkg": "pkg"}}
             (r / "config.json").write_text(json.dumps(cfg))
             (out_dir / "converter.json").unlink(missing_ok=True)
             (out_dir / "converter.trace.json").unlink(missing_ok=True)
             procs["converter"] = (launch([dagster_python, str(PARITY / "run_dagster.py"), str(r / "config.json")], {**base_env, **path_with(dagster_python), "PYTHONPATH": os.pathsep.join([str(conv["src"]), str(root)] + ([str(Path(env_req["overlay"]) / "site")] if env_req["overlay"] else []))}, timeout, out_dir / "converter.log"), r)
+            if serial:
+                kill_notes.update(C.wait_deadline({"converter": procs["converter"][0]}, time.monotonic() + timeout + GRACE_S))
     if "rewrite" in routes:
         if not (project / "src").exists():
             notes["rewrite"] = "no-output: the worker produced no project"
@@ -281,7 +299,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
             (out_dir / "rewrite.json").unlink(missing_ok=True)
             (out_dir / "rewrite.trace.json").unlink(missing_ok=True)
             procs["rewrite"] = (launch([str(py) if py.exists() else dagster_python, str(PARITY / "run_dagster.py"), str(r / "config.json")], {**base_env, **path_with(str(py) if py.exists() else dagster_python)}, timeout, out_dir / "rewrite.log"), r)
-    killed = C.wait_deadline({k: p for k, (p, _) in procs.items()}, t0m + timeout + GRACE_S)      # ONE deadline for all routes: the DAG's workers run concurrently, so the DAG is bounded by timeout + grace, not by routes x limit
+    killed = {**C.wait_deadline({k: p for k, (p, _) in procs.items()}, t0m + timeout + GRACE_S), **{k: v for k, v in kill_notes.items() if v}}      # ONE deadline for all routes: the DAG's workers run concurrently, so the DAG is bounded by timeout + grace, not by routes x limit
     elapsed = round(time.time() - t0, 1)
     for _, r in procs.values():                                               # the metadata databases are the bulk of the disk and are not evidence; the cwd, data and results stay
         for sub in ("airflow_home", "dagster_home"):

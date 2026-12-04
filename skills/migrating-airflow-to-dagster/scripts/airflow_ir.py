@@ -334,10 +334,13 @@ def _expand_ir(task: Any) -> dict[str, Any] | None:
         pk = getattr(task, "partial_kwargs", None) or {}
         fixed: dict[str, Any] = {}
         bad: list[str] = []
+        fixed_xcom: dict[str, Any] = {}                          # `.partial(configs=read_configs())`: a fixed argument that is another task's output
         for k, v in (pk.get("op_kwargs") or {}).items():
             try:
                 fixed[k] = json.loads(json.dumps(v))
             except (TypeError, ValueError):
+                if type(v).__name__ == "PlainXComArg":
+                    fixed_xcom[k] = _expand_source_ir(v)
                 bad.append(k)
         partial: dict[str, Any] = {}
         for k in ("bash_command", "env", "cwd"):               # BashOperator settings that are not expanded stay fixed
@@ -346,7 +349,7 @@ def _expand_ir(task: Any) -> dict[str, Any] | None:
                     partial[k] = json.loads(json.dumps(pk[k]))
                 except (TypeError, ValueError):
                     bad.append(k)
-        return {"form": "expand", "args": {k: one(v) for k, v in val.items()}, "fixed": fixed, "fixed_unserializable": bad,
+        return {"form": "expand", "args": {k: one(v) for k, v in val.items()}, "fixed": fixed, "fixed_unserializable": bad, "fixed_xcom": fixed_xcom,
                 "partial": partial, "op_args": bool(pk.get("op_args"))}
     if type(ei).__name__ == "ListOfDictsExpandInput":
         return {"form": "expand_kwargs", "args": {"*": one(val)}}
