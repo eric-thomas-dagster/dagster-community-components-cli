@@ -76,10 +76,11 @@ def _expression_ops(s: Stage, consts: dict, attrs: set) -> tuple[list[dict], str
 def _selector_ops(s: Stage, consts: dict, attrs: set) -> tuple[list[dict], str]:
     """Stream Selector as a `route` op, or ([], why not).
 
-    polars_pipeline's `route` predicates are polars-SQL, and a NULL predicate drops the row from every lane, the default lane included (it is NOT (p)), where the
-    record graph sends it to the default lane. So each lane's condition is first computed as a boolean column with null -> false (`__lane_<i>`, python_expressions),
+    polars_pipeline's `route` predicates are polars-SQL, not Python, so each lane's condition is still computed as a boolean column (`__lane_<i>`, python_expressions)
     and the route predicates are those plain columns: no SQL translation of EL, strict semantics, rows matching several lanes go to each (as the record graph does).
-    The `__lane_<i>` columns stay in every output frame; the consumer of a lane drops them."""
+    Since 0.10.206 the default lane is `NOT COALESCE((p), FALSE)` for every lane, so a row whose predicate is NULL lands in the default lane (as in the record graph,
+    where a null predicate is falsy) and the `.fill_null(False)` this used to add is gone (tests/test_dataframe_wiring.py runs it). A NULL predicate is in no
+    other lane (a SQL WHERE on NULL drops the row). The `__lane_<i>` columns stay in every output frame; the consumer of a lane drops them."""
     c = s.conf
     if s.preconditions or c.get("stageRequiredFields"):
         return [], "Stream Selector with stage preconditions or required fields: record filtering has no op"
@@ -95,7 +96,7 @@ def _selector_ops(s: Stage, consts: dict, attrs: set) -> tuple[list[dict], str]:
             src, kind = el.translate_polars_kind(r.get("predicate"), consts=consts, attrs=attrs)
             if kind != "bool":
                 return [], f"Stream Selector stays record-wise: lane predicate is not a boolean expression ({r.get('predicate')!r})"
-            cols[f"__lane_{i}"] = f"({src}).fill_null(False)"
+            cols[f"__lane_{i}"] = src
             routes.append({"name": r["outputLane"], "predicate": f'"__lane_{i}"'})
     except el.NotColumnwise as e:
         return [], f"Stream Selector stays record-wise: {e}"
@@ -103,6 +104,111 @@ def _selector_ops(s: Stage, consts: dict, attrs: set) -> tuple[list[dict], str]:
         return [], "Stream Selector with only a default lane"
     op = {"op": "route", "routes": routes, **({"default": default} if default else {})}
     return [{"op": "with_columns", "python_expressions": cols}, op], ""
+
+
+_STRING_ONLY = re.compile(r"^\$\{\s*f:type\(\)\s*==\s*'STRING'\s*\}$")
+
+
+class _NoName(Exception):
+    pass
+
+
+def _args(text: str) -> list[str]:
+    """Split a call's argument text at top-level commas (quotes and parentheses balanced)."""
+    out, depth, q, cur, i = [], 0, "", [], 0
+    while i < len(text):
+        c = text[i]
+        if q:
+            cur.append(c)
+            if c == "\\" and i + 1 < len(text):
+                i += 1
+                cur.append(text[i])
+            elif c == q:
+                q = ""
+        elif c in "'\"":
+            q = c
+            cur.append(c)
+        elif c == "(":
+            depth += 1
+            cur.append(c)
+        elif c == ")":
+            depth -= 1
+            cur.append(c)
+        elif c == "," and depth == 0:
+            out.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    out.append("".join(cur).strip())
+    return [a for a in out if a != ""]
+
+
+def _name_py(e: str) -> str:
+    """Python source (`name` = the current column name, a str) for an EL expression of f:name(): the string functions whose Java and Python results agree for any
+    string. Anything else raises _NoName (the Field Mapper then stays record-wise)."""
+    e = e.strip()
+    if e == "f:name()":
+        return "name"
+    m = re.fullmatch(r"'((?:[^'\\]|\\.)*)'", e) or re.fullmatch(r'"((?:[^"\\]|\\.)*)"', e)
+    if m:
+        if "\\" in m.group(1):
+            raise _NoName(f"an escape sequence in the string literal {e}")
+        return repr(m.group(1))
+    m = re.fullmatch(r"(str:[A-Za-z]+)\((.*)\)", e, re.S)
+    if not m:
+        raise _NoName(f"{e!r} is not f:name() or a string function of it")
+    fn, a = m.group(1), _args(m.group(2))
+    if fn in ("str:toLower", "str:toUpper", "str:trim") and len(a) == 1:
+        return f"({_name_py(a[0])}).{ {'str:toLower': 'lower', 'str:toUpper': 'upper', 'str:trim': 'strip'}[fn] }()"
+    if fn == "str:concat" and len(a) == 2:
+        return f"({_name_py(a[0])} + {_name_py(a[1])})"
+    if fn == "str:replace" and len(a) == 3:
+        return f"({_name_py(a[0])}).replace({_name_py(a[1])}, {_name_py(a[2])})"
+    raise _NoName(f"{fn} is not translated for a column name")
+
+
+def _mapper_ops(s: Stage, consts: dict, attrs: set) -> tuple[list[dict], str]:
+    """Field Mapper as `rename.name_expression` (FIELD_NAMES) or `with_columns.bulk_python_expressions` (FIELD_VALUES), or ([], why not). Both need registry 0.10.206.
+
+    FIELD_NAMES: the mapping expression is an EL string of f:name() (toLower, toUpper, trim, concat, replace), evaluated by the component once per column name.
+    FIELD_VALUES: only with the condition `f:type() == 'STRING'` and a string-valued expression of f:value(): it becomes the expression over `pl.col(pl.String)`,
+    applied to every string column with each column keeping its name. Without that condition SDC also maps numbers (to strings), and a conditional on the value
+    gives one column values of different types, which a DataFrame column cannot hold, so those stay record-wise. Header-attribute columns are never touched."""
+    c = s.conf
+    if s.preconditions or c.get("stageRequiredFields"):
+        return [], "Field Mapper with stage preconditions or required fields: record filtering has no op"
+    on = c.get("fieldMapperConfig.operateOn")
+    cond = (c.get("fieldMapperConfig.conditionalExpression") or "").strip()
+    agg = (c.get("fieldMapperConfig.aggregationExpression") or "").strip()
+    expr = c.get("fieldMapperConfig.mappingExpression")
+    if agg not in ("", "${fields}") or not isinstance(expr, str):
+        return [], "Field Mapper with an aggregation expression: no op"
+    if on == "FIELD_NAMES":
+        if cond:
+            return [], "Field Mapper renaming only the fields a condition selects: `name_expression` renames every column"
+        if attrs:
+            return [], "Field Mapper renaming every field while header attributes are carried as columns: the attribute columns would be renamed too"
+        try:
+            parts = []
+            for k, text in el._split(expr):
+                parts.append(repr(text) if k == "lit" else _name_py(text))
+        except _NoName as e:
+            return [], f"Field Mapper stays record-wise: {e}"
+        return [{"op": "rename", "name_expression": " + ".join(f"({p})" for p in parts) if parts else "name"}], ""
+    if on == "FIELD_VALUES":
+        if not _STRING_ONLY.match(cond):
+            return [], "Field Mapper on values without the condition f:type() == 'STRING': it maps numbers too, and a value-dependent condition gives a column values of two types"
+        if attrs:
+            return [], "Field Mapper on values while header attributes are carried as string columns: the attribute columns would be mapped too"
+        try:
+            src, kind = el.translate_polars_kind(expr, field_ctx=True, consts=consts, attrs=attrs)
+        except el.NotColumnwise as e:
+            return [], f"Field Mapper stays record-wise: {e}"
+        if kind not in ("str", "strlit") or "pl.lit(name)" in src or ".alias(" in src or "__attr_" in src:
+            return [], "Field Mapper value expression is not a plain string function of f:value()"
+        return [{"op": "with_columns", "bulk_python_expressions": [src.replace("pl.col(name)", "pl.col(pl.String)")]}], ""
+    return [], f"Field Mapper operating on {on}: no op"
 
 
 def stage_ops(s: Stage, consts: dict | None = None, attrs: set | None = None) -> tuple[list[dict], str]:
@@ -152,7 +258,7 @@ def stage_ops(s: Stage, consts: dict | None = None, attrs: set | None = None) ->
     if cls == "ExpressionDProcessor":
         return _expression_ops(s, consts, attrs)
     if cls == "FieldMapperDProcessor":
-        return [], "Field Mapper: applies to every field, and the column names are not known when converting; with_columns/rename take explicit column names, so there is no op for 'every column' or 'rename by expression'"
+        return _mapper_ops(s, consts, attrs)
     if cls in ("FieldHasherDProcessor",):
         return [], "hash: no `hash` op (the per-asset `hash` component exists)"
     if cls in ("Base64EncodingDProcessor", "Base64DecodingDProcessor"):

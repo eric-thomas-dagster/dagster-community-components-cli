@@ -70,6 +70,9 @@ def pipeline_questions(f: Factory, meta: dict) -> dict[str, list[str]]:
                 q.append(f"Data flow {c['activity']}: set the SQLAlchemy URL named in its defs.yaml (database_url_env_var) for the database it reads and writes. It runs as the warehouse_pipeline "
                          "component: each transformation is a SQL step, and each sink table is rebuilt with CREATE OR REPLACE instead of truncated and loaded, so check grants, indexes and "
                          "columns the data flow never wrote. Run it beside ADF on the same input and compare the tables")
+            elif c["kind"] == "sproc":
+                q.append(f"Stored procedure {c['activity']}: set the SQLAlchemy URL named in defs/adf_sproc/defs.yaml (connection_string_env_var) and install a driver for it (pyodbc for SQL Server). "
+                         "It runs as SqlServerStoredProcedureWorkspaceComponent, which sends every parameter as text and does not read a result set: does anything use the procedure's output or its parameters' types?")
             elif c["kind"] == "sqlcopy":
                 q.append(f"SQL copy {c['activity']}: set the two ADF_CONN_* URLs it names; the component moves rows through pandas in chunks, so check column types on the destination")
         for ls, proto in sorted(m.get("used_fs", {}).items()):

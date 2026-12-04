@@ -150,11 +150,11 @@ def execute(project: Path) -> ExecResult:
     res = ExecResult()
     import re
     plain = [str(f.relative_to(project)) for f in (project / "src").rglob("defs.yaml")
-             if (re.search(r"type:\s*dagster_community_components\.(SsisWorkspaceComponent|AzureSynapseComponent|FabricWorkspaceComponent|SQLToDatabaseAssetComponent)\b", f.read_text())
+             if (re.search(r"type:\s*dagster_community_components\.(SsisWorkspaceComponent|AzureSynapseComponent|FabricWorkspaceComponent|SQLToDatabaseAssetComponent|WarehousePipelineComponent|SqlServerStoredProcedureWorkspaceComponent|ADLSToDatabaseAssetComponent)\b", f.read_text())
                  and "dry_run:" not in f.read_text())]
     if plain:
         res.problem = (f"gate 4 refused: {', '.join(plain)} use a registry component without `dry_run`, which would connect to the real service. "
-                       "Set `dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"` or point them at the project's Adf* subclasses (src/<pkg>/components.py)")
+                       "Set `dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"`")
         return res
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
                           env={**__import__("os").environ, "ADF_DRY_RUN": "1"})

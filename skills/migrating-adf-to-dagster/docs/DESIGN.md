@@ -99,7 +99,7 @@ Done: loader for both layouts (ARM parameters resolved from defaults, secrets dr
 
 Measured on 584 public pipelines, 412 dry-run clean (`reference/corpus-results.md`). Next, in order of how much it changes real output:
 1. More Copy pairs (cross-format needs pyarrow or pandas; warehouse sinks), or a configurable Copy component (`component-wishlist.md` item 1). Four pairs are built.
-2. (Built) SSIS, Synapse notebook and Spark job and SQL-to-SQL Copy as registry-component assets: a pipeline is split into Python segments and component assets, with the conditions in `mapping.md`. Remaining: run it against a live SSISDB, Synapse workspace and database; (the subclasses for SSIS, Synapse, Fabric and SQL copy are gone: the registry's declared items and `dry_run` replaced them).
+2. (Built) SSIS, Synapse notebook and Spark job and SQL-to-SQL Copy as registry-component assets: a pipeline is split into Python segments and component assets, with the conditions in `mapping.md`. Remaining: run it against a live SSISDB, Synapse workspace and database; (the subclasses for SSIS, Synapse, Fabric, SQL copy and `warehouse_pipeline` are gone: the registry's declared items and `dry_run` replaced them; a top-level SQL Server stored procedure is a declared `procedures:` component too, and a SQL copy with a `preCopyScript` or a by-name column mapping uses `pre_copy_script` and `column_mapping_mode: mapped_only`).
 3. Registry-component output (`SqlAssetComponent`, `CronScheduleComponent`) in place of generated Python for the pieces that have one, as the RunMyJobs converter does.
 4. Event triggers as sensors.
 5. Run a real export through it and fix classes of failure.

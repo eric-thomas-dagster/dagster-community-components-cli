@@ -8,6 +8,7 @@ Component-backed activities (top level of the pipeline only):
   ExecuteSSISPackage        -> SsisWorkspaceComponent (declared package, no catalog needed to load)
   SynapseNotebook, SparkJob -> AzureSynapseComponent (declared notebook or Spark job definition)
   Copy, SQL to SQL          -> SQLToDatabaseAssetComponent
+  SqlServerStoredProcedure  -> SqlServerStoredProcedureWorkspaceComponent (declared procedures, no discovery)
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ class NotEligible(Exception):
 
 @dataclass
 class Comp:
-    kind: str                     # ssis | synapse_notebook | synapse_spark | sqlcopy | warehouse_flow
+    kind: str                     # ssis | synapse_notebook | synapse_spark | sqlcopy | warehouse_flow | sproc
     activity: str
     key: list[str]                # asset key path (the first one, for a component that makes several)
     spec: dict = field(default_factory=dict)
@@ -116,6 +117,25 @@ def _synapse(f: Factory, a: Activity) -> Comp:
     return Comp(kind, a.name, [prefix + name], {"name": name, "workspace": _synapse_ws(f, a), "linked_service": a.linked_service, "params": params}, notes)
 
 
+def _column_mapping(tr) -> dict:
+    """{source column: sink column} of a TabularTranslator that maps columns by name, or {} when the Copy has no mapping (the default mapping, by name).
+    An explicit ADF mapping copies only the mapped columns, which is `column_mapping_mode: mapped_only`. Anything else (ordinals, paths, expressions, two
+    sources into one sink column) is not eligible."""
+    if not tr:
+        return {}
+    if not (isinstance(tr, dict) and tr.get("type") == "TabularTranslator") or is_dynamic(tr):
+        raise NotEligible("only a TabularTranslator with literal mappings is translated for this component")
+    out: dict = {}
+    for m in tr.get("mappings") or []:
+        src, snk = (m or {}).get("source") or {}, (m or {}).get("sink") or {}
+        if "path" in src or "path" in snk or "ordinal" in src or "ordinal" in snk or not src.get("name") or not snk.get("name"):
+            raise NotEligible("a column mapping by ordinal or path (not by name) is not covered by the component")
+        out[src["name"]] = snk["name"]
+    if len(set(out.values())) != len(out):
+        raise NotEligible("two source columns map to one sink column")
+    return out
+
+
 def _sqlcopy(f: Factory, a: Activity) -> Comp:
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source"), tp.get("sink")
@@ -127,8 +147,11 @@ def _sqlcopy(f: Factory, a: Activity) -> Comp:
     if is_dynamic(a.inputs[0].get("parameters")) or is_dynamic(a.outputs[0].get("parameters")) or is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src):
         raise NotEligible("table or query come from expressions, which a component's configuration cannot take")
     behavior = str(snk.get("writeBehavior", "insert")).lower()
-    if snk.get("preCopyScript") or behavior not in ("insert", "upsert") or snk.get("sqlWriterStoredProcedureName"):
-        raise NotEligible("preCopyScript, stored-procedure sinks and write behaviors other than insert and upsert are not covered by the component (it appends, replaces, upserts or fails)")
+    if behavior not in ("insert", "upsert") or snk.get("sqlWriterStoredProcedureName"):
+        raise NotEligible("stored-procedure sinks and write behaviors other than insert and upsert are not covered by the component (it appends, replaces, upserts or fails)")
+    pre = snk.get("preCopyScript")
+    if pre is not None and (not isinstance(pre, str) or not _literal(pre)):
+        raise NotEligible("preCopyScript is an expression, which the component's configuration cannot take")
     keys = None
     if behavior == "upsert":
         keys = (snk.get("upsertSettings") or {}).get("keys")
@@ -136,8 +159,7 @@ def _sqlcopy(f: Factory, a: Activity) -> Comp:
             raise NotEligible("an upsert sink needs literal key columns (upsertSettings.keys)")
         if (snk.get("upsertSettings") or {}).get("useTempDB") is False or (snk.get("upsertSettings") or {}).get("interimSchemaName"):
             raise NotEligible("the upsert's interim schema is not configurable in the component (it stages in a table beside the target)")
-    if tp.get("translator"):
-        raise NotEligible("column mappings are not translated for this component")
+    mapping = _column_mapping(tp.get("translator"))
     envs = []
     for ds in (dsi, dso):
         ls = f.linked_services.get(ds.linked_service)
@@ -163,6 +185,10 @@ def _sqlcopy(f: Factory, a: Activity) -> Comp:
         attrs.update({"if_exists": "upsert", "upsert_key_columns": keys})
     if dsch:
         attrs["destination_schema"] = dsch
+    if pre:
+        attrs["pre_copy_script"] = pre
+    if mapping:
+        attrs.update({"column_mapping": mapping, "column_mapping_mode": "mapped_only"})
     if source_query(src):
         attrs["source_query"] = source_query(src)
     elif src.get("sqlReaderStoredProcedureName"):
@@ -173,13 +199,50 @@ def _sqlcopy(f: Factory, a: Activity) -> Comp:
             attrs["source_schema"] = ssch
     else:
         raise NotEligible("the source dataset names no table and the Copy has no query")
-    return Comp("sqlcopy", a.name, [], {"attrs": attrs}, ["rows are moved through pandas in chunks (the component's own method); column types follow pandas, not the dataset schema"],
+    return Comp("sqlcopy", a.name, [], {"attrs": attrs}, ["rows are moved through pandas in chunks (the component's own method); column types follow pandas, not the dataset schema"]
+                + (["the column mapping lists the columns to copy: only those are written (column_mapping_mode mapped_only), as in ADF"] if mapping else [])
+                + (["preCopyScript runs once on the destination before the first write"] if pre else []),
                 [ds.linked_service for ds in (dsi, dso)])
+
+
+_SPROC_NAME = re.compile(r"^(?:\[?(\w+)\]?\.)?\[?(\w+)\]?$")
+_MSSQL_LS = {"AzureSqlDatabase", "SqlServer", "AzureSqlMI", "AzureSqlDW", "AzureSynapseAnalytics"}
+
+
+def _sproc(f: Factory, a: Activity, shared: dict) -> Comp:
+    """SqlServerStoredProcedure -> SqlServerStoredProcedureWorkspaceComponent with the procedure declared (`procedures:`), so nothing is discovered at load time.
+    The component's asset is named `sproc/<schema>/<procedure>`, one per procedure, and the registry allows one such component per code location (its
+    multi-asset has a fixed name), so it takes one linked service (the first one used) and a procedure that is called from two places must use the same parameters."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    ls = f.linked_services.get(a.linked_service)
+    if ls is None or ls.type not in _MSSQL_LS:
+        raise NotEligible(f"linked service {a.linked_service!r} is not a SQL Server family linked service in the export")
+    m = _SPROC_NAME.match(tp.get("storedProcedureName") if isinstance(tp.get("storedProcedureName"), str) else "")
+    if not m or not _literal(tp.get("storedProcedureName")):
+        raise NotEligible("the stored procedure name is an expression or not a plain schema.name")
+    schema, proc = m.group(1) or "dbo", m.group(2)
+    params = {}
+    for k, v in (tp.get("storedProcedureParameters") or {}).items():
+        val = v.get("value") if isinstance(v, dict) and "value" in v else v
+        if not re.fullmatch(r"\w+", k) or not _literal(val) or val is None or isinstance(val, (dict, list)):
+            raise NotEligible(f"parameter {k!r} is an expression, null or not a plain value, which the component's configuration cannot take")
+        if "{partition_key}" in str(val) or "{run_id}" in str(val):
+            raise NotEligible(f"parameter {k!r} contains a placeholder the component substitutes")
+        params[k] = val if isinstance(val, str) else str(val)
+    env = "ADF_CONN_" + re.sub(r"\W", "_", ls.name).upper()
+    if shared.get("sproc_env", env) != env:
+        raise NotEligible("another linked service already uses the one stored procedure component a code location can hold")
+    qn = f"{schema}.{proc}"
+    if shared.setdefault("sprocs", {}).get(qn, params) != params:
+        raise NotEligible(f"{qn} is also run elsewhere with different parameters, and one asset stands for one procedure")
+    return Comp("sproc", a.name, ["sproc", schema, proc], {"schema": schema, "procedure": proc, "params": params, "env": env},
+                ["the component sends every parameter as text and SQL Server converts it to the parameter's type; a procedure that returns a result set is not read (the call is made for its effect)"],
+                [a.linked_service])
 
 
 _GUID = re.compile(r"^[0-9a-fA-F-]{32,40}$")
 _TYPE_COERCE = {"int": int, "integer": int, "float": float, "double": float, "bool": lambda v: str(v).lower() == "true", "boolean": lambda v: str(v).lower() == "true"}
-OPTIONAL = {"TridentNotebook", "Copy", "ExecuteDataFlow"}          # have an inline translation too, so a failed or blocked split is not a stub
+OPTIONAL = {"TridentNotebook", "Copy", "ExecuteDataFlow", "SqlServerStoredProcedure"}          # have an inline translation too, so a failed or blocked split is not a stub
 
 
 def _fabric_notebook(a: Activity, pipe_slug: str) -> Comp:
@@ -239,7 +302,7 @@ def _pbi(a: Activity, pipe_slug: str) -> Comp:
 
 
 def candidate(a: Activity) -> bool:
-    if a.type in ("ExecuteSSISPackage", "SynapseNotebook", "SparkJob", "TridentNotebook", "ExecuteDataFlow", "PBISemanticModelRefresh"):
+    if a.type in ("ExecuteSSISPackage", "SynapseNotebook", "SparkJob", "TridentNotebook", "ExecuteDataFlow", "PBISemanticModelRefresh", "SqlServerStoredProcedure"):
         return True
     if a.type == "Copy" and isinstance(a.props, dict):
         s, k = a.props.get("source"), a.props.get("sink")
@@ -247,7 +310,7 @@ def candidate(a: Activity) -> bool:
     return False
 
 
-def component_for(f: Factory, a: Activity, pipe_slug: str) -> Comp:
+def component_for(f: Factory, a: Activity, pipe_slug: str, shared: dict) -> Comp:
     if a.type == "ExecuteSSISPackage":
         return _ssis(a)
     if a.type in ("SynapseNotebook", "SparkJob"):
@@ -256,6 +319,8 @@ def component_for(f: Factory, a: Activity, pipe_slug: str) -> Comp:
         return _fabric_notebook(a, pipe_slug)
     if a.type == "PBISemanticModelRefresh":
         return _pbi(a, pipe_slug)
+    if a.type == "SqlServerStoredProcedure":
+        return _sproc(f, a, shared)
     if a.type == "ExecuteDataFlow":
         return _dataflow(f, a, pipe_slug)
     c = _sqlcopy(f, a)
@@ -290,7 +355,7 @@ def _text(a: Activity) -> str:
     return json.dumps(a.props, default=str)
 
 
-def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, called: bool, partitioned: bool):
+def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, called: bool, partitioned: bool, shared: dict):
     """(nodes or None, hints {activity name: reason it stays a stub}, components by activity name)."""
     top = {a.name for a in p.activities}
     hints: dict[str, str] = {}
@@ -298,7 +363,11 @@ def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, call
     for a in p.activities:
         if candidate(a):
             try:
-                comps[a.name] = component_for(f, a, pipe_slug)
+                comps[a.name] = component_for(f, a, pipe_slug, shared)
+                mine = comps[a.name]
+                if mine.kind == "sproc" and any(x.kind == "sproc" and (x.key == mine.key or x.spec["env"] != mine.spec["env"]) for n, x in comps.items() if n != a.name):
+                    del comps[a.name]
+                    raise NotEligible("the same procedure is called twice in this pipeline, or on a second linked service: one asset stands for one procedure, and the component has one connection")
             except NotEligible as e:
                 if a.type not in OPTIONAL:
                     hints[a.name] = str(e)
@@ -310,7 +379,7 @@ def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, call
 
     def blocked(why: str):
         for n, c in comps.items():
-            if not (c.kind.startswith("fabric_") or c.kind in ("sqlcopy", "warehouse_flow")):
+            if not (c.kind.startswith("fabric_") or c.kind in ("sqlcopy", "warehouse_flow", "sproc")):
                 hints[n] = f"the pipeline is not split into assets because {why}"
         return None, hints, {}
 

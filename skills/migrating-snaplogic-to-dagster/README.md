@@ -18,7 +18,7 @@ uv run snaplogic-to-dagster inventory ~/snaplogic-corpus/files --out reference/s
 uv run python tools/verdict_snapshot.py check ~/snaplogic-corpus/files    # exit 1 on a regression
 ```
 
-Coverage statuses per snap: **native**, **native-with-todo**, **stub**, **unsupported** (definitions in `reference/mapping.md`). Corpus result (63 convertible pipelines, 487 snaps; public demo data that the mapper was built from, so these are training-set numbers): 20.3% native, 54.8% native or native-with-todo, 114 stubs, 106 unsupported. All 63 generated pipelines load with `dg list defs` when `dagster-aws`, `psycopg2` and `pymssql` are installed; in the stock reg200 venv 61 load (the Redshift resource component needs `dagster-aws` and `psycopg2`).
+Coverage statuses per snap: **native**, **native-with-todo**, **stub**, **unsupported** (definitions in `reference/mapping.md`). Corpus result (63 convertible pipelines, 487 snaps; public demo data that the mapper was built from, so these are training-set numbers): 20.3% native, 54.8% native or native-with-todo, 114 stubs, 106 unsupported. All 63 generated pipelines load with `dagster-community-components` 0.10.206 (run: the corpus test loads them in the reg206 venv, which has no `dagster-aws`; before 0.10.206 the two Redshift pipelines needed it to load). A real Redshift call still needs `dagster-aws` and `psycopg2`.
 
 The corpus is NOT in this directory (most sources declare no license); `docs/corpus.md` says how it was gathered. Two Apache-2.0 exports and one synthetic file are committed under `tests/fixtures`.
 

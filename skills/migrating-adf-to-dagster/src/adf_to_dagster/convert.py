@@ -20,7 +20,6 @@ from .expr import Untranslatable, is_dynamic, translate
 from .tzmap import WINDOWS_TZ
 from .families import MSSQL_SOURCES, SQL_LS, SQL_SINKS, SQL_SOURCES, source_query
 from .model import Activity, Factory, Pipeline, Trigger, parse_activities
-from .components_src import COMPONENTS_SOURCE
 from .questions import pipeline_questions, render_questions
 from .split import plan as plan_split
 
@@ -1324,6 +1323,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     syn_ws: dict[str, dict] = {}                       # workspace -> {"notebooks": {name: deps}, "jobs": {name: deps}}
     sql_copies: list[dict] = []
     flow_comps: list[dict] = []
+    sprocs: dict[str, dict] = {}                       # 'schema.procedure' -> the declared stored procedure (one component per code location)
+    split_shared: dict = {}                            # what the split's eligibility checks share across pipelines (see split._sproc)
     pbi_comps: list[tuple[str, dict]] = []
     fabric_ws: dict[str, dict] = {}                    # workspace id (or '' for the current workspace) -> declared notebooks
 
@@ -1378,7 +1379,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         has_part = bool(part_def)
 
         # split around the activities a registry component runs
-        nodes, hints, comps = plan_split(factory, p, g._order(p.activities), asset, called=p.name in called, partitioned=has_part)
+        nodes, hints, comps = plan_split(factory, p, g._order(p.activities), asset, called=p.name in called, partitioned=has_part, shared=split_shared)
         g.hints = hints
         keys_of: dict[int, list[str]] = {}
         units: list[dict] = []                         # this pipeline's assets, in dependency order
@@ -1437,6 +1438,12 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     if dep_strs:
                         attrs["deps"] = dep_strs
                     pbi_comps.append((c.spec["slug"], attrs))
+                elif c.kind == "sproc":
+                    split_shared["sproc_env"] = c.spec["env"]
+                    split_shared.setdefault("sprocs", {})[f"{c.spec['schema']}.{c.spec['procedure']}"] = c.spec["params"]
+                    e = sprocs.setdefault(f"{c.spec['schema']}.{c.spec['procedure']}", {"schema": c.spec["schema"], "procedure": c.spec["procedure"], "key": keystr(c.key),
+                                                                                        "params": c.spec["params"], "env": c.spec["env"], "deps": []})
+                    e["deps"] += [d for d in dep_strs if d not in e["deps"]]
                 elif c.kind == "warehouse_flow":
                     attrs = dict(c.spec["attrs"])
                     attrs["group_name"] = "adf"
@@ -1587,9 +1594,6 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     # component YAML for the split pipelines
     files: dict[str, str] = {}
 
-    def doc(typ: str, attrs: dict) -> str:
-        return yaml.safe_dump({"type": f"{pkg}.components.{typ}", "attributes": attrs}, sort_keys=False, default_flow_style=False)
-
     def registry_doc(typ: str, attrs: dict) -> str:
         """A registry component used as is. `dry_run` follows ADF_DRY_RUN so the migration gate's run sends nothing."""
         attrs = {**attrs, "dry_run": "{{ env.ADF_DRY_RUN == '1' }}"}
@@ -1637,10 +1641,16 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[f"defs/adf_pbi_{slug_}/defs.yaml"] = registry_doc("SemanticModelRefreshAssetComponent", attrs)
     for attrs in sql_copies:
         files[f"defs/adf_sqlcopy_{attrs['asset_name']}/defs.yaml"] = registry_doc("SQLToDatabaseAssetComponent", attrs)
+    if sprocs:
+        attrs = {"action": "execute", "group_name": "adf", "connection": {"connection_string_env_var": next(iter(sprocs.values()))["env"]},
+                 "procedures": [{"schema_name": e["schema"], "procedure_name": e["procedure"]} for e in sprocs.values()],
+                 "assets_by_procedure": {qn: {"key": e["key"], **({"params": e["params"]} if e["params"] else {}), **({"deps": e["deps"]} if e["deps"] else {})}
+                                         for qn, e in sprocs.items()}}
+        files["defs/adf_sproc/defs.yaml"] = registry_doc("SqlServerStoredProcedureWorkspaceComponent", attrs)
     for attrs in flow_comps:
-        files[f"defs/adf_flow_{attrs['asset_name']}/defs.yaml"] = doc("AdfWarehousePipelineComponent", attrs)
+        files[f"defs/adf_flow_{attrs['asset_name']}/defs.yaml"] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
-    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -1770,14 +1780,14 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
     protos = {pr for m in pipes for pr in m.get("used_fs", {}).values()}
     deps = ('"dagster>=1.11", "sqlalchemy>=2"' + (', "databricks-sdk"' if any(m.get("used_dbx") for m in pipes) else "")
             + (', "azure-identity"' if any(m.get("uses_identity") for m in pipes) and not result.meta.get("uses", {}).get("synapse") else "")
-            + (', "dagster-community-components>=0.10.179", "azure-identity", "requests"' if any(m.get("uses_fabric") for m in pipes) else "")
+            + (', "dagster-community-components>=0.10.206", "azure-identity", "requests"' if any(m.get("uses_fabric") for m in pipes) else "")
             + (', "pandas"' if any(m.get("uses_pandas") for m in pipes) and not result.meta.get("uses", {}).get("sqlcopy") else "")
             + (', "pyarrow"' if any(m.get("uses_parquet") for m in pipes) else "") + (', "openpyxl"' if any(m.get("uses_excel") for m in pipes) else "")
             + (', "fsspec"' if protos else "") + (', "adlfs"' if "abfs" in protos else "") + (', "s3fs"' if "s3" in protos else ""))
     uses = result.meta.get("uses", {})
     comp = any(uses.values())
     if comp:
-        deps += ', "dagster-community-components>=0.10.179"'
+        deps += ', "dagster-community-components>=0.10.206"'
         if uses.get("synapse"):
             deps += ', "azure-identity", "azure-synapse-artifacts", "azure-mgmt-synapse"'
         if uses.get("flow"):
@@ -1786,7 +1796,6 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             deps += ', "pandas"'
         if uses.get("fabric") or uses.get("pbi"):
             deps += ', "azure-identity", "requests"'
-    registry = f'registry_modules = ["{pkg}.components"]' if comp else ""
     root = out_dir / "src" / pkg
     (root / "defs").mkdir(parents=True, exist_ok=True)
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\
@@ -1811,7 +1820,6 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
 
         [tool.dg.project]
         root_module = "{pkg}"
-        {registry}
         '''))
     (root / "__init__.py").write_text("")
     (root / "defs" / "__init__.py").write_text("")
@@ -1829,7 +1837,6 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
         '''))
     (root / "defs" / "adf.py").write_text(result.code)
     if comp:
-        (root / "components.py").write_text(COMPONENTS_SOURCE)
         for rel, content in result.files.items():
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)

@@ -475,7 +475,7 @@ def test_synapse_and_sql_copy_linked_services_are_reported_without_secrets(split
     assert "pw2" not in (out / "MIGRATION.md").read_text()
     deps = (out / "pyproject.toml").read_text()
     assert "dagster-community-components" in deps and "azure-synapse-artifacts" in deps and "pandas" in deps
-    assert 'registry_modules = ["' in deps
+    assert "registry_modules" not in deps          # no project components module any more: warehouse_pipeline has dry_run, so nothing is subclassed
 
 
 def test_gate4_refuses_a_project_that_uses_a_plain_registry_component(tmp_path):

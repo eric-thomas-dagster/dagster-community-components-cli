@@ -964,11 +964,11 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     deps = ['"dagster>=1.11"', '"sqlalchemy>=2"']
     sinks = [m["sink_component"] for m in pipes if m.get("sink_component")]
     if sinks:
-        deps += ['"dagster-community-components>=0.10.188"', '"pandas"', '"requests"']
+        deps += ['"dagster-community-components>=0.10.206"', '"pandas"', '"requests"']
         if any("dataframe_to_kafka" in k or "DataframeToKafka" in v for k, v in result.files.items() for v in [v]):
             deps += ['"kafka-python"']
     if any(m.get("components") for m in pipes) or result.meta.get("engine_tier1"):
-        deps += ['"dagster-community-components>=0.10.188"', '"polars"', '"pandas"', '"pyarrow"']
+        deps += ['"dagster-community-components>=0.10.206"', '"polars"', '"pandas"', '"pyarrow"']
     if any(m["translated"] for m in pipes if not m.get("components")):
         deps += ['"fsspec"', '"s3fs"', '"pymysql"', '"simple-salesforce"', '"databricks-sqlalchemy"', '"requests"']
         if "rt.js_processor" in result.code:
@@ -978,9 +978,9 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
         if "rt.crypto_fields" in result.code or "encrypt_value" in "".join(result.files.values()):
             deps += ['"aws-encryption-sdk"']
         if any(x in result.code for x in ("rt.es_origin", "rt.es_target")):
-            deps += ['"dagster-community-components>=0.10.188"', '"elasticsearch"']
+            deps += ['"dagster-community-components>=0.10.206"', '"elasticsearch"']
         if "rt.mongo_origin" in result.code:
-            deps += ['"dagster-community-components>=0.10.188"', '"pymongo"']
+            deps += ['"dagster-community-components>=0.10.206"', '"pymongo"']
         if "rt.snowflake_url" in result.code:
             deps += ['"snowflake-sqlalchemy"']
         if "rt.geolocation" in result.code:

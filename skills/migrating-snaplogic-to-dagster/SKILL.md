@@ -13,7 +13,7 @@ Migrate honestly and incrementally: SnapLogic stays authoritative until parity i
 
 ```
 uv sync --extra dev                 # loader, inventory, tests (click, pytest)
-uv sync --extra registry            # dagster, dg and dagster-community-components>=0.10.200: needed to load the tier 1 component and to validate generated projects (a Redshift account also needs dagster-aws and psycopg2; SQL Server needs pymssql)
+uv sync --extra registry            # dagster, dg and dagster-community-components>=0.10.206: needed to load the tier 1 component and to validate generated projects (a Redshift account builds without dagster-aws since 0.10.206, but a real call needs dagster-aws and psycopg2; SQL Server needs pymssql)
 ```
 
 Check component names and fields against the installed package (`python -c "import dagster_community_components"`), never from memory.

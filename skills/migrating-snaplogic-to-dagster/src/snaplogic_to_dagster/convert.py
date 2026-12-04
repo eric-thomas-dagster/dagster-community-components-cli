@@ -74,17 +74,24 @@ def account_for(label: str | None, ref_class: str | None) -> Account:
     base = slug(label or tail, 28)
     if re.search(r"(headerauth|httpoauth2|basicauth)account|restbasicauth", cls):
         key, pre = f"sl_http_{base}", f"SL_HTTP_{base.upper()}"
-        attrs: dict[str, Any] = {"resource_key": key, "base_url": _tmpl(pre + "_BASE_URL")}
-        env = [pre + "_BASE_URL"]
-        note = "base_url is only a default: absolute URLs in the snap's uri are used as they are"
+        # no base_url (optional since registry 0.10.206): the snap's uri is absolute and the generated calls pass it as is
+        attrs: dict[str, Any] = {"resource_key": key}
+        env: list[str] = []
+        note = "no base_url: the snap's uri is used as given (it must be absolute)"
         if "basicauth" in cls:
             attrs.update(auth_type="basic", auth_username_env_var=pre + "_USER", auth_password_env_var=pre + "_PASSWORD")
             env += [pre + "_USER", pre + "_PASSWORD"]
+        elif "oauth2" in cls:
+            attrs.update(auth_type="oauth2_refresh_token", oauth2_token_url=_tmpl(pre + "_TOKEN_URL"), oauth2_client_id_env_var=pre + "_CLIENT_ID",
+                         oauth2_client_secret_env_var=pre + "_CLIENT_SECRET", oauth2_refresh_token_env_var=pre + "_REFRESH_TOKEN")
+            env += [pre + "_TOKEN_URL", pre + "_CLIENT_ID", pre + "_CLIENT_SECRET", pre + "_REFRESH_TOKEN"]
+            note += ("; SnapLogic OAuth2 account: the export keeps no endpoint or credentials, so set the token URL, client id and secret, and a refresh token obtained once from the "
+                     "provider's consent flow (the registry resource exchanges it on each session; the authorization-code grant itself is not supported). A provider that uses the "
+                     "client-credentials grant needs auth_type oauth2_client_credentials instead")
         else:
             attrs["auth_header_env_var"] = pre + "_AUTH_HEADER"
             env.append(pre + "_AUTH_HEADER")
-            note += ("; SnapLogic OAuth2 account: supply a ready Authorization header value, or switch to oauth2_client_credentials if the provider uses that grant"
-                     if "oauth2" in cls else "; header-auth account: the header name and value are the SnapLogic account's, put the full Authorization value in the variable")
+            note += "; header-auth account: the header name and value are the SnapLogic account's, put the full Authorization value in the variable"
         return Account(key, label or tail, cls, "HTTPResourceComponent", env, _doc("HTTPResourceComponent", attrs), note)
     if "sqlserverdatabaseaccount" in cls:
         key, pre = f"sl_mssql_{base}", f"SL_MSSQL_{base.upper()}"
@@ -97,7 +104,7 @@ def account_for(label: str | None, ref_class: str | None) -> Account:
         attrs = {"resource_key": key, "host": _tmpl(pre + "_HOST"), "database": _tmpl(pre + "_DATABASE"), "user": _tmpl(pre + "_USER"),
                  "password_env_var": pre + "_PASSWORD"}
         return Account(key, label or tail, cls, "RedshiftResourceComponent", [pre + "_HOST", pre + "_DATABASE", pre + "_USER", pre + "_PASSWORD"],
-                       _doc("RedshiftResourceComponent", attrs), "needs dagster-aws; host, database and user are not in the export: set them")
+                       _doc("RedshiftResourceComponent", attrs), "loads without dagster-aws (0.10.206); a real call needs dagster-aws and psycopg2; host, database and user are not in the export: set them")
     if "snowflake" in cls or "eltdatabaseaccount" in cls:
         key, pre = f"sl_snowflake_{base}", f"SL_SNOWFLAKE_{base.upper()}"
         attrs = {"resource_key": key, "account_env_var": pre + "_ACCOUNT", "user_env_var": pre + "_USER", "password_env_var": pre + "_PASSWORD"}
@@ -446,6 +453,24 @@ def _fwrite(c: Ctx):
     c.produce({v: "[]" for v in c.outs})
 
 
+_ENTITY_PATH = re.compile(r"^\$entity((?:\.[A-Za-z_]\w*)+)$")
+
+
+def _page_fields(pag: dict) -> tuple[str | None, str | None] | None:
+    """(next_url_field, has_next_field) for paginate(), from `$entity.a.b` expressions (the response body's dotted path), or None when an expression is anything else."""
+    out = []
+    for k in ("nextUrl", "hasNext"):
+        v = (pag.get(k) or {}).get("value")
+        if not v:
+            out.append(None)
+            continue
+        m = _ENTITY_PATH.match(str(v).strip())
+        if not m:
+            return None
+        out.append(m.group(1)[1:])
+    return (out[0], out[1]) if any(out) else None
+
+
 def _kv(rows: Any, k: str, v: str, c: Ctx) -> str:
     items = []
     for r in rows or []:
@@ -468,10 +493,14 @@ def _http(c: Ctx):
     if etype not in (None, "none"):
         c.todo(f"HTTP Client request entity type {etype!r} is not converted (only requests without a body)")
         c.w("sl.caveat('HTTP Client request body is not converted')")
-    if isinstance(pag, dict) and any((pag.get(k) or {}).get("value") for k in ("nextUrl", "hasNext")):
-        c.todo("HTTP Client pagination is not converted")
+    paged = isinstance(pag, dict) and any((pag.get(k) or {}).get("value") for k in ("nextUrl", "hasNext"))
+    fields = _page_fields(pag) if paged else None
+    has_res = bool(c.account and c.account.component == "HTTPResourceComponent")
+    if paged and not (fields and has_res):
+        c.todo("HTTP Client pagination is not converted" + ("" if has_res else " (no HTTP account on the snap: the registry paginate() belongs to the HTTP resource)")
+               + ("" if fields else " (only `$entity.<dotted path>` expressions for nextUrl and hasNext are translated)"))
         c.w("sl.caveat('HTTP Client pagination is not converted')")
-    if c.account and c.account.component == "HTTPResourceComponent":
+    if has_res:
         c.res.add(c.account.key)
         c.w(f"session = context.resources.{c.account.key}.get_session()")
     else:
@@ -480,8 +509,16 @@ def _http(c: Ctx):
     c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
     c.w("OUT = []")
     c.w("for doc in X:")
-    c.w(f"    OUT.append(sl.request(session, {method}, {uri}, {_kv(c.val('header', []), 'headerNameProp', 'headerValProp', c)}, "
-        f"{_kv(c.val('queryParam', []), 'paramKeyProp', 'paramValProp', c)}, doc))")
+    if paged and fields and has_res:
+        nxt, has = fields
+        c.w(f"    pages = context.resources.{c.account.key}.paginate({method}, {uri}, next_url_field={nxt!r}, has_next_field={has!r}, "
+            f"headers={_kv(c.val('header', []), 'headerNameProp', 'headerValProp', c)} or None, params={_kv(c.val('queryParam', []), 'paramKeyProp', 'paramValProp', c)} or None)")
+        c.w("    OUT.extend({'entity': page, 'original': doc, 'statusCode': 200} for page in pages)")
+        c.todo("HTTP Client pagination follows the response's next URL through the registry resource's paginate(): one output document per page (a page whose body is a JSON list is "
+               "flattened into one document per element), at most 100 pages, any non-2xx raises; SnapLogic's own stop rules and per-page status codes were not compared")
+    else:
+        c.w(f"    OUT.append(sl.request(session, {method}, {uri}, {_kv(c.val('header', []), 'headerNameProp', 'headerValProp', c)}, "
+            f"{_kv(c.val('queryParam', []), 'paramKeyProp', 'paramValProp', c)}, doc))")
     c.todo("HTTP Client output document is {entity, original, statusCode}, inferred from how the corpus's expressions use $entity and $original; other fields were not verified")
     c.notes.append("non-2xx responses fail the op (SnapLogic can route them to an error view; not converted)")
     _all_views(c, "OUT")
@@ -503,9 +540,9 @@ def _insert(c: Ctx, redshift: bool):
     c.w("schema = schema.strip('\"') if schema else None")
     c.w("table = table.strip('\"')")
     if redshift:
-        c.w("sql = sl.insert_sql(schema, table, rows)")
-        c.w(f"if sql: context.resources.{c.account.key}.get_client().execute_query(sql)")
-        c.notes.append("Redshift insert: values are inlined as escaped SQL literals (the client's execute_query takes no parameters); the table must exist")
+        c.w("q = sl.insert_params(schema, table, rows)")
+        c.w(f"if q: context.resources.{c.account.key}.execute_query(q[0], q[1])")
+        c.notes.append("Redshift insert: one parameterized INSERT through the resource's execute_query (psycopg2 binds the values); the table must exist")
     else:
         c.w(f"sl.insert_rows(context.resources.{c.account.key}.get_engine(), schema, table, rows)")
     if c.val("createTable", False):
@@ -784,7 +821,7 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
         def defs():
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
         '''))
-    deps = ['"dagster>=1.11"', '"dagster-community-components>=0.10.200"', '"requests"']
+    deps = ['"dagster>=1.11"', '"dagster-community-components>=0.10.206"', '"requests"']
     kinds = {a.component for a in emitted.values()}
     if "MssqlResourceComponent" in kinds:
         deps += ['"sqlalchemy>=2"', '"pymssql"']

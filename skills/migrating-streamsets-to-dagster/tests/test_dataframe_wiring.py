@@ -107,17 +107,22 @@ def test_attribute_written_by_an_earlier_stage_is_readable_and_a_selector_routes
     assert [r.value["b"] for r in out["hit"]] == ["x1"] and [r.value["b"] for r in out["dflt"]] == ["y2", None]
 
 
-def test_selector_null_predicate_goes_to_default_lane_where_a_bare_sql_route_would_lose_the_row():
-    """Why the lane condition is first made a non-null boolean column: polars_pipeline's `route` default lane is `NOT (p)`, and `NOT NULL` is NULL, so a row whose
-    predicate is NULL would be in no lane at all. The record graph sends it to the default lane (a null predicate is falsy)."""
+def test_selector_null_predicate_goes_to_default_lane_without_a_fill_null_workaround():
+    """Registry 0.10.206: `route`'s default lane is `NOT COALESCE((p), FALSE)`, so a row whose predicate is NULL lands in the default lane (before 0.10.206 it was in no
+    lane, and the converter wrapped each lane condition in `.fill_null(False)`; that wrapper is gone). The `__lane_<i>` column is still built, because route predicates
+    are polars-SQL and the converter's are Python; here it is nullable and the run proves the NULL row goes to the default lane and to no other."""
     ap = _apply()
     df = pl.DataFrame({"x": ["a", None]}).lazy()
     raw = ap(pl, df, {"op": "route", "routes": [{"name": "hit", "predicate": "x = 'a'"}], "default": "d"}, {})["__route__"]
-    assert raw["hit"].collect()["x"].to_list() == ["a"] and raw["d"].collect()["x"].to_list() == []       # the None row is lost
+    assert raw["hit"].collect()["x"].to_list() == ["a"] and raw["d"].collect()["x"].to_list() == [None]          # the registry fix itself
     sel = selector([("hit", "${record:attribute('t') == 'a'}"), ("d", "default")])
     ops = [{"op": "with_columns", "python_expressions": {"__attr_t": "pl.col('x')"}}] + stage_ops(sel, {}, {"t"})[0]
+    assert "fill_null" not in str(ops)
     lanes = run_ops(ops, [{"x": "a"}, {"x": None}])
     assert lanes["hit"]["x"].to_list() == ["a"] and lanes["d"]["x"].to_list() == [None]
+    two = selector([("one", "${record:attribute('t') == 'a'}"), ("two", "${record:attribute('t') == 'b'}"), ("d", "default")])      # NULL against two lanes at once
+    lanes = run_ops([{"op": "with_columns", "python_expressions": {"__attr_t": "pl.col('x')"}}] + stage_ops(two, {}, {"t"})[0], [{"x": "a"}, {"x": None}, {"x": "b"}])
+    assert lanes["d"]["x"].to_list() == [None] and lanes["one"]["x"].to_list() == ["a"] and lanes["two"]["x"].to_list() == ["b"]
 
 
 def test_a_row_matching_two_lanes_goes_to_both_as_in_the_record_graph():
@@ -153,10 +158,46 @@ def test_preconditions_keep_an_expression_evaluator_record_wise():
     assert stage_ops(s, CONSTS, set())[0] == [] and "preconditions" in stage_ops(s, CONSTS, set())[1]
 
 
-def test_field_mapper_has_no_op_and_says_why():
-    s = Stage("F", "FieldMapperDProcessor", "", "", "processor", ["i"], ["o"], conf={})
-    ops, why = stage_ops(s, CONSTS, set())
-    assert ops == [] and "every field" in why
+def _mapper(on, expr, cond="", **extra):
+    conf = {"fieldMapperConfig.operateOn": on, "fieldMapperConfig.mappingExpression": expr, "fieldMapperConfig.conditionalExpression": cond, **extra}
+    return Stage("F", "FieldMapperDProcessor", "", "", "processor", ["i"], ["o"], conf=conf)
+
+
+def test_field_mapper_names_become_rename_name_expression_and_run():
+    ap = _apply()
+    df = pl.DataFrame({"Name": [1], "TAG": ["x"], " Pad ": [2]}).lazy()
+    for expr, want in (("${str:toLower(f:name())}", ["name", "tag", " pad "]), ("${str:toUpper(str:trim(f:name()))}", ["NAME", "TAG", "PAD"]),
+                       ("col_${str:toLower(f:name())}", ["col_name", "col_tag", "col_ pad "]), ("${str:replace(f:name(), 'a', 'A')}", ["NAme", "TAG", " PAd "])):
+        ops, why = stage_ops(_mapper("FIELD_NAMES", expr), CONSTS, set())
+        assert not why and ops[0]["op"] == "rename" and "name_expression" in ops[0]
+        assert ap(pl, df, ops[0], {}).collect().columns == want
+
+
+def test_field_mapper_string_values_become_bulk_python_expressions_and_run():
+    ap = _apply()
+    df = pl.DataFrame({"a": ["x", None], "n": [1, 2], "b": ["yY", "z"]}).lazy()
+    ops, why = stage_ops(_mapper("FIELD_VALUES", "${str:toUpper(f:value())}", "${f:type() == 'STRING'}"), CONSTS, set())
+    assert not why and ops[0]["bulk_python_expressions"] == ["(pl.col(pl.String)).cast(pl.Utf8).str.to_uppercase()"]
+    out = ap(pl, df, ops[0], {}).collect()
+    assert out.columns == ["a", "n", "b"] and out["a"].to_list() == ["X", None] and out["n"].to_list() == [1, 2] and out["b"].to_list() == ["YY", "Z"]
+
+
+@pytest.mark.parametrize("stage, needle", [
+    (_mapper("FIELD_VALUES", "${str:toUpper(f:value())}"), "without the condition"),
+    (_mapper("FIELD_VALUES", "${0.0 + f:value()}", "${str:matches(f:value(), '^\\\\d+$')}"), "without the condition"),
+    (_mapper("FIELD_NAMES", "${str:toLower(f:name())}", "${f:name() != 'id'}"), "condition selects"),
+    (_mapper("FIELD_NAMES", "${record:value('/x')}"), "record-wise"),
+    (_mapper("FIELD_NAMES", "${str:toLower(f:name())}", fieldMapperConfig_x=1) if False else _mapper("FIELD_PATHS", "${f:name()}"), "operating on"),
+    (_mapper("FIELD_VALUES", "${str:toUpper(f:value())}", "${f:type() == 'STRING'}", **{"fieldMapperConfig.aggregationExpression": "${sum(fields)}"}), "aggregation"),
+])
+def test_field_mapper_cases_with_no_faithful_op_stay_record_wise_and_say_why(stage, needle):
+    ops, why = stage_ops(stage, CONSTS, set())
+    assert ops == [] and needle in why
+
+
+def test_field_mapper_refused_while_header_attribute_columns_ride():
+    assert "attribute columns" in stage_ops(_mapper("FIELD_NAMES", "${str:toLower(f:name())}"), CONSTS, {"t"})[1]
+    assert "attribute columns" in stage_ops(_mapper("FIELD_VALUES", "${str:toUpper(f:value())}", "${f:type() == 'STRING'}"), CONSTS, {"t"})[1]
 
 
 def test_keep_remover_keeps_carried_attribute_columns_and_all_field_dedup_is_refused_while_attributes_ride():

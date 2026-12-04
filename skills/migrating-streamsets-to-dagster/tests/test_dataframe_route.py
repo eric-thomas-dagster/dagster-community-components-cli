@@ -72,3 +72,41 @@ def test_unsupported_stage_falls_back_to_the_record_graph(build, tmp_path):
     out = build(est, "ss_frame_fb", dataframe_route=True)
     assert not list((out / "src").rglob("defs.yaml"))
     assert "rt.expression" in (out / "src" / "ss_frame_fb" / "defs" / "streamsets.py").read_text() or "def ss_frame_demo" in (out / "src" / "ss_frame_fb" / "defs" / "streamsets.py").read_text()
+
+
+def _jdbc_est(table="people_out", **conf):
+    est = _est("/unused")
+    p = est.pipelines["Frame Demo"]
+    out = p.stages[-1]
+    out.cls, out.conf = "JdbcDTarget", {"tableNameTemplate": table, "defaultOperation": "INSERT", "changeLogFormat": "NONE", **conf}
+    return est
+
+
+def test_jdbc_producer_becomes_dataframe_to_table_with_match_table_columns_and_runs(build, tmp_path, monkeypatch):
+    """Registry 0.10.206 `match_table_columns`: the frame has columns `id`, `name`, `tmp`; the table has no `tmp`, so it is dropped (as the JDBC Producer drops a
+    field with no column) instead of the write failing. Run on a sqlite file."""
+    import sqlite3
+    db = tmp_path / "t.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table people_out (id integer, name text)")
+    est = _jdbc_est()
+    est.pipelines["Frame Demo"].stages[1:-1] = []                                 # raw origin straight to the destination: `tmp` stays in the frame
+    est.pipelines["Frame Demo"].stages[-1].inputs = ["l0"]
+    out = build(est, "ss_frame_jdbc", dataframe_route=True)
+    docs = [yaml.safe_load(f.read_text()) for f in sorted((out / "src").rglob("defs.yaml"))]
+    tbl = next(d for d in docs if d["type"].endswith("DataframeToTableComponent"))["attributes"]
+    assert tbl["match_table_columns"] is True and tbl["table"] == "people_out" and tbl["database_url_env_var"] == "SDC_JDBC_URL_OUT_01"
+    monkeypatch.setenv("SDC_JDBC_URL_OUT_01", f"sqlite:///{db}")
+    defs = importlib.import_module("ss_frame_jdbc.definitions").defs()
+    r = dg.materialize(list(defs.assets), raise_on_error=False)
+    assert r.success, [e for e in r.all_events if e.is_failure]
+    with sqlite3.connect(db) as c:
+        assert c.execute("select id, name from people_out order by id").fetchall() == [(1, "a"), (2, "b"), (2, "b")]
+        assert [x[1] for x in c.execute("pragma table_info(people_out)")] == ["id", "name"]
+
+
+def test_jdbc_producer_with_an_expression_table_or_cdc_stays_a_record_graph(build):
+    for conf in ({"tableNameTemplate": "${record:attribute('t')}"}, {"changeLogFormat": "MYSQL_BINLOG"}, {"defaultOperation": "UPDATE"}):
+        est = _jdbc_est(**conf)
+        out = build(est, f"ss_frame_jdbcx{abs(hash(str(conf))) % 1000}", dataframe_route=True)
+        assert not list((out / "src").rglob("defs.yaml"))

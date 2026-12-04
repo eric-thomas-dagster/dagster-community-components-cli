@@ -11,7 +11,7 @@ from pathlib import Path
 from .model import Estate, slug
 
 # stage class -> (what it talks to, registry resource, secret suffixes read as SDC_SECRET_<STAGE>_<SUFFIX>, other env names read)
-# Resource names were checked against dagster-community-components 0.10.200 (resources/<name>); `None` means no registry resource covers it.
+# Resource names were checked against dagster-community-components 0.10.206 (resources/<name>); `None` means no registry resource covers it.
 KINDS: list[tuple[str, str, str | None, tuple[str, ...], tuple[str, ...]]] = [
     (r"^(Jdbc|TableJdbc|Mysql)", "JDBC database", "sql_url_resource", ("PASSWORD",), ("SDC_SQLALCHEMY_URL_{STAGE}",)),
     (r"^Snowflake", "Snowflake", "snowflake_resource", ("PASSWORD",), ("SDC_SQLALCHEMY_URL_{STAGE}",)),

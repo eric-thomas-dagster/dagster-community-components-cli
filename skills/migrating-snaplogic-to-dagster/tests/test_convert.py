@@ -14,7 +14,7 @@ from snaplogic_to_dagster.convert import convert_files
 
 FIX = Path(__file__).parent / "fixtures"
 CORPUS = Path.home() / "snaplogic-corpus" / "files"
-REG_PY = Path(os.environ.get("SNAPLOGIC_TEST_PY", Path.home() / "airflow-eval-scratch/venvs/reg200/bin/python"))
+REG_PY = Path(os.environ.get("SNAPLOGIC_TEST_PY", Path.home() / "airflow-eval-scratch/venvs/reg206/bin/python"))
 
 
 def _has(mod: str) -> bool:
@@ -150,11 +150,8 @@ def test_corpus_converts_and_loads(tmp_path):
     assert 15 <= t["native_pct"] and 45 <= t["converted_pct"] <= 100        # floor guard, see reference/verdict-snapshot.json for exact numbers
     if not _has("dagster_community_components"):
         pytest.skip("no Python with dagster-community-components")
-    # The Redshift resource component imports dagster-aws and psycopg2 when it is built; without them, load every pipeline that does not use it.
+    # Since registry 0.10.206 RedshiftResourceComponent builds without dagster-aws and psycopg2 (they are imported at the first real call), so every pipeline loads.
     files = sorted(CORPUS.glob("*.slp"))
-    if not (_has("dagster_aws") and _has("psycopg2")):
-        redshift = {r.source for r in proj.pipelines if any(a.component == "RedshiftResourceComponent" for a in r.accounts)}
-        files = [f for f in files if str(f) not in redshift]
     out2 = tmp_path / "loadable"
     p2 = convert_files(files, out2)
     env = {**os.environ, "PYTHONPATH": str(out2 / "src"), "DAGSTER_HOME": str(tmp_path / "h")}

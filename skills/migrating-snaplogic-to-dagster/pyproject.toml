@@ -14,7 +14,7 @@ dependencies = ["click>=8.0", "pyyaml"]
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 # Needed once a converter exists, and to load the registry SnapLogic component in tier 1:
-registry = ["dagster>=1.11", "dagster-dg-cli", "dagster-community-components>=0.10.200"]
+registry = ["dagster>=1.11", "dagster-dg-cli", "dagster-community-components>=0.10.206"]
 
 [project.scripts]
 snaplogic-to-dagster = "snaplogic_to_dagster.cli:main"

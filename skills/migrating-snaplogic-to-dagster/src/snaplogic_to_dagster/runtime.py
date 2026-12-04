@@ -329,6 +329,22 @@ def insert_sql(schema: str | None, table: str, rows: list[dict]) -> str | None:
     return f"INSERT INTO {target} ({', '.join(_ident(c) for c in cols)}) VALUES\n{vals}"
 
 
+def insert_params(schema: str | None, table: str, rows: list[dict]):
+    """(sql, params) for one multi-row INSERT with psycopg2 `%s` placeholders (what RedshiftResourceComponent.execute_query binds), or None for no rows.
+    A dict or list value is sent as JSON text."""
+    if not rows:
+        return None
+    cols: list[str] = []
+    for r in rows:
+        for k in r:
+            if k not in cols:
+                cols.append(k)
+    target = (_ident(schema) + "." if schema else "") + _ident(table)
+    row_sql = "(" + ", ".join(["%s"] * len(cols)) + ")"
+    params = tuple(json.dumps(v) if isinstance(v, (dict, list)) else v for r in rows for v in (r.get(c) for c in cols))
+    return f"INSERT INTO {target} ({', '.join(_ident(c) for c in cols)}) VALUES\n" + ",\n".join([row_sql] * len(rows)), params
+
+
 def insert_rows(engine, schema: str | None, table: str, rows: list[dict]) -> int:
     """Insert into an EXISTING table through SQLAlchemy (columns are matched by name)."""
     if not rows:

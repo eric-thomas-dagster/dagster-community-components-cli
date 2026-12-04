@@ -1,6 +1,6 @@
 # Component coverage: what becomes a registry component, what stays Python
 
-Measured with `dagster-community-components` **0.10.200** (`~/airflow-eval-scratch/venvs/reg200`). Field lists are `model_fields` read from the installed classes ("read"). Two components could not be instantiated in that venv because optional packages are missing (`s3_to_database_asset` needs `boto3`, `salesforce_ingestion` needs `dlt`); their fields were not read and are marked so. Nothing was run against a Data Collector or the systems the stages name.
+Measured with `dagster-community-components` **0.10.206**. What the `--dataframe-route` now emits (`rename.name_expression`, `with_columns.bulk_python_expressions`, `route` without a null workaround, `dataframe_to_table` with `match_table_columns`) was RUN against 0.10.206 (`tests/test_dataframe_wiring.py`, `tests/test_dataframe_route.py`). Other field lists are `model_fields` read from the installed classes ("read"), as measured with 0.10.200. Two components could not be instantiated in that venv because optional packages are missing (`s3_to_database_asset` needs `boto3`, `salesforce_ingestion` needs `dlt`); their fields were not read and are marked so. Nothing was run against a Data Collector or the systems the stages name.
 
 ## What is measured, and on what
 
@@ -33,7 +33,7 @@ Counts are stages in the six fixtures. "Maps to ops" is `components_plan.stage_o
 | `TableJdbcDSource` | 2 | Python (full-table reads, no offsets) | `sql_to_database_asset` (single table, one `watermark_column`), `sling_replication_asset` (`replication_config_path`, `emit_incremental_watermarks`) | Table patterns with an offset column per table, found at run time; no table pattern in either component (open ask #1) |
 | `ForceDSource` (Salesforce) | 1 | Python (SOQL, stored offset) | `salesforce_ingestion` (fields not read: needs `dlt`) | An origin of a record graph |
 | `MysqlDSource` (CDC) | 1 | stub | none | binlog reader |
-| `JdbcDTarget` | 2 | Python (INSERT, fields matched to columns by name, unmatched dropped) | `dataframe_to_table`: `table`, `database_url_env_var`, `if_exists`, `schema_name`, `chunksize`, `upstream_asset_key` | Needs the pipeline's output as a DataFrame asset, and the stage drops fields with no column where a DataFrame write fails |
+| `JdbcDTarget` | 2 | Python (INSERT, fields matched to columns by name, unmatched dropped) in the record graph; `dataframe_to_table` with `match_table_columns: true` in a `--dataframe-route` pipeline (0.10.206, run on sqlite) | `dataframe_to_table`: `table`, `database_url_env_var`, `if_exists`, `schema_name`, `chunksize`, `upstream_asset_key`, `match_table_columns` | In the record graph the destination still takes records, not a DataFrame asset; in the DataFrame route it is adopted for INSERT with a literal table (a missing table is created where the JDBC Producer would fail) |
 | `DatabricksDeltaLakeDTarget` | 3 | Python (generated SQL; tested against SQLite, not Databricks) | `dataframe_to_databricks`: `catalog`, `schema_name`, `table`, `host_env_var`, `token_env_var`, `mode`, `upsert_key_columns`, `delete_column`, `merge_schema`, `cluster_id` | Not compared: the stage's merge-by-key and COPY INTO behavior against the component's modes was not re-checked |
 | `JdbcQueryDExecutor` | 2 | Python (one query per record) | none (`sql_asset` is one statement per run, not per record) | per-record execution |
 | `NullDTarget`, `PipelineFinisherDExecutor` | 1, 1 | Python (discard; end of run) | none needed | n/a |
@@ -50,5 +50,4 @@ No Python stage in the fixtures could move to a component without changing behav
 
 ## Asks that came out of this (per component, also in `component-wishlist-open.md`)
 
-- `dataframe_to_table`: a mode that drops DataFrame columns with no matching table column (StreamSets `JdbcDTarget` behavior), or a documented way to get it.
 - `sql_to_database_asset` / `sling_replication_asset`: table patterns with a watermark per table (open ask #1).

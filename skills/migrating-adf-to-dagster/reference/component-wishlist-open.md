@@ -6,16 +6,16 @@ Re-checked against `dagster-community-components` **0.10.206** (installed at `~/
 
 | # | Component | What happens | Ask | Checked |
 |---|---|---|---|---|
-| 1 | `adls_to_database_asset` (`ADLSToDatabaseAssetComponent`) | CHANGED, narrower. 0.10.206 adds `read_as_text` (string dtypes, no null inference), `null_value`, `encoding`, `azure_account_key_env_var` and `azure_account_name_env_var`; what is still missing is a SAS token or an fsspec URI as the credential (the only credentials are a connection string, or account name plus key), and no row delimiter or compression field | account SAS (`azure_sas_token_env_var`) or fsspec options as an alternative credential, and `compression` | read: model fields and `component.py` (no `sas` or `fsspec` match); the read-as-text path was not run |
+| 1 | `adls_to_database_asset` (`ADLSToDatabaseAssetComponent`) | CHANGED, narrower. 0.10.206 adds `read_as_text` (string dtypes, no null inference), `null_value`, `encoding`, `azure_account_key_env_var` and `azure_account_name_env_var`; what is still missing is a SAS token or an fsspec URI as the credential (the only credentials are a connection string, or account name plus key), and no row delimiter or compression field | `null_value` honoured with `read_as_text`, account SAS or fsspec options as an alternative credential, and `compression` | read: no `sas` or `fsspec` match; run (faked Azure client): `read_as_text` leaves '' as '' and ignores `null_value`, `null_value` alone infers types |
 
 See `component-coverage.md` for the per-construct table (what is a component, what stays Python, and why).
 
-## Closed in 0.10.206 (re-verified; the converter has not adopted them, so these are adoption decisions, not asks)
+## Closed in 0.10.206 and ADOPTED by the converter (run)
 
-- Old #1 `warehouse_pipeline` `dry_run`: **run** (0.10.206, duckdb dialect): `dry_run: true` on a flat `source` + `operations` + `output_table` asset executed successfully and wrote nothing, with `status: dry_run — not executed` and the compiled `CREATE OR REPLACE TABLE ... AS WITH ...` SQL in the materialization metadata. The generated subclass kept only for dry-run can go (converter work).
-- Old #2 `sql_server_stored_procedure_workspace`: **run**: `procedures: [{schema_name: dbo, procedure_name: p1}]` plus `dry_run: true` loaded with no `defs_state` and no connection (asset key `sqlserver/<server>/dbo/p1`) and materialized as a dry run. The connection block takes flat `server`, `database`, `user`, `password` (or `connection_string_env_var`). An offline load, check and dry run now works.
-- Old #4 `sql_to_database_asset`: **run** (two sqlite files): `column_mapping_mode: mapped_only` with `column_mapping: {a: a2}` wrote only `a2` (the unmapped source columns `b` and `c` were dropped), and `pre_copy_script: DELETE FROM o` removed the destination's old row before the write (destination held one row, `(1, None)`).
-- Old #3 (part) `adls_to_database_asset`: `read_as_text`, `null_value`, `encoding`, account key credentials, `wildcard`, `recursive`, `header_row`, `csv_quotechar`, `csv_escapechar`, `dtype_mapping`, `pre_copy_script` and `dry_run`: **read** (model fields in 0.10.206; not run against storage). Remaining part is open row 1.
+- `warehouse_pipeline` `dry_run`: the generated subclass is removed; the YAML sets `dry_run` from `ADF_DRY_RUN`. Run on DuckDB (`tests/test_dataflow_sql.py`).
+- `sql_server_stored_procedure_workspace` `procedures:` + `dry_run`: a top-level stored procedure is a component asset. Run as a dry run with no connection (`tests/test_registry_adoption.py`); never against a SQL Server. One component per code location (a second one collides on the fixed multi-asset name, shown by a run).
+- `sql_to_database_asset` `pre_copy_script` and `column_mapping_mode: mapped_only`: used for a literal `preCopyScript` and a by-name mapping. Run on two sqlite files.
+- `adls_to_database_asset` `read_as_text`, `null_value`, `encoding`, account-key credentials: read and RUN (faked Azure client), NOT adopted: `read_as_text` ignores `null_value`, so the inline null handling cannot be reproduced (open row 1).
 
 ## Closed in 0.10.200 (read; not re-run in 0.10.206)
 

@@ -18,7 +18,7 @@ Add extras by what the factory uses; the generated project's own `pyproject.toml
 | Feature in the factory | Install |
 |---|---|
 | any generated project, `validate` gates | `dagster`, `dagster-dg-cli` |
-| registry components (SSIS, Synapse, Fabric, semantic model refresh, SQL copy, `warehouse_pipeline`) | `dagster-community-components>=0.10.179` (names in this skill were checked against 0.10.200) |
+| registry components (SSIS, Synapse, Fabric, semantic model refresh, SQL copy, stored procedures, `warehouse_pipeline`) | `dagster-community-components>=0.10.206` (the converter's emitted fields were run against 0.10.206; `tests/test_registry_adoption.py`) |
 | SQL activities and SQL Copy | `sqlalchemy` and the driver your connection URL names (for example `pyodbc`, `psycopg2`) |
 | blob or ADLS storage, S3 | `fsspec` with `adlfs` or `s3fs` |
 | Parquet, Excel | `pyarrow`, `openpyxl`; delimited text and JSON need `pandas` |
@@ -80,7 +80,7 @@ adf-to-dagster convert path/to/factory --out-dir out --pkg my_migrated
 cd out && uv sync
 ```
 
-One asset per pipeline, in `defs/adf.py`, over a copied `runtime.py`; a pipeline holding an SSIS, Synapse or SQL-copy activity is split into Python segments and registry-component assets (`defs/adf_*/defs.yaml`, `components.py`). Pipeline parameters are run config (defaults from ADF; ones with no default are blank and listed as questions). A tumbling window trigger makes the pipeline's asset time-partitioned, with the trigger's window passed in; schedule triggers become schedules that start **stopped**, so ADF and Dagster can run in parallel.
+One asset per pipeline, in `defs/adf.py`, over a copied `runtime.py`; a pipeline holding an SSIS, Synapse, SQL-copy or stored-procedure activity is split into Python segments and registry-component assets (`defs/adf_*/defs.yaml`; no project `components.py`: every registry component has its own `dry_run`). Pipeline parameters are run config (defaults from ADF; ones with no default are blank and listed as questions). A tumbling window trigger makes the pipeline's asset time-partitioned, with the trigger's window passed in; schedule triggers become schedules that start **stopped**, so ADF and Dagster can run in parallel.
 
 ### Phase 3: Validate (gates)
 
