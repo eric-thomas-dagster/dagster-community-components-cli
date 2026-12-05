@@ -2,6 +2,8 @@
 
 Re-checked against the installed registry **0.10.206** (venv `~/airflow-eval-scratch/venvs/reg206`, which has no `dagster-aws`). Each line says how it was checked: **run** (executed) or **read** (checked in the installed `component.py` or README). Components do not share helpers, so each ask is per component and self-contained. Open source first. Closed items go at the end.
 
+**Re-checked against unreleased GitHub main (`e1f50166e`, 2026-12-04, wheel in `~/airflow-eval-scratch/venvs/regmain`):** STILL OPEN. **Read** (README and model fields; `SnapLogicProjectComponent` fields are identical to 0.10.206 by a run-time field diff of every exported class): `tasks` with a required `invoke_url` is still declared by hand; main also documents an opt-in `validate_against_catalog` that only checks declared tasks (read; it is not discovery).
+
 | Component | Ask | Why (from this corpus) | Checked |
 |---|---|---|---|
 | `SnapLogicProjectComponent` | optional task discovery, or a documented way to derive `invoke_url` | the URL cannot be built from an export; every task needs it typed by hand | **read** (0.10.206): STILL OPEN. The README says SnapLogic publishes no confirmed catalog or listing endpoint and no predictable invocation-URL formula, so `tasks:` with a required `invoke_url` is declared by hand; the model fields are unchanged from 0.10.200. This is a limit the component documents rather than a missing feature, so it only becomes an ask if SnapLogic exposes a listing endpoint |

@@ -2,6 +2,10 @@
 
 Re-checked against `dagster-community-components` **0.10.206** (installed at `~/airflow-eval-scratch/venvs/reg206`). Every line says **read** (checked in that package's `component.py`) or **run** (executed). Nothing below was run against a real Data Collector with 0.10.206: the engine-verified evidence is in `component-wishlist.md`. Components share no helpers, so each ask is per component.
 
+## Re-checked against unreleased GitHub main (2026-12-04)
+
+Nothing open to re-check. Against `e1f50166e` (wheel in `~/airflow-eval-scratch/venvs/regmain`, not on PyPI), a run-time field diff of every exported class shows no change to `PolarsPipelineComponent`, `DataframeToTableComponent`, `StreamSetsEngineComponent` or the other classes the converter emits, so the closed items below are unaffected by main (field-level only; the behaviours were not re-run).
+
 ## Open
 
 None of the four 0.10.200 asks is still open; see the 0.10.206 section below. Open items are only the live-engine verifications listed there.
