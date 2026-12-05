@@ -266,6 +266,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
         cfg = {"dag_file": str(dag_path), "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([root, dag_path.parent]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / f"{label}.json"), "timeout_s": timeout}
         (r / "config.json").write_text(json.dumps(cfg))
         (out_dir / f"{label}.json").unlink(missing_ok=True)
+        (out_dir / f"{label}.ld.json").unlink(missing_ok=True)
         (out_dir / f"{label}.trace.json").unlink(missing_ok=True)
         procs[label] = (launch([af_py, "-W", "ignore", str(PARITY / "run_airflow.py"), str(r / "config.json")], {**base_env, **path_with(af_py)}, timeout, out_dir / f"{label}.log"), r)
         if serial:
@@ -282,6 +283,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
             env_req = install_requirements(dagster_python, requirement_lines(conv["src"], rep))
             r = fresh(sb / "converter")
             cfg = {"kind": "converter", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([conv["src"] / "pkg" / "defs" / f"{safe_module(dag_id)}.py", conv["src"] / "pkg" / "project_modules", root]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / "converter.json"), "timeout_s": timeout, "converter": {"src": str(conv["src"]), "pkg": "pkg"}}
+            cfg["airflow_logical_date_file"] = str(out_dir / "airflow1.ld.json")     # the Airflow run's logical date (see run_airflow.py): the route runs at the same one
             (r / "config.json").write_text(json.dumps(cfg))
             (out_dir / "converter.json").unlink(missing_ok=True)
             (out_dir / "converter.trace.json").unlink(missing_ok=True)

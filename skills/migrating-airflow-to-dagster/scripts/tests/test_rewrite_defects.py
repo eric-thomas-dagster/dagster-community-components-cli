@@ -133,5 +133,5 @@ r = dg.materialize(list(defs.assets), raise_on_error=False)
 import p
 print(json.dumps([r.success, sorted(p.CALLS, key=str)]))
 '''
-    out = subprocess.run([py, "-c", code], capture_output=True, text=True, timeout=300)
+    out = subprocess.run([py, "-c", code], capture_output=True, text=True, timeout=300, env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})      # the interpreter's own registry (0.10.194), not one a caller put first on PYTHONPATH
     assert json.loads(out.stdout.strip().splitlines()[-1]) == [True, [False, False, True]], out.stderr[-500:]

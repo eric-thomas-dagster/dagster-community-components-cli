@@ -137,6 +137,7 @@ MASKS = [
     (re.compile(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:\s?(?:Z|[+-]\d\d:?\d\d|UTC))?"), "<time>"),
     (re.compile(r"\d{4}-\d\d-\d\d"), "<date>"),
     (re.compile(r"\b(?:manual|scheduled|backfill|asset_triggered|dataset_triggered)__\S+"), "<run-id>"),
+    (re.compile(r"\bexternally triggered: (?:True|False)"), "externally triggered: <flag>"),
     (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I), "<uuid>"),
     (re.compile(r"0x[0-9a-fA-F]{6,}"), "<addr>"),
     (re.compile(r"(?:/[\w.@+-]+)*/(?:sandboxes|airflowtmp\w*|compare_sandbox_\w*|tmp\w*|T|private|var/folders)(?:/[\w.@+-]+)*"), "<path>"),

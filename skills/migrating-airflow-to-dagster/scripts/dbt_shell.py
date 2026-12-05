@@ -4,11 +4,11 @@
                               None               the line is not a dbt command at all
                               raises Unparsed    it is a dbt command, but not one that can be parsed safely: the message is the reason, and the caller keeps the shell command
 
-What is understood: `dbt <run|build|test|seed|snapshot>` and `dbt source freshness`, the flags `--select/-s/--models/-m`, `--exclude`, `--full-refresh/-f`, `--target/-t`, `--vars`,
+What is understood: `dbt <run|build|test|seed|snapshot|deps|ls|parse>` (`dbt list` is `ls`) and `dbt source freshness`, the flags `--select/-s/--models/-m`, `--exclude`, `--full-refresh/-f`, `--target/-t`, `--vars`,
 `--project-dir`, `--profiles-dir` (also as `--flag=value`), and a leading `cd <dir> &&`. Any other flag (and the values after it) goes to `extra_args` verbatim.
 Jinja (`{{ ds }}`, `{{ var.value.x }}`, `{% ... %}`) is carried through as text: the caller renders it with the converter's own templating, so the value is the one Airflow rendered.
 Not parsed (the shell command stays): a pipe, `;`, `||`, `&`, a redirection, a second command after the dbt one, a shell variable or command substitution, a comment, several lines, a command that is not
-`dbt` itself, a dbt command outside the resource's list (`deps`, `docs`, `run-operation`, `compile`, ...), a flag before the command, a repeated flag, and a project directory the command line does not
+`dbt` itself, a dbt command outside the resource's list (`docs`, `run-operation`, `compile`, ...; the resource of 0.10.206 also has `compile`, `run-operation` and `docs generate`, which are not routed yet), a flag before the command, a repeated flag, and a project directory the command line does not
 name with an absolute path (the resource's `project_dir` is required and fixed, and is passed as `--project-dir`).
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any
 
-COMMANDS = ("run", "build", "test", "seed", "snapshot")          # the resource's `command` Literal (`source` is `dbt source freshness`)
+COMMANDS = ("run", "build", "test", "seed", "snapshot", "deps", "ls", "parse")          # the resource's `command` Literal in 0.10.206 that is routed (`source` is `dbt source freshness`; 0.10.194 had only the first five)
 ALL_DBT = COMMANDS + ("source", "deps", "docs", "run-operation", "compile", "parse", "debug", "clean", "ls", "list", "retry", "show", "init", "clone")      # a line with one of these is a dbt command line
 DBT_LINE = re.compile(r"(^|[\s;&|(`'\"/])dbt\s+(?:-\S+\s+)*(?:" + "|".join(re.escape(c) for c in ALL_DBT) + r")\b")      # `dbt run`, `/usr/bin/dbt run`, `dbt --no-use-colors run`
 SELECT_FLAGS = {"--select", "-s", "--models", "--model", "-m"}
@@ -122,14 +122,14 @@ def parse(command: str, cwd: str | None = None) -> DbtCall | None:
     rest = w[1:]
     if not rest or rest[0].startswith("-"):
         raise Unparsed("a flag comes before the dbt command; the resource puts its flags after the command")
-    sub = rest[0]
+    sub = "ls" if rest[0] == "list" else rest[0]                    # `dbt list` and `dbt ls` are the same command; the resource spells it `ls`
     rest = rest[1:]
     if sub == "source":
         if rest[:1] != ["freshness"]:
             raise Unparsed(f"`dbt source {rest[0] if rest else ''}` is not in the resource's commands (only `dbt source freshness`)".replace("  ", " "))
         rest = rest[1:]
     elif sub not in COMMANDS:
-        raise Unparsed(f"`dbt {sub}` is not in the resource's `command` list (run, build, test, snapshot, seed, source freshness)")
+        raise Unparsed(f"`dbt {sub}` is not in the routed commands (run, build, test, snapshot, seed, deps, ls, parse, source freshness)")
     got: dict[str, Any] = {}
     extra: list[str] = []
     i = 0

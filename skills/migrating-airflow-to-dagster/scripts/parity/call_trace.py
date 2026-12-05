@@ -156,10 +156,21 @@ def library_plugin_dirs(roots: list[str]) -> list[str]:
     return out
 
 
+def framework_source_dirs(roots: list[str]) -> list[str]:
+    """The `airflow/` package of a repository that IS Apache Airflow (a fork or a copy of its source tree: `airflow/models/dag.py` under a root). The baseline imports the framework from there, so its
+    functions run in the Airflow baseline only because Airflow itself does; none of it is DAG logic a conversion could carry. A DAG project's own folder that merely happens to be called `airflow` has no `models/dag.py`."""
+    out: list[str] = []
+    for r in roots:
+        pkg = Path(r) / "airflow"
+        if (pkg / "models" / "dag.py").is_file() and (pkg / "__init__.py").is_file():
+            out.append(str(pkg))
+    return out
+
+
 class Tracer:
     def __init__(self, roots: list[str], exclude: list[str] | None = None, cap: int = CAP) -> None:
         self.roots = tuple(str(Path(r).resolve()) for r in roots)
-        self.exclude = tuple(str(Path(r).resolve()) for r in [*(exclude or []), *library_plugin_dirs(list(roots))]) + (_HERE,)
+        self.exclude = tuple(str(Path(r).resolve()) for r in [*(exclude or []), *library_plugin_dirs(list(roots)), *framework_source_dirs(list(roots))]) + (_HERE,)
         self.cap = cap
         self.calls: list[dict[str, Any]] = []
         self.commands: list[dict[str, Any]] = []

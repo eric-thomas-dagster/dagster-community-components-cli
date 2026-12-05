@@ -14,6 +14,7 @@ import os
 import re
 import signal
 import sys
+import time
 import traceback
 import warnings
 from pathlib import Path
@@ -219,6 +220,22 @@ try:
     signal.signal(signal.SIGALRM, alarm)
     signal.alarm(int(cfg.get("timeout_s", 300)))
     kwargs = {"raise_on_error": False}
+    if cfg["kind"] == "converter" and cfg.get("airflow_logical_date_file"):          # the logical date the Airflow side runs at (a window that excludes now puts it inside): the same one, as the schedule's tick would carry it
+        ld_, done_ = None, False
+        t0_ = time.monotonic()
+        while time.monotonic() - t0_ < 120:                                         # the Airflow run writes it right after loading the DAG, or its result file (which can carry it) ends the wait
+            for f_ in (cfg["airflow_logical_date_file"], cfg["airflow_logical_date_file"].replace(".ld.json", ".json")):
+                try:
+                    d_ = json.loads(Path(f_).read_text())
+                    ld_, done_ = d_.get("logical_date"), True
+                    break
+                except (OSError, ValueError):
+                    pass
+            if done_:
+                break
+            time.sleep(0.5)
+        if ld_:
+            kwargs["tags"] = {"airflow/logical_date": ld_}
     HARNESS_KEY = "harness_partition"
 
     def pick_partition(pdef, inst):

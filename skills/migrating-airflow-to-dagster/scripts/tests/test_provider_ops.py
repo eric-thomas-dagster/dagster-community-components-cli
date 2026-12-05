@@ -485,7 +485,7 @@ def _component_defs(text):
 
 
 class _SqlStandIn(dg.ConfigurableResource):
-    """The body of registry `sql_url_resource.execute` (0.10.194): that package is not installed in every interpreter this test runs under; the real class is run by test_registry_resources_194.py."""
+    """The body of registry `sql_url_resource.execute` (0.10.206): that package is not installed in every interpreter this test runs under; the real class is run by test_registry_resources_194.py."""
     connection_url: str
 
     def execute(self, query, params=None):
@@ -510,7 +510,7 @@ def test_sql_and_wait_steps_become_registry_components_that_validate_and_run(tmp
     rep = _components_output(tmp_path, ir_of(wait, clock, ins), "pkg_comp1")
     d = rep["dags"]["d1"]
     assert d["output"] == "components" and d["task_keys"] == {"wait": "d1__wait", "clock": "d1__clock", "ins": "d1__ins"}
-    assert d["registry_resources"] == ["warehouse_pg__sql"] and d["registry_resource_env"] == {"warehouse_pg__sql": ["WAREHOUSE_PG_URL"]}      # a SQL call is sql_url_resource (0.10.194), URL from the variable
+    assert d["registry_resources"] == ["warehouse_pg__sql"] and d["registry_resource_env"] == {"warehouse_pg__sql": ["WAREHOUSE_PG_URL"]}      # a SQL call is sql_url_resource (0.10.206), URL from the variable
     assert 'connection_url_env_var: "WAREHOUSE_PG_URL"' in (tmp_path / "pkg_comp1" / "defs" / "registry_resources" / "defs.yaml").read_text()
     text = (tmp_path / "pkg_comp1" / "defs" / "d1" / "defs.yaml").read_text()
     for needle in ("WaitUntilAssetComponent", 'condition: "shell_exit_zero"', "retry_exit_code: 3", 'condition: "time_of_day"', 'time_of_day: "00:00"', 'timezone: "America/Chicago"',   # 06:00 UTC is midnight in the DAG's zone

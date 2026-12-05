@@ -160,7 +160,8 @@ def test_conditional_asset_0_10_194_decision_assets_run_on_dagster():
     py = registry_python()
     if not py:
         pytest.skip("no interpreter with dagster-community-components 0.10.194 (set EVAL_REGISTRY194_PYTHON)")
-    r = subprocess.run([py, str(HERE / "registry_conditional_asset_probe.py")], capture_output=True, text=True, cwd=str(HERE.parent), timeout=300)
+    r = subprocess.run([py, str(HERE / "registry_conditional_asset_probe.py")], capture_output=True, text=True, cwd=str(HERE.parent), timeout=300,
+                       env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})      # the interpreter's own registry (0.10.194), not one a caller put first on PYTHONPATH
     assert r.returncode == 0, r.stderr[-1500:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["branch"]["success"] and out["branch"]["materialized"] == ["x/a", "x/decision"] and out["branch"]["metadata"]["x/decision"]["chosen_branch"] == "a"
@@ -168,3 +169,18 @@ def test_conditional_asset_0_10_194_decision_assets_run_on_dagster():
     assert out["short_true"]["materialized"] == ["g/gate", "g/gate_decision"] and out["short_true"]["metadata"]["g/gate_decision"]["passed"] is True
     assert out["two_branch_explicit"]["success"] and out["two_branch_explicit"]["materialized"] == ["x/a", "x/c", "x/decision1", "x/decision2"]
     assert "Duplicate asset key" in out["two_branch_default"]["error"] and "decision" in out["two_branch_default"]["error"]
+
+
+def test_conditional_asset_0_10_206_default_decision_key_names_the_branches_and_two_instances_no_longer_collide():
+    """What changed from 0.10.194 (the pattern notes still describe 0.10.194): run the same probe with a 0.10.206 interpreter (EVAL_REGISTRY206_PYTHON, default `venvs/reg206`)."""
+    cand = os.environ.get("EVAL_REGISTRY206_PYTHON") or str(Path.home() / "airflow-eval-scratch" / "venvs" / "reg206" / "bin" / "python")
+    if not Path(cand).exists():
+        pytest.skip("no interpreter with dagster-community-components 0.10.206 (set EVAL_REGISTRY206_PYTHON)")
+    r = subprocess.run([cand, str(HERE / "registry_conditional_asset_probe.py")], capture_output=True, text=True, cwd=str(HERE.parent), timeout=300,
+                       env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})
+    assert r.returncode == 0, r.stderr[-1500:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["branch"]["success"] and out["branch"]["materialized"] == ["x/a", "x/decision_a_b"] and out["branch"]["metadata"]["x/decision_a_b"]["chosen_branch"] == "a"
+    assert out["short_false"]["materialized"] == ["g/gate_decision"] and out["short_true"]["materialized"] == ["g/gate", "g/gate_decision"]       # short_circuit: unchanged
+    assert out["two_branch_explicit"]["materialized"] == ["x/a", "x/c", "x/decision1", "x/decision2"]
+    assert out["two_branch_default"]["error"] is None                                                                                          # no `Duplicate asset key` any more

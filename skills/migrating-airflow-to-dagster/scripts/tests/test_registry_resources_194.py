@@ -1,7 +1,7 @@
-"""Resource-first `--output components` for the 0.10.194 resources (registry_map.py): each family is converted from an IR, the generated project is LOADED by dagster's own component loader against
-registry 0.10.194, and the asset is RUN against a local stand-in (HTTP server, SMTP server, SQLite, a stand-in `spark-submit`) or a recording fake / botocore stubber of the client library the
-resource builds (paramiko, slack_sdk, databricks-sdk, google-cloud-*; none of those packages is installed in the test interpreter). The registry package is read from EVAL_REGISTRY_194 (default:
-../reg194 next to the interpreter's venv); the tests skip when it is absent.
+"""Resource-first `--output components` for the 0.10.206 resources (registry_map.py): each family is converted from an IR, the generated project is LOADED by dagster's own component loader against
+registry 0.10.206, and the asset is RUN against a local stand-in (HTTP server, SMTP server, SQLite, a stand-in `spark-submit`) or a recording fake / botocore stubber of the client library the
+resource builds (paramiko, slack_sdk, databricks-sdk, google-cloud-*; none of those packages is installed in the test interpreter). The registry package is read from EVAL_REGISTRY_206 (default:
+../reg206 next to the interpreter's venv); the tests skip when it is absent.
 
 What is checked per family: the resource id and YAML attributes (environment variable NAMES only, never a value), the plain call in the generated step, the arguments that reach the client, the
 requirements and report fields, and that an argument the resource cannot carry keeps the plain-Python shim (or the Python route) with a caveat that names the gap."""
@@ -18,7 +18,7 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
 import registry_map as RM  # noqa: E402
 from test_provider_ops import op, ir_of, web, smtp  # noqa: E402,F401
-from test_registry_resources import _convert, _load, _run, reg194, fake_google_api_core  # noqa: E402,F401
+from test_registry_resources import _convert, _load, _run, reg206, fake_google_api_core  # noqa: E402,F401
 
 dg = pytest.importorskip("dagster")
 
@@ -48,7 +48,7 @@ def _fake_module(mp, name, **attrs):
         if i > 1:
             setattr(sys.modules[".".join(parts[:i - 1])], parts[i - 1], m)
     for k, v in attrs.items():
-        setattr(sys.modules[name], k, v)
+        mp.setattr(sys.modules[name], k, v, raising=False)         # undone at teardown, also when the real module was already imported (a leaked fake `SubmitTask` broke a later test that uses the real SDK)
     return sys.modules[name]
 
 
@@ -64,9 +64,9 @@ def _stubbed(service, region="us-east-1"):
     return client, Stubber(client)
 
 
-def test_the_mapping_table_and_resource_ids_name_real_components_of_0_10_194(reg194):
+def test_the_mapping_table_and_resource_ids_name_real_components_of_0_10_194(reg206):
     import dagster_community_components as reg
-    assert RM.VERIFIED_IN == "0.10.194" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.194"
+    assert RM.VERIFIED_IN == "0.10.206" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.206"
     for typ, rid in RM.RESOURCE_TYPE_IDS.items():
         assert hasattr(reg, typ), (typ, rid)
     uses = " ".join(r["uses"] for r in RM.OPERATOR_MAP)
@@ -82,7 +82,7 @@ def test_the_mapping_table_and_resource_ids_name_real_components_of_0_10_194(reg
 
 
 # ---- HTTP: params and poke -------------------------------------------------------------------------------------------------------------
-def test_http_get_sends_data_as_params_and_http_sensor_is_poke_inside_the_poke_loop(tmp_path, monkeypatch, web, reg194):
+def test_http_get_sends_data_as_params_and_http_sensor_is_poke_inside_the_poke_loop(tmp_path, monkeypatch, web, reg206):
     sn = {"poke_interval": 0.05, "timeout": 5.0, "mode": "poke", "soft_fail": False, "exponential_backoff": False, "silent_fail": False, "never_fail": False}
     ops = [op("g", "HttpOperator", args={"http_conn_id": "c1", "method": "GET", "endpoint": "ping", "data": {"q": "z", "n": "1"}, "headers": {"X-A": "b"}, "extra_options": {"timeout": 9}}),
            op("w", "HttpSensor", up=["g"], args={"http_conn_id": "c1", "method": "GET", "endpoint": "ready", "request_params": {"s": "1"}, "headers": None}, sensor=sn)]
@@ -102,7 +102,7 @@ def test_http_get_sends_data_as_params_and_http_sensor_is_poke_inside_the_poke_l
     assert [g["path"] for g in got[1:]] == ["/ready?s=1", "/ready?s=1"]
 
 
-def test_http_sensor_with_a_response_check_function_keeps_the_python_route(tmp_path, reg194):
+def test_http_sensor_with_a_response_check_function_keeps_the_python_route(tmp_path, reg206):
     sn = {"poke_interval": 1.0, "timeout": 5.0, "mode": "poke", "soft_fail": False, "exponential_backoff": False, "silent_fail": False, "never_fail": False}
     t = op("w", "HttpSensor", args={"http_conn_id": "c1", "endpoint": "ready"}, sensor=sn, callable_args={"response_check": "mod.check"})
     rep = _convert(tmp_path, ir_of(t), "pkg194_httpchk")["dags"]["d1"]
@@ -110,7 +110,7 @@ def test_http_sensor_with_a_response_check_function_keeps_the_python_route(tmp_p
 
 
 # ---- email ---------------------------------------------------------------------------------------------------------------------------------
-def test_email_operator_is_smtp_resource_send_email_run_against_a_local_smtp_server(tmp_path, monkeypatch, smtp, reg194):
+def test_email_operator_is_smtp_resource_send_email_run_against_a_local_smtp_server(tmp_path, monkeypatch, smtp, reg206):
     att = tmp_path / "report.csv"
     att.write_text("a,b\n1,2\n")
     t = op("mail", "EmailOperator", args={"conn_id": "smtp_x", "to": ["a@x.io", "b@x.io"], "subject": "Hello", "html_content": "<b>hi</b>", "cc": "c@x.io", "bcc": ["d@x.io"],
@@ -131,7 +131,7 @@ def test_email_operator_is_smtp_resource_send_email_run_against_a_local_smtp_ser
     assert "Subject: Hello" in msg["data"] and "From: etl@x.io" in msg["data"] and "Bcc" not in msg["data"] and "report.csv" in msg["data"] and "<b>hi</b>" in msg["data"]
 
 
-def test_email_operator_without_a_sender_reads_the_from_variable_and_custom_headers_keep_the_shim(tmp_path, reg194):
+def test_email_operator_without_a_sender_reads_the_from_variable_and_custom_headers_keep_the_shim(tmp_path, reg206):
     ok = op("m1", "EmailOperator", args={"to": "a@x.io", "subject": "s", "html_content": "h"}, tf={"to": "a@x.io", "subject": "s", "html_content": "h"})
     bad = op("m2", "EmailOperator", up=["m1"], args={"conn_id": "smtp_h", "to": "a@x.io", "subject": "s", "html_content": "h", "custom_headers": {"X-A": "1"}},
              tf={"to": "a@x.io", "subject": "s", "html_content": "h", "custom_headers": {"X-A": "1"}})
@@ -143,20 +143,20 @@ def test_email_operator_without_a_sender_reads_the_from_variable_and_custom_head
 
 
 # ---- Slack -----------------------------------------------------------------------------------------------------------------------------
-def test_slack_webhook_operator_is_slack_resource_post_message_run_against_a_local_server(tmp_path, monkeypatch, web, reg194):
+def test_slack_webhook_operator_is_slack_resource_post_message_run_against_a_local_server(tmp_path, monkeypatch, web, reg206):
     a = {"slack_webhook_conn_id": "slk", "message": "deploy done", "channel": "#ops", "username": "bot", "icon_emoji": ":tada:", "blocks": [{"type": "divider"}], "timeout": 5}
     rep = _convert(tmp_path, ir_of(op("s", "SlackWebhookOperator", args=a, tf={"message": "deploy done"})), "pkg194_slkw")["dags"]["d1"]
     assert rep["resource_types"] == ["SlackResourceComponent"]
     yml = _yml(tmp_path, "pkg194_slkw")
     assert 'webhook_url_env_var: "SLK_WEBHOOK_URL"' in yml and "token" not in yml and "hooks.slack.com" not in yml
-    assert _reason(rep, "timeout=5 is not applied") and _reason(rep, "channel='#ops' is passed but slack_resource.post_message ignores it")
+    assert _reason(rep, "timeout=5 is not applied") and _reason(rep, "channel='#ops' is not passed: slack_resource.post_message raises")
     monkeypatch.setenv("SLK_WEBHOOK_URL", web.url + "/hook")
     _run(_load(tmp_path, "pkg194_slkw"))
     got = web.seen[-1]
-    assert got["path"] == "/hook" and json.loads(got["body"]) == {"text": "deploy done", "blocks": [{"type": "divider"}], "username": "bot", "icon_emoji": ":tada:"}      # the channel is dropped by the resource
+    assert got["path"] == "/hook" and json.loads(got["body"]) == {"text": "deploy done", "blocks": [{"type": "divider"}], "username": "bot", "icon_emoji": ":tada:"}      # no channel: 0.10.206 raises on one, so the converter does not pass it
 
 
-def test_slack_api_post_operator_is_slack_resource_with_the_bot_token_run_against_a_recording_client(tmp_path, monkeypatch, reg194):
+def test_slack_api_post_operator_is_slack_resource_with_the_bot_token_run_against_a_recording_client(tmp_path, monkeypatch, reg206):
     a = {"slack_conn_id": "slk_api", "channel": "#data", "text": "hi", "username": "Airflow"}
     rep = _convert(tmp_path, ir_of(op("s", "SlackAPIPostOperator", args=a, tf={"text": "hi", "channel": "#data"})), "pkg194_slka")["dags"]["d1"]
     assert rep["resource_types"] == ["SlackResourceComponent"] and "slack-sdk" in rep["requirements"]
@@ -180,7 +180,7 @@ def test_slack_api_post_operator_is_slack_resource_with_the_bot_token_run_agains
 
 
 # ---- SSH -------------------------------------------------------------------------------------------------------------------------------
-def test_ssh_operator_is_ssh_resource_run_command_and_a_non_zero_exit_fails_the_step(tmp_path, monkeypatch, reg194):
+def test_ssh_operator_is_ssh_resource_run_command_and_a_non_zero_exit_fails_the_step(tmp_path, monkeypatch, reg206):
     t = op("rm", "SSHOperator", args={"ssh_conn_id": "ssh_x", "command": "ls /data", "cmd_timeout": 60, "environment": {"A": "1"}}, tf={"command": "ls /data"})
     rep = _convert(tmp_path, ir_of(t), "pkg194_ssh")["dags"]["d1"]
     assert rep["resource_types"] == ["SSHResourceComponent"] and "paramiko" in rep["requirements"]
@@ -221,7 +221,7 @@ def test_ssh_operator_is_ssh_resource_run_command_and_a_non_zero_exit_fails_the_
         _run(defs)
 
 
-def test_ssh_operator_with_get_pty_keeps_the_shim_and_the_gap_is_named(tmp_path, reg194):
+def test_ssh_operator_with_get_pty_keeps_the_shim_and_the_gap_is_named(tmp_path, reg206):
     t = op("rm", "SSHOperator", args={"ssh_conn_id": "ssh_x", "command": "ls", "get_pty": True}, tf={"command": "ls"})
     rep = _convert(tmp_path, ir_of(t), "pkg194_sshfb")["dags"]["d1"]
     assert rep.get("resource_types", []) == [] and "ssh_run(" in _steps(tmp_path, "pkg194_sshfb")
@@ -229,7 +229,7 @@ def test_ssh_operator_with_get_pty_keeps_the_shim_and_the_gap_is_named(tmp_path,
 
 
 # ---- Lambda ----------------------------------------------------------------------------------------------------------------------------
-def test_lambda_invoke_operator_is_lambda_resource_invoke_run_against_a_botocore_stubber(tmp_path, monkeypatch, reg194):
+def test_lambda_invoke_operator_is_lambda_resource_invoke_run_against_a_botocore_stubber(tmp_path, monkeypatch, reg206):
     from botocore.response import StreamingBody
     t = op("fn", "LambdaInvokeFunctionOperator", args={"function_name": "etl-fn", "payload": json.dumps({"n": 1}), "qualifier": "live", "log_type": "Tail", "region_name": "eu-west-1", "aws_conn_id": "aws_x"},
            tf={"function_name": "etl-fn", "payload": json.dumps({"n": 1})})
@@ -247,7 +247,7 @@ def test_lambda_invoke_operator_is_lambda_resource_invoke_run_against_a_botocore
     stub.assert_no_pending_responses()
 
 
-def test_lambda_with_a_non_object_payload_keeps_the_shim_and_says_why(tmp_path, reg194):
+def test_lambda_with_a_non_object_payload_keeps_the_shim_and_says_why(tmp_path, reg206):
     t = op("fn", "LambdaInvokeFunctionOperator", args={"function_name": "f", "payload": "[1, 2]", "aws_conn_id": "aws_default"}, tf={"function_name": "f"})
     rep = _convert(tmp_path, ir_of(t), "pkg194_lamfb")["dags"]["d1"]
     assert rep["resource_types"] == [] and "lambda_invoke(" in _steps(tmp_path, "pkg194_lamfb")
@@ -255,7 +255,7 @@ def test_lambda_with_a_non_object_payload_keeps_the_shim_and_says_why(tmp_path, 
 
 
 # ---- SQL by URL ------------------------------------------------------------------------------------------------------------------------
-def test_sql_operator_is_sql_url_resource_with_the_statements_split_in_the_converter(tmp_path, monkeypatch, reg194):
+def test_sql_operator_is_sql_url_resource_with_the_statements_split_in_the_converter(tmp_path, monkeypatch, reg206):
     db = tmp_path / "w.db"
     sql = "create table t (id integer, name text); -- a comment; with a semicolon\ninsert into t values (1, 'a;b'); insert into t values (:i, :n);"
     sql = sql.replace(":i", "%(i)s").replace(":n", "%(n)s")
@@ -279,7 +279,7 @@ def test_sql_split_is_exact_for_quotes_comments_and_refuses_procedural_bodies():
     assert RM.split_sql("begin; select 1; end;") is None
 
 
-def test_sql_with_positional_parameters_or_bind_like_text_keeps_the_shim(tmp_path, reg194):
+def test_sql_with_positional_parameters_or_bind_like_text_keeps_the_shim(tmp_path, reg206):
     a = op("p", "SQLExecuteQueryOperator", args={"conn_id": "sql_y", "sql": "select * from t where a = %s", "parameters": [1]}, tf={"sql": "select * from t where a = %s", "parameters": [1]})
     b = op("q", "SQLExecuteQueryOperator", up=["p"], args={"conn_id": "sql_y", "sql": "select ':ab' as t, '12:30' as c from z"}, tf={"sql": "select ':ab' as t, '12:30' as c from z"})
     rep = _convert(tmp_path, ir_of(a, b), "pkg194_sqlfb")["dags"]["d1"]
@@ -310,13 +310,13 @@ def _dbx_client(fake, listed=()):
                 return types.SimpleNamespace(response=types.SimpleNamespace(run_id=8))
 
             @staticmethod
-            def wait_get_run_job_terminated_or_skipped(run_id, timeout):
-                fake.setdefault("timeouts", []).append(timeout.total_seconds())
+            def get_run(run_id):                                       # 0.10.206 polls `jobs.get_run` itself (0.10.194 used the SDK's wait helper)
+                fake.setdefault("polled", []).append(run_id)
                 return types.SimpleNamespace(state=State, run_page_url="http://u")
     return Client
 
 
-def test_databricks_run_now_by_job_name_and_submit_run_from_json_use_databricks_jobs_resource(tmp_path, monkeypatch, reg194):
+def test_databricks_run_now_by_job_name_and_submit_run_from_json_use_databricks_jobs_resource(tmp_path, monkeypatch, reg206):
     ops = [op("byname", "DatabricksRunNowOperator", args={"databricks_conn_id": "dbx", "job_name": "nightly", "json": {}, "job_parameters": {"d": "1"}, "jar_params": ["a"], "spark_submit_params": ["--x"],
                                                            "polling_period_seconds": 10}),
            op("sub", "DatabricksSubmitRunOperator", up=["byname"], args={"databricks_conn_id": "dbx", "json": {"run_name": "adhoc", "tasks": [{"task_key": "t", "notebook_task": {"notebook_path": "/n"}}]}}),
@@ -325,12 +325,17 @@ def test_databricks_run_now_by_job_name_and_submit_run_from_json_use_databricks_
     assert rep["resource_types"] == ["DatabricksJobsResourceComponent"] and rep["registry_resources"] == ["dbx__jobs"] and "databricks-sdk" in rep["requirements"]
     yml = _yml(tmp_path, "pkg194_dbx")
     assert 'workspace_token_env_var: "DBX_TOKEN"' in yml and "{{ env.DBX_HOST }}" in yml
-    assert _reason(rep, "job_name is looked up") and _reason(rep, "single-task fields") and _reason(rep, "polling_period_seconds=10")
+    assert _reason(rep, "job_name is looked up") and _reason(rep, "single-task fields") and not _reason(rep, "polling_period_seconds=10")
     monkeypatch.setenv("DBX_HOST", "https://h.example")
     monkeypatch.setenv("DBX_TOKEN", "tok")
     fake: dict = {}
     DBR = _mod("databricks_jobs_resource").DatabricksJobsResource
     monkeypatch.setattr(DBR, "_client", lambda self: _dbx_client(fake, listed=[33]))
+    for meth in ("run_now_and_wait", "submit_run_and_wait"):                  # what the generated asset passes as the poll cadence and limit
+        def spy(self, *a, _orig=getattr(DBR, meth), **kw):
+            fake.setdefault("poll", []).append((kw.get("poll_interval_seconds"), kw.get("poll_timeout_seconds")))
+            return _orig(self, *a, **kw)
+        monkeypatch.setattr(DBR, meth, spy)
 
     class SubmitTask:
         from_dict = staticmethod(lambda d: ("task", d))
@@ -341,10 +346,11 @@ def test_databricks_run_now_by_job_name_and_submit_run_from_json_use_databricks_
     assert fake["submit"][0]["run_name"] == "adhoc" and fake["submit"][0]["tasks"] == [("task", {"task_key": "t", "notebook_task": {"notebook_path": "/n"}})]
     legacy = fake["submit"][1]
     assert legacy["tasks"] == [("task", {"task_key": "legacy", "notebook_task": {"notebook_path": "/m"}, "existing_cluster_id": "c-1"})] and legacy["timeout_seconds"] == 600 and "notebook_task" not in legacy
-    assert set(fake["timeouts"]) == {604800.0}
+    assert fake["poll"] == [(10.0, 604800), (30.0, 604800), (30.0, 604800)]    # polling_period_seconds=10 carries (0.10.206 `poll_interval_seconds`); Airflow's default is 30 s
+    assert set(fake["polled"]) == {7, 8}                        # both runs were polled to a terminal state (the legacy submit has no explicit poll timeout; the resource's default poll_timeout_seconds applies)
 
 
-def test_databricks_arguments_the_resource_cannot_carry_keep_the_shim_and_say_why(tmp_path, reg194):
+def test_databricks_arguments_the_resource_cannot_carry_keep_the_shim_and_say_why(tmp_path, reg206):
     ops = [op("a", "DatabricksRunNowOperator", args={"databricks_conn_id": "d2", "json": {"job_id": 5}, "wait_for_termination": False}),
            op("b", "DatabricksRunNowOperator", up=["a"], args={"databricks_conn_id": "d2", "json": {"job_id": 5, "python_named_params": {"k": "v"}}}),
            op("c", "DatabricksRunNowOperator", up=["b"], args={"databricks_conn_id": "d2", "json": {"job_id": 6}, "cancel_previous_runs": True})]
@@ -361,7 +367,7 @@ def test_databricks_arguments_the_resource_cannot_carry_keep_the_shim_and_say_wh
 
 
 # ---- Spark -----------------------------------------------------------------------------------------------------------------------------
-def test_spark_submit_carries_all_flags_and_keytab_principal_proxy_user_as_extra_args(tmp_path, monkeypatch, reg194):
+def test_spark_submit_carries_all_flags_and_keytab_principal_proxy_user_as_extra_args(tmp_path, monkeypatch, reg206):
     out = tmp_path / "argv.txt"
     binary = tmp_path / "fake-spark-submit"
     binary.write_text(f"#!/bin/sh\necho \"$@\" > {out}\n")
@@ -382,7 +388,7 @@ def test_spark_submit_carries_all_flags_and_keytab_principal_proxy_user_as_extra
 
 
 # ---- EMR -------------------------------------------------------------------------------------------------------------------------------
-def test_emr_add_steps_create_job_flow_and_terminate_use_emr_resource_run_against_a_botocore_stubber(tmp_path, monkeypatch, reg194):
+def test_emr_add_steps_create_job_flow_and_terminate_use_emr_resource_run_against_a_botocore_stubber(tmp_path, monkeypatch, reg206):
     steps = [{"Name": "s1", "ActionOnFailure": "CANCEL_AND_WAIT", "HadoopJarStep": {"Jar": "command-runner.jar", "Args": ["spark-submit", "a.py"], "Properties": [{"Key": "k", "Value": "v"}]}},
              {"Name": "s2", "HadoopJarStep": {"Jar": "x.jar", "MainClass": "M", "Args": []}}]
     ov = {"Name": "c", "ReleaseLabel": "emr-6.9.0", "Applications": [{"Name": "Spark"}], "Instances": {"InstanceCount": 2, "KeepJobFlowAliveWhenNoSteps": True}, "JobFlowRole": "r1", "ServiceRole": "r2",
@@ -410,7 +416,7 @@ def test_emr_add_steps_create_job_flow_and_terminate_use_emr_resource_run_agains
     stub.assert_no_pending_responses()
 
 
-def test_emr_with_an_execution_role_has_no_resource_plan_and_the_dag_keeps_the_python_route(tmp_path, reg194):
+def test_emr_with_an_execution_role_has_no_resource_plan_and_the_dag_keeps_the_python_route(tmp_path, reg206):
     t = op("add", "EmrAddStepsOperator", args={"aws_conn_id": "aws_default", "job_flow_id": "j-1", "execution_role_arn": "arn:aws:iam::1:role/x", "steps": [{"Name": "s", "HadoopJarStep": {"Jar": "j"}}]})
     rep = _convert(tmp_path, ir_of(t), "pkg194_emrfb")["dags"]["d1"]
     assert rep["output"] == "python"
@@ -418,7 +424,7 @@ def test_emr_with_an_execution_role_has_no_resource_plan_and_the_dag_keeps_the_p
 
 
 # ---- Athena, Redshift Data API ---------------------------------------------------------------------------------------------------------
-def test_athena_and_redshift_data_operators_use_their_resources_run_against_a_botocore_stubber(tmp_path, monkeypatch, reg194):
+def test_athena_and_redshift_data_operators_use_their_resources_run_against_a_botocore_stubber(tmp_path, monkeypatch, reg206):
     ops = [op("q", "AthenaOperator", args={"aws_conn_id": "aws_p7", "query": "select 1", "database": "db", "output_location": "s3://b/o/", "workgroup": "wg", "sleep_time": 0.01, "max_polling_attempts": 100,
                                            "region_name": "eu-west-1"}),
            op("rs", "RedshiftDataOperator", up=["q"], args={"aws_conn_id": "aws_p7", "sql": "vacuum t", "database": "dev", "cluster_identifier": "cl", "db_user": "u", "poll_interval": 0.01, "wait_for_completion": True})]
@@ -442,14 +448,14 @@ def test_athena_and_redshift_data_operators_use_their_resources_run_against_a_bo
     st2.assert_no_pending_responses()
 
 
-def test_redshift_batch_and_athena_client_token_keep_the_python_route(tmp_path, reg194):
+def test_redshift_batch_and_athena_client_token_keep_the_python_route(tmp_path, reg206):
     t = op("rs", "RedshiftDataOperator", args={"sql": ["a", "b"], "database": "dev", "workgroup_name": "wg"})
     rep = _convert(tmp_path, ir_of(t), "pkg194_rsfb")["dags"]["d1"]
     assert rep["output"] == "python"
 
 
 # ---- Dataproc --------------------------------------------------------------------------------------------------------------------------
-def test_dataproc_operators_use_dataproc_resource_run_against_recording_clients(tmp_path, monkeypatch, reg194):
+def test_dataproc_operators_use_dataproc_resource_run_against_recording_clients(tmp_path, monkeypatch, reg206):
     cfg = {"master_config": {"num_instances": 1, "machine_type_uri": "n2-standard-8"}, "worker_config": {"num_instances": 3, "machine_type_uri": "n2-standard-4", "disk_config": {"boot_disk_size_gb": 100}},
            "software_config": {"image_version": "2.1", "properties": {"spark:a": "b"}}, "gce_cluster_config": {"zone_uri": "us-central1-a"}}
     job = {"placement": {"cluster_name": "cl"}, "pyspark_job": {"main_python_file_uri": "gs://b/j.py", "args": ["1"]}, "labels": {"k": "v"}}
@@ -512,7 +518,7 @@ def test_dataproc_operators_use_dataproc_resource_run_against_recording_clients(
     assert seen["batches"] == [("projects/proj/regions/us-central1", ("Batch", {"pyspark_batch": {"main_python_file_uri": "gs://b/j.py"}}), "b-1")] and seen["deleted"] == ["cl"]
 
 
-def test_dataproc_cluster_config_the_flat_form_cannot_say_keeps_the_python_route(tmp_path, reg194):
+def test_dataproc_cluster_config_the_flat_form_cannot_say_keeps_the_python_route(tmp_path, reg206):
     t = op("mk", "DataprocCreateClusterOperator", args={"project_id": "p", "region": "r", "cluster_name": "c", "cluster_config": {"autoscaling_config": {"policy_uri": "x"}}})
     rep = _convert(tmp_path, ir_of(t), "pkg194_dpfb")["dags"]["d1"]
     assert rep["output"] == "python"
@@ -521,7 +527,7 @@ def test_dataproc_cluster_config_the_flat_form_cannot_say_keeps_the_python_route
 
 
 # ---- Pub/Sub ---------------------------------------------------------------------------------------------------------------------------
-def test_pubsub_operators_use_pubsub_resource_run_against_recording_clients(tmp_path, monkeypatch, reg194):
+def test_pubsub_operators_use_pubsub_resource_run_against_recording_clients(tmp_path, monkeypatch, reg206):
     base = {"project_id": "proj", "gcp_conn_id": "gcp_ps"}
     ops = [op("t", "PubSubCreateTopicOperator", args={**base, "topic": "tp", "labels": {"a": "b"}, "fail_if_exists": False}),
            op("s", "PubSubCreateSubscriptionOperator", up=["t"], args={**base, "topic": "tp", "subscription": "sb", "ack_deadline_secs": 30, "push_config": {"pushEndpoint": "https://h/p"}}),
@@ -570,13 +576,13 @@ def test_pubsub_operators_use_pubsub_resource_run_against_recording_clients(tmp_
     assert ("delete_subscription", {"subscription": "projects/proj/subscriptions/sb"}) in log and ("delete_topic", {"topic": "projects/proj/topics/tp"}) in log
 
 
-def test_pubsub_fail_if_exists_true_keeps_the_python_route(tmp_path, reg194):
+def test_pubsub_fail_if_exists_true_keeps_the_python_route(tmp_path, reg206):
     t = op("t", "PubSubCreateTopicOperator", args={"project_id": "p", "topic": "tp", "fail_if_exists": True})
     assert _convert(tmp_path, ir_of(t), "pkg194_psfb")["dags"]["d1"]["output"] == "python"
 
 
 # ---- BigQuery DDL and value check ------------------------------------------------------------------------------------------------------
-def test_bigquery_dataset_table_and_value_check_operators_use_bigquery_ddl_resource(tmp_path, monkeypatch, reg194):
+def test_bigquery_dataset_table_and_value_check_operators_use_bigquery_ddl_resource(tmp_path, monkeypatch, reg206):
     base = {"gcp_conn_id": "gcp_bq"}
     schema = [{"name": "id", "type": "INTEGER", "mode": "REQUIRED"}, {"name": "d", "type": "DATE"}]
     ops = [op("ds", "BigQueryCreateEmptyDatasetOperator", args={**base, "dataset_id": "raw", "project_id": "proj", "location": "EU", "exists_ok": False}),
@@ -643,7 +649,7 @@ def test_bigquery_dataset_table_and_value_check_operators_use_bigquery_ddl_resou
     del bq
 
 
-def test_bigquery_value_check_that_fails_fails_the_step_and_a_relative_tolerance_keeps_the_python_route(tmp_path, monkeypatch, reg194):
+def test_bigquery_value_check_that_fails_fails_the_step_and_a_relative_tolerance_keeps_the_python_route(tmp_path, monkeypatch, reg206):
     t = op("chk", "BigQueryValueCheckOperator", args={"gcp_conn_id": "gcp_bq2", "sql": "select 1", "pass_value": 2})
     rep = _convert(tmp_path, ir_of(t), "pkg194_bqchk")["dags"]["d1"]
     assert rep["resource_types"] == ["BigQueryDdlResourceComponent"]
@@ -658,7 +664,7 @@ def test_bigquery_value_check_that_fails_fails_the_step_and_a_relative_tolerance
 
 
 # ---- credentials are never written, and the report names the variables ---------------------------------------------------------------------
-def test_no_credential_value_reaches_a_resource_field_and_the_report_names_the_variables_to_set(tmp_path, reg194):
+def test_no_credential_value_reaches_a_resource_field_and_the_report_names_the_variables_to_set(tmp_path, reg206):
     ops = [op("a", "SlackAPIPostOperator", args={"slack_conn_id": "s1", "channel": "#c", "text": "t"}),
            op("b", "SSHOperator", up=["a"], args={"ssh_conn_id": "h1", "command": "true"}),
            op("c", "DatabricksRunNowOperator", up=["b"], args={"databricks_conn_id": "d1", "json": {"job_id": 1}}),

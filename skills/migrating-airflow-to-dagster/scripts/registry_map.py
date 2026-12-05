@@ -12,7 +12,7 @@ Two tables:
                      attributes, and writes the plain-Python call. Adding a resource that a newer registry release brings is one entry here.
 
 `VERIFIED_IN` is the registry release whose `schema.json` and `component.py` were read and whose resource was run in a scratch project (the tests
-do the same: 0.10.193 for http, databricks run-now, spark, S3 and GCS bucket; 0.10.194 for everything else and for all of them again). A resource not in the installed release must never be emitted; `ANNOUNCED_NOT_VERIFIED` names those the registry has announced and the
+do the same: 0.10.193 and 0.10.194 earlier; every row re-run against 0.10.206 for the current release, where the Slack webhook `channel` and the Databricks poll changed, see the wishlist). A resource not in the installed release must never be emitted; `ANNOUNCED_NOT_VERIFIED` names those the registry has announced and the
 converter has not run yet (empty when everything announced has been run).
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ from typing import Any, Callable
 import dbt_shell as DBT
 import provider_ops as P
 
-VERIFIED_IN = "0.10.194"
+VERIFIED_IN = "0.10.206"
 DCC_REQUIREMENT = f"dagster-community-components>={VERIFIED_IN}"
 ANNOUNCED_NOT_VERIFIED: list[str] = []
 
@@ -36,26 +36,26 @@ ANNOUNCED_NOT_VERIFIED: list[str] = []
 OPERATOR_MAP: list[dict[str, str]] = [
     {"operator": "BashOperator", "shape": "asset", "verdict": "keep asset component", "uses": "shell_command_asset", "why": "runs a command that produces files: a job, not a service call"},
     {"operator": "PythonOperator, @task", "shape": "asset", "verdict": "keep asset component", "uses": "python_callable_asset", "why": "the user's own callable is the asset"},
-    {"operator": "DockerOperator", "shape": "asset", "verdict": "keep asset component", "uses": "docker_container_asset", "why": "a container run to completion is a long-running job; entrypoint, user, working_dir, tty, mem_limit, shm_size, hostname, cpus ... travel as `container_kwargs`; mounts, ports, force_pull, auto_remove, container_name keep the plain-Python shim", "run": "RUN 0.10.194 (real execute_docker_container and docker-py against a fake Docker Engine API)"},
+    {"operator": "DockerOperator", "shape": "asset", "verdict": "keep asset component", "uses": "docker_container_asset", "why": "a container run to completion is a long-running job; entrypoint, user, working_dir, tty, mem_limit, shm_size, hostname, cpus ... travel as `container_kwargs`; mounts, ports, force_pull, auto_remove, container_name keep the plain-Python shim", "run": "RUN 0.10.206 (real execute_docker_container and docker-py against a fake Docker Engine API)"},
     {"operator": "BashSensor, TimeSensor", "shape": "asset", "verdict": "keep asset component", "uses": "wait_until_asset", "why": "holds a step open; no service call"},
     {"operator": "schedule", "shape": "asset", "verdict": "keep component", "uses": "CronScheduleComponent", "why": "schedules are not assets"},
-    {"operator": "HttpOperator, SimpleHttpOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "http_resource", "why": "an HTTP call (`request`, GET data as `params`)", "run": "RUN 0.10.194"},
-    {"operator": "HttpSensor", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "http_resource", "why": "`poke()` inside Airflow's poke loop", "run": "RUN 0.10.194"},
-    {"operator": "EmailOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "smtp_resource", "why": "`send_email` (login optional)", "run": "RUN 0.10.194"},
-    {"operator": "SlackWebhookOperator, SlackAPIPostOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "slack_resource (SlackPostResource)", "why": "`post_message` by webhook URL or bot token", "run": "RUN 0.10.194 (webhook: local server; token: recording fake WebClient)"},
-    {"operator": "SSHOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "ssh_resource", "why": "`run_command`; a non-zero exit fails the step as the operator does", "run": "RUN 0.10.194 (recording fake paramiko client)"},
-    {"operator": "LambdaInvokeFunctionOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "lambda_resource", "why": "`invoke`", "run": "RUN 0.10.194 (botocore stubber)"},
-    {"operator": "SQLExecuteQueryOperator and the database SQL operators (not Snowflake)", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "sql_url_resource", "why": "`execute` from a SQLAlchemy URL in `<CONN>_URL`; one statement per call (split in the converter)", "run": "RUN 0.10.194 (SQLite)"},
-    {"operator": "DatabricksRunNowOperator, DatabricksSubmitRunOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "databricks_jobs_resource", "why": "`run_now_and_wait` (job_id or job_name), `submit_run_and_wait`", "run": "RUN 0.10.194 (fake SDK client)"},
-    {"operator": "SparkSubmitOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "spark_submit_resource", "why": "spark-submit through a resource (all flags; keytab, principal, proxy_user as extra_args)", "run": "RUN 0.10.194 (stand-in binary)"},
-    {"operator": "EmrAddStepsOperator, EmrCreateJobFlowOperator, EmrTerminateJobFlowOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "emr_resource", "why": "`submit_step_and_wait` (one call per step), `create_cluster_and_wait`, `terminate_cluster`", "run": "RUN 0.10.194 (botocore stubber)"},
-    {"operator": "DataprocCreateClusterOperator, DataprocDeleteClusterOperator, DataprocSubmitJobOperator, DataprocCreateBatchOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "dataproc_resource", "why": "`ensure_cluster`, `delete_cluster`, `submit_job_and_wait`, `create_batch_and_wait`", "run": "RUN 0.10.194 (recording fake clients)"},
-    {"operator": "PubSubCreateTopicOperator, PubSubDeleteTopicOperator, PubSubCreateSubscriptionOperator, PubSubDeleteSubscriptionOperator, PubSubPublishMessageOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "pubsub_resource", "why": "`ensure_topic`, `delete_topic`, `ensure_subscription`, `delete_subscription`, `publish`", "run": "RUN 0.10.194 (recording fake clients)"},
-    {"operator": "AthenaOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "athena_resource", "why": "`run_query_and_wait`", "run": "RUN 0.10.194 (botocore stubber)"},
-    {"operator": "RedshiftDataOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "redshift_data_api_resource", "why": "`execute_and_wait`", "run": "RUN 0.10.194 (botocore stubber)"},
-    {"operator": "BigQueryCreateEmptyDatasetOperator, BigQueryDeleteDatasetOperator, BigQueryCreateEmptyTableOperator, BigQueryDeleteTableOperator, BigQueryValueCheckOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "bigquery_ddl_resource", "why": "dataset and table DDL, scalar value check", "run": "RUN 0.10.194 (recording fake client)"},
+    {"operator": "HttpOperator, SimpleHttpOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "http_resource", "why": "an HTTP call (`request`, GET data as `params`)", "run": "RUN 0.10.206"},
+    {"operator": "HttpSensor", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "http_resource", "why": "`poke()` inside Airflow's poke loop", "run": "RUN 0.10.206"},
+    {"operator": "EmailOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "smtp_resource", "why": "`send_email` (login optional)", "run": "RUN 0.10.206"},
+    {"operator": "SlackWebhookOperator, SlackAPIPostOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "slack_resource (SlackPostResource)", "why": "`post_message` by webhook URL or bot token", "run": "RUN 0.10.206 (webhook: local server; token: recording fake WebClient)"},
+    {"operator": "SSHOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "ssh_resource", "why": "`run_command`; a non-zero exit fails the step as the operator does", "run": "RUN 0.10.206 (recording fake paramiko client)"},
+    {"operator": "LambdaInvokeFunctionOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "lambda_resource", "why": "`invoke`", "run": "RUN 0.10.206 (botocore stubber)"},
+    {"operator": "SQLExecuteQueryOperator and the database SQL operators (not Snowflake)", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "sql_url_resource", "why": "`execute` from a SQLAlchemy URL in `<CONN>_URL`; one statement per call (split in the converter)", "run": "RUN 0.10.206 (SQLite)"},
+    {"operator": "DatabricksRunNowOperator, DatabricksSubmitRunOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "databricks_jobs_resource", "why": "`run_now_and_wait` (job_id or job_name), `submit_run_and_wait`", "run": "RUN 0.10.206 (fake SDK client)"},
+    {"operator": "SparkSubmitOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "spark_submit_resource", "why": "spark-submit through a resource (all flags; keytab, principal, proxy_user as extra_args)", "run": "RUN 0.10.206 (stand-in binary)"},
+    {"operator": "EmrAddStepsOperator, EmrCreateJobFlowOperator, EmrTerminateJobFlowOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "emr_resource", "why": "`submit_step_and_wait` (one call per step), `create_cluster_and_wait`, `terminate_cluster`", "run": "RUN 0.10.206 (botocore stubber)"},
+    {"operator": "DataprocCreateClusterOperator, DataprocDeleteClusterOperator, DataprocSubmitJobOperator, DataprocCreateBatchOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "dataproc_resource", "why": "`ensure_cluster`, `delete_cluster`, `submit_job_and_wait`, `create_batch_and_wait`", "run": "RUN 0.10.206 (recording fake clients)"},
+    {"operator": "PubSubCreateTopicOperator, PubSubDeleteTopicOperator, PubSubCreateSubscriptionOperator, PubSubDeleteSubscriptionOperator, PubSubPublishMessageOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "pubsub_resource", "why": "`ensure_topic`, `delete_topic`, `ensure_subscription`, `delete_subscription`, `publish`", "run": "RUN 0.10.206 (recording fake clients)"},
+    {"operator": "AthenaOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "athena_resource", "why": "`run_query_and_wait`", "run": "RUN 0.10.206 (botocore stubber)"},
+    {"operator": "RedshiftDataOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "redshift_data_api_resource", "why": "`execute_and_wait`", "run": "RUN 0.10.206 (botocore stubber)"},
+    {"operator": "BigQueryCreateEmptyDatasetOperator, BigQueryDeleteDatasetOperator, BigQueryCreateEmptyTableOperator, BigQueryDeleteTableOperator, BigQueryValueCheckOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "bigquery_ddl_resource", "why": "dataset and table DDL, scalar value check", "run": "RUN 0.10.206 (recording fake client)"},
     {"operator": "S3CreateBucketOperator, S3DeleteBucketOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "s3_bucket_resource", "why": "bucket lifecycle", "run": "RUN"},
-    {"operator": "GCSCreateBucketOperator, GCSDeleteBucketOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "gcs_bucket_resource", "why": "bucket lifecycle (`project`, `storage_class` carried)", "run": "RUN 0.10.194 (recording fake client)"},
+    {"operator": "GCSCreateBucketOperator, GCSDeleteBucketOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "gcs_bucket_resource", "why": "bucket lifecycle (`project`, `storage_class` carried)", "run": "RUN 0.10.206 (recording fake client)"},
     {"operator": "S3 list, copy, delete, create object, upload", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "resources.py S3Resource (dagster-aws); registry aws_s3_resource is the same class", "why": "S3 API calls"},
     {"operator": "BigQueryInsertJobOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "resources.py BigQueryResource (dagster-gcp)", "why": "bigquery_ddl_resource has no query job call"},
     {"operator": "DbtCloudRunJobOperator", "shape": "plain", "verdict": "plain Python (existing shim), deliberately not on dbt_cloud_resource", "uses": "resources.py DbtCloudClientResource (dagster-dbt), disable_schedule_on_trigger=False",
@@ -66,10 +66,10 @@ OPERATOR_MAP: list[dict[str, str]] = [
      "why": "the component is self-hosted `/api/v1/` basic auth only (an Airbyte Cloud connection cannot be told from the IR) and does not wait unless wait_for_completion is set, where Airflow waits by default"},
     {"operator": "Cosmos per-task dbt operators, DbtRunOperator", "shape": "plain", "verdict": "existing Cosmos path (dagster-dbt DbtCliResource), not dbt_command_resource", "uses": "cosmos_ops.py",
      "why": "dbt_command_resource has no counterpart for Cosmos profile_mapping and the DbtCliResource path is already run; it would add nothing but lose the profile"},
-    {"operator": "BashOperator running `dbt run|build|test|seed|snapshot` or `dbt source freshness`", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "dbt_command_resource",
+    {"operator": "BashOperator running `dbt run|build|test|seed|snapshot|deps|ls|parse` (`dbt list` is `ls`) or `dbt source freshness`", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "dbt_command_resource",
      "why": "`run(command, select, exclude, full_refresh, target, vars, extra_args, cwd, env_vars)`; the command line is parsed by dbt_shell.py (a pipe, a second command, a shell variable or an unnamed project directory keep the shell command, with the reason in the report)",
-     "run": "RUN 0.10.194 and 0.10.200 (real dbt-core and dbt-duckdb)"},
-    {"operator": "KubernetesPodOperator", "shape": "asset", "verdict": "keep asset component", "uses": "k8s_job_asset", "why": "a pod run to completion is a job; command, args, env, labels, node_selector, tolerations, affinity, volumes, kubeconfig and context travel; a template, a secret-valued env var, resource requests or the default kubeconfig keep the plain-Python shim", "run": "RUN 0.10.194 (real execute_k8s_job against a recording fake of the cluster calls)"},
+     "run": "RUN 0.10.206 (real dbt-core and dbt-duckdb)"},
+    {"operator": "KubernetesPodOperator", "shape": "asset", "verdict": "keep asset component", "uses": "k8s_job_asset", "why": "a pod run to completion is a job; command, args, env, labels, node_selector, tolerations, affinity, volumes, kubeconfig and context travel; a template, a secret-valued env var, resource requests or the default kubeconfig keep the plain-Python shim", "run": "RUN 0.10.206 (real execute_k8s_job against a recording fake of the cluster calls)"},
     {"operator": "other provider operators", "shape": "plain", "verdict": "plain Python (existing shims)", "uses": "provider_ops.py handlers", "why": "no registry resource fits"},
 ]
 
@@ -269,12 +269,13 @@ def _slack_webhook(t, a, ex):
     kw = [f"text={ex(a.get('message'))}"] if a.get("message") is not None else []
     if a.get("blocks") is not None:
         kw.append(f"blocks={ex(a['blocks'])}")
-    for k in ("channel", "username", "icon_emoji", "icon_url", "attachments"):
+    for k in ("username", "icon_emoji", "icon_url", "attachments"):         # `channel` is not passed: slack_resource 0.10.206 raises when a webhook post names one (0.10.194 dropped it silently)
         if a.get(k) is not None:
             kw.append(f"{k}={ex(a[k])}")
     cav = [f"slack_resource posts to the webhook URL in `{e}_WEBHOOK_URL` (name only in defs/registry_resources/defs.yaml; an unset variable fails config resolution for every run in the code location) and requires Slack's reply to be `ok`"]
     if a.get("channel"):
-        cav.append(f"channel={a['channel']!r} is passed but slack_resource.post_message ignores it on the webhook path (the payload carries text, blocks and the other fields only): the message goes to the channel the webhook is bound to")
+        cav.append(f"channel={a['channel']!r} is not passed: slack_resource.post_message raises when a webhook post names a channel (a modern Slack webhook is bound to one channel and has no per-request override; only legacy "
+                   "webhooks had one). The message goes to the channel the webhook is bound to, as it does for Airflow's SlackWebhookHook on a modern webhook")
     if a.get("timeout") not in (None, 30):
         cav.append(f"timeout={a['timeout']!r} is not applied (the resource waits 30 s)")
     return Plan("SlackResourceComponent", key, {"webhook_url_env_var": f"{e}_WEBHOOK_URL"}, f"{_res(key)}.post_message({', '.join(kw)})", ["requests"], conn_env=[f"{e}_WEBHOOK_URL"], caveats=cav)
@@ -468,7 +469,11 @@ def _dbx(t, a, ex):
     conn = a.get("databricks_conn_id") or "databricks_default"
     e = P.envname(conn)
     key = f"{conn}__jobs"
-    cav = ["databricks_jobs_resource waits with the SDK's waiter and has no poll interval; the timeout is set to 7 days (the step has no other limit, as the Airflow task)"]
+    try:
+        poll = float(a.get("polling_period_seconds") or 30)          # Airflow's default is 30 s; 0.10.206's `poll_interval_seconds` makes it carry (0.10.194 had no poll interval)
+    except (TypeError, ValueError):
+        raise NoPlan("polling_period_seconds is not a number")
+    cav = ["databricks_jobs_resource polls `jobs.get_run` every polling_period_seconds (30 s unless the operator sets it) and the poll timeout is set to 7 days (the step has no other limit, as the Airflow task)"]
     if run_now:
         for k in RUN_NOW_KEYS:
             if not _empty(a.get(k)):
@@ -487,7 +492,7 @@ def _dbx(t, a, ex):
             raise NoPlan("neither job_id nor job_name")
         else:
             cav.append("job_name is looked up with jobs.list(name=...): zero or several jobs with that name fail the step")
-        call = f"{_res(key)}.run_now_and_wait({', '.join(f'{k}={ex(v)}' for k, v in body.items())}, poll_timeout_seconds=604800)"
+        call = f"{_res(key)}.run_now_and_wait({', '.join(f'{k}={ex(v)}' for k, v in body.items())}, poll_timeout_seconds=604800, poll_interval_seconds={poll!r})"
     else:
         for k in (*SUBMIT_TASK_KEYS, *SUBMIT_TOP_KEYS, "spark_python_task"):
             if not _empty(a.get(k)) and k != "json":
@@ -507,9 +512,7 @@ def _dbx(t, a, ex):
             top["run_name"] = t["task_id"]
         if not top.get("tasks"):
             raise NoPlan("no task to submit")
-        call = f"{_res(key)}.submit_run_and_wait({ex(top)}, poll_timeout_seconds=604800)"
-    if a.get("polling_period_seconds") not in (None, 30, 30.0):
-        cav.append(f"polling_period_seconds={a['polling_period_seconds']!r} is not applied")
+        call = f"{_res(key)}.submit_run_and_wait({ex(top)}, poll_timeout_seconds=604800, poll_interval_seconds={poll!r})"
     cav.append(f"the workspace host is read from `{e}_HOST` and the token from `{e}_TOKEN` (name only; an unset token variable fails the call, an unset host fails definitions load)")
     return Plan("DatabricksJobsResourceComponent", key, {"workspace_host": "{{ env." + e + "_HOST }}", "workspace_token_env_var": f"{e}_TOKEN"}, call, ["databricks-sdk"],
                 conn_env=[f"{e}_HOST", f"{e}_TOKEN"], caveats=cav)
@@ -1128,7 +1131,7 @@ def plan_for(t: dict[str, Any], ex: Callable[[Any], str]) -> Plan | None:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Asset components for containers: docker_container_asset and k8s_job_asset (registry 0.10.194)
+# Asset components for containers: docker_container_asset and k8s_job_asset (registry 0.10.206)
 # ---------------------------------------------------------------------------------------------------------------------
 # Both run a container to completion, so both stay ASSET components (a job, not a service call). The builders return the component's attributes and the caveats,
 # or raise NoPlan with the reason: the caller then keeps the plain-Python shim for that task and reports the reason.

@@ -58,6 +58,7 @@ _RX = {
 }
 _FIXED = [
     (re.compile(r"\b(?:manual|scheduled|backfill|asset_triggered|dataset_triggered|backfill_to)__\S+?(?=['\"\s,)\]}]|$)"), "<run-id>"),
+    (re.compile(r"\bexternally triggered: (?:True|False)"), "externally triggered: <flag>"),       # the DagRun repr's flag records HOW the run was started (the harness drives Airflow with `dag.test()`, which is not an external trigger, and launches the route as a manual run), not what the DAG does
     (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I), "<uuid>"),
     (re.compile(r"0x[0-9a-fA-F]{6,}"), "<addr>"),
     (re.compile(r"(?:/[\w.@+-]+)*/(?:sandboxes|airflowtmp\w*|compare_sandbox_\w*|tmp\w*|T|private|var/folders)(?:/[\w.@+-]+)*"), "<path>"),

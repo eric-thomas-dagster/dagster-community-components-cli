@@ -184,12 +184,20 @@ if dag is not None:
         cap_retries(dag)
     signal.signal(signal.SIGALRM, alarm)
     signal.alarm(int(cfg.get("timeout_s", 300)))
+    try:                                                                             # the logical date, written before anything runs: the route (launched meanwhile) reads it and runs at the same date
+        _tk = test_kw(dag)
+        Path(cfg["out"]).with_suffix(".ld.json").write_text(json.dumps({"logical_date": next(iter(_tk.values())).isoformat() if _tk else None}))
+    except BaseException:  # noqa: BLE001
+        pass
     trace_data = None
     try:
         sb.trace_start()                                                             # the observation layer: user calls and commands, from the run start (the DAG file is already imported)
         try:
             run_partners()
-            dr = dag.test(run_conf=PROFILE["run_conf"], **test_kw(dag)) if PROFILE.get("run_conf") else dag.test(**test_kw(dag))
+            tkw = test_kw(dag)
+            if tkw:                                                                  # the logical date this run used: the route is launched with the same one (a DAG whose window excludes now ran at a date inside it)
+                res["logical_date"] = next(iter(tkw.values())).isoformat()
+            dr = dag.test(run_conf=PROFILE["run_conf"], **tkw) if PROFILE.get("run_conf") else dag.test(**tkw)
         finally:
             trace_data = sb.trace_stop()
         if dr is None:
