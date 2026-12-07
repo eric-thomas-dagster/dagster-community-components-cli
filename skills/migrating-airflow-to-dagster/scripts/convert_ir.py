@@ -86,7 +86,9 @@ SHIM_IMPORTS = {(m, "WeekDay") for m in ("airflow.providers.standard.utils.weekd
                 ("airflow.providers.amazon.aws.hooks.s3", "S3Hook"), ("airflow.hooks.base", "BaseHook"), ("airflow.providers.amazon.aws.hooks.base_aws", "AwsBaseHook"), ("airflow.providers.amazon.aws.hooks.base_aws", "AwsGenericHook"),
                 ("airflow.providers.http.hooks.http", "HttpHook"), ("airflow.hooks.http_hook", "HttpHook"), ("airflow.providers.sqlite.hooks.sqlite", "SqliteHook"), ("airflow.hooks.base_hook", "BaseHook"), ("airflow.sdk", "BaseHook"),
                 ("airflow.exceptions", "AirflowNotFoundException"), ("airflow.sdk.exceptions", "AirflowNotFoundException"),
-                ("airflow.exceptions", "AirflowTaskTimeout"), ("airflow.sdk.exceptions", "AirflowTaskTimeout")} | \
+                ("airflow.exceptions", "AirflowTaskTimeout"), ("airflow.sdk.exceptions", "AirflowTaskTimeout"),
+                ("airflow.providers.amazon.aws.secrets.secrets_manager", "SecretsManagerBackend")} | \
+    {(m, n) for m in ("airflow.providers.common.sql.operators.sql", "airflow.operators.sql") for n in ("BaseSQLOperator", "SQLExecuteQueryOperator")} | \
     {(m, "Connection") for m in ("airflow.models", "airflow.models.connection", "airflow.sdk", "airflow.sdk.definitions.connection")} | \
     {(m, "ObjectStoragePath") for m in ("airflow.io.path", "airflow.sdk", "airflow.sdk.io", "airflow.sdk.io.path")} | \
     {(m, "BashOperator") for m in ("airflow.operators.bash", "airflow.providers.standard.operators.bash")} | \
@@ -98,6 +100,7 @@ SHIM_IMPORTS = {(m, "WeekDay") for m in ("airflow.providers.standard.utils.weekd
     {(m, "PokeReturnValue") for m in ("airflow.sensors.base", "airflow.sdk", "airflow.sdk.bases.sensor")} | \
     {("airflow.sdk.execution_time.context", "NEVER_EXPIRE"), ("airflow.configuration", "conf"), ("asgiref.sync", "sync_to_async")} | \
     {(m, n) for m in ("airflow.triggers.base", "airflow.sdk.triggers.base", "airflow.sdk") for n in ("BaseTrigger", "TriggerEvent", "StartTriggerArgs")}
+SQL_BASES = {"BaseSQLOperator", "SQLExecuteQueryOperator"}   # user operators built on the common-sql provider's classes: the runtime provides both (over the registry's sql_url_resource)
 ELIDED = {"EmptyOperator", "DummyOperator", "LatestOnlyOperator", "ExternalTaskMarker"}      # nothing to run; LatestOnly and ExternalTaskMarker have no effect once schedules do not backfill
 ISOLATED = IS.VENV | IS.EXTERNAL | set(IS.CONTAINER)           # a callable run in another environment (isolation_ops.py): in-process for a virtualenv, Pipes for the rest
 PY_TASKS = {"PythonOperator", "_PythonDecoratedOperator", "DecoratedOperator", "_AssetMainOperator"} | ISOLATED      # _AssetMainOperator: an Airflow 3 @asset function
@@ -296,6 +299,11 @@ class ModuleIndex:
                 if modname:
                     return ast.unparse(ast.ImportFrom(module=modname, names=node.names, level=0))
         text = ast.get_source_segment(self.src, node) or ""
+        if isinstance(node, ast.ClassDef) and node.decorator_list:           # a copied class keeps its decorators (`@dataclass`): the segment starts at `class`
+            first = min(d.lineno for d in node.decorator_list)
+            text = "\n".join(self.src.splitlines()[first - 1:node.end_lineno])
+            text = textwrap.dedent(text) if getattr(node, "col_offset", 0) else text
+            return text
         if getattr(node, "col_offset", 0):                     # a nested definition: restore the first line's indent so the block dedents
             text = textwrap.dedent(" " * node.col_offset + text)
         return text
@@ -351,6 +359,45 @@ def airflow_api_hint(text: str, what: str = "") -> str:
     return ""
 
 
+def _imports_airflow(path: Path, seen: set[str] | None = None) -> bool:
+    """Whether importing this repo module needs Airflow: it imports `airflow...` itself, or a repo module that does (followed through absolute and relative imports found under the project)."""
+    seen = seen if seen is not None else set()
+    if str(path) in seen:
+        return False
+    seen.add(str(path))
+    try:
+        idx = ModuleIndex(str(path))
+    except (OSError, SyntaxError):
+        return False
+    for node in idx.tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if mentions_airflow(idx.seg(node)):
+                return True
+            mod = ast.parse(idx.seg(node)).body[0]
+            names = [getattr(mod, "module", None)] if isinstance(mod, ast.ImportFrom) else [a.name for a in mod.names]
+            for m in names:
+                lf = repo_local_module_file(str(path), m) if m and getattr(mod, "level", 0) == 0 else None
+                if lf is not None and lf != path and _imports_airflow(lf, seen):
+                    return True
+    return False
+
+
+def airflow_tainted_import(src_file: str, node: ast.AST, name: str) -> tuple[Path, str, str] | None:
+    """`from repo.module import name` where repo.module is a file of the project that needs Airflow to import: (that file, the original name, an alias line or ""), so the caller copies the definition instead of the import
+    (the package cannot be copied into project_modules/ as it is: it would import Airflow in an environment that has none). None for any other import."""
+    if not isinstance(node, ast.ImportFrom):
+        return None
+    al = next((a for a in node.names if (a.asname or a.name) == name), None)
+    seg = ast.parse(ModuleIndex(src_file).seg(node)).body[0]
+    mod = getattr(seg, "module", None)
+    if al is None or not mod or getattr(seg, "level", 0) or mod.split(".")[0] == "airflow":
+        return None
+    lf = repo_local_module_file(src_file, mod)
+    if lf is None or not _imports_airflow(lf):
+        return None
+    return lf, al.name, (f"{al.asname} = {al.name}" if al.asname and al.asname != al.name else "")
+
+
 def inline_local_helper(modfile: Path, name: str, out: dict[int, str], counter: list[int], seen: set[tuple[str, str]], where: str) -> None:
     """Copy the definition of `name` from a repo-local module (and what it uses, from that module) into `out`, dependencies first. Anything that is not plain Python stays a loud deferral."""
     if (str(modfile), name) in seen:
@@ -364,11 +411,37 @@ def inline_local_helper(modfile: Path, name: str, out: dict[int, str], counter: 
     seg = idx2.seg(node)
     if kind == "import":
         mod = getattr(node, "module", None) or ""
+        al_ = next((a for a in getattr(node, "names", []) if (a.asname or a.name) == name), None)
+        if al_ is not None and (mod, al_.name) in SHIM_IMPORTS:               # provided by the generated runtime (star-imported)
+            if al_.asname and al_.asname != al_.name:
+                counter[0] += 1
+                out[counter[0]] = f"{al_.asname} = {al_.name}"
+            return
         if mod.split(".")[0] == "airflow" or mentions_airflow(seg):
             raise Defer(f"{name!r} (from {modfile.name}) depends on Airflow")
+        tainted = airflow_tainted_import(str(modfile), node, name)
+        if tainted is not None:                               # the name lives in another repo module that imports Airflow: its definition is copied from there too
+            inline_local_helper(tainted[0], tainted[1], out, counter, seen, where)
+            if tainted[2]:
+                counter[0] += 1
+                out[counter[0]] = tainted[2]
+            return
         counter[0] += 1
         out[counter[0]] = seg
         return
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):         # `from repo.mod import x` inside the function, where repo.mod needs Airflow: x is copied instead and the import line goes
+        for imp in [n_ for n_ in ast.walk(node) if isinstance(n_, ast.ImportFrom)]:
+            copied = []
+            for al_ in imp.names:
+                tn = airflow_tainted_import(str(modfile), imp, al_.asname or al_.name)
+                if tn is not None:
+                    inline_local_helper(tn[0], tn[1], out, counter, seen, name)
+                    if tn[2]:
+                        counter[0] += 1
+                        out[counter[0]] = tn[2]
+                    copied.append(al_)
+            if copied and len(copied) == len(imp.names):
+                seg = seg.replace(ast.unparse(imp), "pass")
     if mentions_airflow(seg):
         raise Defer(f"{name!r} (from the repo-local module {modfile.name}) depends on Airflow")
     for dep in sorted((_free_names(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else _loads(node)) - {name}):
@@ -405,6 +478,7 @@ def resolve_operator_class(info: dict[str, Any] | None, shims: set[str] | None =
         raise Defer("operator class calls self.xcom_push / self.xcom_pull (use context['ti'].xcom_push / xcom_pull, which the runtime rebuilds)")
     meta["skips"] = "AirflowSkipException" in info["source"]
     idx = ModuleIndex(info["file"])
+    local_counter = [0]
     class_level = {t.id for st in cls.body if isinstance(st, ast.Assign) for t in st.targets if isinstance(t, ast.Name)} | set(methods)
     needed: dict[int, str] = {}
     seen: set[str] = set()
@@ -430,6 +504,15 @@ def resolve_operator_class(info: dict[str, Any] | None, shims: set[str] | None =
                     continue
                 if mod.split(".")[0] == "airflow":
                     raise Defer(f"operator class depends on an Airflow import ({mod}.{al.name if al is not None else ''})" + airflow_api_hint(al.name if al is not None else mod, al.name if al is not None else mod))
+                taint = airflow_tainted_import(info["file"], node, name)
+                if taint is not None:
+                    loc_: dict[int, str] = {}
+                    inline_local_helper(taint[0], taint[1], loc_, local_counter, set(), cls.name)
+                    needed.update({-10_000_000 + k: v for k, v in loc_.items()})
+                    if taint[2]:
+                        local_counter[0] += 1
+                        needed[-10_000_000 + local_counter[0]] = taint[2]
+                    continue
                 needed[node.lineno] = idx.seg(node)
                 continue
             if mentions_airflow(idx.seg(node)):
@@ -447,8 +530,9 @@ def resolve_operator_class(info: dict[str, Any] | None, shims: set[str] | None =
     for b in cls.bases:
         free |= _loads(b)
     need(free - {base, "apply_defaults", "Context", "super", "self"}, cls.name)
-    for n in cls.bases:
-        if not (isinstance(n, ast.Name) and n.id == base):
+    module_classes = {k for k, (kind, nd) in idx.defs.items() if kind == "def" and isinstance(nd, ast.ClassDef)}
+    for n in cls.bases:                                          # BaseOperator itself, the SQL operator bases (the runtime's shims over the registry SQL resource), or a class of the same module (copied with it)
+        if not (isinstance(n, ast.Name) and (n.id == base or n.id in SQL_BASES or n.id in module_classes)):
             raise Defer(f"operator class extends {ast.unparse(n)}, not {base}")
     if base != "BaseOperator":
         shims.add(base)
@@ -521,7 +605,9 @@ def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None,
             obj_name = obj.slice.value
         else:
             obj_name = obj.id if isinstance(obj, ast.Name) else None
-        if obj_name in CTX_ATTRS and n.attr not in CTX_ATTRS[obj_name]:
+        if obj_name == "task" and n.attr == "python_callable":
+            meta["python_callable"] = True                       # `task.python_callable`: the runtime hands the step's own function back, carrying the original source (af_keep_source, below)
+        elif obj_name in CTX_ATTRS and n.attr not in CTX_ATTRS[obj_name]:
             raise Defer(f"callable uses {obj_name}.{n.attr}, which the runtime's {obj_name} does not provide")
     conds = []
     cond_names: set[str] = set()                                 # @task.run_if(cond) / @task.skip_if(cond): the condition decides at run time whether the task skips itself
@@ -543,6 +629,13 @@ def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None,
     if not info.get("file"):                                     # a `@task` object passed as `python_callable`: the IR has its source but not the file it lives in, so the module-level code it needs cannot be found
         raise Defer(f"callable's module file is unknown ({info.get('source_error') or 'no file recorded'}): the module-level names it uses cannot be resolved")
     idx = ModuleIndex(info["file"])
+    if meta.get("python_callable"):                              # where the function started in the original file (its first decorator's line, as `inspect.getsourcelines` counts), so the copy can answer inspect.getsource like the original
+        lineno = 1
+        for fn_ in ast.walk(idx.tree):
+            if isinstance(fn_, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn_.name == info["name"] and (ast.get_source_segment(idx.src, fn_, padded=False) or "") .strip() in info["source"]:
+                lineno = min([fn_.lineno, *[d.lineno for d in fn_.decorator_list]])
+                break
+        meta["python_callable"] = {"name": info["name"], "source": textwrap.dedent(info["source"]), "file": str(info["file"]), "lineno": lineno}
     needed: dict[int, str] = {}
     seen: set[str] = set()
     local_counter = [0]
@@ -1503,7 +1596,7 @@ def plan_graph(dag: dict[str, Any], tasks: dict[str, Any]) -> tuple[dict[str, An
     mapped = {k: t for k, t in tasks.items() if t.get("is_mapped")}
     gated = any(t["type"] in BRANCH | SHORT | CLOCK_BRANCH or (t["type"] in SENSORS and (t.get("sensor") or {}).get("soft_fail"))
                 or t["trigger_rule"] in GATE_RULES - PLAIN_RULES or t.get("is_setup") or t.get("is_teardown")
-                or re.search(r"AirflowSkipException|task\.(run_if|skip_if)\(", (t.get("callable") or {}).get("source", "")) or bash_skips(t) for t in tasks.values())
+                or re.search(r"AirflowSkipException|task\.(run_if|skip_if)\(", ((t.get("callable") or {}).get("source", "") + (t.get("operator_class") or {}).get("source", ""))) or bash_skips(t) for t in tasks.values())
     groups = dag.get("_mapped_groups_plan") or {}
     if not mapped and not gated and not groups:
         return None, []
@@ -1568,7 +1661,7 @@ def plan_mapping(dag: dict[str, Any], tasks: dict[str, Any]) -> tuple[dict[str, 
         return {"mode": "graph", "mapped": {}}, []              # nothing to run, but the steps and their trigger rules are kept
     if MAP_MODE == "graph" or dag.get("_mapped_groups_plan") or any(t["type"] in BRANCH | SHORT | CLOCK_BRANCH or (t["type"] in SENSORS and (t.get("sensor") or {}).get("soft_fail"))
                                   or t["trigger_rule"] in GATE_RULES - PLAIN_RULES or t.get("is_setup") or t.get("is_teardown")
-                                  or re.search(r"AirflowSkipException|task\.(run_if|skip_if)\(", (t.get("callable") or {}).get("source", "")) or bash_skips(t) for t in tasks.values()):
+                                  or re.search(r"AirflowSkipException|task\.(run_if|skip_if)\(", ((t.get("callable") or {}).get("source", "") + (t.get("operator_class") or {}).get("source", ""))) or bash_skips(t) for t in tasks.values()):
         return plan_graph(dag, tasks)
     return plan_partitions(dag, tasks)
 
@@ -2517,6 +2610,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             if is_custom(t):
                 if unplain_ctor_args(t):
                     raise Defer(f"{tid}: constructor argument(s) {unplain_ctor_args(t)} of {t['type']} cannot be written as a plain value (the IR could only record their repr)")
+                if {"handler", "output_processor"} & set(t.get("sql_args") or {}):
+                    raise Defer(f"{tid}: a SQL operator with its own {sorted({'handler', 'output_processor'} & set(t['sql_args']))} ({', '.join(str(t['sql_args'][k_]) for k_ in ('handler', 'output_processor') if k_ in t['sql_args'])}): the converted step runs the provider's default handler only")
                 code, sup = resolve_operator_class(t.get("operator_class"), shims_used, meta)
                 resolved[tid] = (code, sup, meta)
                 ctx_tasks.add(tid)
@@ -2674,6 +2769,13 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             support.setdefault(sline, len(support))
         support.setdefault(code, len(support))
         args = {k: v for k, v in (t.get("args") or {}).items() if k not in ("task_id",)}
+        if SQL_BASES & set((t.get("operator_class") or {}).get("mro") or []):         # a user operator on the common-sql classes: their constructor settings (sql, parameters, ...) are template fields or `sql_args`, not the subclass's own parameters
+            tf_ = {**(t.get("template_fields") or {}), **{k: v for k, v in (t.get("template_files") or {}).items() if k == "sql"}}
+            blob_ = code + "\n".join(sup)
+            for k in ("sql", "parameters", "hook_params", "database", "conn_id"):
+                if k in tf_ and k not in args and tf_[k] not in (None, {}) and not (k == "conn_id" and re.search(r"\bconn_id\s*=", blob_)):      # a conn_id the subclass sets itself is not passed twice
+                    args[k] = tf_[k]
+            args.update({k: v for k, v in (t.get("sql_args") or {}).items() if k not in args and k not in ("handler", "output_processor")})
         special = any(isinstance(x, dict) and ({"datetime", "time", "seconds", "object_storage_path", "xcom_from", "group_arg"} & set(x)) for v in args.values() for x in _walk_values(v))
         base = "{" + ", ".join(f"{k!r}: {ctor_expr(v, params or {})}" for k, v in args.items()) + "}" if special else repr(args)
         kw = f"**{{**{base}, **combo}}" if mapped else f"**{base}"        # a mapped operator: the fixed (partial) arguments with this item's
@@ -2858,6 +2960,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     for sline in sup:
                         support.setdefault(sline, len(support))
                     ops.append(re.sub(r"^(async\s+)?def\s+\w+", lambda mm: f"{mm.group(1) or ''}def {pyname}", code, count=1) + "\n")
+                    if meta.get("python_callable"):
+                        ops.append(f"{pyname} = af_keep_source({pyname}, **{meta['python_callable']!r})\n")
                     if meta.get("async"):
                         ops.append(f"{pyname} = af_sync({pyname})\n")
                     if t.get("execution_timeout_s") and ty in PY_TASKS | BRANCH | SHORT:
@@ -2978,7 +3082,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 sc_arg = f", sc={sc_flags!r}" if any(f is not None for f in sc_flags) else ""
                 prefix += (f"    skip = af_gate(context, {t['trigger_rule']!r}, [{', '.join(names)}], {tid!r}{setup_arg}{sc_arg})\n    if skip is not None:\n        return skip\n"
                           f"    {', '.join(names)} = {', '.join(f'af_data({n})' for n in names)}\n")
-            skips = (ty in PY_TASKS | BASH_DEC | BRANCH | SHORT | SENSOR_CALL and resolved.get(tid, ("", [], {}))[2].get("skips")) or bash_skips(t)
+            skips = ((ty in PY_TASKS | BASH_DEC | BRANCH | SHORT | SENSOR_CALL or is_custom(t)) and resolved.get(tid, ("", [], {}))[2].get("skips")) or bash_skips(t)
             if skips and not fail_aware:
                 inner_lines = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
                 body = "    def _run():\n" + inner_lines + "\n    return af_skippable(context, _run)"
@@ -3346,6 +3450,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 for sline in sup:
                     support.setdefault(sline, len(support))
                 code = re.sub(r"^(async\s+)?def\s+\w+", lambda mm: f"{mm.group(1) or ''}def {pyname}", code, count=1)
+                if meta.get("python_callable"):
+                    code += f"\n\n\n{pyname} = af_keep_source({pyname}, **{meta['python_callable']!r})"
                 if meta.get("async"):
                     code += f"\n\n\n{pyname} = af_sync({pyname})"
                 if t.get("execution_timeout_s") and ty in PY_TASKS | BRANCH | SHORT:
@@ -3644,6 +3750,14 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                      "and an undefined connection id means boto3's default credential chain, as in Airflow; assume-role connections raise")
     if "HttpHook" in shims_used:
         notes.append("callables use HttpHook through a requests shim reading the AIRFLOW_CONN_<CONN_ID> connection (host, schema, port, login, password, extra headers)")
+    if shims_used & SQL_BASES:
+        notes.append("an operator built on the common-sql provider's BaseSQLOperator / SQLExecuteQueryOperator runs on a shim whose `get_db_hook()` is the registry's sql_url_resource class (dagster-community-components "
+                     + RM.VERIFIED_IN + "): the connection `<CONN_ID>_URL` (a SQLAlchemy URL; install the driver of its dialect, e.g. pymysql for MySQL / StarRocks) is the resource's connection_url. Any dialect SQLAlchemy has a driver for "
+                     "works; Airflow's connection types without a SQLAlchemy dialect, a hook with its own methods (get_db_log_messages, copy_expert, ...), a custom handler or output_processor and a non-default hook_params are not mirrored")
+    if "SecretsManagerBackend" in shims_used:
+        notes.append("callables use the amazon SecretsManagerBackend through a shim on dagster-aws's SecretsManagerResource (the boto3 Secrets Manager client; dagster-aws and boto3 are in the requirements): "
+                     "`client`, `get_variable`, `get_conn_value`, `get_config` and `get_connection` read `<prefix><sep><id>` with the provider's own rules. Client settings the resource has no field for (role_arn, config_kwargs, api_version) raise. "
+                     "Variable.get / Connection.get ask a backend named by AIRFLOW__SECRETS__BACKEND (and AIRFLOW__SECRETS__BACKEND_KWARGS) first; a backend set only in airflow.cfg is not read")
     if "S3Hook" in shims_used:
         notes.append("callables use S3Hook through a compatibility shim (default AWS credentials; the connection id is not applied)")
     if elided_dop:
@@ -3773,7 +3887,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"),
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
                  "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
-                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if any(k not in HOOK_KINDS and k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
+                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if any(k not in HOOK_KINDS and k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
                  "cosmos": cosmos_out, "cosmos_steps": cosmos_steps, "cosmos_files": cosmos_files,
                  "isolated": {k_: {"kind": v_["kind"], "requirements": v_["requirements"], **({"python_env": v_["spec"].get("python_env"), "python": v_["spec"].get("python")} if v_["spec"] and v_["spec"]["kind"] == "external" else {}),
                                    **({"script": v_["script"][0]} if v_["script"] else {})} for k_, v_ in isolation.items()},
@@ -4245,6 +4359,7 @@ class _TaskShim:
     def __init__(self, task_id, dag_id, params=None):
         self.task_id, self.dag_id = task_id, dag_id
         self.params = dict(params or {})
+        self.python_callable = None                     # set by call_with_context for a callable converted with af_keep_source
 
     def render_template(self, content, context=None, jinja_env=None, seen_oids=None):
         ctx = context if context is not None else (_AF_CTX.get() or {})
@@ -4421,6 +4536,29 @@ def af_context(context, dag_id, task_id, params, upstream, keys=None, xdag=None)
             "var": _VarNamespace(), "conn": _ConnNamespace()})
 
 
+def af_keep_source(fn, name, source, file, lineno):
+    """A copy of the converted function that answers `inspect.getsource`, `getsourcelines`, `__name__` and `__code__.co_filename` / `co_firstlineno` like the ORIGINAL function: the original source text is
+    registered with `linecache` under the original file name (at the original's line numbers; callables of one file share the entry), and the code object is re-labelled with that file, line and name. The body is the
+    converted function's own (the converter may have changed it, e.g. a shimmed import), so the text `inspect` returns is the original's, not necessarily what runs. `task.python_callable` is this copy."""
+    import linecache
+    import types
+    new_lines = source.splitlines(True)
+    if new_lines and not new_lines[-1].endswith("\\n"):
+        new_lines[-1] += "\\n"
+    have = linecache.cache.get(file)
+    lines = list(have[2]) if have and have[1] is None else []              # every callable of one file shares the file's entry (text at its own line numbers)
+    lines += ["\\n"] * (lineno - 1 + len(new_lines) - len(lines))
+    lines[lineno - 1:lineno - 1 + len(new_lines)] = new_lines
+    linecache.cache[file] = (len("".join(lines)), None, lines, file)      # mtime None: linecache.checkcache leaves it alone, even when a file of that name exists
+    code = fn.__code__.replace(co_filename=file, co_firstlineno=lineno, co_name=name, co_qualname=name)
+    new = types.FunctionType(code, fn.__globals__, name, fn.__defaults__, fn.__closure__)
+    new.__kwdefaults__ = fn.__kwdefaults__
+    new.__annotations__ = dict(fn.__annotations__)
+    new.__doc__ = fn.__doc__
+    new._af_callable = new
+    return new
+
+
 def call_with_context(fn, args, kwargs, ctx):
     """PythonOperator's rule: context is merged under op_kwargs; a **kwargs callable gets everything, otherwise only the
     parameters it names (and that op_args did not already fill)."""
@@ -4434,6 +4572,9 @@ def call_with_context(fn, args, kwargs, ctx):
         bound = set(sig.bind_partial(*args).arguments)
         call_kwargs = {k: merged[k] for k, p in sig.parameters.items()
                        if k in merged and k not in bound and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
+    kept = getattr(fn, "_af_callable", None)
+    if kept is not None and ctx.get("task") is not None:             # `task.python_callable`: the function carrying the original source (functools.wraps copies the marker through timeout / sync wrappers)
+        ctx["task"].python_callable = kept
     token = _AF_CTX.set(ctx)
     try:
         result = fn(*args, **call_kwargs)
@@ -4477,7 +4618,9 @@ class Variable:
 
     @classmethod
     def get(cls, key, default_var=_MISSING, deserialize_json=False, default=_MISSING):
-        v = os.environ.get("AIRFLOW_VAR_" + key.upper())
+        v = _secrets_backend_value("get_variable", key)           # a secrets backend named by AIRFLOW__SECRETS__BACKEND is asked first, as Airflow does
+        if v is None:
+            v = os.environ.get("AIRFLOW_VAR_" + key.upper())
         if v is not None and deserialize_json and AF_RT_MAJOR >= 3:
             try:
                 return json.loads(v)
@@ -5054,7 +5197,9 @@ class Connection:
 
     @classmethod
     def get(cls, conn_id):
-        raw = os.environ.get(_conn_env_name(conn_id))
+        raw = _secrets_backend_value("get_conn_value", conn_id)
+        if raw is None:
+            raw = os.environ.get(_conn_env_name(conn_id))
         if raw is None:
             raise AirflowNotFoundException(
                 f"The conn_id `{conn_id}` isn't defined: set the environment variable {_conn_env_name(conn_id)} (a URI or JSON, as Airflow's environment backend reads it), "
@@ -5075,6 +5220,105 @@ class Connection:
 
     def __repr__(self):
         return f"Connection(conn_id={self.conn_id!r}, conn_type={self.conn_type!r}, host={self.host!r})"        # never prints the password
+
+
+_SM_CLIENT_KEYS = ("region_name", "profile_name", "endpoint_url", "verify", "use_ssl", "aws_access_key_id", "aws_secret_access_key", "aws_session_token")
+
+
+class SecretsManagerBackend:
+    """Airflow's amazon `SecretsManagerBackend` on dagster-aws: `client` is the boto3 Secrets Manager client of `dagster_aws.secretsmanager.SecretsManagerResource`, and `get_variable` / `get_conn_value` /
+    `get_config` / `get_connection` build the secret's path (`<prefix><sep><id>`) and read it through that client, with the provider's own rules (the lookup pattern, a missing or invalid secret is None, a JSON
+    connection secret gets its keys standardised). Client settings the resource has no field for (`role_arn`, `config_kwargs`, `api_version`, ...) raise instead of being dropped."""
+
+    def __init__(self, connections_prefix="airflow/connections", connections_lookup_pattern=None, variables_prefix="airflow/variables", variables_lookup_pattern=None,
+                 config_prefix="airflow/config", config_lookup_pattern=None, sep="/", extra_conn_words=None, **kwargs):
+        self.connections_prefix = connections_prefix.rstrip(sep) if connections_prefix else connections_prefix
+        self.variables_prefix = variables_prefix.rstrip(sep) if variables_prefix else variables_prefix
+        self.config_prefix = config_prefix.rstrip(sep) if config_prefix else config_prefix
+        self.connections_lookup_pattern, self.variables_lookup_pattern, self.config_lookup_pattern = connections_lookup_pattern, variables_lookup_pattern, config_lookup_pattern
+        self.sep = sep
+        self.are_secret_values_urlencoded = False
+        self.extra_conn_words = extra_conn_words or {}
+        self.profile_name = kwargs.get("profile_name", None)
+        self.api_version = kwargs.pop("api_version", None)
+        self.use_ssl = kwargs.pop("use_ssl", None)
+        self.kwargs = kwargs
+        self._client = None
+
+    @staticmethod
+    def build_path(path_prefix, secret_id, sep="/"):
+        return f"{path_prefix}{sep}{secret_id}"
+
+    @property
+    def client(self):
+        if self._client is None:
+            if self.api_version is not None:
+                raise NotImplementedError("SecretsManagerBackend(api_version=...) has no counterpart on dagster-aws's SecretsManagerResource")
+            extra = {k: v for k, v in self.kwargs.items() if v is not None}
+            bad = sorted(set(extra) - set(_SM_CLIENT_KEYS))
+            if bad:
+                raise NotImplementedError(f"SecretsManagerBackend client settings {bad} are not mirrored (supported: {list(_SM_CLIENT_KEYS)})")
+            from dagster_aws.secretsmanager import SecretsManagerResource
+            if self.use_ssl is not None:
+                extra["use_ssl"] = self.use_ssl
+            self._client = SecretsManagerResource(**extra).get_client()
+        return self._client
+
+    def _standardize_secret_keys(self, secret):
+        words = {"login": ["login", "user", "username", "user_name"], "password": ["password", "pass", "key"], "host": ["host", "remote_host", "server"], "port": ["port"],
+                 "schema": ["database", "schema"], "conn_type": ["conn_type", "conn_id", "connection_type", "engine"], "extra": ["extra"]}
+        for field, more in self.extra_conn_words.items():
+            words["login" if field == "user" else field].extend(more)
+        return {field: next((v for k, v in secret.items() if k in ws), None) for field, ws in words.items()}
+
+    def _get_secret(self, path_prefix, secret_id, lookup_pattern):
+        import re as _re
+        if lookup_pattern and not _re.match(lookup_pattern, secret_id, _re.IGNORECASE):
+            return None
+        path = self.build_path(path_prefix, secret_id, self.sep) if path_prefix else secret_id
+        try:
+            return self.client.get_secret_value(SecretId=path).get("SecretString")
+        except self.client.exceptions.ResourceNotFoundException:
+            return None
+        except self.client.exceptions.InvalidParameterException:
+            return None
+
+    def get_conn_value(self, conn_id):
+        if self.connections_prefix is None:
+            return None
+        secret = self._get_secret(self.connections_prefix, conn_id, self.connections_lookup_pattern)
+        if secret is not None and secret.strip().startswith("{"):
+            return json.dumps(self._standardize_secret_keys(json.loads(secret)))
+        return secret
+
+    get_conn_uri = get_conn_value
+
+    def get_variable(self, key):
+        return None if self.variables_prefix is None else self._get_secret(self.variables_prefix, key, self.variables_lookup_pattern)
+
+    def get_config(self, key):
+        return None if self.config_prefix is None else self._get_secret(self.config_prefix, key, self.config_lookup_pattern)
+
+    def get_connection(self, conn_id):
+        value = self.get_conn_value(conn_id)
+        if not value:
+            return None
+        return Connection.from_json(value, conn_id) if value.startswith("{") else Connection(conn_id=conn_id, uri=value)
+
+
+_AF_SECRETS = {}
+
+
+def _secrets_backend_value(method, key):
+    """The value Airflow's configured secrets backend serves for a Variable or Connection, or None. Honoured: AIRFLOW__SECRETS__BACKEND naming the amazon SecretsManagerBackend, with its
+    AIRFLOW__SECRETS__BACKEND_KWARGS (JSON); no other backend is mirrored (it is ignored, as before), and a backend set in airflow.cfg is not read."""
+    spec = os.environ.get("AIRFLOW__SECRETS__BACKEND") or ""
+    if not spec.endswith("SecretsManagerBackend"):
+        return None
+    raw = os.environ.get("AIRFLOW__SECRETS__BACKEND_KWARGS") or "{}"
+    if _AF_SECRETS.get("key") != (spec, raw):
+        _AF_SECRETS.update(key=(spec, raw), backend=SecretsManagerBackend(**json.loads(raw)))
+    return getattr(_AF_SECRETS["backend"], method)(key)
 
 
 class _ConnNamespace:
@@ -5943,6 +6187,7 @@ class _InletEvents:
 class BaseOperator:
     """Stands in for Airflow's BaseOperator for a copied operator class: it keeps the arguments, offers `self.log`, and the converted task runs `execute`."""
     template_fields: tuple = ()
+    do_xcom_push = True
 
     def __init__(self, *args, task_id=None, **kwargs):
         import logging
@@ -5953,6 +6198,15 @@ class BaseOperator:
 
     def execute(self, context):
         raise NotImplementedError
+
+    def render_template_fields(self, context, jinja_env=None):
+        """Render this operator's template fields with the task context, as Airflow does before `execute` (an operator that overrides this to add names to the context calls `super()` with the new context)."""
+        self._do_render_template_fields(self, self.template_fields, context, jinja_env)
+
+    def _do_render_template_fields(self, parent, template_fields, context, jinja_env=None, *args, **kwargs):
+        for f in ((template_fields,) if isinstance(template_fields, str) else (template_fields or ())):       # `template_fields = ("sql")` is a plain string: Airflow reads it as the one field
+            if hasattr(parent, f):
+                setattr(parent, f, _render_deep(context, getattr(parent, f)))
 
     def defer(self, *, trigger, method_name, kwargs=None, timeout=None):
         """A deferrable operator, run to completion in place: the trigger's `run()` (an async generator) is driven until its first event, then `method_name(context, event=<payload>, **kwargs)` runs and its
@@ -5968,6 +6222,180 @@ class BaseOperator:
             raise RuntimeError(f"start_trigger_args names the trigger class {cls!r} as a string and the converter could not find that class next to the operator: copy the class into the module and pass it")
         event = _first_trigger_event(cls(**(a.trigger_kwargs or {})))
         return getattr(self, a.next_method)(context, event=getattr(event, "payload", event), **(a.next_kwargs or {}))
+
+
+def fetch_all_handler(cursor):
+    """The common-sql provider's handler: every row of the statement, or None when it returns no result set (DDL, DML)."""
+    if cursor.description is not None:
+        return cursor.fetchall()
+    return None
+
+
+def fetch_one_handler(cursor):
+    if cursor.description is not None:
+        return cursor.fetchone()
+    return None
+
+
+def default_output_processor(results, descriptions):
+    return results
+
+
+def return_single_query_results(sql, return_last, split_statements):
+    if split_statements is not None:
+        return isinstance(sql, str) and (return_last or not split_statements)
+    return isinstance(sql, str) and return_last
+
+
+class _SqlHook:
+    """What `BaseSQLOperator.get_db_hook()` returns (a DbApiHook's `run`, `get_records`, `get_first`, `get_pandas_df`, `insert_rows`, `get_conn`, `descriptions`) on the registry's `sql_url_resource`
+    class (`SQLUrlResource`, dagster-community-components 0.10.206): the connection `<CONN_ID>_URL` (a SQLAlchemy URL, the airflow connection's value is not copied) is the resource's `connection_url`, its
+    engine opens the DBAPI connection, and the helper methods are the resource's own. `run` executes on the DBAPI cursor like DbApiHook.run (the driver's own parameter style, the handler gets the cursor,
+    DDL gives None, one commit at the end or one per statement with autocommit) because the resource's `run` / `execute` return rows only: they cannot tell a statement that returns no rows from a SELECT that
+    returns none, and they bind `:name` parameters, not the driver's. `conn_type` is the URL's dialect (`mysql`, `postgresql`, `sqlite`, ...: any SQLAlchemy dialect whose driver is installed)."""
+    log_sql = True
+
+    def __init__(self, conn_id, hook_params=None, database=None):
+        self.conn_id, self.hook_params, self.database = conn_id, dict(hook_params or {}), database
+        self.descriptions = []
+        self._resource = None
+        import logging
+        self.log = logging.getLogger("airflow.task")
+
+    @property
+    def resource(self):
+        if self._resource is None:
+            try:
+                from dagster_community_components.resources.sql_url_resource.component import SQLUrlResource
+            except ImportError as e:
+                raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.206' (and the driver of the connection's dialect)") from e
+            url = _need_env(_envname(self.conn_id) + "_URL", f"SQL connection {self.conn_id}")
+            if self.database:
+                from sqlalchemy.engine import make_url
+                url = make_url(url).set(database=self.database).render_as_string(hide_password=False)
+            self._resource = SQLUrlResource(connection_url=url)
+        return self._resource
+
+    @property
+    def conn_type(self):
+        from sqlalchemy.engine import make_url
+        return make_url(self.resource.connection_url).get_backend_name()
+
+    def get_conn(self):
+        return self.resource.get_engine().raw_connection()
+
+    def get_records(self, sql, parameters=None):
+        return self.resource.get_records(sql, parameters)
+
+    def get_first(self, sql, parameters=None):
+        return self.resource.get_first(sql, parameters)
+
+    def get_pandas_df(self, sql, parameters=None, **kwargs):
+        return self.resource.get_pandas_df(sql, parameters)
+
+    def insert_rows(self, table, rows, target_fields=None, commit_every=1000, replace=False, **kwargs):
+        return self.resource.insert_rows(table, rows, target_fields=target_fields, replace=replace, commit_every=commit_every)
+
+    def run(self, sql, autocommit=False, parameters=None, handler=None, split_statements=False, return_last=True):
+        self.descriptions = []
+        if isinstance(sql, str):
+            sql_list = _split_sql(sql) if split_statements else ([sql] if sql.strip() else [])
+        else:
+            sql_list = list(sql)
+        if not sql_list:
+            raise ValueError("List of SQL statements is empty")
+        single = return_single_query_results(sql, return_last, split_statements)
+        conn = self.get_conn()
+        try:
+            cur = conn.cursor()
+            try:
+                results, last_result, last_description = [], None, None
+                for stmt in sql_list:
+                    self.log.info("Running statement: %s, parameters: %s", stmt, parameters)
+                    cur.execute(stmt, parameters) if parameters else cur.execute(stmt)
+                    if cur.rowcount is not None and cur.rowcount >= 0:
+                        self.log.info("Rows affected: %s", cur.rowcount)
+                    if handler is not None:
+                        result = handler(cur)
+                        if single:
+                            last_result, last_description = result, cur.description
+                        else:
+                            results.append(result)
+                            self.descriptions.append(cur.description)
+                    if autocommit:
+                        conn.commit()
+            finally:
+                cur.close()
+            conn.commit()
+        finally:
+            conn.close()
+        if handler is None:
+            return None
+        if single:
+            self.descriptions = [last_description]
+            return last_result
+        return results
+
+
+class BaseSQLOperator(BaseOperator):
+    """The common-sql provider's base class for a SQL operator: `conn_id`, `database`, `hook_params`, and `get_db_hook()` (a `_SqlHook`, on the registry's SQLUrlResource, see there)."""
+    conn_id_field = "conn_id"
+    template_fields = ("conn_id", "database", "hook_params")
+
+    def __init__(self, *, conn_id=None, database=None, hook_params=None, retry_on_failure=True, **kwargs):
+        super().__init__(**kwargs)
+        self.conn_id, self.database, self.hook_params, self.retry_on_failure = conn_id, database, hook_params or {}, retry_on_failure
+        self._af_hook = None
+
+    @classmethod
+    def get_hook(cls, conn_id, hook_params=None):
+        return _SqlHook(conn_id, hook_params)
+
+    def get_db_hook(self):
+        if self._af_hook is None:
+            hook = self.get_hook(conn_id=getattr(self, self.conn_id_field), hook_params=self.hook_params)
+            hook.database = self.database or None
+            self._af_hook = hook
+        return self._af_hook
+
+    def _raise_exception(self, exception_string):
+        if self.retry_on_failure:
+            raise AirflowException(exception_string)
+        raise AirflowFailException(exception_string)
+
+
+class SQLExecuteQueryOperator(BaseSQLOperator):
+    """The common-sql provider's SQLExecuteQueryOperator: `execute` runs `sql` through `get_db_hook().run` and returns the processed result (the handler, `output_processor` and `return_last` rules of the provider)."""
+    template_fields = ("sql", "parameters", *BaseSQLOperator.template_fields)
+    template_ext = (".sql", ".json")
+
+    def __init__(self, *, sql, autocommit=False, parameters=None, handler=fetch_all_handler, output_processor=None, conn_id=None, database=None, split_statements=None,
+                 return_last=True, show_return_value_in_logs=False, **kwargs):
+        super().__init__(conn_id=conn_id, database=database, **kwargs)
+        self.sql, self.autocommit, self.parameters, self.handler = sql, autocommit, parameters, handler
+        self._output_processor = output_processor or default_output_processor
+        self.split_statements, self.return_last, self.show_return_value_in_logs = split_statements, return_last, show_return_value_in_logs
+
+    def _process_output(self, results, descriptions):
+        if self.show_return_value_in_logs:
+            self.log.info("Operator output is: %s", results)
+        return self._output_processor(results, descriptions)
+
+    def _should_run_output_processing(self):
+        return self.do_xcom_push
+
+    def execute(self, context):
+        self.log.info("Executing: %s", self.sql)
+        hook = self.get_db_hook()
+        extra = {} if self.split_statements is None else {"split_statements": self.split_statements}
+        output = hook.run(sql=self.sql, autocommit=self.autocommit, parameters=self.parameters, handler=self.handler if self._should_run_output_processing() else None, return_last=self.return_last, **extra)
+        if not self._should_run_output_processing():
+            return None
+        if return_single_query_results(self.sql, self.return_last, self.split_statements):
+            return self._process_output([output], hook.descriptions)[-1]
+        result = self._process_output(output, hook.descriptions)
+        self.log.info("result: %s", result)
+        return result
 
 
 class _TaskDeferred(Exception):
@@ -6063,10 +6491,7 @@ def _render_deep(ctx, v):
 
 def run_operator(op, ctx):
     """Render the operator's template fields (as Airflow does before execute) and run it with the rebuilt task context."""
-    fields = getattr(op, "template_fields", ()) or ()
-    for f in ((fields,) if isinstance(fields, str) else fields):         # `template_fields = ("sql")` is a plain string: Airflow reads it as the one field
-        if hasattr(op, f):
-            setattr(op, f, _render_deep(ctx, getattr(op, f)))
+    op.render_template_fields(ctx)
     op._af_ctx = ctx
     try:
         if type(op).execute is BaseOperator.execute and getattr(op, "start_trigger_args", None) is not None:

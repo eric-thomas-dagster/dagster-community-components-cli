@@ -685,6 +685,12 @@ def _task_ir(task: Any) -> dict[str, Any]:
             given = getattr(task, "_BaseOperator__init_kwargs", None) or {}          # BaseOperator also has: the class reads it, so the value the DAG passed is kept
             explicit = set(inspect.signature(type(task).__init__).parameters) - {"self", "args", "kwargs", "task_id", "dag", "task_group"}
             t["args"].update({n: _jsonable(given[n]) for n in sorted(explicit) if n in given and not callable(given[n]) and n not in t["args"]})
+        if t["operator_class"] and {"BaseSQLOperator", "SQLExecuteQueryOperator"} & {b.__name__ for b in type(task).__mro__}:     # a user operator on the common-sql provider's classes: the settings its base constructor keeps
+            t["sql_args"] = {n: _jsonable(getattr(task, n)) for n in ("autocommit", "split_statements", "return_last", "show_return_value_in_logs", "retry_on_failure") if hasattr(task, n)}
+            for n, dflt in (("handler", "fetch_all_handler"), ("_output_processor", "default_output_processor")):        # a function: only its name is kept, so the converter can refuse a non-default one
+                fn_ = getattr(task, n, None)
+                if fn_ is not None and getattr(fn_, "__name__", "") != dflt:
+                    t["sql_args"][n.lstrip("_")] = f"{getattr(fn_, '__module__', '')}.{getattr(fn_, '__qualname__', type(fn_).__name__)}"
         # constructor arguments that hold a function (response_check=, response_filter=, a SQL handler, ...): `args` leaves them out, so name them here
         # and the converter can refuse an operator whose behavior depends on one instead of silently dropping it
         t["callable_args"] = {n: f"{getattr(getattr(task, n), '__module__', '')}.{getattr(getattr(task, n), '__qualname__', type(getattr(task, n)).__name__)}"
