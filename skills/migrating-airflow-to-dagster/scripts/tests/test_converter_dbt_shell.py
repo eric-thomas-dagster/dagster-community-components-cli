@@ -2,7 +2,7 @@
 safely stay shell commands with the reason named (`dbt_shell.py`, `registry_map.dbt_shell_plan`, `convert_ir.dbt_step_call` / `af_dbt_command`).
 
 The parse tests need nothing installed. The run tests convert a DAG, load the project with dagster's own loader and run `dbt build` / `dbt run` against a real DuckDB project; they need dagster,
-dbt-core and dbt-duckdb (skipped otherwise), and the components run needs the registry package (EVAL_REGISTRY_206, see test_registry_resources.py)."""
+dbt-core and dbt-duckdb (skipped otherwise), and the components run needs the registry package (EVAL_REGISTRY_207, see test_registry_resources.py)."""
 import importlib
 import json
 import os
@@ -20,7 +20,7 @@ import dbt_shell as D  # noqa: E402
 import registry_map as RM  # noqa: E402
 from test_convert_ir import dag, task  # noqa: E402
 from test_provider_ops import op, ir_of  # noqa: E402
-from test_registry_resources import _convert, _load, _run, reg206  # noqa: E402,F401
+from test_registry_resources import _convert, _load, _run, reg207  # noqa: E402,F401
 
 
 def p(cmd, cwd=None):
@@ -199,7 +199,7 @@ def test_python_route_runs_dbt_through_the_resource_and_keeps_the_rest_shell(mon
     notes = [n for n in summary["notes"] if n.startswith("build:") or n.startswith("piped:")]
     assert "dbt_command_resource" in notes[0] and "DbtProjectComponent" in notes[0] and "PATH" in notes[0]
     assert "shell operator `|`" in notes[1] and "kept as written" in notes[1]
-    assert "dagster-community-components>=0.10.206" in summary["requirements"]
+    assert "dagster-community-components>=0.10.207" in summary["requirements"]
 
 
 def test_python_route_templated_values_go_through_the_converters_render():
@@ -213,7 +213,7 @@ def test_a_templated_project_directory_keeps_the_shell_with_the_reason():
     out, summary = C.convert_dag(dag([bash("t", "cd {{ params.d }} && dbt run")], kind="once"), "note", {})
     assert "run_shell(" in out and "af_dbt_command(" not in out
     assert any("templated" in n and "kept as written" in n for n in summary["notes"])
-    assert "dagster-community-components>=0.10.206" not in summary["requirements"]
+    assert "dagster-community-components>=0.10.207" not in summary["requirements"]
 
 
 @pytest.mark.parametrize("line,command", [("dbt deps --project-dir /p", "deps"), ("dbt ls --project-dir /p", "ls"), ("dbt list --project-dir /p", "ls"), ("dbt parse --project-dir /p", "parse"),
@@ -312,13 +312,13 @@ def test_python_route_failing_dbt_command_fails_the_asset_with_dbts_exit(dbt_env
     assert "dbt run failed" in str(res.get_step_failure_events()[0].event_specific_data.error)
 
 
-def test_components_route_runs_dbt_through_the_registered_resource_for_real(dbt_env, tmp_path, reg206):
+def test_components_route_runs_dbt_through_the_registered_resource_for_real(dbt_env, tmp_path, reg207):
     P = str(dbt_env)
     ir = ir_of(bash("build", f"cd {P} && dbt build --select tag:x --vars '{{a: 3}}'"), bash("run_y", f"dbt run --project-dir {P} --select tag:y", up=["build"]),
                bash("piped", f"cd {P} && dbt run --select tag:y | tail -n 1", up=["run_y"]), kind="once")
     rep = _convert(tmp_path, ir, "pkg_dbt_comp")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == ["DbtCommandResourceComponent"] and len(rep["registry_resources"]) == 1       # one project directory, one resource
-    assert "dagster-community-components>=0.10.206" in rep["requirements"]
+    assert "dagster-community-components>=0.10.207" in rep["requirements"]
     yml = (tmp_path / "pkg_dbt_comp" / "defs" / "registry_resources" / "defs.yaml").read_text()
     assert f'project_dir: "{P}"' in yml and "DbtCommandResourceComponent" in yml
     steps = (tmp_path / "pkg_dbt_comp" / "defs" / "d1_steps.py").read_text()
@@ -336,7 +336,7 @@ def test_components_route_keeps_a_templated_dbt_dag_on_python():
     assert "af_dbt_command(" in out                                         # the Python route carries the template (the component YAML has its own Jinja)
 
 
-def test_components_route_runs_dbt_deps_ls_and_parse_through_the_resource_for_real(dbt_env, tmp_path, reg206):
+def test_components_route_runs_dbt_deps_ls_and_parse_through_the_resource_for_real(dbt_env, tmp_path, reg207):
     """The three commands 0.10.206's `command` Literal added that the converter routes (0.10.194 had run, build, test, snapshot, seed, source): real dbt-core and dbt-duckdb."""
     P = str(dbt_env)
     ir = ir_of(bash("deps", f"cd {P} && dbt deps"), bash("parse", f"dbt parse --project-dir {P}", up=["deps"]), bash("ls", f"dbt list --project-dir {P} --select tag:x --output name", up=["parse"]),

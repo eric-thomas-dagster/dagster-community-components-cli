@@ -313,9 +313,9 @@ def test_ssh_operator_registry_route_runs_over_a_real_paramiko_connection(tmp_pa
     pytest.importorskip("dagster_community_components")
     import registry_map as RM  # noqa: F401
     from test_provider_ops import op, ir_of
-    from test_registry_resources import _convert, _load, _run, _reg206_pkg
-    if _reg206_pkg() is None:
-        pytest.skip("registry 0.10.206 is not installed")
+    from test_registry_resources import _convert, _load, _run, _reg207_pkg
+    if _reg207_pkg() is None:
+        pytest.skip("registry 0.10.207 is not installed")
     t = op("rm", "SSHOperator", args={"ssh_conn_id": "ssh_x", "command": "echo $A", "cmd_timeout": 60, "environment": {"A": "it's 1"}}, tf={"command": "echo $A"})
     _convert(tmp_path, ir_of(t), "pkg9_ssh")
     yml_path = tmp_path / "pkg9_ssh" / "defs" / "registry_resources" / "defs.yaml"
@@ -324,7 +324,7 @@ def test_ssh_operator_registry_route_runs_over_a_real_paramiko_connection(tmp_pa
     monkeypatch.setenv("SSH_X_HOST", "127.0.0.1")
     monkeypatch.setenv("SSH_X_USER", "etl")
     monkeypatch.setenv("SSH_X_KEY", ssh_server.key_path)
-    from test_registry_resources import reg206  # noqa: F401
+    from test_registry_resources import reg207  # noqa: F401
     _run(_load(tmp_path, "pkg9_ssh"))
     execs = [c for k, c in (s for s in ssh_server.seen if s[0] == "exec")]
     assert execs and execs[0] == "export A='it'\"'\"'s 1'; echo $A"          # the environment is quoted by the resource, the command is the DAG's
@@ -389,9 +389,9 @@ def test_slack_api_post_shim_posts_through_the_real_dagster_slack_resource_and_w
 def test_slack_api_post_registry_route_posts_through_the_real_slack_post_resource(tmp_path, monkeypatch, slack_web):
     pytest.importorskip("dagster_community_components")
     from test_provider_ops import op, ir_of
-    from test_registry_resources import _convert, _load, _run, _reg206_pkg, reg206  # noqa: F401
-    if _reg206_pkg() is None:
-        pytest.skip("registry 0.10.206 is not installed")
+    from test_registry_resources import _convert, _load, _run, _reg207_pkg, reg207  # noqa: F401
+    if _reg207_pkg() is None:
+        pytest.skip("registry 0.10.207 is not installed")
     a = {"slack_conn_id": "slk_api", "channel": "#data", "text": "hi", "username": "Airflow"}
     _convert(tmp_path, ir_of(op("s", "SlackAPIPostOperator", args=a, tf={"text": "hi", "channel": "#data"})), "pkg9_slka")
     monkeypatch.setenv("SLK_API_TOKEN", "xoxb-reg")
@@ -464,9 +464,9 @@ def test_databricks_shim_posts_and_waits_through_the_real_dagster_databricks_cli
 def test_databricks_registry_route_runs_through_the_real_workspace_client(tmp_path, monkeypatch, dbx_api):
     pytest.importorskip("dagster_community_components")
     from test_provider_ops import op, ir_of
-    from test_registry_resources import _convert, _load, _run, _reg206_pkg, reg206  # noqa: F401
-    if _reg206_pkg() is None:
-        pytest.skip("registry 0.10.206 is not installed")
+    from test_registry_resources import _convert, _load, _run, _reg207_pkg, reg207  # noqa: F401
+    if _reg207_pkg() is None:
+        pytest.skip("registry 0.10.207 is not installed")
     ops = [op("byname", "DatabricksRunNowOperator", args={"databricks_conn_id": "dbx", "job_name": "nightly", "json": {}, "job_parameters": {"d": "1"}, "jar_params": ["a"], "spark_submit_params": ["--x"]}),
            op("sub", "DatabricksSubmitRunOperator", up=["byname"], args={"databricks_conn_id": "dbx", "json": {"run_name": "adhoc", "tasks": [{"task_key": "t", "notebook_task": {"notebook_path": "/n"}}]}})]
     _convert(tmp_path, ir_of(*ops), "pkg9_dbx")
@@ -699,16 +699,16 @@ def test_task_docker_runs_through_pipes_docker_client_and_the_real_docker_py_cli
 
 def _reg_env():
     pytest.importorskip("dagster_community_components")
-    from test_registry_resources import _reg206_pkg
-    if _reg206_pkg() is None:
-        pytest.skip("registry 0.10.206 is not installed")
+    from test_registry_resources import _reg207_pkg
+    if _reg207_pkg() is None:
+        pytest.skip("registry 0.10.207 is not installed")
 
 
 def test_dataproc_arguments_are_real_dataproc_v1_messages_and_match_the_real_client_signatures(tmp_path, monkeypatch):
     dp = pytest.importorskip("google.cloud.dataproc_v1")
     _reg_env()
     from test_provider_ops import op, ir_of
-    from test_registry_resources import _convert, _load, _run, reg206  # noqa: F401
+    from test_registry_resources import _convert, _load, _run, reg207  # noqa: F401
     from test_registry_resources_194 import _mod
     cfg = {"master_config": {"num_instances": 1, "machine_type_uri": "n2-standard-8"}, "worker_config": {"num_instances": 3, "machine_type_uri": "n2-standard-4", "disk_config": {"boot_disk_size_gb": 100}},
            "software_config": {"image_version": "2.1", "properties": {"spark:a": "b"}}, "gce_cluster_config": {"zone_uri": "us-central1-a"}}
@@ -777,7 +777,7 @@ def test_pubsub_arguments_are_real_pubsub_v1_messages_and_match_the_real_client_
     from google.pubsub_v1 import types as pt
     _reg_env()
     from test_provider_ops import op, ir_of
-    from test_registry_resources import _convert, _load, _run, reg206  # noqa: F401
+    from test_registry_resources import _convert, _load, _run, reg207  # noqa: F401
     from test_registry_resources_194 import _mod
     base = {"project_id": "proj", "gcp_conn_id": "gcp_ps9"}
     ops = [op("t", "PubSubCreateTopicOperator", args={**base, "topic": "tp", "labels": {"a": "b"}, "fail_if_exists": False}),
@@ -899,7 +899,7 @@ def test_kubernetes_pod_operator_becomes_a_k8s_job_asset_that_the_real_loader_bu
     _reg_env()
     import yaml
     from test_provider_ops import op, ir_of, k8s as k8s_fx
-    from test_registry_resources import _convert, _load, _run, reg206  # noqa: F401
+    from test_registry_resources import _convert, _load, _run, reg207  # noqa: F401
     rep = _convert(tmp_path, ir_of(op("crunch", "KubernetesPodOperator", args=_kpo_args(), tf={})), "pkg9_kpo")["dags"]["d1"]
     assert rep["output"] == "components" and "dagster-k8s" in rep["requirements"]
     doc = _docs(tmp_path, "pkg9_kpo")[0]
@@ -935,7 +935,7 @@ def test_kubernetes_pod_operator_with_a_kubeconfig_and_context_passes_both_to_th
     _reg_env()
     import yaml
     from test_provider_ops import op, ir_of
-    from test_registry_resources import _convert, reg206  # noqa: F401
+    from test_registry_resources import _convert, reg207  # noqa: F401
     a = _kpo_args(in_cluster=False, config_file="/etc/kube/config", cluster_context="prod")
     rep = _convert(tmp_path, ir_of(op("crunch", "KubernetesPodOperator", args=a, tf={})), "pkg9_kpo2")["dags"]["d1"]
     at = _docs(tmp_path, "pkg9_kpo2")[0]["attributes"]
@@ -950,7 +950,7 @@ def test_kubernetes_pod_operator_keeps_the_shim_when_the_component_cannot_carry_
     pytest.importorskip("dagster_k8s")
     _reg_env()
     from test_provider_ops import op, ir_of
-    from test_registry_resources import _convert, reg206  # noqa: F401
+    from test_registry_resources import _convert, reg207  # noqa: F401
     tf = {"arguments": extra["arguments"]} if "arguments" in extra else {}
     rep = _convert(tmp_path, ir_of(op("crunch", "KubernetesPodOperator", args=_kpo_args(**extra), tf=tf)), "pkg9_kpofb")["dags"]["d1"]
     reason = [c["reason"] for c in rep["caveats"] if "k8s_job_asset not used for this task" in c["reason"]]
@@ -965,7 +965,7 @@ def test_docker_operator_becomes_a_docker_container_asset_with_entrypoint_and_co
     _reg_env()
     import yaml
     from test_provider_ops import op, ir_of
-    from test_registry_resources import _convert, _load, _run, reg206  # noqa: F401
+    from test_registry_resources import _convert, _load, _run, reg207  # noqa: F401
     a = {"image": "busybox:1", "command": "echo one two", "entrypoint": "sh -c", "environment": {"A": "1", "B": "two words"}, "network_mode": "bridge", "user": "nobody", "working_dir": "/tmp", "tty": False,
          "mem_limit": "256m", "shm_size": "64m", "hostname": "box", "cpus": 2.0, "privileged": False}
     rep = _convert(tmp_path, ir_of(op("run", "DockerOperator", args=a, tf={})), "pkg9_dock")["dags"]["d1"]
@@ -989,7 +989,7 @@ def test_docker_operator_becomes_a_docker_container_asset_with_entrypoint_and_co
 def test_docker_operator_keeps_the_shim_when_the_component_cannot_carry_an_argument_and_names_it(tmp_path, extra, why):
     _reg_env()
     from test_provider_ops import op, ir_of
-    from test_registry_resources import _convert, reg206  # noqa: F401
+    from test_registry_resources import _convert, reg207  # noqa: F401
     a = {"image": "busybox:1", "command": "echo hi", "environment": {"A": "1"}, **extra}
     rep = _convert(tmp_path, ir_of(op("run", "DockerOperator", args=a, tf={k: v for k, v in extra.items() if k == "command"})), "pkg9_dockfb")["dags"]["d1"]
     reason = [c["reason"] for c in rep["caveats"] if "docker_container_asset not used for this task" in c["reason"]]
@@ -1000,7 +1000,7 @@ def test_docker_operator_keeps_the_shim_when_the_component_cannot_carry_an_argum
 def test_a_templated_container_argument_keeps_the_python_route_where_the_shim_renders_it(tmp_path):
     _reg_env()
     from test_provider_ops import op, ir_of
-    from test_registry_resources import _convert, reg206  # noqa: F401
+    from test_registry_resources import _convert, reg207  # noqa: F401
     for i, (ty, args, tf) in enumerate([("KubernetesPodOperator", _kpo_args(arguments=["--day", "{{ ds }}"]), {"arguments": ["--day", "{{ ds }}"]}),
                                         ("DockerOperator", {"image": "busybox:1", "command": "echo {{ ds }}"}, {"command": "echo {{ ds }}"})]):
         sub = tmp_path / str(i)
@@ -1046,7 +1046,7 @@ def test_loader_safe_strings_survive_the_loaders_literal_eval_unchanged(value):
 def test_a_numeric_string_in_a_shell_tasks_env_reaches_the_component_as_a_string(tmp_path):
     _reg_env()
     from test_provider_ops import op, ir_of
-    from test_registry_resources import _convert, _load, _run, reg206  # noqa: F401
+    from test_registry_resources import _convert, _load, _run, reg207  # noqa: F401
     t = op("sh", "BashOperator", args={"bash_command": "echo $N", "env": {"N": "1", "W": "full"}}, tf={"bash_command": "echo $N", "env": {"N": "1", "W": "full"}})
     rep = _convert(tmp_path, ir_of(t), "pkg9_sh")["dags"]["d1"]
     assert rep["output"] == "components"

@@ -8,8 +8,11 @@ What is understood: `dbt <run|build|test|seed|snapshot|deps|ls|parse>` (`dbt lis
 `--project-dir`, `--profiles-dir` (also as `--flag=value`), and a leading `cd <dir> &&`. Any other flag (and the values after it) goes to `extra_args` verbatim.
 Jinja (`{{ ds }}`, `{{ var.value.x }}`, `{% ... %}`) is carried through as text: the caller renders it with the converter's own templating, so the value is the one Airflow rendered.
 Not parsed (the shell command stays): a pipe, `;`, `||`, `&`, a redirection, a second command after the dbt one, a shell variable or command substitution, a comment, several lines, a command that is not
-`dbt` itself, a dbt command outside the resource's list (`docs`, `run-operation`, `compile`, ...; the resource of 0.10.206 also has `compile`, `run-operation` and `docs generate`, which are not routed yet), a flag before the command, a repeated flag, and a project directory the command line does not
+`dbt` itself, a dbt command outside the resource's list (`docs`, `run-operation`, `compile`, ...; the resource of 0.10.206 and 0.10.207 also has `compile`, `run-operation` and `docs generate`, which are not routed yet), a flag before the command, a repeated flag, and a project directory the command line does not
 name with an absolute path (the resource's `project_dir` is required and fixed, and is passed as `--project-dir`).
+A relative `--profiles-dir` (or `--project-dir`) is resolved against the command's own directory (the `cd` directory, the operator's `cwd`, or the project directory) and written absolute. Registry 0.10.207's resource
+accepts a relative `profiles_dir` now (it was an error before), but resolves it against the Dagster PROCESS's working directory, not the directory the Airflow command ran in, so emitting `../prof` as given would point
+somewhere else for `cd /w/proj && dbt run --profiles-dir ../prof` (run with real dbt-duckdb: scripts/tests/test_converter_207.py). The resolution stays; only the "no directory named" case below keeps the shell command.
 """
 from __future__ import annotations
 
@@ -20,7 +23,7 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any
 
-COMMANDS = ("run", "build", "test", "seed", "snapshot", "deps", "ls", "parse")          # the resource's `command` Literal in 0.10.206 that is routed (`source` is `dbt source freshness`; 0.10.194 had only the first five)
+COMMANDS = ("run", "build", "test", "seed", "snapshot", "deps", "ls", "parse")          # the resource's `command` Literal (0.10.206 and 0.10.207) that is routed (`source` is `dbt source freshness`; 0.10.194 had only the first five)
 ALL_DBT = COMMANDS + ("source", "deps", "docs", "run-operation", "compile", "parse", "debug", "clean", "ls", "list", "retry", "show", "init", "clone")      # a line with one of these is a dbt command line
 DBT_LINE = re.compile(r"(^|[\s;&|(`'\"/])dbt\s+(?:-\S+\s+)*(?:" + "|".join(re.escape(c) for c in ALL_DBT) + r")\b")      # `dbt run`, `/usr/bin/dbt run`, `dbt --no-use-colors run`
 SELECT_FLAGS = {"--select", "-s", "--models", "--model", "-m"}

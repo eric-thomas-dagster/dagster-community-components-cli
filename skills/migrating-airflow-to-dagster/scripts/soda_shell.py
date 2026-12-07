@@ -1,0 +1,260 @@
+"""Parse a simple `soda scan ...` shell command line into the fields of the registry `soda_check` component (`SodaCheckComponent`, 0.10.207), and decide from the checks files whether the component reports
+the scan the way the command did.
+
+    parse(command, cwd)           ->  SodaCall    the line is one `soda scan` (optionally after `cd <dir> &&`) the component can run
+                                      None        the line is not a soda scan at all
+                                      raises Unparsed   it is a soda scan, but not one that can be parsed safely: the message is the reason, and the caller keeps the shell command
+    inspect_checks(call, roots)   ->  (files read, None)  or  (files read, reason)     the checks files are read at conversion time; a reason keeps the shell command
+
+What is understood: `soda scan -d <data source> -c <configuration> [-v NAME=value ...] [-V] <checks file or directory> ...` (also `--flag=value`), and a leading `cd <dir> &&` (or the operator's `cwd`), which becomes the
+component's `working_directory` (it resolves relative paths inside the configuration and the checks files the way the shell's `cd` did). Jinja is NOT carried: the component's settings are fixed when the code location loads,
+so a templated value keeps the shell command.
+Not parsed (the shell command stays): a pipe, `;`, `||`, `&`, a redirection, a second command after the scan, a shell variable or command substitution, a comment, several lines, a command that is not `soda scan`
+itself, a missing `-c` (the default is `~/.soda/configuration.yml` of whoever runs it), more than one `-c`, `-s` (scan definition), `-t` (data timestamp), `-srf` (results file), `-T` (check templates), a relative
+path with no directory the command names (Airflow runs a command in a temporary directory), `~`, a repeated `-d`, and a `-v` without `=`.
+
+The checks files are read because the component enumerates the checks from them and reports ONLY the checks it enumerated (verified by run on 0.10.207): a check it does not list, or a result it cannot match, is silently
+missing or reported as `no result returned by Soda scan` (a failure the scan did not have). The shell command stays when a file cannot be found, does not parse, has a top-level block that is not a plain
+`checks for <dataset>:`, has a check type that was not verified with the component, has an attribute other than `name` (`warn:`, `fail:`, `attributes:`), repeats a check (the same text twice), or sits in a directory with nested directories (`soda scan` scans
+directories recursively; the component expands one level).
+"""
+from __future__ import annotations
+
+import posixpath
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import dbt_shell as DBT
+
+SODA_LINE = re.compile(r"(^|[\s;&|(`'\"/])soda\s+scan\b")
+VALUE_FLAGS = {"-d": "data_source", "--data-source": "data_source", "-c": "configuration", "--configuration": "configuration"}
+UNSUPPORTED_FLAGS = {"-s": "`-s` (scan definition name, used with Soda Cloud)", "--scan-definition": "`-s` (scan definition name, used with Soda Cloud)",
+                     "-t": "`-t` (data timestamp)", "--data-timestamp": "`-t` (data timestamp)",
+                     "-srf": "`-srf` (a scan results file the rest of the DAG may read)", "--scan-results-file": "`-srf` (a scan results file the rest of the DAG may read)",
+                     "-T": "`-T` (check templates)", "--template-path": "`-T` (check templates)"}
+# Check types run through the component (0.10.207, soda-core 3.5.6, DuckDB) and reported with their real outcome: the metric at the start of the check string.
+VERIFIED_METRICS = ("row_count", "missing_count", "missing_percent", "duplicate_count", "duplicate_percent", "avg", "min", "max", "sum")
+_METRIC = re.compile(r"^(" + "|".join(VERIFIED_METRICS) + r")\b")
+_HEADER = re.compile(r"^checks\s+for\s+(\S+)\s*$", re.IGNORECASE)             # the component's own pattern (a `checks for orders [daily]:` filter, or `for each`, is not enumerated)
+SODA_OPEN_GAP = ("`warn:` thresholds and schema-type checks report `no result returned by Soda scan` (a failure the scan did not have) in the registry `soda_check` of 0.10.207 (open: reference/component-wishlist-open.md)")
+
+
+class Unparsed(Exception):
+    """A soda scan command line that is not parsed: the message is the precise reason."""
+
+
+@dataclass
+class SodaCall:
+    data_source: str
+    configuration: str                               # as written (absolute, or relative to working_directory)
+    paths: list[str]                                 # checks files or directories, as written
+    variables: dict[str, str] = field(default_factory=dict)
+    working_directory: str | None = None             # absolute: `cd <dir> &&` or the operator's cwd
+    verbose: bool = False                            # `-V`: only changes the console log, so it is dropped
+
+
+def parse(command: str, cwd: str | None = None) -> SodaCall | None:
+    """See the module docstring. `cwd` is the operator's own `cwd` (a plain text, or None)."""
+    line = command.strip()
+    if not SODA_LINE.search(line):
+        return None
+    if "\n" in line:
+        raise Unparsed("the command is several lines (a script, not one soda scan)")
+    if "$" in line or "`" in line:
+        raise Unparsed("the command uses a shell variable or command substitution (`$` or a backtick), which is only known when the shell runs")
+    if "#" in DBT._JINJA.sub("", line):
+        raise Unparsed("the command contains a `#` (a shell comment)")
+    toks = DBT._tokens(line)
+    bad = [t for t in toks if t in DBT._OPS and t != "&&"]
+    if bad:
+        raise Unparsed(f"the command uses the shell operator `{bad[0]}`" + (" (a pipe or redirection)" if bad[0] in {"|", ">", ">>", "<", "|&"} else ""))
+    segs: list[list[str]] = [[]]
+    for t in toks:
+        if t == "&&":
+            segs.append([])
+        else:
+            segs[-1].append(t)
+    if any(not s for s in segs):
+        raise Unparsed("an empty command around `&&`")
+    if cwd is not None and (DBT.has_jinja(cwd) or not posixpath.isabs(cwd)):
+        raise Unparsed(f"the operator's cwd {cwd!r} is " + ("templated" if DBT.has_jinja(cwd) else "relative"))
+    workdir = cwd
+    if len(segs) > 2:
+        raise Unparsed(f"{len(segs)} commands are chained with `&&` ({' && '.join(s[0] for s in segs)}); only `cd <dir> && soda scan ...` is parsed")
+    if len(segs) == 2:
+        cd, segs = segs[0], segs[1:]
+        if cd[0] != "cd" or len(cd) != 2 or cd[1].startswith("-"):
+            raise Unparsed(f"another command is chained before soda (`{' '.join(cd)[:60]}`); only `cd <dir> &&` may come first")
+        workdir = _absolute(cd[1], cwd, "the `cd` directory")
+    w = segs[0]
+    if w[0] != "soda" or w[1:2] != ["scan"]:
+        raise Unparsed(f"the command is `{' '.join(w[:2])}`, not `soda scan` itself (a wrapper, an environment assignment or a path to the binary)")
+    rest = w[2:]
+    got: dict[str, Any] = {}
+    variables: dict[str, str] = {}
+    paths: list[str] = []
+    verbose = False
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        name, eq, inline = tok.partition("=") if tok.startswith("--") else (tok, "", "")
+        i += 1
+        if name in VALUE_FLAGS or name in ("-v", "--variable"):
+            if eq:
+                val = inline
+            elif i < len(rest):
+                val, i = rest[i], i + 1
+            else:
+                raise Unparsed(f"the flag `{name}` has no value")
+            if name in ("-v", "--variable"):
+                k, sep, v = val.partition("=")
+                if not sep or not k:
+                    raise Unparsed(f"`-v {val}` is not NAME=value")
+                if k in variables:
+                    raise Unparsed(f"the variable `{k}` is given twice")
+                variables[k] = v
+                continue
+            key = VALUE_FLAGS[name]
+            if key in got:
+                raise Unparsed(f"the flag `{name}` is given twice" + (" (soda accepts several `-c`; the component takes one configuration file)" if key == "configuration" else ""))
+            got[key] = val
+        elif name in ("-V", "--verbose") and not eq:
+            verbose = True
+        elif name in UNSUPPORTED_FLAGS:
+            raise Unparsed(f"{UNSUPPORTED_FLAGS[name]} has no field in the component")
+        elif tok.startswith("-") and tok != "-":
+            raise Unparsed(f"the flag `{name}` is not understood")
+        else:
+            paths.append(tok)
+    if "data_source" not in got:
+        raise Unparsed("no `-d <data source>`")
+    if "configuration" not in got:
+        raise Unparsed("no `-c <configuration>`: soda then reads `~/.soda/configuration.yml` of whoever runs the command, a file the converter cannot see")
+    if not paths:
+        raise Unparsed("no checks file or directory is named")
+    everything = [got["data_source"], got["configuration"], *paths, *variables.keys(), *variables.values(), *([workdir] if workdir else [])]
+    for s in everything:
+        if DBT.has_jinja(s):
+            raise Unparsed(f"a value is templated ({s!r}); the component's settings are fixed when the code location loads, not rendered per run")
+    for p in [got["configuration"], *paths]:
+        if p.startswith("~"):
+            raise Unparsed(f"the path {p!r} starts with `~`, which the shell expands to the home directory of the user running the command")
+        if not posixpath.isabs(p) and workdir is None:
+            raise Unparsed(f"the path {p!r} is relative and the command names no directory (no `cd`, no operator `cwd`; Airflow runs a command in a temporary directory)")
+    return SodaCall(got["data_source"], got["configuration"], paths, variables, workdir, verbose)
+
+
+def _absolute(path: str, base: str | None, what: str) -> str:
+    if DBT.has_jinja(path):
+        raise Unparsed(f"{what} is templated ({path!r})")
+    if path.startswith("~"):
+        raise Unparsed(f"{what} {path!r} starts with `~`, which the shell expands to the home directory of the user running the command")
+    if posixpath.isabs(path):
+        return posixpath.normpath(path)
+    if base is None:
+        raise Unparsed(f"{what} {path!r} is relative and the command line names no absolute directory to resolve it against")
+    return posixpath.normpath(posixpath.join(base, path))
+
+
+def explain(command: str, cwd: str | None = None) -> tuple[SodaCall | None, str | None]:
+    """(call, None) when the line is parsed, (None, reason) when it is a soda scan that is not, (None, None) when it is not soda."""
+    try:
+        return parse(command, cwd), None
+    except Unparsed as e:
+        return None, str(e)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------
+# the checks files
+# ---------------------------------------------------------------------------------------------------------------------------------------------------
+def locate(path: str, workdir: str | None, roots: list[Path]) -> Path | None:
+    """The file or directory a path of the command names, on the machine the converter runs on: the path itself (relative ones from the working directory), else the same path with its leading
+    folders dropped one at a time under the folders Airflow keeps the DAG file in (`/opt/airflow/dags/soda/checks.yml` is found as `<repo>/dags/soda/checks.yml` or `<repo>/soda/checks.yml`)."""
+    full = Path(path) if posixpath.isabs(path) else Path(workdir or "/") / path
+    if full.exists():
+        return full
+    parts = [p for p in full.parts if p != "/"]
+    for k in range(1, len(parts)):
+        sub = Path(*parts[k:])
+        for r in roots:
+            if (r / sub).exists():
+                return r / sub
+    return None
+
+
+def _check_problem(check: str) -> str | None:
+    c = check.strip()
+    if re.match(r"^(warn|schema)\b", c):
+        return f"the check `{c[:60]}` is a `warn:` or schema check: " + SODA_OPEN_GAP
+    if not _METRIC.match(c):
+        return f"the check `{c[:60]}` is not of a type verified with the component ({', '.join(VERIFIED_METRICS)})"
+    return None
+
+
+def _file_problem(f: Path, seen: set[str], variables: dict[str, str]) -> str | None:
+    try:
+        import yaml
+        data = yaml.safe_load(f.read_text())
+    except Exception as e:                                         # noqa: BLE001
+        return f"{f.name} does not read as YAML ({str(e).splitlines()[0][:80]})"
+    if not isinstance(data, dict) or not data:
+        return f"{f.name} is empty or not a mapping of `checks for <dataset>:` blocks"
+    for header, items in data.items():
+        if not isinstance(header, str) or not _HEADER.match(header.strip()):
+            return (f"{f.name} has the top-level block `{header}`, which is not a plain `checks for <dataset>:` (the component enumerates only those; a filter, `for each`, `variables:` or "
+                    "automated-monitoring block would run in the scan and not be reported)")
+        if not isinstance(items, list) or not items:
+            return f"{f.name}: the block `{header}` has no list of checks"
+        for item in items:
+            if isinstance(item, str):
+                bad = _check_problem(item)
+            elif isinstance(item, dict) and len(item) == 1 and isinstance(next(iter(item)), str):
+                check, attrs = next(iter(item.items()))
+                bad = _check_problem(check)
+                if bad is None and attrs is not None:
+                    extra = sorted(set(attrs) - {"name"}) if isinstance(attrs, dict) else ["<not a mapping>"]
+                    if extra:
+                        bad = (f"the check `{check[:50]}` has the attribute(s) {extra}" + (": " + SODA_OPEN_GAP if "warn" in extra else ": a check with a `fail:` threshold is reported `no result returned by Soda scan` even when it passes (verified by run)" if "fail" in extra else " (only `name:` was verified with the component)"))
+                    elif not isinstance(attrs.get("name"), str):
+                        bad = f"the check `{check[:50]}` has a `name:` that is not text"
+            else:
+                bad = "a check is not a text or a single check with attributes"
+            if bad:
+                return f"{f.name}: {bad}"
+            check, attrs = (item, None) if isinstance(item, str) else next(iter(item.items()))
+            key = (attrs or {}).get("name") or check.strip()               # the component matches a result to its check by the explicit name, else by the check text (variables substituted)
+            for k_, v_ in variables.items():
+                key = key.replace("${" + k_ + "}", v_)
+            if key in seen:
+                return (f"{f.name}: the check `{key[:60]}` appears more than once (also in an earlier block or file, of any dataset): the component matches results by that text alone, so one of the two is reported as "
+                        "`no result returned by Soda scan` (a failure the scan did not have; verified by run)")
+            seen.add(key)
+    return None
+
+
+def inspect_checks(call: SodaCall, roots: list[Path]) -> tuple[list[str], str | None]:
+    """(the files read, None) when every file is one the component reports faithfully, else (the files read, the reason the shell command stays)."""
+    read: list[str] = []
+    seen: set[str] = set()
+    for p in call.paths:
+        loc = locate(p, call.working_directory, roots)
+        if loc is None:
+            return read, (f"the checks path {p!r} was not found on this machine (next to the DAG file or in a folder above it), so it could not be checked for `warn:` thresholds, schema checks, check types and "
+                          "attributes the component reports wrongly or not at all (convert from a checkout that has the checks files)")
+        if loc.is_dir():
+            files = sorted(f for f in loc.rglob("*") if f.is_file() and f.suffix in (".yml", ".yaml"))
+            if any(f.parent != loc for f in files):
+                return read, (f"the checks directory {p!r} has nested directories with SodaCL files: `soda scan` scans a directory recursively, the component expands one level "
+                              "and would not run (or report) the checks below it")
+            if not files:
+                return read, f"the checks directory {p!r} holds no .yml or .yaml file"
+        else:
+            files = [loc]
+        for f in files:
+            read.append(str(f))
+            bad = _file_problem(f, seen, call.variables)
+            if bad:
+                return read, bad
+    return read, None

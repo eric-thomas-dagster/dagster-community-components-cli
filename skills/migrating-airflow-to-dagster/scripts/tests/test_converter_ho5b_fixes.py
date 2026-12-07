@@ -6,7 +6,7 @@
   template names, `skip_if`): the runtime's shim classes run it, `get_db_hook()` is the registry's `sql_url_resource` class; compared on SQLite (the only SQL server available here);
 * the amazon `SecretsManagerBackend` (akshaykumarsalunke `secret_test`): a shim over dagster-aws's `SecretsManagerResource`; both sides talk to one moto server (the `moto` venv, not modified).
 
-Needs the Airflow 2 interpreter (and, for the SQL and secrets tests, the registry 0.10.206 package on EVAL_REGISTRY_206 / PYTHONPATH and moto_server), skipped otherwise.
+Needs the Airflow 2 interpreter (and, for the SQL and secrets tests, the registry 0.10.207 package on EVAL_REGISTRY_207 / PYTHONPATH and moto_server), skipped otherwise.
 """
 import json
 import os
@@ -171,13 +171,13 @@ SQL_DAG = '''
 
 
 def _need_registry():
-    from test_registry_resources import _reg206_pkg
-    if _reg206_pkg() is None:
-        pytest.skip("registry 0.10.206 is not installed (set EVAL_REGISTRY_206)")
+    from test_registry_resources import _reg207_pkg
+    if _reg207_pkg() is None:
+        pytest.skip("registry 0.10.207 is not installed (set EVAL_REGISTRY_207)")
     try:
         import dagster_community_components.resources.sql_url_resource.component  # noqa: F401
     except ImportError:
-        pytest.skip("dagster_community_components 0.10.206 is not importable (put it on PYTHONPATH, as the other registry tests do)")
+        pytest.skip("dagster_community_components 0.10.207 is not importable (put it on PYTHONPATH, as the other registry tests do)")
 
 
 def test_user_operator_on_the_sql_base_classes_runs_on_the_registry_sql_resource_like_airflow(tmp_path, monkeypatch):

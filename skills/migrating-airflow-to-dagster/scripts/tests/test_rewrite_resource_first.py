@@ -172,10 +172,10 @@ def test_conditional_asset_0_10_194_decision_assets_run_on_dagster():
 
 
 def test_conditional_asset_0_10_206_default_decision_key_names_the_branches_and_two_instances_no_longer_collide():
-    """What changed from 0.10.194 (the pattern notes still describe 0.10.194): run the same probe with a 0.10.206 interpreter (EVAL_REGISTRY206_PYTHON, default `venvs/reg206`)."""
-    cand = os.environ.get("EVAL_REGISTRY206_PYTHON") or str(Path.home() / "airflow-eval-scratch" / "venvs" / "reg206" / "bin" / "python")
+    """What changed from 0.10.194 (the pattern notes still describe 0.10.194): run the same probe with a 0.10.207 interpreter (the change came in 0.10.206) (EVAL_REGISTRY207_PYTHON, default `venvs/reg207`)."""
+    cand = os.environ.get("EVAL_REGISTRY207_PYTHON") or str(Path.home() / "airflow-eval-scratch" / "venvs" / "reg207" / "bin" / "python")
     if not Path(cand).exists():
-        pytest.skip("no interpreter with dagster-community-components 0.10.206 (set EVAL_REGISTRY206_PYTHON)")
+        pytest.skip("no interpreter with dagster-community-components 0.10.207 (set EVAL_REGISTRY207_PYTHON)")
     r = subprocess.run([cand, str(HERE / "registry_conditional_asset_probe.py")], capture_output=True, text=True, cwd=str(HERE.parent), timeout=300,
                        env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})
     assert r.returncode == 0, r.stderr[-1500:]

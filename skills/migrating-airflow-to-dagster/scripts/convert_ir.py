@@ -55,6 +55,7 @@ import pattern_emit as PE
 import provider_ops as P
 import provider_ops_more
 import dbt_shell as DBT
+import soda_shell as SODA
 import registry_map as RM
 
 provider_ops_more.register()          # more provider operators: Slack API, S3 key sensor, GCS, SSH, Docker, Lambda, BigQuery query jobs, Spark submit
@@ -808,10 +809,16 @@ def local_modules(mods: set[str], files: Any) -> set[str]:
 
 
 SHELL_TOOL_NOTES = [
-    (r"\bsoda\s+scan\b", "runs `soda scan` as a shell command, kept as written (the command's exit code, `-v` variables, a directory of checks and a configuration path relative to the working directory all behave as before; soda-core and its data-source package must be installed in the code location). "
-     "The Dagster-native forms, `dagster-soda` `SodaScanComponent` and the registry `SodaCheckComponent`, were run against soda-core 3.5.6 (the line that has `soda scan`) and report every check as failed (they read results through attributes of an object where soda-core 3 returns a dict, or call a method it does not have), so they are not used; see reference/component-wishlist-open.md"),
+    (r"\bsoda\s+scan\b", "{soda}"),
     (DBT.DBT_LINE.pattern, "{dbt}"),
 ]
+SODA_SHELL_NOTE = ("runs `soda scan` as a shell command, kept as written: {why}. The command's exit code, `-v` variables, a directory of checks and a configuration path relative to the working directory all behave as before; soda-core and its "
+                   "data-source package must be installed in the code location. `--output components` runs a `soda scan -d <source> -c <configuration> [-v NAME=value] <checks>` as the registry `SodaCheckComponent` when the checks files "
+                   "(read at conversion time) hold only plain `checks for <dataset>:` blocks of verified check types with at most a `name:`; open registry gap: " + SODA.SODA_OPEN_GAP)
+SODA_PY_NOTE = ("runs `soda scan` as a shell command, kept as written in this output (the Python route has no place for an asset check). The line is one the registry `SodaCheckComponent` runs (checks files read: {files}): "
+                "`--output components` converts it to blocking asset checks, one per SodaCL check, on a gate asset. Open registry gap kept in mind: " + SODA.SODA_OPEN_GAP)
+SODA_COMPONENT_NOTE = ("runs `soda scan` through the registry component `soda_check` (SodaCheckComponent, `blocking: true`): one asset check per SodaCL check on the asset key `{key}` (derived from the DAG and task id; the checks files read at conversion: {files}). "
+                       "A failed or errored check fails the run and keeps the assets after it from running, as soda's exit code 2 or 3 failed the task. Open registry gap kept in mind: " + SODA.SODA_OPEN_GAP)
 DBT_RESOURCE_NOTE = ("runs `dbt {cmd}` through the registry resource `dbt_command_resource` (`DbtCommandResource.run`: command, select, exclude, full_refresh, target, vars, extra_args and the project directory parsed from the command line; "
                      "it raises on a non-zero exit as the shell command did, and the step returns dbt's last stdout line as the BashOperator's XCom). `dbt` must be on PATH in the code location, with its adapter. "
                      "For per-model assets, lineage and tests as asset checks use `DbtProjectComponent` (what the converter writes for Cosmos `DbtDag` / `DbtTaskGroup`)")
@@ -1768,6 +1775,10 @@ def _loader_safe(v: Any) -> Any:
     return v
 
 
+def soda_done_notes(done: dict[str, str]) -> list[str]:
+    return [f"{tid_}: {n_}" for tid_, n_ in done.items()]
+
+
 def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> tuple[dict[str, str], dict[str, Any]] | None:
     """The DAG as registry components, or None when some part of it has no component form (the caller then keeps the generated Python).
 
@@ -1809,6 +1820,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
     step_reqs: set[str] = set()
     step_resources: set[str] = set()
     step_conns: dict[str, str] = {}
+    soda_done: dict[str, str] = {}                                  # task id -> the note of a `soda scan` that became SodaCheckComponent
     uses_os = False
 
     def doc(typ: str, attrs: dict[str, Any]) -> None:
@@ -1833,7 +1845,19 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
             except RM.NoPlan as e:
                 container_why = str(e)
         dbt_plan = RM.dbt_shell_plan(t, lambda v: expr(v, {}, None))[0] if ty == "BashOperator" else None     # `dbt <command> ...` in a shell command: dbt_command_resource inside a step (a line that is not parsed stays the shell component)
-        if ty == "BashOperator" and dbt_plan is None:
+        soda_plan, soda_why, soda_read, soda_reqs = RM.soda_shell_plan(t, aname[tid], _local_roots(dag.get("file") or [])) if ty == "BashOperator" and dbt_plan is None else (None, None, [], [])
+        if soda_plan is not None:                                  # `soda scan ...`: the registry SodaCheckComponent (blocking asset checks) on a gate asset
+            if not _plain(soda_plan):
+                return None
+            doc("SodaCheckComponent", soda_plan)
+            step_fns.append(f"@dg.asset(key=dg.AssetKey({aname[tid]!r}), group_name={name!r}, deps=[{', '.join(f'dg.AssetKey({u!r})' for u in ups)}], kinds={{'soda'}}, "
+                            f"description={('Gate asset of the Airflow task ' + tid + ' (soda scan): it has no data product of its own; the SodaCheckComponent checks of the same key are blocking, so the assets after it run only when they pass.')!r})\n"
+                            f"def {safe(aname[tid])}(context: dg.AssetExecutionContext):\n    return None\n")
+            step_reqs.update(soda_reqs)
+            soda_done[tid] = SODA_COMPONENT_NOTE.format(key=aname[tid], files=", ".join(Path(f_).name for f_ in soda_read))
+            step_caveats.append({"task": tid, "kind": "degraded", "reason": "registry component soda_check: " + RM.SODA_CAV.format(key=aname[tid])})
+            step_caveats.append({"task": tid, "kind": "degraded", "reason": "registry component soda_check was run with real soda-core 3.5.6 on DuckDB, and the same DAG on real Airflow 2.10, not against your warehouse: check it against yours"})
+        elif ty == "BashOperator" and dbt_plan is None:
             cmd = (t.get("template_files") or {}).get("bash_command") or tf.get("bash_command")
             env, cwd = tf.get("env"), tf.get("cwd")
             if not isinstance(cmd, str) or not _plain([cmd, env, cwd]) or (env is not None and not isinstance(env, dict)):
@@ -1969,7 +1993,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
                  "external": [], "resources": sorted(step_resources), "provider_connections": step_conns, "requirements": sorted(reqs),
                  "resource_types": sorted({typ_ for typ_, _ in reg_res.values()}), "registry_resources": sorted(reg_res),
                  "registry_resource_env": {k_: sorted(v_) for k_, v_ in sorted(reg_env.items()) if v_},
-                 "notes": [*summary.get("notes", []), "registry components: asset keys are `<dag>__<task>`, single-part; shell, Python, container and wait tasks are asset components (retries and timeouts are component settings); "
+                 "notes": [*[n_ for n_ in summary.get("notes", []) if not any(n_.startswith(f"{tid_}: runs `soda scan`") for tid_ in soda_done)], *soda_done_notes(soda_done), "registry components: asset keys are `<dag>__<task>`, single-part; shell, Python, container and wait tasks are asset components (retries and timeouts are component settings); "
                  "service-calling tasks are assets in defs/<dag>_steps.py that call a resource in plain Python" + ("; the DAG has no schedule so no job is defined" if not summary.get("schedule") else "")]}
     return files, overrides
 
@@ -3737,6 +3761,15 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                         notes.append(f"{tid_}: " + DBT_RESOURCE_NOTE.format(cmd="source freshness" if call_.command == "source" else call_.command))
                     else:
                         notes.append(f"{tid_}: " + DBT_SHELL_NOTE.format(why=why_ or ("only the literal command line of a BashOperator is parsed (a mapped task, `@task.bash`, or dbt run from Python code stays a command)" if call_ is None else "the project or profiles directory is templated")))
+                elif msg_ == "{soda}":                               # a BashOperator's `soda scan` line (soda_shell.py): the component of `--output components`, or the precise reason it stays a command
+                    call_, why_ = RM.soda_shell_call(t_)
+                    read_: list[str] = []
+                    if call_ is not None:
+                        read_, why_ = SODA.inspect_checks(call_, _local_roots(dag.get("file") or []))
+                    if call_ is not None and why_ is None:
+                        notes.append(f"{tid_}: " + SODA_PY_NOTE.format(files=", ".join(Path(f_).name for f_ in read_)))
+                    else:
+                        notes.append(f"{tid_}: " + SODA_SHELL_NOTE.format(why=why_ or "only the literal command line of a BashOperator is parsed (a mapped task, `@task.bash`, or soda run from Python code stays a command)"))
                 else:
                     notes.append(f"{tid_}: {msg_}")
     if shims_used & {"Connection", "BaseHook"}:
@@ -6249,7 +6282,7 @@ def return_single_query_results(sql, return_last, split_statements):
 
 class _SqlHook:
     """What `BaseSQLOperator.get_db_hook()` returns (a DbApiHook's `run`, `get_records`, `get_first`, `get_pandas_df`, `insert_rows`, `get_conn`, `descriptions`) on the registry's `sql_url_resource`
-    class (`SQLUrlResource`, dagster-community-components 0.10.206): the connection `<CONN_ID>_URL` (a SQLAlchemy URL, the airflow connection's value is not copied) is the resource's `connection_url`, its
+    class (`SQLUrlResource`, dagster-community-components 0.10.207): the connection `<CONN_ID>_URL` (a SQLAlchemy URL, the airflow connection's value is not copied) is the resource's `connection_url`, its
     engine opens the DBAPI connection, and the helper methods are the resource's own. `run` executes on the DBAPI cursor like DbApiHook.run (the driver's own parameter style, the handler gets the cursor,
     DDL gives None, one commit at the end or one per statement with autocommit) because the resource's `run` / `execute` return rows only: they cannot tell a statement that returns no rows from a SELECT that
     returns none, and they bind `:name` parameters, not the driver's. `conn_type` is the URL's dialect (`mysql`, `postgresql`, `sqlite`, ...: any SQLAlchemy dialect whose driver is installed)."""
@@ -6268,7 +6301,7 @@ class _SqlHook:
             try:
                 from dagster_community_components.resources.sql_url_resource.component import SQLUrlResource
             except ImportError as e:
-                raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.206' (and the driver of the connection's dialect)") from e
+                raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.207' (and the driver of the connection's dialect)") from e
             url = _need_env(_envname(self.conn_id) + "_URL", f"SQL connection {self.conn_id}")
             if self.database:
                 from sqlalchemy.engine import make_url

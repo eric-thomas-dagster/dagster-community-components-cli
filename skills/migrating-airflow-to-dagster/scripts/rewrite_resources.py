@@ -85,7 +85,7 @@ FAMILIES: dict[str, dict[str, Any]] = {
                    config="S3: `region_name`, `profile_name`, `aws_*_env_var`, `endpoint_url`; GCS: `credentials_env_var` (all optional)",
                    gap="no GCS OBJECT resource (upload/download/list/delete/exists stay on `dagster-gcp` `GCSResource`)"),
     "dbt_command": dict(label="dbt command (per-task operators)", ops=r"^Dbt(Run|Build|Test|Seed|Snapshot|Source|Ls)\w*Operator$", hook=r"$^", resource="dbt_command_resource",
-                        call="`run(command='run'|'build'|'test'|'snapshot'|'seed'|'source', select, exclude, full_refresh, target, vars, extra_args, cwd, env_vars, timeout_seconds, dry_run) -> dict` (counts from `run_results.json`; raises `dg.Failure` on non-zero exit)",
+                        call="`run(command='run'|'build'|'test'|'snapshot'|'seed'|'source'|'deps'|'ls'|'parse'|'compile'|'run-operation'|'docs generate', select, exclude, full_refresh, target, vars, extra_args, cwd, env_vars, timeout_seconds, dry_run) -> dict` (counts from `run_results.json` for run, build, test, snapshot and seed only: the other commands return none, not a stale count; raises `dg.Failure` on non-zero exit)",
                         config="`project_dir` (required), `profiles_dir`; `dbt` on PATH",
                         gap="not a dbt asset graph (use `DbtProjectComponent` for models as assets); a Cosmos `profile_mapping` has no registry counterpart"),
     "dbt_cloud": dict(label="dbt Cloud", ops=r"^DbtCloud\w*Operator$", hook=r"\bDbtCloudHook\b", resource="dbt_cloud_resource` + `dbt_cloud_trigger_job",
