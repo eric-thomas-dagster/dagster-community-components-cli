@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -571,6 +572,23 @@ def test_cli_add_yes_skips_prompt_without_stdin(tmp_path: Path):
     assert (tmp_path / "component.py").exists()
 
 
+_POSTGRES_AS_PACKAGE_MANIFEST = {
+    "version": "1.0.0",
+    "components": [
+        {
+            "id": "postgres_resource",
+            "name": "PostgreSQL Resource",
+            "category": "resource",
+            "description": "Connect to PostgreSQL.",
+            "component_url": "https://raw.example.com/resources/postgres_resource/component.py",
+            "schema_url": "https://raw.example.com/resources/postgres_resource/schema.json",
+            "component_type": "dagster_component_templates.PostgresResourceComponent",
+            "readme_url": "https://raw.example.com/resources/postgres_resource/README.md",
+        }
+    ],
+}
+
+
 def test_cli_add_as_package_writes_stub(tmp_path: Path):
     """--as-package should write a stub defs.yaml with the dotted type, no file copy."""
     runner = CliRunner()
@@ -578,24 +596,18 @@ def test_cli_add_as_package_writes_stub(tmp_path: Path):
         "dagster_component_cli.cli.importlib"
     ) as mock_importlib, patch(
         "dagster_component_cli.cli.find_project_root"
-    ) as mock_root:
-        MockReg.return_value = _registry_with({
-            "version": "1.0.0",
-            "components": [
-                {
-                    "id": "postgres_resource",
-                    "name": "PostgreSQL Resource",
-                    "category": "resource",
-                    "description": "Connect to PostgreSQL.",
-                    "component_url": "https://raw.example.com/resources/postgres_resource/component.py",
-                    "schema_url": "https://raw.example.com/resources/postgres_resource/schema.json",
-                    "component_type": "dagster_component_templates.PostgresResourceComponent",
-                }
-            ],
-        })
+    ) as mock_root, patch(
+        "dagster_component_cli.cli.fetch_file"
+    ) as mock_fetch_file:
+        MockReg.return_value = _registry_with(_POSTGRES_AS_PACKAGE_MANIFEST)
         # Pretend the package IS installed so we skip pip install
         mock_importlib.import_module.return_value = object()
         mock_root.return_value = tmp_path
+        # schema.json: asset_name IS required for this component, so the
+        # legacy placeholder behavior still applies to it specifically.
+        mock_fetch_file.return_value = json.dumps(
+            {"attributes": {"asset_name": {"type": "string", "required": True}}}
+        ).encode()
         result = runner.invoke(
             main,
             ["add", "postgres_resource", "--as-package", "--auto-install"],
@@ -608,6 +620,8 @@ def test_cli_add_as_package_writes_stub(tmp_path: Path):
     assert "dagster_community_components.PostgresResourceComponent" in text
     # Schema header for autocomplete
     assert "yaml-language-server" in text
+    # asset_name IS required per the (mocked) schema, so it's stubbed in.
+    assert "asset_name: postgres_resource" in text
     # NO files were copied — only the stub yaml + marker should exist
     assert (stub.parent / ".dg-community.json").exists()
     assert not (stub.parent / "component.py").exists()
@@ -620,31 +634,147 @@ def test_cli_add_as_package_marker_records_mode(tmp_path: Path):
         "dagster_component_cli.cli.importlib"
     ) as mock_importlib, patch(
         "dagster_component_cli.cli.find_project_root"
-    ) as mock_root:
-        MockReg.return_value = _registry_with({
-            "version": "1.0.0",
-            "components": [
-                {
-                    "id": "postgres_resource",
-                    "name": "PostgreSQL Resource",
-                    "category": "resource",
-                    "component_url": "https://raw.example.com/resources/postgres_resource/component.py",
-                    "schema_url": "https://raw.example.com/resources/postgres_resource/schema.json",
-                    "component_type": "dagster_component_templates.PostgresResourceComponent",
-                }
-            ],
-        })
+    ) as mock_root, patch(
+        "dagster_component_cli.cli.fetch_file"
+    ) as mock_fetch_file:
+        MockReg.return_value = _registry_with(_POSTGRES_AS_PACKAGE_MANIFEST)
         mock_importlib.import_module.return_value = object()
         mock_root.return_value = tmp_path
+        mock_fetch_file.return_value = json.dumps({"attributes": {}}).encode()
         result = runner.invoke(
             main, ["add", "postgres_resource", "--as-package", "--auto-install"]
         )
     assert result.exit_code == 0
     marker = tmp_path / "components" / "resource" / "postgres_resource" / ".dg-community.json"
-    import json as _json
-    data = _json.loads(marker.read_text())
+    data = json.loads(marker.read_text())
     assert data["mode"] == "as_package"
     assert data["component_type"].startswith("dagster_community_components.")
+
+
+def test_cli_add_as_package_omits_placeholder_when_not_required(tmp_path: Path):
+    """Item 1: a component whose schema does NOT require asset_name (e.g. a
+    check-only component where asset_name is mutually exclusive with another
+    field) should not get a bogus `asset_name: <id>` placeholder."""
+    runner = CliRunner()
+    with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
+        "dagster_component_cli.cli.importlib"
+    ) as mock_importlib, patch(
+        "dagster_component_cli.cli.find_project_root"
+    ) as mock_root, patch(
+        "dagster_component_cli.cli.fetch_file"
+    ) as mock_fetch_file:
+        MockReg.return_value = _registry_with({
+            "version": "1.0.0",
+            "components": [
+                {
+                    "id": "data_contract",
+                    "name": "Data Contract",
+                    "category": "infrastructure",
+                    "component_url": "https://raw.example.com/assets/infrastructure/data_contract/component.py",
+                    "schema_url": "https://raw.example.com/assets/infrastructure/data_contract/schema.json",
+                    "component_type": "dagster_community_components.DataContractComponent",
+                }
+            ],
+        })
+        mock_importlib.import_module.return_value = object()
+        mock_root.return_value = tmp_path
+        mock_fetch_file.return_value = json.dumps(
+            {
+                "attributes": {
+                    "contract": {"type": "object", "required": True},
+                    "asset_name": {"type": "string", "required": False},
+                    "target_asset_key": {"type": "string", "required": False},
+                }
+            }
+        ).encode()
+        result = runner.invoke(
+            main, ["add", "data_contract", "--as-package", "--auto-install"]
+        )
+    assert result.exit_code == 0, result.output
+    stub = tmp_path / "components" / "infrastructure" / "data_contract" / "defs.yaml"
+    text = stub.read_text()
+    assert "asset_name" not in text
+    # `contract` IS required per the mocked schema — called out instead of guessed.
+    assert "contract" in text
+    assert "type: dagster_community_components.DataContractComponent" in text
+
+
+def test_cli_add_as_package_no_required_fields_omits_attributes_block(tmp_path: Path):
+    """When nothing is required, don't emit an `attributes:` block at all —
+    no placeholder is safer than a guessed one."""
+    runner = CliRunner()
+    with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
+        "dagster_component_cli.cli.importlib"
+    ) as mock_importlib, patch(
+        "dagster_component_cli.cli.find_project_root"
+    ) as mock_root, patch(
+        "dagster_component_cli.cli.fetch_file"
+    ) as mock_fetch_file:
+        MockReg.return_value = _registry_with(_POSTGRES_AS_PACKAGE_MANIFEST)
+        mock_importlib.import_module.return_value = object()
+        mock_root.return_value = tmp_path
+        mock_fetch_file.return_value = json.dumps({"attributes": {}}).encode()
+        result = runner.invoke(
+            main, ["add", "postgres_resource", "--as-package", "--auto-install"]
+        )
+    assert result.exit_code == 0, result.output
+    stub = tmp_path / "components" / "resource" / "postgres_resource" / "defs.yaml"
+    text = stub.read_text()
+    assert "attributes:" not in text
+    assert "asset_name" not in text
+
+
+def test_cli_add_as_package_no_stub_attributes_flag(tmp_path: Path):
+    """--no-stub-attributes writes only the bare `type:` line, regardless of
+    schema — and doesn't even bother fetching schema.json."""
+    runner = CliRunner()
+    with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
+        "dagster_component_cli.cli.importlib"
+    ) as mock_importlib, patch(
+        "dagster_component_cli.cli.find_project_root"
+    ) as mock_root, patch(
+        "dagster_component_cli.cli.fetch_file"
+    ) as mock_fetch_file:
+        MockReg.return_value = _registry_with(_POSTGRES_AS_PACKAGE_MANIFEST)
+        mock_importlib.import_module.return_value = object()
+        mock_root.return_value = tmp_path
+        result = runner.invoke(
+            main,
+            [
+                "add", "postgres_resource", "--as-package", "--auto-install",
+                "--no-stub-attributes",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    stub = tmp_path / "components" / "resource" / "postgres_resource" / "defs.yaml"
+    text = stub.read_text()
+    assert "attributes:" not in text
+    assert "asset_name" not in text
+    assert "type: dagster_community_components.PostgresResourceComponent" in text
+    mock_fetch_file.assert_not_called()
+
+
+def test_cli_add_no_stub_attributes_warns_without_as_package(tmp_path: Path):
+    """--no-stub-attributes without --as-package is a no-op (default installs
+    copy the real example.yaml, there's no generated stub) — warn, don't crash."""
+    runner = CliRunner()
+    with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
+        "dagster_component_cli.cli.fetch_component_files"
+    ) as mock_fetch, patch(
+        "dagster_component_cli.cli.find_project_root"
+    ) as mock_root:
+        MockReg.return_value = _registry_with(SAMPLE_MANIFEST)
+        mock_fetch.return_value = {"component.py": b"# stub\n"}
+        mock_root.return_value = None
+        result = runner.invoke(
+            main,
+            [
+                "add", "postgres_resource", "--target-dir", str(tmp_path),
+                "--yes", "--no-install", "--no-stub-attributes",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    assert "only applies to --as-package" in result.output
 
 
 # ── renamed-component aliases ─────────────────────────────────────────────────
@@ -686,3 +816,119 @@ def test_info_command_resolves_renamed_id():
     assert result.exit_code == 0, result.output
     assert "rest_api_ingestion" in result.output
     assert "renamed" in result.output
+
+
+# ── concurrency / races (item 2) ────────────────────────────────────────────
+#
+# A customer reported that running several `add` commands in parallel
+# against one project intermittently left stale/placeholder content in
+# place. Reproduced locally: running `add` for the SAME component id twice
+# concurrently (no --force) let BOTH invocations pass the
+# `.exists()`-then-`mkdir(exist_ok=True)` check before either had created the
+# directory, so both silently wrote with no error from either side. These
+# tests pin down the fix: the directory/file claim is now atomic, so the
+# loser of the race gets a clear error instead of silently racing the winner.
+
+
+def test_write_files_concurrent_same_target_one_wins_one_errors(tmp_path: Path):
+    """Two threads racing `write_files` against the same not-yet-existing
+    target_dir: exactly one should succeed and the other should get a clear
+    InstallError, never a silent double-write."""
+    import threading
+
+    from dagster_component_cli.installer import InstallError, write_files
+
+    target = tmp_path / "components" / "data_contract"
+    results: list[object] = []
+
+    def worker():
+        try:
+            write_files(target, {"component.py": b"# a\n"})
+            results.append("ok")
+        except InstallError as e:
+            results.append(e)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    oks = [r for r in results if r == "ok"]
+    errors = [r for r in results if isinstance(r, InstallError)]
+    assert len(oks) == 1, f"expected exactly one winner, got {oks!r} / {results!r}"
+    assert len(errors) == len(results) - 1
+    assert (target / "component.py").read_text() == "# a\n"
+
+
+def test_write_files_force_allows_repeated_writes(tmp_path: Path):
+    """--force still works for a legitimate, intentional re-install."""
+    from dagster_component_cli.installer import write_files
+
+    target = tmp_path / "components" / "data_contract"
+    write_files(target, {"component.py": b"# v1\n"})
+    write_files(target, {"component.py": b"# v2\n"}, force=True)
+    assert (target / "component.py").read_text() == "# v2\n"
+
+
+def test_locked_serializes_concurrent_critical_sections(tmp_path: Path):
+    """`_locked()` (used around the shared components/__init__.py
+    read-modify-write) provides real mutual exclusion: one holder's
+    enter/exit pair is never split by another holder's enter."""
+    import threading
+    import time
+
+    from dagster_component_cli.cli import _locked
+
+    lock_path = tmp_path / "x.lock"
+    log: list[str] = []
+
+    def worker(name: str) -> None:
+        with _locked(lock_path):
+            log.append(f"{name}-enter")
+            time.sleep(0.05)
+            log.append(f"{name}-exit")
+
+    t1 = threading.Thread(target=worker, args=("A",))
+    t2 = threading.Thread(target=worker, args=("B",))
+    t1.start()
+    time.sleep(0.01)
+    t2.start()
+    t1.join()
+    t2.join()
+
+    assert len(log) == 4
+    first, second = log[0].split("-")[0], log[1].split("-")[0]
+    assert log[0].endswith("enter") and log[1].endswith("exit")
+    assert first == second, f"lock didn't serialize: {log!r}"
+
+
+def test_sync_components_init_locked_wraps_the_scan_and_rewrite(tmp_path: Path):
+    """`_sync_components_init` (what `add` actually calls) must go through
+    `_locked()` around its scan-then-rewrite of components/__init__.py —
+    that's what serializes two concurrent `add`s for different components so
+    neither's entry gets dropped by the other's stale rewrite. Verified by
+    patching `_locked` and asserting it was entered with the right path."""
+    from dagster_component_cli import cli as cli_module
+
+    components_dir = tmp_path / "components"
+    components_dir.mkdir()
+    sub = components_dir / "comp_a"
+    sub.mkdir()
+    (sub / "component.py").write_text(
+        "import dagster as dg\n\n\nclass CompAComponent(dg.Component):\n    pass\n"
+    )
+
+    calls: list[Path] = []
+    real_locked = cli_module._locked
+
+    def spy_locked(path: Path):
+        calls.append(path)
+        return real_locked(path)
+
+    with patch.object(cli_module, "_locked", side_effect=spy_locked):
+        n = cli_module._sync_components_init(components_dir)
+
+    assert n == 1
+    assert calls == [components_dir / ".dg-community-init.lock"]
+    assert "CompAComponent" in (components_dir / "__init__.py").read_text()

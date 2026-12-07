@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -87,21 +88,68 @@ def fetch_component_files(
     return out
 
 
-def write_files(target_dir: Path, files: dict[str, bytes], *, force: bool = False) -> list[Path]:
-    """Write fetched files into target_dir. Returns list of paths written."""
-    if target_dir.exists() and any(target_dir.iterdir()) and not force:
-        raise InstallError(
-            f"Target directory is not empty: {target_dir}\n"
-            f"Use --force to overwrite, or --target-dir to choose a different location."
-        )
-    target_dir.mkdir(parents=True, exist_ok=True)
+_CLAIM_NAME = ".dg-community-install.lock"
 
-    written: list[Path] = []
-    for name, content in files.items():
-        path = target_dir / name
-        path.write_bytes(content)
-        written.append(path)
-    return written
+
+def write_files(target_dir: Path, files: dict[str, bytes], *, force: bool = False) -> list[Path]:
+    """Write fetched files into target_dir. Returns list of paths written.
+
+    Claims `target_dir` atomically before checking/writing anything else.
+    The original shape here was a check-then-act race: `.exists() and
+    any(iterdir())` followed, later, by a separate `mkdir(exist_ok=True)` and
+    per-file writes — two concurrent `add` invocations targeting the same
+    not-yet-created `target_dir` could both pass the "doesn't exist yet"
+    check before either created it, then both proceed to write, silently
+    interleaving two installs with no error from either side. Reproduced
+    locally by running `add` for the same component id twice in parallel
+    against an empty target.
+
+    The fix: create a claim file inside `target_dir` with `O_EXCL`, which is
+    atomic at the OS level — only one concurrent caller can win it. Only the
+    winner proceeds to the (now race-free) "already has real content?" check
+    and the actual writes; everyone else gets a clear, actionable error
+    instead of silently racing the winner. The claim is removed in a
+    `finally`, so it never blocks a later, non-concurrent re-run — except in
+    the rare case of a hard crash/kill mid-install, in which case `--force`
+    (or manually removing the `.dg-community-install.lock` file) unblocks it.
+    """
+    target_dir.mkdir(parents=True, exist_ok=True)
+    claim_path = target_dir / _CLAIM_NAME
+
+    held_claim = False
+    try:
+        fd = os.open(str(claim_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        if not force:
+            raise InstallError(
+                f"Another `add`/`update` appears to be writing to this target right "
+                f"now: {target_dir}\n"
+                f"Wait for it to finish and retry, or use --force if you're sure "
+                f"nothing else is running (a stale lock can be left behind by a "
+                f"killed/crashed process)."
+            )
+        # --force: proceed even though a (possibly stale) claim is present.
+    else:
+        os.close(fd)
+        held_claim = True
+
+    try:
+        existing = [p for p in target_dir.iterdir() if p.name != _CLAIM_NAME]
+        if existing and not force:
+            raise InstallError(
+                f"Target directory is not empty: {target_dir}\n"
+                f"Use --force to overwrite, or --target-dir to choose a different location."
+            )
+
+        written: list[Path] = []
+        for name, content in files.items():
+            path = target_dir / name
+            path.write_bytes(content)
+            written.append(path)
+        return written
+    finally:
+        if held_claim:
+            claim_path.unlink(missing_ok=True)
 
 
 def write_marker(

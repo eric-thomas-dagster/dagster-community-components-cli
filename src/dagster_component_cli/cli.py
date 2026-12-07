@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -109,6 +111,17 @@ def main(ctx: click.Context, registry_url: str | None, refresh: bool) -> None:
         "`type: dagster_community_components.<X>Component`."
     ),
 )
+@click.option(
+    "--no-stub-attributes",
+    is_flag=True,
+    help=(
+        "With --as-package, write only the bare `type:` line (no `attributes:` "
+        "block at all) instead of a generated stub. Use this when you'd rather "
+        "fill in every field yourself than have the CLI guess at placeholders "
+        "that may not fit your config (e.g. a component where two fields are "
+        "mutually exclusive)."
+    ),
+)
 @click.pass_context
 def add(
     ctx: click.Context,
@@ -120,6 +133,7 @@ def add(
     yes: bool,
     manager: str,
     as_package: bool,
+    no_stub_attributes: bool,
 ) -> None:
     """Install a component into your project.
 
@@ -133,7 +147,17 @@ def add(
         Verifies dagster-community-components is installed, then writes a stub
         defs.yaml that references the component via its dotted Python type.
         No file copy. Best when you don't want hundreds of vendored files in
-        version control.
+        version control. The stub only includes a placeholder for attributes
+        the component's schema actually marks as required (see
+        --no-stub-attributes to skip even that).
+
+    Concurrency note: running `add` for the SAME component id/target
+    concurrently is safe — the second invocation now gets a clear
+    "already exists" error instead of silently racing the first. Running
+    `add` for DIFFERENT components concurrently in the same create-dagster
+    project is also safe on platforms with `fcntl` (the shared
+    `components/__init__.py` re-export file is updated under a lock); on
+    platforms without `fcntl`, prefer running them serially.
 
     Examples:
 
@@ -153,8 +177,15 @@ def add(
             auto_install=auto_install,
             yes=yes,
             manager=manager,
+            no_stub_attributes=no_stub_attributes,
         )
         return
+    if no_stub_attributes:
+        err.print(
+            "[yellow]⚠[/yellow] --no-stub-attributes only applies to --as-package "
+            "(default installs copy the component's own example.yaml verbatim, "
+            "there's no generated stub to suppress)."
+        )
     cid, ref = parse_component_ref(component_id)
     registry: Registry = ctx.obj["registry"]
     cid = _resolve_alias(registry, cid)
@@ -842,6 +873,16 @@ def sync_deps(
         return variants
 
     _class_to_id: dict[str, str] = {}
+    # Prefer the registry's own authoritative class name when a manifest
+    # entry carries one (the `component_type` field, e.g.
+    # "dagster_community_components.PostgresResourceComponent") — guessing
+    # is only a fallback for the (currently large) subset of entries that
+    # don't have it yet. An authoritative mapping always wins over a
+    # same-named guess from some other component.
+    for _c in registry.components:
+        _ct = _c.get("component_type")
+        if _ct:
+            _class_to_id[_ct.rsplit(".", 1)[-1]] = _c["id"]
     for _c in registry.components:
         for _cls in _id_to_candidate_class_names(_c["id"], _c.get("name")):
             _class_to_id.setdefault(_cls, _c["id"])
@@ -1236,6 +1277,34 @@ def _write_registry_entry_point(pyproject_path: Path, ep_key: str, ep_value: str
             fh.write(block)
 
 
+@contextlib.contextmanager
+def _locked(lock_path: Path):
+    """Best-effort advisory file lock (POSIX only, via `fcntl.flock`).
+
+    Serializes concurrent `add` invocations' read-modify-write of a shared
+    file (`components/__init__.py`) so one doesn't silently clobber the
+    other's update — e.g. two `add`s for two DIFFERENT components, run in
+    parallel against the same create-dagster project, each re-scanning the
+    directory and rewriting the whole managed block: without a lock, whichever
+    process's scan+write finishes last "wins" with only what IT saw on disk at
+    scan time, which can drop the other process's entry if the two scans
+    interleaved. On platforms without `fcntl` (e.g. Windows) this is a no-op;
+    run concurrent `add` invocations against different components serially there.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 def _sync_components_init(components_dir: Path) -> int:
     """Populate `components/__init__.py` with `from .<sub> import <Class>`
     lines for every scaffolded component class under this directory.
@@ -1251,7 +1320,15 @@ def _sync_components_init(components_dir: Path) -> int:
     a Component subclass or that already re-export via their own
     `__init__.py`; leaves user-authored code in the file alone by
     inserting a managed BEGIN/END sentinel block.
+
+    The whole scan-then-rewrite is done under `_locked()` — see its
+    docstring for the race this closes.
     """
+    with _locked(components_dir / ".dg-community-init.lock"):
+        return _sync_components_init_locked(components_dir)
+
+
+def _sync_components_init_locked(components_dir: Path) -> int:
     import re
 
     entries: list[tuple[str, str]] = []  # (subpackage, ClassName)
@@ -1522,6 +1599,7 @@ def _add_as_package(
     auto_install: bool,
     yes: bool,
     manager: str,
+    no_stub_attributes: bool = False,
 ) -> None:
     """Install a component via the `dagster-community-components` PyPI package.
 
@@ -1585,24 +1663,87 @@ def _add_as_package(
         ) / cid
 
     stub_path = stub_dir / "defs.yaml"
-    if stub_path.exists() and not force:
-        err.print(
-            f"[red]✗[/red] {stub_path} already exists. Use --force to overwrite."
-        )
-        sys.exit(1)
-
     stub_dir.mkdir(parents=True, exist_ok=True)
 
     schema_url = component.get("schema_url") or ""
+
+    # Figure out which attributes (if any) are genuinely REQUIRED by the
+    # component's own schema.json, so the stub doesn't guess at a placeholder
+    # like `asset_name: <id>` for a component where that field is optional —
+    # or worse, mutually exclusive with another field (e.g. a check-only
+    # component where `asset_name` and `target_asset_key` can't both be set).
+    # Best-effort: if the schema can't be fetched, fall back to the
+    # conservative legacy behavior of always stubbing `asset_name` rather
+    # than silently omitting a field that might actually be required.
+    required_fields: list[str] = []
+    schema_fetch_failed = False
+    if not no_stub_attributes:
+        try:
+            schema_json_url = file_url_for(component, "schema.json")
+            schema_data = json.loads(fetch_file(schema_json_url))
+            attrs = schema_data.get("attributes") or {}
+            required_fields = [
+                name for name, spec in attrs.items()
+                if isinstance(spec, dict) and spec.get("required")
+            ]
+        except Exception:
+            schema_fetch_failed = True
+
     body_lines: list[str] = []
     if schema_url:
         body_lines.append(f"# yaml-language-server: $schema={schema_url}")
     body_lines.append(f"type: {component_type}")
-    body_lines.append("attributes:")
-    body_lines.append(f"  asset_name: {cid}  # TODO: change to your asset name")
-    body_lines.append("  # See `dagster-component schema " + cid + "` for all fields,")
-    body_lines.append(f"  # or {component.get('readme_url') or 'the README'} for full docs.")
-    stub_path.write_text("\n".join(body_lines) + "\n")
+
+    if no_stub_attributes:
+        pass  # bare `type:` line only, per --no-stub-attributes
+    elif schema_fetch_failed:
+        # Unknown schema — keep the old conservative placeholder rather than
+        # guess that nothing is required.
+        body_lines.append("attributes:")
+        body_lines.append(f"  asset_name: {cid}  # TODO: change to your asset name")
+        body_lines.append("  # (schema.json could not be fetched to verify required fields)")
+        body_lines.append("  # See `dagster-component schema " + cid + "` for all fields,")
+        body_lines.append(f"  # or {component.get('readme_url') or 'the README'} for full docs.")
+    elif required_fields:
+        body_lines.append("attributes:")
+        if "asset_name" in required_fields:
+            body_lines.append(f"  asset_name: {cid}  # TODO: change to your asset name")
+        other_required = [f for f in required_fields if f != "asset_name"]
+        if other_required:
+            body_lines.append("  # TODO: also required: " + ", ".join(sorted(other_required)))
+        body_lines.append("  # See `dagster-component schema " + cid + "` for all fields,")
+        body_lines.append(f"  # or {component.get('readme_url') or 'the README'} for full docs.")
+    else:
+        # Nothing is required — don't guess at placeholder attributes that
+        # might not apply or might conflict with each other.
+        body_lines.append(
+            "# No attributes are required — see `dagster-component schema "
+            + cid + "` for available fields,"
+        )
+        body_lines.append(f"# or {component.get('readme_url') or 'the README'} for full docs.")
+
+    stub_text = "\n".join(body_lines) + "\n"
+
+    # Atomic create: two concurrent `add --as-package` invocations targeting
+    # the same stub_path can no longer both silently "win" a check-then-write
+    # race (reproduced locally: a plain `.exists()` check followed by a later
+    # `write_text()` let both processes pass the check before either file
+    # existed). `os.open(..., O_EXCL)` is atomic at the OS level, so the
+    # loser gets a clear error instead.
+    if force:
+        stub_path.write_text(stub_text)
+    else:
+        try:
+            fd = os.open(stub_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            err.print(
+                f"[red]✗[/red] {stub_path} already exists. Use --force to overwrite.\n"
+                f"(If another `add` is running concurrently against this same target, "
+                f"wait for it to finish instead of forcing.)"
+            )
+            sys.exit(1)
+        with os.fdopen(fd, "w") as f:
+            f.write(stub_text)
 
     # Write a marker so list/remove can find it
     marker = stub_dir / ".dg-community.json"
