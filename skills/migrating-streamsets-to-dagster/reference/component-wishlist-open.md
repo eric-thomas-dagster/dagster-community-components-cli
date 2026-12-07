@@ -1,10 +1,10 @@
 # Open asks for the components repo (gaps only)
 
-Re-checked against `dagster-community-components` **0.10.206** (installed at `~/airflow-eval-scratch/venvs/reg206`). Every line says **read** (checked in that package's `component.py`) or **run** (executed). Nothing below was run against a real Data Collector with 0.10.206: the engine-verified evidence is in `component-wishlist.md`. Components share no helpers, so each ask is per component.
+Re-checked against `dagster-community-components` **0.10.207** (released wheel, `~/airflow-eval-scratch/venvs/reg207`). Every line says **read** (checked in that package's `component.py`) or **run** (executed). Nothing below was run against a real Data Collector with 0.10.207: the engine-verified evidence is in `component-wishlist.md`. Components share no helpers, so each ask is per component.
 
-## Re-checked against unreleased GitHub main (2026-12-04)
+## Re-checked against 0.10.207 (supersedes the unreleased-main note)
 
-Nothing open to re-check. Against `e1f50166e` (wheel in `~/airflow-eval-scratch/venvs/regmain`, not on PyPI), a run-time field diff of every exported class shows no change to `PolarsPipelineComponent`, `DataframeToTableComponent`, `StreamSetsEngineComponent` or the other classes the converter emits, so the closed items below are unaffected by main (field-level only; the behaviours were not re-run).
+Nothing open to re-check. **Run** (field diff of every exported class, 0.10.206 against 0.10.207): no change to `PolarsPipelineComponent`, `DataframeToTableComponent`, `StreamSetsEngineComponent` or any other class the converter emits for StreamSets, so the closed items below are unaffected (field-level only; the behaviours were not re-run). No converter workaround for StreamSets becomes removable from this release.
 
 ## Open
 
