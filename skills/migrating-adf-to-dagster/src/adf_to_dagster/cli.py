@@ -81,7 +81,7 @@ def validate_cmd(project: str, manifest_file: str | None, advance: bool, do_exec
         if ex.problem:
             click.echo(ex.problem)
         else:
-            click.echo(f"gate4: {len(ex.ran)} asset(s) ran in dry-run mode: {sum(r['ok'] for r in ex.ran.values())} ok, "
+            click.echo(f"gate4: {len(ex.ran)} asset(s) ran in dry-run mode: {sum(r['ok'] and not r.get('skipped') for r in ex.ran.values())} ok, {len(ex.skipped)} skipped (the component's dry run still reads the source: {', '.join(ex.skipped) or 'none'}), "
                        f"{len(ex.stubs)} stub(s) failed with ADF-CAVEAT as designed, {len(ex.by_design)} failed on an unconditional Fail activity (as in ADF), "
                        f"{len(ex.unexpected)} unexpected failure(s)")
             for a, err in ex.unexpected.items():
@@ -92,7 +92,7 @@ def validate_cmd(project: str, manifest_file: str | None, advance: bool, do_exec
         n = 0
         for uid in res.passed_units:
             unit = by_id[uid]
-            if ex is not None and unit["expected"].get("asset") and not ex.ran.get(unit["expected"]["asset"], {}).get("ok"):
+            if ex is not None and unit["expected"].get("asset") and (not ex.ran.get(unit["expected"]["asset"], {}).get("ok") or ex.ran[unit["expected"]["asset"]].get("skipped")):
                 continue
             if unit["classification"] == "MECH" and unit["status"] == "pending":
                 mf.advance(manifest, uid, "gates 1-3 passed (structure matches manifest)" + ("; gate 4 dry run passed" if ex is not None else ""))

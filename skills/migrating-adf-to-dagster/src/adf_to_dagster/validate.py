@@ -97,9 +97,14 @@ import dagster as dg
 pkg_dir = next(p for p in Path("src").iterdir() if (p / "defs").is_dir())
 defs = dg.load_from_defs_folder(path_within_project=pkg_dir)
 job = defs.get_implicit_global_asset_job_def()
+import os
+skip = json.loads(os.environ.get("ADF_EXEC_SKIP") or "[]")
 out = {}
 for spec in defs.resolve_all_asset_specs():
     key = spec.key
+    if "/".join(key.path) in skip:
+        out["/".join(key.path)] = {"ok": True, "error": "", "cls": "", "skipped": True}
+        continue
     pd = spec.partitions_def
     pk = None
     if pd is not None:
@@ -131,6 +136,11 @@ class ExecResult:
         return [a for a, r in self.ran.items() if not r["ok"] and "ADF-CAVEAT" in r["error"]]
 
     @property
+    def skipped(self) -> list[str]:
+        """Assets gate 4 did not run: a registry component whose `dry_run` still reads the source (ADLSToDatabaseAssetComponent downloads the file first)."""
+        return [a for a, r in self.ran.items() if r.get("skipped")]
+
+    @property
     def by_design(self) -> list[str]:
         """Assets that fail because a Fail activity runs unconditionally: faithful to the source, not a conversion fault."""
         return [a for a, r in self.ran.items() if not r["ok"] and "ADF-CAVEAT" not in r["error"] and r.get("cls", "").endswith("AdfFail")]
@@ -156,8 +166,14 @@ def execute(project: Path) -> ExecResult:
         res.problem = (f"gate 4 refused: {', '.join(plain)} use a registry component without `dry_run`, which would connect to the real service. "
                        "Set `dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"`")
         return res
+    import yaml
+    skip = []
+    for f in (project / "src").rglob("defs.yaml"):
+        doc = yaml.safe_load(f.read_text())
+        if isinstance(doc, dict) and str(doc.get("type", "")).endswith(".ADLSToDatabaseAssetComponent"):
+            skip.append(doc["attributes"]["asset_name"])
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
-                          env={**__import__("os").environ, "ADF_DRY_RUN": "1"})
+                          env={**__import__("os").environ, "ADF_DRY_RUN": "1", "ADF_EXEC_SKIP": json.dumps(skip)})
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("ADF_EXEC_RESULT=")), None)
     if proc.returncode != 0 or line is None:
         res.problem = f"gate 4 could not run: {(proc.stderr or proc.stdout)[-1500:]}"

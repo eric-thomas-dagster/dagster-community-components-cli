@@ -125,3 +125,9 @@ Not a component gap but worth knowing: a component asset with a `run_window` ski
 - `run_window_exclude_dates`: **run** (shell asset and task chain skip on an excluded date; another date runs).
 - `dbt_cloud_trigger_job` (`asset_name`, `deps`): **run** with a mocked HTTP layer. With registry `dbt_cloud_resource` it fails (`dg.EnvVar` formatted into the header); with `dagster_dbt.DbtCloudClientResource` it succeeds. Not adopted by the converter (no pool, retry, timeout or dry run on the asset shape).
 
+
+## Registry 0.10.207 round (converter adoption; evidence for `component-wishlist-open.md`)
+
+- `dbt_cloud_trigger_job` asset form with `dbt_cloud_resource`: **run** inside a generated project with a mocked `requests.request` (token sent as `Bearer`, run started and polled, asset succeeds). `pool`, `retry_policy_max_retries`, `dagster/max_runtime` (from `step_timeout_seconds`) landed on the op; `dry_run` made no HTTP call; `poll_timeout_seconds` failed a run that never finished. The converter now emits it (with `post_processing` for description and tags, which the component has no field for) instead of `run_dbt_cloud` Python. Not run against dbt Cloud.
+- `email_send_asset` run-config `body`: **run** with a fake `smtplib.SMTP`: sent from run config, failed with none. The converter emits it for a run-time body; a body with a `$placeholder` stays a generated step.
+- `run_window_exclude_dates`: named calendars are rejected by the components at validation; the converter's loader now says so and accepts only explicit ISO dates.

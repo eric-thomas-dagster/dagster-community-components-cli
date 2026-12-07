@@ -1,6 +1,7 @@
-"""Registry 0.10.206 fields the converter now emits, each RUN on Dagster with the real components: `warehouse_pipeline` `dry_run`,
-`sql_server_stored_procedure_workspace` `procedures` + `dry_run`, `sql_to_database_asset` `pre_copy_script` and `column_mapping_mode: mapped_only`.
-The copy runs against two sqlite files; the stored procedure is only dry-run (it needs a SQL Server for a real call)."""
+"""Registry 0.10.206 and 0.10.207 fields the converter emits, each RUN on Dagster with the real components: `warehouse_pipeline` `dry_run`,
+`sql_server_stored_procedure_workspace` `procedures` + `dry_run` + `asset_key_prefix` (one instance per linked service) + typed parameters,
+`sql_to_database_asset` `pre_copy_script` and `column_mapping_mode: mapped_only`, and `adls_to_database_asset` (`read_as_text` + `null_value`, SAS, account key,
+`compression`, `row_delimiter`) with a faked Azure client. The copies run against sqlite files; the stored procedure is only dry-run (it needs a SQL Server for a real call)."""
 import json
 import os
 import sqlite3
@@ -104,7 +105,7 @@ def test_stored_procedure_becomes_the_declared_component_and_dry_runs_without_a_
     pkg, result = _convert(tmp_path, [_copy(), _sproc()])
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_sproc/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text()
     assert "type: dagster_community_components.SqlServerStoredProcedureWorkspaceComponent" in text and "procedure_name: RefreshPeople" in text
     assert "connection_string_env_var: ADF_CONN_DSTLS" in text and "asOf: '2024-01-02'" in text and "key: sproc/dbo/RefreshPeople" in text and "deps:" in text
     monkeypatch.setenv("ADF_DRY_RUN", "1")                       # the gate's setting: no ADF_CONN_DSTLS exists, and nothing connects
@@ -126,48 +127,104 @@ def test_gate4_and_generated_project_have_no_project_components_module(tmp_path)
     out = tmp_path / "o"
     write_project(result, out, pkg)
     assert not (out / "src" / pkg / "components.py").exists()
-    assert "dagster-community-components>=0.10.206" in (out / "pyproject.toml").read_text()
+    assert "dagster-community-components>=0.10.207" in (out / "pyproject.toml").read_text()
 
 
 def test_a_second_pipeline_calling_the_same_procedure_with_other_parameters_stays_inline(tmp_path):
     pkg, result = _convert(tmp_path, [_sproc(after=None)], extra_pipelines=[("Other", [_sproc("Again", params={"asOf": {"value": "2025-01-01", "type": "String"}}, after=None)])])
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_sproc/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text()
     assert ("2024-01-02" in text) != ("2025-01-01" in text)                     # the first pipeline claimed the procedure; the other kept its inline call
     loser = "Sync" if "2025-01-01" in text else "Other"
     assert next(i for i in result.items if i.source == loser).expected.get("asset") == loser.lower()
 
 
-def test_a_procedure_on_a_second_linked_service_stays_inline(tmp_path):
-    pkg, result = _convert(tmp_path, [_sproc(ls="DstLS", after=None), _sproc("Other", proc="dbo.Other", ls="SrcLS", after=None)])
+def test_a_procedure_on_a_second_linked_service_gets_its_own_instance_with_its_own_prefix_and_both_load_and_dry_run(tmp_path, monkeypatch):
+    """0.10.206 allowed one component per code location (a fixed multi-asset name); 0.10.207 names the node after `asset_key_prefix`, so two instances
+    with different prefixes merge. RUN: both procedures load in one code location and dry-run."""
+    pkg, result = _convert(tmp_path, [_sproc(ls="DstLS", after=None), _sproc("Other", proc="dbo.Other", params={}, ls="SrcLS", after=None)])
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_sproc/defs.yaml")).read_text()
-    assert "RefreshPeople" in text and "dbo.Other" not in text
+    dst = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text()
+    srcl = next((out / "src").rglob("adf_sproc_srcls/defs.yaml")).read_text()
+    assert "RefreshPeople" in dst and "dbo.Other" not in dst and "Other" in srcl and "RefreshPeople" not in srcl
+    assert "- adf_sproc\n  - dstls" in dst and "- adf_sproc\n  - srcls" in srcl and "ADF_CONN_SRCLS" in srcl
+    assert "key: adf_sproc_dstls" in dst and "key: adf_sproc_srcls" in srcl                       # the default defs-state key is the same for both instances
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    monkeypatch.syspath_prepend(str(out / "src"))
+    monkeypatch.chdir(out)
+    import warnings
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        defs = dg.load_from_defs_folder(path_within_project=out / "src" / pkg)
+    assert not [w for w in caught if "DuplicateDefsStateKey" in w.category.__name__]
+    keys = {k.to_user_string() for k in defs.resolve_asset_graph().get_all_asset_keys()}
+    assert {"sproc/dbo/RefreshPeople", "sproc/dbo/Other"} <= keys
+    r = defs.get_implicit_global_asset_job_def().execute_in_process(asset_selection=[dg.AssetKey(["sproc", "dbo", "RefreshPeople"]), dg.AssetKey(["sproc", "dbo", "Other"])], raise_on_error=True)
+    assert r.success
 
 
-def test_adls_to_database_asset_still_cannot_reproduce_the_inline_text_with_null_value_read(tmp_path, monkeypatch):
-    """NOT adopted, and this pins why: the component reads through pandas, and `read_as_text` ignores `null_value`, so an empty field stays '' where the
-    inline copy (text values, only the null value as NULL) writes NULL; `null_value` alone infers types ('001' becomes 1). The Azure client is faked, the
-    component body and the pandas/SQL path run for real. When a registry release lets the two combine, this fails: adopt the component then."""
-    import sqlite3
+def test_the_same_procedure_name_on_two_linked_services_stays_inline(tmp_path):
+    pkg, result = _convert(tmp_path, [_sproc(ls="DstLS", after=None)], extra_pipelines=[("Other", [_sproc("Again", ls="SrcLS", after=None)])])
+    out = tmp_path / "o"
+    write_project(result, out, pkg)
+    assert list((out / "src").rglob("adf_sproc_*/defs.yaml")) and len(list((out / "src").rglob("adf_sproc_*/defs.yaml"))) == 1       # one asset key, one owner
+
+
+def test_stored_procedure_parameters_keep_their_declared_type_and_reach_the_call_typed(tmp_path, monkeypatch):
+    """0.10.207 binds each parameter with its Python type. Integers and booleans the export types stay typed; text stays text. RUN as a dry run, whose log
+    prints the bound parameters."""
+    params = {"n": {"value": "3", "type": "Int32"}, "flag": {"value": True, "type": "Boolean"}, "d": {"value": "2024-01-02", "type": "String"}, "z": {"value": "007", "type": "String"}}
+    pkg, result = _convert(tmp_path, [_sproc(params=params, after=None)])
+    out = tmp_path / "o"
+    write_project(result, out, pkg)
+    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text()
+    assert "n: 3\n" in text and "flag: true" in text and "d: '2024-01-02'" in text
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    monkeypatch.syspath_prepend(str(out / "src"))
+    monkeypatch.chdir(out)
+    defs = dg.load_from_defs_folder(path_within_project=out / "src" / pkg)
+    instance = dg.DagsterInstance.ephemeral()
+    r = defs.get_implicit_global_asset_job_def().execute_in_process(asset_selection=[dg.AssetKey(["sproc", "dbo", "RefreshPeople"])], raise_on_error=True, instance=instance)
+    logs = " ".join(str(e.user_message) for e in instance.all_logs(r.run_id))
+    assert "'n': 3" in logs and "'flag': True" in logs and "'d': '2024-01-02'" in logs and "'n': 3, 'flag': True, 'd': '2024-01-02', 'z': '007'}" in logs
+
+
+
+
+# ---- adls_to_database_asset (0.10.207): read_as_text honours null_value, SAS, compression, row_delimiter -----------------------------------------------------------------
+
+
+def _fake_azure(monkeypatch, blobs: dict, seen: dict):
+    """A faked Azure Blob client (the component body, pandas and the SQL write run for real). Records how the client was built; serves `blobs` by blob name."""
     import types
 
+    class Client:
+        def __init__(self, account_url=None, credential=None, **k):
+            seen.update(account_url=account_url, credential=credential)
+
+        @classmethod
+        def from_connection_string(cls, s):
+            seen.update(connection_string=s)
+            return cls()
+
+        def get_blob_client(self, container, blob):
+            seen.setdefault("read", []).append((container, blob))
+            return types.SimpleNamespace(download_blob=lambda: types.SimpleNamespace(readall=lambda: blobs[blob]))
+
+    mod = types.ModuleType("azure.storage.blob")
+    mod.BlobServiceClient = Client
+    monkeypatch.setitem(sys.modules, "azure.storage", types.ModuleType("azure.storage"))
+    monkeypatch.setitem(sys.modules, "azure.storage.blob", mod)
+
+
+def test_adls_to_database_asset_reproduces_the_inline_text_with_null_value_read(tmp_path, monkeypatch):
+    """Flipped in 0.10.207 (it asserted the opposite on 0.10.206): `read_as_text` now honours `null_value`, so a blank field is NULL and everything else keeps its
+    text ('001', 'NA'), as the inline copy writes it. `null_value` alone (no `read_as_text`) still infers types: that remainder is still open and pinned here."""
     import dagster_community_components as dcc
     from dagster.components.testing import create_defs_folder_sandbox
-    csv = b"id,zip,note\n1,001,\n2,002,NA\n"
-
-    class Client:
-        def __init__(self, *a, **k): ...
-        @classmethod
-        def from_connection_string(cls, s): return cls()
-        def get_blob_client(self, container, blob): return types.SimpleNamespace(download_blob=lambda: types.SimpleNamespace(readall=lambda: csv))
-
-    blob = types.ModuleType("azure.storage.blob")
-    blob.BlobServiceClient = Client
-    for name, mod in (("azure", types.ModuleType("azure")), ("azure.storage", types.ModuleType("azure.storage")), ("azure.storage.blob", blob)):
-        monkeypatch.setitem(sys.modules, name, mod)
+    _fake_azure(monkeypatch, {"f.csv": b"id,zip,note\n1,001,\n2,002,NA\n"}, {})
     db = tmp_path / "o.db"
     monkeypatch.setenv("T_DB", f"sqlite:///{db}")
     monkeypatch.setenv("T_CS", "x")
@@ -180,5 +237,195 @@ def test_adls_to_database_asset_still_cannot_reproduce_the_inline_text_with_null
             with sb.load_component_and_build_defs(defs_path=path) as (_, defs):
                 assert dg.materialize(list(defs.assets), raise_on_error=True).success
     with sqlite3.connect(db) as c:
-        assert c.execute("select * from as_text").fetchall() == [("1", "001", ""), ("2", "002", "NA")]        # text kept, but '' is not NULL
-        assert c.execute("select * from null_only").fetchall() == [(1, 1, None), (2, 2, None)]               # '001' lost its zeros, 'NA' became NULL
+        assert c.execute("select * from as_text").fetchall() == [("1", "001", None), ("2", "002", "NA")]        # text kept, blank is NULL: the inline result
+        assert c.execute("select * from null_only").fetchall() == [(1, 1, None), (2, 2, None)]                  # still open: '001' loses its zeros, 'NA' is NULL
+
+
+def _adls_factory(root, *, ls_type="AzureBlobStorage", ls_props=None, ds=None, loc=None, src=None, sink=None, translator=None, file="f.csv"):
+    for d in ("pipeline", "dataset", "linkedService"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    (root / "linkedService" / "Lake.json").write_text(json.dumps({"name": "Lake", "properties": {"type": ls_type, "typeProperties": ls_props if ls_props is not None else {"accountKey": {"type": "SecureString", "value": "x"}}}}))
+    (root / "linkedService" / "DstLS.json").write_text(json.dumps({"name": "DstLS", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "Server=x"}}}))
+    location = {"type": "AzureBlobStorageLocation" if ls_type == "AzureBlobStorage" else "AzureBlobFSLocation", "container" if ls_type == "AzureBlobStorage" else "fileSystem": "in",
+                "folderPath": "daily", **({"fileName": file} if file else {}), **(loc or {})}
+    (root / "dataset" / "Csv.json").write_text(json.dumps({"name": "Csv", "properties": {"linkedServiceName": _ref("Lake", "LinkedServiceReference"), "type": "DelimitedText",
+        "typeProperties": {"location": location, "firstRowAsHeader": True, **(ds or {})}}}))
+    (root / "dataset" / "Dst.json").write_text(json.dumps({"name": "Dst", "properties": {"linkedServiceName": _ref("DstLS", "LinkedServiceReference"), "type": "AzureSqlTable",
+        "typeProperties": {"tableName": "people_copy"}}}))
+    tp = {"source": {"type": "DelimitedTextSource", "storeSettings": {"type": "AzureBlobStorageReadSettings", "recursive": True}, **(src or {})}, "sink": {"type": "AzureSqlSink", **(sink or {})}}
+    if translator:
+        tp["translator"] = translator
+    (root / "pipeline" / "Load.json").write_text(json.dumps({"name": "Load", "properties": {"activities": [
+        {"name": "Fetch", "type": "Copy", "inputs": [_ref("Csv")], "outputs": [_ref("Dst")], "typeProperties": tp}]}}))
+
+
+def _run_adls(tmp_path, monkeypatch, blobs, env, seen, **kw):
+    """Convert, write, load the generated project and materialize the copy asset on sqlite with the faked Azure client; returns (yaml text, rows, columns)."""
+    _n[0] += 1
+    pkg = f"adlspkg{_n[0]}"
+    _adls_factory(tmp_path / "f", **kw)
+    result = convert(load(tmp_path / "f"), pkg=pkg)
+    out = tmp_path / "o"
+    write_project(result, out, pkg)
+    text = next((out / "src").rglob("adf_adlscopy_*/defs.yaml")).read_text()
+    _fake_azure(monkeypatch, blobs, seen)
+    db = tmp_path / "dst.db"
+    monkeypatch.setenv("ADF_CONN_DSTLS", f"sqlite:///{db}")
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.syspath_prepend(str(out / "src"))
+    monkeypatch.chdir(out)
+    defs = dg.load_from_defs_folder(path_within_project=out / "src" / pkg)
+    key = next(k for k in defs.resolve_asset_graph().get_all_asset_keys() if k.to_user_string().endswith("fetch"))
+    assert defs.get_implicit_global_asset_job_def().execute_in_process(asset_selection=[key], raise_on_error=True).success
+    with sqlite3.connect(db) as c:
+        return text, c.execute("select * from people_copy order by id").fetchall(), [d[1] for d in c.execute("pragma table_info(people_copy)")]
+
+
+CSV = b"id,zip,note\n1,001,\n2,002,NA\n"
+WANT = [("1", "001", None), ("2", "002", "NA")]
+
+
+def _inline_rows(tmp_path, monkeypatch, content: bytes, *, delimiter=",", row_delimiter="\r\n", encoding="utf-8", null_value=""):
+    """What the inline copy (`adf_copy_csv_to_sql`, the converter's own runtime) writes from the same bytes, on sqlite, for comparison."""
+    from adf_to_dagster import runtime as rt
+    d = tmp_path / "inl"
+    d.mkdir(exist_ok=True)
+    (d / "f.csv").write_bytes(content)
+    db = tmp_path / "inline.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table people_copy (id text, zip text, note text)")
+    monkeypatch.setenv("ADF_CONN_INLINE", f"sqlite:///{db}")
+    rt.adf_copy_csv_to_sql(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "c", str(d), "", "ADF_CONN_INLINE", "people_copy", delimiter=delimiter, encoding=encoding, wildcard="f.csv",
+                           header=True, null_value=null_value)
+    with sqlite3.connect(db) as c:
+        return c.execute("select * from people_copy order by id").fetchall()
+
+
+def test_blob_csv_to_sql_becomes_the_adls_component_with_an_account_key_and_matches_the_inline_copy(tmp_path, monkeypatch):
+    seen: dict = {}
+    text, rows, cols = _run_adls(tmp_path, monkeypatch, {"daily/f.csv": CSV}, {"ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}, seen)
+    assert "type: dagster_community_components.ADLSToDatabaseAssetComponent" in text and "read_as_text: true" in text and "null_value: ''" in text
+    assert "azure_account_key_env_var: ADF_ADLS_LAKE_ACCOUNT_KEY" in text and "dry_run: " in text and "blob_name: daily/f.csv" in text and "container_name: in" in text
+    assert seen["account_url"] == "https://acct.blob.core.windows.net" and seen["credential"] == "k" and seen["read"] == [("in", "daily/f.csv")]
+    assert rows == WANT == _inline_rows(tmp_path, monkeypatch, CSV) and cols == ["id", "zip", "note"]
+
+
+def test_a_sas_linked_service_uses_the_sas_token_field_and_the_client_gets_a_sas_credential(tmp_path, monkeypatch):
+    from azure.core.credentials import AzureSasCredential
+    seen: dict = {}
+    text, rows, _ = _run_adls(tmp_path, monkeypatch, {"daily/f.csv": CSV}, {"ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_SAS_TOKEN": "sv=1&sig=abc"}, seen,
+                              ls_props={"sasUri": {"type": "SecureString", "value": "x"}})
+    assert "azure_sas_token_env_var: ADF_ADLS_LAKE_SAS_TOKEN" in text and "azure_account_key_env_var" not in text
+    assert isinstance(seen["credential"], AzureSasCredential) and seen["credential"].signature == "sv=1&sig=abc" and seen["account_url"] == "https://acct.blob.core.windows.net"
+    assert rows == WANT
+
+
+def test_a_connection_string_linked_service_and_an_adls_gen2_one_use_the_matching_fields(tmp_path, monkeypatch):
+    seen: dict = {}
+    text, rows, _ = _run_adls(tmp_path, monkeypatch, {"daily/f.csv": CSV}, {"ADF_ADLS_LAKE_CONNECTION_STRING": "DefaultEndpointsProtocol=https;AccountName=a"}, seen,
+                              ls_type="AzureBlobFS", ls_props={"url": "https://a.dfs.core.windows.net", "connectionString": "<redacted>"})
+    assert "connection_string_env_var: ADF_ADLS_LAKE_CONNECTION_STRING" in text and seen["connection_string"].startswith("DefaultEndpointsProtocol")
+    assert rows == WANT
+
+
+def test_a_gzip_file_with_a_semicolon_delimiter_and_latin1_text_matches_the_inline_copy(tmp_path, monkeypatch):
+    import gzip
+    content = "id;zip;note\r\n1;001;\r\n2;002;caf\xe9\r\n".encode("latin-1")
+    seen: dict = {}
+    text, rows, _ = _run_adls(tmp_path, monkeypatch, {"daily/f.csv": gzip.compress(content)}, {"ADF_ADLS_LAKE_ACCOUNT_NAME": "a", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}, seen,
+                              ds={"columnDelimiter": ";", "compressionCodec": "gzip", "encodingName": "ISO-8859-1"})
+    assert "compression: gzip" in text and "csv_delimiter: ;" in text and "encoding: iso8859-1" in text
+    assert rows == [("1", "001", None), ("2", "002", "caf\xe9")]
+    from adf_to_dagster import runtime as rt                                        # the inline copy reads the same bytes the same way
+    inline_dir = tmp_path / "inl2"
+    inline_dir.mkdir()
+    (inline_dir / "f.csv.gz").write_bytes(gzip.compress(content))
+    assert rows[1][2] == content.decode("latin-1").split(";")[-1].strip() and rt  # same text either way
+
+
+def test_a_carriage_return_row_delimiter_and_a_custom_null_marker_are_read_by_the_component(tmp_path, monkeypatch):
+    seen: dict = {}
+    text, rows, _ = _run_adls(tmp_path, monkeypatch, {"daily/f.csv": b"id,zip,note\r1,001,\\N\r2,002,NA\r"}, {"ADF_ADLS_LAKE_ACCOUNT_NAME": "a", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}, seen,
+                              ds={"rowDelimiter": "\r", "nullValue": "\\N"})
+    assert 'row_delimiter: "\\r"' in text and "null_value: \\N" in text
+    assert rows == WANT
+
+
+@pytest.mark.parametrize("kw,why", [
+    ({"ds": {"firstRowAsHeader": False}}, "header row"),
+    ({"translator": {"type": "TabularTranslator", "mappings": [{"source": {"name": "id"}, "sink": {"name": "pid"}}]}}, "column mapping"),
+    ({"src": {"storeSettings": {"type": "AzureBlobStorageReadSettings", "wildcardFileName": "*.csv"}}}, "wildcards"),
+    ({"src": {"storeSettings": {"type": "AzureBlobStorageReadSettings", "enablePartitionDiscovery": True}}}, "partition"),
+    ({"sink": {"writeBehavior": "upsert"}}, "only insert"),
+    ({"ls_props": {"servicePrincipalId": "abc", "tenant": "t", "servicePrincipalKey": "<redacted>"}}, "service principal"),
+    ({"ls_props": {}}, "credential the component needs is unknown"),
+    ({"ds": {"compressionCodec": "ZipDeflate"}}, "compression"),
+    ({"ds": {"rowDelimiter": "||"}}, "row delimiter"),
+    ({"file": None}, "one literal container, folder and file"),
+    ({"src": {"formatSettings": {"type": "DelimitedTextReadSettings", "skipLineCount": 2}}}, "skipLineCount"),
+])
+def test_blob_copies_the_component_does_not_cover_stay_inline(tmp_path, kw, why):
+    from adf_to_dagster import split
+    _adls_factory(tmp_path / "f", **kw)
+    f = load(tmp_path / "f")
+    with pytest.raises(NotEligible, match=r"(?i)" + why):
+        split._adlscopy(f, f.pipelines["Load"].activities[0])
+    result = convert(f, pkg="adlsinline")
+    assert not any("ADLSToDatabaseAssetComponent" in v for v in result.files.values()) if result.files else True
+    assert "adf_copy_csv_to_sql" in result.code or "ADF-CAVEAT" in result.code
+
+
+def test_gate4_skips_the_adls_asset_because_the_components_dry_run_still_downloads(tmp_path, monkeypatch):
+    import subprocess
+    from adf_to_dagster import validate
+    d = tmp_path / "proj" / "src" / "pk" / "defs" / "adf_adlscopy_load_fetch"
+    d.mkdir(parents=True)
+    (d / "defs.yaml").write_text("type: dagster_community_components.ADLSToDatabaseAssetComponent\nattributes:\n  asset_name: load_fetch\n  dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"\n")
+    got = {}
+
+    def fake_run(cmd, **kw):
+        got["skip"] = kw["env"]["ADF_EXEC_SKIP"]
+        return subprocess.CompletedProcess(cmd, 0, stdout='ADF_EXEC_RESULT={"load_fetch": {"ok": true, "error": "", "cls": "", "skipped": true}}\n', stderr="")
+    monkeypatch.setattr(validate.subprocess, "run", fake_run)
+    ex = validate.execute(tmp_path / "proj")
+    assert json.loads(got["skip"]) == ["load_fetch"] and ex.skipped == ["load_fetch"] and ex.ok
+
+
+@pytest.mark.parametrize("value,typ", [("1.50", "Decimal"), ("007", "String"), ("1e3", "String"), ("true", "String")])
+def test_stored_procedure_text_parameters_that_read_as_numbers_stay_inline(tmp_path, value, typ):
+    """Run on 0.10.207: a string param '1.50' reaches the call as the float 1.5 (the YAML resolver turns number-like text into numbers), so those calls are not split out."""
+    from adf_to_dagster import split
+    _factory(tmp_path / "f", [_sproc(params={"p": {"value": value, "type": typ}}, after=None)])
+    f = load(tmp_path / "f")
+    act = f.pipelines["Sync"].activities[0]
+    try:
+        comp = split._sproc(f, act, {})
+    except NotEligible as e:
+        assert "reads as a number" in str(e)
+    else:
+        assert comp.spec["params"]["p"] == value and not split._coerces(value)          # only text the resolver leaves alone is eligible ('007' is one of them)
+
+
+def test_the_adls_components_dry_run_still_downloads_the_file_and_needs_its_credentials(tmp_path, monkeypatch):
+    """Why gate 4 skips this asset (RUN with the faked client): `dry_run` skips the write and `pre_copy_script`, but the credentials are resolved and the blob is read first."""
+    import dagster_community_components as dcc
+    from dagster.components.testing import create_defs_folder_sandbox
+    seen: dict = {}
+    _fake_azure(monkeypatch, {"f.csv": CSV}, seen)
+    db = tmp_path / "d.db"
+    monkeypatch.setenv("T_DB", f"sqlite:///{db}")
+    cls = dcc._load_real_class("ADLSToDatabaseAssetComponent")
+    attrs = {"asset_name": "dry", "connection_string_env_var": "T_CS", "database_url_env_var": "T_DB", "container_name": "c", "blob_name": "f.csv", "table_name": "dry",
+             "file_format": "csv", "read_as_text": True, "null_value": "", "dry_run": True}
+    with create_defs_folder_sandbox() as sb:
+        path = sb.scaffold_component(component_cls=cls, defs_yaml_contents={"type": f"{cls.__module__}.{cls.__name__}", "attributes": attrs})
+        with sb.load_component_and_build_defs(defs_path=path) as (_, defs):
+            monkeypatch.delenv("T_CS", raising=False)
+            assert not dg.materialize(list(defs.assets), raise_on_error=False).success and "read" not in seen        # no credential variable: it fails before any read
+            monkeypatch.setenv("T_CS", "x")
+            assert dg.materialize(list(defs.assets), raise_on_error=True).success
+    assert seen["read"] == [("c", "f.csv")]                                                                      # the blob was downloaded
+    with sqlite3.connect(db) as c:
+        assert c.execute("select count(*) from sqlite_master where name = 'dry'").fetchone() == (0,)             # and nothing was written

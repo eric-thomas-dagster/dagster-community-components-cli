@@ -1322,8 +1322,9 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     ssis_pkgs: dict[str, dict] = {}                    # qualified name -> declared package
     syn_ws: dict[str, dict] = {}                       # workspace -> {"notebooks": {name: deps}, "jobs": {name: deps}}
     sql_copies: list[dict] = []
+    adls_copies: list[dict] = []                       # delimited text in blob or ADLS to SQL, as ADLSToDatabaseAssetComponent
     flow_comps: list[dict] = []
-    sprocs: dict[str, dict] = {}                       # 'schema.procedure' -> the declared stored procedure (one component per code location)
+    sprocs: dict[str, dict] = {}                       # linked service name -> {env, procs: {'schema.procedure': the declared procedure}} (one component instance per linked service)
     split_shared: dict = {}                            # what the split's eligibility checks share across pipelines (see split._sproc)
     pbi_comps: list[tuple[str, dict]] = []
     fabric_ws: dict[str, dict] = {}                    # workspace id (or '' for the current workspace) -> declared notebooks
@@ -1439,10 +1440,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                         attrs["deps"] = dep_strs
                     pbi_comps.append((c.spec["slug"], attrs))
                 elif c.kind == "sproc":
-                    split_shared["sproc_env"] = c.spec["env"]
-                    split_shared.setdefault("sprocs", {})[f"{c.spec['schema']}.{c.spec['procedure']}"] = c.spec["params"]
-                    e = sprocs.setdefault(f"{c.spec['schema']}.{c.spec['procedure']}", {"schema": c.spec["schema"], "procedure": c.spec["procedure"], "key": keystr(c.key),
-                                                                                        "params": c.spec["params"], "env": c.spec["env"], "deps": []})
+                    qn = f"{c.spec['schema']}.{c.spec['procedure']}"
+                    split_shared.setdefault("sprocs", {})[qn] = (c.spec["ls"], c.spec["params"])
+                    inst = sprocs.setdefault(c.spec["ls"], {"env": c.spec["env"], "procs": {}})
+                    e = inst["procs"].setdefault(qn, {"schema": c.spec["schema"], "procedure": c.spec["procedure"], "key": keystr(c.key), "params": c.spec["params"], "deps": []})
                     e["deps"] += [d for d in dep_strs if d not in e["deps"]]
                 elif c.kind == "warehouse_flow":
                     attrs = dict(c.spec["attrs"])
@@ -1452,6 +1453,12 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     flow_comps.append(attrs)
                     g.used_flows.add(c.spec["flow"])
                     g.flow_components.add(c.spec["flow"])
+                elif c.kind == "adls_copy":
+                    attrs = dict(c.spec["attrs"])
+                    attrs.update({"asset_name": keystr(c.key), "group_name": "adf"})
+                    if dep_strs:
+                        attrs["deps"] = dep_strs
+                    adls_copies.append(attrs)
                 else:
                     attrs = dict(c.spec["attrs"])
                     attrs["group_name"] = "adf"
@@ -1641,16 +1648,21 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[f"defs/adf_pbi_{slug_}/defs.yaml"] = registry_doc("SemanticModelRefreshAssetComponent", attrs)
     for attrs in sql_copies:
         files[f"defs/adf_sqlcopy_{attrs['asset_name']}/defs.yaml"] = registry_doc("SQLToDatabaseAssetComponent", attrs)
-    if sprocs:
-        attrs = {"action": "execute", "group_name": "adf", "connection": {"connection_string_env_var": next(iter(sprocs.values()))["env"]},
-                 "procedures": [{"schema_name": e["schema"], "procedure_name": e["procedure"]} for e in sprocs.values()],
+    for attrs in adls_copies:
+        files[f"defs/adf_adlscopy_{attrs['asset_name']}/defs.yaml"] = registry_doc("ADLSToDatabaseAssetComponent", attrs)
+    for ls_name, inst in sorted(sprocs.items()):
+        slug_ = re.sub(r"\W+", "_", ls_name).strip("_").lower() or "x"
+        # one instance per linked service: registry 0.10.207 names the component's multi-asset after asset_key_prefix, so each instance needs its own prefix
+        attrs = {"action": "execute", "group_name": "adf", "connection": {"connection_string_env_var": inst["env"]}, "asset_key_prefix": ["adf_sproc", slug_],
+                 "defs_state": {"key": f"adf_sproc_{slug_}", "management_type": "LOCAL_FILESYSTEM"},      # the default management, with a key per instance (the default key is the same for every instance)
+                 "procedures": [{"schema_name": e["schema"], "procedure_name": e["procedure"]} for e in inst["procs"].values()],
                  "assets_by_procedure": {qn: {"key": e["key"], **({"params": e["params"]} if e["params"] else {}), **({"deps": e["deps"]} if e["deps"] else {})}
-                                         for qn, e in sprocs.items()}}
-        files["defs/adf_sproc/defs.yaml"] = registry_doc("SqlServerStoredProcedureWorkspaceComponent", attrs)
+                                         for qn, e in inst["procs"].items()}}
+        files[f"defs/adf_sproc_{slug_}/defs.yaml"] = registry_doc("SqlServerStoredProcedureWorkspaceComponent", attrs)
     for attrs in flow_comps:
         files[f"defs/adf_flow_{attrs['asset_name']}/defs.yaml"] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
-    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -1780,20 +1792,22 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
     protos = {pr for m in pipes for pr in m.get("used_fs", {}).values()}
     deps = ('"dagster>=1.11", "sqlalchemy>=2"' + (', "databricks-sdk"' if any(m.get("used_dbx") for m in pipes) else "")
             + (', "azure-identity"' if any(m.get("uses_identity") for m in pipes) and not result.meta.get("uses", {}).get("synapse") else "")
-            + (', "dagster-community-components>=0.10.206", "azure-identity", "requests"' if any(m.get("uses_fabric") for m in pipes) else "")
-            + (', "pandas"' if any(m.get("uses_pandas") for m in pipes) and not result.meta.get("uses", {}).get("sqlcopy") else "")
+            + (', "dagster-community-components>=0.10.207", "azure-identity", "requests"' if any(m.get("uses_fabric") for m in pipes) else "")
+            + (', "pandas"' if any(m.get("uses_pandas") for m in pipes) and not result.meta.get("uses", {}).get("sqlcopy") and not result.meta.get("uses", {}).get("adlscopy") else "")
             + (', "pyarrow"' if any(m.get("uses_parquet") for m in pipes) else "") + (', "openpyxl"' if any(m.get("uses_excel") for m in pipes) else "")
             + (', "fsspec"' if protos else "") + (', "adlfs"' if "abfs" in protos else "") + (', "s3fs"' if "s3" in protos else ""))
     uses = result.meta.get("uses", {})
     comp = any(uses.values())
     if comp:
-        deps += ', "dagster-community-components>=0.10.206"'
+        deps += ', "dagster-community-components>=0.10.207"'
         if uses.get("synapse"):
             deps += ', "azure-identity", "azure-synapse-artifacts", "azure-mgmt-synapse"'
         if uses.get("flow"):
             deps += ', "pandas"'
         if uses.get("sqlcopy"):
             deps += ', "pandas"'
+        if uses.get("adlscopy"):
+            deps += ', "pandas", "azure-storage-blob"'
         if uses.get("fabric") or uses.get("pbi"):
             deps += ', "azure-identity", "requests"'
     root = out_dir / "src" / pkg

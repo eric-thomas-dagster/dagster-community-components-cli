@@ -8,6 +8,7 @@ Component-backed activities (top level of the pipeline only):
   ExecuteSSISPackage        -> SsisWorkspaceComponent (declared package, no catalog needed to load)
   SynapseNotebook, SparkJob -> AzureSynapseComponent (declared notebook or Spark job definition)
   Copy, SQL to SQL          -> SQLToDatabaseAssetComponent
+  Copy, delimited text in blob or ADLS Gen2 to SQL -> ADLSToDatabaseAssetComponent (one literal file, header row, credentials the component takes)
   SqlServerStoredProcedure  -> SqlServerStoredProcedureWorkspaceComponent (declared procedures, no discovery)
 """
 from __future__ import annotations
@@ -28,7 +29,7 @@ class NotEligible(Exception):
 
 @dataclass
 class Comp:
-    kind: str                     # ssis | synapse_notebook | synapse_spark | sqlcopy | warehouse_flow | sproc
+    kind: str                     # ssis | synapse_notebook | synapse_spark | sqlcopy | adls_copy | warehouse_flow | sproc
     activity: str
     key: list[str]                # asset key path (the first one, for a component that makes several)
     spec: dict = field(default_factory=dict)
@@ -205,14 +206,146 @@ def _sqlcopy(f: Factory, a: Activity) -> Comp:
                 [ds.linked_service for ds in (dsi, dso)])
 
 
+_ADLS_LOCATION = {"AzureBlobStorageLocation": "container", "AzureBlobFSLocation": "fileSystem"}
+_ADLS_STORE_KEYS_OK = {"type", "recursive", "maxConcurrentConnections", "disableMetricsCollection", "enablePartitionDiscovery"}
+_ADLS_CODEC = {None: None, "": None, "none": None, "gzip": "gzip", "bzip2": "bz2"}
+
+
+def _ds_table(ds):
+    t = ds.props.get("tableName")
+    if isinstance(t, str) and t:
+        parts = [x.strip('[]"` ') for x in t.split(".")]
+        return (parts[-2] if len(parts) > 1 else None), parts[-1]
+    if ds.props.get("table"):
+        return ds.props.get("schema"), ds.props["table"]
+    return None, None
+
+
+def _adls_credentials(ls) -> tuple[dict, str]:
+    """(component credential fields, what to set) for a blob or ADLS Gen2 linked service. The export keeps the NAMES of the secret properties (their values are
+    dropped), so the kind of credential is known: a SAS token, an account key or a connection string. A service principal or managed identity has no field in
+    the component, so those stay on the inline copy (fsspec storage options)."""
+    keys = {k.lower() for k in ls.props}
+    base = "ADF_ADLS_" + re.sub(r"\W", "_", ls.name).upper()
+    if keys & {"serviceprincipalid", "serviceprincipalkey", "serviceprincipalcredential", "tenant"} or str(ls.props.get("authenticationType", "")).lower() not in ("", "accountkey", "sas", "sasuri", "connectionstring"):
+        raise NotEligible(f"linked service {ls.name!r} authenticates with a service principal or managed identity, which the component has no field for")
+    if keys & {"sasuri", "sastoken"}:
+        return ({"azure_account_name_env_var": base + "_ACCOUNT_NAME", "azure_sas_token_env_var": base + "_SAS_TOKEN"},
+                f"{base}_ACCOUNT_NAME (the storage account name) and {base}_SAS_TOKEN (the SAS token, without the leading '?'); the linked service uses a SAS")
+    if "connectionstring" in keys:
+        return {"connection_string_env_var": base + "_CONNECTION_STRING"}, f"{base}_CONNECTION_STRING (the storage account's connection string)"
+    if "accountkey" in keys:
+        return ({"azure_account_name_env_var": base + "_ACCOUNT_NAME", "azure_account_key_env_var": base + "_ACCOUNT_KEY"},
+                f"{base}_ACCOUNT_NAME and {base}_ACCOUNT_KEY (the linked service uses an account key)")
+    raise NotEligible(f"linked service {ls.name!r} names no SAS, account key or connection string in the export, so the credential the component needs is unknown")
+
+
+def _adlscopy(f: Factory, a: Activity) -> Comp:
+    """Copy, delimited text in blob or ADLS Gen2 -> SQL table, as ADLSToDatabaseAssetComponent. Only what the component's fields reproduce: one literal file with a
+    header row, insert (not upsert) into a table, no column mapping (the component renames columns but cannot drop the unmapped ones), no partition columns,
+    wildcards or folder filters. Values are read as text with the dataset's null value as NULL (`read_as_text` + `null_value`, registry 0.10.207), as the
+    inline copy does. Anything else stays the inline copy."""
+    import codecs
+    tp = a.props if isinstance(a.props, dict) else {}
+    src, snk = tp.get("source"), tp.get("sink")
+    if not a.inputs or not a.outputs:
+        raise NotEligible("no input or output dataset")
+    dsi, dso = f.datasets.get(_ref_name(a.inputs[0])), f.datasets.get(_ref_name(a.outputs[0]))
+    if dsi is None or dso is None:
+        raise NotEligible("an input or output dataset is not in the export")
+    if is_dynamic(a.inputs[0].get("parameters")) or is_dynamic(a.outputs[0].get("parameters")) or is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src) or is_dynamic(snk):
+        raise NotEligible("file, table or settings come from expressions, which a component's configuration cannot take")
+    if dsi.type != "DelimitedText":
+        raise NotEligible(f"dataset type {dsi.type} is not DelimitedText")
+    loc = dsi.props.get("location")
+    top = _ADLS_LOCATION.get(loc.get("type")) if isinstance(loc, dict) else None
+    if top is None:
+        raise NotEligible("the source is not an Azure Blob Storage or ADLS Gen2 location")
+    container, folder, fname = loc.get(top), (loc.get("folderPath") or ""), loc.get("fileName")
+    if not all(isinstance(x, str) and _literal(x) for x in (container, folder)) or not isinstance(fname, str) or not fname or not _literal(fname):
+        raise NotEligible("the dataset does not name one literal container, folder and file (wildcards and file lists stay inline)")
+    ss = src.get("storeSettings") or {}
+    extra = sorted(k for k in ss if k not in _ADLS_STORE_KEYS_OK)
+    if extra or ss.get("enablePartitionDiscovery"):
+        raise NotEligible(f"store settings {', '.join(extra or ['enablePartitionDiscovery'])} (wildcards, filters, partition columns) are not covered by the component")
+    if (src.get("formatSettings") or {}).get("skipLineCount") or src.get("additionalColumns"):
+        raise NotEligible("skipLineCount and additional columns are not covered by the component")
+    pr = dsi.props
+    if pr.get("firstRowAsHeader") is not True:
+        raise NotEligible("a file without a header row needs a column mapping by ordinal, which the component cannot take")
+    if tp.get("translator"):
+        raise NotEligible("an explicit column mapping copies only the mapped columns; the component renames columns but cannot drop the others")
+    if str(snk.get("writeBehavior", "insert")).lower() != "insert" or snk.get("sqlWriterStoredProcedureName"):
+        raise NotEligible("only insert into a table is covered (upsert and stored-procedure sinks stay inline)")
+    pre = snk.get("preCopyScript")
+    if pre is not None and (not isinstance(pre, str) or not _literal(pre)):
+        raise NotEligible("preCopyScript is an expression, which the component's configuration cannot take")
+    ls = f.linked_services.get(dsi.linked_service)
+    if ls is None or ls.type not in ("AzureBlobStorage", "AzureBlobFS"):
+        raise NotEligible(f"linked service {dsi.linked_service!r} is not a blob or ADLS Gen2 linked service in the export")
+    cred, cred_note = _adls_credentials(ls)
+    sls = f.linked_services.get(dso.linked_service)
+    if sls is None or sls.type not in SQL_LS:
+        raise NotEligible(f"linked service {dso.linked_service!r} is not a SQL linked service in the export")
+    dsch, dtab = _ds_table(dso)
+    if not dtab:
+        raise NotEligible("the sink dataset names no table")
+    attrs: dict = {**cred, "container_name": container, "blob_name": "/".join(x.strip("/") for x in (folder, fname) if x), "file_format": "csv",
+                   "database_url_env_var": "ADF_CONN_" + re.sub(r"\W", "_", sls.name).upper(), "table_name": dtab, "if_exists": "append", "header_row": 0,
+                   "read_as_text": True, "null_value": pr.get("nullValue", "")}
+    if dsch:
+        attrs["schema_name"] = dsch
+    if pre:
+        attrs["pre_copy_script"] = pre
+    delim = pr.get("columnDelimiter", ",")
+    if not isinstance(delim, str) or len(delim) != 1:
+        raise NotEligible("the column delimiter is not one character")
+    if delim != ",":
+        attrs["csv_delimiter"] = delim
+    quote = pr.get("quoteChar", '"')
+    if not isinstance(quote, str) or len(quote) != 1:
+        raise NotEligible("a dataset without a quote character is not covered")
+    if quote != '"':
+        attrs["csv_quotechar"] = quote
+    esc = pr.get("escapeChar", "\\")
+    if isinstance(esc, str) and len(esc) == 1 and esc not in ("\\", quote):
+        attrs["csv_escapechar"] = esc
+    elif esc not in ("\\", "", quote):
+        raise NotEligible("the escape character is not one character")
+    rd = pr.get("rowDelimiter")
+    if rd not in (None, "", "\n", "\r\n", "\r"):
+        raise NotEligible(f"row delimiter {rd!r} is not covered (the component takes one character)")
+    if rd == "\r":
+        attrs["row_delimiter"] = "\r"
+    codec = pr.get("compressionCodec")
+    codec = str(codec).lower() if codec else None
+    if codec not in _ADLS_CODEC:
+        raise NotEligible(f"compression {pr.get('compressionCodec')!r} is not covered (gzip and bzip2 are)")
+    if _ADLS_CODEC[codec]:
+        attrs["compression"] = _ADLS_CODEC[codec]
+    try:
+        enc = codecs.lookup(str(pr.get("encodingName") or "UTF-8").strip().lower().replace(" without bom", "")).name
+    except LookupError:
+        raise NotEligible(f"encoding {pr.get('encodingName')!r} is not known to Python")
+    if enc != "utf-8":
+        attrs["encoding"] = enc
+    notes = ["read by the registry component through the Azure Blob client, as text with the null value as NULL; pandas writes the table, so a missing table is created with text columns "
+             "(ADF converts by the dataset schema) and an existing table's column types are used by the database",
+             f"credentials: set {cred_note}; an ADLS Gen2 account is reached through its blob endpoint",
+             "the component's dry_run still downloads the file (it needs the credentials and network access), so the migration gate skips this asset"]
+    return Comp("adls_copy", a.name, [], {"attrs": attrs}, notes, [dso.linked_service])
+
+
 _SPROC_NAME = re.compile(r"^(?:\[?(\w+)\]?\.)?\[?(\w+)\]?$")
 _MSSQL_LS = {"AzureSqlDatabase", "SqlServer", "AzureSqlMI", "AzureSqlDW", "AzureSynapseAnalytics"}
 
 
 def _sproc(f: Factory, a: Activity, shared: dict) -> Comp:
     """SqlServerStoredProcedure -> SqlServerStoredProcedureWorkspaceComponent with the procedure declared (`procedures:`), so nothing is discovered at load time.
-    The component's asset is named `sproc/<schema>/<procedure>`, one per procedure, and the registry allows one such component per code location (its
-    multi-asset has a fixed name), so it takes one linked service (the first one used) and a procedure that is called from two places must use the same parameters."""
+    The component's asset is named `sproc/<schema>/<procedure>`, one per procedure. Since registry 0.10.207 the multi-asset's node name carries the component's
+    `asset_key_prefix`, so each linked service gets its own component instance with its own prefix (`adf_sproc/<linked service>`); two instances with the
+    same prefix would collide. A procedure that is called from two places must use the same parameters, and a procedure name used on two linked services
+    would be one asset key twice, so that stays inline."""
     tp = a.props if isinstance(a.props, dict) else {}
     ls = f.linked_services.get(a.linked_service)
     if ls is None or ls.type not in _MSSQL_LS:
@@ -223,21 +356,47 @@ def _sproc(f: Factory, a: Activity, shared: dict) -> Comp:
     schema, proc = m.group(1) or "dbo", m.group(2)
     params = {}
     for k, v in (tp.get("storedProcedureParameters") or {}).items():
-        val = v.get("value") if isinstance(v, dict) and "value" in v else v
+        val, typ = (v.get("value"), str(v.get("type", "")).lower()) if isinstance(v, dict) and "value" in v else (v, "")
         if not re.fullmatch(r"\w+", k) or not _literal(val) or val is None or isinstance(val, (dict, list)):
             raise NotEligible(f"parameter {k!r} is an expression, null or not a plain value, which the component's configuration cannot take")
         if "{partition_key}" in str(val) or "{run_id}" in str(val):
             raise NotEligible(f"parameter {k!r} contains a placeholder the component substitutes")
-        params[k] = val if isinstance(val, str) else str(val)
+        params[k] = _sproc_value(val, typ)
+        if isinstance(params[k], str) and _coerces(params[k]):
+            raise NotEligible(f"parameter {k!r} is text that reads as a number or boolean ({params[k]!r}): the component's `params` pass through the YAML resolver, which would turn it into one "
+                              "(run on 0.10.207: '1.50' arrives as 1.5), so this call stays inline")
     env = "ADF_CONN_" + re.sub(r"\W", "_", ls.name).upper()
-    if shared.get("sproc_env", env) != env:
-        raise NotEligible("another linked service already uses the one stored procedure component a code location can hold")
     qn = f"{schema}.{proc}"
-    if shared.setdefault("sprocs", {}).get(qn, params) != params:
-        raise NotEligible(f"{qn} is also run elsewhere with different parameters, and one asset stands for one procedure")
-    return Comp("sproc", a.name, ["sproc", schema, proc], {"schema": schema, "procedure": proc, "params": params, "env": env},
-                ["the component sends every parameter as text and SQL Server converts it to the parameter's type; a procedure that returns a result set is not read (the call is made for its effect)"],
+    if shared.setdefault("sprocs", {}).get(qn, (ls.name, params)) != (ls.name, params):
+        raise NotEligible(f"{qn} is also run elsewhere with different parameters or on another linked service, and one asset stands for one procedure")
+    return Comp("sproc", a.name, ["sproc", schema, proc], {"schema": schema, "procedure": proc, "params": params, "env": env, "ls": ls.name},
+                ["the component binds each parameter by name and keeps its type (an integer stays an integer; only text goes through SQL Server's own conversion); the activity "
+                 "returns no result set in ADF and none is read here (capture_result_set would return only the first one)"],
                 [a.linked_service])
+
+
+def _coerces(value: str) -> bool:
+    """True when the Dagster YAML resolver would hand this string on as a number, boolean or list (checked on 0.10.207 for `assets_by_procedure.params`: '1.50' -> 1.5)."""
+    import ast
+    try:
+        return not isinstance(ast.literal_eval(value.strip()), str)
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return False
+
+
+_SPROC_INT = {"int16", "int32", "int64"}
+
+
+def _sproc_value(val, typ: str):
+    """A stored procedure parameter value in the type ADF declares, when the export gives that type and the value is plain: integers and booleans stay typed
+    (registry 0.10.207 binds them as such); everything else (strings, decimals, dates, GUIDs) stays text for SQL Server to convert."""
+    if isinstance(val, bool) or (isinstance(val, int) and typ in ("", *_SPROC_INT, "boolean")):
+        return val
+    if typ in _SPROC_INT and isinstance(val, str) and re.fullmatch(r"-?\d+", val.strip()):
+        return int(val)
+    if typ == "boolean" and isinstance(val, str) and val.strip().lower() in ("true", "false"):
+        return val.strip().lower() == "true"
+    return val if isinstance(val, str) else str(val)
 
 
 _GUID = re.compile(r"^[0-9a-fA-F-]{32,40}$")
@@ -306,7 +465,7 @@ def candidate(a: Activity) -> bool:
         return True
     if a.type == "Copy" and isinstance(a.props, dict):
         s, k = a.props.get("source"), a.props.get("sink")
-        return isinstance(s, dict) and isinstance(k, dict) and s.get("type") in SQL_SOURCES and k.get("type") in SQL_SINKS
+        return isinstance(s, dict) and isinstance(k, dict) and (s.get("type") in SQL_SOURCES or s.get("type") == "DelimitedTextSource") and k.get("type") in SQL_SINKS
     return False
 
 
@@ -323,7 +482,7 @@ def component_for(f: Factory, a: Activity, pipe_slug: str, shared: dict) -> Comp
         return _sproc(f, a, shared)
     if a.type == "ExecuteDataFlow":
         return _dataflow(f, a, pipe_slug)
-    c = _sqlcopy(f, a)
+    c = _adlscopy(f, a) if (a.props.get("source") or {}).get("type") == "DelimitedTextSource" else _sqlcopy(f, a)
     c.key = [f"{pipe_slug}_{_slug(a.name)}"]
     c.spec["attrs"]["asset_name"] = c.key[0]
     return c
@@ -365,9 +524,9 @@ def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, call
             try:
                 comps[a.name] = component_for(f, a, pipe_slug, shared)
                 mine = comps[a.name]
-                if mine.kind == "sproc" and any(x.kind == "sproc" and (x.key == mine.key or x.spec["env"] != mine.spec["env"]) for n, x in comps.items() if n != a.name):
+                if mine.kind == "sproc" and any(x.kind == "sproc" and x.key == mine.key for n, x in comps.items() if n != a.name):
                     del comps[a.name]
-                    raise NotEligible("the same procedure is called twice in this pipeline, or on a second linked service: one asset stands for one procedure, and the component has one connection")
+                    raise NotEligible("the same procedure is called twice in this pipeline: one asset stands for one procedure")
             except NotEligible as e:
                 if a.type not in OPTIONAL:
                     hints[a.name] = str(e)
@@ -379,7 +538,7 @@ def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, call
 
     def blocked(why: str):
         for n, c in comps.items():
-            if not (c.kind.startswith("fabric_") or c.kind in ("sqlcopy", "warehouse_flow", "sproc")):
+            if not (c.kind.startswith("fabric_") or c.kind in ("sqlcopy", "adls_copy", "warehouse_flow", "sproc")):
                 hints[n] = f"the pipeline is not split into assets because {why}"
         return None, hints, {}
 

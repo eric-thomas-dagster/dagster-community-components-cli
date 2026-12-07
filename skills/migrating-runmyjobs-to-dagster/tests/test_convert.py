@@ -386,10 +386,14 @@ def test_dbt_job_in_job_list_becomes_the_mirrored_executable_asset():
     assert 'dagster-dbt' not in "".join(r.files.values())
 
 
-def test_dbt_job_not_in_job_list_keeps_python_step():
+def test_dbt_job_not_in_job_list_becomes_the_trigger_job_asset_not_generated_python():
     r = convert(_dbt_model(), output="components", dbt_jobs={99: "Other"})
-    assert "run_dbt_cloud(context, 7" in r.code and '"mirror_jobs": "executable"' not in r.files["defs/dbt_cloud/defs.yaml"]
-    assert "mirror_jobs: \"both\"" in r.files["defs/dbt_cloud/defs.yaml"]
+    ws = r.files["defs/dbt_cloud/defs.yaml"]
+    assert '"mirror_jobs": "executable"' not in ws and "mirror_jobs: \"both\"" in ws
+    assert "run_dbt_cloud" not in r.code                                                    # 0.10.207: the registry's asset form replaces the generated trigger step
+    doc = next(d for v in r.files.values() for d in v.split("\n---\n") if "DbtCloudTriggerJobComponent" in d)
+    assert 'asset_name: "c__dbt"' in doc and "dbt_cloud_job_id: 7" in doc and 'dry_run: "{{ env.RMJ_DRY_RUN == \'1\' }}"' in doc and 'deps: ["c__extract"]' in doc
+    assert "DbtCloudResourceComponent" in r.files["defs/integrations/defs.yaml"]
 
 
 def test_mirrored_key_matches_the_components_sanitiser_and_job_list_loads(tmp_path):
@@ -700,7 +704,7 @@ def test_manifest_keeps_the_questions_so_the_report_command_reproduces_them():
     assert "## Needs your input" in mf.render_report(m)
 
 
-# ---- registry 0.10.206 adoption: run on Dagster, not only read -------------------------------------------------------------------------
+# ---- registry 0.10.206 and 0.10.207 adoption: run on Dagster, not only read -------------------------------------------------------------------------
 
 def _run_in_project(project, script, env=None):
     """Load a generated project with dagster in a subprocess (this interpreter) and run `script`, which sees `defs`; returns stdout."""
@@ -779,13 +783,19 @@ def test_runtime_mail_recipient_resolves_from_run_config_or_env_and_fails_loudly
     assert _run_in_project(proj, script.replace("print('OUT', go(), ", "print('OUT', "), {"RMJ_DRY_RUN": "1", "RMJ_MAIL_CH_NOTE_TO": "a@x.com, b@x.com"}).startswith("OUT True")
 
 
-def test_mail_whose_body_is_supplied_at_run_time_stays_a_generated_step():
+def test_mail_whose_body_is_supplied_at_run_time_is_the_component_with_no_static_body():
     m = Model()
     m.processes["System_Mail_Send"] = ProcessDef(name="System_Mail_Send", type="mail")
     m.chains["CH"] = Chain(name="CH", parameters=[Param("Text")], steps=[Step(name="s", calls=[
         Call(name="note", process="System_Mail_Send", param_refs={"Text": "Text"}, params={"To": "a@x.com", "Subject": "s"})])])
     r = convert(m, output="components")
-    assert "run_mail(" in r.code                                    # the component takes no body from run config, so a field cannot cover this
+    assert "run_mail(" not in r.code                                # 0.10.207: the component takes body / html_body from run config
+    doc = next(d for v in r.files.values() for d in v.split("\n---\n") if "EmailSendAssetComponent" in d)
+    assert "body:" not in doc and "html_body:" not in doc and "ops.ch__note.config.body" in " ".join(n for i in r.items for n in i.notes) + str(r.items)
+    ph = Model()
+    ph.processes["System_Mail_Send"] = ProcessDef(name="System_Mail_Send", type="mail")
+    ph.chains["CH"] = Chain(name="CH", steps=[Step(name="s", calls=[Call(name="note", process="System_Mail_Send", params={"To": "a@x.com", "Subject": "s", "Text": "Job $JobId done"})])])
+    assert "run_mail(" in convert(ph, output="components").code      # a body with a $placeholder only a run-time value could fill still needs the generated step
 
 
 def test_gate4_refuses_a_registry_component_without_the_dry_run_switch(tmp_path):
@@ -823,3 +833,91 @@ def test_unparsed_object_types_become_manifest_units_instead_of_stderr_warnings(
     assert any("run_window_exclude_dates" in " ".join(i.notes) for i in units)
     done, ok = mf.summary(mf.build_manifest(r))
     assert not ok and "unparsed_object" in done                      # pending until a person ports or defers it
+
+
+# ---- registry 0.10.207: dbt Cloud trigger asset and run-time mail body, run on Dagster with mocked HTTP and a fake SMTP --------------------------------------------------
+
+_FAKE_DBT = """
+import requests, json
+calls = []
+state = {"polls": 0, "status": 10}
+class R:
+    def __init__(s, data): s._d = data; s.status_code = 200; s.text = json.dumps(data)
+    def json(s): return s._d
+    def raise_for_status(s): pass
+def fake(method, url, **kw):
+    calls.append((method, url, kw.get('headers', {}).get('Authorization'), kw.get('json')))
+    if '/run/' in url:
+        return R({'data': {'id': 99, 'status': 1, 'href': 'https://cloud.getdbt.com/run/99'}})
+    if '/runs/99/artifacts' in url:
+        return R({'results': [], 'metadata': {}, 'elapsed_time': 0, 'args': {}})
+    if '/runs/99' in url:
+        state['polls'] += 1
+        return R({'data': {'id': 99, 'status': state['status'], 'status_humanized': 'Success' if state['status'] == 10 else 'Running', 'href': 'https://cloud.getdbt.com/run/99', 'is_complete': state['status'] == 10,
+                       'job': {'id': 7, 'name': 'nightly'}, 'trigger': {}, 'run_steps': [], 'job_id': 7}})
+    return R({'data': {}})
+requests.request = fake
+requests.sessions.Session.request = lambda self, method, url, **kw: fake(method, url, **kw)
+"""
+
+
+def _dbt_project(tmp_path, timeout=None, queue="", retries=None):
+    m = Model()
+    m.processes["EXTRACT"] = ProcessDef(name="EXTRACT", type="os", command="echo extract")
+    m.processes["JD_dbt_Cloud_Job_Trigger"] = ProcessDef(name="JD_dbt_Cloud_Job_Trigger", type="os", command="x", parameters=[Param("job_id")], timeout_seconds=timeout, queue=queue,
+                                                         max_starts=(retries or 0) + 1)
+    m.chains["C"] = Chain(name="C", steps=[Step("s1", [Call("extract", "EXTRACT")]), Step("s2", [Call("dbt", "JD_dbt_Cloud_Job_Trigger", {"job_id": "7"})])])
+    proj = _project(tmp_path, m)
+    (proj / "src/demo/defs/dbt_cloud/defs.yaml").unlink()          # the workspace component lists the account's jobs over the API at load: out of this test, which runs the trigger asset
+    return proj
+
+
+def test_dbt_cloud_step_runs_through_the_trigger_job_asset_with_the_resource_and_the_runmyjobs_semantics(tmp_path):
+    proj = _dbt_project(tmp_path, timeout=3600, queue="Batch", retries=2)
+    yml = "\n".join(p.read_text() for p in proj.rglob("defs.yaml"))
+    assert "dbt_cloud_job_id: 7" in yml and 'pool: "batch"' in yml and "retry_policy_max_retries: 2" in yml and "step_timeout_seconds: 3600" in yml and "poll_timeout_seconds: 3600" in yml
+    env = {"DBT_CLOUD_TOKEN": "tok", "DBT_CLOUD_ACCOUNT_ID": "12"}
+    script = (_FAKE_DBT + "k = dg.AssetKey('c__dbt')\n"
+              "ad = defs.get_assets_def(k)\nop = ad.op\n"
+              "print('OUT', op.pool, op.retry_policy.max_retries, op.tags.get('dagster/max_runtime'), sorted(x.to_user_string() for x in ad.asset_deps[k]))\n"
+              "r = job.execute_in_process(asset_selection=[k], raise_on_error=False)\n"
+              "print('OUT', r.success, [c[:3] for c in calls][:2], state['polls'] > 0)\n")
+    out = _run_in_project(proj, script, {**env}).splitlines()
+    assert out[0] == "OUT batch 2 3600 ['c__extract']"
+    assert out[1].startswith("OUT True") and "POST" in out[1] and "/jobs/7/run/" in out[1] and "Bearer tok" in out[1] and out[1].endswith("True")
+    dry = _run_in_project(proj, script, {**env, "RMJ_DRY_RUN": "1"}).splitlines()
+    assert dry[1].startswith("OUT True []")                                                # a dry run makes no HTTP call
+
+
+def test_dbt_cloud_poll_timeout_is_enforced_by_the_component_and_the_run_fails_loudly(tmp_path):
+    proj = _dbt_project(tmp_path, timeout=1)
+    script = (_FAKE_DBT.replace("state = {\"polls\": 0, \"status\": 10}", "state = {\"polls\": 0, \"status\": 3}") + "k = dg.AssetKey('c__dbt')\n"
+              "r = job.execute_in_process(asset_selection=[k], raise_on_error=False)\n"
+              "errs = [str(getattr(e.event_specific_data, 'error', '') or '') for e in r.all_events if e.is_failure]\n"
+              "print('OUT', r.success, any('imeout' in x or 'timed out' in x.lower() for x in errs), state['polls'] > 0)\n")
+    assert _run_in_project(proj, script, {"DBT_CLOUD_TOKEN": "tok", "DBT_CLOUD_ACCOUNT_ID": "12"}) == "OUT False True True"
+
+
+def _fake_smtp_script(extra=""):
+    return ("import smtplib\nsent = []\n"
+            "class S:\n    def __init__(s, *a, **k): s.a = a\n    def __enter__(s): return s\n    def __exit__(s, *e): return False\n"
+            "    def starttls(s, *a, **k): pass\n    def login(s, *a): pass\n    def ehlo(s, *a): pass\n    def quit(s): pass\n"
+            "    def send_message(s, m, *a, **k): sent.append(m)\n    def sendmail(s, f, t, msg, *a, **k): sent.append(msg)\n"
+            "smtplib.SMTP = S\nsmtplib.SMTP_SSL = S\n" + extra)
+
+
+def test_mail_with_a_run_time_body_sends_what_run_config_supplies_and_fails_without_one(tmp_path):
+    m = Model()
+    m.processes["System_Mail_Send"] = ProcessDef(name="System_Mail_Send", type="mail")
+    m.chains["CH"] = Chain(name="CH", parameters=[Param("Text")], steps=[Step(name="s", calls=[
+        Call(name="note", process="System_Mail_Send", param_refs={"Text": "Text"}, params={"To": "a@x.com", "Subject": "done"})])])
+    proj = _project(tmp_path, m)
+    script = (_fake_smtp_script() + "k = dg.AssetKey('ch__note')\n"
+              "def go(cfg=None):\n    n = len(sent)\n"
+              "    rc = {'ops': {k.to_python_identifier(): {'config': cfg}}} if cfg else None\n"
+              "    ok = job.execute_in_process(asset_selection=[k], raise_on_error=False, run_config=rc).success\n"
+              "    return ok, len(sent) - n, (str(sent[-1].get_body(('plain',)).get_content()).strip() if ok and len(sent) > n and hasattr(sent[-1], 'get_body') and sent[-1].get_body(('plain',)) else None)\n"
+              "print('OUT', go(), go({'body': 'hello from caller'}))\n")
+    env = {"SMTP_HOST": "mail.example", "SMTP_USER": "u", "SMTP_PASSWORD": "pw"}
+    assert _run_in_project(proj, script, env) == "OUT (False, 0, None) (True, 1, 'hello from caller')"      # no body anywhere: a clear failure and no mail; run config: sent
+    assert _run_in_project(proj, script, {**env, "RMJ_DRY_RUN": "1"}).startswith("OUT (False, 0, None) (True, 0, None)")      # a dry run resolves the body and sends nothing

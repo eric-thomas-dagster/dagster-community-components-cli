@@ -17,12 +17,14 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "needs review", "unmapped"
 
 # Registry release this converter was last verified against (generated components were loaded and run on Dagster with it) and the oldest
 # release a generated project may pin: `to_env_var`/`subject_env_var` on email_send_asset, `run_window_exclude_dates` and `dry_run` on every
-# chain component first appear in 0.10.206 (read from the installed classes; the earlier releases were checked in earlier rounds).
-VERIFIED_REGISTRY = "0.10.206"
-MIN_REGISTRY = "0.10.206"
+# chain component first appear in 0.10.206; 0.10.207 adds `pool`, `retry_policy_*`, `dry_run` and `step_timeout_seconds` to the asset form of
+# dbt_cloud_trigger_job (with a working dbt_cloud_resource) and run-config `body`/`html_body` on email_send_asset (read from the installed classes
+# and run: tests/test_convert.py, "registry 0.10.207 adoption").
+VERIFIED_REGISTRY = "0.10.207"
+MIN_REGISTRY = "0.10.207"
 
 # Every generated registry component takes its dry-run switch from the environment when the definitions load: gate 4 sets RMJ_DRY_RUN=1,
-# production leaves it unset (the expression is then false). Verified on 0.10.206: loads with the variable unset, set, and runs for real when unset.
+# production leaves it unset (the expression is then false). Verified on 0.10.206 and 0.10.207: loads with the variable unset, set, and runs for real when unset.
 DRY_RUN_EXPR = "{{ env.RMJ_DRY_RUN == '1' }}"
 
 
@@ -300,7 +302,7 @@ def _render_params(text: str, params: dict) -> str:
 
 
 _DRY_RUN_TYPES = {"ShellCommandAssetComponent", "SqlAssetComponent", "TaskChainAssetComponent", "EmailSendAssetComponent",
-                  "SapJobTriggerAssetComponent", "EnrichedDbtCloudWorkspaceComponent"}
+                  "SapJobTriggerAssetComponent", "EnrichedDbtCloudWorkspaceComponent", "DbtCloudTriggerJobComponent"}
 
 
 def _component_doc(typ: str, attrs: dict, module: str = "dagster_community_components") -> str:
@@ -322,7 +324,15 @@ def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
                                    **({"runmyjobs_application": tag(plan.meta["runmyjobs_application"])} if plan.meta.get("runmyjobs_application") else {})}}
     retry = {"retry_policy_max_retries": plan.retries, "retry_policy_delay_seconds": 60, "retry_policy_backoff": "linear"} if plan.retries else {}
     if plan.kind == "dbt_cloud":
-        return None          # the registry's dbt Cloud trigger is an op-job, not an asset: generated Python (see component-wishlist)
+        # dbt_cloud_trigger_job in its asset form (0.10.207: pool, retry_policy_*, dry_run, step_timeout_seconds; works with dbt_cloud_resource). It has no
+        # description, tags or run_window field: the source goes on through post_processing, and a run_window is not enforced (said in the note).
+        doc = _component_doc("DbtCloudTriggerJobComponent", {
+            "asset_name": plan.asset, "dbt_cloud_job_id": int(plan.integ["job_id"]), "dbt_cloud_resource_key": "dbt_cloud_resource", "wait_for_completion": True,
+            "cause": "Triggered by Dagster (migrated from RunMyJobs)",
+            "poll_timeout_seconds": plan.timeout, "step_timeout_seconds": plan.timeout,
+            "pool": plan.pool or None, "group_name": plan.group, "deps": plan.deps or None, **retry})
+        return doc + "\npost_processing:\n  assets:\n    - target: " + json.dumps("key:" + plan.asset) + "\n      attributes:\n        description: " + json.dumps(common["description"]) \
+            + "\n        tags: " + json.dumps(common["asset_tags"])
     if plan.kind in ("os", "hvr_refresh"):
         cmd, env = _env_split(_wrap_ignore(_render_params(plan.command, plan.params)) if plan.ignore_failure else _render_params(plan.command, plan.params), plan.params)
         return _component_doc("ShellCommandAssetComponent", {
@@ -354,8 +364,9 @@ def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
         to, cc, bcc = addrs("to"), addrs("cc"), addrs("bcc")
         subject = _render_params(p.get("subject", ""), plan.params)
         text = _render_params(p.get("text", ""), plan.params)
-        if "text" in runtime_names or "$" in text:
-            return None                      # the body is supplied at run time and the component takes none from run config: generated step
+        if "$" in text:
+            return None                      # the body holds a placeholder that only a run-time value could fill, which a static field cannot: generated step
+        runtime_body = "text" in runtime_names          # the caller supplies the body: run config `body` / `html_body` (registry 0.10.207), no static field
         env = "RMJ_MAIL_" + re.sub(r"[^0-9A-Z]+", "_", plan.asset.upper()).strip("_")
         runtime_to = not to or "to" in runtime_names or any("$" in a for a in to)
         runtime_cc = "cc" in runtime_names or any("$" in a for a in cc)
@@ -367,12 +378,14 @@ def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
                   "bcc": None if runtime_bcc else (bcc or None), "bcc_env_var": f"{env}_BCC" if runtime_bcc else None,
                   "subject": None if runtime_subject else subject, "subject_env_var": f"{env}_SUBJECT" if runtime_subject else None}
         said = [f"{k[:-8].upper()} from env var {v} or run config ops.{plan.asset}.config.{k[:-8]}" for k, v in fields.items() if k.endswith("_env_var") and v]
+        if runtime_body:
+            said.append(f"BODY from run config ops.{plan.asset}.config.body (plain text) or .html_body (HTML: RunMyJobs sends a Text that starts with <html as HTML, here put it in html_body), no env var")
         if said:
             plan.meta["env_note"] = ("recipient/subject supplied at run time in RunMyJobs: here " + "; ".join(said)
                                      + " (run config wins over the env var; the env var is a deployment-wide default, not per submission)")
         return _component_doc("EmailSendAssetComponent", {
             "asset_key": plan.asset, "provider": "smtp", "resource_key": "smtp_resource", **fields,
-            "body": "This message is HTML." if html else text, "html_body": html,
+            "body": None if runtime_body else ("This message is HTML." if html else text), "html_body": None if runtime_body else html,
             "kinds": ["email"], "pool": plan.pool or None, "run_window": plan.run_window or None,
             "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
     if plan.kind == "sql":
@@ -579,10 +592,15 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             if doc is not None:
                 docs.setdefault(group_dir, []).append(doc)
                 tally("component")
+                if plan.kind == "dbt_cloud":
+                    return ("DbtCloudTriggerJobComponent asset (job id not in --dbt-jobs, so the mirrored asset's key is unknown; run fetch-dbt-jobs and convert with --dbt-jobs to use the mirrored asset instead); "
+                            "set DBT_CLOUD_TOKEN and DBT_CLOUD_ACCOUNT_ID (read when the project loads); the timeout is `poll_timeout_seconds` (enforced by the component's own polling) and "
+                            "`step_timeout_seconds` (the dagster/max_runtime tag: visible on the asset, enforced only if the launching job carries the tag and run monitoring is on)"
+                            + ("; run_window is not enforced (the component has no field for it)" if plan.run_window else "") + ("; the host is cloud.getdbt.com (the resource has no host field)"))
                 return ""
             tally("stub" if plan.kind == "stub" else "python")
             fallback.append(_emit_python(plan))
-            return "" if plan.kind == "stub" else ("generated Python trigger (this job id is not in --dbt-jobs, so the mirrored asset's key is unknown; run fetch-dbt-jobs and convert with --dbt-jobs)" if plan.kind == "dbt_cloud" else "no component form: generated Python")
+            return "" if plan.kind == "stub" else "no component form: generated Python"
         tally("stub" if plan.kind == "stub" else "python")
         blocks.append(_emit_python(plan))
         if plan.run_window:
@@ -924,6 +942,12 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         items.append(Item("integration", "SAP connection", "defs/integrations/defs.yaml", REVIEW,
                           ["SapRFCResourceComponent reads SAP_HOST, SAP_SYSNR, SAP_CLIENT, SAP_USER and the password from SAP_PASSWORD; needs the SAP NetWeaver RFC SDK and pyrfc on the code location; "
                            "use mshost/sysid/group for a load-balanced system (a placeholder SET_* value loads but fails at run time)"], {}, "degraded"))
+    if "DbtCloudTriggerJobComponent" in alldocs:
+        res_docs.append(_component_doc("DbtCloudResourceComponent", {"resource_key": "dbt_cloud_resource", "auth_token_env_var": "DBT_CLOUD_TOKEN",
+                                                                  "account_id": "{{ env.DBT_CLOUD_ACCOUNT_ID }}"}))
+        items.append(Item("integration", "dbt Cloud connection", "defs/integrations/defs.yaml", REVIEW,
+                          ["DbtCloudResourceComponent reads the token from DBT_CLOUD_TOKEN and the account from DBT_CLOUD_ACCOUNT_ID when the project loads (it raises if the token is unset, so `validate` needs both); "
+                           "it talks to cloud.getdbt.com (no host field: a dbt Cloud cell or single-tenant host is not reachable through it)"], {}, "degraded"))
     if "EmailSendAssetComponent" in alldocs:
         res_docs.append(_component_doc("SMTPResourceComponent", {"resource_key": "smtp_resource", "host": "{{ env.SMTP_HOST or 'SET_SMTP_HOST' }}", "username": "{{ env.SMTP_USER or 'SET_SMTP_USER' }}",
                         "password_env_var": "SMTP_PASSWORD"}))
@@ -943,7 +967,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
 def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     comp = result.output == "components"
-    deps = '"dagster>=1.11", "sqlalchemy>=2"' + (f', "dagster-community-components>={MIN_REGISTRY}"' if comp else "") + (', "dagster-dbt"' if "defs/dbt_cloud/defs.yaml" in result.files else "")
+    deps = '"dagster>=1.11", "sqlalchemy>=2"' + (f', "dagster-community-components>={MIN_REGISTRY}"' if comp else "") + (', "dagster-dbt"' if ("defs/dbt_cloud/defs.yaml" in result.files or any("DbtCloudTriggerJobComponent" in v for v in result.files.values())) else "")
     root = out_dir / "src" / pkg
     (root / "defs").mkdir(parents=True, exist_ok=True)
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\

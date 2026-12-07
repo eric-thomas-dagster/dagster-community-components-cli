@@ -12,7 +12,7 @@ from .families import SQL_LS
 from .model import Factory
 
 # linked service type -> (what to use in Dagster, how the generated code is given its credentials). Registry names were checked against
-# dagster-community-components 0.10.206 (tests/test_cutover.py re-checks them when the package is installed).
+# dagster-community-components 0.10.207 (tests/test_cutover.py re-checks them when the package is installed).
 _FS = ("adls_resource (registry) or fsspec with adlfs", "abfs")
 RESOURCE_FOR: dict[str, tuple[str, str]] = {
     **{t: ("sql_url_resource (registry; the call is plain SQL in the asset). Dialect-specific: mssql_resource, postgres_resource, mysql_resource, oracle_resource, snowflake_resource", "sql") for t in SQL_LS},

@@ -97,9 +97,12 @@ pkg_dir = next(p for p in Path("src").iterdir() if (p / "defs").is_dir())
 defs = dg.load_from_defs_folder(path_within_project=pkg_dir)
 job = defs.get_implicit_global_asset_job_def()
 out = {}
+import os
+body_cfg = json.loads(os.environ.get("RMJ_EXEC_BODIES") or "{}")
 for spec in defs.resolve_all_asset_specs():
     key = spec.key
-    r = job.execute_in_process(asset_selection=[key], raise_on_error=False)
+    run_config = {"ops": {key.to_python_identifier(): {"config": {"body": body_cfg["/".join(key.path)]}}}} if "/".join(key.path) in body_cfg else None
+    r = job.execute_in_process(asset_selection=[key], raise_on_error=False, run_config=run_config)
     err = ""
     if not r.success:
         for e in r.all_events:
@@ -139,7 +142,7 @@ def execute(project: Path) -> ExecResult:
     import re
     docs = [(f, d) for f in (project / "src").rglob("defs.yaml") for d in f.read_text().split("\n---\n")]
     plain = sorted({str(f.relative_to(project)) for f, d in docs
-                    if re.search(r"type:\s*dagster_community_components\.(ShellCommandAssetComponent|SqlAssetComponent|TaskChainAssetComponent|EnrichedDbtCloudWorkspaceComponent|EmailSendAssetComponent|SapJobTriggerAssetComponent)\b", d)
+                    if re.search(r"type:\s*dagster_community_components\.(ShellCommandAssetComponent|SqlAssetComponent|TaskChainAssetComponent|EnrichedDbtCloudWorkspaceComponent|DbtCloudTriggerJobComponent|EmailSendAssetComponent|SapJobTriggerAssetComponent)\b", d)
                     and "RMJ_DRY_RUN" not in d})
     if plain:
         res.problem = (f"gate 4 refused: {', '.join(plain)} have a registry component with no dry_run switch, which would run the real commands. "
@@ -148,8 +151,13 @@ def execute(project: Path) -> ExecResult:
     # A mail asset whose recipient or subject is supplied at run time reads it from an env var; give those a placeholder so the dry run can resolve them.
     mail_env = {m: ("dry run" if k.startswith("subject") else "dry-run@example.invalid")
                 for _, d in docs for k, m in re.findall(r"\b((?:to|cc|bcc|subject)_env_var):\s*\"?([A-Z][A-Z0-9_]+)", d)}
+    # A mail asset whose body is supplied at run time (no `body` or `html_body` in its YAML, registry 0.10.207) gets one through run config for the dry run.
+    bodies = {m.group(1).strip().strip('"'): "dry run" for _, d in docs if "EmailSendAssetComponent" in d and not re.search(r"\n\s+(body|html_body):", d)
+              for m in [re.search(r"\basset_key:\s*(\S+)", d)] if m}
+    # The dbt Cloud resource raises at load when its token variable is unset (nothing is sent in a dry run), so give the token and the account id placeholders.
+    dbt_env = {"DBT_CLOUD_TOKEN": "dry-run-token", "DBT_CLOUD_ACCOUNT_ID": "1"} if any("DbtCloudResourceComponent" in d for _, d in docs) else {}
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
-                          env={**mail_env, **__import__("os").environ, "RMJ_DRY_RUN": "1"})
+                          env={**mail_env, **dbt_env, **__import__("os").environ, "RMJ_DRY_RUN": "1", "RMJ_EXEC_BODIES": json.dumps(bodies)})
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("RMJ_EXEC_RESULT=")), None)
     if proc.returncode != 0 or line is None:
         res.problem = f"gate 4 could not run: {(proc.stderr or proc.stdout)[-1500:]}"

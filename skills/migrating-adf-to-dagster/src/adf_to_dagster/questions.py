@@ -71,8 +71,12 @@ def pipeline_questions(f: Factory, meta: dict) -> dict[str, list[str]]:
                          "component: each transformation is a SQL step, and each sink table is rebuilt with CREATE OR REPLACE instead of truncated and loaded, so check grants, indexes and "
                          "columns the data flow never wrote. Run it beside ADF on the same input and compare the tables")
             elif c["kind"] == "sproc":
-                q.append(f"Stored procedure {c['activity']}: set the SQLAlchemy URL named in defs/adf_sproc/defs.yaml (connection_string_env_var) and install a driver for it (pyodbc for SQL Server). "
-                         "It runs as SqlServerStoredProcedureWorkspaceComponent, which sends every parameter as text and does not read a result set: does anything use the procedure's output or its parameters' types?")
+                q.append(f"Stored procedure {c['activity']}: set the SQLAlchemy URL named in its defs/adf_sproc_*/defs.yaml (connection_string_env_var) and install a driver for it (pyodbc for SQL Server). "
+                         "It runs as SqlServerStoredProcedureWorkspaceComponent, which keeps integer and boolean parameters typed (text goes through SQL Server's own conversion) and reads no result set, as the ADF activity returns none: does anything depend on the procedure's output?")
+            elif c["kind"] == "adls_copy":
+                q.append(f"File copy {c['activity']}: set the credential variables its defs.yaml names (ADF_ADLS_*; the export keeps only the kind of credential, not the secret) and the sink's ADF_CONN_* URL. "
+                         "It runs as ADLSToDatabaseAssetComponent, which reads the file as text with the null value as NULL and lets pandas create a missing table: check column types on the destination. "
+                         "Its dry run still downloads the file, so the migration gate does not run it")
             elif c["kind"] == "sqlcopy":
                 q.append(f"SQL copy {c['activity']}: set the two ADF_CONN_* URLs it names; the component moves rows through pandas in chunks, so check column types on the destination")
         for ls, proto in sorted(m.get("used_fs", {}).items()):

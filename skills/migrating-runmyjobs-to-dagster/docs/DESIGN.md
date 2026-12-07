@@ -25,7 +25,7 @@ Keeping an intermediate model means a customer can run the extractor themselves 
 | Process definition, SQL type | `SqlAssetComponent` (resource named after the connection) or asset + SQLAlchemy (env var) | built; the shell path was run, the SQL path only loaded and dry-run |
 | Process definition, RedwoodScript | loud stub (`RMJ-CAVEAT`), source kept as comments | built (flagged) |
 | Process definition, SAP_AbapRun / SAP_BW_ProcessChain | components output: `SapJobTriggerAssetComponent` (needs review, untested against SAP); python output: loud stub that keeps the parameters | built |
-| Process definition, System_Mail_Send | components output: `EmailSendAssetComponent` when the recipient is fixed, else a generated SMTP step with run config; attachments not sent | built |
+| Process definition, System_Mail_Send | components output: `EmailSendAssetComponent` (a recipient, subject or body the caller supplies comes from run config or an env var; a body with a `$placeholder` stays a generated SMTP step); attachments not sent | built |
 | Process definition, other connector types | loud stub, flagged unmapped | built |
 | Chain (steps, calls) | assets with deps between steps; parallel within a step; one job per chain | built |
 | Submit frame (elements, time zone, end date) | one `CronScheduleComponent` (or `ScheduleDefinition`) per element; `end_date` enforced by the component | built for interval, daily, weekly, monthly, cron |
@@ -70,7 +70,7 @@ The intermediate YAML model is therefore our own shape, informed by the document
 3. **Events to sensors.**
 4. **Asset lineage.** Use declared process outputs to emit external source assets and real table-level deps.
 5. **LLM pass** for RedwoodScript and complex SQL, import-time only, each result scored, with the threshold behavior used in `alteryx-to-dagster`.
-6. **Execution checks.** Done: gate 4 dry-runs every asset (both outputs). The components output gets the same dry run from the registry's own `dry_run` field: each generated component sets `dry_run: "{{ env.RMJ_DRY_RUN == '1' }}"` (registry 0.10.206; resolved when the definitions load, run both ways). The earlier generated `Rmj*` subclasses (`components.py`) are gone.
+6. **Execution checks.** Done: gate 4 dry-runs every asset (both outputs). The components output gets the same dry run from the registry's own `dry_run` field: each generated component sets `dry_run: "{{ env.RMJ_DRY_RUN == '1' }}"` (registry 0.10.206 and 0.10.207; resolved when the definitions load, run both ways). The earlier generated `Rmj*` subclasses (`components.py`) are gone.
 7. **Parallel-run harness.** Compare run results and timing between RunMyJobs and Dagster before cutover (the existing `runmyjobs_integration` component's reconciliation job is the starting point).
 8. **Corpus.** Build a set of synthetic and public definitions to test against, as `alteryx-to-dagster` does with its 138 workflows.
 

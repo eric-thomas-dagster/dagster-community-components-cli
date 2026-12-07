@@ -71,12 +71,14 @@ def _validate(m: Model) -> None:
             pass            # a call to a definition that is not in the export is not an error here: convert makes it a loud stub (or a no-op for a built-in)
     for owner, w in [(f"process {p.name!r}", p.run_window) for p in m.processes.values()] + [(f"chain {c.name!r}", c.run_window) for c in m.chains.values()]:
         if w and not re.match(RUN_WINDOW_RE, w):
-            errors.append(f"{owner}: run_window {w!r} must look like '22:00-23:59 America/New_York mon,tue'")
+            errors.append(f"{owner}: run_window {w!r} must look like '22:00-23:59 America/New_York mon,tue' (a named calendar is not supported: write out its hours, days and, in run_window_exclude_dates, its closed dates)")
     for owner, w, dates in ([(f"process {p.name!r}", p.run_window, p.run_window_exclude_dates) for p in m.processes.values()]
                             + [(f"chain {c.name!r}", c.run_window, c.run_window_exclude_dates) for c in m.chains.values()]):
         bad = [d for d in dates if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(d))]
         if bad:
-            errors.append(f"{owner}: run_window_exclude_dates must be ISO dates YYYY-MM-DD, got {bad}")
+            errors.append(f"{owner}: run_window_exclude_dates must be ISO dates YYYY-MM-DD, got {bad}. Named or relative calendars ('month_end', 'last_business_day', a RunMyJobs "
+                          "TimeWindow or calendar by name) are not supported: the registry components reject them at validation (0.10.207; 0.10.206 accepted them and excluded nothing), "
+                          "so write the closed dates out as explicit ISO dates")
         if dates and not w:
             errors.append(f"{owner}: run_window_exclude_dates needs a run_window (use '00:00-24:00 <tz>' for a whole-day calendar); the component ignores the dates otherwise")
     for p in m.processes.values():
