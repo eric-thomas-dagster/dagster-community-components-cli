@@ -19,7 +19,9 @@ CONFIG.json
               "dag_folders": ["/path/to/repo/dags"],
               "converted_src": "conv/my-dags/src",    (the directory that contains the package)
               "report": "conv/my-dags/report.json",
-              "ids": "conv/my-dags/ids.json"}]}      (the DAGs to compare: converted, no external systems, no long waits)
+              "ids": "conv/my-dags/ids.json",        (the DAGs to compare, in RUN ORDER: a DAG that reads what an earlier one wrote comes after it)
+              "pythonpath": ["/path/to/repo/plugins"],   (optional: more import roots for both sides, e.g. a plugins folder)
+              "environment": {...}}]}               (optional: Variables, Connections and data folders both sides share; see parity/environment.py)
 
 Each side runs in its own interpreter because Airflow and Dagster usually cannot share an environment.
 """
@@ -29,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,10 +76,19 @@ def main() -> int:
         if not todo:
             continue
         ids_file = new / f"ids_{r['name']}.json"; ids_file.write_text(json.dumps(todo))
-        env = {**os.environ, "PYTHONPATH": os.pathsep.join([r.get("airflow_repo_root", ""), os.environ.get("PYTHONPATH", "")])}
+        senv = {}
+        if r.get("environment"):                                                       # the same Variables / Connections on both sides, a data folder per side
+            sys.path.insert(0, str(HERE / "parity"))
+            import environment as penv
+            for side in ("af", "dg"):
+                data = (state / f"data_{side}_{r['name']}").resolve()
+                if "--all" in flags and data.exists():
+                    shutil.rmtree(data)                                                # a full run starts from empty data on both sides; an incremental run keeps what earlier DAGs left
+                senv[side] = {"PARITY_ENVIRONMENT": json.dumps(penv.resolve(r["environment"], str(data)))}
+        env = {**os.environ, **senv.get("af", {}), "PYTHONPATH": os.pathsep.join([r.get("airflow_repo_root", ""), *r.get("pythonpath", []), os.environ.get("PYTHONPATH", "")])}
         subprocess.run([r["airflow_python"], str(HERE / "parity" / "parity_af.py"), r.get("airflow_repo_root", "."), os.pathsep.join(r["dag_folders"]).replace(os.pathsep, ":"),
                         str(ids_file), str(new / f"af_{r['name']}.json")], env=env, check=False, capture_output=True)
-        env = {**os.environ, "PYTHONPATH": os.pathsep.join([r["converted_src"], r.get("airflow_repo_root", "")]), "PARITY_PKG": pkg}   # the DAGs' own local modules (include/) are in the repo
+        env = {**os.environ, **senv.get("dg", {}), "PYTHONPATH": os.pathsep.join([r["converted_src"], r.get("airflow_repo_root", ""), *r.get("pythonpath", [])]), "PARITY_PKG": pkg}   # the DAGs' own local modules (include/) are in the repo
         subprocess.run([cfg["dagster_python"], str(HERE / "parity" / "parity_dg.py"), r["converted_src"], str(ids_file), r["report"],
                         str(new / f"dg_{r['name']}.json")], env=env, check=False, capture_output=True)
     for side in ("af", "dg"):
@@ -91,7 +103,17 @@ def main() -> int:
                 hashes[f"{r['name']}/{did}"] = dag_hash(r, did)
     hpath.write_text(json.dumps(hashes))
     (state / "reports.json").write_text(json.dumps({r["name"]: str(Path(r["report"]).resolve()) for r in cfg["repos"]}))
-    return subprocess.run([sys.executable, str(HERE / "parity" / "compare.py"), str(state)]).returncode
+    rc = subprocess.run([sys.executable, str(HERE / "parity" / "compare.py"), str(state)]).returncode
+    for r in cfg["repos"]:                                                             # with a shared environment the two data folders can be diffed: files, SQLite and DuckDB tables
+        a_, d_ = state / f"data_af_{r['name']}", state / f"data_dg_{r['name']}"
+        if r.get("environment") and a_.exists() and d_.exists():
+            sys.path.insert(0, str(HERE / "parity"))
+            import output_diff
+            lines, n = output_diff.diff(str(a_.resolve()), str(d_.resolve()))
+            print(f"\nOUTPUT DIFF {r['name']} (files and tables each side left in its own data folder): {n} identical, {len(lines)} difference(s)")
+            for ln in lines:
+                print("  -", ln)
+    return rc
 
 
 if __name__ == "__main__":

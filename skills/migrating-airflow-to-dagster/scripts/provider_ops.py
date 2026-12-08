@@ -702,15 +702,21 @@ def sql_run(context, conn_id, statements, parameters=None, autocommit=False, spl
     engine = create_engine(url)
     rows = None
     try:
-        with engine.connect() as conn:
-            for s in stmts:
-                context.log.info(f"Running statement: {s[:500]}")
-                cur = conn.exec_driver_sql(s, parameters) if parameters else conn.exec_driver_sql(s)
-                if cur.returns_rows:
-                    rows = [list(r) for r in cur.fetchall()]
-                if autocommit:
-                    conn.commit()
-            conn.commit()
+        with engine.connect() as conn:                     # an explicit transaction: SQLAlchemy 1.4 connections have no commit method (SQLAlchemy 2 only), and the Airflow environment's own pin may be 1.4
+            trans = conn.begin()
+            try:
+                for s in stmts:
+                    context.log.info(f"Running statement: {s[:500]}")
+                    cur = conn.exec_driver_sql(s, parameters) if parameters else conn.exec_driver_sql(s)
+                    if cur.returns_rows:
+                        rows = [list(r) for r in cur.fetchall()]
+                    if autocommit:
+                        trans.commit()
+                        trans = conn.begin()
+                trans.commit()
+            except BaseException:
+                trans.rollback()
+                raise
     finally:
         engine.dispose()
     return rows

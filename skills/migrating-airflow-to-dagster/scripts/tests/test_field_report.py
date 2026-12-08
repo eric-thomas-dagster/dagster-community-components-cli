@@ -454,7 +454,9 @@ def test_s11_source_root_remaps_an_ir_extracted_elsewhere(tmp_path):
     '''})
     real = str((tmp_path / "proj" / "dags").resolve())
     moved = tmp_path / "moved.json"
-    moved.write_text(ir.read_text().replace(real, "/opt/airflow/dags"))
+    mj = json.loads(ir.read_text().replace(real, "/opt/airflow/dags"))
+    mj.pop("source_files")                                                         # an IR without the embedded text (older, or over the cap): the loud error and the remap are what is left (the embedded route is in test_field_report_round2.py)
+    moved.write_text(json.dumps(mj))
     r, rep = convert(tmp_path, moved, check=False)
     assert r.returncode == 2 and "--source-root" in r.stderr and not rep.get("dags")
     r, rep = convert(tmp_path, moved, pkg="z", flags=["--source-root", f"/opt/airflow/dags={real}"])

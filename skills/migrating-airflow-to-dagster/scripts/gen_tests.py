@@ -38,8 +38,25 @@ MATERIALIZE_SKIP = {info.get("materialize_skip")!r}
 NEEDS_SHELL = {bool(info.get("needs_shell"))!r}
 LOADABLE_ALONE = {bool(info.get("loadable_alone", True))!r}
 VARIABLES = {list(info.get("variables") or [])!r}
+JSON_VARIABLES = {list(info.get("json_variables") or [])!r}
+SQL_CONNECTIONS = {list(info.get("sql_connections") or [])!r}
 '''
-    return head + BODY
+    return head + BODY + ("\n\n" + SQL_TEST if info.get("sql_connections") else "")
+
+
+SQL_TEST = '''@pytest.mark.parametrize("conn_id", SQL_CONNECTIONS)
+def test_sql_connection_variables_agree(conn_id):
+    """One Airflow Connection reaches the converted code through two variables: SQL steps read <ID>_URL, callables (Connection.get, BaseHook.get_connection) read AIRFLOW_CONN_<ID>. When both are set in this
+    environment they must describe the same database (scheme, host, port, database, user, password); the check names the differing parts, never their values. Skipped when neither is set."""
+    env = "".join(c if c.isalnum() or c == "_" else "_" for c in conn_id).upper()
+    if not (os.environ.get(env + "_URL") or os.environ.get("AIRFLOW_CONN_" + env)):
+        pytest.skip(f"neither {env}_URL nor AIRFLOW_CONN_{env} is set here")
+    runtime = importlib.import_module(MODULE.rsplit(".", 2)[0] + ".runtime")
+    try:
+        runtime._sql_url(conn_id)
+    except dg.Failure as e:
+        pytest.fail(str(e.description))
+'''
 
 
 BODY = '''
@@ -49,7 +66,7 @@ def _airflow_variables(monkeypatch):
     """The Airflow Variables the DAG reads come from AIRFLOW_VAR_<NAME> (the converted runtime's Variable shim): set a placeholder for each one the environment does not already provide."""
     for name in VARIABLES:
         if "AIRFLOW_VAR_" + name.upper() not in os.environ:
-            monkeypatch.setenv("AIRFLOW_VAR_" + name.upper(), "test-value")
+            monkeypatch.setenv("AIRFLOW_VAR_" + name.upper(), "[]" if name in JSON_VARIABLES else "test-value")      # a Variable the DAG reads as JSON needs a JSON placeholder
 
 
 def _module():

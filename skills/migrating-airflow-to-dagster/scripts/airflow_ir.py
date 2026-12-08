@@ -808,6 +808,32 @@ def default_import_roots(folders: list[Path]) -> list[Path]:
     return roots
 
 
+SOURCE_FILES_MAX = (3000, 8_000_000)         # files, characters
+
+
+def _source_files(roots: list[str]) -> dict[str, str]:
+    """The text of every .py file under the source roots (DAG files, the project's own `include/` / `plugins/` modules), keyed by absolute path, so the converter can run where those paths do not exist
+    (extracted in a container, converted on a host) without `--source-root`. Capped; when the cap is hit nothing is embedded and the converter falls back to reading the paths (and `--source-root`)."""
+    out: dict[str, str] = {}
+    total = 0
+    for r in roots:
+        for f in sorted(Path(r).rglob("*.py")):
+            if any(part in ("__pycache__", ".venv", "venv", "node_modules", ".git") for part in f.parts):
+                continue
+            key = str(f.resolve())
+            if key in out:
+                continue
+            try:
+                t = f.read_text()
+            except (OSError, UnicodeDecodeError):
+                continue
+            out[key] = t
+            total += len(t)
+            if len(out) > SOURCE_FILES_MAX[0] or total > SOURCE_FILES_MAX[1]:
+                return {}
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+", type=Path)
@@ -853,7 +879,7 @@ def main(argv: list[str] | None = None) -> int:
     dags.sort(key=lambda d: (d["dag_id"], str(d.get("file"))))      # the DagBag's order is not stable between processes: the IR is, so the converted output is too
     roots = sorted({str(f.resolve()) for f in a.folders} | {str(r) for r in default_import_roots([f.resolve() for f in a.folders])} | {str(p.resolve()) for p in a.pythonpath})
     text = json.dumps({"airflow_version": airflow.__version__, "dags": dags, "import_errors": dict(sorted(errors.items())),
-                       "source_roots": roots, "package_versions": _package_versions()}, indent=1, default=str) + "\n"
+                       "source_roots": roots, "source_files": _source_files(roots), "package_versions": _package_versions()}, indent=1, default=str) + "\n"
     a.out.write_text(re.sub(r" at 0x[0-9a-f]{6,}", "", text))                 # the default repr of an object carries its memory address: different in every process
     print(f"IR: {len(dags)} DAGs, {sum(len(d['tasks']) for d in dags)} tasks, {len(errors)} problem(s); Airflow {airflow.__version__}")
     return 0

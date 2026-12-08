@@ -6,7 +6,11 @@ ids_file, out = os.path.abspath(ids_file), os.path.abspath(out)
 os.environ["AIRFLOW_HOME"] = tempfile.mkdtemp(); os.environ["AIRFLOW__CORE__LOAD_EXAMPLES"] = "False"
 sys.path.insert(0, repo)
 import airflow
-from airflow.utils.db import initdb; initdb()          # dag.test() writes task instances: both Airflow 2 and 3 need the throwaway DB
+from airflow.utils.db import initdb; initdb()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if os.environ.get("PARITY_ENVIRONMENT"):
+    import environment as _penv                                     # Variables and Connections in the metadata database, as `airflow variables set` / `airflow connections add` write them
+    _penv.apply_airflow(json.loads(os.environ["PARITY_ENVIRONMENT"]))          # dag.test() writes task instances: both Airflow 2 and 3 need the throwaway DB
 if airflow.__version__.startswith("2."):
     from airflow.models.dagbag import DagBag
 else:
@@ -39,6 +43,9 @@ if not airflow.__version__.startswith("2."):
             del _b.dags[_k]
         sync_bag_to_db(_b, "dags-folder", None)
 res = {}
+_DATA = (json.loads(os.environ["PARITY_ENVIRONMENT"]).get("data") if os.environ.get("PARITY_ENVIRONMENT") else None)
+def _norm(t):                                                       # each side has a data folder of its own: its path is written as {data}, so a value that holds a path compares equal
+    return t.replace(_DATA, "{data}") if _DATA else t
 class TO(Exception): pass
 def alarm(*_): raise TO()
 signal.signal(signal.SIGALRM, alarm)
@@ -66,7 +73,7 @@ for did in ids:
                         rows = session.scalars(XComModel.get_many(run_id=ti.run_id, key="return_value", task_ids=ti.task_id, dag_ids=ti.dag_id)).all()
                         val = XComModel.deserialize_value(rows[0]) if rows else None
             except Exception as e: val = f"xcom-error:{type(e).__name__}"
-            tasks[ti.task_id] = {"state": str(ti.state), "value": repr(val)[:300]}
+            tasks[ti.task_id] = {"state": str(ti.state), "value": _norm(repr(val))[:300]}
         res[did] = {"state": str(dr.state), "tasks": tasks}
     except TO: res[did] = {"error": "timeout 300s"}
     except BaseException as e: res[did] = {"error": f"{type(e).__name__}: {str(e)[:200]}"}

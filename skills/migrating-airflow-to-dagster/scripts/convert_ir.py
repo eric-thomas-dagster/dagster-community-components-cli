@@ -144,6 +144,8 @@ XDAG_TARGETS: set[tuple[str, str]] = set()          # (dag id, task id) whose re
 TASK_KEYS: dict[tuple[str, str], list[str]] = {}    # (dag id, task id) -> the asset key of that task, for dependencies between DAGs (ExternalTaskSensor)
 DAG_LEAVES: dict[str, list[list[str]]] = {}          # dag id -> the asset keys of its last tasks
 ASSET_NAMES: dict[str, str] = {}      # an Airflow asset name -> its URI, so a reference by name (Asset.ref(name=...)) gets the same key as the producer's outlet
+COPY_LOCAL_PARTIAL = [False]   # --copy-local-modules: a package that has files importing Airflow is still copied, without those files
+LOCAL_EXCLUDED: set[str] = set()   # the files of such a package that were left out (they import Airflow)
 VENDORED = [False]      # the project's own helper modules were copied into project_modules/ (runtime.py then puts it on sys.path)
 USES_KEYMAP = [False]   # a converted DAG uses a partition mapper over producer-chosen keys: partition_keymap.RUNTIME is written into runtime.py
 RUNTIME_PARTS: dict[str, str] = {}   # asset key -> dynamic partitions name, for assets whose producer chooses the partition key while it runs (PartitionedAtRuntime)
@@ -923,7 +925,13 @@ def vendorable_local_modules(paths: dict[str, Path]) -> dict[str, Path]:
                 texts.append(q.read_text())
             except OSError:
                 return {}
-        if any(mentions_airflow(t) for t in texts):
+        if COPY_LOCAL_PARTIAL[0] and p.is_dir():
+            keep = [(q, t) for q, t in zip(pyfiles, texts) if not mentions_airflow(t)]
+            LOCAL_EXCLUDED.update(str(q) for q, t in zip(pyfiles, texts) if mentions_airflow(t))
+            if not keep:
+                continue
+            pyfiles, texts = [q for q, _ in keep], [t for _, t in keep]
+        elif any(mentions_airflow(t) for t in texts):
             continue
         out[m] = p
         for t in texts:
@@ -3993,10 +4001,13 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     var_names = sorted({m_ for t_ in tasks.values() for txt_ in [json.dumps([t_.get("template_fields"), t_.get("op_args"), t_.get("op_kwargs"), (t_.get("callable") or {}).get("source"), (t_.get("operator_class") or {}).get("source")], default=str)]
                         for rx_ in (r"var\.(?:value|json)\.([A-Za-z0-9_\-]+)", r"Variable\.(?:get|set)\(\s*\\?['\"]([^'\"\\]+)", r"Variable\.key\s*==\s*\\?['\"]([^'\"\\]+)")
                         for m_ in re.findall(rx_, txt_)})
-    test_info = {"dag_id": dag_id, "job": safe(dag_id), "schedule": sched_info, "materialize_skip": mat_skip, "variables": var_names,
+    json_var_names = sorted({m_ for t_ in tasks.values() for txt_ in [json.dumps([t_.get("template_fields"), t_.get("op_args"), t_.get("op_kwargs"), (t_.get("callable") or {}).get("source"), (t_.get("operator_class") or {}).get("source")], default=str)]
+                             for rx_ in (r"var\.json\.([A-Za-z0-9_\-]+)", r"Variable\.get\(\s*\\?['\"]([^'\"\\]+)\\?['\"][^)]*deserialize_json\s*=\s*True")
+                             for m_ in re.findall(rx_, txt_)})
+    test_info = {"dag_id": dag_id, "job": safe(dag_id), "json_variables": json_var_names, "schedule": sched_info, "materialize_skip": mat_skip, "variables": var_names,
                  "needs_shell": any(t["type"] in BASH | BASH_DEC for t in real),
                  "assets": {"/".join(keyparts[t["task_id"]]): task_info.get(t["task_id"], {}) for t in real},
-                 "checks": check_list, "loadable_alone": not cosmos_keys}
+                 "checks": check_list, "loadable_alone": not cosmos_keys, "sql_connections": sorted(c_ for c_, k_ in prov_conns.items() if k_ == "sql")}
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"),
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
                  "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
@@ -4595,6 +4606,8 @@ def af_context(context, dag_id, task_id, params, upstream, keys=None, xdag=None)
     ds = ld.strftime("%Y-%m-%d")
     nxt = _dt.datetime.fromisoformat(tags["airflow/next_logical_date"]).astimezone(utc) if tags.get("airflow/next_logical_date") else (de if de != ld else ld)
     prv = _dt.datetime.fromisoformat(tags["airflow/prev_logical_date"]).astimezone(utc) if tags.get("airflow/prev_logical_date") else None
+    if prv is None and window is None and not tags.get("airflow/logical_date") and "dagster/from_automation_condition" not in tags:
+        prv = ld                                         # a manually triggered run (Airflow: external_trigger): the "previous" date is the logical date itself, as `prev_ds` / `prev_execution_date` give
     one = _dt.timedelta(days=1)
     ra = _dt.datetime.fromisoformat(tags["airflow/run_after"]).astimezone(utc) if tags.get("airflow/run_after") else de      # when the run became due: the tick of a schedule, the end of the window of a partition, the moment of a manual run (= its logical date)
     if window is not None and not tags.get("airflow/run_after"):
@@ -6570,7 +6583,7 @@ class _SqlHook:
                 from dagster_community_components.resources.sql_url_resource.component import SQLUrlResource
             except ImportError as e:
                 raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.209' (and the driver of the connection's dialect)") from e
-            url = _need_env(_envname(self.conn_id) + "_URL", f"SQL connection {self.conn_id}")
+            url = _sql_url(self.conn_id)                     # the same precedence and agreement check as the converted SQL steps: <ID>_URL and AIRFLOW_CONN_<ID> must agree, either alone is enough
             if self.database:
                 from sqlalchemy.engine import make_url
                 url = make_url(url).set(database=self.database).render_as_string(hide_password=False)
@@ -6884,6 +6897,24 @@ def remap_paths(node: Any, remap: list[tuple[str, str]]) -> Any:
     return node
 
 
+def materialize_embedded_sources(ir: dict[str, Any]) -> tuple[int, list[tuple[str, str]], str] | None:
+    """The IR embeds the text of the source files (`source_files`, written by airflow_ir.py). When those paths do not exist here and `--source-root` did not fix them, write the missing ones under a temporary
+    folder (same layout) and return (count, [(old root, new root) pairs], folder): the converter then reads, and vendors, them from there. None when nothing is missing or nothing is embedded."""
+    sf = ir.get("source_files") or {}
+    gone = {f: t for f, t in sf.items() if os.path.isabs(f) and not os.path.exists(f)}
+    if not gone:
+        return None
+    import tempfile
+    base = Path(tempfile.mkdtemp(prefix="ir_sources_"))
+    for f, t in gone.items():
+        dest = base / f.lstrip("/")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(t)
+    roots = [r for r in (ir.get("source_roots") or []) if any(f == r or f.startswith(r.rstrip("/") + "/") for f in gone)]
+    pairs = [(r, str(base / r.lstrip("/"))) for r in roots]
+    return len(gone), pairs, str(base)
+
+
 def missing_sources(ir: dict[str, Any]) -> tuple[int, int, list[str]]:
     """(absolute source files the IR names that do not exist, how many it names, the missing paths)."""
     seen: set[str] = set()
@@ -7012,6 +7043,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source-root", action="append", default=[], metavar="[OLD=]NEW",
                     help="the IR records absolute source paths (and `source_roots`, the folders they live under) from the machine that extracted it; when the DAG sources are somewhere else now "
                          "(extracted in a container at /opt/airflow/dags, converting on the host), remap them: `--source-root /opt/airflow=/home/me/project` (repeatable; a bare NEW maps the IR's single recorded root)")
+    ap.add_argument("--copy-local-modules", action="store_true",
+                    help="copy the project's own helper packages (`include/`, `utils/`) into project_modules/ even when some of their files import Airflow: those files are left out and listed (default: a package is copied only when none of its files import Airflow). "
+                         "Copying is otherwise automatic for plain modules; this widens it to the plain files of mixed packages")
     ap.add_argument("--no-smoke-import", action="store_true", help="skip the final check that imports every generated Python module (default: import each in a subprocess; "
                     "a module that raises on import takes down the whole code location, so the run reports it loudly and exits 3)")
     a = ap.parse_args(argv)
@@ -7028,6 +7062,12 @@ def main(argv: list[str] | None = None) -> int:
     remap = source_remap(ir, a.source_root)
     if remap:
         ir = remap_paths(ir, remap)
+        ir["source_files"] = {remap_paths(k, remap): v for k, v in (ir.get("source_files") or {}).items()}       # the embedded texts are keyed by path: keyed by the new paths now
+    embedded = materialize_embedded_sources(ir)
+    if embedded:
+        ir = remap_paths(ir, embedded[1])
+        print(f"note: {embedded[0]} source file(s) the IR points at do not exist here; they were rebuilt from the text the IR embeds under {embedded[2]} (no --source-root needed). "
+              "Paths in the generated code that name a DAG file (`_AF_DAG_FILE`) point there: set AIRFLOW_DAG_FILE where it matters, or pass --source-root to point at a real checkout instead.", file=sys.stderr)
     missing = missing_sources(ir)
     if missing[1] and missing[0] == missing[1]:
         print(f"ERROR: none of the {missing[1]} source file(s) the IR points at exist here (first: {missing[2][0]}); the IR was extracted on another machine or in a container.\n"
@@ -7038,6 +7078,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"WARNING: {missing[0]} of {missing[1]} source file(s) the IR points at do not exist here (e.g. {missing[2][0]}): the DAGs that use them are deferred; --source-root OLD=NEW remaps a moved tree", file=sys.stderr)
     ir["dags"] = sorted(ir["dags"], key=lambda d: (d["dag_id"], str(d.get("file"))))        # the IR's DAG order must not change the output (producer collisions, file layout)
     VENDORED[0] = False
+    COPY_LOCAL_PARTIAL[0] = a.copy_local_modules
+    LOCAL_EXCLUDED.clear()
     PARTITION_START_SET = a.partition_start
     globals()["PARTITION_START"] = PARTITION_START_SET
     build_partition_catalog(ir)
@@ -7079,7 +7121,7 @@ def main(argv: list[str] | None = None) -> int:
                 vend = a.out_dir.parent / "project_modules"
                 vend.mkdir(exist_ok=True)
                 if Path(src_).is_dir():
-                    shutil.copytree(src_, vend / mod_, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                    shutil.copytree(src_, vend / mod_, dirs_exist_ok=True, ignore=lambda d, names: [n for n in names if n in ("__pycache__",) or n.endswith(".pyc") or str(Path(d) / n) in LOCAL_EXCLUDED])
                 else:
                     shutil.copy2(src_, vend / f"{mod_}.py")
                 VENDORED[0] = True
@@ -7237,6 +7279,10 @@ def main(argv: list[str] | None = None) -> int:
         todo = [m for m in loc if m not in vend]
         print(f"next: the converted code imports the project's own module(s) {loc}: " + (f"{vend} were copied into {a.out_dir.parent / 'project_modules'}" if vend else "none were copied") +
               (f"; COPY these into the Dagster project (they are not pip packages): {todo}" if todo else ""))
+    if LOCAL_EXCLUDED:
+        report["local_modules_left_out"] = sorted(LOCAL_EXCLUDED)
+        a.report.write_text(json.dumps(report, indent=1) + "\n")
+        print(f"next: --copy-local-modules left out {len(LOCAL_EXCLUDED)} file(s) of those packages that import Airflow (the converted code does not use them, or a callable that does was inlined): {sorted(Path(x).name for x in LOCAL_EXCLUDED)}")
     if broken:
         return 3
     return 0

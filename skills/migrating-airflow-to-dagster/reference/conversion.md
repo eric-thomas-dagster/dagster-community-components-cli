@@ -426,3 +426,5 @@ Corpus: 292 DAGs from 14 public repos (heavy on teaching repos for exactly the c
 - **Names from repo modules that import Airflow** are copied by definition (a module-level import or an import inside a copied function) instead of imported: the package could not be imported where there is no Airflow.
 - **`SecretsManagerBackend`** (amazon provider): a shim on dagster-aws `SecretsManagerResource` (`dagster-aws`, `boto3` in the requirements); `Variable.get` / `Connection.get` consult a backend named by `AIRFLOW__SECRETS__BACKEND` first.
 - **`task.python_callable`**: `af_keep_source` (see `converter-triage.md`, Pass 16, for the mechanism and limits).
+
+`--copy-local-modules`: the project's own helper packages (`include/`, `utils/`) are copied into `project_modules/` when none of their files import Airflow; with the flag, a package with some files that do is copied without those files and the report lists them (`local_modules_left_out`). The IR embeds the text of the source files, so a conversion on a machine where the extraction paths do not exist rebuilds them from the IR (a note says so); `--source-root OLD=NEW` points at a real checkout instead.
