@@ -498,7 +498,7 @@ RESOURCE_KINDS: dict[str, dict[str, Any]] = {
 ENV_KINDS: dict[str, Callable[[str], list[str]]] = {
     "http": lambda c: [f"{envname(c)}_BASE_URL", f"{envname(c)}_AUTH_HEADER (optional)", f"{envname(c)}_LOGIN and {envname(c)}_PASSWORD (optional)",
                        f"{envname(c)}_HEADERS (optional JSON)"],
-    "sql": lambda c: [f"{envname(c)}_URL (a SQLAlchemy URL, e.g. postgresql+psycopg2://user:password@host/db)"],
+    "sql": lambda c: [f"{envname(c)}_URL (a SQLAlchemy URL, e.g. postgresql+psycopg2://user:password@host/db) or AIRFLOW_CONN_{envname(c)} alone (the URL is built from it); when both are set, SQL steps check that they agree"],
     "smtp": lambda c: [f"{envname(c)}_HOST", f"{envname(c)}_PORT (default 25)", f"{envname(c)}_USER and {envname(c)}_PASSWORD (optional)",
                        f"{envname(c)}_STARTTLS / {envname(c)}_SSL (1 to enable)", f"{envname(c)}_FROM (default sender)"],
     "slack": lambda c: [f"{envname(c)}_WEBHOOK_URL"],
@@ -643,11 +643,59 @@ def _split_sql(text):
     return [s for s in sqlparse.split(text) if s.strip()]
 
 
+_SQL_DIALECT = {"postgres": "postgresql", "postgresql": "postgresql", "redshift": "postgresql", "mysql": "mysql", "mariadb": "mysql", "mssql": "mssql", "sqlite": "sqlite", "oracle": "oracle"}
+
+
+def _airflow_conn_parts(conn_id):
+    """The parts of Airflow's own connection variable (`AIRFLOW_CONN_<ID>`, URI or JSON) a SQL step compares with its URL, or None when the variable is not set."""
+    raw = os.environ.get("AIRFLOW_CONN_" + _envname(conn_id))
+    if not raw:
+        return None
+    if raw.lstrip().startswith("{"):
+        d = json.loads(raw)
+        return {"scheme": str(d.get("conn_type") or ""), "host": d.get("host") or "", "port": d.get("port"), "database": d.get("schema") or "", "user": d.get("login") or "", "password": d.get("password") or ""}
+    from urllib.parse import unquote, urlsplit
+    u = urlsplit(raw)
+    return {"scheme": u.scheme.replace("-", "_"), "host": unquote(u.hostname or ""), "port": u.port, "database": unquote(u.path[1:]) if u.path else "", "user": unquote(u.username or ""), "password": unquote(u.password or "")}
+
+
+def _sql_url(conn_id):
+    """The SQLAlchemy URL of a SQL connection. One Airflow connection can reach the converted code through two variables: callables (`Connection.get`, `BaseHook.get_connection`) read AIRFLOW_CONN_<ID>,
+    SQL steps read <ID>_URL. When both are set they must agree (scheme, host, port, database, user, password: the names of any that differ are reported, never the values) or the step fails;
+    when only AIRFLOW_CONN_<ID> is set the URL is built from it, so one variable can be the single source of truth."""
+    e = _envname(conn_id)
+    url = os.environ.get(e + "_URL")
+    parts = _airflow_conn_parts(conn_id)
+    if url and parts:
+        from sqlalchemy.engine import make_url
+        u = make_url(url)
+        mine = {"scheme": _SQL_DIALECT.get(u.drivername.split("+")[0], u.drivername.split("+")[0]), "host": u.host or "", "port": u.port, "database": u.database or "", "user": u.username or "", "password": u.password or ""}
+        theirs = {**parts, "scheme": _SQL_DIALECT.get(parts["scheme"], parts["scheme"])}
+        sqlite = mine["scheme"] == "sqlite"
+        diff = [k for k in ("scheme", "host", "port", "database", "user", "password")
+                if theirs[k] not in ("", None) and mine[k] not in ("", None) and (str(mine[k]).strip("/") != str(theirs[k]).strip("/") if sqlite and k == "database" else str(mine[k]) != str(theirs[k]))
+                and not (sqlite and k in ("host", "port", "user", "password"))]
+        if diff:
+            raise dg.Failure(description=f"SQL connection {conn_id}: {e}_URL (read by SQL steps) and AIRFLOW_CONN_{e} (read by callables) disagree on {diff}: set one of them, or make them the same connection")
+        return url
+    if url:
+        return url
+    if parts:
+        from sqlalchemy.engine import URL
+        dialect = _SQL_DIALECT.get(parts["scheme"])
+        if dialect is None:
+            raise dg.Failure(description=f"SQL connection {conn_id}: AIRFLOW_CONN_{e} has the connection type {parts['scheme']!r}, which has no SQLAlchemy dialect mapping here: set {e}_URL")
+        if dialect == "sqlite":                              # Airflow keeps a SQLite file in the connection's host (or schema), SQLAlchemy in the database part
+            return URL.create("sqlite", database=parts["host"] or parts["database"] or None).render_as_string(hide_password=False)
+        return URL.create(dialect, username=parts["user"] or None, password=parts["password"] or None, host=parts["host"] or None, port=parts["port"], database=parts["database"] or None).render_as_string(hide_password=False)
+    return _need_env(e + "_URL", f"SQL connection {conn_id} (or AIRFLOW_CONN_{e})")
+
+
 def sql_run(context, conn_id, statements, parameters=None, autocommit=False, split=False):
     """DbApiHook.run through a SQLAlchemy URL: every statement gets the parameters; one transaction committed at the end, or each statement committed when
     autocommit is set. Returns the rows (as lists) of the last statement that returned any, which is what the operator pushes."""
     from sqlalchemy import create_engine
-    url = _need_env(_envname(conn_id) + "_URL", f"SQL connection {conn_id}")
+    url = _sql_url(conn_id)
     stmts = []
     for s in statements:
         stmts += _split_sql(s) if split else [s]

@@ -424,9 +424,10 @@ def test_the_context_dict_is_given_to_a_plain_python_callable_that_names_it_and_
 
 
 def test_airflow_metadata_and_session_members_of_the_context_stay_loud_stubs_naming_the_call():
-    with pytest.raises(C.Defer) as e:
-        C.resolve_callable({"name": "f", "file": __file__, "params": ["context"], "source": "def f(context):\n    from airflow.utils.session import create_session\n    with create_session() as s:\n        return s.query(1)\n"})
-    assert "airflow" in str(e.value).lower() and ("context.instance" in str(e.value) or "session" in str(e.value).lower())
+    """create_session is shimmed now (reads of Variable / Connection work, see test_field_report.py); what the shim does not serve stays loud: no Defer, but the copy is flagged (`meta["orm"]`, which becomes a stub caveat)"""
+    meta = {}
+    C.resolve_callable({"name": "f", "file": __file__, "params": ["context"], "source": "def f(context):\n    from airflow.utils.session import create_session\n    with create_session() as s:\n        return s.query(1)\n"}, set(), meta)
+    assert meta["orm"] == ["session.query(1)"]
 
 
 # ---- (j) the pushed dict's key order survives the xcom_push round trip --------------------------------------------------------------------------------------------------

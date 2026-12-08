@@ -8,7 +8,7 @@ python3 scripts/cutover.py manifest.json report.json --ir ir.json --parity-state
 
 It writes `cutover/cutover-<dag_id>.md` for every DAG the converter converted, plus `cutover-index.md` (deferred DAGs have no checklist, and the index says why). **It never pauses, starts, stops or deletes anything**: it reads three or four JSON files, writes markdown, and prints the commands for a person to run (a test asserts that the module starts no process and removes nothing). With a hosted Airflow, pass `--airflow-cmd` for the service's own CLI route (MWAA, Composer and Astro each differ: [hosted-airflow.md](hosted-airflow.md)); add your workspace or deployment flags to the `dagster` commands.
 
-`--ir` is optional but recommended: without it the checklist cannot know `catchup`, `start_date`, the timezone Airflow used, owners, callbacks, SLAs or the Variables read inside callables, and it says so where that matters. `--parity-state` is the state directory of `parity_incremental.py`.
+`--ir` is optional but recommended: without it the checklist cannot know `catchup`, `start_date`, the timezone Airflow used, owners, callbacks, SLAs or the Variables read inside callables, and it says so where that matters. `--parity-state` is the state directory of `parity_incremental.py`. For a DAG triggered by assets there is no `<dag>_schedule`: the checklist starts and stops `default_automation_condition_sensor` instead, says it is off by default in a fresh Dagster instance and that it evaluates every asset's automation condition in the code location, and a DAG with neither a schedule nor an asset trigger has nothing to stop on the Dagster side.
 
 | Section | What it settles | Where the content comes from |
 |---|---|---|

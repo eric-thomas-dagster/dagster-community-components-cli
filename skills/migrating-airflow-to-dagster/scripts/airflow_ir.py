@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Extract an intermediate representation (IR) of real Airflow DAGs by loading them with Airflow's own parser.
 
-    python3 airflow_ir.py <dags_folder> [<dags_folder> ...] --out ir.json [--pythonpath <project root>]
+    python3 airflow_ir.py <dags_folder> [<dags_folder> ...] --out ir.json [--pythonpath <import root> ...]
 
 WARNING: this EXECUTES the DAG files, exactly as Airflow's parser does. Run it only on code you trust, in a
 sandbox, in an environment with the same Airflow version and providers the project uses. AIRFLOW_HOME points at a
@@ -777,17 +777,53 @@ def _dag_ir(dag: Any, folder: Path) -> dict[str, Any]:
     }
 
 
+def _package_versions() -> dict[str, Any]:
+    """The Python distributions installed where the DAGs were parsed: {"packages": {distribution: version}, "module_dists": {top-level module: distribution}}. The converter pins the libraries the
+    converted code imports to these versions (converted_requirements.txt); an environment that cannot be read records nothing."""
+    try:
+        from importlib import metadata
+        pk = {}
+        for d in metadata.distributions():
+            name = d.metadata["Name"]
+            if name:
+                pk[name] = d.version
+        mods = {m: sorted(ds)[0] for m, ds in metadata.packages_distributions().items()}
+        return {"packages": dict(sorted(pk.items(), key=lambda kv: kv[0].lower())), "module_dists": dict(sorted(mods.items()))}
+    except Exception:                      # noqa: BLE001  never let the version record break an extraction
+        return {}
+
+
+def default_import_roots(folders: list[Path]) -> list[Path]:
+    """The import roots Airflow itself provides: each DAG folder, and the `plugins/` folder next to the `dags/` folder (the DAG folder, or the nearest ancestor named `dags`). Only folders that exist."""
+    roots: list[Path] = []
+    for f in folders:
+        cands = [f, f.parent / "plugins"]
+        for anc in [f, *list(f.parents)[:4]]:
+            if anc.name == "dags":
+                cands += [anc, anc.parent / "plugins"]
+                break
+        for c in cands:
+            if c.is_dir() and c not in roots:
+                roots.append(c)
+    return roots
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, default=Path("ir.json"))
-    ap.add_argument("--pythonpath", type=Path, action="append", default=[], help="extra import root (e.g. the project root)")
+    ap.add_argument("--pythonpath", type=Path, action="append", default=[], help="extra import root, repeatable (e.g. the project root for `include.x` imports); the DAG folder and the plugins/ folder next to dags/ are always added after these")
     a = ap.parse_args(argv)
     warnings.filterwarnings("ignore")
     os.environ["AIRFLOW_HOME"] = tempfile.mkdtemp(prefix="af_ir_")
     os.environ["AIRFLOW__CORE__LOAD_EXAMPLES"] = "False"
-    for p in a.pythonpath:
+    for p in reversed(a.pythonpath):
         sys.path.insert(0, str(p.resolve()))
+    for r in default_import_roots([f.resolve() for f in a.folders]):          # what Airflow puts on sys.path: dags/ and plugins/
+        if str(r) not in sys.path:
+            sys.path.append(str(r))
+        if r.name == "plugins":
+            os.environ.setdefault("AIRFLOW__CORE__PLUGINS_FOLDER", str(r))
     try:
         try:
             from airflow.dag_processing.dagbag import DagBag      # Airflow 3
@@ -815,7 +851,9 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as e:                      # never lose a DAG silently
                 errors[f"{dag.dag_id} (IR extraction)"] = f"{type(e).__name__}: {e}"[:300]
     dags.sort(key=lambda d: (d["dag_id"], str(d.get("file"))))      # the DagBag's order is not stable between processes: the IR is, so the converted output is too
-    text = json.dumps({"airflow_version": airflow.__version__, "dags": dags, "import_errors": dict(sorted(errors.items()))}, indent=1, default=str) + "\n"
+    roots = sorted({str(f.resolve()) for f in a.folders} | {str(r) for r in default_import_roots([f.resolve() for f in a.folders])} | {str(p.resolve()) for p in a.pythonpath})
+    text = json.dumps({"airflow_version": airflow.__version__, "dags": dags, "import_errors": dict(sorted(errors.items())),
+                       "source_roots": roots, "package_versions": _package_versions()}, indent=1, default=str) + "\n"
     a.out.write_text(re.sub(r" at 0x[0-9a-f]{6,}", "", text))                 # the default repr of an object carries its memory address: different in every process
     print(f"IR: {len(dags)} DAGs, {sum(len(d['tasks']) for d in dags)} tasks, {len(errors)} problem(s); Airflow {airflow.__version__}")
     return 0

@@ -114,6 +114,8 @@ def build_checklist(dag_id: str, manifest: dict[str, Any], rep: dict[str, Any], 
     dag_unit, tasks = dag_units(manifest, dag_id)
     job = safe(dag_id)
     sched_name = f"{job}_schedule"
+    triggers = rep.get("triggers") or []                    # assets that trigger the DAG: its automation condition runs on default_automation_condition_sensor
+    auto_sensor = "default_automation_condition_sensor"
     sched = rep.get("schedule")
     tz = rep.get("timezone")
     notes = rep.get("notes") or []
@@ -141,15 +143,18 @@ def build_checklist(dag_id: str, manifest: dict[str, Any], rep: dict[str, Any], 
           "- [ ] Confirm no Airflow run of this DAG is in flight, and note the last successful logical date: ______",
           "- [ ] Confirm the Dagster schedule is **off** and the converted code is deployed (`dg check defs`, then the deployment's code location is healthy)",
           "- [ ] Pause the Airflow DAG (`dags pause` stops new runs; it does not stop a running one)",
-          "- [ ] Start the Dagster schedule" + ("" if sched else " (there is none: enable the automation condition or trigger the job instead)"),
+          ("- [ ] Start the Dagster schedule" if sched else
+           "- [ ] Turn the Dagster automation on: the DAG's automation condition is evaluated by `default_automation_condition_sensor`, which is **off by default in a fresh Dagster instance** (nothing fires until it is started; check it in the UI under Automation, or start it with the command below). It evaluates every asset's condition in the code location, so check which other assets have one before starting it" if triggers else
+           "- [ ] Start the Dagster schedule (there is none: the DAG is launched by hand, by another DAG, or by a sensor the converter generated: trigger the job once to check)"),
           "- [ ] Watch the first Dagster run to completion and compare with section 8", ""]
     c_pause = f"{af_cmd} dags pause {dag_id}"
     c_next = f"{af_cmd} dags next-execution {dag_id}"
-    c_start = f"{dg_cmd} schedule start {sched_name}"
-    c_stop = f"{dg_cmd} schedule stop {sched_name}"
+    c_start = f"{dg_cmd} schedule start {sched_name}" if sched else f"{dg_cmd} sensor start {auto_sensor}" if triggers else ""
+    c_stop = f"{dg_cmd} schedule stop {sched_name}" if sched else f"{dg_cmd} sensor stop {auto_sensor}" if triggers else ""
     c_unpause = f"{af_cmd} dags unpause {dag_id}"
-    cmds += [c_pause, c_next] + ([c_start] if sched else [])
-    L += ["```bash", "# for a person to run; the script ran none of these (add your workspace or deployment flags to the dagster commands)", c_pause, c_start if sched else f"# no schedule to start; launch the job `{job}` by hand once to check", "```", ""]
+    cmds += [c_pause, c_next] + ([c_start] if c_start else [])
+    L += ["```bash", "# for a person to run; the script ran none of these (add your workspace or deployment flags to the dagster commands)", c_pause,
+          c_start or f"# no schedule to start; launch the job `{job}` by hand once to check", "```", ""]
 
     # 2 catchup / backfill
     catchup = (ir_dag or {}).get("catchup")
@@ -279,11 +284,15 @@ def build_checklist(dag_id: str, manifest: dict[str, Any], rep: dict[str, Any], 
     # 10 rollback
     L += ["## 10. Rollback", "",
           "Until section 11 is done, rollback is the reverse of section 1, in this order:", "",
-          "- [ ] Stop the Dagster schedule", f"- [ ] Unpause the Airflow DAG (and, if the Airflow `catchup` is on, check what it will replay on unpausing: `catchup=True` runs every interval missed while it was paused)",
+          ("- [ ] Stop the Dagster schedule" if sched else
+           f"- [ ] Turn the Dagster automation off. There is no schedule to stop: `{sched_name}` does not exist for this DAG. Either stop `{auto_sensor}` (which stops the automation of EVERY asset in the code location that has a condition) or remove the automation condition from this DAG's assets and redeploy; "
+           "check the sensor's state afterwards (a fresh instance has it off, a deployment that turned it on has it on)" if triggers else
+           "- [ ] Nothing to stop on the Dagster side (no schedule or automation condition): make sure nobody launches the job by hand or from another DAG during the Airflow window"),
+          f"- [ ] Unpause the Airflow DAG (and, if the Airflow `catchup` is on, check what it will replay on unpausing: `catchup=True` runs every interval missed while it was paused)",
           "- [ ] If Airlift proxying was used for this DAG: set `proxied: false` for its tasks in `proxied_state/<dag_id>.yaml` (the DAG then runs its own operators again on the next parse; see `reference/airlift.md`)",
           "- [ ] Check for a double run: a run started by both sides in the same window writes the same outputs twice", "",
-          "```bash", "# for a person to run; the script ran none of these", c_stop, c_unpause, "```", ""]
-    cmds += [c_stop, c_unpause]
+          "```bash", "# for a person to run; the script ran none of these", c_stop or "# no Dagster schedule or automation to stop for this DAG", c_unpause, "```", ""]
+    cmds += ([c_stop] if c_stop else []) + [c_unpause]
 
     # 11 decommission
     L += ["## 11. Decommission (after the agreed number of clean Dagster runs; a person decides how many)", "",

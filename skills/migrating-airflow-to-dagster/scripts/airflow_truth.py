@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dump what a real Airflow parse of a DAG folder produces: DAG ids, task ids, schedules.
 
-    python3 airflow_truth.py <dags_folder> [<dags_folder> ...] --out truth.json
+    python3 airflow_truth.py <dags_folder> [<dags_folder> ...] --out truth.json [--pythonpath <import root> ...]
 
 WARNING: this EXECUTES the DAG files (their top-level code), exactly as Airflow's own parser does.
 Run it only on code you trust, in a sandbox, in an environment where Airflow and the DAGs' providers
@@ -22,14 +22,37 @@ import warnings
 from pathlib import Path
 
 
+def default_import_roots(folders: list[Path]) -> list[Path]:
+    """The import roots Airflow itself provides: each DAG folder, and the `plugins/` folder next to the `dags/` folder (the DAG folder, or the nearest ancestor named `dags`). Only folders that exist."""
+    roots: list[Path] = []
+    for f in folders:
+        cands = [f, f.parent / "plugins"]
+        for anc in [f, *list(f.parents)[:4]]:
+            if anc.name == "dags":
+                cands += [anc, anc.parent / "plugins"]
+                break
+        for c in cands:
+            if c.is_dir() and c not in roots:
+                roots.append(c)
+    return roots
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, default=Path("truth.json"))
+    ap.add_argument("--pythonpath", type=Path, action="append", default=[], help="extra import root, repeatable (as airflow_ir.py); the DAG folder and the plugins/ folder next to dags/ are always added after these")
     a = ap.parse_args(argv)
     warnings.filterwarnings("ignore")
     os.environ["AIRFLOW_HOME"] = tempfile.mkdtemp(prefix="af_truth_")
     os.environ["AIRFLOW__CORE__LOAD_EXAMPLES"] = "False"
+    for p in reversed(a.pythonpath):
+        sys.path.insert(0, str(p.resolve()))
+    for r in default_import_roots([f.resolve() for f in a.folders]):          # what Airflow puts on sys.path: dags/ and plugins/
+        if str(r) not in sys.path:
+            sys.path.append(str(r))
+        if r.name == "plugins":
+            os.environ.setdefault("AIRFLOW__CORE__PLUGINS_FOLDER", str(r))
     try:
         try:
             from airflow.dag_processing.dagbag import DagBag      # Airflow 3

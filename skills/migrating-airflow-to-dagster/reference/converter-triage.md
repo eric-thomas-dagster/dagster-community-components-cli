@@ -586,3 +586,23 @@ HEAD (56ca910, extracted to a pinned folder) vs the new converter on 69 training
 
 The `sql_url_resource` change (DDL gives `None`, `%(x)s` binds) did NOT let the converter move the BaseSQLOperator / `DbApiHook.run` shim onto the resource's `run`: `run` returns dicts and has no `handler`, while the shim must hand the DBAPI cursor to a user handler and return tuples (`test_sql_url_resource_0_10_209_returns_none_...` pins this). The shim stays; the two original reasons are gone and its docstring says which reason remains.
 
+
+## Field report (outside test on nine DAGs we do not have)
+
+An outside tester ran the skill at 16dd7c3 on nine DAGs and sent findings S-01 to S-11. We have only their descriptions, so every fix was reproduced with a small synthetic fixture in `scripts/tests/test_field_report.py` (22 tests; the first 20 were checked against the previous code and 19 of them fail there). No number from their project is claimed here.
+
+| Finding | Result |
+|---|---|
+| S-01 `@provide_session` + `session.query(Variable / Connection)` in a plugin operator | Reproduced (the copied class raised `NameError` on import). Shims added; remaining session use is a `stub` caveat that `plan.py` counts; every generated module is smoke-imported |
+| S-02 `--pythonpath` on `airflow_truth.py`; default roots | `airflow_truth.py` has it; both scripts add `dags/` and `plugins/` by default; the parity profile already took a list (now also a string; `plugins` joins `sys.path`) |
+| S-03 pyyaml, install step, next steps | inventory exits 2 with unparsed units; README quick start has the install line; `convert_ir.py` prints the requirements and local-module steps (the local-module line is not covered by a test) |
+| S-04 sqlparse, pins | sqlparse added for `split_statements=True`; pins come from versions the IR records (new `package_versions`); an older IR gets a header saying nothing is pinned |
+| S-05 two variables per Connection | SQL steps use `AIRFLOW_CONN_<ID>` when it is the only one and fail when both are set and disagree. The registry `sql_url_resource` route and HTTP precedence were not changed |
+| S-06 parity | "both failed" counted apart; a not-compared list is printed; dropped callbacks are listed from the report's caveats (their presence is not compared) |
+| S-07 plan vs validate | graph-backed units plan only in-DAG deps; loader and family units get a `none` target and are advanced by `validate_defs.py --advance`. The `\d` SyntaxWarning was already fixed at HEAD (guard test added). Their exact ingest_orders / announce_load shape is inferred, not seen |
+| S-08 generated tests | graph-backed shape test, honest skip reason, `AIRFLOW_VAR_*` placeholders |
+| S-09 header | rewritten when the schedule runs through `airflow_schedule`; old example snapshots under `examples/` still carry the old wording |
+| S-10 cutover | asset-triggered DAGs: sensor start / stop, off-by-default note; no `schedule stop` |
+| S-11 absolute paths | `source_roots` recorded, `--source-root OLD=NEW`, preflight error; the sources are not embedded in the IR |
+
+**Run on the real MAR-322 estate (a copy; training data, not a held-out number).** Old (16dd7c3) vs new, same sandbox: all 9 DAGs convert in both; importing the generated modules, old output fails on `warehouse_audit` (`NameError: provide_session`, which takes the whole code location down), new output imports 9 of 9; gate 2 computed from the loaded definitions, old 30 match / 9 problems / 2 unplanned, new 41 of 41. Parity (sandbox: Airflow Variables and Connections from the environment, empty Airflow metadata DB): old counted `ingest_orders` and `revenue_report`, which fail on both sides, among 6 "identical outcome"; new reports 5 identical, 2 both failed, 1 no comparison (`transform_orders`: the Airflow side times out), 1 differs (`warehouse_audit.read_config`, which queries the Airflow metadata DB that the sandbox cannot seed: a harness artifact). The two both-failed DAGs fail on the Airflow side of my sandbox, so they are not verdicts either way.

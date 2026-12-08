@@ -125,7 +125,7 @@ def test_a_profile_remaps_connections_to_sqlite_and_adds_shapes_plugins_and_pyth
     prof = {"sqlite_conns": ["pg"], "http_shapes": {"astros": {"number": 3}}, "plugins": "plugins", "pythonpath": ["dags"]}
     cfg = sandbox_cfg(tmp_path / "sb", {"connections": ["pg"]}, None, None, None, prof, tmp_path / "repo")
     assert cfg["connections"]["pg"].startswith("sqlite:///") and cfg["http_shapes"] == {"astros": {"number": 3}}
-    assert cfg["plugins"] == str(tmp_path / "repo" / "plugins") and cfg["pythonpath"] == [str(tmp_path / "repo" / "dags")]
+    assert cfg["plugins"] == str(tmp_path / "repo" / "plugins") and cfg["pythonpath"] == [str(tmp_path / "repo" / "dags"), str(tmp_path / "repo" / "plugins")]
 
 
 def test_the_http_stand_in_answers_a_matching_url_with_the_real_shape_and_others_with_ok(tmp_path):

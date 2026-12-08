@@ -38,7 +38,7 @@ def safe_module(dag_id: str) -> str:
 #   sqlite_conns  connection ids that are remapped to the sandbox SQLite database (SQL operators then run on SQLite); a DAG whose baseline then fails by design is not used
 #   moto_server   path of a Python that has `moto[server]`: S3 is a local moto server (AWS_ENDPOINT_URL) so s3fs / ObjectStoragePath work; the in-process mock cannot serve async clients
 #   s3_buckets    bucket names created (empty) before the run, for a DAG that expects its bucket to exist
-#   pythonpath    repo-relative folders put on sys.path (a project whose DAG files import siblings that live in the dags folder above them)
+#   pythonpath    a list of repo-relative folders (or one string) put on sys.path, e.g. ["dags", "plugins", "."] (a project whose DAG files import siblings that live in the dags folder above them)
 #   partners      [{"dag_id", "file"}]: DAGs run first, in the same project and metadata database, for a DAG that waits on or reads what another DAG produces
 PROFILE_KEYS = ("retry_cap", "seed_dirs", "plugins", "run_conf", "http_shapes", "sqlite_conns", "partners", "pythonpath", "moto_server", "s3_buckets")
 
@@ -69,9 +69,11 @@ def sandbox_cfg(root: Path, spec: dict[str, Any], cap: float | None = None, seed
     if profile.get("s3_buckets"):
         out["s3_buckets"] = list(profile["s3_buckets"])
     if profile.get("pythonpath") and repo_root is not None:
-        out["pythonpath"] = [str(Path(repo_root) / p) for p in profile["pythonpath"]]
+        roots = [profile["pythonpath"]] if isinstance(profile["pythonpath"], str) else profile["pythonpath"]       # several import roots (dags/, plugins/, include parent): a list; one root may be a plain string
+        out["pythonpath"] = [str(Path(repo_root) / p) for p in roots]
     if profile.get("plugins") and repo_root is not None:
         out["plugins"] = str(Path(repo_root) / profile["plugins"])
+        out["pythonpath"] = [*out.get("pythonpath", []), out["plugins"]]          # Airflow puts its plugins folder on sys.path: a DAG may import a custom operator from it
     return out
 
 

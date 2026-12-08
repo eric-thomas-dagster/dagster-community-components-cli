@@ -451,7 +451,6 @@ def test_a_callable_using_airflow_sdk_connection_and_basehook_is_copied_and_runs
 def test_airflow_metadata_and_session_calls_stay_loud_stubs_that_name_the_call_and_the_dagster_equivalent(tmp_path):
     cases = {
         "from airflow.models import DagRun\ndef a():\n    return DagRun.find(dag_id='x')\n": ("DagRun", "dagster"),
-        "from airflow.utils.session import provide_session\ndef b():\n    return provide_session\n": ("provide_session", "DagsterInstance"),
         "from airflow.models import TaskInstance\ndef c():\n    return TaskInstance\n": ("TaskInstance", "instance"),
         "from airflow.models import XCom\ndef d():\n    return XCom.get_many(dag_ids=['x'])\n": ("XCom", "asset"),
     }

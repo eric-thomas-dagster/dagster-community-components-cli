@@ -21,7 +21,7 @@ Order inside the change window, one DAG (or one domain) at a time. Airflow stays
 - [ ] Confirm no Airflow run of this DAG is in flight, and note the last successful logical date: ______
 - [ ] Confirm the Dagster schedule is **off** and the converted code is deployed (`dg check defs`, then the deployment's code location is healthy)
 - [ ] Pause the Airflow DAG (`dags pause` stops new runs; it does not stop a running one)
-- [ ] Start the Dagster schedule (there is none: enable the automation condition or trigger the job instead)
+- [ ] Start the Dagster schedule (there is none: the DAG is launched by hand, by another DAG, or by a sensor the converter generated: trigger the job once to check)
 - [ ] Watch the first Dagster run to completion and compare with section 8
 
 ```bash
@@ -92,14 +92,14 @@ airflow dags pause shop_operators
 
 Until section 11 is done, rollback is the reverse of section 1, in this order:
 
-- [ ] Stop the Dagster schedule
+- [ ] Nothing to stop on the Dagster side (no schedule or automation condition): make sure nobody launches the job by hand or from another DAG during the Airflow window
 - [ ] Unpause the Airflow DAG (and, if the Airflow `catchup` is on, check what it will replay on unpausing: `catchup=True` runs every interval missed while it was paused)
 - [ ] If Airlift proxying was used for this DAG: set `proxied: false` for its tasks in `proxied_state/<dag_id>.yaml` (the DAG then runs its own operators again on the next parse; see `reference/airlift.md`)
 - [ ] Check for a double run: a run started by both sides in the same window writes the same outputs twice
 
 ```bash
 # for a person to run; the script ran none of these
-dagster schedule stop shop_operators_schedule
+# no Dagster schedule or automation to stop for this DAG
 airflow dags unpause shop_operators
 ```
 

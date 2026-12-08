@@ -40,6 +40,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import textwrap
 from collections import Counter
 from pathlib import Path
@@ -99,6 +100,7 @@ SHIM_IMPORTS = {(m, "WeekDay") for m in ("airflow.providers.standard.utils.weekd
     {("airflow.utils.decorators", "apply_defaults"), ("airflow.utils", "dates"), ("airflow.utils.dates", "days_ago")} | {(m, "Context") for m in ("airflow.utils.context", "airflow.sdk", "airflow.sdk.definitions.context")} | \
     {(m, n) for m in ("airflow.exceptions", "airflow.sdk.exceptions", "airflow.sdk") for n in ("AirflowException", "AirflowSkipException", "AirflowFailException")} | \
     {(m, "PokeReturnValue") for m in ("airflow.sensors.base", "airflow.sdk", "airflow.sdk.bases.sensor")} | \
+    {(m, n) for m in ("airflow.utils.session", "airflow.utils.db") for n in ("provide_session", "create_session")} | {("airflow.utils.session", "NEW_SESSION"), ("airflow", "settings"), ("airflow.settings", "Session")} | \
     {("airflow.sdk.execution_time.context", "NEVER_EXPIRE"), ("airflow.configuration", "conf"), ("asgiref.sync", "sync_to_async")} | \
     {(m, n) for m in ("airflow.triggers.base", "airflow.sdk.triggers.base", "airflow.sdk") for n in ("BaseTrigger", "TriggerEvent", "StartTriggerArgs")}
 SQL_BASES = {"BaseSQLOperator", "SQLExecuteQueryOperator"}   # user operators built on the common-sql provider's classes: the runtime provides both (over the registry's sql_url_resource)
@@ -217,7 +219,10 @@ def _deps_of(node: ast.AST) -> set[str]:
     """The module-level names a copied definition needs: a function's free names, or for a class the free names of each method (parameters and locals are not dependencies), its class-level statements,
     decorators and bases, minus the names the class defines itself."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return _free_names(node)
+        free_ = _free_names(node)
+        for d in node.decorator_list:               # a helper is copied with its decorators (`@provide_session`, `@lru_cache`): they need their names too
+            free_ |= _loads(d)
+        return free_
     if not isinstance(node, ast.ClassDef):
         return _loads(node)
     free: set[str] = set()
@@ -360,6 +365,60 @@ def airflow_api_hint(text: str, what: str = "") -> str:
     return ""
 
 
+_ORM_MIRRORED_QUERY = {"filter", "filter_by", "first", "one", "one_or_none", "all", "count"}
+_ORM_NOOP = {"commit", "rollback", "flush", "close", "expunge_all"}
+
+
+def orm_residue(node: ast.AST) -> list[str]:
+    """What a copied custom operator class (or callable) still does with a SQLAlchemy session that the runtime's stand-in (`provide_session`, `create_session`, `settings.Session()`, see runtime.py) does not serve:
+    anything but `session.query(Variable | Connection)` with filter / filter_by / first / one / one_or_none / all / count, and the no-op commit / rollback / flush / close. Each entry is a short phrase naming the call;
+    an empty list means the code uses no session or only the mirrored part. Such a call fails loudly when the task runs (NotImplementedError naming it), so the task is not a verified conversion."""
+    sess: set[str] = set()
+    for n in ast.walk(node):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if any(isinstance(d, ast.Name) and d.id == "provide_session" or isinstance(d, ast.Attribute) and d.attr == "provide_session" for d in n.decorator_list):
+                sess |= {a.arg for a in [*n.args.args, *n.args.kwonlyargs] if a.arg in ("session", "sess")}
+        elif isinstance(n, ast.withitem) and isinstance(n.context_expr, ast.Call) and isinstance(n.optional_vars, ast.Name) \
+                and re.search(r"create_session|Session$", ast.unparse(n.context_expr.func)):
+            sess.add(n.optional_vars.id)
+        elif isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and re.search(r"(^|\.)(Session|create_session)$", ast.unparse(n.value.func)) \
+                and "Session" in ast.unparse(n.value.func):
+            sess |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+    if not sess:
+        return []
+    out: list[str] = []
+
+    def root_and_chain(e: ast.AST) -> tuple[str | None, list[str], list[ast.Call]]:
+        names: list[str] = []
+        calls: list[ast.Call] = []
+        while True:
+            if isinstance(e, ast.Call):
+                calls.append(e)
+                e = e.func
+            elif isinstance(e, ast.Attribute):
+                names.append(e.attr)
+                e = e.value
+            else:
+                break
+        return (e.id if isinstance(e, ast.Name) else None), names[::-1], calls[::-1]
+
+    for n in ast.walk(node):
+        if not isinstance(n, ast.Call):
+            continue
+        root, names, calls = root_and_chain(n)
+        if root not in sess or not names or n is not (calls[-1] if calls else None):
+            continue
+        if names[0] == "query":
+            model = ast.unparse(calls[0].args[0]) if calls and calls[0].args else "?"
+            if len(calls[0].args) != 1 or model not in ("Variable", "Connection"):
+                out.append(f"session.query({', '.join(ast.unparse(a) for a in calls[0].args)})")
+            else:
+                out += [f"session.query({model}).{m}(...)" for m in names[1:] if m not in _ORM_MIRRORED_QUERY]
+        elif names[0] not in _ORM_NOOP:
+            out.append(f"session.{names[0]}(...)")
+    return sorted(set(out))
+
+
 def _imports_airflow(path: Path, seen: set[str] | None = None) -> bool:
     """Whether importing this repo module needs Airflow: it imports `airflow...` itself, or a repo module that does (followed through absolute and relative imports found under the project)."""
     seen = seen if seen is not None else set()
@@ -478,6 +537,7 @@ def resolve_operator_class(info: dict[str, Any] | None, shims: set[str] | None =
     if re.search(r"\bself\.(?:xcom_push|xcom_pull)\b|\bset_xcom\b", body_text):                 # `context["ti"].xcom_push(...)` is rebuilt; the BaseOperator's own methods are not
         raise Defer("operator class calls self.xcom_push / self.xcom_pull (use context['ti'].xcom_push / xcom_pull, which the runtime rebuilds)")
     meta["skips"] = "AirflowSkipException" in info["source"]
+    meta["orm"] = orm_residue(cls)
     idx = ModuleIndex(info["file"])
     local_counter = [0]
     class_level = {t.id for st in cls.body if isinstance(st, ast.Assign) for t in st.targets if isinstance(t, ast.Name)} | set(methods)
@@ -525,6 +585,8 @@ def resolve_operator_class(info: dict[str, Any] | None, shims: set[str] | None =
     free = set()
     for m in methods.values():
         free |= _free_names(m)
+        for d in m.decorator_list:                               # the copy keeps a method's decorators (`@provide_session`): they need their imports like any other name
+            free |= _loads(d)
     for st in cls.body:                                          # class-level statements and the base classes run in the module's scope
         if not isinstance(st, ast.FunctionDef):
             free |= _loads(st)
@@ -728,6 +790,10 @@ def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None,
                 lines[row] = lines[row][:m.start()] + lines[row][node.end_col_offset:]
     start = next(i for i, l in enumerate(lines) if re.match(r"(async\s+)?def\s", l))
     code_text = "\n".join(lines[start:])
+    if any(isinstance(d, ast.Name) and d.id == "provide_session" or isinstance(d, ast.Attribute) and d.attr == "provide_session" for d in fn.decorator_list):
+        shims.add("provide_session")                             # the other decorators are the framework's (`@task`); this one changes how the function is called, so the copy keeps it (the runtime provides it)
+        code_text = "@provide_session\n" + code_text
+    meta["orm"] = orm_residue(fn)
     if file_used[0]:
         code_text = re.sub(r"\b__file__\b", "_AF_DAG_FILE", code_text)
         needed = {k: (re.sub(r"\b__file__\b", "_AF_DAG_FILE", v) if isinstance(v, str) else v) for k, v in needed.items()}      # the module-level lines the callable uses (`root = dirname(abspath(__file__))`) too
@@ -2669,6 +2735,9 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             caveats.append({"task": tid, "kind": "stub", "reason": str(e)})
             ctx_tasks.discard(tid)
             resolved[tid] = (f"def _stub(*args, **kwargs):\n    # AIRFLOW-CAVEAT: {str(e)[:160]!r}\n    return af_caveat({str(e)[:300]!r}, skip={CAVEATS == 'skip'})\n", [], {})
+        if meta.get("orm"):                  # a session call the runtime's stand-in does not serve: the task fails when it runs, so it is not a verified conversion (counted like a stub by plan.py, cutover.py and dag_spec.py)
+            caveats.append({"task": tid, "kind": "stub", "residual": "orm", "reason": f"the copied code still uses the Airflow metadata-database session in ways the runtime does not mirror ({', '.join(meta['orm'])}): "
+                                                                                      "only session.query(Variable | Connection) reads, from the environment; the call raises NotImplementedError when the task runs. Rewrite it with a Dagster resource, an environment variable or context.instance"})
         names, _ = jinja_vars(task_templates(t))
         if meta.get("needs_ctx") or names or ty == "TimeDeltaSensor" or (ty in CLOCK_BRANCH and (t.get("args") or {}).get("use_task_logical_date")):
             ctx_tasks.add(tid)
@@ -2784,6 +2853,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         if pv.conn:
             prov_conns[pv.conn] = pv.kind
         prov_reqs.update(P.REQUIREMENTS.get(pv.kind, []))
+        if pv.kind == "sql" and "split=True" in pv.stmt:           # split_statements=True: the step splits the text with sqlparse
+            prov_reqs.add("sqlparse")
         return pv
 
     def custom_body(t: dict[str, Any], ctx_line: str, params: dict[str, str] | None = None, mapped: bool = False) -> str:
@@ -3903,31 +3974,40 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     elif resources or sf_resources or prov_conns or any(t["type"] in ext_ops for t in real):
         mat_skip = "the DAG calls external systems (cloud storage, a warehouse, an HTTP or SQL service, a sensor, a container or a triggered DAG): only the load and shape tests apply; run it side by side with Airflow instead"
     elif any(c.get("kind") == "stub" for c in caveats):
-        mat_skip = "the DAG contains a loud stub (AIRFLOW-CAVEAT), which fails when it runs by design"
+        mat_skip = ("the DAG contains a loud stub (AIRFLOW-CAVEAT), which fails when it runs by design" if any(c.get("kind") == "stub" and not c.get("residual") for c in caveats)
+                    else "the DAG runs code that uses the Airflow metadata-database session beyond Variable / Connection reads (see its caveat), which fails when it runs")
     elif ppart or pplan:
         mat_skip = "the assets are partitioned: a run needs a partition key chosen by a person"
     elif external:
-        mat_skip = "the DAG reads assets that no converted DAG produces (sources.py)"
+        mat_skip = "the DAG reads assets that are produced outside this DAG (by another converted DAG, or by nothing: sources.py lists the ones no converted DAG produces); a run of this DAG alone cannot supply them"
     elif any(is_custom(t) for t in real):
         mat_skip = "the DAG runs a user-defined operator class, which may reach external systems"
+    if tt["kind"] in ("cron_trigger", "cron_data_interval") and uses_ctx and not (ppart or pplan) and note in out:      # the header must match what was generated: the schedule runs through airflow_schedule when a task reads the run context
+        sem_ = "data_interval" if tt["kind"] == "cron_data_interval" else "trigger"
+        out = out.replace(note, "Schedule semantics: tasks converted here read the run context (date values such as ds, logical_date, data_interval_start / _end, prev_ds, next_ds, or the task instance), so the schedule is "
+                          f"`airflow_schedule(..., {sem_!r})`: each run is tagged with the logical date Airflow's {'data-interval timetable (the default in Airflow 2)' if sem_ == 'data_interval' else 'trigger timetable (the default in Airflow 3)'} would give it. "
+                          "A plain cron schedule would not give the same dates.", 1)
     sched_info: Any = {"cron": tt.get("cron"), "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None} if tt["kind"] in ("cron_trigger", "cron_data_interval") and not (ppart or pplan) else None
     if ppart or pplan or tt["kind"] == "interval":
         sched_info = "unchecked"
-    test_info = {"dag_id": dag_id, "job": safe(dag_id), "schedule": sched_info, "materialize_skip": mat_skip,
+    var_names = sorted({m_ for t_ in tasks.values() for txt_ in [json.dumps([t_.get("template_fields"), t_.get("op_args"), t_.get("op_kwargs"), (t_.get("callable") or {}).get("source"), (t_.get("operator_class") or {}).get("source")], default=str)]
+                        for rx_ in (r"var\.(?:value|json)\.([A-Za-z0-9_\-]+)", r"Variable\.(?:get|set)\(\s*\\?['\"]([^'\"\\]+)", r"Variable\.key\s*==\s*\\?['\"]([^'\"\\]+)")
+                        for m_ in re.findall(rx_, txt_)})
+    test_info = {"dag_id": dag_id, "job": safe(dag_id), "schedule": sched_info, "materialize_skip": mat_skip, "variables": var_names,
                  "needs_shell": any(t["type"] in BASH | BASH_DEC for t in real),
                  "assets": {"/".join(keyparts[t["task_id"]]): task_info.get(t["task_id"], {}) for t in real},
                  "checks": check_list, "loadable_alone": not cosmos_keys}
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"),
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
                  "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
-                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if any(k not in HOOK_KINDS and k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
+                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if any(k not in HOOK_KINDS and k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
                  "cosmos": cosmos_out, "cosmos_steps": cosmos_steps, "cosmos_files": cosmos_files,
                  "isolated": {k_: {"kind": v_["kind"], "requirements": v_["requirements"], **({"python_env": v_["spec"].get("python_env"), "python": v_["spec"].get("python")} if v_["spec"] and v_["spec"]["kind"] == "external" else {}),
                                    **({"script": v_["script"][0]} if v_["script"] else {})} for k_, v_ in isolation.items()},
                  "external_files": iso_files,
                  "cosmos_tasks": {m: ["/".join(k) for k in c["keys"]] for c in cosmos_clusters for m in c["members"]},
                  "cosmos_sinks": {m: ["/".join(k) for k in c["sink_keys"]] for c in cosmos_clusters for m in c["members"]},
-                 "uses_context": uses_ctx, "run_timeout_s": run_timeout, "partitions": (({"role": ppart["role"], **ppart["info"]}) if ppart else None), "mapping": ({"kind": pplan["kind"], "mapped": sorted(pplan["args"]), "producer": pplan.get("producer")} if pplan else
+                 "uses_context": uses_ctx, "ti_inputs": {k_: sorted(v_) for k_, v_ in ti_inputs.items() if v_}, "run_timeout_s": run_timeout, "partitions": (({"role": ppart["role"], **ppart["info"]}) if ppart else None), "mapping": ({"kind": pplan["kind"], "mapped": sorted(pplan["args"]), "producer": pplan.get("producer")} if pplan else
                              ({"kind": "graph", "mapped": sorted(gplan["mapped"])} if gplan else None)), "max_active_runs": max_runs, "max_active_tasks": max_tasks, "pools": pool_limits,
                  "task_keys": {**{t["task_id"]: "/".join(keyparts[t["task_id"]]) for t in real}, **{f: "/".join(keyparts[c]) for f, c in fold_into.items()}, **loop_members_report(dag, keyparts, fold_into)},
                  "loop_members": loop_members_report(dag, keyparts, fold_into),
@@ -4646,8 +4726,45 @@ class AirflowRuntimeError(Exception):
     """airflow.sdk.exceptions.AirflowRuntimeError (Airflow 3's task SDK): the error a missing Variable or Connection raises."""
 
 
+class _AfCrit:
+    """One `Model.column == value` / `Model.column.in_([...])` criterion, as `session.query(Variable).filter(...)` hands it over."""
+
+    def __init__(self, col, op, val):
+        self.col, self.op, self.val = col, op, val
+
+
+class _AfColumn:
+    """A model column on the Variable / Connection shims: a class-level `Variable.key == "x"` builds a criterion, an instance reads its own value."""
+
+    def __init__(self, name=None):
+        self.name = name
+
+    def __set_name__(self, owner, name):
+        self.name = name
+
+    def __get__(self, obj, owner=None):
+        return self if obj is None else obj.__dict__.get(self.name)
+
+    def __eq__(self, other):
+        return _AfCrit(self.name, "eq", other)
+
+    __hash__ = object.__hash__
+
+    def in_(self, values):
+        return _AfCrit(self.name, "in", list(values))
+
+
 class Variable:
-    """Airflow Variables from the environment (AIRFLOW_VAR_<KEY>), which is what Airflow's own environment backend reads."""
+    """Airflow Variables from the environment (AIRFLOW_VAR_<KEY>), which is what Airflow's own environment backend reads. `session.query(Variable)` (see Session below) reads through `Variable.get`."""
+
+    key = _AfColumn()
+    val = _AfColumn()
+
+    def __init__(self, key=None, val=None, description=None):
+        self.key, self.val, self.description = key, val, description
+
+    def get_val(self):
+        return self.val
 
     @classmethod
     def get(cls, key, default_var=_MISSING, deserialize_json=False, default=_MISSING):
@@ -5198,6 +5315,9 @@ class Connection:
     Loud when the variable is missing: nothing is guessed. Dagster's native form is a ConfigurableResource or EnvVar; this keeps `Connection.get(...)` and
     `BaseHook.get_connection(...)` calls working unchanged while you move the secrets there."""
 
+    conn_id = _AfColumn()
+    conn_type = _AfColumn()
+
     def __init__(self, conn_id=None, conn_type=None, host=None, login=None, password=None, schema=None, port=None, extra=None, uri=None, description=None):
         self.conn_id, self.conn_type, self.host, self.login, self.password, self.schema, self.port = conn_id, conn_type, host, login, password, schema, port
         self.description = description
@@ -5375,6 +5495,154 @@ class BaseHook:
     @classmethod
     def get_connection(cls, conn_id):
         return Connection.get(conn_id)
+
+
+class _AfNotMirrored(NotImplementedError, AttributeError):
+    """Raised for a session / settings call the runtime does not serve. It is also an AttributeError, so `getattr(obj, "name", None)` over a module's star-imported names (a reconstructor scanning for jobs) is a plain miss."""
+
+
+_SESSION_MODELS = {}
+
+
+class _AfQuery:
+    """`session.query(Variable)` / `session.query(Connection)` on the environment: the rows are what Variable.get / Connection.get return. Supported: filter / filter_by with `==` and `in_` on the key
+    column (and `==` on the others), first, one, one_or_none, all, count. A query with no key criterion (it would have to list the whole table) and every other method raises NotImplementedError."""
+
+    def __init__(self, model):
+        self.model, self.criteria = model, []
+
+    def filter(self, *criteria):
+        self.criteria += list(criteria)
+        return self
+
+    def filter_by(self, **kw):
+        self.criteria += [_AfCrit(k, "eq", v) for k, v in kw.items()]
+        return self
+
+    def _rows(self):
+        key = "key" if self.model is Variable else "conn_id"
+        ids, rest = None, []
+        for c in self.criteria:
+            if not isinstance(c, _AfCrit):
+                raise NotImplementedError(f"session.query({self.model.__name__}).filter(...) takes `Model.column == value` or `.in_([...])` only (got {c!r})")
+            if c.col == key:
+                these = [c.val] if c.op == "eq" else c.val
+                ids = these if ids is None else [i for i in ids if i in these]
+            else:
+                rest.append(c)
+        if ids is None:
+            raise NotImplementedError(f"session.query({self.model.__name__}) without a {key} criterion would list every {self.model.__name__} of the Airflow metadata database: there is no table here, "
+                                      f"only the environment (AIRFLOW_{'VAR' if self.model is Variable else 'CONN'}_<ID>); name the {key} values the code needs")
+        rows = []
+        for i in ids:
+            if self.model is Variable:
+                v = Variable.get(i, default_var=None)
+                row = None if v is None else Variable(key=i, val=v if isinstance(v, str) else json.dumps(v))
+            else:
+                try:
+                    row = Connection.get(i)
+                except AirflowNotFoundException:
+                    row = None
+            if row is not None and all((getattr(row, c.col, None) == c.val) if c.op == "eq" else (getattr(row, c.col, None) in c.val) for c in rest):
+                rows.append(row)
+        return rows
+
+    def all(self):
+        return self._rows()
+
+    def first(self):
+        rows = self._rows()
+        return rows[0] if rows else None
+
+    def one_or_none(self):
+        rows = self._rows()
+        if len(rows) > 1:
+            raise RuntimeError("Multiple rows were found when one or none was required")
+        return rows[0] if rows else None
+
+    def one(self):
+        rows = self._rows()
+        if len(rows) != 1:
+            raise RuntimeError(f"Expected one row, found {len(rows)}")
+        return rows[0]
+
+    def count(self):
+        return len(self._rows())
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise _AfNotMirrored(f"session.query({self.model.__name__}).{name}(...) is not mirrored: the runtime reads Variables and Connections from the environment, there is no metadata database session")
+
+
+class _AfSession:
+    """The stand-in for the SQLAlchemy session `provide_session` / `create_session` / `settings.Session()` hand out. Only `query(Variable | Connection)` reads (through the environment, see _AfQuery);
+    commit, rollback, flush, close and expunge_all do nothing (nothing was written); every other call raises NotImplementedError naming it: Dagster's storage is not an Airflow metadata database."""
+
+    def query(self, *models):
+        if len(models) != 1 or models[0] not in (Variable, Connection):
+            raise NotImplementedError(f"session.query({', '.join(getattr(m, '__name__', str(m)) for m in models)}): only Variable and Connection are mirrored (from the environment); "
+                                      "a DagRun / TaskInstance / XCom query has a Dagster equivalent through context.instance (a DagsterInstance), not a session")
+        return _AfQuery(models[0])
+
+    def commit(self):
+        return None
+
+    rollback = flush = close = expunge_all = commit
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise _AfNotMirrored(f"session.{name}(...) is not mirrored: there is no Airflow metadata database here (only session.query(Variable | Connection) reads, from the environment)")
+
+
+class _AfScopedSession(_AfSession):
+    """`settings.Session`: calling it gives a session, as Airflow's scoped_session does."""
+
+    def __call__(self):
+        return _AfSession()
+
+
+NEW_SESSION = None
+Session = _AfScopedSession()
+
+
+class _AfSettings:
+    """`from airflow import settings`: only `settings.Session` is mirrored."""
+    Session = Session
+
+    def __getattr__(self, name):
+        if name.startswith("_"):                  # introspection (`inspect.getmembers` over the module, a component loader scan) asks for dunder and private names: they are plain misses
+            raise AttributeError(name)
+        raise _AfNotMirrored(f"airflow.settings.{name} is not mirrored (only settings.Session is, as a stand-in session over the environment's Variables and Connections)")
+
+
+settings = _AfSettings()
+
+
+def provide_session(func):
+    """`airflow.utils.session.provide_session`: the function gets a stand-in session (see _AfSession) when its caller passes none."""
+    import functools as _ft
+    sig = inspect.signature(func)
+
+    @_ft.wraps(func)
+    def wrapper(*args, **kwargs):
+        if "session" in sig.bind_partial(*args, **kwargs).arguments and sig.bind_partial(*args, **kwargs).arguments["session"] is not None:
+            return func(*args, **kwargs)
+        return func(*args, **{**kwargs, "session": _AfSession()})
+    return wrapper
+
+
+def create_session():
+    """`airflow.utils.session.create_session`: a context manager yielding the stand-in session."""
+    import contextlib as _cl
+    return _cl.nullcontext(_AfSession())
 
 
 class SqliteHook(BaseHook):
@@ -6588,6 +6856,129 @@ def af_depends_on_past(context):
 '''
 
 
+def source_remap(ir: dict[str, Any], specs: list[str]) -> list[tuple[str, str]]:
+    """`--source-root` values as (old prefix, new prefix) pairs; a bare NEW maps the IR's single recorded root."""
+    out: list[tuple[str, str]] = []
+    for sp in specs:
+        if "=" in sp:
+            old, new = sp.split("=", 1)
+        else:
+            roots = ir.get("source_roots") or []
+            if len(roots) != 1:
+                raise SystemExit(f"--source-root {sp!r} has no OLD= part and the IR records {len(roots)} source roots ({roots}): write OLD=NEW")
+            old, new = roots[0], sp
+        out.append((old.rstrip("/"), str(Path(new).expanduser().resolve())))
+    return sorted(out, key=lambda kv: -len(kv[0]))
+
+
+def remap_paths(node: Any, remap: list[tuple[str, str]]) -> Any:
+    """Every string value that is a path under an old root, rewritten under the new one (source text, which has newlines, is left alone)."""
+    if isinstance(node, dict):
+        return {k: remap_paths(v, remap) for k, v in node.items()}
+    if isinstance(node, list):
+        return [remap_paths(v, remap) for v in node]
+    if isinstance(node, str) and "\n" not in node:
+        for old, new in remap:
+            if node == old or node.startswith(old + "/"):
+                return new + node[len(old):]
+    return node
+
+
+def missing_sources(ir: dict[str, Any]) -> tuple[int, int, list[str]]:
+    """(absolute source files the IR names that do not exist, how many it names, the missing paths)."""
+    seen: set[str] = set()
+
+    def walk(n: Any) -> None:
+        if isinstance(n, dict):
+            f = n.get("file")
+            if isinstance(f, str) and os.path.isabs(f) and ("source" in n or "source_error" in n):
+                seen.add(f)
+            for v in n.values():
+                walk(v)
+        elif isinstance(n, list):
+            for v in n:
+                walk(v)
+    walk(ir.get("dags") or [])
+    gone = sorted(f for f in seen if not os.path.exists(f))
+    return len(gone), len(seen), gone
+
+
+def pin_requirements(reqs: list[str], ir: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
+    """(requirement lines, the ones pinned to a version the IR recorded, the ones left unpinned). A requirement that already has a version specifier or is a dagster package keeps its form; a plain module or
+    distribution name is looked up in the packages installed where the IR was extracted (airflow_ir.py records them) and written as `distribution==version`."""
+    rec = ir.get("package_versions") or {}
+    pk = {k.lower().replace("_", "-"): (k, v) for k, v in (rec.get("packages") or {}).items()}
+    mods = rec.get("module_dists") or {}
+    lines: list[str] = []
+    pinned: list[str] = []
+    loose: list[str] = []
+    for r in reqs:
+        base = re.split(r"[<>=!~\[ ;]", r, 1)[0]
+        if base != r or base.startswith("dagster"):
+            lines.append(r)
+            continue
+        dist = mods.get(base) or base
+        hit = pk.get(dist.lower().replace("_", "-"))
+        if hit:
+            lines.append(f"{hit[0]}=={hit[1]}")
+            pinned.append(f"{hit[0]}=={hit[1]}")
+        else:
+            lines.append(r)
+            loose.append(r)
+    return lines, pinned, loose
+
+
+SMOKE_IMPORT = r"""
+import importlib, json, sys
+out = {}
+for name in sys.argv[1:]:
+    try:
+        importlib.import_module(name)
+        out[name] = None
+    except BaseException as e:
+        out[name] = [type(e).__name__, str(e)[:400]]
+print("SMOKE_JSON" + json.dumps(out))
+"""
+
+
+def smoke_import(out_dir: Path, report: dict[str, Any]) -> list[str]:
+    """Import every generated Python module in a subprocess (one module's import error takes down every DAG of a Dagster code location, and a converted DAG must not hide one). Records `import_check` on each DAG
+    of the report; a missing third-party library is a warning (install it), any other exception (NameError, ImportError of a name, SyntaxError, a failure in module-level code) is a failure: the DAG gets a
+    `stub` caveat (so plan.py and cutover.py do not count it as clean) and its module is returned. Component outputs are not Python modules and are not imported."""
+    import subprocess
+    import sys as _sys
+    pkg_dir = out_dir.resolve().parent
+    mods = {dag_id: f"{pkg_dir.name}.{out_dir.name}.{safe(dag_id)}" for dag_id, v in report["dags"].items() if v["status"] == "converted" and (out_dir / f"{safe(dag_id)}.py").exists()}
+    if not mods:
+        return []
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    try:
+        r = subprocess.run([_sys.executable, "-c", SMOKE_IMPORT, *mods.values()], capture_output=True, text=True, cwd=str(pkg_dir.parent), env={**env, "PYTHONPATH": os.pathsep.join([str(pkg_dir.parent), env.get("PYTHONPATH", "")])}, timeout=600)
+        line = next((ln for ln in r.stdout.splitlines() if ln.startswith("SMOKE_JSON")), None)
+        results = json.loads(line[len("SMOKE_JSON"):]) if line else {}
+    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+        print(f"WARNING: could not smoke-import the generated modules ({type(e).__name__}: {e})", file=_sys.stderr)
+        return []
+    broken: list[str] = []
+    for dag_id, mod in mods.items():
+        res = results.get(mod, ["Unchecked", "the check did not report"])
+        if res is None:
+            report["dags"][dag_id]["import_check"] = {"module": ".".join(mod.split(".")[1:]), "ok": True}
+            continue
+        etype, msg = res
+        missing = etype in ("ModuleNotFoundError",) and "No module named" in msg
+        report["dags"][dag_id]["import_check"] = {"module": ".".join(mod.split(".")[1:]), "ok": False, "kind": "missing-library" if missing else "import-error", "error": f"{etype}: {msg}"}
+        if missing:
+            print(f"WARNING: {mod} could not be imported here: {etype}: {msg} (install it in the project environment; converted_requirements.txt lists what the converter knows)", file=_sys.stderr)
+            continue
+        broken.append(mod)
+        report["dags"][dag_id]["caveats"].append({"task": "", "kind": "stub", "residual": "import", "reason": f"the generated module {mod} raises on import ({etype}: {msg}); one failing module takes down every DAG of the Dagster code location"})
+        print(f"\n*** IMPORT FAILED: {mod}: {etype}: {msg}\n*** this module raises when Dagster loads the code location, which takes down EVERY DAG of the location; the DAG is NOT clean (see its caveat in the report)", file=_sys.stderr)
+    if broken:
+        print(f"\n*** {len(broken)} generated module(s) fail to import: {', '.join(broken)}", file=_sys.stderr)
+    return broken
+
+
 def main(argv: list[str] | None = None) -> int:
     REG_RESOURCES.clear()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -6618,6 +7009,11 @@ def main(argv: list[str] | None = None) -> int:
                          "task (fallback): one asset per Airflow task, the faithful form")
     ap.add_argument("--partition-start", default="2025-01-01", help="where time-partitioned assets begin (Airflow's partitions have no start date)")
     ap.add_argument("--return-all", action="store_true", help="return every Python task's value (stored by the IO manager), for parity runs")
+    ap.add_argument("--source-root", action="append", default=[], metavar="[OLD=]NEW",
+                    help="the IR records absolute source paths (and `source_roots`, the folders they live under) from the machine that extracted it; when the DAG sources are somewhere else now "
+                         "(extracted in a container at /opt/airflow/dags, converting on the host), remap them: `--source-root /opt/airflow=/home/me/project` (repeatable; a bare NEW maps the IR's single recorded root)")
+    ap.add_argument("--no-smoke-import", action="store_true", help="skip the final check that imports every generated Python module (default: import each in a subprocess; "
+                    "a module that raises on import takes down the whole code location, so the run reports it loudly and exits 3)")
     a = ap.parse_args(argv)
     global RETURN_ALL, MAP_MODE, AF_MAJOR, DATASET_KEYS, CATCHUP, CAVEATS, OUTPUT, DBT_DIR, GRANULARITY
     GRANULARITY = a.granularity
@@ -6629,6 +7025,17 @@ def main(argv: list[str] | None = None) -> int:
     DATASET_KEYS = a.dataset_keys
     CATCHUP = a.catchup
     ir = json.loads(a.ir.read_text())
+    remap = source_remap(ir, a.source_root)
+    if remap:
+        ir = remap_paths(ir, remap)
+    missing = missing_sources(ir)
+    if missing[1] and missing[0] == missing[1]:
+        print(f"ERROR: none of the {missing[1]} source file(s) the IR points at exist here (first: {missing[2][0]}); the IR was extracted on another machine or in a container.\n"
+              f"       Pass --source-root OLD=NEW (the IR's recorded roots: {ir.get('source_roots') or 'none recorded'}) so the converter can re-read the sources; "
+              "every DAG would otherwise be deferred with FileNotFoundError.", file=sys.stderr)
+        return 2
+    if missing[0]:
+        print(f"WARNING: {missing[0]} of {missing[1]} source file(s) the IR points at do not exist here (e.g. {missing[2][0]}): the DAGs that use them are deferred; --source-root OLD=NEW remaps a moved tree", file=sys.stderr)
     ir["dags"] = sorted(ir["dags"], key=lambda d: (d["dag_id"], str(d.get("file"))))        # the IR's DAG order must not change the output (producer collisions, file layout)
     VENDORED[0] = False
     PARTITION_START_SET = a.partition_start
@@ -6797,8 +7204,18 @@ def main(argv: list[str] | None = None) -> int:
                     if k + "." in m and not any(m.split(":")[0] in c.get("reason", "") for c in v["caveats"]):
                         v["caveats"].append({"task": "", "kind": "degraded", "reason": f"{m} (across the converted DAGs: one project environment holds every requirement): move one of them to a separate Dagster code location, or run it on a pre-built interpreter with Dagster Pipes"})
     reqs = sorted({r for v in report["dags"].values() if v["status"] == "converted" for r in v["requirements"]})
+    req_file = None
     if reqs:
-        (a.out_dir.parent / "converted_requirements.txt").write_text("\n".join(reqs) + "\n")
+        lines, pinned, loose = pin_requirements(reqs, ir)
+        if ir.get("package_versions"):
+            head = [f"# pinned to the versions installed where the IR was extracted ({len(pinned)}): loosen a pin if it conflicts with the Dagster project's own resolution"]
+            if loose:
+                head.append("# NOT pinned (no version recorded for them there): " + ", ".join(loose))
+        else:
+            head = ["# NOT pinned: this IR records no package versions (it was extracted with an older airflow_ir.py); re-extract to get pins, or pin by hand"]
+        req_file = a.out_dir.parent / "converted_requirements.txt"
+        req_file.write_text("\n".join([*head, *lines]) + "\n")
+        report["requirements_file"] = {"path": req_file.name, "pinned": pinned, "unpinned": loose, "pins_recorded": bool(ir.get("package_versions"))}
     supported = ELIDED | PY_TASKS | BASH | BASH_DEC | S3_OPS | SNOWFLAKE_OPS | PROV | P.SQL_OPS | set(P.ALIASES)
     ops = Counter(t["type"] for d in ir["dags"] for t in d["tasks"])
     report["operators"] = {ty: {"tasks": n, "mapped_by_converter": ty in supported, **(HINTS.get(ty) or ({"registry": [OPERATOR_COMPONENTS[ty]]} if ty in OPERATOR_COMPONENTS else {}))} for ty, n in ops.most_common()}
@@ -6808,9 +7225,20 @@ def main(argv: list[str] | None = None) -> int:
     if USES_KEYMAP[0]:                              # a DAG used a partition mapper over producer-chosen keys (known only after the DAGs are converted)
         rt_ = a.out_dir.parent / "runtime.py"
         rt_.write_text(rt_.read_text() + PK.RUNTIME)
+    broken = [] if a.no_smoke_import else smoke_import(a.out_dir, report)
     a.report.write_text(json.dumps(report, indent=1) + "\n")
     c = Counter(v["status"] for v in report["dags"].values())
     print(f"{c['converted']} converted, {c['deferred']} deferred of {len(report['dags'])} DAGs; resources {sorted(resources | sf_resources)}; external assets {len(ext)}")
+    if req_file is not None:
+        print(f"next: install the converted code's third-party requirements into the Dagster project's environment: pip install -r {req_file}")
+    loc = sorted({m for v in report["dags"].values() if v["status"] == "converted" for m in v.get("local_modules") or []})
+    if loc:
+        vend = sorted({m for v in report["dags"].values() if v["status"] == "converted" for m in (v.get("local_module_files") or {})})
+        todo = [m for m in loc if m not in vend]
+        print(f"next: the converted code imports the project's own module(s) {loc}: " + (f"{vend} were copied into {a.out_dir.parent / 'project_modules'}" if vend else "none were copied") +
+              (f"; COPY these into the Dagster project (they are not pip packages): {todo}" if todo else ""))
+    if broken:
+        return 3
     return 0
 
 

@@ -37,11 +37,20 @@ CHECKS = {list(info.get("checks") or [])!r}
 MATERIALIZE_SKIP = {info.get("materialize_skip")!r}
 NEEDS_SHELL = {bool(info.get("needs_shell"))!r}
 LOADABLE_ALONE = {bool(info.get("loadable_alone", True))!r}
+VARIABLES = {list(info.get("variables") or [])!r}
 '''
     return head + BODY
 
 
 BODY = '''
+
+@pytest.fixture(autouse=True)
+def _airflow_variables(monkeypatch):
+    """The Airflow Variables the DAG reads come from AIRFLOW_VAR_<NAME> (the converted runtime's Variable shim): set a placeholder for each one the environment does not already provide."""
+    for name in VARIABLES:
+        if "AIRFLOW_VAR_" + name.upper() not in os.environ:
+            monkeypatch.setenv("AIRFLOW_VAR_" + name.upper(), "test-value")
+
 
 def _module():
     return importlib.import_module(MODULE)
@@ -75,6 +84,8 @@ def test_asset_keys_dependencies_pool_and_retries_match_the_airflow_dag():
         a, key = got[name]
         if want.get("deps") is not None:
             assert sorted(d.to_user_string() for d in a.asset_deps[key]) == sorted(want["deps"]), name
+        if not isinstance(a.node_def, dg.OpDefinition):          # a graph-backed asset has no single op: its pools and retry policies live on the ops inside the graph
+            continue
         if "pool" in want:
             assert getattr(a.op, "pool", None) == want["pool"], name
         rp = a.op.retry_policy

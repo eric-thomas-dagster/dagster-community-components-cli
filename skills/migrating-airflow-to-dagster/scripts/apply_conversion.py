@@ -48,6 +48,7 @@ def apply(manifest: dict, ir: dict, report: dict) -> dict[str, int]:
             continue
         tasks = {t["task_id"]: t for t in d["tasks"]}
         keys = rep["task_keys"]
+        graph_backed = (rep.get("mapping") or {}).get("kind") == "graph"       # one graph-backed multi-asset: it cannot declare dependencies, so an upstream asset outside the DAG (an Asset / Dataset trigger, an inlet, a dbt sink) is an automation condition, not a dep
         folded = rep.get("folded") or {}                       # --granularity product: steps folded into the asset they feed
 
         def eff_up(tid: str) -> list[str]:
@@ -85,8 +86,17 @@ def apply(manifest: dict, ir: dict, report: dict) -> dict[str, int]:
                 deps = ups | {i_key(i) for i in t["inlets"] if i_key(i) != key}
                 if not eff_up(tid):                                    # root tasks also depend on the assets that trigger the DAG
                     deps |= {i_key(x) for x in rep.get("triggers", [])}
+                if not graph_backed:                                   # a task that pulls XComs takes every ancestor it may pull from as an input (the generated `ins`), not only its direct upstream; in a graph the extra edge is an op input with no asset dependency
+                    deps |= {keys[x] for x in (rep.get("ti_inputs") or {}).get(tid, []) if x in keys and keys[x] != key}
+                if graph_backed:                                       # only the edges between this DAG's own assets are declared (internal_asset_deps); validate_defs would otherwise fail on the converter's own output
+                    deps &= set(keys.values())
                 u["target"] = {"assets": [key], "deps": {key: sorted(deps)}}
             stats["tasks_planned"] += 1
+    for u in units:                                            # inventory-only units own no Dagster artifact: the loader call and the family grouping are covered by the DAG units they produce / contain
+        if u["kind"] == "dagfactory_loader" and not u.get("target"):
+            u["target"] = {"none": "dag-factory loader call: it has no Dagster artifact of its own; the DAGs it loads are the dag_factory / blueprint_dag units"}
+        elif u["kind"] == "dag_family" and not u.get("target"):
+            u["target"] = {"none": f"inventory grouping of {len(u.get('members') or [])} DAG(s) with one structure: each member DAG is its own unit; this unit is complete when they are"}
     for u in units:                                            # which route produced the unit: the deterministic converter (accept_rewrite.py sets `rewrite` for a rewritten DAG)
         if not u.get("route") and (u.get("target") or str(u.get("reason", "")).startswith(("AIRFLOW-CAVEAT", "convert_ir deferred"))):
             u["route"] = "converter"

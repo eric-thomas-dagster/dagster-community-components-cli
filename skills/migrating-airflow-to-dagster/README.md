@@ -9,13 +9,16 @@ Migrate Apache Airflow DAGs to Dagster. The skill (`SKILL.md`) is the method: pi
 ## Quick start
 
 ```bash
-# 1. Inventory (read-only; never imports DAG code)
+# 0. Install first (the scripts read YAML; the converted code imports jinja2 and croniter at run time). Airflow itself goes in a SEPARATE virtual environment, same version as the DAGs.
+uv pip install dagster dagster-webserver dagster-dg-cli jinja2 croniter pyyaml
+
+# 1. Inventory (read-only; never imports DAG code). Without pyyaml it stops and lists the dag-factory YAML it could not read.
 python3 scripts/inventory.py path/to/airflow_repo --out manifest.json
 
 # 2. Extract what Airflow actually built. EXECUTES the DAG files: sandbox, trusted code,
 #    same Airflow version and providers as the project.
-python3 scripts/airflow_ir.py path/to/dags --out ir.json [--pythonpath path/to/project_root]
-python3 scripts/airflow_truth.py path/to/dags --out truth.json
+python3 scripts/airflow_ir.py path/to/dags --out ir.json [--pythonpath path/to/project_root ...]   # dags/ and plugins/ next to it are added for you; repeat --pythonpath for other roots (include/)
+python3 scripts/airflow_truth.py path/to/dags --out truth.json [--pythonpath path/to/project_root ...]
 python3 scripts/reconcile.py manifest.json truth.json --out manifest.json
 
 # 2b. Plan in waves (heuristic; deterministic). Run again with --ir and --report after step 3.
@@ -144,7 +147,7 @@ uv run --no-project --with pytest --with pyyaml --with dagster --with dagster-aw
   python -m pytest -q scripts/tests
 ```
 
-1053 tests ran under the evaluation work directory's Dagster 1.13.31 virtualenv `dg2`; the suite passes with the registry package 0.10.209 put first on `PYTHONPATH` through a folder that holds only a symlink to `dagster_community_components` (`dg2` itself still has 0.10.194 installed, and the registry tests read 0.10.209 from `EVAL_REGISTRY_207` (the variable name is historical), default `../reg207` next to the interpreter's venv; `EVAL_REGISTRY194_PYTHON` and `EVAL_REGISTRY207_PYTHON` name the interpreters of the two `conditional_asset` tests): 1050 passed and 3 skipped in the 0.10.209 run (the skips: `dagster_airlift` not installed, dagster-docker/dagster-k8s installed so one Pipes test defers to `test_converter_pass9.py`, and no `EVAL_REGISTRY194_PYTHON` was set for that run; the earlier 1041 passed / 2 skipped had it set). `test_converter_207.py` (102 tests: Pass 17 and the Pass 18 widening of `soda_check`) needs `EVAL_DAGSTER_SODA_PYTHON`, a venv with dagster, soda-core 3.5.6, soda-core-duckdb and duckdb, for its real-run cases and skips without it. It was not run under `dg`. Tests that need an optional package or Airflow skip when it is missing. `test_rewrite_patterns.py` executes every pattern's code on Dagster, including the external-interpreter Pipes run (set `EVAL_EXTERNAL_PYTHON` to another interpreter that has `dagster-pipes`; it defaults to the test interpreter).
+1075 tests ran under the evaluation work directory's Dagster 1.13.31 virtualenv `dg2`; the suite passes with the registry package 0.10.209 put first on `PYTHONPATH` through a folder that holds only a symlink to `dagster_community_components` (`dg2` itself still has 0.10.194 installed, and the registry tests read 0.10.209 from `EVAL_REGISTRY_207` (the variable name is historical), default `../reg207` next to the interpreter's venv; `EVAL_REGISTRY194_PYTHON` and `EVAL_REGISTRY207_PYTHON` name the interpreters of the two `conditional_asset` tests): 1050 passed and 3 skipped in the 0.10.209 run (the skips: `dagster_airlift` not installed, dagster-docker/dagster-k8s installed so one Pipes test defers to `test_converter_pass9.py`, and no `EVAL_REGISTRY194_PYTHON` was set for that run; the earlier 1041 passed / 2 skipped had it set). `test_converter_207.py` (102 tests: Pass 17 and the Pass 18 widening of `soda_check`) needs `EVAL_DAGSTER_SODA_PYTHON`, a venv with dagster, soda-core 3.5.6, soda-core-duckdb and duckdb, for its real-run cases and skips without it. It was not run under `dg`. Tests that need an optional package or Airflow skip when it is missing. `test_rewrite_patterns.py` executes every pattern's code on Dagster, including the external-interpreter Pipes run (set `EVAL_EXTERNAL_PYTHON` to another interpreter that has `dagster-pipes`; it defaults to the test interpreter).
 
 ## Limitations
 

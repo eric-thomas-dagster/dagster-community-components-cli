@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -674,16 +675,29 @@ def _norm_tasks(tasks: Any) -> dict[str, dict[str, Any]]:
     return {}
 
 
+MISSING_PYYAML: list[str] = []      # yml / yaml files met while pyyaml was not importable (reported by main)
+
+
+def _looks_like_dag_yaml(path: Path) -> bool:
+    """Cheap text check, without a YAML parser: does this file look like dag-factory or Blueprint configuration (an `operator:` / `decorator:` / `blueprint:` key beside `tasks:`, `steps:` or `default_args:`)?"""
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return False
+    return bool(re.search(r"^\s*(tasks|steps|default_args)\s*:", text, re.M) and re.search(r"^\s*-?\s*(operator|decorator|blueprint)\s*:", text, re.M))
+
+
 def scan_dag_factory(path: Path, rel: str) -> list[dict[str, Any]]:
     """dag-factory YAML (tasks as a mapping or a list) and Blueprint `*.dag.yaml` files (steps)."""
     try:
         import yaml
     except ImportError:
-        return []
+        MISSING_PYYAML.append(rel)               # a dag-factory file cannot be read without pyyaml: say so (the manifest gets an unparsed unit and main() exits 2) instead of writing no unit for it
+        return [{"kind": "unparsed", "file": rel, "line": 0, "reason": "dag-factory / Blueprint YAML not read: pyyaml is not installed (pip install pyyaml, then run inventory.py again)"}] if _looks_like_dag_yaml(path) else []
     try:
         data = yaml.safe_load(path.read_text())
-    except Exception:
-        return []
+    except Exception as e:
+        return [{"kind": "unparsed", "file": rel, "line": 0, "reason": f"YAML does not parse: {str(e).splitlines()[0][:120]}"}] if _looks_like_dag_yaml(path) else []
     if not isinstance(data, dict):
         return []
     out: list[dict[str, Any]] = []
@@ -901,6 +915,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.repo.is_dir():
         print(f"not a directory: {args.repo}", file=sys.stderr)
         return 2
+    MISSING_PYYAML.clear()
     m = build_manifest(args.repo, set(args.exclude))
     args.out.write_text(json.dumps(m, indent=2, default=str) + "\n")
     counts: dict[str, int] = {}
@@ -910,6 +925,13 @@ def main(argv: list[str] | None = None) -> int:
     tasks = sum(1 for u in m["units"] if u["kind"] == "task")
     print(f"wrote {args.out}: {len(m['units'])} units ({dags} DAGs, {tasks} tasks); " +
           ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    looks = [u["file"] for u in m["units"] if u["kind"] == "unparsed" and "pyyaml is not installed" in u["classification_reason"]]
+    if looks:
+        print(f"\nERROR: pyyaml is not installed, so {len(looks)} dag-factory / Blueprint YAML file(s) could not be read and are in the manifest as UNPARSED units: {', '.join(looks[:8])}"
+              f"{' ...' if len(looks) > 8 else ''}\n       install it (pip install pyyaml jinja2 croniter, the Phase 0 line in SKILL.md) and run inventory.py again: the DAGs they define are NOT counted above.", file=sys.stderr)
+        return 2
+    if MISSING_PYYAML:
+        print(f"warning: pyyaml is not installed; {len(MISSING_PYYAML)} .yml/.yaml file(s) were skipped (none looked like dag-factory configuration; install pyyaml to be sure)", file=sys.stderr)
     return 0
 
 

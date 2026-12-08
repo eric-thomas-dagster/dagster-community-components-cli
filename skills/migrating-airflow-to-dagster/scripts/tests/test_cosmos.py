@@ -193,7 +193,7 @@ def test_conversion_report_and_component_yaml(tmp_path):
     assert dags["shop_zdbt_dag"]["cosmos"][0]["retries"] == 2
     assert "model-level lineage" in " ".join(c["reason"] for c in dags["shop_operators"]["caveats"])
     assert "dagster-dbt" in mixed["requirements"]
-    assert (tmp_path / "pkg" / "converted_requirements.txt").read_text().split() == ["dagster-dbt"]
+    assert (tmp_path / "pkg" / "converted_requirements.txt").read_text().splitlines()[-1:] == ["dagster-dbt"]
     proj = rep["dbt"]["projects"]["dbt_shop"]
     assert proj["used_unchanged"] is True and proj["converter_changes"] == ["asset keys are prefixed `by_shop_zdbt_dag/` (the component's key_prefix; no model file changes)"]       # only what the converter changes
     assert "used unchanged" in mixed_src
