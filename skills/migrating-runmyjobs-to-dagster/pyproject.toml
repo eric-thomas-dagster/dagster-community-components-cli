@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "dagster>=1.11", "dagster-dg-cli", "dagster-community-components>=0.10.207"]
+dev = ["pytest>=8", "dagster>=1.11", "dagster-dg-cli", "dagster-community-components>=0.10.209"]
 
 [project.scripts]
 runmyjobs-to-dagster = "runmyjobs_to_dagster.cli:main"

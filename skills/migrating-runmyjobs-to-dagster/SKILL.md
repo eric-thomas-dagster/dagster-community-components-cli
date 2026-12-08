@@ -8,7 +8,7 @@ description: Guide for migrating Redwood RunMyJobs (formerly SAP CPS / Redwood S
 ## Install first
 
 ```
-uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.207 or later; checked against 0.10.207: the converter's tests and the generated projects were run on it)
+uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.209 or later; checked against 0.10.209: the converter's tests and the generated projects were run on it)
 ```
 
 | Feature | Needs |
@@ -18,7 +18,7 @@ uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxm
 | `fetch-ext`, `extract-json` | `RMJ_API_KEY`; `fetch` needs `RMJ_PASSWORD` (source-side only, never needed at run time) |
 | SQL, mail, SAP and dbt Cloud steps in the generated project | `RMJ_CONN_<NAME>`, `SMTP_*`, `SAP_*`, `DBT_CLOUD_*` in your deployment's environment configuration or secret store; `env-example` lists the names the project reads |
 
-Tests: `uv run --extra dev pytest -q` (about 2.5 minutes; the `accept` tests need `dg`). On registry 0.10.207 all 88 tests pass (about 2.7 minutes; run in a venv with dagster 1.13.32 and `dg`); the three `tests/test_sap_xbp.py` tests use a fake XBP system written from SAP's documentation, not a live SAP system.
+Tests: `uv run --extra dev pytest -q` (about 2.5 minutes; the `accept` tests need `dg`). On registry 0.10.209 all 89 tests pass (about 2.7 minutes; run in a venv with dagster 1.13.32 and `dg`); the three `tests/test_sap_xbp.py` tests use a fake XBP system written from SAP's documentation, not a live SAP system.
 
 Migrate honestly and incrementally: RunMyJobs stays authoritative until parity is shown, every source object gets an explicit disposition, and semantic differences are documented, never papered over.
 
@@ -31,7 +31,7 @@ A deterministic CLI enumerates and converts (so completeness does not depend on 
 3. **Do not invent Redwood semantics.** `reference/mapping.md` lists what is verified and what is not. Anything outside it gets checked against the Redwood documentation (or a real export) before you rely on it, and the finding is recorded.
 4. **Fix classes, not instances.** If the same conversion pattern fails repeatedly, fix the converter (or the mapping rule), regenerate, and re-validate. Do not hand-patch each unit.
 5. **State losses plainly.** Preconditions, calendars and status handlers that are not enforced are listed in the report as behavior changes (a "degraded" caveat).
-6. **Prefer registry components.** `--output components` writes `dagster-community-components` YAML (`ShellCommandAssetComponent`, `SqlAssetComponent`, `TaskChainAssetComponent`, `EmailSendAssetComponent`, `SapJobTriggerAssetComponent`, `DbtCloudTriggerJobComponent` with `DbtCloudResourceComponent`, `CronScheduleComponent`; generated projects pin registry 0.10.207 or later, the first release where the dbt Cloud trigger asset has `pool`, retry, `dry_run` and `step_timeout_seconds` and works with `dbt_cloud_resource`, and where `email_send_asset` takes `body`/`html_body` from run config). Generated Python is for what no component covers (stubs, and a mail body that holds a `$placeholder` only a run-time value could fill; in python output the dbt Cloud and mail steps stay generated). When the same gap recurs, ask for a component (`reference/component-wishlist-open.md`) instead of growing generated code.
+6. **Prefer registry components.** `--output components` writes `dagster-community-components` YAML (`ShellCommandAssetComponent`, `SqlAssetComponent`, `TaskChainAssetComponent`, `EmailSendAssetComponent`, `SapJobTriggerAssetComponent`, `DbtCloudTriggerJobComponent` with `DbtCloudResourceComponent`, `CronScheduleComponent`; generated projects pin registry 0.10.209 or later (0.10.207 is the first release where the dbt Cloud trigger asset has `pool`, retry, `dry_run` and `step_timeout_seconds` and works with `dbt_cloud_resource`, and where `email_send_asset` takes `body`/`html_body` from run config; 0.10.209 added the resource's `dbt_cloud_host`)). Generated Python is for what no component covers (stubs, and a mail body that holds a `$placeholder` only a run-time value could fill; in python output the dbt Cloud and mail steps stay generated). When the same gap recurs, ask for a component (`reference/component-wishlist-open.md`) instead of growing generated code.
 
 ## Workflow
 
@@ -168,4 +168,4 @@ The spec holds only facts (inferred statements are marked *inferred*): every cal
 | `cutover` | One cutover checklist per chain (writes text only) |
 | `snapshot save / check` | Regression snapshot of per-unit converter results over the fixtures; `check` exits 1 on a worse result |
 
-`reference/component-wishlist-open.md` lists only the open asks for the components repo (checked against 0.10.207); `reference/component-wishlist.md` is the evidence behind it. See `reference/mapping.md` for the object mapping and its verification status, and `reference/dagster-targets.md` for what each Dagster target (pools, schedules, sensors, run-status sensors, declarative automation, freshness policies) does and how to configure it.
+`reference/component-wishlist-open.md` lists only the open asks for the components repo (checked against 0.10.209); `reference/component-wishlist.md` is the evidence behind it. See `reference/mapping.md` for the object mapping and its verification status, and `reference/dagster-targets.md` for what each Dagster target (pools, schedules, sensors, run-status sensors, declarative automation, freshness policies) does and how to configure it.

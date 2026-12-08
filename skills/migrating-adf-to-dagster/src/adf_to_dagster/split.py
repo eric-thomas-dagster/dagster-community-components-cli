@@ -332,7 +332,7 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
     notes = ["read by the registry component through the Azure Blob client, as text with the null value as NULL; pandas writes the table, so a missing table is created with text columns "
              "(ADF converts by the dataset schema) and an existing table's column types are used by the database",
              f"credentials: set {cred_note}; an ADLS Gen2 account is reached through its blob endpoint",
-             "the component's dry_run still downloads the file (it needs the credentials and network access), so the migration gate skips this asset"]
+             "the component's dry_run (0.10.209) reads no credentials and downloads nothing, so the migration gate runs this asset offline; `null_value` without `read_as_text` would still infer column types, which is why both are set"]
     return Comp("adls_copy", a.name, [], {"attrs": attrs}, notes, [dso.linked_service])
 
 
@@ -342,7 +342,7 @@ _MSSQL_LS = {"AzureSqlDatabase", "SqlServer", "AzureSqlMI", "AzureSqlDW", "Azure
 
 def _sproc(f: Factory, a: Activity, shared: dict) -> Comp:
     """SqlServerStoredProcedure -> SqlServerStoredProcedureWorkspaceComponent with the procedure declared (`procedures:`), so nothing is discovered at load time.
-    The component's asset is named `sproc/<schema>/<procedure>`, one per procedure. Since registry 0.10.207 the multi-asset's node name carries the component's
+    The component's asset is named `sproc/<schema>/<procedure>`, one per procedure. Since registry 0.10.207 the multi-asset's node name (and since 0.10.209 the defs-state key) carries the component's
     `asset_key_prefix`, so each linked service gets its own component instance with its own prefix (`adf_sproc/<linked service>`); two instances with the
     same prefix would collide. A procedure that is called from two places must use the same parameters, and a procedure name used on two linked services
     would be one asset key twice, so that stays inline."""

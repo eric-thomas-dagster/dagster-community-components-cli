@@ -814,7 +814,7 @@ SHELL_TOOL_NOTES = [
 ]
 SODA_SHELL_NOTE = ("runs `soda scan` as a shell command, kept as written: {why}. The command's exit code, `-v` variables, a directory of checks and a configuration path relative to the working directory all behave as before; soda-core and its "
                    "data-source package must be installed in the code location. `--output components` runs a `soda scan -d <source> -c <configuration> [-v NAME=value] <checks>` as the registry `SodaCheckComponent` when the checks files "
-                   "(read at conversion time) hold only plain `checks for <dataset>:` blocks of verified check types with at most a `name:`; open registry gap: " + SODA.SODA_OPEN_GAP)
+                   "(read at conversion time) hold only plain `checks for <dataset>:` (or `for each dataset` over literal datasets) blocks of verified check types with `name`, `warn` or `fail` attributes; open registry gap: " + SODA.SODA_OPEN_GAP)
 SODA_PY_NOTE = ("runs `soda scan` as a shell command, kept as written in this output (the Python route has no place for an asset check). The line is one the registry `SodaCheckComponent` runs (checks files read: {files}): "
                 "`--output components` converts it to blocking asset checks, one per SodaCL check, on a gate asset. Open registry gap kept in mind: " + SODA.SODA_OPEN_GAP)
 SODA_COMPONENT_NOTE = ("runs `soda scan` through the registry component `soda_check` (SodaCheckComponent, `blocking: true`): one asset check per SodaCL check on the asset key `{key}` (derived from the DAG and task id; the checks files read at conversion: {files}). "
@@ -6282,10 +6282,10 @@ def return_single_query_results(sql, return_last, split_statements):
 
 class _SqlHook:
     """What `BaseSQLOperator.get_db_hook()` returns (a DbApiHook's `run`, `get_records`, `get_first`, `get_pandas_df`, `insert_rows`, `get_conn`, `descriptions`) on the registry's `sql_url_resource`
-    class (`SQLUrlResource`, dagster-community-components 0.10.207): the connection `<CONN_ID>_URL` (a SQLAlchemy URL, the airflow connection's value is not copied) is the resource's `connection_url`, its
+    class (`SQLUrlResource`, dagster-community-components 0.10.209): the connection `<CONN_ID>_URL` (a SQLAlchemy URL, the airflow connection's value is not copied) is the resource's `connection_url`, its
     engine opens the DBAPI connection, and the helper methods are the resource's own. `run` executes on the DBAPI cursor like DbApiHook.run (the driver's own parameter style, the handler gets the cursor,
-    DDL gives None, one commit at the end or one per statement with autocommit) because the resource's `run` / `execute` return rows only: they cannot tell a statement that returns no rows from a SELECT that
-    returns none, and they bind `:name` parameters, not the driver's. `conn_type` is the URL's dialect (`mysql`, `postgresql`, `sqlite`, ...: any SQLAlchemy dialect whose driver is installed)."""
+    DDL gives None, one commit at the end or one per statement with autocommit) because the resource's `run` returns dicts and takes no `handler` (0.10.209 fixed the None-for-DDL and the
+    `%(x)s` binding it was first written for, but a user handler needs the cursor and `fetch_all_handler` gives tuples). `conn_type` is the URL's dialect (`mysql`, `postgresql`, `sqlite`, ...: any SQLAlchemy dialect whose driver is installed)."""
     log_sql = True
 
     def __init__(self, conn_id, hook_params=None, database=None):
@@ -6301,7 +6301,7 @@ class _SqlHook:
             try:
                 from dagster_community_components.resources.sql_url_resource.component import SQLUrlResource
             except ImportError as e:
-                raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.207' (and the driver of the connection's dialect)") from e
+                raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.209' (and the driver of the connection's dialect)") from e
             url = _need_env(_envname(self.conn_id) + "_URL", f"SQL connection {self.conn_id}")
             if self.database:
                 from sqlalchemy.engine import make_url

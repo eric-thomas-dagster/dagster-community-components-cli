@@ -1,6 +1,6 @@
 # Component coverage: what becomes a registry component, what stays Python
 
-Measured with `dagster-community-components` **0.10.207** (verified release; the constant is `VERIFIED_REGISTRY` in `convert.py`, generated projects pin `>= MIN_REGISTRY`, both 0.10.207), `--output components` (the default route). Field lists are `model_fields` read from the installed classes ("read"). "Run" means the generated project was loaded and executed on Dagster 1.13.32 in a venv with that release. Nothing was run against a live RunMyJobs tenant, SAP system, SMTP server or dbt Cloud account.
+Measured with `dagster-community-components` **0.10.209** (verified release; the constant is `VERIFIED_REGISTRY` in `convert.py`, generated projects pin `>= MIN_REGISTRY`, both 0.10.209), `--output components` (the default route). Field lists are `model_fields` read from the installed classes ("read"). "Run" means the generated project was loaded and executed on Dagster 1.13.32 in a venv with that release. Nothing was run against a live RunMyJobs tenant, SAP system, SMTP server or dbt Cloud account.
 
 ## What is measured, and on what
 
@@ -39,10 +39,16 @@ Before and after the 0.10.206 round: the 3 mail calls with a caller-supplied rec
 | Time window, calendar | per call (hand-written in the model; the extractor does not resolve TimeWindow objects) | `run_window` (`HH:MM-HH:MM tz [days]`) plus `run_window_exclude_dates` (ISO dates), skip not fail (run on 0.10.206: excluded date skipped, other date ran, on a shell asset and a task chain) | `run_window`, `run_window_exclude_dates` on shell, SQL, SAP, email, task chain | A rule-based named calendar (month end, business days) is not expressible, and 0.10.207 rejects it at validation (it used to be accepted and exclude nothing): the loader accepts only explicit ISO dates and says so |
 | File event, raised event | 3 | sensor for files; raised events not built | `filesystem_monitor_sensor` (stability, minimum age and size; read earlier, not re-read here: its id is not in the 0.10.200 manifest under that name) and `event_automation` (`name`, `when`, `then`, `default_status`) | Raised events and status handlers need real export samples for the XML shapes |
 
+## What the 0.10.209 round changed
+
+1. **dbt Cloud resource: host and lazy token.** `DbtCloudResourceComponent` is written with `dbt_cloud_host` from `DBT_CLOUD_HOST` (default `https://cloud.getdbt.com/`), so a dbt Cloud cell, regional or single-tenant host is reachable again, as the generated Python step allowed. An unset `DBT_CLOUD_TOKEN` no longer fails the project load, so gate 4 gives only the account id a placeholder.
+2. **Named calendars: re-run, unchanged.** The five components still reject everything but literal ISO dates in `run_window_exclude_dates` (the converter keeps writing explicit dates).
+3. Fixtures: no emission change (the fixtures hold no dbt Cloud step); the converter's own tests (89 tests, one of them new) were run on 0.10.209.
+
 ## What the 0.10.207 round changed
 
 1. **dbt Cloud step: now a component** (`DbtCloudTriggerJobComponent` + `DbtCloudResourceComponent`) instead of `run_dbt_cloud` Python, with the queue as `pool`, Maximum Starts as retry fields, `dry_run` from `RMJ_DRY_RUN`, the process timeout as `poll_timeout_seconds` and `step_timeout_seconds`. Python output is unchanged.
-2. **Mail with a run-time body: now the component** (`body`/`html_body` from run config); gate 4 gives such an asset a body through run config, and a dbt Cloud resource placeholder token and account id so the project loads.
+2. **Mail with a run-time body: now the component** (`body`/`html_body` from run config); gate 4 gives such an asset a body through run config, and a dbt Cloud resource placeholder account id (since 0.10.209 no token placeholder) so the project loads.
 3. **Named calendars**: unchanged in the converter (explicit ISO dates), but the loader message now states that the components reject them.
 4. Fixtures: the score is unchanged by this round (105 of 106 calls components, 0 Python, 1 stub; 99.1%; re-measured by converting the seven fixture sets), because the fixtures hold no dbt Cloud step and their 3 mail calls already had recipients the component covered. The new paths are exercised by the synthetic models in `tests/test_convert.py` (a dbt step is one component in a chain; a run-time-body mail is one component). Gate 4 (`validate --execute`) on the `car_plan_to_produce` fixture converted with `--output components`: gate 1 and 2 pass, gate 3 27 units match, gate 4 26 of 26 assets ok, 0 stubs, 0 unexpected failures.
 
@@ -57,4 +63,4 @@ Before and after the 0.10.206 round: the 3 mail calls with a caller-supplied rec
 ## Asks that came out of this (per component, also in `component-wishlist-open.md`)
 
 - A rule-based calendar for `run_window`, if real exports need it (open since earlier rounds; the components now fail loudly instead of ignoring it).
-- Smaller notes from the dbt adoption (see `component-wishlist-open.md`): `dbt_cloud_trigger_job` has no description, tags or `run_window`; `dbt_cloud_resource` has no host field.
+- Smaller note from the dbt adoption (see `component-wishlist-open.md`): `dbt_cloud_trigger_job` has no description, tags or `run_window`. (`dbt_cloud_resource` has a host field since 0.10.209.)

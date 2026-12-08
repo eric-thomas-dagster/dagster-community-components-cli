@@ -566,3 +566,23 @@ No held-out claim. Everything below was **run** unless it says **read**.
 HEAD (56ca910, extracted to a pinned folder) vs the new converter on 69 training IRs, both output modes, `defs/`, `runtime.py` and requirements compared file by file: every IR with a `soda scan` line (1 of 937 distinct training IRs) or a `dbt <command>` line (8), plus 60 others (seed 1). Result: **no `defs/` file changed except `soda_checks_dbt_transformations_01.py` (the one `soda scan` DAG: its module note, the command is not a literal BashOperator line, so it stays shell)**; `runtime.py` differs only in the `0.10.206` -> `0.10.207` text of the SQL shim's docstring and install hint; `converted_requirements.txt` differs only in the registry version (24 components-mode files). No dbt DAG changed. **Not converted**: the other ~870 distinct IRs (none has a soda or dbt line).
 
 **Not verified.** Soda Cloud (`-s`, results upload), other data sources than DuckDB, check types beyond the nine, the `for each` / filtered-header refusals by run for filters, a retry or timeout case (refusals are read from the code), Airflow 3, and the whole converter route under the behaviour harness (it converts with the Python route, where soda stays shell). Tests: `scripts/tests/test_converter_207.py`.
+
+## Pass 18: registry 0.10.207 -> 0.10.209, `soda_check` widened
+
+`registry_map.VERIFIED_IN` is `0.10.209`; the `RUN` stamps, the requirement string, the docs and the tests say 0.10.209 (the tests still read the package from `EVAL_REGISTRY_207` / `EVAL_REGISTRY207_PYTHON`; those variable names are kept and now point at the 0.10.209 install, `p17/runsuite209.sh`). The whole suite was re-run on it.
+
+**Probed first, by running every open gap** (soda-core 3.5.6 on DuckDB, SQLite, fakes; nothing live): see `component-wishlist-open.md` (closed table). Then `soda_shell.py` was widened where 0.10.209 reports faithfully and kept where it does not:
+
+| Input in the checks files | 0.10.207 | 0.10.209 (run, same CLI exit codes) | Converter now |
+|---|---|---|---|
+| `warn:` threshold, `schema:` check | `no result returned` | `[False, 'warn']` (run succeeds, soda exit 1) | component, plus `severity_override: ERROR` so the step fails as exit code 1 failed the task |
+| `fail:` threshold (passing or failing) | `no result returned` even when passing | real `pass` / `fail` | component |
+| the same check text twice, or on two datasets | one reported `no result returned` | both reported (`orders__row_count`, `orders__row_count__2`) | component |
+| nested directory | silent pass | recursive, nested failure reported | component (directories read recursively) |
+| `for each dataset T:` over a literal `datasets:` list | not reported (silent pass) | enumerated per dataset and check | component |
+| `failed rows:` check | not run | `pass` | component |
+| `filter` header, partition-filtered header, wildcard / include / exclude `for each`, `variables:` block | silent pass beside plain blocks | unchanged (silent pass) | shell (still open) |
+| `attributes:` (a severity) | not matched | a failed check is reported with WARN severity and the run succeeds, soda exits 2 | shell |
+
+The `sql_url_resource` change (DDL gives `None`, `%(x)s` binds) did NOT let the converter move the BaseSQLOperator / `DbApiHook.run` shim onto the resource's `run`: `run` returns dicts and has no `handler`, while the shim must hand the DBAPI cursor to a user handler and return tuples (`test_sql_url_resource_0_10_209_returns_none_...` pins this). The shim stays; the two original reasons are gone and its docstring says which reason remains.
+

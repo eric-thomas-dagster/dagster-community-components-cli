@@ -27,7 +27,7 @@ import dbt_shell as DBT
 import provider_ops as P
 import soda_shell as SODA
 
-VERIFIED_IN = "0.10.207"
+VERIFIED_IN = "0.10.209"
 DCC_REQUIREMENT = f"dagster-community-components>={VERIFIED_IN}"
 ANNOUNCED_NOT_VERIFIED: list[str] = []
 
@@ -37,26 +37,26 @@ ANNOUNCED_NOT_VERIFIED: list[str] = []
 OPERATOR_MAP: list[dict[str, str]] = [
     {"operator": "BashOperator", "shape": "asset", "verdict": "keep asset component", "uses": "shell_command_asset", "why": "runs a command that produces files: a job, not a service call"},
     {"operator": "PythonOperator, @task", "shape": "asset", "verdict": "keep asset component", "uses": "python_callable_asset", "why": "the user's own callable is the asset"},
-    {"operator": "DockerOperator", "shape": "asset", "verdict": "keep asset component", "uses": "docker_container_asset", "why": "a container run to completion is a long-running job; entrypoint, user, working_dir, tty, mem_limit, shm_size, hostname, cpus ... travel as `container_kwargs`; mounts, ports, force_pull, auto_remove, container_name keep the plain-Python shim", "run": "RUN 0.10.207 (real execute_docker_container and docker-py against a fake Docker Engine API)"},
+    {"operator": "DockerOperator", "shape": "asset", "verdict": "keep asset component", "uses": "docker_container_asset", "why": "a container run to completion is a long-running job; entrypoint, user, working_dir, tty, mem_limit, shm_size, hostname, cpus ... travel as `container_kwargs`; mounts, ports, force_pull, auto_remove, container_name keep the plain-Python shim", "run": "RUN 0.10.209 (real execute_docker_container and docker-py against a fake Docker Engine API)"},
     {"operator": "BashSensor, TimeSensor", "shape": "asset", "verdict": "keep asset component", "uses": "wait_until_asset", "why": "holds a step open; no service call"},
     {"operator": "schedule", "shape": "asset", "verdict": "keep component", "uses": "CronScheduleComponent", "why": "schedules are not assets"},
-    {"operator": "HttpOperator, SimpleHttpOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "http_resource", "why": "an HTTP call (`request`, GET data as `params`)", "run": "RUN 0.10.207"},
-    {"operator": "HttpSensor", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "http_resource", "why": "`poke()` inside Airflow's poke loop", "run": "RUN 0.10.207"},
-    {"operator": "EmailOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "smtp_resource", "why": "`send_email` (login optional)", "run": "RUN 0.10.207"},
-    {"operator": "SlackWebhookOperator, SlackAPIPostOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "slack_resource (SlackPostResource)", "why": "`post_message` by webhook URL or bot token", "run": "RUN 0.10.207 (webhook: local server; token: recording fake WebClient)"},
-    {"operator": "SSHOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "ssh_resource", "why": "`run_command`; a non-zero exit fails the step as the operator does", "run": "RUN 0.10.207 (recording fake paramiko client)"},
-    {"operator": "LambdaInvokeFunctionOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "lambda_resource", "why": "`invoke`", "run": "RUN 0.10.207 (botocore stubber)"},
-    {"operator": "SQLExecuteQueryOperator and the database SQL operators (not Snowflake)", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "sql_url_resource", "why": "`execute` from a SQLAlchemy URL in `<CONN>_URL`; one statement per call (split in the converter)", "run": "RUN 0.10.207 (SQLite)"},
-    {"operator": "DatabricksRunNowOperator, DatabricksSubmitRunOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "databricks_jobs_resource", "why": "`run_now_and_wait` (job_id or job_name), `submit_run_and_wait`", "run": "RUN 0.10.207 (fake SDK client)"},
-    {"operator": "SparkSubmitOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "spark_submit_resource", "why": "spark-submit through a resource (all flags; keytab, principal, proxy_user as extra_args)", "run": "RUN 0.10.207 (stand-in binary)"},
-    {"operator": "EmrAddStepsOperator, EmrCreateJobFlowOperator, EmrTerminateJobFlowOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "emr_resource", "why": "`submit_step_and_wait` (one call per step), `create_cluster_and_wait`, `terminate_cluster`", "run": "RUN 0.10.207 (botocore stubber)"},
-    {"operator": "DataprocCreateClusterOperator, DataprocDeleteClusterOperator, DataprocSubmitJobOperator, DataprocCreateBatchOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "dataproc_resource", "why": "`ensure_cluster`, `delete_cluster`, `submit_job_and_wait`, `create_batch_and_wait`", "run": "RUN 0.10.207 (recording fake clients)"},
-    {"operator": "PubSubCreateTopicOperator, PubSubDeleteTopicOperator, PubSubCreateSubscriptionOperator, PubSubDeleteSubscriptionOperator, PubSubPublishMessageOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "pubsub_resource", "why": "`ensure_topic`, `delete_topic`, `ensure_subscription`, `delete_subscription`, `publish`", "run": "RUN 0.10.207 (recording fake clients)"},
-    {"operator": "AthenaOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "athena_resource", "why": "`run_query_and_wait`", "run": "RUN 0.10.207 (botocore stubber)"},
-    {"operator": "RedshiftDataOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "redshift_data_api_resource", "why": "`execute_and_wait`", "run": "RUN 0.10.207 (botocore stubber)"},
-    {"operator": "BigQueryCreateEmptyDatasetOperator, BigQueryDeleteDatasetOperator, BigQueryCreateEmptyTableOperator, BigQueryDeleteTableOperator, BigQueryValueCheckOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "bigquery_ddl_resource", "why": "dataset and table DDL, scalar value check", "run": "RUN 0.10.207 (recording fake client)"},
+    {"operator": "HttpOperator, SimpleHttpOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "http_resource", "why": "an HTTP call (`request`, GET data as `params`)", "run": "RUN 0.10.209"},
+    {"operator": "HttpSensor", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "http_resource", "why": "`poke()` inside Airflow's poke loop", "run": "RUN 0.10.209"},
+    {"operator": "EmailOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "smtp_resource", "why": "`send_email` (login optional)", "run": "RUN 0.10.209"},
+    {"operator": "SlackWebhookOperator, SlackAPIPostOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "slack_resource (SlackPostResource)", "why": "`post_message` by webhook URL or bot token", "run": "RUN 0.10.209 (webhook: local server; token: recording fake WebClient)"},
+    {"operator": "SSHOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "ssh_resource", "why": "`run_command`; a non-zero exit fails the step as the operator does", "run": "RUN 0.10.209 (recording fake paramiko client)"},
+    {"operator": "LambdaInvokeFunctionOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "lambda_resource", "why": "`invoke`", "run": "RUN 0.10.209 (botocore stubber)"},
+    {"operator": "SQLExecuteQueryOperator and the database SQL operators (not Snowflake)", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "sql_url_resource", "why": "`execute` from a SQLAlchemy URL in `<CONN>_URL`; one statement per call (split in the converter)", "run": "RUN 0.10.209 (SQLite)"},
+    {"operator": "DatabricksRunNowOperator, DatabricksSubmitRunOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "databricks_jobs_resource", "why": "`run_now_and_wait` (job_id or job_name), `submit_run_and_wait`", "run": "RUN 0.10.209 (fake SDK client)"},
+    {"operator": "SparkSubmitOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "spark_submit_resource", "why": "spark-submit through a resource (all flags; keytab, principal, proxy_user as extra_args)", "run": "RUN 0.10.209 (stand-in binary)"},
+    {"operator": "EmrAddStepsOperator, EmrCreateJobFlowOperator, EmrTerminateJobFlowOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "emr_resource", "why": "`submit_step_and_wait` (one call per step), `create_cluster_and_wait`, `terminate_cluster`", "run": "RUN 0.10.209 (botocore stubber)"},
+    {"operator": "DataprocCreateClusterOperator, DataprocDeleteClusterOperator, DataprocSubmitJobOperator, DataprocCreateBatchOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "dataproc_resource", "why": "`ensure_cluster`, `delete_cluster`, `submit_job_and_wait`, `create_batch_and_wait`", "run": "RUN 0.10.209 (recording fake clients)"},
+    {"operator": "PubSubCreateTopicOperator, PubSubDeleteTopicOperator, PubSubCreateSubscriptionOperator, PubSubDeleteSubscriptionOperator, PubSubPublishMessageOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "pubsub_resource", "why": "`ensure_topic`, `delete_topic`, `ensure_subscription`, `delete_subscription`, `publish`", "run": "RUN 0.10.209 (recording fake clients)"},
+    {"operator": "AthenaOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "athena_resource", "why": "`run_query_and_wait`", "run": "RUN 0.10.209 (botocore stubber)"},
+    {"operator": "RedshiftDataOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "redshift_data_api_resource", "why": "`execute_and_wait`", "run": "RUN 0.10.209 (botocore stubber)"},
+    {"operator": "BigQueryCreateEmptyDatasetOperator, BigQueryDeleteDatasetOperator, BigQueryCreateEmptyTableOperator, BigQueryDeleteTableOperator, BigQueryValueCheckOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "bigquery_ddl_resource", "why": "dataset and table DDL, scalar value check", "run": "RUN 0.10.209 (recording fake client)"},
     {"operator": "S3CreateBucketOperator, S3DeleteBucketOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "s3_bucket_resource", "why": "bucket lifecycle", "run": "RUN"},
-    {"operator": "GCSCreateBucketOperator, GCSDeleteBucketOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "gcs_bucket_resource", "why": "bucket lifecycle (`project`, `storage_class` carried)", "run": "RUN 0.10.207 (recording fake client)"},
+    {"operator": "GCSCreateBucketOperator, GCSDeleteBucketOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "gcs_bucket_resource", "why": "bucket lifecycle (`project`, `storage_class` carried)", "run": "RUN 0.10.209 (recording fake client)"},
     {"operator": "S3 list, copy, delete, create object, upload", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "resources.py S3Resource (dagster-aws); registry aws_s3_resource is the same class", "why": "S3 API calls"},
     {"operator": "BigQueryInsertJobOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "resources.py BigQueryResource (dagster-gcp)", "why": "bigquery_ddl_resource has no query job call"},
     {"operator": "DbtCloudRunJobOperator", "shape": "plain", "verdict": "plain Python (existing shim), deliberately not on dbt_cloud_resource", "uses": "resources.py DbtCloudClientResource (dagster-dbt), disable_schedule_on_trigger=False",
@@ -69,11 +69,11 @@ OPERATOR_MAP: list[dict[str, str]] = [
      "why": "dbt_command_resource has no counterpart for Cosmos profile_mapping and the DbtCliResource path is already run; it would add nothing but lose the profile"},
     {"operator": "BashOperator running `dbt run|build|test|seed|snapshot|deps|ls|parse` (`dbt list` is `ls`) or `dbt source freshness`", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "dbt_command_resource",
      "why": "`run(command, select, exclude, full_refresh, target, vars, extra_args, cwd, env_vars)`; the command line is parsed by dbt_shell.py (a pipe, a second command, a shell variable or an unnamed project directory keep the shell command, with the reason in the report)",
-     "run": "RUN 0.10.207 (real dbt-core and dbt-duckdb)"},
+     "run": "RUN 0.10.209 (real dbt-core and dbt-duckdb)"},
     {"operator": "BashOperator running `soda scan -d <source> -c <configuration> [-v NAME=value] <checks files or directories>` (alone or after `cd <dir> &&`), `--output components` only", "shape": "asset", "verdict": "SodaCheckComponent: one blocking asset check per SodaCL check, on a gate asset", "uses": "soda_check",
-     "why": "`data_source_name`, `soda_configuration_path`, `checks_yaml_paths`, `variables`, `working_directory`, `blocking: true` (a failed or errored scan fails the step, as soda's exit code 2/3 failed the task); the command line is parsed by soda_shell.py and the checks files are READ at conversion time: `warn:` thresholds, schema checks, other check types, a block that is not `checks for <dataset>:`, a nested directory, a retry, a timeout, `env`, a template or a path the converter cannot find keep the shell command, with the reason in the report",
-     "run": "RUN 0.10.207 (real soda-core 3.5.6 on DuckDB, against real Airflow 2.10)"},
-    {"operator": "KubernetesPodOperator", "shape": "asset", "verdict": "keep asset component", "uses": "k8s_job_asset", "why": "a pod run to completion is a job; command, args, env, labels, node_selector, tolerations, affinity, volumes, kubeconfig and context travel; a template, a secret-valued env var, resource requests or the default kubeconfig keep the plain-Python shim", "run": "RUN 0.10.207 (real execute_k8s_job against a recording fake of the cluster calls)"},
+     "why": "`data_source_name`, `soda_configuration_path`, `checks_yaml_paths`, `variables`, `working_directory`, `blocking: true` (a failed or errored scan fails the step, as soda's exit code 2/3 failed the task); the command line is parsed by soda_shell.py and the checks files are READ at conversion time (`warn:` / `fail:` thresholds, schema and failed-rows checks, repeated check text, nested directories and a `for each dataset` over literal datasets are components since 0.10.209; a `warn:` adds `severity_override: ERROR` so exit code 1 still fails the step): other check types, `attributes:`, a block that is not `checks for <dataset>:` or such a `for each`, a retry, a timeout, `env`, a template or a path the converter cannot find keep the shell command, with the reason in the report",
+     "run": "RUN 0.10.209 (real soda-core 3.5.6 on DuckDB, against real Airflow 2.10)"},
+    {"operator": "KubernetesPodOperator", "shape": "asset", "verdict": "keep asset component", "uses": "k8s_job_asset", "why": "a pod run to completion is a job; command, args, env, labels, node_selector, tolerations, affinity, volumes, kubeconfig and context travel; a template, a secret-valued env var, resource requests or the default kubeconfig keep the plain-Python shim", "run": "RUN 0.10.209 (real execute_k8s_job against a recording fake of the cluster calls)"},
     {"operator": "other provider operators", "shape": "plain", "verdict": "plain Python (existing shims)", "uses": "provider_ops.py handlers", "why": "no registry resource fits"},
 ]
 
@@ -1163,6 +1163,8 @@ def soda_shell_plan(t: dict[str, Any], asset_key: str, roots: list[Any]) -> tupl
         return None, bad, files, []
     attrs = {"asset_key": asset_key, "data_source_name": call.data_source, "checks_yaml_paths": list(call.paths), "soda_configuration_path": call.configuration,
              "variables": dict(call.variables) or None, "working_directory": call.working_directory, "blocking": True}
+    if call.warns:
+        attrs["severity_override"] = "ERROR"          # `soda scan` exits 1 on a warning, which fails a BashOperator task; a WARN-severity check would not fail the run
     reqs = ["soda-core"]
     cfg = SODA.locate(call.configuration, call.working_directory, roots)
     if cfg is not None and cfg.is_file():
@@ -1193,7 +1195,7 @@ def plan_for(t: dict[str, Any], ex: Callable[[Any], str]) -> Plan | None:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Asset components for containers: docker_container_asset and k8s_job_asset (registry 0.10.207)
+# Asset components for containers: docker_container_asset and k8s_job_asset (registry 0.10.209)
 # ---------------------------------------------------------------------------------------------------------------------
 # Both run a container to completion, so both stay ASSET components (a job, not a service call). The builders return the component's attributes and the caveats,
 # or raise NoPlan with the reason: the caller then keeps the plain-Python shim for that task and reports the reason.

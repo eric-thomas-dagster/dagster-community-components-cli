@@ -889,6 +889,19 @@ def test_dbt_cloud_step_runs_through_the_trigger_job_asset_with_the_resource_and
     assert dry[1].startswith("OUT True []")                                                # a dry run makes no HTTP call
 
 
+def test_dbt_cloud_host_comes_from_dbt_cloud_host_and_the_token_is_not_needed_at_load_since_0_10_209(tmp_path):
+    proj = _dbt_project(tmp_path)
+    yml = "\n".join(p.read_text() for p in proj.rglob("defs.yaml"))
+    assert "dbt_cloud_host:" in yml and "env.DBT_CLOUD_HOST" in yml
+    script = (_FAKE_DBT + "k = dg.AssetKey('c__dbt')\n"
+              "r = job.execute_in_process(asset_selection=[k], raise_on_error=False)\n"
+              "print('OUT', r.success, [c[1] for c in calls][:1])\n")
+    out = _run_in_project(proj, script, {"DBT_CLOUD_TOKEN": "tok", "DBT_CLOUD_ACCOUNT_ID": "12", "DBT_CLOUD_HOST": "https://emea.example.com/"})
+    assert out.startswith("OUT True") and "https://emea.example.com/" in out                 # the host reaches the request URL (mocked HTTP; the generated Python step honoured DBT_CLOUD_HOST too)
+    out = _run_in_project(proj, script, {"DBT_CLOUD_ACCOUNT_ID": "12", "RMJ_DRY_RUN": "1"})   # no DBT_CLOUD_TOKEN at all: the project loads and a dry run succeeds (0.10.207: KeyError at load)
+    assert out.startswith("OUT True []")
+
+
 def test_dbt_cloud_poll_timeout_is_enforced_by_the_component_and_the_run_fails_loudly(tmp_path):
     proj = _dbt_project(tmp_path, timeout=1)
     script = (_FAKE_DBT.replace("state = {\"polls\": 0, \"status\": 10}", "state = {\"polls\": 0, \"status\": 3}") + "k = dg.AssetKey('c__dbt')\n"

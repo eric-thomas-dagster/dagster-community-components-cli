@@ -70,7 +70,7 @@ The intermediate YAML model is therefore our own shape, informed by the document
 3. **Events to sensors.**
 4. **Asset lineage.** Use declared process outputs to emit external source assets and real table-level deps.
 5. **LLM pass** for RedwoodScript and complex SQL, import-time only, each result scored, with the threshold behavior used in `alteryx-to-dagster`.
-6. **Execution checks.** Done: gate 4 dry-runs every asset (both outputs). The components output gets the same dry run from the registry's own `dry_run` field: each generated component sets `dry_run: "{{ env.RMJ_DRY_RUN == '1' }}"` (registry 0.10.206 and 0.10.207; resolved when the definitions load, run both ways). The earlier generated `Rmj*` subclasses (`components.py`) are gone.
+6. **Execution checks.** Done: gate 4 dry-runs every asset (both outputs). The components output gets the same dry run from the registry's own `dry_run` field: each generated component sets `dry_run: "{{ env.RMJ_DRY_RUN == '1' }}"` (registry 0.10.206, 0.10.207 and 0.10.209; resolved when the definitions load, run both ways). The earlier generated `Rmj*` subclasses (`components.py`) are gone.
 7. **Parallel-run harness.** Compare run results and timing between RunMyJobs and Dagster before cutover (the existing `runmyjobs_integration` component's reconciliation job is the starting point).
 8. **Corpus.** Build a set of synthetic and public definitions to test against, as `alteryx-to-dagster` does with its 138 workflows.
 

@@ -137,7 +137,7 @@ class ExecResult:
 
     @property
     def skipped(self) -> list[str]:
-        """Assets gate 4 did not run: a registry component whose `dry_run` still reads the source (ADLSToDatabaseAssetComponent downloads the file first)."""
+        """Assets gate 4 did not run (none since 0.10.209: ADLSToDatabaseAssetComponent's dry_run no longer downloads the file; 0.10.207 skipped it)."""
         return [a for a, r in self.ran.items() if r.get("skipped")]
 
     @property
@@ -167,11 +167,7 @@ def execute(project: Path) -> ExecResult:
                        "Set `dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"`")
         return res
     import yaml
-    skip = []
-    for f in (project / "src").rglob("defs.yaml"):
-        doc = yaml.safe_load(f.read_text())
-        if isinstance(doc, dict) and str(doc.get("type", "")).endswith(".ADLSToDatabaseAssetComponent"):
-            skip.append(doc["attributes"]["asset_name"])
+    skip: list[str] = []                       # 0.10.209: the ADLS component's dry_run no longer resolves credentials or downloads the blob, so nothing is skipped (0.10.207 skipped it)
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
                           env={**__import__("os").environ, "ADF_DRY_RUN": "1", "ADF_EXEC_SKIP": json.dumps(skip)})
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("ADF_EXEC_RESULT=")), None)

@@ -1,4 +1,4 @@
-"""Parse a simple `soda scan ...` shell command line into the fields of the registry `soda_check` component (`SodaCheckComponent`, 0.10.207), and decide from the checks files whether the component reports
+"""Parse a simple `soda scan ...` shell command line into the fields of the registry `soda_check` component (`SodaCheckComponent`, 0.10.209), and decide from the checks files whether the component reports
 the scan the way the command did.
 
     parse(command, cwd)           ->  SodaCall    the line is one `soda scan` (optionally after `cd <dir> &&`) the component can run
@@ -13,10 +13,15 @@ Not parsed (the shell command stays): a pipe, `;`, `||`, `&`, a redirection, a s
 itself, a missing `-c` (the default is `~/.soda/configuration.yml` of whoever runs it), more than one `-c`, `-s` (scan definition), `-t` (data timestamp), `-srf` (results file), `-T` (check templates), a relative
 path with no directory the command names (Airflow runs a command in a temporary directory), `~`, a repeated `-d`, and a `-v` without `=`.
 
-The checks files are read because the component enumerates the checks from them and reports ONLY the checks it enumerated (verified by run on 0.10.207): a check it does not list, or a result it cannot match, is silently
-missing or reported as `no result returned by Soda scan` (a failure the scan did not have). The shell command stays when a file cannot be found, does not parse, has a top-level block that is not a plain
-`checks for <dataset>:`, has a check type that was not verified with the component, has an attribute other than `name` (`warn:`, `fail:`, `attributes:`), repeats a check (the same text twice), or sits in a directory with nested directories (`soda scan` scans
-directories recursively; the component expands one level).
+The checks files are read because the component enumerates the checks from them and reports ONLY the checks it enumerated (verified by run on 0.10.209: a block it does not enumerate, such as a
+`filter` header or a partition-filtered `checks for orders [daily]:` header beside a plain block, runs in the scan and is silently not reported). Since 0.10.209 the component matches each result to its check by
+file, line and table, so a `warn:` / `fail:` threshold, a `schema:` check, a `failed rows:` check, the same check text twice, a nested directory (it expands recursively like `soda scan`) and a
+`for each dataset T:` block with a literal `datasets:` list are all reported with their real outcome, and the converter no longer refuses them. The shell command still stays when a file cannot be found, does not parse,
+has a top-level block that is not a plain `checks for <dataset>:` or such a `for each dataset` block, has a check type that was not verified with the component, or an attribute other than `name`, `warn`, `fail`
+(and `fail query` / `fail condition` on `failed rows`): `attributes:` (a severity there makes a failed check a warning, which the shell command's exit code 2 would not).
+
+A `warn:` outcome exits 1 in `soda scan`, which fails a BashOperator task; the component reports it as a WARN-severity check that does not fail the run, so a file with a `warn:` threshold gets
+`severity_override: ERROR` (a warning then fails the blocking check, as exit code 1 failed the task).
 """
 from __future__ import annotations
 
@@ -34,11 +39,15 @@ UNSUPPORTED_FLAGS = {"-s": "`-s` (scan definition name, used with Soda Cloud)", 
                      "-t": "`-t` (data timestamp)", "--data-timestamp": "`-t` (data timestamp)",
                      "-srf": "`-srf` (a scan results file the rest of the DAG may read)", "--scan-results-file": "`-srf` (a scan results file the rest of the DAG may read)",
                      "-T": "`-T` (check templates)", "--template-path": "`-T` (check templates)"}
-# Check types run through the component (0.10.207, soda-core 3.5.6, DuckDB) and reported with their real outcome: the metric at the start of the check string.
+# Check types run through the component (0.10.209, soda-core 3.5.6, DuckDB) and reported with their real outcome: the metric at the start of the check string.
 VERIFIED_METRICS = ("row_count", "missing_count", "missing_percent", "duplicate_count", "duplicate_percent", "avg", "min", "max", "sum")
 _METRIC = re.compile(r"^(" + "|".join(VERIFIED_METRICS) + r")\b")
 _HEADER = re.compile(r"^checks\s+for\s+(\S+)\s*$", re.IGNORECASE)             # the component's own pattern (a `checks for orders [daily]:` filter, or `for each`, is not enumerated)
-SODA_OPEN_GAP = ("`warn:` thresholds and schema-type checks report `no result returned by Soda scan` (a failure the scan did not have) in the registry `soda_check` of 0.10.207 (open: reference/component-wishlist-open.md)")
+SODA_OPEN_GAP = ("a `filter` header, a partition-filtered `checks for <dataset> [filter]:` header or a wildcard `for each dataset` block beside other checks runs in the scan and is not reported by the registry `soda_check` of 0.10.209, "
+                 "so a failing check there would be a silent pass (open: reference/component-wishlist-open.md)")
+FOR_EACH = re.compile(r"^for\s+each\s+dataset\s+\S+\s*$", re.IGNORECASE)
+CHECK_ATTRS = {"name", "warn", "fail"}
+FAILED_ROWS_ATTRS = CHECK_ATTRS | {"fail query", "fail condition"}
 
 
 class Unparsed(Exception):
@@ -53,6 +62,7 @@ class SodaCall:
     variables: dict[str, str] = field(default_factory=dict)
     working_directory: str | None = None             # absolute: `cd <dir> &&` or the operator's cwd
     verbose: bool = False                            # `-V`: only changes the console log, so it is dropped
+    warns: bool = False                              # set by inspect_checks: a check has a `warn:` threshold (exit code 1 fails a BashOperator; the component's WARN does not)
 
 
 def parse(command: str, cwd: str | None = None) -> SodaCall | None:
@@ -186,14 +196,38 @@ def locate(path: str, workdir: str | None, roots: list[Path]) -> Path | None:
 
 def _check_problem(check: str) -> str | None:
     c = check.strip()
-    if re.match(r"^(warn|schema)\b", c):
-        return f"the check `{c[:60]}` is a `warn:` or schema check: " + SODA_OPEN_GAP
-    if not _METRIC.match(c):
-        return f"the check `{c[:60]}` is not of a type verified with the component ({', '.join(VERIFIED_METRICS)})"
+    if c in ("schema", "failed rows") or _METRIC.match(c):
+        return None
+    return f"the check `{c[:60]}` is not of a type verified with the component (schema, failed rows, {', '.join(VERIFIED_METRICS)})"
+
+
+def _check_items(f: Path, header: str, items: Any, call: SodaCall) -> str | None:
+    if not isinstance(items, list) or not items:
+        return f"{f.name}: the block `{header}` has no list of checks"
+    for item in items:
+        if isinstance(item, str):
+            bad = _check_problem(item)
+        elif isinstance(item, dict) and len(item) == 1 and isinstance(next(iter(item)), str):
+            check, attrs = next(iter(item.items()))
+            bad = _check_problem(check)
+            if bad is None and attrs is not None:
+                allowed = FAILED_ROWS_ATTRS if check.strip() == "failed rows" else CHECK_ATTRS
+                extra = sorted(set(attrs) - allowed) if isinstance(attrs, dict) else ["<not a mapping>"]
+                if extra:
+                    bad = f"the check `{check[:50]}` has the attribute(s) {extra} (verified with the component: {sorted(allowed)}; an `attributes:` severity would turn a failed check into a warning)"
+                else:
+                    if "warn" in attrs:
+                        call.warns = True
+                    if "name" in attrs and not isinstance(attrs["name"], str):
+                        bad = f"the check `{check[:50]}` has a `name:` that is not text"
+        else:
+            bad = "a check is not a text or a single check with attributes"
+        if bad:
+            return f"{f.name}: {bad}"
     return None
 
 
-def _file_problem(f: Path, seen: set[str], variables: dict[str, str]) -> str | None:
+def _file_problem(f: Path, call: SodaCall) -> str | None:
     try:
         import yaml
         data = yaml.safe_load(f.read_text())
@@ -201,60 +235,41 @@ def _file_problem(f: Path, seen: set[str], variables: dict[str, str]) -> str | N
         return f"{f.name} does not read as YAML ({str(e).splitlines()[0][:80]})"
     if not isinstance(data, dict) or not data:
         return f"{f.name} is empty or not a mapping of `checks for <dataset>:` blocks"
-    for header, items in data.items():
-        if not isinstance(header, str) or not _HEADER.match(header.strip()):
-            return (f"{f.name} has the top-level block `{header}`, which is not a plain `checks for <dataset>:` (the component enumerates only those; a filter, `for each`, `variables:` or "
-                    "automated-monitoring block would run in the scan and not be reported)")
-        if not isinstance(items, list) or not items:
-            return f"{f.name}: the block `{header}` has no list of checks"
-        for item in items:
-            if isinstance(item, str):
-                bad = _check_problem(item)
-            elif isinstance(item, dict) and len(item) == 1 and isinstance(next(iter(item)), str):
-                check, attrs = next(iter(item.items()))
-                bad = _check_problem(check)
-                if bad is None and attrs is not None:
-                    extra = sorted(set(attrs) - {"name"}) if isinstance(attrs, dict) else ["<not a mapping>"]
-                    if extra:
-                        bad = (f"the check `{check[:50]}` has the attribute(s) {extra}" + (": " + SODA_OPEN_GAP if "warn" in extra else ": a check with a `fail:` threshold is reported `no result returned by Soda scan` even when it passes (verified by run)" if "fail" in extra else " (only `name:` was verified with the component)"))
-                    elif not isinstance(attrs.get("name"), str):
-                        bad = f"the check `{check[:50]}` has a `name:` that is not text"
-            else:
-                bad = "a check is not a text or a single check with attributes"
-            if bad:
-                return f"{f.name}: {bad}"
-            check, attrs = (item, None) if isinstance(item, str) else next(iter(item.items()))
-            key = (attrs or {}).get("name") or check.strip()               # the component matches a result to its check by the explicit name, else by the check text (variables substituted)
-            for k_, v_ in variables.items():
-                key = key.replace("${" + k_ + "}", v_)
-            if key in seen:
-                return (f"{f.name}: the check `{key[:60]}` appears more than once (also in an earlier block or file, of any dataset): the component matches results by that text alone, so one of the two is reported as "
-                        "`no result returned by Soda scan` (a failure the scan did not have; verified by run)")
-            seen.add(key)
+    for header, body in data.items():
+        h = header.strip() if isinstance(header, str) else ""
+        if _HEADER.match(h):
+            bad = _check_items(f, header, body, call)
+        elif FOR_EACH.match(h):
+            ds = body.get("datasets") if isinstance(body, dict) else None
+            if not isinstance(ds, list) or not ds or any(not isinstance(d, str) or re.search(r"[%*]|^\s*(include|exclude)\b", d) for d in ds) or set(body) - {"datasets", "checks"}:
+                return f"{f.name}: the block `{header}` is not a `for each dataset` over a literal `datasets:` list (a wildcard, include/exclude or another key is not enumerated by the component)"
+            bad = _check_items(f, header, body.get("checks"), call)
+        else:
+            return (f"{f.name} has the top-level block `{header}`, which is not a plain `checks for <dataset>:` or a `for each dataset` over literal datasets (the component enumerates only those; a filter, "
+                    "a partition-filtered header, `variables:` or an automated-monitoring block would run in the scan and not be reported)")
+        if bad:
+            return bad
     return None
 
 
 def inspect_checks(call: SodaCall, roots: list[Path]) -> tuple[list[str], str | None]:
-    """(the files read, None) when every file is one the component reports faithfully, else (the files read, the reason the shell command stays)."""
+    """(the files read, None) when every file is one the component reports faithfully, else (the files read, the reason the shell command stays). Sets `call.warns` when a check has a `warn:` threshold."""
     read: list[str] = []
-    seen: set[str] = set()
+    call.warns = False
     for p in call.paths:
         loc = locate(p, call.working_directory, roots)
         if loc is None:
-            return read, (f"the checks path {p!r} was not found on this machine (next to the DAG file or in a folder above it), so it could not be checked for `warn:` thresholds, schema checks, check types and "
-                          "attributes the component reports wrongly or not at all (convert from a checkout that has the checks files)")
+            return read, (f"the checks path {p!r} was not found on this machine (next to the DAG file or in a folder above it), so it could not be checked for blocks, check types and "
+                          "attributes the component does not report (convert from a checkout that has the checks files)")
         if loc.is_dir():
             files = sorted(f for f in loc.rglob("*") if f.is_file() and f.suffix in (".yml", ".yaml"))
-            if any(f.parent != loc for f in files):
-                return read, (f"the checks directory {p!r} has nested directories with SodaCL files: `soda scan` scans a directory recursively, the component expands one level "
-                              "and would not run (or report) the checks below it")
             if not files:
                 return read, f"the checks directory {p!r} holds no .yml or .yaml file"
         else:
             files = [loc]
         for f in files:
             read.append(str(f))
-            bad = _file_problem(f, seen, call.variables)
+            bad = _file_problem(f, call)
             if bad:
                 return read, bad
     return read, None

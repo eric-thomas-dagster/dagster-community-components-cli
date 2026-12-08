@@ -20,8 +20,8 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "needs review", "unmapped"
 # chain component first appear in 0.10.206; 0.10.207 adds `pool`, `retry_policy_*`, `dry_run` and `step_timeout_seconds` to the asset form of
 # dbt_cloud_trigger_job (with a working dbt_cloud_resource) and run-config `body`/`html_body` on email_send_asset (read from the installed classes
 # and run: tests/test_convert.py, "registry 0.10.207 adoption").
-VERIFIED_REGISTRY = "0.10.207"
-MIN_REGISTRY = "0.10.207"
+VERIFIED_REGISTRY = "0.10.209"
+MIN_REGISTRY = "0.10.209"
 
 # Every generated registry component takes its dry-run switch from the environment when the definitions load: gate 4 sets RMJ_DRY_RUN=1,
 # production leaves it unset (the expression is then false). Verified on 0.10.206 and 0.10.207: loads with the variable unset, set, and runs for real when unset.
@@ -944,10 +944,11 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                            "use mshost/sysid/group for a load-balanced system (a placeholder SET_* value loads but fails at run time)"], {}, "degraded"))
     if "DbtCloudTriggerJobComponent" in alldocs:
         res_docs.append(_component_doc("DbtCloudResourceComponent", {"resource_key": "dbt_cloud_resource", "auth_token_env_var": "DBT_CLOUD_TOKEN",
-                                                                  "account_id": "{{ env.DBT_CLOUD_ACCOUNT_ID }}"}))
+                                                                  "account_id": "{{ env.DBT_CLOUD_ACCOUNT_ID }}",
+                                                                  "dbt_cloud_host": "{{ env.DBT_CLOUD_HOST or 'https://cloud.getdbt.com/' }}"}))
         items.append(Item("integration", "dbt Cloud connection", "defs/integrations/defs.yaml", REVIEW,
-                          ["DbtCloudResourceComponent reads the token from DBT_CLOUD_TOKEN and the account from DBT_CLOUD_ACCOUNT_ID when the project loads (it raises if the token is unset, so `validate` needs both); "
-                           "it talks to cloud.getdbt.com (no host field: a dbt Cloud cell or single-tenant host is not reachable through it)"], {}, "degraded"))
+                          ["DbtCloudResourceComponent reads the account from DBT_CLOUD_ACCOUNT_ID when the project loads (an integer; unset fails the load) and the token from DBT_CLOUD_TOKEN lazily, when a call is made (0.10.209: an unset token no longer fails the load); "
+                           "the host is DBT_CLOUD_HOST (default https://cloud.getdbt.com/; set it for a dbt Cloud cell, regional or single-tenant host, as the generated Python step did)"], {}, "degraded"))
     if "EmailSendAssetComponent" in alldocs:
         res_docs.append(_component_doc("SMTPResourceComponent", {"resource_key": "smtp_resource", "host": "{{ env.SMTP_HOST or 'SET_SMTP_HOST' }}", "username": "{{ env.SMTP_USER or 'SET_SMTP_USER' }}",
                         "password_env_var": "SMTP_PASSWORD"}))

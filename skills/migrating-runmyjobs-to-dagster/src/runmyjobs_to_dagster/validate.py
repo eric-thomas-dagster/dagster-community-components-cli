@@ -154,8 +154,8 @@ def execute(project: Path) -> ExecResult:
     # A mail asset whose body is supplied at run time (no `body` or `html_body` in its YAML, registry 0.10.207) gets one through run config for the dry run.
     bodies = {m.group(1).strip().strip('"'): "dry run" for _, d in docs if "EmailSendAssetComponent" in d and not re.search(r"\n\s+(body|html_body):", d)
               for m in [re.search(r"\basset_key:\s*(\S+)", d)] if m}
-    # The dbt Cloud resource raises at load when its token variable is unset (nothing is sent in a dry run), so give the token and the account id placeholders.
-    dbt_env = {"DBT_CLOUD_TOKEN": "dry-run-token", "DBT_CLOUD_ACCOUNT_ID": "1"} if any("DbtCloudResourceComponent" in d for _, d in docs) else {}
+    # The dbt Cloud resource's account id is an integer read at load (the token is read lazily since 0.10.209, and nothing is sent in a dry run), so give the account id a placeholder.
+    dbt_env = {"DBT_CLOUD_ACCOUNT_ID": "1"} if any("DbtCloudResourceComponent" in d for _, d in docs) else {}
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
                           env={**mail_env, **dbt_env, **__import__("os").environ, "RMJ_DRY_RUN": "1", "RMJ_EXEC_BODIES": json.dumps(bodies)})
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("RMJ_EXEC_RESULT=")), None)

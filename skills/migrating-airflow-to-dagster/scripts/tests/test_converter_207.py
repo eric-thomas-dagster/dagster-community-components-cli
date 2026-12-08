@@ -1,12 +1,12 @@
-"""Pass 17: the move to registry 0.10.207, and `soda scan` in a BashOperator as the registry `soda_check` component.
+"""Pass 17: the move to registry 0.10.209, and `soda scan` in a BashOperator as the registry `soda_check` component.
 
-* the release stamps (`registry_map.VERIFIED_IN`, the requirement, the mapping table) say 0.10.207, and every component the converter emits still loads from that release;
+* the release stamps (`registry_map.VERIFIED_IN`, the requirement, the mapping table) say 0.10.209, and every component the converter emits still loads from that release;
 * `soda_shell.py` parses `soda scan -d <source> -c <configuration> [-v NAME=value] <checks files or directories>` (after `cd <dir> &&` or the operator's `cwd`) and keeps the shell command, with the precise reason, for
   anything it cannot parse safely, and for every checks file the component would report wrongly (`inspect_checks`: the files are read at conversion time);
 * `--output components` writes a `SodaCheckComponent` (blocking asset checks on a gate asset); the Python route keeps the shell command and says so;
-* the RUN tests convert a DAG, run it on Dagster against the real registry 0.10.207 and real soda-core 3.5.6 on DuckDB (`EVAL_DAGSTER_SODA_PYTHON`, default `venvs/dg2soda`: dagster, soda-core, soda-core-duckdb and
+* the RUN tests convert a DAG, run it on Dagster against the real registry 0.10.209 and real soda-core 3.5.6 on DuckDB (`EVAL_DAGSTER_SODA_PYTHON`, default `venvs/dg2soda`: dagster, soda-core, soda-core-duckdb and
   duckdb, nothing else), and run the SAME DAG under real Airflow 2.10 (`dag.test()`, `EVAL_AIRFLOW_PYTHON`) with the same `soda` binary; the outcomes are compared (pass and fail cases);
-* the GAP tests pin what the registry component does today with the inputs the converter refuses (each is a run, so a registry fix turns the test red and the guard in `soda_shell.py` can be relaxed);
+* the `gap` tests pin what the registry component still does with the inputs the converter refuses (each is a run, so a registry fix turns the test red and the guard in `soda_shell.py` can be relaxed); the rest pin what 0.10.209 fixed and the converter now emits as a component;
 * dbt: a relative `--profiles-dir` stays resolved against the command's own directory (the resource resolves a relative value against the Dagster PROCESS's cwd), and the commands that write no `run_results.json`
   return no counts (real dbt-core and dbt-duckdb).
 
@@ -38,11 +38,11 @@ SODA_PY = Path(os.environ.get("EVAL_DAGSTER_SODA_PYTHON") or SCRATCH / "venvs" /
 
 # ---- 1. the release ---------------------------------------------------------------------------------------------------------------------------------
 
-def test_the_verified_release_is_0_10_207_everywhere_the_converter_states_it():
-    assert RM.VERIFIED_IN == "0.10.207" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.207"
+def test_the_verified_release_is_0_10_209_everywhere_the_converter_states_it():
+    assert RM.VERIFIED_IN == "0.10.209" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.209"
     assert not [r for r in RM.OPERATOR_MAP if "0.10.206" in r.get("run", "")]
     soda_rows = [r for r in RM.OPERATOR_MAP if r["uses"] == "soda_check"]
-    assert len(soda_rows) == 1 and soda_rows[0]["run"].startswith("RUN 0.10.207")
+    assert len(soda_rows) == 1 and soda_rows[0]["run"].startswith("RUN 0.10.209")
 
 
 def test_every_component_the_converter_emits_is_in_the_installed_release_with_the_fields_its_yaml_uses(reg207):
@@ -178,51 +178,65 @@ def test_every_verified_metric_is_accepted(tmp_path):
 
 
 @pytest.mark.parametrize("body,reason", [
-    ("checks for orders:\n  - row_count > 0\n  - schema:\n      warn:\n        when required column missing: [x]\n", "`warn:` thresholds and schema-type checks report `no result returned"),
-    ("checks for orders:\n  - row_count > 0:\n      warn: when < 5\n", "attribute(s) ['warn']"),
-    ("checks for orders:\n  - row_count:\n      fail: when < 100\n", "`fail:` threshold is reported `no result returned by Soda scan` even when it passes"),
     ("checks for orders:\n  - row_count > 0:\n      attributes:\n        severity: WARN\n", "attribute(s) ['attributes']"),
+    ("checks for orders:\n  - row_count > 0:\n      samples limit: 5\n", "attribute(s) ['samples limit']"),
     ("checks for orders:\n  - freshness(ts) < 1d\n", "not of a type verified"),
     ("checks for orders:\n  - invalid_count(x) = 0:\n      valid format: email\n", "not of a type verified"),
-    ("checks for orders:\n  - row_count > 0\nfor each dataset T:\n  datasets:\n    - orders\n  checks:\n    - row_count > 100\n", "`for each dataset T`"),
+    ("checks for orders:\n  - row_count > 0\nfor each dataset T:\n  datasets:\n    - include ord%\n  checks:\n    - row_count > 100\n", "literal `datasets:` list"),
+    ("for each dataset T:\n  datasets:\n    - orders\n  checks:\n    - row_count > 100\n  filter: x\n", "literal `datasets:` list"),
     ("checks for orders [daily]:\n  - row_count > 0\n", "`checks for orders [daily]`"),
     ("filter orders [x]:\n  where: a = 1\nchecks for orders [x]:\n  - row_count > 0\n", "`filter orders [x]`"),
-    ("checks for orders:\n  - row_count > 0\n  - row_count > 0\n", "appears more than once"),
-    ("checks for orders:\n  - row_count > 0\nchecks for customers:\n  - row_count > 0\n", "of any dataset"),
+    ("variables:\n  X: 1\nchecks for orders:\n  - row_count > 0\n", "`variables`"),
     ("checks for orders:\n", "no list of checks"),
     ("just text\n", "not a mapping"),
     ("a: [unclosed\n", "does not read as YAML"),
 ])
-def test_a_checks_file_the_component_would_report_wrongly_keeps_the_shell(tmp_path, body, reason):
+def test_a_checks_file_the_component_would_not_report_keeps_the_shell(tmp_path, body, reason):
     put(tmp_path, "c.yml", body)
     assert reason in (S.inspect_checks(call(tmp_path, "c.yml"), [])[1] or "")
 
 
-def test_a_check_repeated_across_files_or_by_a_substituted_variable_is_caught(tmp_path):
+@pytest.mark.parametrize("body,warns", [
+    ("checks for orders:\n  - row_count > 0\n  - schema:\n      warn:\n        when required column missing: [x]\n", True),
+    ("checks for orders:\n  - row_count > 0:\n      warn: when < 5\n", True),
+    ("checks for orders:\n  - row_count:\n      warn: when < 100\n      fail: when < 1\n", True),
+    ("checks for orders:\n  - row_count:\n      fail: when < 100\n", False),
+    ("checks for orders:\n  - schema:\n      fail:\n        when required column missing: [x]\n", False),
+    ("checks for orders:\n  - failed rows:\n      name: fr\n      fail query: select 1 where 1 = 0\n", False),
+    ("checks for orders:\n  - row_count > 0\n  - row_count > 0\n", False),
+    ("checks for orders:\n  - row_count > 0\nchecks for customers:\n  - row_count > 0\n", False),
+    ("for each dataset T:\n  datasets:\n    - orders\n    - customers\n  checks:\n    - row_count > 0\n", False),
+])
+def test_what_0_10_209_reports_faithfully_is_accepted_and_a_warn_threshold_is_flagged(tmp_path, body, warns):
+    put(tmp_path, "c.yml", body)
+    c = call(tmp_path, "c.yml")
+    assert S.inspect_checks(c, [])[1] is None and c.warns is warns
+
+
+def test_a_check_repeated_across_files_is_accepted_since_results_are_matched_by_file_line_and_table(tmp_path):
     put(tmp_path, "a.yml", "checks for orders:\n  - row_count > 0\n")
     put(tmp_path, "b.yml", "checks for orders:\n  - row_count > 0\n")
-    assert "appears more than once" in S.inspect_checks(call(tmp_path, "a.yml", "b.yml"), [])[1]
-    put(tmp_path, "v1.yml", "checks for orders:\n  - row_count > ${N}\n")
-    put(tmp_path, "v2.yml", "checks for orders:\n  - row_count > 3\n")
-    assert S.inspect_checks(call(tmp_path, "v1.yml", "v2.yml"), [])[1] is None
-    assert "appears more than once" in S.inspect_checks(call(tmp_path, "v1.yml", "v2.yml", variables={"N": "3"}), [])[1]
+    assert S.inspect_checks(call(tmp_path, "a.yml", "b.yml"), [])[1] is None
 
 
-def test_a_directory_is_read_one_level_and_nested_directories_keep_the_shell(tmp_path):
+def test_a_directory_is_read_recursively_like_soda_scan(tmp_path):
     put(tmp_path, "d/a.yml", "checks for orders:\n  - row_count > 0\n")
     put(tmp_path, "d/b.yaml", "checks for customers:\n  - row_count = 2\n")
     put(tmp_path, "d/readme.txt", "ignored")
     files, why = S.inspect_checks(call(tmp_path, "d"), [])
     assert why is None and [Path(f).name for f in files] == ["a.yml", "b.yaml"]
     put(tmp_path, "d/sub/c.yml", "checks for t:\n  - row_count > 0\n")
-    assert "nested directories" in S.inspect_checks(call(tmp_path, "d"), [])[1]
+    files, why = S.inspect_checks(call(tmp_path, "d"), [])
+    assert why is None and [Path(f).name for f in files] == ["a.yml", "b.yaml", "c.yml"]
+    put(tmp_path, "d/sub/bad.yml", "filter t [x]:\n  where: a = 1\n")
+    assert "`filter t [x]`" in S.inspect_checks(call(tmp_path, "d"), [])[1]                      # a nested file is checked like any other
     (tmp_path / "e").mkdir()
     assert "holds no .yml" in S.inspect_checks(call(tmp_path, "e"), [])[1]
 
 
 def test_a_path_the_converter_cannot_find_keeps_the_shell_and_says_what_it_could_not_rule_out(tmp_path):
     _, why = S.inspect_checks(call(tmp_path, "missing.yml"), [])
-    assert "was not found on this machine" in why and "`warn:`" in why
+    assert "was not found on this machine" in why and "check types" in why
 
 
 def test_an_absolute_path_from_another_machine_is_found_under_the_dag_files_folders(tmp_path):
@@ -247,7 +261,7 @@ def test_the_plan_names_the_component_attributes_the_gate_key_the_files_read_and
     assert attrs == {"asset_key": "d1__scan", "data_source_name": "wh", "checks_yaml_paths": ["c.yml"], "soda_configuration_path": "configuration.yml", "variables": {"MIN_ROWS": "1"},
                      "working_directory": str(tmp_path), "blocking": True}
     assert reqs == ["soda-core", "soda-core-duckdb"]
-    assert "gate asset" in RM.SODA_CAV and "asset_key_map" in RM.SODA_CAV and "warn:" in RM.SODA_CAV
+    assert "gate asset" in RM.SODA_CAV and "asset_key_map" in RM.SODA_CAV and "filter" in RM.SODA_CAV
 
 
 @pytest.mark.parametrize("kw,reason", [({"env": {"K": "v"}}, "sets `env`"), ({"retries": 2}, "retries (2)"), ({"execution_timeout_s": 60.0}, "execution_timeout")])
@@ -277,14 +291,14 @@ def test_python_route_keeps_the_command_and_the_note_says_the_components_route_c
     out, summary = C.convert_dag(dag([scan_task(tmp_path)], kind="once"), "note", {})
     assert out.count("run_shell(") == 1 and "soda scan" in out and "type: dagster_community_components.SodaCheckComponent" not in out and "SodaCheckComponent(" not in out
     note = next(n for n in summary["notes"] if n.startswith("scan:"))
-    assert "kept as written in this output" in note and "`--output components` converts it" in note and "no result returned" in note and "c.yml" in note
+    assert "kept as written in this output" in note and "`--output components` converts it" in note and "silent pass" in note and "c.yml" in note
 
 
 def test_python_route_note_names_the_reason_a_scan_stays_a_command(tmp_path):
-    put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0:\n      warn: when < 5\n")
+    put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0:\n      attributes:\n        severity: warn\n")
     _, summary = C.convert_dag(dag([scan_task(tmp_path), bash("piped", "soda scan -d wh -c /c.yml /x | tail -1", up=["scan"])], kind="once"), "note", {})
     notes = {n.split(":")[0]: n for n in summary["notes"] if n.startswith(("scan:", "piped:"))}
-    assert "kept as written" in notes["scan"] and "attribute(s) ['warn']" in notes["scan"] and "no result returned" in notes["scan"]
+    assert "kept as written" in notes["scan"] and "attribute(s) ['attributes']" in notes["scan"] and "silent pass" in notes["scan"]
     assert "shell operator `|`" in notes["piped"]
 
 
@@ -303,20 +317,27 @@ def test_components_route_writes_the_component_a_gate_asset_the_requirements_the
     assert 'deps: ["d1__scan"]' in yml                                                                    # the task after the scan depends on the gate asset
     steps = (defs / "d1_steps.py").read_text()
     assert "key=dg.AssetKey('d1__scan')" in steps and "deps=[dg.AssetKey('d1__pre')]" in steps and "kinds={'soda'}" in steps and "run_shell" not in steps
-    assert {"dagster-community-components>=0.10.207", "soda-core", "soda-core-duckdb"} <= set(rep["requirements"])
+    assert {"dagster-community-components>=0.10.209", "soda-core", "soda-core-duckdb"} <= set(rep["requirements"])
     notes = [n for n in rep["notes"] if n.startswith("scan:")]
     assert len(notes) == 1 and "through the registry component `soda_check`" in notes[0] and "kept as written" not in notes[0] and "d1__scan" in notes[0]
     assert any("soda_check" in c["reason"] and "gate asset" in c["reason"] and c["task"] == "scan" for c in rep["caveats"])
     assert any("real soda-core 3.5.6" in c["reason"] for c in rep["caveats"])
 
 
-def test_components_route_keeps_the_shell_component_for_a_scan_with_a_warn_threshold(tmp_path):
+def test_components_route_writes_the_component_with_the_error_override_for_a_scan_with_a_warn_threshold(tmp_path):
     put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0:\n      warn: when < 5\n")
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_warn")
     yml = (defs / "d1" / "defs.yaml").read_text()
+    assert "SodaCheckComponent" in yml and 'severity_override: "ERROR"' in yml and "ShellCommandAssetComponent" not in yml
+
+
+def test_components_route_keeps_the_shell_component_for_a_filter_block(tmp_path):
+    put(tmp_path, "c.yml", "filter orders [x]:\n  where: a = 1\nchecks for orders [x]:\n  - row_count > 0\n")
+    rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_filter")
+    yml = (defs / "d1" / "defs.yaml").read_text()
     assert "ShellCommandAssetComponent" in yml and "SodaCheckComponent" not in yml and "soda scan" in yml
     note = next(n for n in rep["notes"] if n.startswith("scan:"))
-    assert "kept as written" in note and "attribute(s) ['warn']" in note
+    assert "kept as written" in note and "`filter orders [x]`" in note
 
 
 def test_components_route_keeps_the_shell_component_when_the_checks_file_cannot_be_found(tmp_path):
@@ -325,7 +346,7 @@ def test_components_route_keeps_the_shell_component_when_the_checks_file_cannot_
     assert "was not found on this machine" in next(n for n in rep["notes"] if n.startswith("scan:"))
 
 
-# ---- 5. RUN: real soda-core 3.5.6 on DuckDB, Dagster on registry 0.10.207, and the same DAG on real Airflow 2.10 ----------------------------------------
+# ---- 5. RUN: real soda-core 3.5.6 on DuckDB, Dagster on registry 0.10.209, and the same DAG on real Airflow 2.10 ----------------------------------------
 
 RUNNER = r'''
 import importlib, json, os, shutil, sys
@@ -376,6 +397,10 @@ CHECKS = {
     "checks_dup_a.yml": "checks for orders:\n  - row_count > 0\n",
     "checks_dup_b.yml": "checks for orders:\n  - row_count > 0\n",
     "checks_dup_xds.yml": "checks for orders:\n  - row_count > 0\nchecks for customers:\n  - row_count > 0\n",
+    "checks_failreal.yml": "checks for orders:\n  - row_count:\n      fail: when < 100\n",
+    "checks_feboth.yml": "for each dataset T:\n  datasets:\n    - orders\n    - customers\n  checks:\n    - row_count > 0\n    - missing_count(id) = 0\n",
+    "checks_mixfilter.yml": "filter orders [big]:\n  where: amount > 8\nchecks for orders:\n  - row_count > 0\nchecks for orders [big]:\n  - row_count > 100\n",
+    "checks_mixwild.yml": "checks for orders:\n  - row_count > 0\nfor each dataset T:\n  datasets:\n    - include cust%\n  checks:\n    - row_count > 100\n",
 }
 
 
@@ -515,43 +540,62 @@ def cli_exit(soda_env, *paths):
     return r.returncode
 
 
-def test_gap_a_nested_directory_is_scanned_by_soda_and_expanded_one_level_by_the_component(tmp_path, soda_env):
+def test_nested_directory_is_scanned_by_soda_and_by_the_component_alike(tmp_path, soda_env):
     assert cli_exit(soda_env, "checks_nested") == 2                                                         # soda scans the directory recursively: the nested check fails
     out = hand(soda_env, tmp_path, "checks_nested")
-    assert out["success"] is True and list(out["checks"]) == ["orders__row_count"]                          # the component never sees the nested file: a silent pass
+    assert out["success"] is False and out["checks"] == {"orders__row_count": [True, "pass"], "orders__row_count__2": [False, "fail"]}       # 0.10.209 expands recursively (0.10.207: a silent pass)
 
 
-def test_gap_a_for_each_block_runs_in_soda_and_is_not_reported_by_the_component(tmp_path, soda_env):
+def test_for_each_dataset_with_a_literal_list_is_reported_check_by_check(tmp_path, soda_env):
     assert cli_exit(soda_env, "checks_foreach.yml") == 2
     out = hand(soda_env, tmp_path, "checks_foreach.yml")
+    assert out["success"] is False and out["checks"] == {"orders__row_count": [True, "pass"], "orders__row_count__2": [False, "fail"]}
+    assert cli_exit(soda_env, "checks_feboth.yml") == 0
+    out = hand(soda_env, tmp_path, "checks_feboth.yml")
+    assert out["success"] is True and sorted(out["checks"]) == ["customers__missing_count_id", "customers__row_count", "orders__missing_count_id", "orders__row_count"]
+
+
+def test_warn_and_schema_checks_report_their_real_outcome_and_a_warning_fails_only_with_the_error_override(tmp_path, soda_env):
+    assert cli_exit(soda_env, "checks_warn.yml") == 1                                                       # soda: a warning, exit 1 (a BashOperator task fails on it)
+    out = hand(soda_env, tmp_path, "checks_warn.yml")
+    assert out["checks"] == {"orders__row_count": [True, "pass"], "orders__schema": [False, "warn"]} and out["success"] is True       # WARN severity: the run does not fail
+    out = hand(soda_env, tmp_path, "checks_warn.yml", severity_override="ERROR")
+    assert out["success"] is False                                                                          # what the converter writes for a file with `warn:`: the run fails as exit code 1 failed the task
+
+
+def test_a_passing_fail_threshold_passes_and_a_real_one_fails(tmp_path, soda_env):
+    assert cli_exit(soda_env, "checks_failok.yml") == 0
+    out = hand(soda_env, tmp_path, "checks_failok.yml")
+    assert out["success"] is True and out["checks"] == {"orders__row_count": [True, "pass"]}                # 0.10.207: reported FAILED with no result
+    assert cli_exit(soda_env, "checks_failreal.yml") == 2
+    out = hand(soda_env, tmp_path, "checks_failreal.yml")
+    assert out["success"] is False and out["checks"] == {"orders__row_count": [False, "fail"]}
+
+
+def test_the_same_check_text_twice_or_on_two_datasets_is_matched_by_file_line_and_table(tmp_path, soda_env):
+    assert cli_exit(soda_env, "checks_dup_a.yml", "checks_dup_b.yml") == 0
+    out = hand(soda_env, tmp_path, ["checks_dup_a.yml", "checks_dup_b.yml"])
+    assert out["success"] is True and sorted(v[1] for v in out["checks"].values()) == ["pass", "pass"]      # 0.10.207: one of them FAILED with no result
+    assert cli_exit(soda_env, "checks_dup_xds.yml") == 0
+    out = hand(soda_env, tmp_path, "checks_dup_xds.yml")
+    assert out["success"] is True and sorted(out["checks"]) == ["customers__row_count", "orders__row_count"]
+
+
+def test_gap_a_filter_block_beside_a_plain_block_runs_in_soda_and_is_not_reported_by_the_component(tmp_path, soda_env):
+    """STILL OPEN in 0.10.209 (run): the `filter` header block is enumerated by nobody, so its failing check is a silent pass while `soda scan` exits 2. A file with one keeps the shell command."""
+    assert cli_exit(soda_env, "checks_mixfilter.yml") == 2
+    out = hand(soda_env, tmp_path, "checks_mixfilter.yml")
     assert out["success"] is True and list(out["checks"]) == ["orders__row_count"]
 
 
-def test_gap_warn_and_schema_checks_report_no_result_returned(tmp_path, soda_env):
-    assert cli_exit(soda_env, "checks_warn.yml") == 1                                                       # soda: a warning, exit 1
-    out = hand(soda_env, tmp_path, "checks_warn.yml")
-    assert out["checks"]["orders__row_count"] == [True, "pass"] and out["checks"]["orders__schema"] == [False, "no result returned by Soda scan"]
+def test_gap_a_wildcard_for_each_beside_a_plain_block_is_reported_as_one_aggregate_check(tmp_path, soda_env):
+    """Still open in 0.10.209 (run): a wildcard `for each dataset` cannot be enumerated, so the component falls back to ONE aggregate check (right outcome, no per-check detail)."""
+    assert cli_exit(soda_env, "checks_mixwild.yml") == 2
+    out = hand(soda_env, tmp_path, "checks_mixwild.yml")
+    assert out["success"] is False and list(out["checks"]) == ["soda_check_aggregate"]
 
 
-def test_gap_a_passing_fail_threshold_is_reported_as_failed(tmp_path, soda_env):
-    assert cli_exit(soda_env, "checks_failok.yml") == 0                                                     # soda: the check passes
-    out = hand(soda_env, tmp_path, "checks_failok.yml")
-    assert out["success"] is False and out["checks"]["orders__row_count"] == [False, "no result returned by Soda scan"]
-
-
-def test_gap_the_same_check_text_twice_reports_one_of_them_as_no_result(tmp_path, soda_env):
-    assert cli_exit(soda_env, "checks_dup_a.yml", "checks_dup_b.yml") == 0                                  # soda: both pass
-    out = hand(soda_env, tmp_path, ["checks_dup_a.yml", "checks_dup_b.yml"])
-    assert out["success"] is False and sorted(v[1] for v in out["checks"].values()) == ["no result returned by Soda scan", "pass"]
-
-
-def test_gap_the_same_check_text_on_two_datasets_collides_too(tmp_path, soda_env):
-    assert cli_exit(soda_env, "checks_dup_xds.yml") == 0
-    out = hand(soda_env, tmp_path, "checks_dup_xds.yml")
-    assert out["success"] is False and sorted(v[1] for v in out["checks"].values()) == ["no result returned by Soda scan", "pass"]
-
-
-def test_soda_check_0_10_207_closed_gaps_named_checks_bare_number_variables_working_directory_and_two_datasets(tmp_path, soda_env):
+def test_soda_check_closed_gaps_named_checks_bare_number_variables_working_directory_and_two_datasets(tmp_path, soda_env):
     out = hand(soda_env, tmp_path, "checks_fail.yml")                                                       # named checks report their real outcome (0.10.206: no result returned)
     assert out["checks"] == {"orders__row_count": [True, "pass"], "orders__missing_count_customer": [False, "fail"], "orders__max_amount": [False, "fail"]}
     out = hand(soda_env, tmp_path, "checks_vars.yml", variables={"MIN_ROWS": 1})                           # a bare number (0.10.206 rejected it)
@@ -616,3 +660,19 @@ def test_the_dbt_lines_of_the_converter_are_unchanged_by_the_move(tmp_path):
     c = D.parse("cd /opt/proj && dbt build --select tag:x --target dev --vars '{a: 1}' --profiles-dir /opt/prof")
     assert (c.command, c.project_dir, c.profiles_dir, c.select, c.target, c.vars) == ("build", "/opt/proj", "/opt/prof", "tag:x", "dev", {"a": 1})
     assert D.COMMANDS == ("run", "build", "test", "seed", "snapshot", "deps", "ls", "parse")
+
+
+# ---- 8. sql_url_resource on 0.10.209 (RUN on SQLite) ------------------------------------------------------------------------------------------------
+
+def test_sql_url_resource_0_10_209_returns_none_for_a_statement_without_a_result_set_and_binds_pyformat_dict_params(tmp_path, reg207):
+    """Open row 1 of 0.10.207, fixed in 0.10.209: DDL/INSERT give None, an empty SELECT gives [], a dict binds %(x)s. `run` still returns dicts and takes no `handler`, so the converter's
+    cursor shim (`_SqlHook.run`: handler(cursor), tuple rows, `descriptions`) stays; `get_records` (tuples) is used by the shim as before."""
+    from dagster_community_components.resources.sql_url_resource.component import SQLUrlResource
+    r = SQLUrlResource(connection_url=f"sqlite:///{tmp_path}/x.db")
+    assert r.execute("CREATE TABLE t (a int)") is None and r.run("CREATE TABLE u (a int)") is None
+    assert r.execute("INSERT INTO t VALUES (1)") is None and r.get_records("CREATE TABLE v (a int)") is None
+    assert r.execute("SELECT a FROM t WHERE 0") == [] and r.get_records("SELECT a FROM t WHERE 0") == []
+    assert r.get_records("SELECT %(x)s", params={"x": 1}) == [(1,)]
+    assert r.run("SELECT a FROM t") == [{"a": 1}]                          # dicts, not the tuples fetch_all_handler gives: why the shim keeps its own cursor loop
+    import inspect
+    assert "handler" not in inspect.signature(SQLUrlResource.run).parameters

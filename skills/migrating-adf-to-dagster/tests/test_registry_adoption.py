@@ -127,7 +127,7 @@ def test_gate4_and_generated_project_have_no_project_components_module(tmp_path)
     out = tmp_path / "o"
     write_project(result, out, pkg)
     assert not (out / "src" / pkg / "components.py").exists()
-    assert "dagster-community-components>=0.10.207" in (out / "pyproject.toml").read_text()
+    assert "dagster-community-components>=0.10.209" in (out / "pyproject.toml").read_text()
 
 
 def test_a_second_pipeline_calling_the_same_procedure_with_other_parameters_stays_inline(tmp_path):
@@ -142,7 +142,8 @@ def test_a_second_pipeline_calling_the_same_procedure_with_other_parameters_stay
 
 def test_a_procedure_on_a_second_linked_service_gets_its_own_instance_with_its_own_prefix_and_both_load_and_dry_run(tmp_path, monkeypatch):
     """0.10.206 allowed one component per code location (a fixed multi-asset name); 0.10.207 names the node after `asset_key_prefix`, so two instances
-    with different prefixes merge. RUN: both procedures load in one code location and dry-run."""
+    with different prefixes merge; 0.10.209 also derives the defs-state key from it (no DuplicateDefsStateKeyWarning without a per-instance key). RUN: both procedures
+    load in one code location, with no `defs_state` written, and dry-run."""
     pkg, result = _convert(tmp_path, [_sproc(ls="DstLS", after=None), _sproc("Other", proc="dbo.Other", params={}, ls="SrcLS", after=None)])
     out = tmp_path / "o"
     write_project(result, out, pkg)
@@ -150,7 +151,7 @@ def test_a_procedure_on_a_second_linked_service_gets_its_own_instance_with_its_o
     srcl = next((out / "src").rglob("adf_sproc_srcls/defs.yaml")).read_text()
     assert "RefreshPeople" in dst and "dbo.Other" not in dst and "Other" in srcl and "RefreshPeople" not in srcl
     assert "- adf_sproc\n  - dstls" in dst and "- adf_sproc\n  - srcls" in srcl and "ADF_CONN_SRCLS" in srcl
-    assert "key: adf_sproc_dstls" in dst and "key: adf_sproc_srcls" in srcl                       # the default defs-state key is the same for both instances
+    assert "defs_state" not in dst and "defs_state" not in srcl                                    # 0.10.209 derives the defs-state key from asset_key_prefix: no per-instance key is written
     monkeypatch.setenv("ADF_DRY_RUN", "1")
     monkeypatch.syspath_prepend(str(out / "src"))
     monkeypatch.chdir(out)
@@ -221,7 +222,7 @@ def _fake_azure(monkeypatch, blobs: dict, seen: dict):
 
 def test_adls_to_database_asset_reproduces_the_inline_text_with_null_value_read(tmp_path, monkeypatch):
     """Flipped in 0.10.207 (it asserted the opposite on 0.10.206): `read_as_text` now honours `null_value`, so a blank field is NULL and everything else keeps its
-    text ('001', 'NA'), as the inline copy writes it. `null_value` alone (no `read_as_text`) still infers types: that remainder is still open and pinned here."""
+    text ('001', 'NA'), as the inline copy writes it. `null_value` alone (no `read_as_text`) still infers types in 0.10.209 (RUN): that remainder is still open and pinned here."""
     import dagster_community_components as dcc
     from dagster.components.testing import create_defs_folder_sandbox
     _fake_azure(monkeypatch, {"f.csv": b"id,zip,note\n1,001,\n2,002,NA\n"}, {})
@@ -377,7 +378,7 @@ def test_blob_copies_the_component_does_not_cover_stay_inline(tmp_path, kw, why)
     assert "adf_copy_csv_to_sql" in result.code or "ADF-CAVEAT" in result.code
 
 
-def test_gate4_skips_the_adls_asset_because_the_components_dry_run_still_downloads(tmp_path, monkeypatch):
+def test_gate4_no_longer_skips_the_adls_asset_because_the_components_dry_run_is_offline_since_0_10_209(tmp_path, monkeypatch):
     import subprocess
     from adf_to_dagster import validate
     d = tmp_path / "proj" / "src" / "pk" / "defs" / "adf_adlscopy_load_fetch"
@@ -387,15 +388,15 @@ def test_gate4_skips_the_adls_asset_because_the_components_dry_run_still_downloa
 
     def fake_run(cmd, **kw):
         got["skip"] = kw["env"]["ADF_EXEC_SKIP"]
-        return subprocess.CompletedProcess(cmd, 0, stdout='ADF_EXEC_RESULT={"load_fetch": {"ok": true, "error": "", "cls": "", "skipped": true}}\n', stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout='ADF_EXEC_RESULT={"load_fetch": {"ok": true, "error": "", "cls": ""}}\n', stderr="")
     monkeypatch.setattr(validate.subprocess, "run", fake_run)
     ex = validate.execute(tmp_path / "proj")
-    assert json.loads(got["skip"]) == ["load_fetch"] and ex.skipped == ["load_fetch"] and ex.ok
+    assert json.loads(got["skip"]) == [] and ex.skipped == [] and ex.ok
 
 
 @pytest.mark.parametrize("value,typ", [("1.50", "Decimal"), ("007", "String"), ("1e3", "String"), ("true", "String")])
 def test_stored_procedure_text_parameters_that_read_as_numbers_stay_inline(tmp_path, value, typ):
-    """Run on 0.10.207: a string param '1.50' reaches the call as the float 1.5 (the YAML resolver turns number-like text into numbers), so those calls are not split out."""
+    """Run on 0.10.207 and 0.10.209: a string param '1.50' reaches the call as the float 1.5 (the YAML resolver turns number-like text into numbers), so those calls are not split out."""
     from adf_to_dagster import split
     _factory(tmp_path / "f", [_sproc(params={"p": {"value": value, "type": typ}}, after=None)])
     f = load(tmp_path / "f")
@@ -408,8 +409,8 @@ def test_stored_procedure_text_parameters_that_read_as_numbers_stay_inline(tmp_p
         assert comp.spec["params"]["p"] == value and not split._coerces(value)          # only text the resolver leaves alone is eligible ('007' is one of them)
 
 
-def test_the_adls_components_dry_run_still_downloads_the_file_and_needs_its_credentials(tmp_path, monkeypatch):
-    """Why gate 4 skips this asset (RUN with the faked client): `dry_run` skips the write and `pre_copy_script`, but the credentials are resolved and the blob is read first."""
+def test_the_adls_components_dry_run_needs_no_credentials_and_downloads_nothing_since_0_10_209(tmp_path, monkeypatch):
+    """RUN with the faked client. 0.10.207 resolved the credentials and read the blob before skipping the write; 0.10.209 does neither (this test asserted that on 0.10.207)."""
     import dagster_community_components as dcc
     from dagster.components.testing import create_defs_folder_sandbox
     seen: dict = {}
@@ -423,9 +424,52 @@ def test_the_adls_components_dry_run_still_downloads_the_file_and_needs_its_cred
         path = sb.scaffold_component(component_cls=cls, defs_yaml_contents={"type": f"{cls.__module__}.{cls.__name__}", "attributes": attrs})
         with sb.load_component_and_build_defs(defs_path=path) as (_, defs):
             monkeypatch.delenv("T_CS", raising=False)
-            assert not dg.materialize(list(defs.assets), raise_on_error=False).success and "read" not in seen        # no credential variable: it fails before any read
+            assert dg.materialize(list(defs.assets), raise_on_error=True).success and "read" not in seen      # no credential variable, still succeeds, nothing downloaded
             monkeypatch.setenv("T_CS", "x")
-            assert dg.materialize(list(defs.assets), raise_on_error=True).success
-    assert seen["read"] == [("c", "f.csv")]                                                                      # the blob was downloaded
+            assert dg.materialize(list(defs.assets), raise_on_error=True).success and "read" not in seen
     with sqlite3.connect(db) as c:
         assert c.execute("select count(*) from sqlite_master where name = 'dry'").fetchone() == (0,)             # and nothing was written
+
+
+def test_capture_result_set_walks_every_result_set_of_a_procedure_on_0_10_209():
+    """RUN against a fake DBAPI cursor with nextset() (no SQL Server): later result sets, an interim non-SELECT statement skipped. Not run with pyodbc."""
+    import types
+    import dagster_community_components as dcc
+    cls = dcc._load_real_class("SqlServerStoredProcedureWorkspaceComponent")
+    comp = cls(connection={"server": "srv"}, procedures=[{"schema_name": "dbo", "procedure_name": "P"}], action="execute", asset_key_prefix=["a", "x"], capture_result_set=True)
+
+    class Cur:
+        sets = [(["a"], [(1,)]), (["b", "c"], [(2, 3), (4, 5)]), None, (["d"], [(9,)])]
+        i = 0
+        description = property(lambda s: None if s.sets[s.i] is None else [(c,) for c in s.sets[s.i][0]])
+        fetchall = lambda s: s.sets[s.i][1]
+
+        def nextset(s):
+            s.i += 1
+            return s.i < len(s.sets)
+
+    class Res:
+        rowcount, returns_rows, cursor = -1, True, Cur()
+
+    class Conn:
+        execute = lambda s, *a, **k: Res()
+        commit = lambda s: None
+        __enter__ = lambda s: s
+        __exit__ = lambda s, *a: None
+
+    out = comp._execute_procedure(types.SimpleNamespace(connect=lambda: Conn()), {"schema_name": "dbo", "procedure_name": "P"}, {}, types.SimpleNamespace(log=types.SimpleNamespace(info=lambda *a: None)))
+    assert out["result_sets"] == [[{"a": 1}], [{"b": 2, "c": 3}, {"b": 4, "c": 5}], [{"d": 9}]] and out["result_set"] == [{"a": 1}]
+
+
+def test_two_instances_with_the_same_prefix_still_collide_on_the_asset_key():
+    """Unchanged in 0.10.209 (RUN): the same prefix is the same asset key twice, so the converter keeps one instance per linked service and one owner per procedure."""
+    import dagster_community_components as dcc
+    from dagster.components.testing import create_defs_folder_sandbox
+    cls = dcc._load_real_class("SqlServerStoredProcedureWorkspaceComponent")
+    at = {"connection": {"server": "srv"}, "procedures": [{"schema_name": "dbo", "procedure_name": "P"}], "action": "execute", "dry_run": True, "asset_key_prefix": ["a", "x"]}
+    with create_defs_folder_sandbox() as sb:
+        for n in ("c1", "c2"):
+            sb.scaffold_component(component_cls=cls, defs_yaml_contents={"type": f"{cls.__module__}.{cls.__name__}", "attributes": at}, defs_path=n)
+        with pytest.raises(dg.DagsterInvalidDefinitionError, match="Duplicate asset key"):
+            with sb.build_all_defs() as defs:
+                defs.resolve_asset_graph()
