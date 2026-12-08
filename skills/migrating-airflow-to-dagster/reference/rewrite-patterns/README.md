@@ -81,3 +81,5 @@ matters, the alternative is a graph asset (`@dg.graph_asset`) with one op per st
 | XCom between tasks | `xcom.md`, `xcom.py` | a task that `reads_value_from` another |
 | TaskGroup | `task_groups.md`, `task_groups.py` | a task with a `group` |
 | virtualenv, external_python, docker, kubernetes tasks | `venv_pipes.md`, `venv_pipes.py` (`_venv_pipes_task.py`: the script that runs in the other interpreter) | an operator name with `Virtualenv`, `ExternalPython` / `PythonExternal`, `DockerOperator` / `_DockerDecorated`, `KubernetesPod` / `_KubernetesDecorated` |
+| `on_failure_callback` / `on_success_callback` / `on_retry_callback` / `on_skipped_callback` / `on_execute_callback`, lists, DAG-level callbacks | `callbacks.md`, `callbacks.py` | a task with `callback_sources`, a DAG with `dag_callbacks` |
+| custom operators in `plugins/`, `@provide_session`, metadata-database reads, Variable / Connection seeding | `custom_operators.md`, `custom_operators.py` | a task with `operator_class`, or `reads_metadata_db` |

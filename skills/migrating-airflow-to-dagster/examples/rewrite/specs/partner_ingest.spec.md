@@ -30,6 +30,16 @@ none
 - connections (names): partner_api; Variables (names): none
 - default_args: `{"owner": "data-eng", "retries": 2, "retry_delay": {"seconds": 600.0}}`
 
+## Variables and Connections to seed (names only; the values are not in the IR)
+
+- Connection `partner_api` (read by fetch_export, wait_for_export; fields read: host, password)
+
+values are not in the IR. Dagster side: Variable `x` -> environment variable AIRFLOW_VAR_X (or a resource), Connection `c` -> AIRFLOW_CONN_C (URI or JSON; a `fs`, `generic` or `sqlite` Connection is JSON with conn_type, host, extra) or a resource built from EnvVar. Seed the same values the Airflow side has before any comparison. A task that reads the metadata database through a SQLAlchemy session (`@provide_session`, `session.query(Variable)`) must be rewritten to the environment or a resource: there is no metadata database on the Dagster side.
+
+## Cutover notes
+
+- asset-triggered schedule (Airflow `schedule=[Dataset(...)]`): in Dagster an automation condition or a sensor on the producing asset; it needs the automation-condition sensor / daemon running, and the producing DAG must be cut over with it
+
 ## Tasks
 
 ### `fetch_export` (_PythonDecoratedOperator)

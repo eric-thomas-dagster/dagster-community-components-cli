@@ -8,9 +8,14 @@ run's own timestamp (two runs started at different moments) differs by nature: t
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
+
+
+_RUN_TS = re.compile(rb"(?:scheduled|manual|backfill|asset_triggered|dataset_triggered)__[0-9T:.+\-]+|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
+NOTES: list[str] = []          # files whose only difference is a run timestamp or run id (two runs started at different moments): counted identical, named here
 
 
 def _files(root: str) -> dict[str, str]:
@@ -48,6 +53,7 @@ def _is_sqlite(path: str) -> bool:
 def diff(a: str, b: str) -> tuple[list[str], int]:
     """(difference lines, how many files and tables were compared and identical)."""
     fa, fb = _files(a), _files(b)
+    NOTES.clear()
     out: list[str] = []
     same = 0
     for k in sorted(set(fa) | set(fb)):
@@ -74,6 +80,9 @@ def diff(a: str, b: str) -> tuple[list[str], int]:
             tb = Path(fb[k]).read_bytes().replace(b.encode(), b"{data}")
             if ta == tb:
                 same += 1
+            elif _RUN_TS.sub(b"<ts>", ta) == _RUN_TS.sub(b"<ts>", tb):
+                same += 1
+                NOTES.append(f"{k}: identical except run timestamps / run ids (the two runs started at different moments)")
             else:
                 out.append(f"{k}: content differs")
     return out, same
@@ -84,3 +93,5 @@ if __name__ == "__main__":
     print(f"{n} file(s) / table(s) identical")
     for ln in lines:
         print("  -", ln)
+    for ln in NOTES:
+        print("  note:", ln)

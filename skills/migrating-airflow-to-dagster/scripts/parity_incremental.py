@@ -113,6 +113,8 @@ def main() -> int:
             print(f"\nOUTPUT DIFF {r['name']} (files and tables each side left in its own data folder): {n} identical, {len(lines)} difference(s)")
             for ln in lines:
                 print("  -", ln)
+            for ln in output_diff.NOTES:
+                print("  note:", ln)
     return rc
 
 

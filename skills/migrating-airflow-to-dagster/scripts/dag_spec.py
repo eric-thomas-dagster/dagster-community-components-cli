@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 SECRET_NAME = re.compile(r"pass|secret|token|key|credential|private|auth", re.I)
+NOT_A_SECRET = re.compile(r"^(?:variable|xcom|s3|bucket|dest|dest_bucket|source|src|partition|primary|sort|unique|object|blob|cache|merge|join|lookup|hash|group|dedup|dedupe|idempotency)(?:_key)+$|^key_prefix$", re.I)      # names that end in `key` and name a lookup key, not a credential
 SECRET_ASSIGN = re.compile(r"""((?:\w*(?:pass|secret|token|key|credential|private|auth)\w*)\s*[:=]\s*)(['"])([^'"\n]{4,})\2""", re.I)
 VAR_RX = [re.compile(r"var\.(?:value|json)\.([A-Za-z0-9_\-]+)"), re.compile(r"Variable\.(?:get|set)\(\s*['\"]([^'\"]+)['\"]")]
 
@@ -34,13 +35,13 @@ def mask(v: Any, name: str = "") -> Any:
         return {str(k): mask(x, str(k)) for k, x in v.items() if str(k) not in NOISE_ARGS}
     if isinstance(v, (list, tuple)):
         return [mask(x, name) for x in v]
-    if isinstance(v, str) and name and SECRET_NAME.search(name) and not name.endswith("_conn_id") and name != "conn_id":
+    if isinstance(v, str) and name and SECRET_NAME.search(name) and not name.endswith("_conn_id") and name != "conn_id" and not NOT_A_SECRET.match(name):
         return "<redacted: a credential-like argument; its value is not recorded>"
     return v
 
 
 def mask_source(src: str) -> str:
-    return SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>{m.group(2)}", src)
+    return SECRET_ASSIGN.sub(lambda m: m.group(0) if NOT_A_SECRET.match(re.split(r"\s*[:=]", m.group(1))[0].strip()) else f"{m.group(1)}{m.group(2)}<redacted>{m.group(2)}", src)
 
 
 def strings(x: Any):
@@ -71,6 +72,14 @@ def var_names(t: dict[str, Any]) -> list[str]:
     for text in strings([t.get("template_fields"), t.get("op_args"), t.get("op_kwargs"), (t.get("callable") or {}).get("source")]):
         for rx in VAR_RX:
             found |= set(rx.findall(text))
+    for rx in VAR_LIT[:3]:                                             # Variables read by the operator class, a function given as an argument, or a callback
+        found |= set(rx.findall(source_text_of(t)))
+    args = {**(t.get("args") or {}), **(t.get("template_fields") or {})}
+    for rx in VAR_LIT[3:]:                                             # `Variable.key == self.variable_key`: the name is the operator's argument of that name
+        for attr in rx.findall(source_text_of(t)):
+            v = args.get(attr)
+            if isinstance(v, str):
+                found.add(v)
     return sorted(found)
 
 
@@ -90,9 +99,78 @@ def xcom_sources(t: dict[str, Any]) -> list[str]:
     return sorted(out)
 
 
-def task_fact(t: dict[str, Any]) -> dict[str, Any]:
+VAR_LIT = [re.compile(r"Variable\.(?:get|set|delete|setdefault)\(\s*['\"]([^'\"]+)['\"]"), re.compile(r"var\.(?:value|json)\.([A-Za-z0-9_\-]+)"), re.compile(r"Variable\.key\s*==\s*['\"]([^'\"]+)['\"]"),
+           re.compile(r"Variable\.key\s*==\s*self\.(\w+)")]
+CONN_ATTR = re.compile(r"\.(host|login|password|schema|port|extra_dejson|extra|conn_type|get_uri|get_password)\b")
+SESSION_USE = re.compile(r"@provide_session|create_session\(|settings\.Session|session\.query\(|\bSession\(\)")
+
+
+def _callable_fact(c: dict[str, Any]) -> dict[str, Any]:
+    out = {"name": c.get("name"), "source": mask_source(c.get("source") or ""), "params": c.get("params")}
+    if c.get("notifier"):                                              # a BaseNotifier instance: the class source and the state it was built with
+        n = c["notifier"]
+        out["notifier"] = {"class": (n.get("class") or {}).get("name"), "class_source": mask_source((n.get("class") or {}).get("source") or ""), "state": mask(n.get("state") or {})}
+    return out
+
+
+def callback_facts(fns: dict[str, Any] | None) -> dict[str, list[dict[str, Any]]]:
+    """Callbacks by kind (on_failure_callback, on_success_callback, on_retry_callback, on_skipped_callback, on_execute_callback, pre/post_execute): every function (a list is a list), with its source."""
+    return {k: [_callable_fact(x or {}) for x in v] for k, v in sorted((fns or {}).items()) if v}
+
+
+def operator_class_fact(t: dict[str, Any], roots: list[str]) -> dict[str, Any] | None:
+    oc = t.get("operator_class")
+    if not oc or not oc.get("source"):
+        return None
+    f = oc.get("file") or ""
+    return {"name": oc.get("name"), "module": oc.get("module"), "file": rel_to_roots(f, roots), "import_root": import_root(f, oc.get("module"), roots), "source": mask_source(oc.get("source") or ""),
+            "template_fields": oc.get("template_fields") or [], "bases": (oc.get("mro") or [])[:3]}
+
+
+def _common(roots: list[str]) -> str:
+    import os
+    return os.path.commonpath(roots) if len(roots) > 1 else (str(Path(roots[0]).parent) if roots else "")
+
+
+def rel_to_roots(path: str, roots: list[str]) -> str:
+    """`path` relative to the folder that holds the project's source roots (so the spec never carries the extraction machine's absolute paths)."""
+    base = _common(roots)
+    return path[len(base):].lstrip("/") if base and path.startswith(base) else path
+
+
+def import_root(path: str, module: str | None, roots: list[str]) -> str | None:
+    """The folder that must be on sys.path for `import <module>` (an Airflow `plugins/` or `dags/` folder), relative to the folder that holds the source roots: the file's path minus the module's own path."""
+    if not path:
+        return None
+    parts = (module or "").split(".") if module else []
+    p = Path(path)
+    root = p.parent
+    if parts and p.stem == "__init__":
+        root = p.parent.parents[len(parts) - 1] if len(parts) > 1 else p.parent.parent
+    elif parts:
+        root = p.parent
+        for _ in parts[:-1]:
+            root = root.parent
+    return rel_to_roots(str(root), roots) or "."
+
+
+def source_text_of(t: dict[str, Any]) -> str:
+    """Every piece of source a task runs: its callable, callables given as arguments, its operator class, its callbacks."""
+    parts = [(t.get("callable") or {}).get("source") or "", (t.get("operator_class") or {}).get("source") or ""]
+    parts += [(v or {}).get("source") or "" for v in (t.get("callable_arg_info") or {}).values()]
+    for fns in (t.get("callback_fns") or {}).values():
+        for f in fns:
+            parts.append((f or {}).get("source") or "")
+            parts.append(((f or {}).get("notifier") or {}).get("class", {}).get("source") or "")
+    return "\n".join(parts)
+
+
+def task_fact(t: dict[str, Any], roots: list[str] | None = None) -> dict[str, Any]:
     c = t.get("callable") or {}
+    src_all = source_text_of(t)
     return {
+        "callback_sources": callback_facts(t.get("callback_fns")), "operator_class": (operator_class_fact(t, roots or []) or {}).get("name"),
+        "connection_fields_read": sorted(set(CONN_ATTR.findall(src_all))) if CONN_CALL.search(src_all) or "conn" in src_all else [], "reads_metadata_db": bool(SESSION_USE.search(src_all)),
         "task_id": t["task_id"], "operator": t["type"], "group": t.get("group"), "upstream": sorted(t.get("upstream") or []), "downstream": sorted(t.get("downstream") or []),
         "retries": t.get("retries") or 0, "retry_delay_s": t.get("retry_delay_s"), "retry_exponential_backoff": bool(t.get("retry_exponential_backoff")), "pool": t.get("pool"), "pool_slots": t.get("pool_slots"),
         "execution_timeout_s": t.get("execution_timeout_s"), "trigger_rule": t.get("trigger_rule"), "owner": t.get("owner"), "queue": t.get("queue"),
@@ -162,8 +240,104 @@ def mapped_groups(dag: dict[str, Any], tasks: list[dict[str, Any]]) -> list[dict
     return out
 
 
-def build(dag: dict[str, Any], report: dict[str, Any] | None, manifest: dict[str, Any] | None, parity: dict[str, Any] | None, airflow_version: str | None) -> dict[str, Any]:
-    tasks = [task_fact(t) for t in sorted(dag["tasks"], key=lambda t: t["task_id"])]
+IMPORT_RX = re.compile(r"^\s*(?:from\s+([A-Za-z_][\w.]*)\s+import|import\s+([A-Za-z_][\w.]*))", re.M)
+
+
+def local_modules(dag: dict[str, Any], ir_info: dict[str, Any]) -> list[dict[str, Any]]:
+    """Project files the DAG imports (found among the files the IR embeds): the DAG file's own imports, the files of its operator classes and callbacks, and what those import in turn. Each: the module, its file
+    and import root (relative to the folder that holds the source roots), whether it imports Airflow, and its source (masked; the first 160 lines)."""
+    files: dict[str, str] = ir_info.get("source_files") or {}
+    roots = ir_info.get("source_roots") or []
+    if not files:
+        return []
+    dag_files = {f for f in files if f.endswith("/" + (dag.get("file") or "\0"))}
+    seen: dict[str, str] = {}
+
+    def find(mod: str) -> str | None:
+        parts = mod.split(".")
+        for f in files:
+            for r in roots:
+                base = r.rstrip("/") + "/" + "/".join(parts)
+                if f in (base + ".py", base + "/__init__.py"):
+                    return f
+        return None
+
+    queue = list(dag_files) + [(t.get("operator_class") or {}).get("file") for t in dag["tasks"]] + [(x or {}).get("file") for t in dag["tasks"] for fns in (t.get("callback_fns") or {}).values() for x in fns]
+    queue += [(x or {}).get("file") for fns in (dag.get("callback_fns") or {}).values() for x in fns]
+    queue += [(t.get("callable") or {}).get("file") for t in dag["tasks"]]
+    work = [q for q in queue if q and q in files]
+    done: set[str] = set()
+    while work:
+        f = work.pop()
+        if f in done:
+            continue
+        done.add(f)
+        for m1, m2 in IMPORT_RX.findall(files[f]):
+            mod = m1 or m2
+            for cand in (mod, mod.rsplit(".", 1)[0] if "." in mod else mod):
+                hit = find(cand)
+                if hit and hit not in dag_files:
+                    seen[hit] = cand
+                    work.append(hit)
+                    break
+    out = []
+    for f, mod in sorted(seen.items(), key=lambda kv: kv[0]):
+        text = files[f]
+        lines = text.splitlines()
+        out.append({"module": mod, "file": rel_to_roots(f, roots), "import_root": import_root(f, mod, roots), "imports_airflow": bool(re.search(r"^\s*(?:from|import)\s+airflow", text, re.M)),
+                    "lines": len(lines), "source": mask_source("\n".join(lines[:160])), "truncated": len(lines) > 160})
+    return out
+
+
+def environment_to_seed(tasks: list[dict[str, Any]], dag: dict[str, Any]) -> dict[str, Any]:
+    """What the DAG reads from Airflow's configuration store, by NAME (no value is known to the IR): Variables (and the tasks reading them), Connections (the tasks, and the Connection fields their code reads),
+    and which tasks read the metadata database directly (`session.query(Variable)`, `@provide_session`), which no environment variable reaches."""
+    variables = {}
+    conns = {}
+    for t in tasks:
+        for v in t["variables"]:
+            variables.setdefault(v, []).append(t["task_id"])
+        for c in t["connections"]:
+            e = conns.setdefault(c, {"tasks": [], "fields_read": set()})
+            e["tasks"].append(t["task_id"])
+            e["fields_read"] |= set(t["connection_fields_read"])
+    return {"variables": [{"name": k, "read_by": sorted(set(v))} for k, v in sorted(variables.items())],
+            "connections": [{"conn_id": k, "read_by": sorted(set(v["tasks"])), "fields_read": sorted(v["fields_read"])} for k, v in sorted(conns.items())],
+            "reads_metadata_db": sorted(t["task_id"] for t in tasks if t["reads_metadata_db"]),
+            "how": "values are not in the IR. Dagster side: Variable `x` -> environment variable AIRFLOW_VAR_X (or a resource), Connection `c` -> AIRFLOW_CONN_C (URI or JSON; a `fs`, `generic` or `sqlite` Connection is JSON "
+                   "with conn_type, host, extra) or a resource built from EnvVar. Seed the same values the Airflow side has before any comparison. A task that reads the metadata database through a SQLAlchemy session "
+                   "(`@provide_session`, `session.query(Variable)`) must be rewritten to the environment or a resource: there is no metadata database on the Dagster side."}
+
+
+def cutover_notes(dag: dict[str, Any], tasks: list[dict[str, Any]], dag_callbacks: dict[str, Any]) -> list[str]:
+    """Facts a cutover needs, stated once: triggers that need a daemon, callbacks that run after a run, rules that change shape in Dagster."""
+    out = []
+    sc = dag.get("timetable") or {}
+    if sc.get("assets"):
+        out.append("asset-triggered schedule (Airflow `schedule=[Dataset(...)]`): in Dagster an automation condition or a sensor on the producing asset; it needs the automation-condition sensor / daemon running, and the producing DAG must be cut over with it")
+    if dag_callbacks:
+        out.append("DAG-level callbacks (" + ", ".join(sorted(dag_callbacks)) + "): run-status sensors on the job in Dagster; they need the sensor daemon, fire after the run ends, and get no task context")
+    kinds = sorted({k for t in tasks for k in t["callback_sources"]})
+    if kinds:
+        out.append("task callbacks (" + ", ".join(kinds) + "): the callback body reads `context[...]` keys such as ti / task_instance, dag, dag_run, exception, run_id, ds, task, try_number; the Dagster form must supply what the body reads (see the callbacks pattern)")
+    odd = sorted({t["trigger_rule"] for t in tasks if t["trigger_rule"] not in (None, "all_success")})
+    if odd:
+        out.append("trigger rules other than all_success (" + ", ".join(odd) + "): Dagster separate assets apply all_success only; see the trigger_rules pattern for the forms")
+    if any(t["reads_metadata_db"] for t in tasks):
+        out.append("a task reads Airflow's metadata database (session.query / @provide_session): no equivalent in Dagster; read the Variable / Connection from the environment or a resource")
+    return out
+
+
+def build(dag: dict[str, Any], report: dict[str, Any] | None, manifest: dict[str, Any] | None, parity: dict[str, Any] | None, airflow_version: str | None, ir_info: dict[str, Any] | None = None) -> dict[str, Any]:
+    ir_info = ir_info or {}
+    roots = list(ir_info.get("source_roots") or [])
+    tasks = [task_fact(t, roots) for t in sorted(dag["tasks"], key=lambda t: t["task_id"])]
+    custom_ops: dict[str, Any] = {}
+    for t in sorted(dag["tasks"], key=lambda t: t["task_id"]):
+        f = operator_class_fact(t, roots)
+        if f:
+            custom_ops.setdefault(f["name"], {**f, "used_by": []})["used_by"].append(t["task_id"])
+    dag_cbs = callback_facts(dag.get("callback_fns"))
     tt = dag.get("timetable") or {}
     rep = ((report or {}).get("dags") or {}).get(dag["dag_id"])
     units = [{"id": u["id"], "task_id": u.get("task_id"), "class": u.get("classification"), "status": u.get("status")} for u in ((manifest or {}).get("units") or [])
@@ -175,6 +349,10 @@ def build(dag: dict[str, Any], report: dict[str, Any] | None, manifest: dict[str
                      "catchup": dag.get("catchup"), "start_date": dag.get("start_date"), "max_active_runs": dag.get("max_active_runs"), "settings": dag.get("dag_settings"), "has_dag_callbacks": dag.get("has_callbacks")},
         "default_args": mask(dag.get("default_args") or {}), "user_defined_macros": mask(dag.get("user_defined_macros") or {}), "user_defined_macro_functions": dag.get("user_defined_macro_functions") or [], "params": mask(dag.get("params") or {}),
         "tasks": tasks, "mapped_groups": mapped_groups(dag, tasks),
+        "dag_callbacks": dag_cbs, "sla_miss_callback": bool(dag.get("sla_miss_callback")),
+        "custom_operators": [custom_ops[k] for k in sorted(custom_ops)], "local_modules": local_modules(dag, ir_info),
+        "import_roots": sorted({x for x in [o["import_root"] for o in custom_ops.values()] + [m["import_root"] for m in local_modules(dag, ir_info)] if x}),
+        "environment_to_seed": environment_to_seed(tasks, dag), "cutover_notes": cutover_notes(dag, tasks, dag_cbs),
         "edges": sorted([u, t["task_id"]] for t in tasks for u in t["upstream"]),
         "value_flow": sorted([s, t["task_id"]] for t in tasks for s in t["reads_value_from"]),
         "assets_out": sorted({o for t in tasks for o in t["outlets"]}), "assets_in": sorted({i for t in tasks for i in t["inlets"]} | {a for a in (tt.get("assets") or []) if "object at 0x" not in str(a)}),
@@ -213,7 +391,41 @@ def render_md(s: dict[str, Any]) -> str:
           f"- triggered by assets: {sc['assets'] or 'none'} ({sc['asset_logic']})", f"- DAG settings: {json.dumps(sc['settings'], sort_keys=True)}; DAG-level callbacks: {sc['has_dag_callbacks']}", "",
           "## Graph", "", f"- edges (upstream -> downstream): {', '.join(f'{a} -> {b}' for a, b in s['edges']) or 'none'}", f"- value flow (producer -> consumer): {', '.join(f'{a} -> {b}' for a, b in s['value_flow']) or 'none'}",
           f"- assets in: {', '.join(s['assets_in']) or 'none'}; assets out: {', '.join(s['assets_out']) or 'none'}", f"- connections (names): {', '.join(s['connections']) or 'none'}; Variables (names): {', '.join(s['variables']) or 'none'}",
-          f"- default_args: `{json.dumps(s['default_args'], sort_keys=True)}`", "", "## Tasks", ""]
+          f"- default_args: `{json.dumps(s['default_args'], sort_keys=True)}`", ""]
+    ex = []
+    if s.get("dag_callbacks") or s.get("sla_miss_callback"):
+        ex += ["## DAG-level callbacks", ""]
+        for k, fns in s["dag_callbacks"].items():
+            for f in fns:
+                ex += [f"- `{k}` -> `{f['name']}`" + (f" (a notifier instance of `{f['notifier']['class']}`, state `{json.dumps(f['notifier']['state'], default=str)[:200]}`)" if f.get("notifier") else ""), "", "```python", (f["notifier"]["class_source"] if f.get("notifier") else f["source"]).rstrip(), "```", ""]
+        if s.get("sla_miss_callback"):
+            ex += ["- `sla_miss_callback` is set (its function is not recorded; Dagster has no run-level equivalent: freshness checks or an alert policy)", ""]
+    if s.get("custom_operators"):
+        ex += ["## Custom operator classes (their `execute` body is what the task does; read it, do not infer it from the arguments)", ""]
+        for o in s["custom_operators"]:
+            ex += [f"### `{o['name']}` (module `{o['module']}`, file `{o['file']}`, import root `{o['import_root']}`; base `{(o['bases'] or ['?'])[0]}`; used by {', '.join(o['used_by'])})", "",
+                   f"template fields: {o['template_fields'] or 'none'}", "", "```python", o["source"].rstrip(), "```", ""]
+    if s.get("local_modules"):
+        ex += ["## Project modules the DAG imports (import roots: " + ", ".join(f"`{r}`" for r in s["import_roots"]) + ")", ""]
+        op_files = {o["file"] for o in s.get("custom_operators") or []}
+        for m in s["local_modules"]:
+            if m["file"] in op_files:                                  # its operator classes are printed above
+                ex += [f"- `{m['module']}` (`{m['file']}`, {m['lines']} lines, imports Airflow): the operator classes above are its content", ""]
+                continue
+            ex += [f"### `{m['module']}` (`{m['file']}`, {m['lines']} lines{', imports Airflow' if m['imports_airflow'] else ', plain Python'}{', first 160 lines shown' if m['truncated'] else ''})", "", "```python", m["source"].rstrip(), "```", ""]
+    elif s.get("import_roots"):
+        ex += ["## Import roots", "", "- " + ", ".join(f"`{r}`" for r in s["import_roots"]) + " must be on the Python path (Airflow adds `dags/` and `plugins/`)", ""]
+    ev = s.get("environment_to_seed") or {}
+    if ev.get("variables") or ev.get("connections") or ev.get("reads_metadata_db"):
+        ex += ["## Variables and Connections to seed (names only; the values are not in the IR)", ""]
+        ex += [f"- Variable `{v['name']}` (read by {', '.join(v['read_by'])})" for v in ev["variables"]]
+        ex += [f"- Connection `{c['conn_id']}` (read by {', '.join(c['read_by'])}; fields read: {', '.join(c['fields_read']) or 'not seen in the source'})" for c in ev["connections"]]
+        if ev.get("reads_metadata_db"):
+            ex.append(f"- reads Airflow's METADATA DATABASE directly (session / `@provide_session`): {', '.join(ev['reads_metadata_db'])}")
+        ex += ["", ev["how"], ""]
+    if s.get("cutover_notes"):
+        ex += ["## Cutover notes", ""] + [f"- {n}" for n in s["cutover_notes"]] + [""]
+    L += ex + ["## Tasks", ""]
     for t in s["tasks"]:
         L += [f"### `{t['task_id']}` ({t['operator']})", "",
               f"- upstream: {', '.join(t['upstream']) or 'none'}; trigger rule `{t['trigger_rule']}`; group {t['group']}; owner {t['owner']}",
@@ -228,6 +440,13 @@ def render_md(s: dict[str, Any]) -> str:
             L.append(f"- sensor: `{json.dumps(t['sensor'], sort_keys=True)}`")
         if t["cosmos"]:
             L.append(f"- Cosmos: `{json.dumps(t['cosmos'], sort_keys=True, default=str)[:600]}`")
+        if t.get("operator_class"):
+            L.append(f"- operator class `{t['operator_class']}`: its source is under \"Custom operator classes\"")
+        if t.get("reads_metadata_db"):
+            L.append("- reads Airflow's metadata database (session / `@provide_session`)")
+        for k, fns in (t.get("callback_sources") or {}).items():
+            for f in fns:
+                L += [f"- {k} -> `{f['name']}` (a list is a list: every function is called):", "", "```python", (f["notifier"]["class_source"] if f.get("notifier") else f["source"]).rstrip(), "```"]
         if t["arguments"]:
             L.append(f"- resolved arguments: `{json.dumps(t['arguments'], sort_keys=True, default=str)[:1200]}`")
         if t["callable_args"]:
@@ -279,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     for d in sorted(ir["dags"], key=lambda d: d["dag_id"]):
         if a.dag and d["dag_id"] not in a.dag:
             continue
-        spec = build(d, report, manifest, parity, ir.get("airflow_version"))
+        spec = build(d, report, manifest, parity, ir.get("airflow_version"), {"source_roots": ir.get("source_roots"), "source_files": ir.get("source_files")})
         (a.out_dir / f"{d['dag_id']}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True, default=str) + "\n")
         (a.out_dir / f"{d['dag_id']}.spec.md").write_text(render_md(spec))
         n += 1

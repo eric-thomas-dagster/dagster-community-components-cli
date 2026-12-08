@@ -646,7 +646,7 @@ def _task_ir(task: Any) -> dict[str, Any]:
         "max_retry_delay_s": task.max_retry_delay.total_seconds() if getattr(task, "max_retry_delay", None) else None,
         "sla_s": task.sla.total_seconds() if getattr(task, "sla", None) else None,
         "callback_fns": {**_hook_fns(task), **{a: [_callable_info(f) for f in (getattr(task, a, None) if isinstance(getattr(task, a, None), (list, tuple)) else [getattr(task, a, None)])
-                              if callable(f)] for a in ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_execute_callback") if getattr(task, a, None)}},
+                              if callable(f)] for a in ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback", "on_execute_callback") if getattr(task, a, None)}},
         "callbacks": [a for a in ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback", "on_execute_callback")
                       if getattr(task, a, None)] + _overridden_hooks(task),
         "outlets": [str(getattr(o, "uri", None) or getattr(o, "name", None) or o) for o in (getattr(task, "outlets", None) or [])],

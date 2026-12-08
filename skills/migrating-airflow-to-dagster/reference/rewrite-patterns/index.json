@@ -660,6 +660,73 @@
    "dagster_cannot_express": [
     "skipping downstream for non-latest intervals"
    ]
+  },
+  {
+   "id": "callbacks",
+   "airflow_features": [
+    "on_failure_callback",
+    "on_success_callback",
+    "on_retry_callback",
+    "on_skipped_callback",
+    "on_execute_callback",
+    "DAG-level callbacks",
+    "callbacks as a list",
+    "default_args callbacks"
+   ],
+   "detected_by": "a task with callback_sources (or a callbacks list with on_*), a DAG with dag_callbacks",
+   "doc": "callbacks.md",
+   "code": [
+    "callbacks.py"
+   ],
+   "native_form": "@dg.failure_hook / @dg.success_hook on the asset or graph_asset; run_status_sensor for DAG-level callbacks",
+   "fallback_form": "calls inside the step (on_retry, on_skipped, on_execute)",
+   "claims": [
+    {
+     "claim": "a failure hook fires once, after the last attempt, with the exception; a success hook fires on success only",
+     "status": "VERIFIED"
+    },
+    {
+     "claim": "hooks do not fire on a retry: the step calls on_retry itself before raising RetryRequested",
+     "status": "VERIFIED"
+    },
+    {
+     "claim": "a hook on a graph_asset covers its ops",
+     "status": "VERIFIED"
+    },
+    {
+     "claim": "a callback list is called in order; a raising callback does not change the task state",
+     "status": "VERIFIED"
+    },
+    {
+     "claim": "a DAG-level callback in a run-status sensor evaluated against a failed run record",
+     "status": "VERIFIED"
+    },
+    {
+     "claim": "a daemon firing the sensor on a real run",
+     "status": "PARTIAL"
+    }
+   ]
+  },
+  {
+   "id": "custom_operators",
+   "airflow_features": [
+    "BaseOperator subclass in plugins/",
+    "@provide_session",
+    "session.query(Variable|Connection)"
+   ],
+   "detected_by": "a task with operator_class in the spec, or reads_metadata_db",
+   "doc": "custom_operators.md",
+   "code": [
+    "custom_operators.py"
+   ],
+   "native_form": "the execute body as a plain function in an asset; Variables as environment variables, Connections as AIRFLOW_CONN_<ID> or a resource",
+   "fallback_form": "(none)",
+   "claims": [
+    {
+     "claim": "Variable and Connection read from the environment give the same values the metadata-database query returned; a missing seed fails naming the variable",
+     "status": "VERIFIED"
+    }
+   ]
   }
  ]
 }

@@ -2519,14 +2519,14 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             soften(f"{tid}: pool_slots={t['pool_slots']} is not enforced (one slot is used)", tid)
         runif_ = bool(re.search(r"@task\.(?:run_if|skip_if)\(", (t.get("callable") or {}).get("source", "")))      # `@task.run_if` / `skip_if` ARE a pre_execute hook, and the converter runs them as the skip condition (af_run_if)
         cbs = [c for c in (t.get("callbacks") or []) if not (t["is_mapped"] and c in ("pre_execute", "post_execute")) and not (runif_ and c == "pre_execute")]   # a mapped wrapper overrides them; mapping already defers
-        cb_ok = ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_execute_callback", "pre_execute", "post_execute")       # converted (asset form only): @on_hooks for the first three, a call at the start of the step for on_execute, pre_execute / post_execute around the task body
+        cb_ok = ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback", "on_execute_callback", "pre_execute", "post_execute")       # converted: @on_hooks (asset form) or af_task_callbacks (graph ops, and on_skipped in the asset form) for the state callbacks, a call at the start of the step for on_execute, pre_execute / post_execute around the task body
         unsupported = [c for c in cbs if c not in cb_ok or not (t.get("callback_fns") or {}).get(c)]
-        in_graph = bool(cbs and (mplan and mplan["mode"] == "graph"))
+        in_graph = bool(cbs and (mplan and mplan["mode"] == "graph") and any(c in ("pre_execute", "post_execute") for c in cbs))      # pre_execute / post_execute are built for the asset form only; the state callbacks run in graph ops too
         if unsupported or in_graph:
-            what_ = cbs if in_graph else unsupported
-            soften(f"{tid}: task callbacks or hooks {what_} were not converted (on_skipped_callback, a pre_execute / post_execute that is a method override of a custom operator class is not copied; the callbacks that are converted need the asset form)", tid)
+            what_ = [c for c in cbs if c in ("pre_execute", "post_execute")] if in_graph and not unsupported else unsupported
+            soften(f"{tid}: task callbacks or hooks {what_} were not converted (a pre_execute / post_execute that is a method override of a custom operator class is not copied, and pre_execute / post_execute need the asset form)", tid)
             if CAVEATS != "off" and in_graph:
-                t["callback_fns"] = {}
+                t["callback_fns"] = {k_: v_ for k_, v_ in (t.get("callback_fns") or {}).items() if k_ not in ("pre_execute", "post_execute")}
         if t.get("execution_timeout_s") and ty not in BASH | BASH_DEC | PY_TASKS | BRANCH | SHORT:
             soften(f"{tid}: execution_timeout on a non-shell task is not enforced (only Python tasks, bash tasks and the container and pod operators enforce it)", tid)
         if len(t["outlets"]) > 1:
@@ -2829,7 +2829,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         notes.append("DAG-level callbacks run in run-status sensors on this DAG's job (" + ", ".join(sorted({k_ for k_, _ in dag_cb})) + "): they need the sensor daemon, run after the run ends rather than inside it, "
                      "and receive a minimal context (dag, dag_run, run_id, logical_date, reason, exception message; no task instance)")
     if cb_code:
-        notes.append("task callbacks: on_execute_callback is called at the start of each attempt; on_success/on_failure/on_retry through `@on_hooks`; ti.state is set to 'running', 'success', 'failed' or "
+        notes.append("task callbacks: on_execute_callback is called at the start of each attempt; on_success/on_failure/on_retry through " + ("a wrapper around each graph op (`af_task_callbacks`, on_skipped too)" if gplan else "`@on_hooks` (on_skipped through `af_task_callbacks`)") + "; ti.state is set to 'running', 'success', 'failed' or "
                      "'up_for_retry' (Airflow's own transient states such as 'scheduled' are not reproduced); notifier instances run through a plain `BaseNotifier` shim (their template_fields are not rendered)")
     uses_ctx = bool(ctx_tasks)
     if gplan and any(ti_inputs.values()):
@@ -3177,6 +3177,15 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                             f"cwd={expr(t['template_fields'].get('cwd'), params, ctxn)}, timeout={t.get('execution_timeout_s')!r}{', xcom_json=True' if AF_MAJOR >= 3 else ''}{skx(t)})")
             if ty in BASH | BASH_DEC and t.get("do_xcom_push") is False:      # nothing is pushed: the value downstream is None
                 body = body.replace("return run_shell(", "run_shell(").replace("return af_dbt_command(", "af_dbt_command(") + "\n    return None"
+            if cb_code.get(tid) and not t.get("_caveat"):               # task callbacks in a graph op: the body runs inside af_task_callbacks (on_execute before; on_success / on_failure / on_retry / on_skipped by outcome)
+                kinds_ = {}
+                for k_, fn_ in cb_code[tid]:
+                    if k_ not in HOOK_KINDS:
+                        kinds_.setdefault(k_, []).append(fn_)
+                if kinds_:
+                    inner_cb = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
+                    body = ("    def _cb_run():\n" + inner_cb + f"\n    return af_task_callbacks(context, _cb_run, {dag_id!r}, {tid!r}, {({**dag_params, **(t.get('params') or {})})!r}, {int(t['retries'] or 0)}, "
+                            "{" + ", ".join(f"{k_!r}: [{', '.join(v_)}]" for k_, v_ in kinds_.items()) + "})")
             prefix = "    if isinstance(item, Skipped):                               # a `.map()` function raised AirflowSkipException for this item: its mapped instance is skipped\n        return af_skip(context, False)\n" if m else ""
             if params:                                                  # skip semantics: branch choices, short-circuits and trigger rules
                 names = list(params.values())
@@ -3723,6 +3732,11 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 if ft.get("do_xcom_push") is False and ft["type"] in PY_TASKS:
                     prelude += f"    {params[f_]} = None      # do_xcom_push=False: nothing is pushed\n"
             body = prelude + body
+        skip_cb_ = [fn for kind, fn in cb_code.get(tid, []) if kind == "on_skipped_callback"]
+        if skip_cb_:                                           # on_skipped_callback: called when the task raises AirflowSkipException (the exception then propagates as before)
+            inner_ = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
+            body = (f"    def _cb_run():\n{inner_}\n    return af_task_callbacks(context, _cb_run, {dag_id!r}, {tid!r}, {({**dag_params, **(t.get('params') or {})})!r}, {int(t['retries'] or 0)}, "
+                    "{'on_skipped_callback': [" + ", ".join(skip_cb_) + "]})")
         if tid in dop_tasks:
             body = "    af_depends_on_past(context)\n" + body
         body = sla_wrap(body, t, "/".join(keyparts[tid]))
@@ -3776,7 +3790,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
 
     blocks.extend(check_blocks)
     keys = [keyparts[t["task_id"]] for t in real] + ([[safe(dag_id), "run_check"]] if graph_outs else []) + cosmos_keys
-    imports = (["import itertools"] if gplan else []) + ["import dagster as dg"] + (["from dagster_community_components import on_hooks"] if any(k not in HOOK_KINDS and k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) else []) \
+    imports = (["import itertools"] if gplan else []) + ["import dagster as dg"] + (["from dagster_community_components import on_hooks"] if not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_) else []) \
         + (["from dagster_community_components import PartitionWindowSensorComponent"] if ppart and ppart.get("via") else []) + ["", "from ..runtime import *  # noqa: F401,F403"]
     mod = [f'"""Converted from Airflow DAG `{dag_id}` ({dag["file"]}) by convert_ir.py.', "", note, '"""', *imports, ""]
     if support:
@@ -4011,7 +4025,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"),
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
                  "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
-                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if any(k not in HOOK_KINDS and k != "on_execute_callback" for v_ in cb_code.values() for k, _ in v_) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
+                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if (not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_)) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
                  "cosmos": cosmos_out, "cosmos_steps": cosmos_steps, "cosmos_files": cosmos_files,
                  "isolated": {k_: {"kind": v_["kind"], "requirements": v_["requirements"], **({"python_env": v_["spec"].get("python_env"), "python": v_["spec"].get("python")} if v_["spec"] and v_["spec"]["kind"] == "external" else {}),
                                    **({"script": v_["script"][0]} if v_["script"] else {})} for k_, v_ in isolation.items()},
@@ -5930,6 +5944,46 @@ def af_guard(context, run, retries, delay):
             raise dg.RetryRequested(max_retries=retries, seconds_to_wait=delay) from e
         context.add_output_metadata({"airflow/state": "failed", "error": str(e)[:1000]})
         return Failed(f"{type(e).__name__}: {str(e)[:300]}")
+
+
+def af_task_callbacks(context, run, dag_id, task_id, params, retries, cbs):
+    """Run a task body with Airflow's task callbacks around it (graph ops, and on_skipped_callback in the asset form). `cbs` maps a callback kind to the functions to call:
+    on_execute_callback before the body; then by outcome on_success_callback, on_skipped_callback (AirflowSkipException), on_retry_callback (a failure with attempts left) or on_failure_callback (the last attempt,
+    or AirflowFailException). Each function gets the rebuilt task context (ti / task_instance with state, try_number, task_id, dag_id, run_id; dag, dag_run, run_id, ds, task, params, and `exception`
+    on a failure, retry or skip). A callback that raises is logged and does not change the task's outcome, as in Airflow. The original exception propagates to the guard / retry policy unchanged."""
+    def call(kind, state, exc=None):
+        fns = cbs.get(kind) or []
+        if not fns:
+            return
+        ctx = af_context(context, dag_id, task_id, params, {})
+        ctx["ti"].state = state
+        if exc is not None:
+            ctx["exception"] = exc
+        token = _AF_CTX.set(ctx)
+        try:
+            for fn in fns:
+                try:
+                    fn(ctx)
+                except Exception as cb_err:                    # noqa: BLE001  Airflow logs a failing callback and carries on
+                    context.log.error(f"{kind} {getattr(fn, '__name__', fn)} of {task_id} raised {type(cb_err).__name__}: {cb_err}")
+        finally:
+            _AF_CTX.reset(token)
+    call("on_execute_callback", "running")
+    try:
+        result = run()
+    except dg.RetryRequested:
+        raise
+    except AirflowSkipException as e:
+        call("on_skipped_callback", "skipped", e)
+        raise
+    except Exception as e:                                         # noqa: BLE001
+        if context.retry_number < retries and not isinstance(e, AirflowFailException):
+            call("on_retry_callback", "up_for_retry", e)
+        else:
+            call("on_failure_callback", "failed", e)
+        raise
+    call("on_success_callback", "success")
+    return result
 
 
 def af_sla_check(context, seconds, key):

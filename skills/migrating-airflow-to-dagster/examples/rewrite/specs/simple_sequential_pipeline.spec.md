@@ -30,6 +30,10 @@ none
 - connections (names): none; Variables (names): none
 - default_args: `{"retries": 3, "retry_delay": {"seconds": 300.0}}`
 
+## Cutover notes
+
+- asset-triggered schedule (Airflow `schedule=[Dataset(...)]`): in Dagster an automation condition or a sensor on the producing asset; it needs the automation-condition sensor / daemon running, and the producing DAG must be cut over with it
+
 ## Tasks
 
 ### `fetch_data` (_PythonDecoratedOperator)

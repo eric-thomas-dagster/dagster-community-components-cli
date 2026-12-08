@@ -69,6 +69,11 @@
   }
  },
  "cosmos_groups": [],
+ "custom_operators": [],
+ "cutover_notes": [
+  "asset-triggered schedule (Airflow `schedule=[Dataset(...)]`): in Dagster an automation condition or a sensor on the producing asset; it needs the automation-condition sensor / daemon running, and the producing DAG must be cut over with it"
+ ],
+ "dag_callbacks": {},
  "dag_id": "partner_ingest",
  "default_args": {
   "owner": "data-eng",
@@ -96,7 +101,27 @@
    "fetch_export"
   ]
  ],
+ "environment_to_seed": {
+  "connections": [
+   {
+    "conn_id": "partner_api",
+    "fields_read": [
+     "host",
+     "password"
+    ],
+    "read_by": [
+     "fetch_export",
+     "wait_for_export"
+    ]
+   }
+  ],
+  "how": "values are not in the IR. Dagster side: Variable `x` -> environment variable AIRFLOW_VAR_X (or a resource), Connection `c` -> AIRFLOW_CONN_C (URI or JSON; a `fs`, `generic` or `sqlite` Connection is JSON with conn_type, host, extra) or a resource built from EnvVar. Seed the same values the Airflow side has before any comparison. A task that reads the metadata database through a SQLAlchemy session (`@provide_session`, `session.query(Variable)`) must be rewritten to the environment or a resource: there is no metadata database on the Dagster side.",
+  "reads_metadata_db": [],
+  "variables": []
+ },
  "file": "partner_ingest.py",
+ "import_roots": [],
+ "local_modules": [],
  "manifest_units": [
   {
    "class": "JUDG",
@@ -188,6 +213,7 @@
   "start_date": "2024-01-01 00:00:00+00:00",
   "timezone": "UTC"
  },
+ "sla_miss_callback": false,
  "tags": [
   "ingest",
   "partner"
@@ -213,7 +239,12 @@
    "callable_args": [
     "python_callable"
    ],
+   "callback_sources": {},
    "callbacks": [],
+   "connection_fields_read": [
+    "host",
+    "password"
+   ],
    "connections": [
     "partner_api"
    ],
@@ -235,12 +266,14 @@
    "op_args": [],
    "op_kwargs": {},
    "operator": "_PythonDecoratedOperator",
+   "operator_class": null,
    "outlets": [],
    "owner": "data-eng",
    "pool": null,
    "pool_slots": 1,
    "produces_value": true,
    "queue": null,
+   "reads_metadata_db": false,
    "reads_value_from": [],
    "retries": 2,
    "retry_delay_s": 600.0,
@@ -282,7 +315,9 @@
    "callable_args": [
     "python_callable"
    ],
+   "callback_sources": {},
    "callbacks": [],
+   "connection_fields_read": [],
    "connections": [],
    "cosmos": null,
    "depends_on_past": false,
@@ -307,12 +342,14 @@
    ],
    "op_kwargs": {},
    "operator": "_PythonDecoratedOperator",
+   "operator_class": null,
    "outlets": [],
    "owner": "data-eng",
    "pool": null,
    "pool_slots": 1,
    "produces_value": true,
    "queue": null,
+   "reads_metadata_db": false,
    "reads_value_from": [
     "reshape"
    ],
@@ -345,7 +382,9 @@
    "callable_args": [
     "output_processor"
    ],
+   "callback_sources": {},
    "callbacks": [],
+   "connection_fields_read": [],
    "connections": [],
    "cosmos": null,
    "depends_on_past": false,
@@ -363,12 +402,14 @@
    "op_args": [],
    "op_kwargs": {},
    "operator": "BashOperator",
+   "operator_class": null,
    "outlets": [],
    "owner": "data-eng",
    "pool": null,
    "pool_slots": 1,
    "produces_value": true,
    "queue": null,
+   "reads_metadata_db": false,
    "reads_value_from": [],
    "retries": 2,
    "retry_delay_s": 600.0,
@@ -410,7 +451,9 @@
    "callable_args": [
     "python_callable"
    ],
+   "callback_sources": {},
    "callbacks": [],
+   "connection_fields_read": [],
    "connections": [],
    "cosmos": null,
    "depends_on_past": false,
@@ -435,12 +478,14 @@
    ],
    "op_kwargs": {},
    "operator": "_PythonDecoratedOperator",
+   "operator_class": null,
    "outlets": [],
    "owner": "data-eng",
    "pool": null,
    "pool_slots": 1,
    "produces_value": true,
    "queue": null,
+   "reads_metadata_db": false,
    "reads_value_from": [
     "fetch_export"
    ],
@@ -485,7 +530,9 @@
    "callable_args": [
     "response_check"
    ],
+   "callback_sources": {},
    "callbacks": [],
+   "connection_fields_read": [],
    "connections": [
     "partner_api"
    ],
@@ -507,12 +554,14 @@
    "op_args": [],
    "op_kwargs": {},
    "operator": "HttpSensor",
+   "operator_class": null,
    "outlets": [],
    "owner": "data-eng",
    "pool": null,
    "pool_slots": 1,
    "produces_value": true,
    "queue": null,
+   "reads_metadata_db": false,
    "reads_value_from": [],
    "retries": 2,
    "retry_delay_s": 600.0,

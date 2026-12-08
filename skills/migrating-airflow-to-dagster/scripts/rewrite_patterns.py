@@ -22,10 +22,12 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 PATTERN_DIRS = [HERE.parent / "reference" / "rewrite-patterns", HERE / "rewrite-patterns"]      # the repository layout, then a flat copy next to the script
 SKIP_SRC = re.compile(r"AirflowSkipException|skip_on_exit_code|exit\s+99|\.skip_if\(|\.run_if\(")
-ORDER = ["branching", "short_circuit", "skip", "trigger_rules", "mapped_tasks", "mapped_skip", "sensors", "depends_on_past", "cross_dag", "pools", "xcom", "task_groups", "templating_config", "venv_pipes", "timeouts_sla", "latest_only"]
+ORDER = ["branching", "short_circuit", "skip", "trigger_rules", "mapped_tasks", "mapped_skip", "sensors", "depends_on_past", "cross_dag", "pools", "xcom", "task_groups", "templating_config", "venv_pipes", "timeouts_sla", "latest_only", "callbacks", "custom_operators"]
 
 # behaviour -> (regex that recognises its line in the record, what flags it in the spec)
 BEHAVIOURS = {
+    "callbacks": re.compile(r"callback|alert|notif|hook", re.I),
+    "custom operators": re.compile(r"custom[\s_-]*operator|plugin|provide_session|metadata[\s_-]*db", re.I),
     "skip/branch": re.compile(r"skip|branch|short[\s_-]*circuit", re.I),
     "trigger rules": re.compile(r"trigger[\s_-]*rule", re.I),
     "retries": re.compile(r"retr", re.I),
@@ -107,10 +109,18 @@ def detect(spec: dict[str, Any]) -> list[str]:
             found.add("timeouts_sla")
         if "LatestOnly" in op:
             found.add("latest_only")
+        if t.get("callback_sources") or any(c.startswith("on_") for c in (t.get("callbacks") or [])):
+            found.add("callbacks")
+        if t.get("operator_class") or t.get("reads_metadata_db"):
+            found.add("custom_operators")
         if re.search(r"deferrable['\"]?\s*:\s*True", str(t.get("arguments"))):
             found.add("sensors")
     if (spec.get("schedule") or {}).get("assets"):
         found.add("cross_dag")
+    if spec.get("dag_callbacks") or spec.get("sla_miss_callback") or (spec.get("schedule") or {}).get("has_dag_callbacks"):
+        found.add("callbacks")
+    if spec.get("custom_operators"):
+        found.add("custom_operators")
     if _mapped_hint(spec):
         found.add("mapped_tasks")
     if "mapped_skip" in found:
@@ -150,6 +160,10 @@ def flagged(spec: dict[str, Any]) -> list[str]:
         out.append("timeouts/sla")
     if "latest_only" in pats:
         out.append("latest only")
+    if "callbacks" in pats:
+        out.append("callbacks")
+    if "custom_operators" in pats:
+        out.append("custom operators")
     if any(any(re.search(r"fail|retry|sla", c, re.I) for c in (t.get("callbacks") or [])) or t.get("execution_timeout_s") for t in tasks) or "trigger_rules" in pats or "sensors" in pats:
         out.append("failure semantics")
     return out
@@ -173,7 +187,7 @@ def _read(name: str, ext: str) -> str:
 ROW_FOR = {
     "branching": r"branch|join|skip", "short_circuit": r"short\s*circuit|branch|join", "skip": r"skip|sentinel", "trigger_rules": r"all_done|one_failed|all_failed|upstream_failed|failure",
     "mapped_tasks": r"mapped|dynamic", "mapped_skip": r"mapped|dynamic", "sensors": r"sensor|wait|deferred|queued|poll", "depends_on_past": r"depends_on_past", "cross_dag": r"TriggerDagRun|ExternalTask|asset trigger",
-    "pools": r"pool", "xcom": r"xcom", "task_groups": r"taskgroup", "templating_config": r"$^", "venv_pipes": r"$^", "timeouts_sla": r"$^", "latest_only": r"$^",
+    "pools": r"pool", "xcom": r"xcom", "task_groups": r"taskgroup", "templating_config": r"$^", "venv_pipes": r"$^", "timeouts_sla": r"$^", "latest_only": r"$^", "callbacks": r"$^", "custom_operators": r"$^",
 }
 SKIP_FAMILY = {"branching", "short_circuit", "skip", "mapped_tasks", "mapped_skip"}
 
