@@ -171,6 +171,7 @@ def task_fact(t: dict[str, Any], roots: list[str] | None = None) -> dict[str, An
     return {
         "callback_sources": callback_facts(t.get("callback_fns")), "operator_class": (operator_class_fact(t, roots or []) or {}).get("name"),
         "connection_fields_read": sorted(set(CONN_ATTR.findall(src_all))) if CONN_CALL.search(src_all) or "conn" in src_all else [], "reads_metadata_db": bool(SESSION_USE.search(src_all)),
+        "variables_only_via_callbacks": sorted(set(var_names(t)) - set(var_names({**t, "callback_fns": {}}))),
         "task_id": t["task_id"], "operator": t["type"], "group": t.get("group"), "upstream": sorted(t.get("upstream") or []), "downstream": sorted(t.get("downstream") or []),
         "retries": t.get("retries") or 0, "retry_delay_s": t.get("retry_delay_s"), "retry_exponential_backoff": bool(t.get("retry_exponential_backoff")), "pool": t.get("pool"), "pool_slots": t.get("pool_slots"),
         "execution_timeout_s": t.get("execution_timeout_s"), "trigger_rule": t.get("trigger_rule"), "owner": t.get("owner"), "queue": t.get("queue"),
@@ -289,6 +290,49 @@ def local_modules(dag: dict[str, Any], ir_info: dict[str, Any]) -> list[dict[str
     return out
 
 
+def libraries(dag: dict[str, Any], custom_ops: dict[str, Any], mods: list[dict[str, Any]], pkgs: dict[str, Any], files: dict[str, str] | None = None) -> list[dict[str, str]]:
+    """Third-party libraries the DAG's own code imports (callables, operator classes, callbacks, project modules) with the version installed where Airflow ran (the IR's `package_versions`). A rewrite must install the
+    SAME version: two versions of a storage library (DuckDB) write files the other cannot read."""
+    import ast
+    import sys as _sys
+    texts = []
+    for f_ in {dag.get("file"), *[(x or {}).get("file") for x in [t_.get("callable") or {} for t_ in dag["tasks"]]]} - {None}:
+        texts.append((files or {}).get(f_) or "")                      # the module-level imports of the DAG file and of the files its callables live in
+    for t in dag["tasks"]:
+        texts.append(source_text_of(t))
+    texts += [(o or {}).get("source") or "" for o in custom_ops.values()] + [m.get("source") or "" for m in mods]
+    for fns in (dag.get("callback_fns") or {}).values():
+        texts += [(f or {}).get("source") or "" for f in fns]
+    top: set[str] = set()
+    for txt in texts:
+        try:
+            tree = ast.parse(textwrap_dedent(txt))
+        except SyntaxError:
+            continue
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                top |= {a.name.split(".")[0] for a in n.names}
+            elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+                top.add(n.module.split(".")[0])
+    std = set(getattr(_sys, "stdlib_module_names", ()))
+    mod_dists = (pkgs or {}).get("module_dists") or {}
+    versions = (pkgs or {}).get("packages") or {}
+    out = []
+    for m in sorted(top - std):
+        if m in ("airflow", "__future__") or m not in mod_dists:
+            continue
+        d = mod_dists[m]
+        if d.lower().startswith("apache-airflow") or d not in versions:
+            continue
+        out.append({"module": m, "distribution": d, "version": versions[d]})
+    return out
+
+
+def textwrap_dedent(s: str) -> str:
+    import textwrap
+    return textwrap.dedent(s)
+
+
 def environment_to_seed(tasks: list[dict[str, Any]], dag: dict[str, Any]) -> dict[str, Any]:
     """What the DAG reads from Airflow's configuration store, by NAME (no value is known to the IR): Variables (and the tasks reading them), Connections (the tasks, and the Connection fields their code reads),
     and which tasks read the metadata database directly (`session.query(Variable)`, `@provide_session`), which no environment variable reaches."""
@@ -301,7 +345,11 @@ def environment_to_seed(tasks: list[dict[str, Any]], dag: dict[str, Any]) -> dic
             e = conns.setdefault(c, {"tasks": [], "fields_read": set()})
             e["tasks"].append(t["task_id"])
             e["fields_read"] |= set(t["connection_fields_read"])
-    return {"variables": [{"name": k, "read_by": sorted(set(v))} for k, v in sorted(variables.items())],
+    via_cb = {}
+    for t in tasks:
+        for v in t.get("variables_only_via_callbacks") or []:
+            via_cb.setdefault(v, []).append(t["task_id"])
+    return {"variables": [{"name": k, "read_by": sorted(set(v)), "only_through_a_callback": sorted(set(via_cb.get(k, [])))} for k, v in sorted(variables.items())],
             "connections": [{"conn_id": k, "read_by": sorted(set(v["tasks"])), "fields_read": sorted(v["fields_read"])} for k, v in sorted(conns.items())],
             "reads_metadata_db": sorted(t["task_id"] for t in tasks if t["reads_metadata_db"]),
             "how": "values are not in the IR. Dagster side: Variable `x` -> environment variable AIRFLOW_VAR_X (or a resource), Connection `c` -> AIRFLOW_CONN_C (URI or JSON; a `fs`, `generic` or `sqlite` Connection is JSON "
@@ -352,6 +400,7 @@ def build(dag: dict[str, Any], report: dict[str, Any] | None, manifest: dict[str
         "dag_callbacks": dag_cbs, "sla_miss_callback": bool(dag.get("sla_miss_callback")),
         "custom_operators": [custom_ops[k] for k in sorted(custom_ops)], "local_modules": local_modules(dag, ir_info),
         "import_roots": sorted({x for x in [o["import_root"] for o in custom_ops.values()] + [m["import_root"] for m in local_modules(dag, ir_info)] if x}),
+        "libraries": libraries(dag, custom_ops, local_modules(dag, ir_info), ir_info.get("package_versions") or {}, ir_info.get("source_files") or {}),
         "environment_to_seed": environment_to_seed(tasks, dag), "cutover_notes": cutover_notes(dag, tasks, dag_cbs),
         "edges": sorted([u, t["task_id"]] for t in tasks for u in t["upstream"]),
         "value_flow": sorted([s, t["task_id"]] for t in tasks for s in t["reads_value_from"]),
@@ -415,10 +464,14 @@ def render_md(s: dict[str, Any]) -> str:
             ex += [f"### `{m['module']}` (`{m['file']}`, {m['lines']} lines{', imports Airflow' if m['imports_airflow'] else ', plain Python'}{', first 160 lines shown' if m['truncated'] else ''})", "", "```python", m["source"].rstrip(), "```", ""]
     elif s.get("import_roots"):
         ex += ["## Import roots", "", "- " + ", ".join(f"`{r}`" for r in s["import_roots"]) + " must be on the Python path (Airflow adds `dags/` and `plugins/`)", ""]
+    if s.get("libraries"):
+        ex += ["## Libraries the code imports (install these versions: the ones Airflow ran)", "",
+               "- " + ", ".join(f"`{x['distribution']}=={x['version']}`" for x in s["libraries"]),
+               "- pin the same version on the Dagster side: a storage library such as DuckDB writes files that another version may not read, so output comparison and a shared warehouse depend on it", ""]
     ev = s.get("environment_to_seed") or {}
     if ev.get("variables") or ev.get("connections") or ev.get("reads_metadata_db"):
         ex += ["## Variables and Connections to seed (names only; the values are not in the IR)", ""]
-        ex += [f"- Variable `{v['name']}` (read by {', '.join(v['read_by'])})" for v in ev["variables"]]
+        ex += [f"- Variable `{v['name']}` (read by {', '.join(v['read_by'])}" + (f"; of these only inside a callback, so only when it fires: {', '.join(v['only_through_a_callback'])}" if v.get("only_through_a_callback") else "") + ")" for v in ev["variables"]]
         ex += [f"- Connection `{c['conn_id']}` (read by {', '.join(c['read_by'])}; fields read: {', '.join(c['fields_read']) or 'not seen in the source'})" for c in ev["connections"]]
         if ev.get("reads_metadata_db"):
             ex.append(f"- reads Airflow's METADATA DATABASE directly (session / `@provide_session`): {', '.join(ev['reads_metadata_db'])}")
@@ -426,6 +479,7 @@ def render_md(s: dict[str, Any]) -> str:
     if s.get("cutover_notes"):
         ex += ["## Cutover notes", ""] + [f"- {n}" for n in s["cutover_notes"]] + [""]
     L += ex + ["## Tasks", ""]
+    seen_cb: dict[str, str] = {}
     for t in s["tasks"]:
         L += [f"### `{t['task_id']}` ({t['operator']})", "",
               f"- upstream: {', '.join(t['upstream']) or 'none'}; trigger rule `{t['trigger_rule']}`; group {t['group']}; owner {t['owner']}",
@@ -446,9 +500,15 @@ def render_md(s: dict[str, Any]) -> str:
             L.append("- reads Airflow's metadata database (session / `@provide_session`)")
         for k, fns in (t.get("callback_sources") or {}).items():
             for f in fns:
-                L += [f"- {k} -> `{f['name']}` (a list is a list: every function is called):", "", "```python", (f["notifier"]["class_source"] if f.get("notifier") else f["source"]).rstrip(), "```"]
+                body_ = (f["notifier"]["class_source"] if f.get("notifier") else f["source"]).rstrip()
+                if body_ in seen_cb:                                       # the same function on several tasks (default_args): its source is printed once
+                    L.append(f"- {k} -> `{f['name']}` (same function and source as on task `{seen_cb[body_]}`)")
+                    continue
+                seen_cb[body_] = t["task_id"]
+                L += [f"- {k} -> `{f['name']}` (a list is a list: every function is called):", "", "```python", body_, "```"]
         if t["arguments"]:
-            L.append(f"- resolved arguments: `{json.dumps(t['arguments'], sort_keys=True, default=str)[:1200]}`")
+            args_ = json.dumps(t["arguments"], sort_keys=True, default=str)       # a long SQL text is an argument: cut only far out, and say so
+            L.append(f"- resolved arguments: `{args_[:8000]}`" + (f" ... (TRUNCATED: {len(args_)} characters; the rest is in the .spec.json)" if len(args_) > 8000 else ""))
         if t["callable_args"]:
             L.append(f"- arguments that hold a function: {', '.join(t['callable_args'])}")
         for k, v in t["callable_arg_sources"].items():
@@ -498,7 +558,7 @@ def main(argv: list[str] | None = None) -> int:
     for d in sorted(ir["dags"], key=lambda d: d["dag_id"]):
         if a.dag and d["dag_id"] not in a.dag:
             continue
-        spec = build(d, report, manifest, parity, ir.get("airflow_version"), {"source_roots": ir.get("source_roots"), "source_files": ir.get("source_files")})
+        spec = build(d, report, manifest, parity, ir.get("airflow_version"), {"source_roots": ir.get("source_roots"), "source_files": ir.get("source_files"), "package_versions": ir.get("package_versions")})
         (a.out_dir / f"{d['dag_id']}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True, default=str) + "\n")
         (a.out_dir / f"{d['dag_id']}.spec.md").write_text(render_md(spec))
         n += 1

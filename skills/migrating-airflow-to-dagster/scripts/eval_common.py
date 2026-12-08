@@ -87,7 +87,9 @@ def make_spec(work: Path, row: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """The facts-only spec for one DAG with NO converter data and NO Airflow baseline (what a cold worker may see)."""
     import dag_spec
     d, ver = ir_dag(work, row)
-    spec = dag_spec.build(d, None, None, None, ver)
+    ir = json.loads((work / "irs" / f"{row['repo']}.{row['airflow']}.json").read_text())
+    info = {k: ir.get(k) for k in ("source_roots", "source_files", "package_versions")}          # project modules, import roots and the library versions Airflow ran (an older IR has none: the spec then omits them)
+    spec = dag_spec.build(d, None, None, None, ver, info)
     text = scrub(json.dumps(spec, sort_keys=True, default=str), work)
     return json.loads(text), scrub(dag_spec.render_md(spec), work)
 

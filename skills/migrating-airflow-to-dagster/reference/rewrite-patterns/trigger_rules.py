@@ -94,4 +94,30 @@ def all_done_tail(may_skip: str, plain_upstream: str) -> str:
     return tail_op([passthru(may_skip), passthru(plain_upstream)])      # one pass-through per upstream; every upstream skipped: the tail is skipped
 
 
-defs = dg.Definitions(assets=[cleanup_after, risky, may_skip, plain_upstream, all_done_tail], jobs=[failure_handler], sensors=[on_failure])
+# --- an all_done / none_failed TAIL BELOW A TASK THAT FAILS: absorb the failure in the failing upstream ----------------------------------------------------------------------------------------------
+# A step below a FAILED step never runs in the same run. What keeps the tail running (the converter's graph form does the same with `airflow/state`): the failing upstream catches its own failure AFTER its retries are used up
+# and returns an output that records the Airflow state `failed` as metadata; the tail is an ordinary asset below it. Declare the trade-off: the Dagster step SUCCEEDS (the asset shows as materialized, the run as success),
+# and a failure hook does not fire for it, so the task's on_failure_callback effect is written here. Retries: raise while attempts are left, absorb on the last one.
+ABSORB = {"fail": True}
+ALERTS: list = []
+
+
+@dg.asset(retry_policy=dg.RetryPolicy(max_retries=1))
+def risky_absorbed(context: dg.AssetExecutionContext) -> dg.Output:
+    try:
+        if ABSORB["fail"]:
+            raise ValueError("this task fails")
+        return dg.Output("done", metadata={"airflow/state": "success"})
+    except Exception as e:                                              # noqa: BLE001
+        if context.retry_number < 1:                                    # attempts left: let the retry policy retry it, as Airflow does
+            raise
+        ALERTS.append(str(e))                                           # the on_failure_callback's effect, written here (a failure hook would not fire: the step succeeds)
+        return dg.Output(None, metadata={"airflow/state": "failed", "error": str(e)})
+
+
+@dg.asset
+def absorbed_tail(risky_absorbed) -> str:                                # all_done: runs whether the upstream failed (None) or succeeded
+    return "ran after a failed upstream" if risky_absorbed is None else "ran after a successful upstream"
+
+
+defs = dg.Definitions(assets=[cleanup_after, risky, may_skip, plain_upstream, all_done_tail, risky_absorbed, absorbed_tail], jobs=[failure_handler], sensors=[on_failure])

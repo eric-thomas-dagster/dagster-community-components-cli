@@ -19,7 +19,7 @@ cfg = json.loads(Path(sys.argv[1]).read_text())
 sys.path.insert(0, str(Path(__file__).parent))
 from sandbox import Sandbox  # noqa: E402
 
-sb = Sandbox(Path(cfg["sandbox"]["root"]), cfg["sandbox"].get("connections"), cfg["sandbox"].get("variables"), cfg["sandbox"].get("sleep_cap"), seed=cfg["sandbox"].get("seed"), http_shapes=cfg["sandbox"].get("http_shapes"), plugins=cfg["sandbox"].get("plugins"), moto_server=cfg["sandbox"].get("moto_server"), s3_buckets=cfg["sandbox"].get("s3_buckets"), trace=cfg["sandbox"].get("trace")).install()
+sb = Sandbox(Path(cfg["sandbox"]["root"]), cfg["sandbox"].get("connections"), cfg["sandbox"].get("variables"), cfg["sandbox"].get("sleep_cap"), seed=cfg["sandbox"].get("seed"), http_shapes=cfg["sandbox"].get("http_shapes"), plugins=cfg["sandbox"].get("plugins"), moto_server=cfg["sandbox"].get("moto_server"), s3_buckets=cfg["sandbox"].get("s3_buckets"), trace=cfg["sandbox"].get("trace"), environment=cfg["sandbox"].get("environment")).install()
 repo = cfg["repo_root"]
 sys.path.insert(0, repo)
 for extra in cfg.get("pythonpath", []) + cfg["sandbox"].get("pythonpath", []):
@@ -60,6 +60,7 @@ AF2 = airflow.__version__.startswith("2.")
 try:
     from airflow.utils.db import initdb
     initdb()
+    sb.apply_environment_to_airflow_db()
     if AF2:
         from airflow.models.dagbag import DagBag
     else:

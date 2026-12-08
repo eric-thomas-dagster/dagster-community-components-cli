@@ -255,7 +255,7 @@ def advice_trigger_rules(spec: dict[str, Any], header: str) -> list[str]:
     if not lost:
         return []
     return [f"the decision record declares a lost dependency or ordering ({', '.join(lost)}) and the DAG has tasks with a trigger rule other than all_success: {', '.join(gated[:6])}. "
-            "reference/rewrite-patterns/trigger_rules.py `all_done_tail` keeps the edges (a graph_asset join over every upstream, run whatever the upstream states); try it before declaring the ordering not preserved"]
+            "reference/rewrite-patterns/trigger_rules.py: for an upstream that SKIPS, `all_done_tail` keeps the edges (a graph_asset join over every upstream); for an upstream that FAILS, `risky_absorbed` / `absorbed_tail` keeps the tail running (the failure is absorbed after the retries, its state kept as `airflow/state` metadata). Try the one that fits before declaring the ordering not preserved"]
 
 
 def advice_calls(dims: dict[str, Any]) -> list[str]:

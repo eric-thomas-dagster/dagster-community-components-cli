@@ -41,7 +41,7 @@ def run_rewrite(project: Path, spec: dict[str, Any], dag_id: str, source: Path |
     project = Path(project).resolve()
     root = Path(tempfile.mkdtemp(prefix="compare_sandbox_"))
     seed = {str(f.relative_to(source)): str(f) for f in sorted(Path(source).rglob("*")) if f.is_file()} if source and Path(source).exists() else {}
-    profile = kit_profile(HERE)
+    profile = kit_profile(Path(os.environ.get("EVAL_KIT_TOOLS") or HERE))      # a worker's kit: its own tools/; the harness (eval_gates.py) points EVAL_KIT_TOOLS at the kit's tools/ so the gate runs with the DAG's profile too
     cfg = {"kind": "rewrite", "dag_id": dag_id, "repo_root": None, "profile": profile, "sandbox": sandbox_cfg(root, spec, None, seed, profile=profile), "out": str(root / "result.json"), "timeout_s": timeout, "rewrite": {"project": str(project), "module": None}}
     (root / "config.json").write_text(json.dumps(cfg))
     venv_py = project / ".venv" / "bin" / "python"

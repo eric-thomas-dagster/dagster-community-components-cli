@@ -2254,7 +2254,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     catchup_note = ""
     ext_trigs: list[str] = []
 
-    dop_tasks: set[str] = set()                               # tasks whose asset step starts with the depends_on_past guard (the library's verified check)
+    dop_tasks: dict[str, str] = {}                               # tasks whose asset step starts with the depends_on_past guard (the library's verified check)
 
     def soften(msg: str, tid: str = "") -> None:
         """A setting that cannot be mapped: a degraded caveat (the DAG converts without it) unless --caveats off, which defers the DAG."""
@@ -2489,17 +2489,24 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 and t["trigger_rule"] not in PLAIN_RULES:
             reasons.append(f"{tid}: trigger_rule {t['trigger_rule']}")
         # every behavior-affecting task setting is mapped or defers the DAG: none is silently ignored
-        for flag, why in (("depends_on_past", "depends_on_past (a run waiting for the previous run's task) is not enforced"),
-                          ("wait_for_downstream", "wait_for_downstream is not enforced")):
-            if t.get(flag):
-                if flag == "depends_on_past" and DOP_GUARD and not mplan and not ppart and ty in PY_TASKS | BASH | BASH_DEC | PROV_STEPS | S3_OPS | SNOWFLAKE_OPS:
-                    dop_tasks.add(tid)            # asset form: the library's step-event guard runs first in the step
-                    soften(f"{tid}: depends_on_past is checked by failing the step when the previous run of the task failed (Airflow waits instead); a first run, or a run after a success, goes ahead", tid)
-                elif flag == "depends_on_past" and ty in ELIDED:
-                    pass                          # an EmptyOperator runs nothing that could fail: the wait on its previous instance has nothing to guard (stated in the notes at the end of the DAG)
-                    elided_dop.append(tid)
-                else:
-                    soften(f"{tid}: {why}", tid)
+        if t.get("depends_on_past") or t.get("wait_for_downstream"):
+            # depends_on_past / wait_for_downstream: Airflow WAITS until the previous run's instance of the task (and, for wait_for_downstream, of its direct downstream tasks) succeeded or was skipped. Dagster has no waiting
+            # dependency on the previous run, so the step FAILS when that earlier step failed (a first run, or a run after a success, goes ahead). Asset form: the library's guard on the asset's own history;
+            # graph form: the same check on the step's own STEP_FAILURE / STEP_SUCCESS events. A mapped task and a partitioned asset have no such step history that maps to Airflow's "previous run".
+            graph_ = bool(mplan and mplan["mode"] == "graph") and not t.get("is_mapped")
+            asset_ = not mplan and not ppart
+            kinds_ok = ty in PY_TASKS | BASH | BASH_DEC | PROV_STEPS | S3_OPS | SNOWFLAKE_OPS | BRANCH | SHORT | SENSOR_CALL
+            wfd = bool(t.get("wait_for_downstream"))
+            if ty in ELIDED and not wfd:
+                elided_dop.append(tid)            # an EmptyOperator runs nothing that could fail: the wait on its previous instance has nothing to guard (stated in the notes at the end of the DAG)
+            elif DOP_GUARD and kinds_ok and (asset_ or graph_):
+                dop_tasks[tid] = "graph" if graph_ else "asset"
+                what_ = "depends_on_past" + (" and wait_for_downstream" if wfd else "")
+                soften(f"{tid}: {what_} is checked by failing the step when the previous run's step failed" + (" or when a direct downstream task's step failed" if wfd else "") + " (Airflow waits instead); a first run, or a run after a success, goes ahead", tid)
+            else:
+                alt = ("a partitioned asset: check that the previous partition is among `instance.get_materialized_partitions(asset_key)` at the start of the step (reference/rewrite-patterns/depends_on_past.py, the guarded_partition variant)" if ppart else
+                       "a mapped task has no step of its own per previous run: order the runs with a run queue / `dagster/concurrency_key` tag or a sensor that launches the next run after the previous succeeded")
+                soften(f"{tid}: depends_on_past{' / wait_for_downstream' if wfd else ''} is NOT enforced here (no previous-run check exists for this form). Dagster equivalent: {alt}", tid)
         if t.get("max_active_tis_per_dagrun"):
             if _pos(t["max_active_tis_per_dagrun"]) is not None:
                 per_run_limits[tid] = _pos(t["max_active_tis_per_dagrun"])        # an in-run tag limit in the job's multiprocess executor (see the job)
@@ -2521,12 +2528,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         cbs = [c for c in (t.get("callbacks") or []) if not (t["is_mapped"] and c in ("pre_execute", "post_execute")) and not (runif_ and c == "pre_execute")]   # a mapped wrapper overrides them; mapping already defers
         cb_ok = ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback", "on_execute_callback", "pre_execute", "post_execute")       # converted: @on_hooks (asset form) or af_task_callbacks (graph ops, and on_skipped in the asset form) for the state callbacks, a call at the start of the step for on_execute, pre_execute / post_execute around the task body
         unsupported = [c for c in cbs if c not in cb_ok or not (t.get("callback_fns") or {}).get(c)]
-        in_graph = bool(cbs and (mplan and mplan["mode"] == "graph") and any(c in ("pre_execute", "post_execute") for c in cbs))      # pre_execute / post_execute are built for the asset form only; the state callbacks run in graph ops too
-        if unsupported or in_graph:
-            what_ = [c for c in cbs if c in ("pre_execute", "post_execute")] if in_graph and not unsupported else unsupported
-            soften(f"{tid}: task callbacks or hooks {what_} were not converted (a pre_execute / post_execute that is a method override of a custom operator class is not copied, and pre_execute / post_execute need the asset form)", tid)
-            if CAVEATS != "off" and in_graph:
-                t["callback_fns"] = {k_: v_ for k_, v_ in (t.get("callback_fns") or {}).items() if k_ not in ("pre_execute", "post_execute")}
+        if unsupported:
+            soften(f"{tid}: task callbacks or hooks {unsupported} were not converted (a pre_execute / post_execute that is a method override of a custom operator class is not copied)", tid)
         if t.get("execution_timeout_s") and ty not in BASH | BASH_DEC | PY_TASKS | BRANCH | SHORT:
             soften(f"{tid}: execution_timeout on a non-shell task is not enforced (only Python tasks, bash tasks and the container and pod operators enforce it)", tid)
         if len(t["outlets"]) > 1:
@@ -3180,12 +3183,11 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             if cb_code.get(tid) and not t.get("_caveat"):               # task callbacks in a graph op: the body runs inside af_task_callbacks (on_execute before; on_success / on_failure / on_retry / on_skipped by outcome)
                 kinds_ = {}
                 for k_, fn_ in cb_code[tid]:
-                    if k_ not in HOOK_KINDS:
-                        kinds_.setdefault(k_, []).append(fn_)
+                    kinds_.setdefault(k_, []).append(fn_)       # pre_execute / post_execute too: af_task_callbacks runs them in Airflow's order (pre_execute, on_execute_callback, body, post_execute)
                 if kinds_:
                     inner_cb = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
                     body = ("    def _cb_run():\n" + inner_cb + f"\n    return af_task_callbacks(context, _cb_run, {dag_id!r}, {tid!r}, {({**dag_params, **(t.get('params') or {})})!r}, {int(t['retries'] or 0)}, "
-                            "{" + ", ".join(f"{k_!r}: [{', '.join(v_)}]" for k_, v_ in kinds_.items()) + "})")
+                            "{" + ", ".join(f"{k_!r}: [{', '.join(v_)}]" for k_, v_ in kinds_.items()) + "}" + (", bash=True" if ty in BASH | BASH_DEC else "") + ")")
             prefix = "    if isinstance(item, Skipped):                               # a `.map()` function raised AirflowSkipException for this item: its mapped instance is skipped\n        return af_skip(context, False)\n" if m else ""
             if params:                                                  # skip semantics: branch choices, short-circuits and trigger rules
                 names = list(params.values())
@@ -3194,6 +3196,9 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 sc_arg = f", sc={sc_flags!r}" if any(f is not None for f in sc_flags) else ""
                 prefix += (f"    skip = af_gate(context, {t['trigger_rule']!r}, [{', '.join(names)}], {tid!r}{setup_arg}{sc_arg})\n    if skip is not None:\n        return skip\n"
                           f"    {', '.join(names)} = {', '.join(f'af_data({n})' for n in names)}\n")
+            if dop_tasks.get(tid) == "graph":                           # depends_on_past / wait_for_downstream: a dependency check (no callback fires when it blocks), after the upstream gating
+                dn_ = [safe(dag_id) + "__" + safe(d_) for d_ in t.get("downstream", []) if t.get("wait_for_downstream") and d_ in tasks and tasks[d_]["type"] not in ELIDED]
+                prefix += f"    af_depends_on_past(context, graph=True{', downstream=' + repr(dn_) if dn_ else ''})\n"
             skips = ((ty in PY_TASKS | BASH_DEC | BRANCH | SHORT | SENSOR_CALL or is_custom(t)) and resolved.get(tid, ("", [], {}))[2].get("skips")) or bash_skips(t)
             if skips and not fail_aware:
                 inner_lines = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
@@ -3737,8 +3742,9 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             inner_ = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
             body = (f"    def _cb_run():\n{inner_}\n    return af_task_callbacks(context, _cb_run, {dag_id!r}, {tid!r}, {({**dag_params, **(t.get('params') or {})})!r}, {int(t['retries'] or 0)}, "
                     "{'on_skipped_callback': [" + ", ".join(skip_cb_) + "]})")
-        if tid in dop_tasks:
-            body = "    af_depends_on_past(context)\n" + body
+        if dop_tasks.get(tid) == "asset":
+            dn_ = [tuple(keyparts[d_]) for d_ in t.get("downstream", []) if t.get("wait_for_downstream") and d_ in keyparts and tasks[d_]["type"] not in ELIDED]
+            body = f"    af_depends_on_past(context{', downstream=' + repr(dn_) if dn_ else ''})\n" + body
         body = sla_wrap(body, t, "/".join(keyparts[tid]))
         if tid in shared_outlets and not (pplan or ppart):
             inner_ = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
@@ -5946,7 +5952,7 @@ def af_guard(context, run, retries, delay):
         return Failed(f"{type(e).__name__}: {str(e)[:300]}")
 
 
-def af_task_callbacks(context, run, dag_id, task_id, params, retries, cbs):
+def af_task_callbacks(context, run, dag_id, task_id, params, retries, cbs, bash=False):
     """Run a task body with Airflow's task callbacks around it (graph ops, and on_skipped_callback in the asset form). `cbs` maps a callback kind to the functions to call:
     on_execute_callback before the body; then by outcome on_success_callback, on_skipped_callback (AirflowSkipException), on_retry_callback (a failure with attempts left) or on_failure_callback (the last attempt,
     or AirflowFailException). Each function gets the rebuilt task context (ti / task_instance with state, try_number, task_id, dag_id, run_id; dag, dag_run, run_id, ds, task, params, and `exception`
@@ -5968,9 +5974,20 @@ def af_task_callbacks(context, run, dag_id, task_id, params, retries, cbs):
                     context.log.error(f"{kind} {getattr(fn, '__name__', fn)} of {task_id} raised {type(cb_err).__name__}: {cb_err}")
         finally:
             _AF_CTX.reset(token)
-    call("on_execute_callback", "running")
+    def hooks(kind, *res):
+        """pre_execute(context) / post_execute(context, result): an exception fails the task (and reaches the failure or retry callback), as in Airflow."""
+        fns = cbs.get(kind) or []
+        if not fns:
+            return
+        ctx = af_context(context, dag_id, task_id, params, {})
+        ctx["ti"].state = "running"
+        for fn in fns:
+            af_hook(ctx, fn, kind, *res)
     try:
+        hooks("pre_execute")                                       # Airflow order: pre_execute, on_execute_callback, execute, post_execute, then the outcome callback
+        call("on_execute_callback", "running")
         result = run()
+        hooks("post_execute", (result if result is not None else "") if bash else result)
     except dg.RetryRequested:
         raise
     except AirflowSkipException as e:
@@ -6916,10 +6933,44 @@ def af_hook(ctx, fn, kind, *result):
         ctx["outlet_events"].flush()
 
 
-def af_depends_on_past(context):
-    """depends_on_past=True: Airflow waits for the previous run's instance of this task; here the step fails when its previous run failed (waits become fails)."""
-    if previous_run_failed(context):
+def af_failed_steps(context, names):
+    """The step names (own step: ``""``; others are siblings of it: an op of the same graph, or an asset step given as its key path) that failed in their latest run: a STEP_FAILURE newer than the last STEP_SUCCESS, or a materialization with airflow/state failed or upstream_failed (a graph op that failed is a successful step with that state)."""
+    ctx = getattr(context, "op_execution_context", context)
+    own = ctx.get_step_execution_context().step.key
+    prefix = own.rsplit(".", 1)[0] + "." if "." in own else ""
+    keys = {n: (own if n == "" else prefix + ("__".join(n) if isinstance(n, (list, tuple)) else n)) for n in names}
+
+    def last(event_type):
+        out = {}
+        for r in ctx.instance.get_event_records(dg.EventRecordsFilter(event_type=event_type), limit=1000, ascending=False):
+            out.setdefault(r.event_log_entry.step_key, r)
+        return out
+    fails, oks, mats = last(dg.DagsterEventType.STEP_FAILURE), last(dg.DagsterEventType.STEP_SUCCESS), last(dg.DagsterEventType.ASSET_MATERIALIZATION)
+
+    def failed(k):
+        """a graph op that failed is a SUCCESSFUL step whose materialization says airflow/state failed or upstream_failed (the failure-aware rejoin); a plain failed step is a STEP_FAILURE newer than its last success."""
+        if k in fails and fails[k].storage_id > (oks[k].storage_id if k in oks else 0):
+            return True
+        if k in mats:
+            m = mats[k].asset_materialization
+            st = (m.metadata.get("airflow/state") if m else None)
+            return getattr(st, "value", st) in ("failed", "upstream_failed")
+        return False
+    return [("this task" if n == "" else (n if isinstance(n, str) else "/".join(n))) for n, k in keys.items() if failed(k)]
+
+
+def af_depends_on_past(context, downstream=(), graph=False):
+    """depends_on_past=True (and wait_for_downstream=True: the direct downstream tasks too): Airflow WAITS until the previous run's instance succeeded or was skipped; here the step FAILS when that earlier step
+    failed (waits become fails). A first run, or a run after a success, goes ahead."""
+    if graph:
+        if af_failed_steps(context, [""]):
+            raise dg.Failure(description="depends_on_past: the previous run of this task did not succeed")
+    elif previous_run_failed(context):
         raise dg.Failure(description="depends_on_past: the previous run of this task did not succeed")
+    if downstream:
+        blocked = af_failed_steps(context, list(downstream))
+        if blocked:
+            raise dg.Failure(description=f"wait_for_downstream: the previous run's downstream task(s) {', '.join(blocked)} did not succeed")
 '''
 
 

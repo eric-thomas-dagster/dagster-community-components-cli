@@ -45,6 +45,32 @@ def safe(n: str) -> str:
     return f"_{s}" if s[:1].isdigit() else s
 
 
+PIN_PROBE = "import sys,json\nfrom importlib import metadata as m\nout={}\nfor n in sys.argv[1:]:\n    try: out[n]=m.version(n)\n    except Exception: out[n]=None\nprint(json.dumps(out))"
+
+
+def read_pins(req_file: Path) -> dict[str, str]:
+    """{distribution: version} for the `name==version` lines of converted_requirements.txt."""
+    pins: dict[str, str] = {}
+    if req_file.exists():
+        for ln in req_file.read_text().splitlines():
+            m = re.match(r"^\s*([A-Za-z0-9_.\-]+)\s*==\s*([^\s;#]+)", ln)
+            if m:
+                pins[m.group(1)] = m.group(2)
+    return pins
+
+
+def pin_mismatches(pins: dict[str, str], python: str) -> list[str]:
+    """pins that the interpreter has at another version (or lacks): a parity run on two library versions (two DuckDB storage formats) compares nothing."""
+    if not pins:
+        return []
+    try:
+        r = subprocess.run([python, "-c", PIN_PROBE, *pins], capture_output=True, text=True, timeout=120)
+        have = json.loads(r.stdout.strip().splitlines()[-1])
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return []
+    return [f"{n}=={v} pinned, {have.get(n) or 'not installed'} found" for n, v in pins.items() if have.get(n) != v]
+
+
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
@@ -70,6 +96,11 @@ def main() -> int:
     print("to run:", {k: len(v) for k, v in plan.items() if v} or "nothing (every DAG's generated code is unchanged since its last run)")
     if "--select" in flags:
         return 0
+    for r in cfg["repos"]:                                                             # both sides must run the library versions converted_requirements.txt pins (the Airflow side's)
+        pins = read_pins(Path(r["converted_src"]) / pkg / "converted_requirements.txt")
+        for side, py in (("Dagster", cfg["dagster_python"]), ("Airflow", r["airflow_python"])):
+            for ln in pin_mismatches(pins, py):
+                print(f"WARNING: {r['name']}: the {side} interpreter differs from converted_requirements.txt: {ln}. Install one version on both sides, or table comparisons (DuckDB files of two storage formats) will not be possible.")
     new = Path(tempfile.mkdtemp(prefix="parity_new_"))
     for r in cfg["repos"]:
         todo = plan[r["name"]]

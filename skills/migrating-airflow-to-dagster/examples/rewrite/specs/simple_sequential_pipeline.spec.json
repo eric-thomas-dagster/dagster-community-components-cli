@@ -80,6 +80,7 @@
  },
  "file": "simple_sequential.py",
  "import_roots": [],
+ "libraries": [],
  "local_modules": [],
  "manifest_units": [
   {
@@ -245,6 +246,7 @@
    "trigger_rule": "all_success",
    "upstream": [],
    "variables": [],
+   "variables_only_via_callbacks": [],
    "wait_for_downstream": false
   },
   {
@@ -323,6 +325,7 @@
     "fetch_data"
    ],
    "variables": [],
+   "variables_only_via_callbacks": [],
    "wait_for_downstream": false
   },
   {
@@ -399,6 +402,7 @@
     "process_data"
    ],
    "variables": [],
+   "variables_only_via_callbacks": [],
    "wait_for_downstream": false
   }
  ],

@@ -121,6 +121,7 @@
  },
  "file": "partner_ingest.py",
  "import_roots": [],
+ "libraries": [],
  "local_modules": [],
  "manifest_units": [
   {
@@ -286,6 +287,7 @@
     "wait_for_export"
    ],
    "variables": [],
+   "variables_only_via_callbacks": [],
    "wait_for_downstream": false
   },
   {
@@ -364,6 +366,7 @@
     "reshape"
    ],
    "variables": [],
+   "variables_only_via_callbacks": [],
    "wait_for_downstream": false
   },
   {
@@ -422,6 +425,7 @@
     "publish"
    ],
    "variables": [],
+   "variables_only_via_callbacks": [],
    "wait_for_downstream": false
   },
   {
@@ -500,6 +504,7 @@
     "fetch_export"
    ],
    "variables": [],
+   "variables_only_via_callbacks": [],
    "wait_for_downstream": false
   },
   {
@@ -580,6 +585,7 @@
    "trigger_rule": "all_success",
    "upstream": [],
    "variables": [],
+   "variables_only_via_callbacks": [],
    "wait_for_downstream": false
   }
  ],

@@ -160,12 +160,12 @@ FEEDBACK_A = """## Behaviour feedback: run it, read it, iterate
 """ + "```\ncd out/{project} && .venv/bin/python ../../tools/compare_behavior.py --project . --spec ../../spec.json --source ../../source\n```\n\nAirflow is not needed: the original DAG was run in real Airflow when this kit was built; its results are in `tools/baseline/`. The tool runs your project in the sandbox, then prints each dimension (outcome, each\ntask's state, values, files, SQLite rows, HTTP requests, mails, S3 objects, failure behaviour, schedule, retries, pools, dependencies, job) as `match`, `DIFFERENT` or `not compared`, and for DIFFERENT\nexactly what differs. **Iterate until every DIFFERENT dimension is fixed or explicitly justified** (a `not preserved: <why>` line in the decision record and a sentence in `WORKER_REPORT.md`). If the\ntool says Airflow itself failed in the sandbox (a missing package, no network), that is not yours to fix: a rewrite that fails the same way is correct. Each run of the tool after a change is an attempt.\nAfter you finish, the harness measures the same thing and the result is what counts.\n\n"
 
 
-KIT_PROFILE_KEYS = ("retry_cap", "http_shapes", "s3_buckets", "run_conf", "sqlite_conns")
+KIT_PROFILE_KEYS = ("retry_cap", "http_shapes", "s3_buckets", "run_conf", "sqlite_conns", "environment")
 TOOLS_TOP = ("accept_rewrite.py", "gen_tests.py", "status.py", "rewrite_patterns.py", "rewrite_project.py")
-TOOLS_PARITY = ("sandbox.py", "run_dagster.py", "run_in_sandbox.py", "behavior_compare.py", "harness_cfg.py", "compare_behavior.py", "call_trace.py", "trace_compare.py")
+TOOLS_PARITY = ("environment.py", "sandbox.py", "run_dagster.py", "run_in_sandbox.py", "behavior_compare.py", "harness_cfg.py", "compare_behavior.py", "call_trace.py", "trace_compare.py")
 
 
-def bake_baseline(a: argparse.Namespace, work: Path, manifest: dict[str, Any], row: dict[str, Any], name: str, spec: dict[str, Any], dest: Path) -> str:
+def bake_baseline(a: argparse.Namespace, work: Path, manifest: dict[str, Any], row: dict[str, Any], name: str, spec: dict[str, Any], dest: Path, profile: dict[str, Any] | None = None) -> str:
     """Put the ORIGINAL DAG's Airflow results (airflow1.json, airflow2.json: this DAG only) into tools/baseline/, scrubbed of this machine's paths. Returns how it was obtained."""
     src_dir = None
     if getattr(a, "baseline_dir", None):
@@ -182,7 +182,7 @@ def bake_baseline(a: argparse.Namespace, work: Path, manifest: dict[str, Any], r
         import eval_behavior as E
         base = work / "baselines_kit" / C.safe(row["key"])
         E.execute(base / "out", base / "sandboxes", spec, row["dag_id"], C.dag_file(work, manifest, row), work / "repos" / row["repo"], a.venv_2 if row["airflow"] == "2" else a.venv_3, sys.executable, None, base / "none", [], 300,
-                  seed=E.seed_for(C.dag_file(work, manifest, row), work / "repos" / row["repo"]))
+                  seed=E.seed_for(C.dag_file(work, manifest, row), work / "repos" / row["repo"], profile), profile=profile)          # the baseline runs with the DAG's harness profile, as the measurement does
         src_dir, how = base / "out", "run now in real Airflow (twice)"
     else:
         return "none: no --baseline-from and no Airflow interpreters were given"
@@ -255,6 +255,10 @@ def profile_note(profile: dict[str, Any]) -> str:
         bits.append("the repository folder(s) " + ", ".join(f"`{d}/`" for d in profile["seed_dirs"]) + " are copied whole into the working directory (they are in `source/`)")
     if profile.get("plugins") or profile.get("pythonpath"):
         bits.append("the original ran with its plugins folder / its `dags` folder on the Python path (what it imports is in `source/`)")
+    if profile.get("environment"):
+        env_ = profile["environment"]
+        bits.append("the Variables " + ", ".join(f"`{v}`" for v in sorted(env_.get("variables") or {})) + " and Connections " + ", ".join(f"`{c}`" for c in sorted(env_.get("connections") or {})) +
+                    " are set to REAL values (AIRFLOW_VAR_* / AIRFLOW_CONN_* in your runner too; the original also had them as rows of Airflow's metadata database, which does not exist on the Dagster side: read the environment or a resource). Seed files named in the profile are in `source/`")
     if profile.get("retry_cap"):
         bits.append("retry delays are set to 0 on both sides (the retry COUNT is kept): keep the declared delay in the code, do not rely on waiting")
     return "- The measurement's sandbox also provides, beyond the runner above: " + "; ".join(bits) + ".\n" if bits else ""
@@ -337,7 +341,7 @@ def make(a: argparse.Namespace) -> int:
         if kit_profile:
             (d / "tools" / "profile.json").write_text(json.dumps(kit_profile, indent=1, sort_keys=True) + "\n")
         # the baseline is always obtained (the harness uses it after the worker finishes); only arm A's kit holds it
-        base_note = bake_baseline(a, work, manifest, row, name, spec, priv / "baseline" / name)
+        base_note = bake_baseline(a, work, manifest, row, name, spec, priv / "baseline" / name, profile)
         if arm in ("A", "C"):
             if (priv / "baseline" / name).exists():
                 shutil.copytree(priv / "baseline" / name, d / "tools" / "baseline", dirs_exist_ok=True)

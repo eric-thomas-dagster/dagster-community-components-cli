@@ -39,8 +39,10 @@ def safe_module(dag_id: str) -> str:
 #   moto_server   path of a Python that has `moto[server]`: S3 is a local moto server (AWS_ENDPOINT_URL) so s3fs / ObjectStoragePath work; the in-process mock cannot serve async clients
 #   s3_buckets    bucket names created (empty) before the run, for a DAG that expects its bucket to exist
 #   pythonpath    a list of repo-relative folders (or one string) put on sys.path, e.g. ["dags", "plugins", "."] (a project whose DAG files import siblings that live in the dags folder above them)
+#   environment   {"variables": {name: value}, "connections": {id: {conn_type, host, extra, ...}}, "dirs": [...]}: REAL values instead of the placeholders; `{cwd}` and `{data}` are the sandbox's working and data folders.
+#                 Applied as AIRFLOW_VAR_* / AIRFLOW_CONN_* (JSON) on every side, and ALSO as rows of the throwaway Airflow metadata database on the Airflow side (a `@provide_session` operator reads rows, never the environment)
 #   partners      [{"dag_id", "file"}]: DAGs run first, in the same project and metadata database, for a DAG that waits on or reads what another DAG produces
-PROFILE_KEYS = ("retry_cap", "seed_dirs", "plugins", "run_conf", "http_shapes", "sqlite_conns", "partners", "pythonpath", "moto_server", "s3_buckets")
+PROFILE_KEYS = ("retry_cap", "seed_dirs", "plugins", "run_conf", "http_shapes", "sqlite_conns", "partners", "pythonpath", "moto_server", "s3_buckets", "environment")
 
 
 def load_profile(path: Path | None, key: str) -> dict[str, Any]:
@@ -61,7 +63,12 @@ def sandbox_cfg(root: Path, spec: dict[str, Any], cap: float | None = None, seed
     conns = {c: conn_uri(c, root) for c in spec.get("connections", [])}
     for c in profile.get("sqlite_conns") or []:
         conns[c] = f"sqlite:///{root / 'data' / 'app.db'}"
-    out = {"trace": trace, "root": str(root), "connections": conns, "variables": {v: "eval-variable" for v in spec.get("variables", [])}, "sleep_cap": cap, "seed": seed or {}}
+    env_ = profile.get("environment") or {}
+    for c in env_.get("connections") or {}:
+        conns.pop(c, None)
+    out = {"trace": trace, "root": str(root), "connections": conns, "variables": {v: "eval-variable" for v in spec.get("variables", []) if v not in (env_.get("variables") or {})}, "sleep_cap": cap, "seed": seed or {}}
+    if env_:
+        out["environment"] = env_
     if profile.get("http_shapes"):
         out["http_shapes"] = profile["http_shapes"]
     if profile.get("moto_server"):

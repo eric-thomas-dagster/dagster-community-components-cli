@@ -73,6 +73,9 @@ def diff(a: str, b: str) -> tuple[list[str], int]:
                     out.append(f"{k} table {t}: only {'Dagster' if t not in ra else 'Airflow'} has it")
                 elif ra[t] == rb[t]:
                     same += 1
+                elif sorted(_RUN_TS.sub(b"<ts>", r.encode()) for r in ra[t]) == sorted(_RUN_TS.sub(b"<ts>", r.encode()) for r in rb[t]):
+                    same += 1
+                    NOTES.append(f"{k} table {t}: identical except run timestamps (the two runs started at different moments)")
                 else:
                     out.append(f"{k} table {t}: differs (Airflow {len(ra[t])} rows, Dagster {len(rb[t])}); first Airflow row {ra[t][0] if ra[t] else None} vs Dagster {rb[t][0] if rb[t] else None}"[:400])
         else:

@@ -75,7 +75,7 @@ def one(a: argparse.Namespace, key: str, v: dict[str, Any]) -> dict[str, Any]:
             cmd += ["--baseline", str(bdir), "--source", str(d / "source")]
             break
     try:
-        r = C.run_group(cmd, timeout=a.timeout, env={**{k: x for k, x in os.environ.items() if k != "VIRTUAL_ENV"}, "PYTHONPATH": str(C.HERE)}, cwd=str(project))
+        r = C.run_group(cmd, timeout=a.timeout, env={**{k: x for k, x in os.environ.items() if k != "VIRTUAL_ENV"}, "PYTHONPATH": str(C.HERE), "EVAL_KIT_TOOLS": str(d / "tools")}, cwd=str(project))
     except subprocess.TimeoutExpired:
         out.write_text(json.dumps({"dag_id": v["dag_id"], "passed": False, "gates": [{"gate": "harness", "passed": False, "detail": f"timeout after {a.timeout}s"}]}, indent=1) + "\n")
         return {"key": key, "passed": False}

@@ -54,7 +54,8 @@ def _text(b: Any) -> str:
 
 
 class Sandbox:
-    def __init__(self, root: Path, connections: dict[str, str] | None = None, variables: dict[str, str] | None = None, sleep_cap: float | None = None, moto: bool = True, seed: dict[str, str] | None = None, http_shapes: dict[str, Any] | None = None, plugins: str | None = None, moto_server: str | None = None, s3_buckets: list[str] | None = None, trace: dict[str, Any] | None = None) -> None:
+    def __init__(self, root: Path, connections: dict[str, str] | None = None, variables: dict[str, str] | None = None, sleep_cap: float | None = None, moto: bool = True, seed: dict[str, str] | None = None, http_shapes: dict[str, Any] | None = None, plugins: str | None = None, moto_server: str | None = None, s3_buckets: list[str] | None = None, trace: dict[str, Any] | None = None, environment: dict[str, Any] | None = None) -> None:
+        self.environment = environment or {}                                         # profile `environment`: real Variables / Connections ({cwd} and {data} are this sandbox's folders)
         self.root = Path(root).resolve()
         self.cwd = self.root / "cwd"
         self.home = self.root / "home"
@@ -78,6 +79,41 @@ class Sandbox:
         self._moto = None
         self.notes: list[str] = []
 
+    # ---- the profile's environment: real Variables and Connections ----------------------------------------------------------------------
+    def resolved_environment(self) -> dict[str, Any]:
+        """the profile's `environment` with `{cwd}` and `{data}` replaced, in every string value."""
+        def sub(v: Any) -> Any:
+            if isinstance(v, str):
+                return v.replace("{cwd}", str(self.cwd)).replace("{data}", str(self.data))
+            if isinstance(v, dict):
+                return {k: sub(x) for k, x in v.items()}
+            if isinstance(v, list):
+                return [sub(x) for x in v]
+            return v
+        e = self.environment
+        return sub({"variables": e.get("variables") or {}, "connections": e.get("connections") or {}, "dirs": e.get("dirs") or []})
+
+    def _apply_environment(self) -> None:
+        """AIRFLOW_VAR_<KEY> and AIRFLOW_CONN_<ID> (JSON) with the profile's real values (they replace the placeholders above), and the folders the DAG expects in the working directory."""
+        if not self.environment:
+            return
+        e = self.resolved_environment()
+        for k, v in e["variables"].items():
+            os.environ["AIRFLOW_VAR_" + k.upper()] = v if isinstance(v, str) else json.dumps(v)
+        for cid, spec in e["connections"].items():
+            os.environ["AIRFLOW_CONN_" + "".join(c if c.isalnum() or c == "_" else "_" for c in cid).upper()] = json.dumps(spec)
+        for d in e["dirs"]:
+            (self.cwd / d).mkdir(parents=True, exist_ok=True)
+
+    def apply_environment_to_airflow_db(self) -> None:
+        """the Airflow side only, after `initdb()`: the same Variables and Connections as rows of the throwaway metadata database, which is where a `@provide_session` operator reads them."""
+        if not self.environment:
+            return
+        sys.path.insert(0, str(Path(__file__).parent)) if str(Path(__file__).parent) not in sys.path else None
+        import environment as penv
+        e = self.resolved_environment()
+        penv.apply_airflow({"variables": e["variables"], "connections": e["connections"], "dirs": [], "data": str(self.data)})
+
     # ---- install -------------------------------------------------------------------------------------------------------------------------
     def install(self) -> "Sandbox":
         for d in (self.cwd, self.home, self.data, self.tmp, self.root / "airflow_home", self.root / "dagster_home"):
@@ -100,6 +136,7 @@ class Sandbox:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             self.seed_hash[f"cwd/{rel}"] = _sha(dst.read_bytes())
+        self._apply_environment()
         tempfile.tempdir = str(self.tmp)
         os.chdir(self.cwd)
         self._patch_sleep()
