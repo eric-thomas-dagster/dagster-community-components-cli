@@ -86,7 +86,7 @@ def test_the_caveat_reaches_the_python_output_report():
 def test_jinja_values_reaching_sql_identifiers_or_unquoted_shell_words_are_named():
     import jinja_safety as J
     assert J.sql_identifier_expressions("select * from {{ params.table }} where d = '{{ ds }}'") == ["{{ params.table }}"]
-    assert J.sql_identifier_expressions("select * from analytics.{{ var.value.tbl }}_x join \"{{ params.s }}\".t") == ["{{ var.value.tbl }}", "{{ params.s }}"]
+    assert J.sql_identifier_expressions("select * from analytics.{{ dag_run.conf['tbl'] }}_x join \"{{ params.s }}\".t") == ["{{ dag_run.conf['tbl'] }}", "{{ params.s }}"]
     assert J.sql_identifier_expressions("select * from events_{{ ds_nodash }} where id = {{ params.id }}") == []       # a date macro is not untrusted; a value position is a literal, not an identifier
     assert J.shell_unquoted_expressions("echo {{ params.x }} \"{{ params.y }}\" '{{ params.z }}' {{ dag_run.conf['k'] }}") == ["{{ params.x }}", "{{ dag_run.conf['k'] }}"]
     assert J.shell_unquoted_expressions("echo {{ ds }} {{ ti.xcom_pull('a') }}") == ["{{ ti.xcom_pull('a') }}"]

@@ -12,8 +12,8 @@ from __future__ import annotations
 import re
 
 JINJA_EXPR = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
-# sources whose value a person or an upstream system chooses
-UNTRUSTED = re.compile(r"\b(?:params|dag_run\.conf|conf|var\.(?:value|json)|ti\.xcom_pull|task_instance\.xcom_pull|xcom_pull|conn\b|macros\.(?:json|yaml))")
+# sources whose value a person or an upstream task chooses per run (Variables and Connections are set by an administrator and are not reported)
+UNTRUSTED = re.compile(r"\b(?:params|dag_run\.conf|conf\b|ti\.xcom_pull|task_instance\.xcom_pull|xcom_pull)")
 SQL_KEYWORD_BEFORE = re.compile(r"(?:\bfrom|\bjoin|\binto|\btable|\bupdate|\bview|\bschema|\bdatabase|\btruncate|\banalyze|\bdrop\s+table|\bdescribe)\s*$", re.I)
 IDENT_CHAR = re.compile(r"[A-Za-z0-9_$.\"`\]\[]")
 

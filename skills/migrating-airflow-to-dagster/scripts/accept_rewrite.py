@@ -373,7 +373,7 @@ def g_envelope(spec_path: Path, spec: dict[str, Any], source_root: Path | None =
     f = spec_path.with_name(f"{spec['dag_id']}.envelope.json")
     if not f.exists():
         return None
-    import rewrite_prompt as RWP
+    import rewrite_envelope as RWP
     env = json.loads(f.read_text())
     md = spec_path.with_name(spec_path.name.replace(".spec.json", ".spec.md"))
     bad: list[str] = []

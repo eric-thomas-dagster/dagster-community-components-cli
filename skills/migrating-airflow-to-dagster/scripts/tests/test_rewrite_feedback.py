@@ -143,7 +143,7 @@ def test_pattern_detection_and_prompt_wiring():
     p = RPR.render(plain, "spec", None, "p", "p")
     assert "Patterns this DAG needs" not in p and "native Dagster forms first" in p and "Decision record:" in p
     q = RPR.render(spec, "spec", None, "p", "p")
-    assert "Patterns this DAG needs" in q and "short_circuit.py (tested)" in q and "skip.py (tested)" in q and "poll_until" in q and "mapped_in_python" in q and "nine" in q
+    assert "Patterns this DAG needs" in q and "short_circuit.py (tested)" in q and "skip.py (tested)" in q and "poll_until" in q and "mapped_in_python" in q and "ten" in q
     assert "can_subset" in q and "task states" in q and "fallback to plain Python" in q
     # a skipped state may not be dropped silently
     assert "never silently dropped" in q

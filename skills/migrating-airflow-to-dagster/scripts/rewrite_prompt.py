@@ -22,11 +22,11 @@ long native-forms paragraph (only when the spec shows a branch, short circuit, s
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 from pathlib import Path
 
+import rewrite_envelope
 import rewrite_patterns
 import rewrite_resources
 
@@ -53,39 +53,7 @@ def converter_start(spec: dict, directory: Path) -> dict | None:
             "local_modules": list(e.get("local_modules") or []), "requirements": list(e.get("requirements") or []), "runtime": bool(list(directory.glob("src/*/runtime.py")))}
 
 
-def sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def canonical(obj: object) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
-
-
-def envelope(spec: dict, spec_md: str, converter_project: dict | None = None, source_files: dict[str, str] | None = None) -> dict:
-    """What a worker was given, as hashes: the spec (JSON and text), the converter's report entry (when a converter project is given) and the original source file(s) the spec names.
-    `accept_rewrite.py` re-computes them from the files it is run against and refuses a rewrite whose inputs changed after the prompt was written (a worker edited the spec, or the report or the
-    source moved on): the result is then not bound to what the worker was shown. The idea (hash-binding a worker's result to its inputs) is from Databricks flowx's gap-resolution contract
-    (Apache-2.0); this envelope is our own and binds a whole-DAG rewrite, not a leaf replacement."""
-    env = {"version": 1, "dag_id": spec["dag_id"], "spec_sha256": sha256_text(canonical(spec)), "spec_md_sha256": sha256_text(spec_md),
-           "converter_report_sha256": sha256_text(canonical({k: converter_project[k] for k in sorted(converter_project)})) if converter_project else None,
-           "source_sha256": dict(sorted((source_files or {}).items()))}
-    env["envelope_sha256"] = sha256_text(canonical({k: v for k, v in env.items()}))
-    return env
-
-
-def source_hashes(spec: dict, roots: list[Path]) -> dict[str, str]:
-    """sha256 of the DAG's source file(s) the spec names, looked up under `roots`; a file not found is left out (the envelope then does not bind it)."""
-    names = [n for n in ([spec.get("source_file")] + list((spec.get("source_files") or [])) + [spec.get("file")]) if isinstance(n, str)]
-    out: dict[str, str] = {}
-    for n in names:
-        for r in roots:
-            f = Path(r) / n
-            if f.is_file():
-                out[n] = hashlib.sha256(f.read_bytes()).hexdigest()
-                break
-    return out
-
-
+sha256_text, canonical, envelope, source_hashes = rewrite_envelope.sha256_text, rewrite_envelope.canonical, rewrite_envelope.envelope, rewrite_envelope.source_hashes
 CONVERTER_MODES = ("reference", "start")
 
 
@@ -298,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         out = (a.out_dir or p.parent) / f"{spec['dag_id']}.prompt.md"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(render(spec, md, a.converter_module, a.project, a.package, converter_project=cp, spec_ref=a.spec_ref, converter_mode=a.converter_mode))
-        env = envelope(spec, md, cp, source_hashes(spec, [Path(r) for r in a.source_root]))
+        env = rewrite_envelope.envelope(spec, md, cp, rewrite_envelope.source_hashes(spec, [Path(r) for r in a.source_root]))
         out.with_name(f"{spec['dag_id']}.envelope.json").write_text(json.dumps(env, indent=1, sort_keys=True) + "\n")
         print(f"wrote {out}" + (" (no converter entry for this DAG: spec alone)" if a.converter_project and not cp else ""))
     return 0
