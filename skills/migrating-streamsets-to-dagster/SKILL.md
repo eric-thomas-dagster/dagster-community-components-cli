@@ -124,6 +124,6 @@ Regression guard: `streamsets-to-dagster snapshot check tests/fixtures/sdc` comp
 - `reference/mapping.md`: stage and EL catalog, verified versus assumed.
 - `reference/corpus-results.md`: what the converter does to the public sample pipelines.
 - `reference/component-wishlist.md`: registry components that would remove generated code.
-- `reference/component-wishlist-open.md`: open asks only, checked against registry 0.10.210 (field diff only; the suite passes on it) (`component-wishlist.md` is the evidence).
+- `reference/component-wishlist-open.md`: open asks only, checked against registry 0.10.216 (field diff only; the suite passes on it) (`component-wishlist.md` is the evidence).
 - `docs/PARITY.md`: how to run the real-engine tests, and the five verdicts for reporting them.
 - `docs/migration-intake.md`: what to ask the customer for.

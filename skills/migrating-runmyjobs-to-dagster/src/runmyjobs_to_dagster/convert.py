@@ -22,7 +22,7 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "needs review", "unmapped"
 # and run: tests/test_convert.py, "registry 0.10.207 adoption"); 0.10.210 adds the named recurring rules of `run_window_exclude_dates` (last_business_day,
 # first_business_day, month_end, month_start, weekend), which the loader now passes through.
 VERIFIED_REGISTRY = "0.10.210"
-MIN_REGISTRY = "0.10.210"
+MIN_REGISTRY = "0.10.216"
 
 # Every generated registry component takes its dry-run switch from the environment when the definitions load: gate 4 sets RMJ_DRY_RUN=1,
 # production leaves it unset (the expression is then false). Verified on 0.10.206 and 0.10.207: loads with the variable unset, set, and runs for real when unset.
@@ -391,7 +391,7 @@ def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
             "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
     if plan.kind == "sql":
         return _component_doc("SqlAssetComponent", {
-            "asset_key": plan.asset, "connection_env_var": plan.conn_env,
+            "asset_key": plan.asset, "connection_string_env_var": plan.conn_env,
             "sql": _render_params(plan.command, plan.params), "kinds": ["sql"],
             "pool": plan.pool or None, "timeout_seconds": plan.timeout, "run_window": plan.run_window or None,
             "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})

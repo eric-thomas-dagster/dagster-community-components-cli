@@ -1792,14 +1792,14 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
     protos = {pr for m in pipes for pr in m.get("used_fs", {}).values()}
     deps = ('"dagster>=1.11", "sqlalchemy>=2"' + (', "databricks-sdk"' if any(m.get("used_dbx") for m in pipes) else "")
             + (', "azure-identity"' if any(m.get("uses_identity") for m in pipes) and not result.meta.get("uses", {}).get("synapse") else "")
-            + (', "dagster-community-components>=0.10.210", "azure-identity", "requests"' if any(m.get("uses_fabric") for m in pipes) else "")
+            + (', "dagster-community-components>=0.10.216", "azure-identity", "requests"' if any(m.get("uses_fabric") for m in pipes) else "")
             + (', "pandas"' if any(m.get("uses_pandas") for m in pipes) and not result.meta.get("uses", {}).get("sqlcopy") and not result.meta.get("uses", {}).get("adlscopy") else "")
             + (', "pyarrow"' if any(m.get("uses_parquet") for m in pipes) else "") + (', "openpyxl"' if any(m.get("uses_excel") for m in pipes) else "")
             + (', "fsspec"' if protos else "") + (', "adlfs"' if "abfs" in protos else "") + (', "s3fs"' if "s3" in protos else ""))
     uses = result.meta.get("uses", {})
     comp = any(uses.values())
     if comp:
-        deps += ', "dagster-community-components>=0.10.210"'
+        deps += ', "dagster-community-components>=0.10.216"'
         if uses.get("synapse"):
             deps += ', "azure-identity", "azure-synapse-artifacts", "azure-mgmt-synapse"'
         if uses.get("flow"):

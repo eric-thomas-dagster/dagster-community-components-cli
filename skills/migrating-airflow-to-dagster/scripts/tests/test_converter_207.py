@@ -39,10 +39,10 @@ SODA_PY = Path(os.environ.get("EVAL_DAGSTER_SODA_PYTHON") or SCRATCH / "venvs" /
 # ---- 1. the release ---------------------------------------------------------------------------------------------------------------------------------
 
 def test_the_verified_release_is_0_10_209_everywhere_the_converter_states_it():
-    assert RM.VERIFIED_IN == "0.10.210" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.210"
+    assert RM.VERIFIED_IN == "0.10.216" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.216"
     assert not [r for r in RM.OPERATOR_MAP if "0.10.206" in r.get("run", "")]
     soda_rows = [r for r in RM.OPERATOR_MAP if r["uses"] == "soda_check"]
-    assert len(soda_rows) == 1 and soda_rows[0]["run"].startswith("RUN 0.10.210")
+    assert len(soda_rows) == 1 and soda_rows[0]["run"].startswith("RUN 0.10.216")
 
 
 def test_every_component_the_converter_emits_is_in_the_installed_release_with_the_fields_its_yaml_uses(reg207):
@@ -183,13 +183,8 @@ def test_every_verified_metric_is_accepted(tmp_path):
     ("checks for orders:\n  - freshness(ts) < 1d\n", "not of a type verified"),
     ("checks for orders:\n  - invalid_count(x) = 0:\n      valid format: email\n", "not of a type verified"),
     ("for each dataset T:\n  datasets:\n    - orders\n  checks:\n    - row_count > 100\n  filter: x\n", "`for each dataset` over a `datasets:` list"),
-    ("checks for orders [daily]:\n  - row_count > 0\n", "not defined in the same file"),
     ("filter orders [x]:\n  where: a = 1\n", "no `checks for orders [x]:` block uses it"),
     ("filter orders [x]:\n  where: a = 1\n  other: 1\nchecks for orders [x]:\n  - row_count > 0\n", "single `where:`"),
-    ("filter orders [x]:\n  where: a = 1\nchecks for orders [x]:\n  - row_count:\n      warn: when < 5\n", "inside a filter-scoped or wildcard block"),
-    ("checks for orders:\n  - row_count > 0\nfor each dataset T:\n  datasets:\n    - include ord%\n  checks:\n    - row_count:\n        warn: when < 5\n", "inside a filter-scoped or wildcard block"),
-    ("checks for orders:\n  - row_count:\n      warn: when < 5\nfor each dataset T:\n  datasets:\n    - include ord%\n  checks:\n    - row_count > 1\n", "also has a filter-scoped or wildcard block"),
-    ("filter orders [x]:\n  where: a = 1\nchecks for orders [x]:\n  - row_count > 0\nfor each dataset T:\n  datasets:\n    - include c%\n  checks:\n    - row_count > 1\n", "same scan"),
     ("variables:\n  X: 1\nchecks for orders:\n  - row_count > 0\n", "`variables`"),
     ("checks for orders:\n", "no list of checks"),
     ("just text\n", "not a mapping"),
@@ -267,7 +262,7 @@ def test_the_plan_names_the_component_attributes_the_gate_key_the_files_read_and
     assert attrs == {"asset_key": "d1__scan", "data_source_name": "wh", "checks_yaml_paths": ["c.yml"], "soda_configuration_path": "configuration.yml", "variables": {"MIN_ROWS": "1"},
                      "working_directory": str(tmp_path), "blocking": True}
     assert reqs == ["soda-core", "soda-core-duckdb"]
-    assert "gate asset" in RM.SODA_CAV and "asset_key_map" in RM.SODA_CAV and "filter" in RM.SODA_CAV
+    assert "gate asset" in RM.SODA_CAV and "asset_key_map" in RM.SODA_CAV
 
 
 @pytest.mark.parametrize("kw,reason", [({"env": {"K": "v"}}, "sets `env`"), ({"retries": 2}, "retries (2)"), ({"execution_timeout_s": 60.0}, "execution_timeout")])
@@ -297,14 +292,14 @@ def test_python_route_keeps_the_command_and_the_note_says_the_components_route_c
     out, summary = C.convert_dag(dag([scan_task(tmp_path)], kind="once"), "note", {})
     assert out.count("run_shell(") == 1 and "soda scan" in out and "type: dagster_community_components.SodaCheckComponent" not in out and "SodaCheckComponent(" not in out
     note = next(n for n in summary["notes"] if n.startswith("scan:"))
-    assert "kept as written in this output" in note and "`--output components` converts it" in note and "passing run" in note and "c.yml" in note
+    assert "kept as written in this output" in note and "`--output components` converts it" in note and "c.yml" in note
 
 
 def test_python_route_note_names_the_reason_a_scan_stays_a_command(tmp_path):
     put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0:\n      attributes:\n        severity: warn\n")
     _, summary = C.convert_dag(dag([scan_task(tmp_path), bash("piped", "soda scan -d wh -c /c.yml /x | tail -1", up=["scan"])], kind="once"), "note", {})
     notes = {n.split(":")[0]: n for n in summary["notes"] if n.startswith(("scan:", "piped:"))}
-    assert "kept as written" in notes["scan"] and "attribute(s) ['attributes']" in notes["scan"] and "passing run" in notes["scan"]
+    assert "kept as written" in notes["scan"] and "attribute(s) ['attributes']" in notes["scan"]
     assert "shell operator `|`" in notes["piped"]
 
 
@@ -323,7 +318,7 @@ def test_components_route_writes_the_component_a_gate_asset_the_requirements_the
     assert 'deps: ["d1__scan"]' in yml                                                                    # the task after the scan depends on the gate asset
     steps = (defs / "d1_steps.py").read_text()
     assert "key=dg.AssetKey('d1__scan')" in steps and "deps=[dg.AssetKey('d1__pre')]" in steps and "kinds={'soda'}" in steps and "run_shell" not in steps
-    assert {"dagster-community-components>=0.10.210", "soda-core", "soda-core-duckdb"} <= set(rep["requirements"])
+    assert {"dagster-community-components>=0.10.216", "soda-core", "soda-core-duckdb"} <= set(rep["requirements"])
     notes = [n for n in rep["notes"] if n.startswith("scan:")]
     assert len(notes) == 1 and "through the registry component `soda_check`" in notes[0] and "kept as written" not in notes[0] and "d1__scan" in notes[0]
     assert any("soda_check" in c["reason"] and "gate asset" in c["reason"] and c["task"] == "scan" for c in rep["caveats"])
@@ -337,18 +332,20 @@ def test_components_route_writes_the_component_with_the_error_override_for_a_sca
     assert "SodaCheckComponent" in yml and 'severity_override: "ERROR"' in yml and "ShellCommandAssetComponent" not in yml
 
 
-def test_components_route_writes_the_component_for_a_filter_block_since_0_10_210_and_keeps_the_shell_for_one_without_its_filter(tmp_path):
+def test_components_route_writes_the_component_for_a_filter_block_since_0_10_210_and_writes_it_for_one_without_its_filter_and_for_warn_beside_scoped_or_wildcard_since_0_10_216(tmp_path):
     put(tmp_path, "c.yml", "filter orders [x]:\n  where: a = 1\nchecks for orders:\n  - row_count > 0\nchecks for orders [x]:\n  - row_count > 0\n")
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_filter")
     yml = (defs / "d1" / "defs.yaml").read_text()
     assert "SodaCheckComponent" in yml and "ShellCommandAssetComponent" not in yml
     assert "_unenumerated_soda_results" in next(n for n in rep["notes"] if n.startswith("scan:"))
-    put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0\nchecks for orders [x]:\n  - row_count > 0\n")
+    put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0\nchecks for orders [x]:\n  - row_count > 0\n")           # no filter defined: 0.10.216 fails the run through the catch-all, so it is a component too
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_nofilter")
     yml = (defs / "d1" / "defs.yaml").read_text()
-    assert "ShellCommandAssetComponent" in yml and "SodaCheckComponent" not in yml and "soda scan" in yml
-    note = next(n for n in rep["notes"] if n.startswith("scan:"))
-    assert "kept as written" in note and "not defined in the same file" in note
+    assert "SodaCheckComponent" in yml and "ShellCommandAssetComponent" not in yml
+    put(tmp_path, "c.yml", "filter orders [x]:\n  where: a = 1\nchecks for orders [x]:\n  - row_count:\n      warn: when < 5\nfor each dataset T:\n  datasets:\n    - include c%\n  checks:\n    - row_count > 1\n")
+    rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_scopedwildwarn")      # warn in a scoped block beside a wildcard block: component with the ERROR override (0.10.216)
+    yml = (defs / "d1" / "defs.yaml").read_text()
+    assert "SodaCheckComponent" in yml and 'severity_override: "ERROR"' in yml and "ShellCommandAssetComponent" not in yml
 
 
 def test_components_route_keeps_the_shell_component_when_the_checks_file_cannot_be_found(tmp_path):
@@ -616,22 +613,27 @@ def test_a_wildcard_for_each_beside_a_plain_block_is_reported_as_one_aggregate_c
     assert out["success"] is True and list(out["checks"]) == ["soda_check_aggregate"]
 
 
-def test_gap_a_scoped_header_without_its_filter_is_a_soda_error_the_component_reports_as_a_pass(tmp_path, soda_env):
-    """STILL OPEN in 0.10.210 (run): `checks for orders [daily]:` with no `filter orders [daily]:` is soda exit 3, the component run SUCCEEDS (catch-all passes). The converter keeps the shell command."""
+def test_a_scoped_header_without_its_filter_is_a_soda_error_the_catch_all_reports_as_a_failure_since_0_10_216(tmp_path, soda_env):
+    """Open in 0.10.210 (the component run SUCCEEDED), closed in 0.10.216 (RUN, soda-core 3.5.6 on DuckDB): `checks for orders [daily]:` with no `filter orders [daily]:` is soda exit 3, and the
+    component run now FAILS: the catch-all `_unenumerated_soda_results` reports `[False, ERROR]`. The converter writes the component for it."""
     put(soda_env["soda"], "checks_nofilter.yml", "checks for orders:\n  - row_count > 0\nchecks for orders [daily]:\n  - row_count > 100\n")
     assert cli_exit(soda_env, "checks_nofilter.yml") == 3
     out = hand(soda_env, tmp_path, "checks_nofilter.yml")
-    assert out["success"] is True and out["catch_all"] == [[True, "ERROR"]]
+    assert out["success"] is False and out["catch_all"] == [[False, "ERROR"]]
 
 
-def test_gap_a_warn_inside_a_filter_scoped_block_does_not_fail_the_run_even_with_the_error_override(tmp_path, soda_env):
-    """STILL OPEN in 0.10.210 (run): `warn:` in a filter-scoped block is soda exit 1; the catch-all fails with WARN severity and `severity_override: ERROR` does not change it, so the run succeeds.
-    The converter keeps the shell command for a scan that has both a `warn:` and a filter-scoped or wildcard block."""
+def test_a_warn_inside_a_filter_scoped_or_wildcard_block_fails_the_run_with_the_error_override_since_0_10_216(tmp_path, soda_env):
+    """Open in 0.10.210 (`severity_override: ERROR` did not change the outcome), closed in 0.10.216 (RUN): `warn:` in a filter-scoped block is soda exit 1; the catch-all reports WARN and the run
+    succeeds without the override, and with `severity_override: ERROR` the run FAILS (also for a wildcard block, where the aggregate check fails). The converter writes the component with the override."""
     put(soda_env["soda"], "checks_filterwarn.yml", "filter orders [big]:\n  where: amount > 8\nchecks for orders:\n  - row_count > 0\nchecks for orders [big]:\n  - row_count:\n      warn: when < 100\n")
     assert cli_exit(soda_env, "checks_filterwarn.yml") == 1
-    for extra in ({}, {"severity_override": "ERROR"}):
-        out = hand(soda_env, tmp_path, "checks_filterwarn.yml", **extra)
-        assert out["success"] is True and out["catch_all"] == [[False, "WARN"]]
+    out = hand(soda_env, tmp_path, "checks_filterwarn.yml")
+    assert out["success"] is True and out["catch_all"] == [[False, "WARN"]]
+    out = hand(soda_env, tmp_path, "checks_filterwarn.yml", severity_override="ERROR")
+    assert out["success"] is False and out["catch_all"] == [[False, "ERROR"]]
+    put(soda_env["soda"], "checks_wildwarn.yml", "checks for orders:\n  - row_count > 0\nfor each dataset T:\n  datasets:\n    - include cust%\n  checks:\n    - row_count:\n        warn: when < 100\n")
+    assert cli_exit(soda_env, "checks_wildwarn.yml") == 1
+    assert hand(soda_env, tmp_path, "checks_wildwarn.yml", severity_override="ERROR")["success"] is False
 
 
 def test_soda_check_closed_gaps_named_checks_bare_number_variables_working_directory_and_two_datasets(tmp_path, soda_env):

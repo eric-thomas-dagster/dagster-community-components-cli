@@ -1,16 +1,22 @@
 # Open gaps for the components (handoff, gaps only)
 
-Re-checked against `dagster-community-components` **0.10.210** (the released wheel; the converter's tests run against it: `tests/test_registry_adoption.py`). "Run" means executed in that environment (faked Azure client, sqlite, dry-run of the stored procedure, a fake DBAPI cursor; never a live service); "read" means checked in `component.py` there. `component-wishlist.md` is the evidence trail (written against 0.10.178 and 0.10.179); this file is only what is still open. Components do not share helpers, so each ask is per component. A field diff of every exported class between 0.10.209 and 0.10.210 shows no removed field in a component the converter emits (`SqlServerStoredProcedureWorkspaceComponent.assets_by_procedure` is now a typed `SqlServerProcedureOverride` model; the converter's YAML is unchanged).
+Re-checked against `dagster-community-components` **0.10.216** (the released wheel; a field diff of every exported class between 0.10.210 and 0.10.216 shows no removed field in a component the converter emits; the converter's tests run against it: `tests/test_registry_adoption.py`). "Run" means executed in that environment (faked Azure client, sqlite, dry-run of the stored procedure, a fake DBAPI cursor; never a live service); "read" means checked in `component.py` there. `component-wishlist.md` is the evidence trail (written against 0.10.178 and 0.10.179); this file is only what is still open. Components do not share helpers, so each ask is per component. A field diff of every exported class between 0.10.209 and 0.10.210 shows no removed field in a component the converter emits (`SqlServerStoredProcedureWorkspaceComponent.assets_by_procedure` is now a typed `SqlServerProcedureOverride` model; the converter's YAML is unchanged).
 
 ## Open
 
 | # | Component | What happens (0.10.210, run) | Ask | Checked |
 |---|---|---|---|---|
-| 1 | `adls_to_database_asset` (`ADLSToDatabaseAssetComponent`) | `null_value` alone (without `read_as_text`) still infers types: a blob `id,zip,note` with `001` and an empty note lands as `(1, 1, None)`, so `'001'` becomes 1. **Changed in 0.10.210**: constructing the component with `null_value` set, `read_as_text` false and no `dtype_mapping` now raises a `UserWarning` naming the problem (the data is still coerced). The converter sets `read_as_text: true` with `null_value`, so it never meets the warning. An fsspec URI is not accepted as a credential, by design (the component talks to Azure through `BlobServiceClient`) | optional: keep string dtypes when `null_value` is set without `read_as_text` (today the answer is `read_as_text`, or `dtype_mapping` for the columns that need text) | run (faked client): `null_only` rows `[(1,1,None),(2,2,None)]` and the warning text (`test_adls_to_database_asset_reproduces_the_inline_text_with_null_value_read`) |
+| none | | `adls_to_database_asset` `null_value` without `read_as_text` is **closed in 0.10.216** (see below) | |
 
 Not an open item (checked, by construction): two instances of `sql_server_stored_procedure_workspace` with the SAME `asset_key_prefix` still raise `DagsterInvalidDefinitionError: Duplicate asset key` (the same asset key twice). The converter writes one instance per linked service and one owner per procedure (`test_two_instances_with_the_same_prefix_still_collide_on_the_asset_key`, run on 0.10.210).
 
 Not verified against a real server: `capture_result_set` walks `nextset()` (closed below) only on a fake DBAPI cursor, not with pyodbc and a SQL Server. The converter does not use `capture_result_set`: the ADF activity returns no result set, and a Lookup over a stored procedure feeds later activities, so it stays inline.
+
+## Closed in 0.10.216, verified by run (released wheel; faked Azure client, sqlite; never a live service)
+
+| Item | Verdict | How verified in 0.10.216 |
+|---|---|---|
+| `adls_to_database_asset` `null_value` alone (without `read_as_text`) coerced `'001'` to 1 | CLOSED; NOT needed by the converter (it writes `read_as_text: true` with `null_value`, which keeps every non-null cell as text) | **run**: a blob `id,zip,note` with `001`, an empty note and `NA` lands as `[(1, '001', None), (2, '002', None)]` with `null_value: ''` alone: the zero-padded column keeps its text and the 0.10.210 `UserWarning` no longer fires. Remaining difference to `read_as_text`: `NA` is NULL (pandas default missing tokens) and `id` is a number. `test_adls_to_database_asset_reproduces_the_inline_text_with_null_value_read` |
 
 ## Closed in 0.10.210, verified by run and ADOPTED by the converter (released wheel; faked Azure client, sqlite, dry run; never a live service)
 

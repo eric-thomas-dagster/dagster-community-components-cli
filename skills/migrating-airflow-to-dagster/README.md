@@ -83,6 +83,7 @@ The full list is under "Limitations" in [reference/full-notes.md](reference/full
 ## Where things are
 
 - `SKILL.md`: the workflow (phases 0 to 7), hard rules, the tier choice (observe, bridge, native).
-- `scripts/`: the converter, extractors, manifest and gates, parity harness, rewrite-route tooling. `scripts/tests/` has the suite (1242 passed, 3 skipped on registry 0.10.210).
+- `scripts/`: the converter, extractors, manifest and gates, parity harness, rewrite-route tooling. `scripts/tests/` has the suite (1241 passed, 3 skipped on registry 0.10.216).
 - `reference/`: `conversion.md` and `mapping.md` (what maps to what), `parity.md`, `cutover-checklist.md`, `rewrite-route.md` and `rewrite-patterns/`, `converter-triage.md` (what changed and why, pass by pass), `component-wishlist-open.md` (open registry gaps), and `full-notes.md`, `skill-notes.md` (long-form text moved out of `SKILL.md`).
+- `reference/provider-coverage.md`: Airflow provider operators, sensors and hooks against the registry (class A to D, usage-weighted, data-quality tools); `provider-coverage-for-components-team.md` is the one-page ask list; both are rebuilt by `scripts/provider_coverage.py` (re-run steps are in the file).
 - `examples/`: completed trials, a wave plan with cutover checklists, and the rewrite route on sample DAGs.

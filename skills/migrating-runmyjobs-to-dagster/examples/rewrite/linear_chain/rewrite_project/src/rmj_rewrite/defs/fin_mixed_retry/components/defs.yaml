@@ -12,7 +12,7 @@ attributes:
 type: dagster_community_components.SqlAssetComponent
 attributes:
   asset_key: mixed_alone
-  connection_env_var: RMJ_CONN_WAREHOUSE
+  connection_string_env_var: RMJ_CONN_WAREHOUSE
   sql: "select 2"
   deps: [mixed_pull]
   timeout_seconds: 120

@@ -18,7 +18,7 @@ attributes:
 type: dagster_community_components.SqlAssetComponent
 attributes:
   asset_key: fact_sales
-  connection_env_var: RMJ_CONN_WAREHOUSE
+  connection_string_env_var: RMJ_CONN_WAREHOUSE
   sql: "select 1"
   deps: [sales_raw, inventory_raw]
   pool: db_queue
@@ -27,7 +27,7 @@ attributes:
 type: dagster_community_components.SqlAssetComponent
 attributes:
   asset_key: fact_inventory
-  connection_env_var: RMJ_CONN_WAREHOUSE
+  connection_string_env_var: RMJ_CONN_WAREHOUSE
   sql: "select 1"
   deps: [sales_raw, inventory_raw]
   pool: db_queue

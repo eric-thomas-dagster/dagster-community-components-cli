@@ -225,7 +225,7 @@ def test_operator_hint_follows_the_connection_not_the_operator_class():
     assert h["registry"] == ["sql_asset", "sql_url_resource"] and "snowflake" not in (h.get("official") or "").lower() and "no run-SQL-statements asset" not in h["gap"]
     assert "fetch_last_statement_rows" in h["gap"]                                          # sql_asset 0.10.209 can return the last statement's rows (the old text said it could not)
     h = C.operator_hint("SQLExecuteQueryOperator", [sf])
-    assert h["registry"] == ["snowflake_resource"]
+    assert h["registry"] == ["snowflake_sql_asset", "snowflake_resource"]
     h = C.operator_hint("SQLExecuteQueryOperator", [pg, sf])
     assert "sql_asset" in h["registry"] and "snowflake_resource" in h["registry"] and "1 task(s) on a Snowflake connection" in h["gap"]
     assert C.operator_hint("PostgresOperator", [task("q", "PostgresOperator", args={"postgres_conn_id": "pg"}, template_fields={"sql": "select 1"})])["registry"][0] == "sql_asset"

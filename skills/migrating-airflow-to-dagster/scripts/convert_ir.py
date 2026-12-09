@@ -972,11 +972,11 @@ SHELL_TOOL_NOTES = [
 ]
 SODA_SHELL_NOTE = ("runs `soda scan` as a shell command, kept as written: {why}. The command's exit code, `-v` variables, a directory of checks and a configuration path relative to the working directory all behave as before; soda-core and its "
                    "data-source package must be installed in the code location. `--output components` runs a `soda scan -d <source> -c <configuration> [-v NAME=value] <checks>` as the registry `SodaCheckComponent` when the checks files "
-                   "(read at conversion time) hold only `checks for <dataset>:` blocks (plain or filter-scoped with the filter in the same file), `for each dataset` blocks (a literal list, or a wildcard) of verified check types with `name`, `warn` or `fail` attributes; open registry gap: " + SODA.SODA_OPEN_GAP)
+                   "(read at conversion time) hold only `checks for <dataset>:` blocks (plain, or filter-scoped; a scoped header with no filter in the file is a soda error that fails the run since 0.10.216), `for each dataset` blocks (a literal list, or a wildcard) of verified check types with `name`, `warn` or `fail` attributes.")
 SODA_PY_NOTE = ("runs `soda scan` as a shell command, kept as written in this output (the Python route has no place for an asset check). The line is one the registry `SodaCheckComponent` runs (checks files read: {files}): "
-                "`--output components` converts it to blocking asset checks, one per SodaCL check, on a gate asset. Open registry gap kept in mind: " + SODA.SODA_OPEN_GAP)
+                "`--output components` converts it to blocking asset checks, one per SodaCL check, on a gate asset.")
 SODA_COMPONENT_NOTE = ("runs `soda scan` through the registry component `soda_check` (SodaCheckComponent, `blocking: true`): one asset check per SodaCL check on the asset key `{key}` (derived from the DAG and task id; the checks files read at conversion: {files}). "
-                       "A failed or errored check fails the run and keeps the assets after it from running, as soda's exit code 2 or 3 failed the task. A filter-scoped or wildcard block is reported by one catch-all or aggregate check (`_unenumerated_soda_results`, `soda_check_aggregate`) with the scan's outcome, not one check per SodaCL check. Open registry gap kept in mind: " + SODA.SODA_OPEN_GAP)
+                       "A failed or errored check fails the run and keeps the assets after it from running, as soda's exit code 2 or 3 failed the task. A filter-scoped or wildcard block is reported by one catch-all or aggregate check (`_unenumerated_soda_results`, `soda_check_aggregate`) with the scan's outcome, not one check per SodaCL check.")
 DBT_RESOURCE_NOTE = ("runs `dbt {cmd}` through the registry resource `dbt_command_resource` (`DbtCommandResource.run`: command, select, exclude, full_refresh, target, vars, extra_args and the project directory parsed from the command line; "
                      "it raises on a non-zero exit as the shell command did, and the step returns dbt's last stdout line as the BashOperator's XCom). `dbt` must be on PATH in the code location, with its adapter. "
                      "For per-model assets, lineage and tests as asset checks use `DbtProjectComponent` (what the converter writes for Cosmos `DbtDag` / `DbtTaskGroup`)")
@@ -1323,32 +1323,32 @@ def s3_call(t: dict[str, Any], params: dict[str, str], ctx: str | None = None) -
 HINTS: dict[str, dict[str, Any]] = {
     "BashOperator": {"registry": ["shell_command_asset"], "gap": "no retries, pool, multi-part asset key, automation condition or metadata attributes"},
     "_BashDecoratedOperator": {"registry": ["shell_command_asset"], "gap": "same as BashOperator; the command comes from a function"},
-    "S3ListOperator": {"official": "dagster-aws S3Resource", "registry": [], "gap": "no component that lists objects as an asset"},
-    "S3CopyObjectOperator": {"official": "dagster-aws S3Resource", "registry": [], "gap": "no copy-object asset component"},
-    "S3DeleteObjectsOperator": {"official": "dagster-aws S3Resource", "registry": ["s3_cleanup_job"], "gap": "no delete-by-key-list asset"},
-    "LocalFilesystemToS3Operator": {"official": "dagster-aws S3Resource", "registry": [], "gap": "no upload-file asset component"},
-    "CopyFromExternalStageToSnowflakeOperator": {"official": "dagster-snowflake SnowflakeResource", "registry": ["snowflake_resource"], "gap": "no COPY INTO asset"},
-    "SnowflakeOperator": {"official": "dagster-snowflake SnowflakeResource", "registry": ["snowflake_resource", "snowflake_stored_procedure_call_asset"], "gap": "no run-SQL-statements asset (multi-statement split, USE overrides)"},
-    "SQLExecuteQueryOperator": {"official": "dagster-snowflake SnowflakeResource (Snowflake connections)", "registry": ["snowflake_resource"], "gap": "no run-SQL-statements asset"},
+    "S3ListOperator": {"official": "dagster-aws S3Resource", "registry": ["s3_list_keys_asset"], "gap": "s3_list_keys_asset mirrors the operator (bucket, prefix, delimiter as fields); the converter does not route to it yet and lists through the S3 client itself"},
+    "S3CopyObjectOperator": {"official": "dagster-aws S3Resource", "registry": ["s3_copy_object_asset"], "gap": "s3_copy_object_asset has no field for source_version_id, kms_key_id or kms_encryption_type; the converter does not route to it yet"},
+    "S3DeleteObjectsOperator": {"official": "dagster-aws S3Resource", "registry": ["s3_delete_objects_asset", "s3_cleanup_job"], "gap": "s3_delete_objects_asset deletes a list of keys (no prefix, from_datetime or to_datetime selection); the converter does not route to it yet"},
+    "LocalFilesystemToS3Operator": {"official": "dagster-aws S3Resource", "registry": ["s3_upload_file_asset"], "gap": "s3_upload_file_asset has no gzip, encrypt or acl_policy field (extra_args may carry encrypt and acl); the converter does not route to it yet"},
+    "CopyFromExternalStageToSnowflakeOperator": {"official": "dagster-snowflake SnowflakeResource", "registry": ["snowflake_copy_into_asset", "snowflake_resource"], "gap": "snowflake_copy_into_asset mirrors the operator (table, stage, files, pattern, file_format, copy_options, validation_mode); the converter does not route to it yet"},
+    "SnowflakeOperator": {"official": "dagster-snowflake SnowflakeResource", "registry": ["snowflake_sql_asset", "snowflake_resource", "snowflake_stored_procedure_call_asset"], "gap": "snowflake_sql_asset mirrors SnowflakeOperator / SQLExecuteQueryOperator (sql, parameters, session warehouse, database, schema and role); the converter does not route to it yet"},
+    "SQLExecuteQueryOperator": {"official": "dagster-snowflake SnowflakeResource (Snowflake connections)", "registry": ["snowflake_sql_asset", "snowflake_resource"], "gap": "snowflake_sql_asset runs the statements as an asset; the converter does not route to it yet"},
     "KubernetesPodOperator": {"official": "dagster-k8s execute_k8s_job (PipesK8sClient needs a container that speaks the Pipes protocol)", "registry": ["k8s_job_asset"],
-                              "gap": "0.10.194's k8s_job_asset has args, labels, node selector, tolerations, affinity, kubeconfig and use_pipes fields, but the converter does not route to it yet: it calls execute_k8s_job itself"},
+                              "gap": "k8s_job_asset (checked on 0.10.216) has args, labels, node selector, tolerations, affinity, kubeconfig and use_pipes fields, but the converter does not route to it yet: it calls execute_k8s_job itself"},
     "SimpleHttpOperator": {"registry": ["http_external_asset", "http_webhook_job", "http_resource"], "gap": "no component returns the response body as the asset value; the converter calls requests itself"},
     "HttpOperator": {"registry": ["http_external_asset", "http_webhook_job", "http_resource"], "gap": "no component returns the response body as the asset value; the converter calls requests itself"},
-    "HttpSensor": {"registry": ["http_poll_sensor"], "gap": "http_poll_sensor starts a run when a response changes; it does not hold a pipeline step open until an endpoint answers"},
-    "EmailOperator": {"registry": ["smtp_send_asset"], "gap": "smtp_send_asset sends one email per row of an upstream DataFrame; there is no component that sends one message with a fixed body"},
+    "HttpSensor": {"registry": ["wait_until_asset", "http_poll_sensor"], "gap": "wait_until_asset (condition http: http_url, method, headers, auth, success status codes) holds a step open until the endpoint answers; the converter polls with requests inside the step and does not route to it yet. http_poll_sensor starts a run when a response changes, which is a different thing"},
+    "EmailOperator": {"registry": ["email_send_asset", "smtp_resource"], "gap": "email_send_asset sends one message (to, cc, bcc, subject, body or html_body, attachment_paths) through smtp_resource; the converter sends through the resource inside the step and does not route to it yet. smtp_send_asset is the per-row DataFrame sender, not this"},
     "SlackWebhookOperator": {"registry": ["slack_notification_job", "slack_message_send"], "gap": "slack_notification_job is a job, not a step in a DAG; slack_message_send needs an upstream DataFrame"},
-    "DbtCloudRunJobOperator": {"official": "dagster-dbt DbtCloudClientResource", "registry": ["dbt_cloud_trigger_job"], "gap": "dbt_cloud_trigger_job is a job, not a step in a DAG"},
+    "DbtCloudRunJobOperator": {"official": "dagster-dbt DbtCloudClientResource", "registry": ["dbt_cloud_trigger_job"], "gap": "dbt_cloud_trigger_job has an asset form (asset_name, deps, pool, retry policy, dry_run, wait_for_completion), so it can be a step; the converter does not route to it yet"},
     "AirbyteTriggerSyncOperator": {"official": "dagster-airbyte AirbyteResource", "registry": ["airbyte_sync_trigger_job"], "gap": "airbyte_sync_trigger_job is a job, not a step in a DAG"},
     "FivetranOperator": {"official": "dagster-fivetran FivetranResource", "registry": ["fivetran_sync_trigger_job"], "gap": "fivetran_sync_trigger_job is a job, not a step in a DAG, and does not wait"},
-    "DatabricksRunNowOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_asset_bundle"], "gap": "no component runs an existing job by id"},
-    "DatabricksSubmitRunOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_asset_bundle"], "gap": "no component submits a one-off run from a JSON body"},
+    "DatabricksRunNowOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_jobs_resource"], "gap": "databricks_jobs_resource is run_now plus wait for an existing job (a resource, the call stays plain Python in the step); the converter uses it"},
+    "DatabricksSubmitRunOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_jobs_resource"], "gap": "databricks_jobs_resource has submit_run_and_wait (a one-off run from a JSON body; a resource, the call stays plain Python in the step); the converter uses it"},
     "SqlQuery": {"registry": ["sql_asset", "sql_url_resource"],
-                 "gap": "the converter runs the statements through sql_url_resource (`<CONN>_URL`) inside the step. sql_asset (0.10.210: `resource_key` or `connection_env_var` (renamed from `connection_env`, which still works), `sql` / `sql_statements` / `sql_file`, `parameters`, `pre_sql`, "
+                 "gap": "the converter runs the statements through sql_url_resource (`<CONN>_URL`) inside the step. sql_asset (0.10.216: `resource_key` or `connection_string_env_var` (renamed from `connection_env_var`, which still works, as does `connection_env`), `sql` / `sql_statements` / `sql_file`, `parameters`, `pre_sql`, "
                         "`commit_per_statement`, retry, pool, `owners`, `asset_tags`) runs them as an asset and can return the last statement's rows (`fetch_last_statement_rows`, `expose_rows_as_output`, capped at 1000 rows); "
                         "it is not routed to yet, and it has no Airflow `handler` / `output_processor` equivalent"},
     "TriggerDagRunOperator": {"registry": ["asset_to_job_trigger_sensor"], "gap": "usually an asset dependency or automation condition instead"},
     "ExternalTaskSensor": {"registry": [], "gap": "usually an asset dependency; no sensor component for a task state in another job"},
-    "TimeSensor": {"registry": [], "gap": "no time-of-day wait component; usually a schedule"},
+    "TimeSensor": {"registry": ["wait_until_asset"], "gap": "wait_until_asset (condition time_of_day, timezone) is what the converter writes for --output components; the Python output waits in the step"},
     "PythonVirtualenvOperator": {"official": "no equivalent: Dagster has no per-step virtualenv built at run time (code locations, Dagster Pipes on a pre-built interpreter, or a container per step isolate dependencies)", "registry": [],
                                  "gap": "converted in-process in the project's environment with its requirements added to converted_requirements.txt (isolation_ops.py)"},
     "ExternalPythonOperator": {"official": "Dagster Pipes (PipesSubprocessClient)", "registry": [], "gap": "no run-a-callable-on-a-given-interpreter component; converted through PipesSubprocessClient with a generated script (isolation_ops.py)"},
@@ -6801,7 +6801,7 @@ class _SqlHook:
             try:
                 from dagster_community_components.resources.sql_url_resource.component import SQLUrlResource
             except ImportError as e:
-                raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.210' (and the driver of the connection's dialect)") from e
+                raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.216' (and the driver of the connection's dialect)") from e
             url = _sql_url(self.conn_id)                     # the same precedence and agreement check as the converted SQL steps: <ID>_URL and AIRFLOW_CONN_<ID> must agree, either alone is enough
             if self.database:
                 from sqlalchemy.engine import make_url

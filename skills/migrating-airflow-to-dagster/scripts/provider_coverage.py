@@ -521,7 +521,7 @@ def corpus_usage(files: list[tuple[str, str, Path, str]]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------
-# curated pairings: a person read the registry component's schema.json (0.10.210) and the Airflow operator's signature.
+# curated pairings: a person read the registry component's schema.json (0.10.216) and the Airflow operator's signature.
 #   `covers`: operator arguments that have a field in the component's schema.json (checked against the schema at build time);
 #   `missing`: operator arguments with no field;  `fields`: the schema fields that carry them.  Keyed by class name.
 # ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -531,7 +531,7 @@ CURATED: dict[str, dict[str, Any]] = {}      # filled below
 def _c(klass: str, component: str | None = None, fit: str = "", note: str = "", map: dict[str, str] | None = None, args_known: list[str] | None = None, lib: str | None = None,
        closest: str | None = None, supersedes_converter: bool = False) -> dict[str, Any]:
     return {"class": klass, "component": component, "fit": fit, "note": note, "map": map or {}, "args_known": args_known or [], "lib": lib, "closest": closest,
-            "supersedes_converter": supersedes_converter, "evidence": f"schema.json of {component} (registry 0.10.210) read against the operator's __init__ signature" if component else note[:120]}
+            "supersedes_converter": supersedes_converter, "evidence": f"schema.json of {component} (registry 0.10.216) read against the operator's __init__ signature" if component else note[:120]}
 
 
 RES = "resource-only: gives the client; the hook's method calls stay plain Python in the asset"
@@ -599,6 +599,11 @@ CURATED.update({
     "PagerdutyHook": _c("B", "pagerduty_resource", RES, ""),
     "ProduceToTopicOperator": _c("B", "kafka_resource", "resource-only: producer/consumer factories; the operator's producer_function callable stays Python", "", {"kafka_config_id": "bootstrap_servers"}),
     "ConsumeFromTopicOperator": _c("B", "kafka_resource", "resource-only: consumer factory; apply_function stays Python (kafka_to_database_asset covers consume-to-table)", "", {"kafka_config_id": "bootstrap_servers"}),
+    # --- not gaps (curated override, checked against the 0.10.216 schema.json)
+    "DayOfWeekSensor": _c("B", "cron_schedule", "full", "NOT a gap: waiting for a weekday is a schedule. The cron day-of-week field (`cron_expression`, e.g. `0 6 * * 1`) fires on that day, and `calendar_condition` is evaluated against the tick's scheduled date (not the wall clock), which is what `use_task_logical_date` asks for; no wait/poll component is needed",
+                          {"week_day": "cron_expression", "use_task_logical_date": "calendar_condition"}, args_known=["week_day", "use_task_logical_date"]),
+    "LLMOperator": _c("B", "litellm_agent", "partial", "NOT a gap: `litellm_agent` with no `mcp_servers` is the tool-free, chat-only single call (`prompt`, `system_prompt`, `model`; sampling and retry fields); JSON-shaped output validation is `litellm_structured_output` (`schema_definition`). Not found in the 0.10.216 schema: a field for `fallback_conn_ids` (provider fallback) and for `llm_conn_id` (the key comes from `api_key_env_var` / `api_base_env_var`); the claim of native provider fallback was not verified here",
+                        {"prompt": "prompt", "system_prompt": "system_prompt", "model_id": "model"}, args_known=["prompt", "llm_conn_id", "model_id", "fallback_conn_ids", "system_prompt"]),
     # --- closest component has different semantics: counted as a gap, with the nearest named
     "DbtCloudJobRunSensor": _c("D", None, "", "dbt_cloud_job_sensor starts a Dagster job when a dbt Cloud run completes (event source); Airflow's sensor holds a step until a given run_id finishes", closest="dbt_cloud_job_sensor"),
     "GithubSensor": _c("D", None, "", "github_event_sensor triggers a run on repo events; GithubSensor polls an arbitrary PyGithub method until a processor returns truthy", closest="github_event_sensor"),
@@ -730,7 +735,7 @@ def build(inv: list[dict[str, Any]], reg: dict[str, Any], usage: dict[str, Any],
 DQ_TOOLS: list[dict[str, Any]] = [
     {"tool": "Soda", "corpus": "soda", "search": [r"(?<![a-z])soda(?![a-z])"], "airflow": "no Airflow provider; `soda scan` in a BashOperator, or soda-core in a Python callable",
      "converter": "YES for `soda scan` in a BashOperator: SodaCheckComponent (`soda_check`) with one blocking asset check per SodaCL check (registry_map.OPERATOR_MAP, soda_shell.py)",
-     "ask": "the registry marks `soda_check` as [DEPRECATED, use dagster-soda] in 0.10.210; tell the converter owners the replacement's component id and field names (the converter targets soda_check today)"},
+     "ask": "the registry marks `soda_check` DEPRECATED in favour of the official `dagster-soda` package (`SodaScanComponent`), which is not a registry component; the converter keeps `soda_check` until dagster-soda PR #34569 is merged (not switched; no registry replacement id exists)"},
     {"tool": "Great Expectations", "corpus": "great_expectations", "search": [r"great[ _]expectations", r"(?<![a-z])gx(?![a-z])"], "airflow": "airflow-provider-great-expectations 1.0.0 (GXValidateBatch/Checkpoint/DataFrame operators, GXCloudHook); the pre-1.0 GreatExpectationsOperator is what the corpus uses",
      "converter": "NO (nothing in the converter maps a Great Expectations operator; grep of scripts/ finds no operator handling)",
      "ask": "`great_expectations_check` takes a 0.x style datasource / data_connector / suite: add checkpoint, GX 1.x batch definition and dataframe validation, and GX Cloud"},
@@ -840,7 +845,7 @@ def render_md(res: dict[str, Any], lock: dict[str, Any], reg: dict[str, Any], us
           f"- **Usage side:** static `ast` over {usage['files_scanned']} DAG files in the 33 cloned repos ({usage['files_by_category']['eval']} in the evaluation corpus's DAG folders, {usage['files_by_category']['other']} elsewhere in the non-Apache repos, {usage['files_by_category']['examples']} Apache Airflow example/system-test files). "
           "This is a small public corpus (Astronomer tutorials, Airflow's own examples), not a customer estate: it ranks what tutorials use. The three usage numbers in the tables are `repos/files/example-files` = distinct non-Apache repos / DAG files in them / Apache example files. Apache's per-provider system tests show which operators have documented examples, not real use.",
           "- **Class (A-D):** " + "; ".join(f"**{k}** {v}" for k, v in CLASS_DOC.items()) + ". A row mapped by the converter through a plain-Python shim or a dagster-* library, where the registry also has a component that mirrors the operator and a person verified it, is counted **B** (`supersedes the converter's route`).",
-          "- **Confidence:** `schema read` = a person read the component's `schema.json` (0.10.210) and the operator's signature, and the script re-checks that every field named in the pairing still exists; `curated` = judged from descriptions only; `name-match` = keyword scoring on names/tags/keywords/vendor, **not read**. Do not treat a `name-match` B as an instruction: it says a registry component for the same SERVICE exists, not that it covers the operator's arguments.", "",
+          "- **Confidence:** `schema read` = a person read the component's `schema.json` (0.10.216) and the operator's signature, and the script re-checks that every field named in the pairing still exists; `curated` = judged from descriptions only; `name-match` = keyword scoring on names/tags/keywords/vendor, **not read**. Do not treat a `name-match` B as an instruction: it says a registry component for the same SERVICE exists, not that it covers the operator's arguments.", "",
           "## Re-run", "",
           "```", "python3 scripts/provider_coverage.py fetch --out <DATA_DIR>          # network: writes wheels + lock.json + dagster_libs.json",
           "python3 scripts/provider_coverage.py build --providers <DATA_DIR> --registry <site-packages>/dagster_community_components \\",
@@ -903,7 +908,7 @@ def render_md(res: dict[str, Any], lock: dict[str, Any], reg: dict[str, Any], us
         regs = ", ".join(f"`{h['id']}`" + (" (DEPRECATED)" if h["deprecated"] else "") for h in d["registry"]) or "none"
         c = f"{d['corpus']['files']} files / {d['corpus']['repos']} repos (+{d['corpus']['example_files']} Apache example files)" if d["corpus"] else "not scanned"
         L.append(f"| {d['tool']} | {_short(d['airflow'], 150)} | {_short(d['converter'], 150)} | {_short(regs, 150)} | {c} | {_short(d['ask'], 200)} |")
-    L += ["", "Data-quality components, read (0.10.210 `schema.json` fields):", ""]
+    L += ["", "Data-quality components, read (0.10.216 `schema.json` fields):", ""]
     for cid in ("soda_check", "great_expectations_check", "monte_carlo_check", "sifflet_check", "acceldata_check", "pandera_asset_check", "freshness_check", "enhanced_data_quality_checks"):
         c = reg["components"].get(cid)
         if c:

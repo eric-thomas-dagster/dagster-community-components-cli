@@ -20,9 +20,10 @@ file, line and table, so a `warn:` / `fail:` threshold, a `schema:` check, a `fa
 (`_unenumerated_soda_results`, fails with the scan's outcome and names the blocks in its metadata), so a `filter <dataset> [name]:` block with its `checks for <dataset> [name]:` block beside plain
 blocks is no longer a silent pass (verified by run, soda exit 2 and component run failed), and a wildcard or include/exclude `for each dataset` is reported by the aggregate check with the scan's
 outcome (no per-check detail). The converter writes the component for those, and the shell command still stays when a file cannot be found, does not parse, has a top-level block that is not one of
-those, has a check type that was not verified with the component, an attribute other than `name`, `warn`, `fail` (and `fail query` / `fail condition` on `failed rows`): `attributes:` (a severity
-there makes a failed check a warning, which the shell command's exit code 2 would not), a `checks for <dataset> [name]:` whose filter is not defined in the same file (soda exit 3, reported as a pass
-by the component), a `warn:` threshold in a scan that has a filter-scoped or wildcard block, or both kinds of block in one scan.
+those, has a check type that was not verified with the component, or an attribute other than `name`, `warn`, `fail` (and `fail query` / `fail condition` on `failed rows`): `attributes:` (a severity
+there makes a failed check a warning, which the shell command's exit code 2 would not), 
+(0.10.216, verified by run: a `checks for <dataset> [name]:` whose filter is not defined in the same file (soda exit 3) now fails the run through the catch-all check; a `warn:` threshold inside a
+filter-scoped or wildcard block, and both kinds of block in one scan, fail the run with `severity_override: ERROR`, as `soda scan` fails the task; those three kept the shell command up to 0.10.210).
 
 A `warn:` outcome exits 1 in `soda scan`, which fails a BashOperator task; the component reports it as a WARN-severity check that does not fail the run, so a file with a `warn:` threshold gets
 `severity_override: ERROR` (a warning then fails the blocking check, as exit code 1 failed the task).
@@ -47,8 +48,7 @@ UNSUPPORTED_FLAGS = {"-s": "`-s` (scan definition name, used with Soda Cloud)", 
 VERIFIED_METRICS = ("row_count", "missing_count", "missing_percent", "duplicate_count", "duplicate_percent", "avg", "min", "max", "sum")
 _METRIC = re.compile(r"^(" + "|".join(VERIFIED_METRICS) + r")\b")
 _HEADER = re.compile(r"^checks\s+for\s+(\S+)\s*$", re.IGNORECASE)             # the component's own pattern (a `checks for orders [daily]:` filter, or `for each`, is not enumerated)
-SODA_OPEN_GAP = ("a `checks for <dataset> [name]:` header whose `filter <dataset> [name]:` is not defined in the same file is a soda error (exit 3) that the registry `soda_check` of 0.10.210 reports as a PASS, "
-                 "and a `warn:` threshold inside a filter-scoped or wildcard block is reported as a passing run whatever `severity_override` says (open: reference/component-wishlist-open.md)")
+SODA_OPEN_GAP = "none known: the 0.10.210 gaps (an undefined filter, a `warn:` inside a filter-scoped or wildcard block) are closed in 0.10.216"
 FOR_EACH = re.compile(r"^for\s+each\s+dataset\s+\S+\s*$", re.IGNORECASE)
 FILTER_HEADER = re.compile(r"^filter\s+(\S+)\s+\[([^\]\s]+)\]\s*$", re.IGNORECASE)                  # `filter orders [big]:` (the body is a `where:`)
 SCOPED_HEADER = re.compile(r"^checks\s+for\s+(\S+)\s+\[([^\]\s]+)\]\s*$", re.IGNORECASE)             # `checks for orders [big]:` (a filter or partition name)
@@ -227,9 +227,6 @@ def _check_items(f: Path, header: str, items: Any, call: SodaCall, scoped: bool 
                 else:
                     if "warn" in attrs:
                         call.warns = True
-                        if scoped:
-                            bad = (f"the check `{check[:50]}` has a `warn:` threshold inside a filter-scoped or wildcard block: the component reports its outcome as a passing run even with "
-                                   "`severity_override: ERROR` (verified on 0.10.210), where `soda scan` exits 1")
                     if bad is None and "name" in attrs and not isinstance(attrs["name"], str):
                         bad = f"the check `{check[:50]}` has a `name:` that is not text"
         else:
@@ -248,7 +245,6 @@ def _file_problem(f: Path, call: SodaCall) -> str | None:
     if not isinstance(data, dict) or not data:
         return f"{f.name} is empty or not a mapping of `checks for <dataset>:` blocks"
     headers = [h.strip() if isinstance(h, str) else "" for h in data]
-    filters = {(m.group(1), m.group(2)) for m in map(FILTER_HEADER.match, headers) if m}
     for header, body in data.items():
         h = header.strip() if isinstance(header, str) else ""
         if _HEADER.match(h):
@@ -263,9 +259,6 @@ def _file_problem(f: Path, call: SodaCall) -> str | None:
             continue
         elif SCOPED_HEADER.match(h):
             m = SCOPED_HEADER.match(h)
-            if m.groups() not in filters:
-                return (f"{f.name}: the block `{header}` names a filter that is not defined in the same file (`filter {m.group(1)} [{m.group(2)}]:`); soda stops with an error (exit 3) "
-                        "that the component reports as a passing run (verified on 0.10.210)")
             call.scoped = True
             bad = _check_items(f, header, body, call, scoped=True)
         elif FOR_EACH.match(h):
@@ -303,9 +296,4 @@ def inspect_checks(call: SodaCall, roots: list[Path]) -> tuple[list[str], str | 
             bad = _file_problem(f, call)
             if bad:
                 return read, bad
-    if call.scoped and call.wild:
-        return read, "a filter-scoped block and a wildcard `for each dataset` block are in the same scan: that combination was not verified with the component (each alone was, on 0.10.210)"
-    if (call.scoped or call.wild) and call.warns:
-        return read, ("a `warn:` threshold is in a scan that also has a filter-scoped or wildcard block: the component's reporting of a warning there was not verified to fail the run the way "
-                      "`soda scan` (exit 1) fails a BashOperator (a `warn:` inside such a block is reported as a passing run on 0.10.210)")
     return read, None

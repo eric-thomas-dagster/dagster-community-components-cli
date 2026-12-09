@@ -14,13 +14,13 @@ from .model import Model
 _ENV_PATTERNS = [
     re.compile(r"\b(RMJ_CONN_[A-Z0-9_]+)\b"),
     re.compile(r"\benv\.([A-Z][A-Z0-9_]+)"),
-    re.compile(r"(?:password_env_var|passwd_env_var|connection_env(?:_var)?|token_env\w*|api_key_env\w*|to_env_var|cc_env_var|bcc_env_var|subject_env_var)[\"']?\s*[:=]\s*[\"']?([A-Z][A-Z0-9_]+)"),
+    re.compile(r"(?:password_env_var|passwd_env_var|connection(?:_string)?_env(?:_var)?|token_env\w*|api_key_env\w*|to_env_var|cc_env_var|bcc_env_var|subject_env_var)[\"']?\s*[:=]\s*[\"']?([A-Z][A-Z0-9_]+)"),
     re.compile(r"os\.environ(?:\.get)?[\[(]\s*[\"']([A-Z][A-Z0-9_]+)[\"']"),
     re.compile(r"os\.getenv\(\s*[\"']([A-Z][A-Z0-9_]+)[\"']"),
 ]
 # (name prefix or exact) -> (what it is for, the Dagster resource that carries it)
 _RESOURCES = [
-    ("RMJ_CONN_", "database URL (SQLAlchemy) for the SQL steps of one RunMyJobs connection", "the SQL component's `connection_env_var` (no resource; 0.10.210 renamed it from `connection_env`, which still works as an alias), or `sql_url_resource` when several assets share it"),
+    ("RMJ_CONN_", "database URL (SQLAlchemy) for the SQL steps of one RunMyJobs connection", "the SQL component's `connection_string_env_var` (no resource; 0.10.216 renamed it from `connection_env_var`, and the old names `connection_env_var` and `connection_env` still work as aliases), or `sql_url_resource` when several assets share it"),
     ("RMJ_MAIL_", "recipient, cc, bcc or subject of a System_Mail_Send whose caller supplied it in RunMyJobs (run config `ops.<asset>.config.*` overrides it)", "`email_send_asset` field `to_env_var` / `cc_env_var` / `bcc_env_var` / `subject_env_var`"),
     ("SMTP_", "SMTP server settings for System_Mail_Send", "`smtp_resource` (SMTPResourceComponent)"),
     ("SAP_", "SAP RFC login for SAP_AbapRun / SAP_BW_ProcessChain", "`sap_rfc_resource` (SapRFCResourceComponent)"),

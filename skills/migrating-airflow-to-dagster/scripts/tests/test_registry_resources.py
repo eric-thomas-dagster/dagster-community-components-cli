@@ -110,7 +110,7 @@ def test_http_operator_is_http_resource_plus_a_plain_call_run_against_a_server(t
            tf={"endpoint": "v1/items", "data": {"a": "1"}, "headers": {"X-T": "y"}, "http_conn_id": "partner_api"})
     rep = _convert(tmp_path, ir_of(t), "pkg_rr_http")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == ["HTTPResourceComponent"] and rep["registry_resources"] == ["partner_api"]
-    assert "dagster-community-components>=0.10.210" in rep["requirements"] and "requests" in rep["requirements"]
+    assert "dagster-community-components>=0.10.216" in rep["requirements"] and "requests" in rep["requirements"]
     yml = (tmp_path / "pkg_rr_http" / "defs" / "registry_resources" / "defs.yaml").read_text()
     assert "HTTPResourceComponent" in yml and "{{ env.PARTNER_API_BASE_URL }}" in yml and 'auth_header_env_var: "PARTNER_API_AUTH_HEADER"' in yml
     assert any("auth_header_env_var" in c["reason"] for c in rep["caveats"])                     # the credential variable is named, never its value

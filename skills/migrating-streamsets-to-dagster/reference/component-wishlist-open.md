@@ -1,6 +1,6 @@
 # Open asks for the components repo (gaps only)
 
-Re-checked against `dagster-community-components` **0.10.210** (released wheel, `~/airflow-eval-scratch/venvs/reg210`; field diff only, the behaviours were not re-run). Every line says **read** (checked in that package's `component.py`) or **run** (executed). Nothing below was run against a real Data Collector with 0.10.207: the engine-verified evidence is in `component-wishlist.md`. Components share no helpers, so each ask is per component.
+Re-checked against `dagster-community-components` **0.10.216** (released wheel, `~/airflow-eval-scratch/venvs/reg216`; the field diff 0.10.210 to 0.10.216 shows no change to any class the converter emits and the suite passes on it (211 passed, 41 skipped); field diff only, the behaviours were not re-run). Every line says **read** (checked in that package's `component.py`) or **run** (executed). Nothing below was run against a real Data Collector with 0.10.207: the engine-verified evidence is in `component-wishlist.md`. Components share no helpers, so each ask is per component.
 
 ## Re-checked against 0.10.210
 

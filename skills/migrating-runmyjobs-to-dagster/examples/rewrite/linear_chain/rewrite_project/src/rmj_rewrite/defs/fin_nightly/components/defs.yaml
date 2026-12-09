@@ -13,7 +13,7 @@ attributes:
 type: dagster_community_components.SqlAssetComponent
 attributes:
   asset_key: fin_publish
-  connection_env_var: RMJ_CONN_WAREHOUSE
+  connection_string_env_var: RMJ_CONN_WAREHOUSE
   sql: "select 1"
   deps: [fin_transform]
   timeout_seconds: 300

@@ -8,7 +8,7 @@ description: Guide for migrating Redwood RunMyJobs (formerly SAP CPS / Redwood S
 ## Install first
 
 ```
-uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.210 or later; checked against 0.10.210: the converter's tests and the generated projects were run on it)
+uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.216 or later; checked against 0.10.216: the converter's tests and the generated projects were run on it)
 ```
 
 | Feature | Needs |
@@ -18,7 +18,7 @@ uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxm
 | `fetch-ext`, `extract-json` | `RMJ_API_KEY`; `fetch` needs `RMJ_PASSWORD` (source-side only, never needed at run time) |
 | SQL, mail, SAP and dbt Cloud steps in the generated project | `RMJ_CONN_<NAME>`, `SMTP_*`, `SAP_*`, `DBT_CLOUD_*` in your deployment's environment configuration or secret store; `env-example` lists the names the project reads |
 
-Tests: `uv run --extra dev pytest -q` (about 2.5 minutes; the `accept` tests need `dg`). On registry 0.10.210 all 90 tests pass (about 2.7 minutes; run in a venv with dagster 1.13.32 and `dg`); the three `tests/test_sap_xbp.py` tests use a fake XBP system written from SAP's documentation, not a live SAP system.
+Tests: `uv run --extra dev pytest -q` (about 2.5 minutes; the `accept` tests need `dg`). On registry 0.10.216 all 90 tests pass (about 2.7 minutes; run in a venv with dagster 1.13.32 and `dg`); the three `tests/test_sap_xbp.py` tests use a fake XBP system written from SAP's documentation, not a live SAP system.
 
 Migrate honestly and incrementally: RunMyJobs stays authoritative until parity is shown, every source object gets an explicit disposition, and semantic differences are documented, never papered over.
 
@@ -168,4 +168,4 @@ The spec holds only facts (inferred statements are marked *inferred*): every cal
 | `cutover` | One cutover checklist per chain (writes text only) |
 | `snapshot save / check` | Regression snapshot of per-unit converter results over the fixtures; `check` exits 1 on a worse result |
 
-`reference/component-wishlist-open.md` lists only the open asks for the components repo (checked against 0.10.210); `reference/component-wishlist.md` is the evidence behind it. See `reference/mapping.md` for the object mapping and its verification status, and `reference/dagster-targets.md` for what each Dagster target (pools, schedules, sensors, run-status sensors, declarative automation, freshness policies) does and how to configure it.
+`reference/component-wishlist-open.md` lists only the open asks for the components repo (checked against 0.10.216); `reference/component-wishlist.md` is the evidence behind it. See `reference/mapping.md` for the object mapping and its verification status, and `reference/dagster-targets.md` for what each Dagster target (pools, schedules, sensors, run-status sensors, declarative automation, freshness policies) does and how to configure it.

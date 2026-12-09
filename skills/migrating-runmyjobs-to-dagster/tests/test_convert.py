@@ -342,7 +342,7 @@ def test_chains_assets_option_disables_collapse():
 def test_sql_steps_read_their_connection_from_an_env_var_so_no_resource_is_generated():
     r = convert(load_model(LINEAR), output="components", chains="assets")
     text = "".join(r.files.values())
-    assert 'connection_env_var: "RMJ_CONN_WAREHOUSE"' in text and "resource_key" not in text and "defs/resources.py" not in r.files
+    assert 'connection_string_env_var: "RMJ_CONN_WAREHOUSE"' in text and "resource_key" not in text and "defs/resources.py" not in r.files
 
 
 def test_return_code_parsing():
