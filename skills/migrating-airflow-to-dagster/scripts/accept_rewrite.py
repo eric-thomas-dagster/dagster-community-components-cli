@@ -21,6 +21,9 @@ Gates (all must pass; a gate that cannot run FAILS, it is never skipped silently
   9. decision record       the header has a `Decision record:` section with `- <behaviour>: preserved | not preserved: <why>` for every behaviour the spec flags (skip/branch, trigger rules, retries, pools,
                            sensor modes, depends_on_past, failure semantics, mapped tasks); `not preserved` needs a reason. The declared losses are recorded in the gate result.
 
+  10. lint                 no Airflow import and no unrendered Airflow Jinja (`{{ ds }}`, `{{ params.x }}`, `{% if %}`) in a string of the rewrite or in a defs.yaml (docstrings and comments may quote the original).
+  Before the gates: when `<dag>.envelope.json` sits next to the spec (written by `rewrite_prompt.py`), the spec's hash must equal the one the worker was given; a changed spec fails the run.
+
 ADVISORY output (never a failure, never changes a result or the exit code): a gate's result may carry `advice` lines, printed as `advice  <gate>: ...`: a lost ordering declared for a task with a trigger rule
 (points at rewrite-patterns/trigger_rules.py `all_done_tail`), and `calls` mismatches of user functions from the behaviour comparison (function, both counts).
 
@@ -180,6 +183,57 @@ def g_secrets(texts: dict[str, str]) -> dict[str, Any]:
     return gate("no_secret_values", not hits, "none found" if not hits else "; ".join(hits[:5]))
 
 
+AIRFLOW_NAMES = (r"ds|ds_nodash|ts|ts_nodash|ts_nodash_with_tz|logical_date|execution_date|data_interval_start|data_interval_end|prev_ds|next_ds|prev_execution_date|next_execution_date|"
+                 r"params|var|conn|macros|dag_run|task_instance|ti|run_id|dag|task|test_mode|prev_data_interval_start_success|prev_data_interval_end_success")
+AIRFLOW_JINJA = re.compile(r"\{\{-?\s*(?:" + AIRFLOW_NAMES + r")\b[^}]*\}\}|\{%-?\s*(?:if|for|set|macro|include|extends)\b")
+AIRFLOW_IMPORT = re.compile(r"^\s*(?:from|import)\s+airflow(?:[.\s]|$)", re.M)
+
+
+def _docstring_nodes(tree: ast.AST) -> set[int]:
+    ids: set[int] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.body and isinstance(n.body[0], ast.Expr) and isinstance(getattr(n.body[0], "value", None), ast.Constant):
+            ids.add(id(n.body[0].value))
+    return ids
+
+
+def lint_worker_output(texts: dict[str, str]) -> list[str]:
+    """What a rewrite must not contain: an import of Airflow (the Dagster project does not depend on it) and an Airflow Jinja template that nothing renders (`{{ ds }}`, `{{ params.x }}`, `{% if %}`):
+    in a string literal of a Python module (docstrings and comments are the header, which may quote the original) or anywhere in a defs.yaml outside comments. Dagster's own `{{ env.X }}` / `{{ context... }}`
+    template syntax in a defs.yaml is not Airflow Jinja and passes. The idea (a lint on the worker's returned code) is from Databricks flowx's gap-resolution contract (Apache-2.0); this implementation is our own."""
+    hits: list[str] = []
+    for name, text in texts.items():
+        fn = Path(name).name
+        if name.endswith((".yaml", ".yml")):
+            body = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+            for m in AIRFLOW_JINJA.finditer(body):
+                hits.append(f"{fn}: unrendered Airflow Jinja `{m.group(0)[:40]}` (nothing renders it in Dagster: resolve it into config, an env var or code)")
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            if AIRFLOW_IMPORT.search(text):
+                hits.append(f"{fn}: imports airflow")
+            continue
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import) and any(a.name == "airflow" or a.name.startswith("airflow.") for a in n.names):
+                hits.append(f"{fn} line {n.lineno}: `import {n.names[0].name}` (a rewrite must not depend on Airflow)")
+            elif isinstance(n, ast.ImportFrom) and not n.level and (n.module == "airflow" or (n.module or "").startswith("airflow.")):
+                hits.append(f"{fn} line {n.lineno}: `from {n.module} import ...` (a rewrite must not depend on Airflow)")
+        docs = _docstring_nodes(tree)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+                m = AIRFLOW_JINJA.search(n.value)
+                if m:
+                    hits.append(f"{fn} line {n.lineno}: unrendered Airflow Jinja `{m.group(0)[:40]}` in a string (nothing renders it in Dagster)")
+    return hits
+
+
+def g_lint(texts: dict[str, str]) -> dict[str, Any]:
+    hits = lint_worker_output(texts)
+    return gate("no_airflow_or_jinja", not hits, "no Airflow import and no unrendered Airflow Jinja" if not hits else "; ".join(hits[:6]))
+
+
 def g_apis(texts: dict[str, str], project: Path, pkg: str) -> dict[str, Any]:
     bad = []
     sys.path[:0] = [str(project / "src"), str(project)]
@@ -314,6 +368,25 @@ def g_decision(spec: dict[str, Any], header: str) -> dict[str, Any]:
     return g
 
 
+def g_envelope(spec_path: Path, spec: dict[str, Any], source_root: Path | None = None) -> dict[str, Any] | None:
+    """When `<dag>.envelope.json` sits next to the spec (written by `rewrite_prompt.py`): the spec, its text and the source file(s) must hash to what the worker was given. None when there is no envelope."""
+    f = spec_path.with_name(f"{spec['dag_id']}.envelope.json")
+    if not f.exists():
+        return None
+    import rewrite_prompt as RWP
+    env = json.loads(f.read_text())
+    md = spec_path.with_name(spec_path.name.replace(".spec.json", ".spec.md"))
+    bad: list[str] = []
+    if RWP.sha256_text(RWP.canonical(spec)) != env.get("spec_sha256"):
+        bad.append("the spec changed after the prompt was written")
+    if md.exists() and RWP.sha256_text(md.read_text()) != env.get("spec_md_sha256"):
+        bad.append("the spec text changed after the prompt was written")
+    if source_root is not None:
+        now = RWP.source_hashes(spec, [source_root])
+        bad += [f"source {n} changed" for n, h in (env.get("source_sha256") or {}).items() if n in now and now[n] != h]
+    return gate("input_envelope", not bad, "the spec and sources hash to what the worker was given" if not bad else "; ".join(bad) + ": the rewrite is not bound to the inputs the prompt carried; regenerate the prompt, or re-run the worker")
+
+
 def run_gates(spec: dict[str, Any], module: str | None, project: Path, defs_dir: Path | None, parity: dict[str, Any] | None, baseline: Path | None = None, source: Path | None = None) -> list[dict[str, Any]]:
     """`module` and `defs_dir` are hints only: the package, the modules and the component folders are discovered under src/<pkg>/defs/ (`rewrite_project`), so the file name a worker chose (`_name.py`, a lower-cased package,
     a component folder instead of a module) does not matter."""
@@ -323,7 +396,7 @@ def run_gates(spec: dict[str, Any], module: str | None, project: Path, defs_dir:
         return [gate("definitions_load", False, f"no rewrite found under {project}: expected src/<package>/defs/ with a Python module or a component folder holding a defs.yaml")]
     header = RPJ.header_text(project, pkg)
     summary = RPJ.defs_summary(project, pkg, python=sys.executable)
-    return [g_load(project, pkg, module), g_tests(spec, module, project, baseline), g_checks(spec, texts, summary), g_parity(spec, project, pkg, parity, header), g_secrets(texts), g_apis(texts, project, pkg),
+    return [g_load(project, pkg, module), g_tests(spec, module, project, baseline), g_checks(spec, texts, summary), g_parity(spec, project, pkg, parity, header), g_secrets(texts), g_lint(texts), g_apis(texts, project, pkg),
             g_tasks(spec, header, summary), g_states(spec, project, baseline, source, header), g_decision(spec, header)]
 
 
@@ -364,6 +437,9 @@ def main(argv: list[str] | None = None) -> int:
     spec = json.loads(a.spec.read_text())
     parity = json.loads(a.parity.read_text()) if a.parity else None
     results = run_gates(spec, a.module, a.project.resolve(), a.defs_dir.resolve() if a.defs_dir else None, parity, a.baseline.resolve() if a.baseline else None, a.source.resolve() if a.source else None)
+    env_gate = g_envelope(a.spec, spec, a.source.resolve() if a.source else None)
+    if env_gate is not None:
+        results = [env_gate, *results]
     out = a.out or a.spec.with_name(f"{spec['dag_id']}.gates.json")
     out.write_text(json.dumps({"dag_id": spec["dag_id"], "module": a.module, "passed": all(r["passed"] for r in results), "gates": results}, indent=1) + "\n")
     for r in results:

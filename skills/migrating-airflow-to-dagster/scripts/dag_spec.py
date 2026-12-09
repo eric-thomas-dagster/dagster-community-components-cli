@@ -19,6 +19,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import import_failures as IMF
+
 SECRET_NAME = re.compile(r"pass|secret|token|key|credential|private|auth", re.I)
 NOT_A_SECRET = re.compile(r"^(?:variable|xcom|s3|bucket|dest|dest_bucket|source|src|partition|primary|sort|unique|object|blob|cache|merge|join|lookup|hash|group|dedup|dedupe|idempotency)(?:_key)+$|^key_prefix$", re.I)      # names that end in `key` and name a lookup key, not a credential
 SECRET_ASSIGN = re.compile(r"""((?:\w*(?:pass|secret|token|key|credential|private|auth)\w*)\s*[:=]\s*)(['"])([^'"\n]{4,})\2""", re.I)
@@ -562,7 +564,16 @@ def main(argv: list[str] | None = None) -> int:
         (a.out_dir / f"{d['dag_id']}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True, default=str) + "\n")
         (a.out_dir / f"{d['dag_id']}.spec.md").write_text(render_md(spec))
         n += 1
-    print(f"wrote {n} spec(s) to {a.out_dir} (facts only; no secret value)")
+    sk = 0
+    for row in ((report or {}).get("import_failed") or []):             # DAG files Airflow could not import: a skeleton spec from the static scan (convert_ir.py report, `import_failed`)
+        for dag_id in row.get("dag_ids") or []:
+            if a.dag and dag_id not in a.dag:
+                continue
+            spec = IMF.skeleton_spec(row, dag_id)
+            (a.out_dir / f"{dag_id}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True, default=str) + "\n")
+            (a.out_dir / f"{dag_id}.spec.md").write_text(IMF.render_md(spec))
+            sk += 1
+    print(f"wrote {n} spec(s) to {a.out_dir} (facts only; no secret value)" + (f"; {sk} skeleton spec(s) for DAG files that failed to import (static facts only)" if sk else ""))
     return 0
 
 

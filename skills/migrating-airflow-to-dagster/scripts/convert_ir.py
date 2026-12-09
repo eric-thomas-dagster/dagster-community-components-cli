@@ -57,6 +57,8 @@ import provider_ops as P
 import provider_ops_more
 import dbt_shell as DBT
 import soda_shell as SODA
+import shell_check as SH
+import import_failures as IMF
 import registry_map as RM
 
 provider_ops_more.register()          # more provider operators: Slack API, S3 key sensor, GCS, SSH, Docker, Lambda, BigQuery query jobs, Spark submit
@@ -1965,6 +1967,22 @@ def soda_done_notes(done: dict[str, str]) -> list[str]:
     return [f"{tid_}: {n_}" for tid_, n_ in done.items()]
 
 
+SHELL_TASKS = {"BashOperator", "_BashDecoratedOperator", "SSHOperator"}
+
+
+def shell_task_caveats(t: dict[str, Any]) -> list[dict[str, str]]:
+    """`degraded` caveats for a BashOperator / `@task.bash` / SSHOperator command: variables it reads that nothing sets, and programs the Dagster runtime is not known to have
+    (shell_check.py; idea credited to Databricks flowx, Apache-2.0). `--caveats off` adds none (they are advisory, so they never defer a DAG)."""
+    if CAVEATS == "off" or t.get("type") not in SHELL_TASKS:
+        return []
+    tf, a = t.get("template_fields") or {}, t.get("args") or {}
+    if t["type"] == "SSHOperator":
+        cmd, env, remote = a.get("command") if a.get("command") is not None else tf.get("command"), a.get("environment") or tf.get("environment"), True
+    else:
+        cmd, env, remote = (t.get("template_files") or {}).get("bash_command") or tf.get("bash_command"), tf.get("env") or a.get("env"), False
+    return [{"task": t["task_id"], "kind": "degraded", "reason": r} for r in SH.shell_caveats(cmd, env, operator={"_BashDecoratedOperator": "@task.bash"}.get(t["type"], t["type"]), remote=remote)]
+
+
 def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> tuple[dict[str, str], dict[str, Any]] | None:
     """The DAG as registry components, or None when some part of it has no component form (the caller then keeps the generated Python).
 
@@ -2034,6 +2052,8 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
                 container_why = str(e)
         dbt_plan = RM.dbt_shell_plan(t, lambda v: expr(v, {}, None))[0] if ty == "BashOperator" else None     # `dbt <command> ...` in a shell command: dbt_command_resource inside a step (a line that is not parsed stays the shell component)
         soda_plan, soda_why, soda_read, soda_reqs = RM.soda_shell_plan(t, aname[tid], _local_roots(dag.get("file") or [])) if ty == "BashOperator" and dbt_plan is None else (None, None, [], [])
+        if soda_plan is None:
+            step_caveats += shell_task_caveats(t)                  # variables read but never set, programs the runtime may not have
         if soda_plan is not None:                                  # `soda scan ...`: the registry SodaCheckComponent (blocking asset checks) on a gate asset
             if not _plain(soda_plan):
                 return None
@@ -2376,6 +2396,9 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             caveats.append({"task": tid, "kind": "degraded", "reason": msg.split(": ", 1)[-1] if tid else msg})
         else:
             reasons.append(msg)
+
+    for t_sh in dag["tasks"]:                                 # variables read but never set, programs the runtime may not have (BashOperator / SSHOperator commands)
+        caveats += shell_task_caveats(t_sh)
 
     ext_ids = [t["task_id"] for t in dag["tasks"] if t["type"] == "ExternalTaskSensor"]
     if ext_ids:                                              # waiting for another DAG's task becomes a dependency on that task's asset
@@ -7311,6 +7334,7 @@ def main(argv: list[str] | None = None) -> int:
                          "is folded into that task's asset as plain Python; EmptyOperators are glue; the report's `granularity` section lists the decision and reason for every task. "
                          "task (fallback): one asset per Airflow task, the faithful form")
     ap.add_argument("--partition-start", default="2025-01-01", help="where time-partitioned assets begin (Airflow's partitions have no start date)")
+    ap.add_argument("--provided-tools", default="", metavar="A,B,C", help="programs the Dagster code location's image has, added to the defaults of shell_check.py (a BashOperator / SSHOperator command that calls any other program gets a degraded caveat naming it); also AIRFLOW_MIGRATION_PROVIDED_TOOLS")
     ap.add_argument("--return-all", action="store_true", help="return every Python task's value (stored by the IO manager), for parity runs")
     ap.add_argument("--source-root", action="append", default=[], metavar="[OLD=]NEW",
                     help="the IR records absolute source paths (and `source_roots`, the folders they live under) from the machine that extracted it; when the DAG sources are somewhere else now "
@@ -7321,6 +7345,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-smoke-import", action="store_true", help="skip the final check that imports every generated Python module (default: import each in a subprocess; "
                     "a module that raises on import takes down the whole code location, so the run reports it loudly and exits 3)")
     a = ap.parse_args(argv)
+    if a.provided_tools:
+        SH.set_provided_tools([*os.environ.get("AIRFLOW_MIGRATION_PROVIDED_TOOLS", "").split(","), *a.provided_tools.split(",")])
     global RETURN_ALL, MAP_MODE, AF_MAJOR, DATASET_KEYS, CATCHUP, CAVEATS, OUTPUT, DBT_DIR, GRANULARITY
     GRANULARITY = a.granularity
     DBT_DIR = a.dbt_dir
@@ -7539,6 +7565,10 @@ def main(argv: list[str] | None = None) -> int:
     if USES_KEYMAP[0]:                              # a DAG used a partition mapper over producer-chosen keys (known only after the DAGs are converted)
         rt_ = a.out_dir.parent / "runtime.py"
         rt_.write_text(rt_.read_text() + PK.RUNTIME)
+    failed_imports = IMF.rows(ir)                       # files Airflow could not import: no IR, so nothing converted; a skeleton row each, routed to the spec rewrite
+    if failed_imports:
+        report["import_failed"] = failed_imports
+        print(f"WARNING: {len(failed_imports)} file(s)/DAG(s) did not import in Airflow and are NOT converted (report `import_failed`: static operator list and the error; route {IMF.ROUTE}): " + ", ".join(str(r_["file"] or r_["dag_ids"][0]) for r_ in failed_imports[:5]), file=sys.stderr)
     broken = [] if a.no_smoke_import else smoke_import(a.out_dir, report)
     a.report.write_text(json.dumps(report, indent=1) + "\n")
     c = Counter(v["status"] for v in report["dags"].values())
