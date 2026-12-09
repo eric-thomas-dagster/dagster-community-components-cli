@@ -1,6 +1,6 @@
 # airflow-to-dagster
 
-Move Apache Airflow DAGs to Dagster and prove they still behave the same. `SKILL.md` is the method an agent follows; the scripts in `scripts/` do the deterministic work.
+Move Apache Airflow DAGs (2.2+ and 3.x; 1.10, 2.0 and 2.1 are untested) to Dagster and prove they still behave the same. `SKILL.md` is the method an agent follows; the scripts in `scripts/` do the deterministic work.
 
 ## How the DAGs get converted
 
@@ -8,11 +8,11 @@ Three routes, pick per DAG. Run the converter first.
 
 | Route | Use it when | What you get |
 |---|---|---|
-| **Converter** (`convert_ir.py`) | Always, first. It is deterministic and free. | Dagster code for every DAG it can map, a report of what it stubbed or degraded, and generated tests. |
+| **Converter** (`convert_ir.py`) | Always, first. It is deterministic given an IR (the IR comes from executing the DAGs, so it depends on the Airflow version and providers installed where it was extracted) and costs no model effort. | Dagster code for every DAG it can map, a report of what it stubbed or degraded, and generated tests. |
 | **Hybrid** | The converter left a stub or a `degraded` caveat. | The converter's project as read-only reference. A worker (Claude) fixes only what the converter could not, with the original DAG as the source of truth. |
 | **Spec rewrite** (`dag_spec.py`, `rewrite_prompt.py`) | The converter deferred the DAG, or you want idiomatic output. | A spec and prompt from which Claude writes Dagster, gated the same way as converter output. Costs model effort per DAG. |
 
-A DAG with no stub or degraded caveat that passes `validate_defs.py` and parity is done.
+A DAG with no stub or degraded caveat that passes `validate_defs.py` and parity is done **for the behavior parity can observe**. Parity runs in a sandbox with no external systems: a task that calls a real service (warehouse, cluster, SMTP, hosted Airflow service) still needs a side-by-side run against that system, on the same logical window, before the DAG counts as done.
 
 ## Quick start
 
@@ -54,28 +54,33 @@ Create the target project first with `uvx create-dagster project <name> --uv-syn
 
 Scored against real Airflow, comparing behavior (outcome, task states, values, calls), not just that the code loads.
 
-| Blind set | DAGs | Strict equivalent (measured before any fix) |
+| Blind set | DAGs drawn | Strict equivalent (measured before any fix), with its denominator |
 |---|---|---|
-| `ho3` | 83 | 40.6% |
-| `ho4` | 158 | 63% |
-| `ho5` | 177 (128 scorable) | 40.6% (52 of 128) |
+| `ho3` | 83 | 40.6% (26 equivalent; 64 scorable if the 13 baseline-failed and 6 not-comparable DAGs are removed, which is how the percentage is reached: the denominator is derived, not recorded in the notes) |
+| `ho4` | 158 | 63% (the scorable denominator is not recorded in the notes) |
+| `ho5` | 177 | 40.6% (52 of 128 scorable) |
+
+The range is **40.6% to 63%**, and it comes from small draws of **public example-style DAGs** (Apache Airflow examples and tutorials, Astronomer teaching DAGs, public repos), not enterprise estates. All three sets are now training data (below).
 
 - Every one of these sets is now **training data**: each drove converter fixes, so a rerun is not a held-out number. No held-out set remains; a fresh sample from an unread corpus is needed for a new estimate.
-- The spread between draws (63% vs 40.6%) is itself a finding: expect roughly 40 to 60% of unseen DAGs to convert to something behaviorally equivalent, and the rest to need the hybrid or rewrite route.
+- The spread between draws (63% vs 40.6%) is itself a finding, on small draws: expect roughly 40 to 60% of unseen DAGs to convert to something behaviorally equivalent, and the rest to need the hybrid or rewrite route.
 - An outside field test (MAR-322, 9 DAGs) found one high-severity bug and ten smaller ones; all are fixed and all 9 DAGs reach a valid parity verdict. That project is training data too.
 - Nothing here has run against real external systems (cloud warehouses, Kubernetes clusters, SMTP, hosted Airflow services). Parity covers DAGs without external systems; operator-based tasks and sensors need a side-by-side run on the same logical window.
 
 - Sixth pass: `AirflowFailException` and `AirflowSensorTimeout` are never retried in any form (checked against real Airflow 2.11 attempt counts), `--output components` carries owners, tags and description where the registry component has the field (the rest are gap rows 5 to 7), and `SKILL.md` is 139 lines with the long text in `reference/skill-notes.md`. See `reference/converter-triage.md`.
 - Fifth pass (idiom review of the MAR-322 output against `dagster-expert`; training data): sensor timeouts are no longer retried, assets carry owners/tags/description, shared callback and structural-check code, the report names the right SQL component. Parity on that project is unchanged (9/9 identical, 13 files and tables identical). See `reference/converter-triage.md`.
 
+Credits: the shell environment and tool checks, the import-failure skeleton, the rewrite lint and input envelope, the script-copy rules, the Jinja-safety caveats, the Teradata script attachment and the 1.10 import warning are our own implementations of ideas from Databricks flowx (Apache-2.0, https://github.com/databricks/flowx; Copyright Databricks, Inc.), read as reference; no flowx code was copied (`reference/converter-triage.md`, Pass 22).
+
 Per-set detail, the verdict snapshot and the rewrite-route measurements are in [reference/full-notes.md](reference/full-notes.md) and [reference/converter-triage.md](reference/converter-triage.md).
 
 ## Limits to know first
 
 - `airflow_ir.py` and `airflow_truth.py` execute DAG code. Run them only on trusted code in a sandbox.
-- Operators outside the provider tables (Dataproc, EMR, Glue, Athena, Dataflow, BigQuery dataset operators, and others) become stubs; the report names the integration that fits.
+- Operators outside the provider tables (Glue, Dataflow, and others) become stubs; the report names the integration that fits. Dataproc, EMR, Athena, Redshift Data and the BigQuery dataset and table operators have a registry-resource plan, used only by `--output components`; the default Python output stubs them. The resource plans were run against recording fakes, not live services.
 - Not enforced in Dagster, reported as degraded or deferred: `pool_slots` above 1, `fail_stop`, and a few schedule shapes. `catchup=True` defers the DAG unless `--catchup ignore`.
 - A source on Airflow 3 needs the converter; `dagster-airlift` reads only Airflow 2's REST API.
+- Airflow versions: tested on 2.2+ and 3.x (`reference/compatibility.md`). 1.10, 2.0 and 2.1 were never installed or run; `inventory.py` warns when a DAG file uses 1.10-era import paths, and such DAGs need a 2.x installation to extract the IR.
 - Airflow's run history does not migrate.
 
 The full list is under "Limitations" in [reference/full-notes.md](reference/full-notes.md).

@@ -59,6 +59,8 @@ import dbt_shell as DBT
 import soda_shell as SODA
 import shell_check as SH
 import import_failures as IMF
+import script_files as SF
+import jinja_safety as JS
 import registry_map as RM
 
 provider_ops_more.register()          # more provider operators: Slack API, S3 key sensor, GCS, SSH, Docker, Lambda, BigQuery query jobs, Spark submit
@@ -1970,17 +1972,40 @@ def soda_done_notes(done: dict[str, str]) -> list[str]:
 SHELL_TASKS = {"BashOperator", "_BashDecoratedOperator", "SSHOperator"}
 
 
+TERADATA_SCRIPT_OPERATORS = {"BteqOperator": ("bteq", "BTEQ"), "TeradataOperator": ("sql", "Teradata SQL"), "TeradataStoredProcedureOperator": ("procedure", "Teradata stored procedure call")}
+ATTACH_LIMIT = 32_000
+
+
+def attached_source(t: dict[str, Any]) -> dict[str, Any] | None:
+    """The script text of a Teradata operator that has no conversion (BTEQ commands, SQL, a procedure call), to travel with the stub: a worker or a person porting it starts from the real script.
+    Pattern from Databricks flowx (Apache-2.0: the gap carries the BTEQ script); our own implementation. Capped at 32 000 characters."""
+    spec = TERADATA_SCRIPT_OPERATORS.get(t.get("orig_type") or t.get("type"))
+    if spec is None:
+        return None
+    field, kind = spec
+    tf, a = t.get("template_fields") or {}, t.get("args") or {}
+    text = (t.get("template_files") or {}).get(field) or tf.get(field) or a.get(field)
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return {"kind": kind, "operator": t.get("orig_type") or t.get("type"), "field": field, "text": text[:ATTACH_LIMIT], "truncated": len(text) > ATTACH_LIMIT, "chars": len(text),
+            "connection": a.get("teradata_conn_id") or a.get("ttu_conn_id") or None}
+
+
 def shell_task_caveats(t: dict[str, Any]) -> list[dict[str, str]]:
     """`degraded` caveats for a BashOperator / `@task.bash` / SSHOperator command: variables it reads that nothing sets, and programs the Dagster runtime is not known to have
     (shell_check.py; idea credited to Databricks flowx, Apache-2.0). `--caveats off` adds none (they are advisory, so they never defer a DAG)."""
-    if CAVEATS == "off" or t.get("type") not in SHELL_TASKS:
+    if CAVEATS == "off":
         return []
+    if t.get("type") not in SHELL_TASKS:                       # a SQL operator: a Jinja value rendered into an identifier position
+        sc = JS.sql_caveat((t.get("template_files") or {}).get("sql") or (t.get("template_fields") or {}).get("sql") or (t.get("args") or {}).get("sql"))
+        return [{"task": t["task_id"], "kind": "degraded", "reason": sc}] if sc else []
     tf, a = t.get("template_fields") or {}, t.get("args") or {}
     if t["type"] == "SSHOperator":
         cmd, env, remote = a.get("command") if a.get("command") is not None else tf.get("command"), a.get("environment") or tf.get("environment"), True
     else:
         cmd, env, remote = (t.get("template_files") or {}).get("bash_command") or tf.get("bash_command"), tf.get("env") or a.get("env"), False
-    return [{"task": t["task_id"], "kind": "degraded", "reason": r} for r in SH.shell_caveats(cmd, env, operator={"_BashDecoratedOperator": "@task.bash"}.get(t["type"], t["type"]), remote=remote)]
+    jc = JS.shell_caveat(cmd)
+    return ([{"task": t["task_id"], "kind": "degraded", "reason": jc}] if jc else []) + [{"task": t["task_id"], "kind": "degraded", "reason": r} for r in SH.shell_caveats(cmd, env, operator={"_BashDecoratedOperator": "@task.bash"}.get(t["type"], t["type"]), remote=remote)]
 
 
 def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> tuple[dict[str, str], dict[str, Any]] | None:
@@ -2438,7 +2463,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     return f"{tname(t)}: " + "; ".join(stubs)
             if t["type"] not in soft_known and not is_custom(t):
                 hint = OPERATOR_COMPONENTS.get(t["type"])
-                return f"operator {t['type']} has no conversion yet" + (f" (registry: {hint})" if hint else "")
+                return f"operator {t['type']} has no conversion yet" + (f" (registry: {hint})" if hint else "") + (" (the script text is attached to this stub in the report, `attached_source`: it is the work to port)" if attached_source(t) else "")
             if is_custom(t):                                   # a user-defined operator that cannot be copied or built from plain arguments
                 if unplain_ctor_args(t):
                     return f"constructor argument(s) {unplain_ctor_args(t)} of {t['type']} cannot be written as a plain value (the IR could only record their repr)"
@@ -2457,7 +2482,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             _, jprob = jinja_vars(task_templates(t))
             return jprob
         stubbed = {t["task_id"]: soft_reason(t) for t in dag["tasks"]}
-        dag = {**dag, "tasks": [({**t, "type": "PythonOperator", "callable": None, "_caveat": stubbed[t["task_id"]], "is_mapped": False, "expand": None,
+        dag = {**dag, "tasks": [({**t, "type": "PythonOperator", "callable": None, "_caveat": stubbed[t["task_id"]], "_attached": attached_source(t), "is_mapped": False, "expand": None,
                                   "op_args": [], "op_kwargs": {}, "template_fields": {}, "callbacks": [], "callback_fns": {}, "execution_timeout_s": None,
                                   "operator_class": None}
                                  if stubbed.get(t["task_id"]) else t) for t in dag["tasks"]]}
@@ -2841,7 +2866,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         tid, ty = t["task_id"], t["type"]
         meta: dict[str, Any] = {}
         if t.get("_caveat"):
-            caveats.append({"task": tid, "kind": "stub", "reason": t["_caveat"]})
+            caveats.append({"task": tid, "kind": "stub", "reason": t["_caveat"], **({"attached_source": t["_attached"]} if t.get("_attached") else {})})
             resolved[tid] = (f"def _stub(*args, **kwargs):\n    # AIRFLOW-CAVEAT: {t['_caveat'][:160]!r}\n    return af_caveat({t['_caveat'][:300]!r}, skip={CAVEATS == 'skip'})\n", [], {})
             continue
         try:
@@ -7453,6 +7478,13 @@ def main(argv: list[str] | None = None) -> int:
                                                              "materialize_skip_reason": ti["materialize_skip"], "needs_shell": ti["needs_shell"]}}
             summary.pop("test_info", None)
             report["dags"][dag["dag_id"]] = {"status": "converted", **summary}
+            if CAVEATS != "off":                                 # scripts the commands run by path are copied into the package (refusing `..` and links that leave the folder); Jinja statements in template files
+                sc_cav, sc_files = SF.copy_scripts(dag, ir.get("source_roots") or [], a.out_dir.parent)
+                sc_cav += SF.jinja_statement_caveats(dag)
+                if sc_cav:
+                    report["dags"][dag["dag_id"]]["caveats"] = [*report["dags"][dag["dag_id"]].get("caveats", []), *sc_cav]
+                if sc_files:
+                    report["dags"][dag["dag_id"]]["scripts_copied"] = sc_files
             resources |= set(summary["resources"])
             sf_resources |= set(summary["snowflake_resources"])
             prov_conns.update(summary.get("provider_connections") or {})

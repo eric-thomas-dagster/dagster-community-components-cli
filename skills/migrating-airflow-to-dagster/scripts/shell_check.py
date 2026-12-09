@@ -79,6 +79,7 @@ class Scan:
     assigned: dict[str, int] = field(default_factory=dict)     # variable -> first text position where the command sets it
     reads: list[tuple[str, int, bool]] = field(default_factory=list)   # (variable, position, has_default)
     functions: set[str] = field(default_factory=set)
+    scripts: list[str] = field(default_factory=list)           # script files the command runs by relative path (`./x.sh`, `scripts/x.sh`, `bash x.sh`, `source x.sh`)
     ok: bool = True                                            # False: the command could not be tokenized (nothing is reported)
 
 
@@ -381,6 +382,10 @@ def _walk(toks: list[Word | str], scan: Scan, depth: int = 0) -> None:
             args.append(toks[k])                                          # type: ignore[arg-type]
             k += 1
         base = name.rsplit("/", 1)[-1]
+        if base in ("source", ".") and args and not args[0].dynamic:
+            scan.scripts.append(_unquote(args[0].text))
+        if "/" in name and not name.startswith("/") and not cmdw.dynamic:
+            scan.scripts.append(name)
         if base in ("export", "declare", "local", "readonly", "typeset", "set") or name in ("export",):
             for a in args:
                 am = _ASSIGN_WORD.match(a.text)
@@ -393,6 +398,9 @@ def _walk(toks: list[Word | str], scan: Scan, depth: int = 0) -> None:
         elif base == "getopts" and len(args) >= 2 and re.fullmatch(_NAME, args[1].text):
             scan.assigned.setdefault(args[1].text, args[1].start)
         elif base in _SHELLS:
+            first = next((a for a in args if not a.text.startswith("-")), None)
+            if first is not None and not any(a.text in ("-c", "-lc", "-ec", "-xc", "-ce") for a in args) and not first.dynamic:
+                scan.scripts.append(_unquote(first.text))
             for q, a in enumerate(args):
                 if a.text in ("-c", "-lc", "-ec", "-xc", "-ce") and q + 1 < len(args):
                     _scan_subshell(_unquote(args[q + 1].text), args[q + 1].start + 1, scan, depth)
@@ -479,6 +487,18 @@ def environment_reads(command: str, env: dict | None = None) -> list[str]:
         if name in sc.assigned and sc.assigned[name] < pos:
             continue
         out.append(name)
+    return out
+
+
+def script_refs(command: str) -> list[str]:
+    """Relative script files the command runs: `./x.sh`, `dir/x.sh`, `bash x.sh`, `source x.sh` (an absolute path is a file on the worker and is not returned)."""
+    sc = analyse(command)
+    if not sc.ok:
+        return []
+    out: list[str] = []
+    for r in sc.scripts:
+        if r and not r.startswith(("/", "~", "$")) and r not in out and "J" * 4 not in r:
+            out.append(r)
     return out
 
 

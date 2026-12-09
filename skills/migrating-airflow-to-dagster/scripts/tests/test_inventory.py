@@ -267,3 +267,16 @@ def test_unbuildable_dagfactory_yaml_is_flagged(dfm):
 def test_loader_call_is_recorded(dfm):
     ld = next(u for u in dfm["units"] if u["kind"] == "dagfactory_loader")
     assert ld["call"] == "load_yaml_dags" and "dags_folder" in ld["config"]
+
+
+def test_airflow_1x_import_paths_are_detected_and_warned(tmp_path):
+    (tmp_path / "old.py").write_text("from airflow import DAG\nfrom airflow.operators.bash_operator import BashOperator\nfrom airflow.contrib.operators.ssh_operator import SSHOperator\nfrom airflow.hooks.base_hook import BaseHook\n"
+                                     "with DAG('old', schedule_interval='@daily') as d:\n    BashOperator(task_id='a', bash_command='echo')\n")
+    (tmp_path / "new.py").write_text("from airflow import DAG\nfrom airflow.operators.bash import BashOperator\nfrom airflow.sensors.base import BaseSensorOperator\nwith DAG('new', schedule='@daily') as d:\n    BashOperator(task_id='a', bash_command='echo')\n")
+    m = inventory.build_manifest(tmp_path, set())
+    old = next(u for u in m["units"] if u["kind"] == "dag" and u["dag_id"] == "old")
+    assert old["legacy_imports"] == ["airflow.contrib.operators.ssh_operator", "airflow.hooks.base_hook", "airflow.operators.bash_operator"]
+    assert "legacy_imports" not in next(u for u in m["units"] if u["kind"] == "dag" and u["dag_id"] == "new")
+    assert m["warnings"][0]["kind"] == "airflow_1x_imports" and m["warnings"][0]["files"] == ["old.py"] and "2.2+ and 3.x only" in m["warnings"][0]["message"]
+    (tmp_path / "old.py").unlink()
+    assert "warnings" not in inventory.build_manifest(tmp_path, set())

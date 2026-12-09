@@ -711,19 +711,17 @@ def _task_ir(task: Any) -> dict[str, Any]:
     files: dict[str, str] = {}
     exts = tuple(getattr(task, "template_ext", ()) or ())
     roots = [*(getattr(getattr(task, "dag", None), "template_searchpath", None) or []), os.path.dirname(getattr(getattr(task, "dag", None), "fileloc", "") or "")]
-    for f, val in t["template_fields"].items():
-        if isinstance(val, str) and exts and val.endswith(exts):
-            for r in roots:
-                cand = os.path.join(r, val)
-                if r and os.path.isfile(cand):
-                    files[f] = Path(cand).read_text()
-                    break
     def read_template(val: str) -> str | None:
         for r in roots:
-            cand = os.path.join(r, val)
-            if r and os.path.isfile(cand):
+            cand = _template_path(r, val)
+            if cand is not None:
                 return Path(cand).read_text()
         return None
+    for f, val in t["template_fields"].items():
+        if isinstance(val, str) and exts and val.endswith(exts):
+            txt = read_template(val)
+            if txt is not None:
+                files[f] = txt
     missing: dict[str, str] = {}                                  # a templated string that names a template file (it ends with one of the operator's `template_ext`) which is not on the search path: Airflow fails the task with TemplateNotFound
     for f, val in t["template_fields"].items():                  # a templated container argument (`op_kwargs`, `op_args`, `templates_dict`): a string in it that names a template file is read and rendered too
         if exts and isinstance(val, dict) and f in ("op_kwargs", "templates_dict"):
@@ -754,11 +752,24 @@ def _task_ir(task: Any) -> dict[str, Any]:
     return t
 
 
+def _template_path(root: str, name: str) -> str | None:
+    """The file `name` under `root` as Airflow's own template loader finds it: a `..` segment or an absolute name is refused (jinja2's split_template_path does the same), and so is a symbolic link whose
+    target is outside `root` (the file would be read from somewhere the search path does not name)."""
+    if not root or not name or os.path.isabs(name) or ".." in name.replace("\\", "/").split("/"):
+        return None
+    cand = os.path.join(root, name)
+    if not os.path.isfile(cand):
+        return None
+    real_root, real = os.path.realpath(root), os.path.realpath(cand)
+    return cand if real == real_root or real.startswith(real_root + os.sep) else None
+
+
 def _dag_ir(dag: Any, folder: Path) -> dict[str, Any]:
     da = getattr(dag, "default_args", None) or {}
     return {
         "dag_id": dag.dag_id, "file": os.path.relpath(dag.fileloc, folder), "description": dag.description,
         **({"doc_md": str(dag.doc_md)[:4000]} if getattr(dag, "doc_md", None) else {}),
+        **({"template_searchpath": [str(x) for x in dag.template_searchpath]} if getattr(dag, "template_searchpath", None) else {}),
         "tags": sorted(dag.tags or []), "catchup": dag.catchup, "max_active_runs": dag.max_active_runs,
         "start_date": str(getattr(dag, "start_date", None) or da.get("start_date") or "") or None,
         "is_subdag": bool(getattr(dag, "is_subdag", False)), "parent_dag_id": getattr(getattr(dag, "parent_dag", None), "dag_id", None),

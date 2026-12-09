@@ -81,3 +81,19 @@ def test_the_caveat_reaches_the_python_output_report():
     _, summary = C.convert_dag(d, "", {})
     kinds = [(c["task"], c["kind"]) for c in summary["caveats"]]
     assert ("sh", "degraded") in kinds and any("$FILE" in c["reason"] for c in summary["caveats"])
+
+
+def test_jinja_values_reaching_sql_identifiers_or_unquoted_shell_words_are_named():
+    import jinja_safety as J
+    assert J.sql_identifier_expressions("select * from {{ params.table }} where d = '{{ ds }}'") == ["{{ params.table }}"]
+    assert J.sql_identifier_expressions("select * from analytics.{{ var.value.tbl }}_x join \"{{ params.s }}\".t") == ["{{ var.value.tbl }}", "{{ params.s }}"]
+    assert J.sql_identifier_expressions("select * from events_{{ ds_nodash }} where id = {{ params.id }}") == []       # a date macro is not untrusted; a value position is a literal, not an identifier
+    assert J.shell_unquoted_expressions("echo {{ params.x }} \"{{ params.y }}\" '{{ params.z }}' {{ dag_run.conf['k'] }}") == ["{{ params.x }}", "{{ dag_run.conf['k'] }}"]
+    assert J.shell_unquoted_expressions("echo {{ ds }} {{ ti.xcom_pull('a') }}") == ["{{ ti.xcom_pull('a') }}"]
+    t = task("sh", "BashOperator", template_fields={"bash_command": "rm -rf {{ params.dir }}"})
+    out = C.shell_task_caveats(t)
+    assert out and "outside quotes" in out[0]["reason"]
+    s = task("q", "SQLExecuteQueryOperator", template_fields={"sql": "truncate table {{ params.t }}"})
+    out = C.shell_task_caveats(s)
+    assert len(out) == 1 and "identifier position" in out[0]["reason"]
+    assert C.shell_task_caveats(task("q2", "SQLExecuteQueryOperator", template_fields={"sql": "select 1"})) == []

@@ -104,3 +104,32 @@ def test_skeleton_spec_reaches_dag_spec_and_the_prompt(tmp_path):
     assert RP.main([str(tmp_path / "rw"), "--out-dir", str(tmp_path / "rw")]) == 0
     prompt = (tmp_path / "rw" / "broken_dag.prompt.md").read_text()
     assert prompt.startswith("> **This DAG did not import in Airflow") and "ModuleNotFoundError" in prompt
+
+
+def test_registry_plans_name_the_arguments_they_never_read():
+    """the uniform consumed / ignored table: an argument set to a non-default value that the resource plan does not read is a degraded caveat, not a silent drop (idea: Databricks flowx, Apache-2.0)."""
+    import registry_map as RM
+    t = {"task_id": "h", "type": "HttpOperator", "args": {"endpoint": "/x", "http_conn_id": "c", "method": "GET", "bogus_arg": "v", "also_unused": [1], "empty": None}, "template_fields": {"endpoint": "/x"}}
+    plan, why = RM.plan_or_reason(t, lambda v: repr(v))
+    assert why is None
+    ign = [c for c in plan.caveats if c.startswith("operator argument(s)")]
+    assert len(ign) == 1 and "`also_unused`, `bogus_arg`" in ign[0] and "`endpoint`" not in ign[0] and "`empty`" not in ign[0]
+    t["args"] = {"endpoint": "/x", "http_conn_id": "c", "method": "GET"}
+    plan, _ = RM.plan_or_reason(t, lambda v: repr(v))
+    assert not [c for c in plan.caveats if c.startswith("operator argument(s)")]
+
+
+def test_a_teradata_stub_carries_the_bteq_script_into_the_report_and_the_prompt(tmp_path):
+    import convert_ir as C
+    from test_convert_ir import dag, task
+    script = ".LOGON host/user,pw\nSELECT 1;\n.QUIT\n"
+    d = dag([task("bt", "BteqOperator", args={"bteq": script, "ttu_conn_id": "ttu_default"}, template_fields={"bteq": script})], kind="once")
+    _, summary = C.convert_dag(d, "", {})
+    stub = next(c for c in summary["caveats"] if c["kind"] == "stub")
+    assert stub["attached_source"]["kind"] == "BTEQ" and stub["attached_source"]["text"] == script and stub["attached_source"]["connection"] == "ttu_default"
+    assert "attached" in stub["reason"]
+    cp = {"dir": "x", "module": "m", "status": "converted", "reason": None, "stubs": [stub], "degraded": [], "notes": [], "shims": [], "local_modules": [], "requirements": [], "runtime": False}
+    assert "SELECT 1;" in RP.converter_reference_section(cp) and "SELECT 1;" in RP.converter_section(cp)
+    big = task("bt2", "BteqOperator", template_fields={"bteq": "x" * 40000})
+    assert C.attached_source(big)["truncated"] is True and len(C.attached_source(big)["text"]) == C.ATTACH_LIMIT
+    assert C.attached_source(task("o", "BashOperator", template_fields={"bash_command": "echo"})) is None

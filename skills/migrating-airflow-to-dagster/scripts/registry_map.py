@@ -110,6 +110,34 @@ class Plan:
     needs_os: bool = False
 
 
+IGNORED_ARGS = ("operator argument(s) {names} are set but this resource plan does not read them, so they have no effect in the converted step (check each against the Airflow operator; the idea of a per-argument "
+                "consumed / ignored table is from Databricks flowx, Apache-2.0)")
+GENERIC_ARGS = frozenset({"doc_md", "doc", "doc_rst", "doc_json", "doc_yaml", "params", "task_id", "do_xcom_push", "multiple_outputs", "show_return_value_in_logs", "outlets", "inlets", "map_index_template", "weight_rule"})
+
+
+class _Tracked(dict):
+    """The operator's arguments, recording every key a plan reads (`get`, `[]`, `in`): what is set and never read is an ignored argument."""
+
+    def __init__(self, *a: Any, **k: Any) -> None:
+        super().__init__(*a, **k)
+        self._read: set[str] = set()
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        self._read.add(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key: Any) -> Any:
+        self._read.add(key)
+        return super().__getitem__(key)
+
+    def __contains__(self, key: object) -> bool:
+        self._read.add(key)                               # type: ignore[arg-type]
+        return super().__contains__(key)
+
+    def unread(self) -> list[str]:
+        return sorted(k for k, v in dict.items(self) if k not in self._read and k not in GENERIC_ARGS and not _empty(v) and not str(k).startswith("_"))
+
+
 RESOURCE_PLANS: dict[str, Callable[[dict[str, Any], dict[str, Any], Callable[[Any], str]], Plan]] = {}
 
 
@@ -1183,10 +1211,15 @@ def plan_or_reason(t: dict[str, Any], ex: Callable[[Any], str]) -> tuple[Plan | 
     fn = RESOURCE_PLANS.get(t.get("orig_type") or t["type"]) or RESOURCE_PLANS.get(t["type"])
     if fn is None:
         return None, None
+    a = _Tracked(prepare_args(t, P._a(t)))
     try:
-        return fn(t, prepare_args(t, P._a(t)), ex), None
+        plan = fn(t, a, ex)
     except NoPlan as e:
         return None, str(e)
+    ignored = a.unread()
+    if ignored:                                           # the uniform consumed / ignored table: an argument set to a non-default value that the plan never looked at is named, not dropped silently
+        plan.caveats.append(IGNORED_ARGS.format(names=", ".join(f"`{n}`" for n in ignored)))
+    return plan, None
 
 
 def plan_for(t: dict[str, Any], ex: Callable[[Any], str]) -> Plan | None:

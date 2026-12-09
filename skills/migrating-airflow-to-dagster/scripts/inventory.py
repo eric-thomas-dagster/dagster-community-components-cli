@@ -529,6 +529,19 @@ class FileScan(ast.NodeVisitor):
             self._sig("airflow_macros")
 
 
+LEGACY_MODULE = re.compile(r"^airflow\.(?:contrib(?:\.|$)|operators\.(?:\w+_operator|sensors)$|hooks\.\w+_hooks?$|sensors\.(?:\w+_sensor|base_sensor_operator)$|utils\.decorators$)")
+
+
+def legacy_imports(tree: ast.AST) -> list[str]:
+    """Airflow 1.10-era import paths in a file (`airflow.contrib.*`, `airflow.operators.bash_operator`, `airflow.hooks.base_hook`, `airflow.sensors.base_sensor_operator`, `apply_defaults`...). They are a sign of a
+    DAG written for 1.10: this skill is tested on 2.2+ and 3.x only. Detection idea from Databricks flowx (`ast_utils.airflow_generation`, Apache-2.0); the path list here is our own."""
+    found: set[str] = set()
+    for n in ast.walk(tree):
+        mods = [n.module] if isinstance(n, ast.ImportFrom) and n.module and not n.level else [a.name for a in n.names] if isinstance(n, ast.Import) else []
+        found.update(m for m in mods if LEGACY_MODULE.match(m))
+    return sorted(found)
+
+
 def scan_python(path: Path, rel: str) -> list[dict[str, Any]]:
     source = path.read_text(errors="replace")
     if "airflow" not in source.lower() and "DbtDag" not in source:
@@ -539,6 +552,7 @@ def scan_python(path: Path, rel: str) -> list[dict[str, Any]]:
         return [{"kind": "unparsed", "file": rel, "line": e.lineno or 0, "reason": f"syntax error: {e.msg}"}]
     fs = FileScan(rel, source)
     fs.visit(tree)
+    legacy = legacy_imports(tree)
     if not fs.dags and not fs.tasks and not fs.blueprints and not fs.group_templates:
         return []
 
@@ -551,7 +565,7 @@ def scan_python(path: Path, rel: str) -> list[dict[str, Any]]:
         out.append({"kind": d["kind"], "dag_id": d["dag_id"], "file": rel, "line": d["line"], "schedule": d["schedule"],
                     "catchup": d["catchup"], "max_active_runs": d["max_active_runs"], "tags": d["tags"],
                     "default_args": d["default_args"], "edges": [list(e) for e in d_edges], "dynamic_dag_id": d["dynamic_dag_id"], "factory": d.get("factory"),
-                    "signals": fs.signals, "task_ids": sorted(ids)})
+                    "signals": fs.signals, "task_ids": sorted(ids), **({"legacy_imports": legacy} if legacy else {})})
         for t in d_tasks:
             out.append({"kind": "task", "dag_id": d["dag_id"], "task_id": t["task_id"], "file": rel, "line": t["line"],
                         "operator": t["operator"], "style": t["style"], "pool": t["pool"], "retries": t["retries"],
@@ -903,7 +917,10 @@ def build_manifest(root: Path, exclude: set[str]) -> dict[str, Any]:
                 why = "; ".join(filter(None, [why if why != "plain DAG: job plus schedule" else "", "tasks: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))]))
         units.append({"id": f"A{n:03d}", **u, "classification": klass, "classification_reason": why,
                       "status": "pending", "evidence": "", "reason": "", "target": {}})
-    return {"version": 1, "root": str(root), "units": units}
+    legacy_files = sorted({u["file"] for u in units if u.get("legacy_imports")})
+    warnings = [{"kind": "airflow_1x_imports", "files": legacy_files, "message": f"{len(legacy_files)} DAG file(s) use Airflow 1.10-era import paths (airflow.contrib.*, *_operator modules, base_hook...): this skill is tested on Airflow 2.2+ and 3.x only. "
+                 "Extract the IR with a 2.x installation (the legacy modules are shims in 2.x, removed in 3.x), and expect to modernise the imports; the first import error is the one to read."}] if legacy_files else []
+    return {"version": 1, "root": str(root), "units": units, **({"warnings": warnings} if warnings else {})}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -925,6 +942,8 @@ def main(argv: list[str] | None = None) -> int:
     tasks = sum(1 for u in m["units"] if u["kind"] == "task")
     print(f"wrote {args.out}: {len(m['units'])} units ({dags} DAGs, {tasks} tasks); " +
           ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    for w in m.get("warnings", []):
+        print(f"warning: {w['message']} Files: {', '.join(w['files'][:8])}{' ...' if len(w['files']) > 8 else ''}", file=sys.stderr)
     looks = [u["file"] for u in m["units"] if u["kind"] == "unparsed" and "pyyaml is not installed" in u["classification_reason"]]
     if looks:
         print(f"\nERROR: pyyaml is not installed, so {len(looks)} dag-factory / Blueprint YAML file(s) could not be read and are in the manifest as UNPARSED units: {', '.join(looks[:8])}"
