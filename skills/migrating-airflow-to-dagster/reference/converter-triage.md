@@ -705,3 +705,13 @@ A read-only reviewer compared the converter's output for the nine MAR-322 DAGs w
 
 Parity on a copy of the MAR-322 project (Airflow 2.11 `dag.test()` vs Dagster 1.13.32, DuckDB 1.1.3 and pandas 2.1.4 on both sides), before and after: 9 of 9 identical outcome, output diff 13 identical and 0 different, both times (the only notes: run timestamps in `run_windows` and `alerts.jsonl`, which the shared failure callback still writes). Parity does not fire callbacks or retries; those are covered by the new tests (`test_converter_pass13.py`). One shared-callback side effect to know: a callback function now has the name `_af_cb_<function name>` (a second, different function of the same name gets a numeric suffix).
 
+## Sixth pass: non-retryable exceptions in the asset form, component metadata, a shorter SKILL.md
+
+Three items, each checked by running real code (Airflow 2.11 in `venvs/af210`, Dagster 1.13.32, registry 0.10.210).
+
+| Item | Result | Evidence |
+|---|---|---|
+| 1. `AirflowFailException` and friends retried by the asset form | done | Real Airflow `dag.test()`, `retries=2`: `AirflowFailException` 1 attempt, `AirflowSensorTimeout` 1, `AirflowSkipException` 1 (skipped), plain exception 3; `AirflowTaskTimeout` is `handle_failure` without force_fail (retried; it is a `BaseException` and also ends `dag.test()` itself). Dagster before: 3, a stub for `AirflowSensorTimeout` (no shim), 3 for fail in a mapped instance, a branch and a short-circuit callable; after: equal to Airflow on 15 tasks in the asset form (both granularities), mapped / branch / short-circuit steps and the failure-aware graph form. Fix: the runtime's `AirflowFailException` / `AirflowSensorTimeout` are `dg.Failure(allow_retries=False)`. 3 of 4 new tests fail on the old code. `AirflowRescheduleException` stays a loud stub (no faithful Dagster equivalent) |
+| 2. `--output components` carried no owners / tags / description | done where the component has the field | read from each `schema.json`: shell, python callable, wait-until: all three; k8s: owners and tags; docker, soda_check, cron_schedule: none. The real component loader builds them and `dg list defs --json` shows owners, tags, description. Gaps: `component-wishlist-open.md` rows 5 to 7. All 4 new tests fail on the old code |
+| 3. SKILL.md 223 lines, 35 KB | 139 lines, 23 KB | long explanatory text moved verbatim to `reference/skill-notes.md`; `test_skill_md.py` pins every hard rule, command and decision criterion. The stale sentence "`--granularity product` (opt-in) ... the default stays one asset per task" was dropped: the default is product |
+

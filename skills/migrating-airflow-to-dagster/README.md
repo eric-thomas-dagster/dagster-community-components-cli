@@ -65,6 +65,7 @@ Scored against real Airflow, comparing behavior (outcome, task states, values, c
 - An outside field test (MAR-322, 9 DAGs) found one high-severity bug and ten smaller ones; all are fixed and all 9 DAGs reach a valid parity verdict. That project is training data too.
 - Nothing here has run against real external systems (cloud warehouses, Kubernetes clusters, SMTP, hosted Airflow services). Parity covers DAGs without external systems; operator-based tasks and sensors need a side-by-side run on the same logical window.
 
+- Sixth pass: `AirflowFailException` and `AirflowSensorTimeout` are never retried in any form (checked against real Airflow 2.11 attempt counts), `--output components` carries owners, tags and description where the registry component has the field (the rest are gap rows 5 to 7), and `SKILL.md` is 139 lines with the long text in `reference/skill-notes.md`. See `reference/converter-triage.md`.
 - Fifth pass (idiom review of the MAR-322 output against `dagster-expert`; training data): sensor timeouts are no longer retried, assets carry owners/tags/description, shared callback and structural-check code, the report names the right SQL component. Parity on that project is unchanged (9/9 identical, 13 files and tables identical). See `reference/converter-triage.md`.
 
 Per-set detail, the verdict snapshot and the rewrite-route measurements are in [reference/full-notes.md](reference/full-notes.md) and [reference/converter-triage.md](reference/converter-triage.md).
@@ -82,6 +83,6 @@ The full list is under "Limitations" in [reference/full-notes.md](reference/full
 ## Where things are
 
 - `SKILL.md`: the workflow (phases 0 to 7), hard rules, the tier choice (observe, bridge, native).
-- `scripts/`: the converter, extractors, manifest and gates, parity harness, rewrite-route tooling. `scripts/tests/` has the suite (1147 passed, 3 skipped on registry 0.10.210).
-- `reference/`: `conversion.md` and `mapping.md` (what maps to what), `parity.md`, `cutover-checklist.md`, `rewrite-route.md` and `rewrite-patterns/`, `converter-triage.md` (what changed and why, pass by pass), `component-wishlist-open.md` (open registry gaps), and `full-notes.md`.
+- `scripts/`: the converter, extractors, manifest and gates, parity harness, rewrite-route tooling. `scripts/tests/` has the suite (1242 passed, 3 skipped on registry 0.10.210).
+- `reference/`: `conversion.md` and `mapping.md` (what maps to what), `parity.md`, `cutover-checklist.md`, `rewrite-route.md` and `rewrite-patterns/`, `converter-triage.md` (what changed and why, pass by pass), `component-wishlist-open.md` (open registry gaps), and `full-notes.md`, `skill-notes.md` (long-form text moved out of `SKILL.md`).
 - `examples/`: completed trials, a wave plan with cutover checklists, and the rewrite route on sample DAGs.

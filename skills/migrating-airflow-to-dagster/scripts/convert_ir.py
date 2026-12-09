@@ -98,7 +98,7 @@ SHIM_IMPORTS = {(m, "WeekDay") for m in ("airflow.providers.standard.utils.weekd
     {(m, "BaseOperator") for m in ("airflow.models", "airflow.models.baseoperator", "airflow.sdk", "airflow.sdk.bases.operator")} | \
     {(m, n) for m in ("airflow", "airflow.sdk", "airflow.datasets", "airflow.assets", "airflow.sdk.definitions.asset", "airflow.datasets.metadata") for n in ("Asset", "Dataset", "Metadata", "AssetAlias", "DatasetAlias")} | \
     {("airflow.utils.decorators", "apply_defaults"), ("airflow.utils", "dates"), ("airflow.utils.dates", "days_ago")} | {(m, "Context") for m in ("airflow.utils.context", "airflow.sdk", "airflow.sdk.definitions.context")} | \
-    {(m, n) for m in ("airflow.exceptions", "airflow.sdk.exceptions", "airflow.sdk") for n in ("AirflowException", "AirflowSkipException", "AirflowFailException")} | \
+    {(m, n) for m in ("airflow.exceptions", "airflow.sdk.exceptions", "airflow.sdk") for n in ("AirflowException", "AirflowSkipException", "AirflowFailException", "AirflowSensorTimeout")} | \
     {(m, "PokeReturnValue") for m in ("airflow.sensors.base", "airflow.sdk", "airflow.sdk.bases.sensor")} | \
     {(m, n) for m in ("airflow.utils.session", "airflow.utils.db") for n in ("provide_session", "create_session")} | {("airflow.utils.session", "NEW_SESSION"), ("airflow", "settings"), ("airflow.settings", "Session")} | \
     {("airflow.sdk.execution_time.context", "NEVER_EXPIRE"), ("airflow.configuration", "conf"), ("asgiref.sync", "sync_to_async")} | \
@@ -223,6 +223,32 @@ def asset_meta_kwargs(dag: dict[str, Any], t: dict[str, Any]) -> list[str]:
         out.append(f"tags={tags!r}")
     if desc:
         out.append(f"description={desc!r}")
+    return out
+
+
+# What the registry components (0.10.210) take as catalog metadata, from each component's schema.json: field -> kind. A component that lacks a field gets nothing (never an invented attribute);
+# the gaps are rows in reference/component-wishlist-open.md. Pinned by a test against the installed registry's schemas.
+COMPONENT_META_FIELDS: dict[str, set[str]] = {
+    "ShellCommandAssetComponent": {"owners", "asset_tags", "description"},
+    "PythonCallableAssetComponent": {"owners", "asset_tags", "description"},
+    "WaitUntilAssetComponent": {"owners", "asset_tags", "description"},
+    "K8sJobAssetComponent": {"owners", "asset_tags"},
+    "DockerContainerAssetComponent": set(),
+    "SodaCheckComponent": set(),
+    "CronScheduleComponent": set(),
+}
+
+
+def component_meta_attrs(typ: str, dag: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
+    """`owners`, `asset_tags` and `description` attributes for one registry component of `--output components`, only those the component's schema has."""
+    fields = COMPONENT_META_FIELDS.get(typ, set())
+    out: dict[str, Any] = {}
+    if "owners" in fields and asset_owners(t):
+        out["owners"] = asset_owners(t)
+    if "asset_tags" in fields and asset_tags(dag):
+        out["asset_tags"] = asset_tags(dag)
+    if "description" in fields and asset_description(dag, t):
+        out["description"] = asset_description(dag, t)
     return out
 
 
@@ -1980,7 +2006,9 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
     soda_done: dict[str, str] = {}                                  # task id -> the note of a `soda scan` that became SodaCheckComponent
     uses_os = False
 
-    def doc(typ: str, attrs: dict[str, Any]) -> None:
+    def doc(typ: str, attrs: dict[str, Any], t: dict[str, Any] | None = None) -> None:
+        for field, val in (component_meta_attrs(typ, dag, t) if t is not None else {}).items():
+            attrs.setdefault(field, val)
         docs.append(f"type: dagster_community_components.{typ}\nattributes:\n" + "\n".join(f"  {k}: {json.dumps(_loader_safe(v))}" for k, v in attrs.items() if v is not None))
 
     for t in real:
@@ -2007,7 +2035,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
             if not _plain(soda_plan):
                 return None
             doc("SodaCheckComponent", soda_plan)
-            step_fns.append(f"@dg.asset(key=dg.AssetKey({aname[tid]!r}), group_name={name!r}, deps=[{', '.join(f'dg.AssetKey({u!r})' for u in ups)}], kinds={{'soda'}}, "
+            step_fns.append(f"@dg.asset(key=dg.AssetKey({aname[tid]!r}), group_name={name!r}, deps=[{', '.join(f'dg.AssetKey({u!r})' for u in ups)}], kinds={{'soda'}}, " + "".join(x_ + ", " for x_ in asset_meta_kwargs(dag, t) if not x_.startswith("description=")) +
                             f"description={('Gate asset of the Airflow task ' + tid + ' (soda scan): it has no data product of its own; the SodaCheckComponent checks of the same key are blocking, so the assets after it run only when they pass.')!r})\n"
                             f"def {safe(aname[tid])}(context: dg.AssetExecutionContext):\n    return None\n")
             step_reqs.update(soda_reqs)
@@ -2020,7 +2048,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
             if not isinstance(cmd, str) or not _plain([cmd, env, cwd]) or (env is not None and not isinstance(env, dict)):
                 return None
             attrs.update(command=cmd, env_vars=env or None, cwd=cwd, skip_on_exit_code=99, timeout_seconds=int(t["execution_timeout_s"]) if t.get("execution_timeout_s") else None)
-            doc("ShellCommandAssetComponent", attrs)
+            doc("ShellCommandAssetComponent", attrs, t)
         elif ty in PY_TASKS:
             meta: dict[str, Any] = {}
             try:
@@ -2036,13 +2064,13 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
             attrs.pop("asset_name")
             attrs.update(asset_key=aname[tid], callable_path=f"{pkg}.callables.{name}:{fn}", args=t.get("op_args") or None, kwargs=t.get("op_kwargs") or None,
                          timeout_seconds=None)
-            doc("PythonCallableAssetComponent", attrs)
+            doc("PythonCallableAssetComponent", attrs, t)
         elif container is not None:                               # registry component docker_container_asset / k8s_job_asset
             comp_, _, req_ = CONTAINER_COMPONENTS[ty]
             attrs.update({k: v for k, v in container[0].items() if v is not None})
             if t.get("execution_timeout_s") and ty == "KubernetesPodOperator":
                 attrs["timeout_seconds"] = min(int(t["execution_timeout_s"]), attrs.get("timeout_seconds") or 10 ** 9)
-            doc(comp_, attrs)
+            doc(comp_, attrs, t)
             step_reqs.add(req_)
             step_caveats += [{"task": tid, "kind": "degraded", "reason": f"registry component {RM.COMPONENT_IDS[comp_]}: {c}"} for c in container[1]]
             step_caveats.append({"task": tid, "kind": "degraded", "reason": f"registry component {RM.COMPONENT_IDS[comp_]} " + (
@@ -2119,7 +2147,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
                 if at.second or at.microsecond:
                     return None                                  # time_of_day has minute precision
                 attrs.update(condition="time_of_day", time_of_day=at.strftime("%H:%M"), timezone=tzn)
-            doc("WaitUntilAssetComponent", attrs)
+            doc("WaitUntilAssetComponent", attrs, t)
         else:
             return None
     if summary.get("schedule"):
@@ -5399,13 +5427,21 @@ class AirflowSkipException(AirflowException):
     """Raised by a task to skip itself: in the graph form the step becomes a skipped step."""
 
 
-class AirflowFailException(AirflowException):
-    """Raised by a task to fail without retrying."""
+class AirflowFailException(AirflowException, dg.Failure):
+    """Raised by a task to fail without retrying (Airflow: `handle_failure(force_fail=True)`). It is a dg.Failure with allow_retries=False, so Dagster's RetryPolicy (asset form, ops, mapped and branch
+    steps alike) lets it fail at once, whichever code raised it."""
+    def __init__(self, *args):
+        dg.Failure.__init__(self, description=(str(args[0]) if args else None), allow_retries=False)
+        self.args = args
+
+
+class AirflowSensorTimeout(AirflowFailException):
+    """A sensor ran out its timeout: Airflow force-fails the task (no retry), as for AirflowFailException."""
 
 
 def af_no_retry(e):
-    """True when a failure must not be retried: Airflow's AirflowFailException and AirflowSensorTimeout (force_fail) and, here, a dg.Failure raised with allow_retries=False
-    (the graph form decides retries itself, so it reads this)."""
+    """True when a failure must not be retried: Airflow's AirflowFailException and AirflowSensorTimeout (force_fail, both dg.Failure with allow_retries=False here) and a plain dg.Failure raised with
+    allow_retries=False (the graph form decides retries itself, so it reads this)."""
     return isinstance(e, AirflowFailException) or (isinstance(e, dg.Failure) and not e.allow_retries)
 
 
