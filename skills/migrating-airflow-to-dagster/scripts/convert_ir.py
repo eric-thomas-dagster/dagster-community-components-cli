@@ -7597,6 +7597,12 @@ def main(argv: list[str] | None = None) -> int:
     if USES_KEYMAP[0]:                              # a DAG used a partition mapper over producer-chosen keys (known only after the DAGs are converted)
         rt_ = a.out_dir.parent / "runtime.py"
         rt_.write_text(rt_.read_text() + PK.RUNTIME)
+    if ir.get("needs_execution"):                         # static_ir.py: DAGs a literal reading could not decide are not in `dags`; each is named here with its reason, never guessed
+        report["needs_execution"] = ir["needs_execution"]
+        for n_ in ir["needs_execution"]:
+            if n_.get("dag_id") and n_["dag_id"] not in report["dags"]:
+                report["dags"][n_["dag_id"]] = {"status": "deferred", "reason": "needs_execution (not read statically): " + "; ".join(n_["reasons"][:3]) + " -- run `airflow_ir.py --execute` for it, in a sandbox, and merge with static_ir.py --merge-runtime"}
+        print(f"WARNING: {len(ir['needs_execution'])} item(s) need execution to be read (report `needs_execution`): " + ", ".join(str(n_.get("dag_id") or n_["file"]) for n_ in ir["needs_execution"][:5]), file=sys.stderr)
     failed_imports = IMF.rows(ir)                       # files Airflow could not import: no IR, so nothing converted; a skeleton row each, routed to the spec rewrite
     if failed_imports:
         report["import_failed"] = failed_imports

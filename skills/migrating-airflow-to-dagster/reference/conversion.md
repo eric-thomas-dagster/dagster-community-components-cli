@@ -3,7 +3,8 @@
 For the constructs that have a mechanical mapping, do not hand-convert DAG by DAG. Extract what Airflow actually built, then generate Dagster code and let the gates check it.
 
 ```
-airflow_ir.py   (sandbox: runs the DAG files like Airflow's parser)  ->  ir.json
+static_ir.py    (default: reads the DAG files with `ast`, runs nothing)  ->  ir.json  (+ `needs_execution` items)
+airflow_ir.py --execute   (opt-in, only for the needs_execution DAGs; guarded; merge with static_ir.py --merge-runtime)  ->  runtime IR
 convert_ir.py   (deterministic)                                       ->  defs/<dag>.py, runtime.py, resources.py, sources.py, report.json
 apply_conversion.py                                                    ->  manifest targets (converted) or deferrals (with the reason)
 validate_defs.py / status.py                                           ->  the existing gates and completeness check
@@ -11,7 +12,9 @@ validate_defs.py / status.py                                           ->  the e
 
 ## Why start from the runtime view
 
-Loops, factories, dag-factory YAML, Blueprints and dynamic DAG generation only exist once the code runs. Airflow's DagBag has already expanded them, so the IR holds every task with resolved arguments, dependencies, schedule, retries, pool, task groups and the callable's source. A loop-generated DAG is then as easy to convert as a plain one. The cost: `airflow_ir.py` executes the DAG files. Run it only on code you trust, in a sandbox, with the same Airflow version and providers as the project.
+**The default is static.** `static_ir.py` reads the DAG files with Python's `ast` (it never imports Airflow or the DAG code) and writes the same IR. It expands what a literal reading can decide: loops and comprehensions over literal lists, tuples, dicts and `range(N)`, f-string / `%` / `.format` task ids, a DAG factory function called with literal arguments (several calls per file, also in a loop or as `globals()[...] = create(...)`), and dag-factory YAML read declaratively. Anything else (random or runtime-built iterables, sensors, `.expand()`, asset or timetable schedules, `Variable.get` arguments, a helper that adds tasks, setup/teardown, a clock-dependent start date other than `days_ago`) is listed under `needs_execution` with the reason; `convert_ir.py` defers those DAGs (`report.needs_execution`) and never converts a guess. A task-creating call the reader did not follow makes the whole DAG `needs_execution`, so a task is never silently absent.
+
+**The opt-in fallback executes code.** Loops and factories the static reader cannot follow, dag-factory layouts it does not parse, Blueprints and other dynamic generation only exist once the code runs; Airflow's DagBag then expands them and the IR holds every task with resolved arguments. `airflow_ir.py --execute` does that, inside the guard (`parity/exec_guard.py`: loopback-only network, credentials removed, non-loopback connection URIs refused). The guard does not stop local file writes or access through a mounted path: use a container with no network and no credentials, with the same Airflow version and providers as the project. Merge its IR for those DAGs with `static_ir.py --merge-runtime runtime_ir.json`.
 
 ## What `convert_ir.py` converts
 

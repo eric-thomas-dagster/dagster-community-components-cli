@@ -1,0 +1,236 @@
+"""static_ir.py: reads DAG files without importing Airflow or running them; bounded expansion; explicit needs_execution; agreement with a real Airflow extraction; converts end to end;
+safe_eval.py reports what ran against which stand-in."""
+import json
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).parent
+SCRIPTS = HERE.parent
+sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(HERE))
+import static_ir as S  # noqa: E402
+import static_vs_runtime as M  # noqa: E402
+
+LIT = '''
+from datetime import datetime, timedelta
+from airflow import DAG
+from airflow.operators.bash import BashOperator
+from airflow.operators.python import PythonOperator
+from airflow.utils.task_group import TaskGroup
+from airflow.utils.trigger_rule import TriggerRule
+
+def f(x):
+    return x
+
+with DAG("lit", start_date=datetime(2024, 1, 1), schedule="@daily", default_args={"retries": 2, "retry_delay": timedelta(minutes=5), "owner": "me"}, tags=["b", "a"], catchup=False) as dag:
+    a = BashOperator(task_id="a", bash_command="echo {{ ds }}")
+    with TaskGroup("g") as g:
+        b = PythonOperator(task_id="b", python_callable=f, op_args=[1], pool="p")
+        c = BashOperator(task_id="c", bash_command="ls", trigger_rule=TriggerRule.ONE_FAILED, retries=0)
+        b >> c
+    a >> g
+'''
+
+
+def write(tmp, files):
+    d = tmp / "dags"
+    d.mkdir(exist_ok=True)
+    for n, t in files.items():
+        (d / n).write_text(textwrap.dedent(t))
+    return d
+
+
+def extract(tmp, files, major=2):
+    return S.extract([write(tmp, files)], major)
+
+
+def test_literal_dag_is_read_without_importing_airflow_or_running_the_file(tmp_path):
+    marker = tmp_path / "ran.txt"
+    src = f"open({str(marker)!r}, 'w').write('executed')\n" + textwrap.dedent(LIT)
+    code = ("import sys, json; sys.path.insert(0, sys.argv[1]); import static_ir as S; from pathlib import Path\n"
+            "ir = S.extract([Path(sys.argv[2])], 2)\n"
+            "assert not any(m == 'airflow' or m.startswith('airflow.') for m in sys.modules), 'airflow was imported'\n"
+            "print(json.dumps(ir))")
+    d = write(tmp_path, {"d.py": src})
+    r = subprocess.run([sys.executable, "-c", code, str(SCRIPTS), str(d)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert not marker.exists()                                          # the DAG file's top-level code never ran
+    ir = json.loads(r.stdout)
+    assert ir["needs_execution"] == [] and len(ir["dags"]) == 1
+    dag = ir["dags"][0]
+    t = {x["task_id"]: x for x in dag["tasks"]}
+    assert set(t) == {"a", "g.b", "g.c"} and dag["static"]["status"] == "complete"
+    assert t["g.b"]["upstream"] == ["a"] and t["g.c"]["upstream"] == ["g.b"] and t["a"]["downstream"] == ["g.b"]
+    assert t["g.b"]["retries"] == 2 and t["g.c"]["retries"] == 0 and t["g.b"]["retry_delay_s"] == 300.0 and t["g.b"]["pool"] == "p"
+    assert t["g.c"]["trigger_rule"] == "one_failed" and t["g.b"]["group"] == "g" and t["g.b"]["callable"]["name"] == "f"
+    assert dag["timetable"]["cron"] == "0 0 * * *" and dag["timetable"]["kind"] == "cron_data_interval" and dag["tags"] == ["a", "b"] and dag["start_date"] == "2024-01-01 00:00:00+00:00"
+    assert S.extract([d], 3)["dags"][0]["timetable"]["kind"] == "cron_trigger"
+
+
+def test_taskflow_edges_from_data_flow(tmp_path):
+    ir = extract(tmp_path, {"t.py": '''
+        from airflow.decorators import dag, task
+        from datetime import datetime
+        @dag(schedule=None, start_date=datetime(2024, 1, 1))
+        def flow():
+            @task
+            def extract():
+                return [1]
+            @task
+            def load(x, k=2):
+                print(x)
+            load(extract())
+        flow()
+    '''})
+    d = ir["dags"][0]
+    t = {x["task_id"]: x for x in d["tasks"]}
+    assert d["dag_id"] == "flow" and t["load"]["upstream"] == ["extract"] and t["load"]["op_args"] == [{"xcom_from": "extract", "key": "return_value"}] and t["extract"]["type"] == "_PythonDecoratedOperator"
+
+
+def test_loops_comprehensions_and_factories_expand_from_literals(tmp_path):
+    ir = extract(tmp_path, {"loop.py": '''
+        from airflow import DAG
+        from airflow.operators.bash import BashOperator
+        from datetime import datetime
+        TABLES = ["a", "b", "c"]
+        with DAG("loopdag", start_date=datetime(2024, 1, 1), schedule=None):
+            start = BashOperator(task_id="start", bash_command="echo")
+            for i, t in enumerate(TABLES):
+                x = BashOperator(task_id=f"load_{t}", bash_command=f"echo {t} {i}")
+                start >> x
+            fan = [BashOperator(task_id="p_%d" % n, bash_command="echo") for n in range(2)]
+            start >> fan
+    ''', "factory.py": '''
+        from airflow import DAG
+        from airflow.operators.bash import BashOperator
+        from datetime import datetime
+        def create(name, cmd, cron="@daily"):
+            with DAG(f"gen_{name}", start_date=datetime(2024, 1, 1), schedule=cron) as dag:
+                BashOperator(task_id="run", bash_command=cmd)
+            return dag
+        create("one", "echo 1")
+        for n in ["two", "three"]:
+            globals()[f"gen_{n}"] = create(n, f"echo {n}", cron=None)
+    '''})
+    by = {d["dag_id"]: d for d in ir["dags"]}
+    assert set(by) == {"loopdag", "gen_one", "gen_two", "gen_three"}, ir["needs_execution"]
+    assert {t["task_id"] for t in by["loopdag"]["tasks"]} == {"start", "load_a", "load_b", "load_c", "p_0", "p_1"}
+    assert {t["task_id"]: t["template_fields"]["bash_command"] for t in by["loopdag"]["tasks"]}["load_b"] == "echo b 1"
+    assert by["gen_two"]["timetable"]["kind"] == "manual" and by["gen_one"]["timetable"]["cron"] == "0 0 * * *" and by["gen_three"]["tasks"][0]["template_fields"]["bash_command"] == "echo three"
+    assert by["loopdag"]["static"]["expanded"] and by["gen_one"]["static"]["expanded"]
+    off = S.EXPAND
+    try:
+        S.EXPAND = False
+        ir2 = S.extract([tmp_path / "dags"], 2)
+    finally:
+        S.EXPAND = off
+    assert ir2["dags"] == [] and len(ir2["needs_execution"]) >= 2                  # without expansion they are flagged, not guessed
+
+
+def test_dag_factory_yaml_is_parsed_not_imported(tmp_path):
+    d = write(tmp_path, {"load.py": '''
+        # airflow dag loader
+        from pathlib import Path
+        from dagfactory import load_yaml_dags
+        load_yaml_dags(globals_dict=globals(), dags_folder=str(Path(__file__).parent / "factory"), suffix=[".yml"])
+    '''})
+    (d / "factory").mkdir()
+    (d / "factory" / "x.yml").write_text(textwrap.dedent('''
+        default:
+          default_args: {owner: o, start_date: 2024-01-01, retries: 1}
+          schedule: "@daily"
+        yaml_dag:
+          tasks:
+            one: {operator: airflow.operators.bash.BashOperator, bash_command: "echo 1"}
+            two: {operator: airflow.operators.bash.BashOperator, bash_command: "echo 2", dependencies: [one]}
+    '''))
+    ir = S.extract([d], 2)
+    assert ir["needs_execution"] == [] and [x["dag_id"] for x in ir["dags"]] == ["yaml_dag"]
+    t = {x["task_id"]: x for x in ir["dags"][0]["tasks"]}
+    assert t["two"]["upstream"] == ["one"] and t["one"]["retries"] == 1 and ir["dags"][0]["start_date"] == "2024-01-01 00:00:00+00:00"
+
+
+@pytest.mark.parametrize("src, why", [
+    ("from airflow.sensors.filesystem import FileSensor\nwith DAG('s', schedule=None) as dag:\n    FileSensor(task_id='w', filepath='/x')\n", "sensor"),
+    ("with DAG('m', schedule=None) as dag:\n    BashOperator.partial(task_id='p', bash_command='x').expand(env=[{}])\n", "mapping"),
+    ("import random\nwith DAG('r', schedule=None) as dag:\n    for i in range(random.randint(1, 3)):\n        BashOperator(task_id=f't{i}', bash_command='x')\n", "literal"),
+    ("from airflow.models import Variable\nwith DAG('v', schedule=None) as dag:\n    BashOperator(task_id='t', bash_command=Variable.get('cmd'))\n", "runtime lookup"),
+    ("with DAG('h', schedule=None) as dag:\n    make_tasks(dag)\n", "not followed"),
+    ("with DAG('c', schedule=None) as dag:\n    BashOperator(task_id='t', bash_command='x', outlets=[Asset('a')])\n", "assets"),
+])
+def test_what_cannot_be_read_is_named_never_guessed(tmp_path, src, why):
+    head = "from airflow import DAG\nfrom airflow.operators.bash import BashOperator\n"
+    ir = extract(tmp_path, {"d.py": head + src})
+    assert ir["dags"] == [] and len(ir["needs_execution"]) >= 1, ir
+    assert ir["needs_execution"][0]["reasons"][0]
+
+
+def test_convert_ir_reports_needs_execution_items_and_converts_the_rest(tmp_path):
+    pytest.importorskip("dagster")
+    d = write(tmp_path, {"ok.py": LIT, "bad.py": "from airflow import DAG\nfrom airflow.sensors.filesystem import FileSensor\nwith DAG('sens', schedule=None) as dag:\n    FileSensor(task_id='w', filepath='/x')\n"})
+    ir = S.extract([d], 2)
+    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    out = tmp_path / "out" / "src" / "pkg" / "defs"
+    out.mkdir(parents=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(out), "--report", str(tmp_path / "rep.json")], capture_output=True, text=True)
+    rep = json.loads((tmp_path / "rep.json").read_text())
+    assert rep["dags"]["lit"]["status"] == "converted", r.stderr[-500:]
+    assert rep["dags"]["sens"]["status"] == "deferred" and "needs_execution" in rep["dags"]["sens"]["reason"] and rep["needs_execution"][0]["dag_id"] == "sens"
+
+
+def test_static_reading_agrees_with_real_airflow(tmp_path):
+    from test_converter_stage2a_v8 import af_python
+    d = write(tmp_path, {"d.py": LIT})
+    os.environ.setdefault("AF_MIGRATION_EXECUTE", "1")
+    out = tmp_path / "rt.json"
+    r = subprocess.run([af_python(2), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300)
+    assert out.exists(), r.stderr[-500:]
+    rows = M.measure(S.extract([d], 2), json.loads(out.read_text()))
+    assert rows["lit"]["status"] == "complete" and all(rows["lit"]["agree"].values()), rows
+    assert M.summarize(rows)["all_fields_agree"] == [1, 1]
+
+
+def test_safe_eval_says_what_ran_against_which_stand_in(tmp_path):
+    pytest.importorskip("dagster")
+    import safe_eval as SE
+    http = {"task_id": "call_api", "type": "HttpOperator", "args": {"http_conn_id": "http_default"}, "template_fields": {}}
+    wh = {"task_id": "load_wh", "type": "SnowflakeOperator", "args": {"snowflake_conn_id": "snowflake_prod"}, "template_fields": {}}
+    loc = {"task_id": "local", "type": "BashOperator", "args": {}, "template_fields": {"bash_command": "echo hi"}}
+    net = {"task_id": "net", "type": "BashOperator", "args": {}, "template_fields": {"bash_command": "curl http://example.com"}}
+    plans = {t["task_id"]: SE.plan_task(t) for t in (http, wh, loc, net)}
+    assert "fake HTTP" in plans["call_api"]["stand_ins"]["http_default"] and plans["load_wh"]["no_stand_in"] and not plans["local"]["connections"] and plans["net"].get("note")
+    assert SE.classify(plans["call_api"], "success") == "ran-on-stand-in" and SE.classify(plans["load_wh"], "failed") == "no-stand-in"
+    assert SE.classify(plans["local"], "success") == "ran-local" and SE.classify(plans["local"], "failed") == "failed" and SE.classify(plans["local"], None) == "not-run"
+    ev = SE.evaluate({"dag_id": "x", "tasks": [http, wh]}, {"task_keys": {"call_api": "x/call_api", "load_wh": "x/load_wh"}}, {"state": "failed", "assets": {"x/call_api": {"state": "success"}, "x/load_wh": {"state": "failed", "errors": ["boom"]}}})
+    assert ev["fake_run"] is True and ev["verified_against_production"] is False and "FAKE RUN" in ev["banner"] and ev["counts"] == {"ran-on-stand-in": 1, "no-stand-in": 1}
+
+
+def test_safe_eval_end_to_end_blocks_network_tools(tmp_path):
+    pytest.importorskip("dagster")
+    d = write(tmp_path, {"d.py": '''
+        from airflow import DAG
+        from airflow.operators.bash import BashOperator
+        from datetime import datetime
+        with DAG("two", start_date=datetime(2024, 1, 1), schedule=None) as dag:
+            a = BashOperator(task_id="a", bash_command="echo hi")
+            b = BashOperator(task_id="b", bash_command="curl http://example.com")
+            a >> b
+    '''})
+    ir = S.extract([d], 2)
+    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    out = tmp_path / "o" / "src" / "pkg" / "defs"
+    out.mkdir(parents=True)
+    subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(out), "--report", str(tmp_path / "rep.json"), "--return-all"], capture_output=True, text=True)
+    env = {k: v for k, v in os.environ.items() if k != "AF_MIGRATION_EXECUTE"}
+    r = subprocess.run([sys.executable, str(SCRIPTS / "safe_eval.py"), "--ir", str(tmp_path / "ir.json"), "--report", str(tmp_path / "rep.json"), "--src", str(tmp_path / "o" / "src"), "--dag-id", "two"], capture_output=True, text=True, env=env)
+    assert r.returncode == 3 and "--execute" in r.stderr                          # opt-in
+    r = subprocess.run([sys.executable, str(SCRIPTS / "safe_eval.py"), "--ir", str(tmp_path / "ir.json"), "--report", str(tmp_path / "rep.json"), "--src", str(tmp_path / "o" / "src"), "--dag-id", "two", "--execute", "--out", str(tmp_path / "ev.json")],
+                       capture_output=True, text=True)
+    assert "FAKE RUN" in r.stdout and r.returncode == 1                           # the curl task was stopped by the guard's shim, not run
+    ev = json.loads((tmp_path / "ev.json").read_text())
+    assert ev["fake_run"] and ev["run_state"] == "failed" and any(t["verdict"] == "failed" for t in ev["tasks"])

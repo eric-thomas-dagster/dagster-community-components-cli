@@ -1,0 +1,1498 @@
+#!/usr/bin/env python3
+"""Static-first extraction: read DAG files WITHOUT running them (Python `ast` only; Airflow and the DAG code are never imported) and write the same IR schema `airflow_ir.py` writes.
+
+    python3 static_ir.py <dags_folder> [<dags_folder> ...] --out ir.json [--airflow-major 2|3]
+
+This is the DEFAULT extraction, because executing a customer's DAG files runs their top-level code, `Variable.get` calls and hooks, and a DAG may touch production data.
+The pipeline is  inventory.py -> static_ir.py -> convert_ir.py.  What a literal reading cannot decide is never guessed: the DAG is left out of `dags` and listed under
+`needs_execution` with the reason (a loop or factory that builds tasks or DAGs, dag-factory / gusty YAML, a non-literal argument, a callable defined where this reader cannot see it,
+a sensor, dynamic task mapping, an asset or timetable schedule, ...). For those DAGs, and only those, the opt-in fallback is `airflow_ir.py --execute` (inside the execution guard,
+ideally in a container with no network and no credentials), and its IR is merged in with `--merge-runtime`.
+
+Per DAG, `static.status` is `complete` (every task, operator, edge, schedule and argument was read from literals), `partial` (read, with notes that do not change what converts: a
+callback known only by name, template fields assumed from the argument types) or `needs_execution` (not in `dags`; see `needs_execution`). Task and DAG fields not recorded here carry
+the IR's defaults. Airflow 2 and 3 differ in two defaults the DAG file does not state (`catchup` and the timetable class of a cron string); pass `--airflow-major` (default 2).
+
+What this does not do: follow imports into the project's helper modules beyond finding a callable's definition, evaluate anything with side effects, or honour `.airflowignore`.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import datetime as _dt
+import json
+import os
+import re
+import sys
+import textwrap
+from pathlib import Path
+from typing import Any
+
+BASE_PARAMS = {
+    "task_id", "owner", "email", "email_on_retry", "email_on_failure", "retries", "retry_delay", "retry_exponential_backoff", "max_retry_delay", "start_date", "end_date", "depends_on_past",
+    "ignore_first_depends_on_past", "wait_for_past_depends_before_skipping", "wait_for_downstream", "dag", "params", "default_args", "priority_weight", "weight_rule", "queue", "pool", "pool_slots", "sla",
+    "execution_timeout", "on_execute_callback", "on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback", "pre_execute", "post_execute", "trigger_rule", "resources",
+    "run_as_user", "task_concurrency", "map_index_template", "max_active_tis_per_dag", "max_active_tis_per_dagrun", "executor", "executor_config", "do_xcom_push", "multiple_outputs", "inlets", "outlets",
+    "task_group", "doc", "doc_md", "doc_json", "doc_yaml", "doc_rst", "task_display_name", "allow_nested_operators", "logger_name", "self", "args", "kwargs"}
+CALLBACKS = ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback", "on_execute_callback")
+COSMETIC = {"doc", "doc_md", "doc_json", "doc_yaml", "doc_rst", "dag_display_name", "task_display_name", "owner_links", "email", "access_control", "max_active_tasks_per_dag"}
+PRESETS = {"@hourly": "0 * * * *", "@daily": "0 0 * * *", "@weekly": "0 0 * * 0", "@monthly": "0 0 1 * *", "@quarterly": "0 0 1 */3 *", "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *", "@midnight": "0 0 * * *"}
+DECORATORS = {"task": "_PythonDecoratedOperator", "task.python": "_PythonDecoratedOperator", "task.bash": "_BashDecoratedOperator", "task.branch": "_BranchPythonDecoratedOperator",
+              "task.short_circuit": "_ShortCircuitDecoratedOperator", "task.virtualenv": "_PythonVirtualenvDecoratedOperator", "task.external_python": "_PythonExternalDecoratedOperator",
+              "task.kubernetes": "_KubernetesDecoratedOperator"}
+DECORATOR_MODULES = {"_PythonDecoratedOperator": "airflow.decorators.python", "_BashDecoratedOperator": "airflow.decorators.bash", "_BranchPythonDecoratedOperator": "airflow.decorators.branch_python",
+                     "_ShortCircuitDecoratedOperator": "airflow.decorators.short_circuit", "_PythonVirtualenvDecoratedOperator": "airflow.decorators.python_virtualenv",
+                     "_PythonExternalDecoratedOperator": "airflow.decorators.external_python", "_KubernetesDecoratedOperator": "airflow.providers.cncf.kubernetes.decorators.kubernetes"}
+TEMPLATE_EXTS = (".sql", ".sh", ".bash")
+EXPAND = True                                                                                   # bounded static expansion (loops, comprehensions, factories, dag-factory YAML); False reads only what is written once
+MAX_EXPANSION = 500                                                                              # loop iterations / comprehension items per DAG: past this, execute instead
+FACTORY_MODULES = ("dagfactory", "dag_factory", "gusty", "cosmos.airflow")                    # YAML-generated DAGs: the DAGs exist only after the library has read the YAML
+
+
+class Unresolved(Exception):
+    """A value or construct a literal reading cannot decide."""
+
+
+class NeedsExecution(Exception):
+    pass
+
+
+# ---- values -------------------------------------------------------------------------------------------------------------------------------------------
+def dotted(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        b = dotted(node.value)
+        return f"{b}.{node.attr}" if b else None
+    return None
+
+
+def fmt_dt(d: _dt.datetime) -> str:
+    return (d if d.tzinfo else d.replace(tzinfo=_dt.timezone.utc)).isoformat()
+
+
+class Resolver:
+    """Evaluates the literal shapes (constants, containers, timedelta/datetime, names bound to literals) in a scope; anything else raises Unresolved naming why."""
+
+    def __init__(self, env: dict[str, Any], imports: dict[str, str]) -> None:
+        self.env, self.imports = env, imports
+
+    def _call_name(self, n: ast.Call) -> str:
+        d = dotted(n.func) or ""
+        head, _, rest = d.partition(".")
+        return (self.imports.get(head, head) + ("." + rest if rest else "")) if d else ""
+
+    def value(self, n: ast.AST) -> Any:
+        if isinstance(n, ast.Constant):
+            return n.value
+        if isinstance(n, ast.JoinedStr):
+            out = ""
+            for p in n.values:
+                if isinstance(p, ast.Constant):
+                    out += str(p.value)
+                elif isinstance(p, ast.FormattedValue) and p.format_spec is None and p.conversion == -1:
+                    v = self.value(p.value)
+                    if isinstance(v, (dict, list)):
+                        raise Unresolved("f-string over a container")
+                    out += str(v)
+                else:
+                    raise Unresolved("f-string with a format spec")
+            return out
+        if isinstance(n, (ast.List, ast.Tuple)):
+            return [self.value(x) for x in n.elts]
+        if isinstance(n, ast.Set):
+            return sorted((self.value(x) for x in n.elts), key=lambda x: json.dumps(x, sort_keys=True, default=str))
+        if isinstance(n, ast.Dict):
+            if any(k is None for k in n.keys):
+                raise Unresolved("dict unpacking")
+            return {str(self.value(k)): self.value(v) for k, v in zip(n.keys, n.values)}
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub):
+            v = self.value(n.operand)
+            if isinstance(v, (int, float)):
+                return -v
+        if isinstance(n, ast.BinOp):
+            a, b = self.value(n.left), self.value(n.right)
+            if isinstance(n.op, ast.Add) and type(a) is type(b) and isinstance(a, (str, list)):
+                return a + b
+            if isinstance(n.op, ast.Mod) and isinstance(a, str):
+                try:
+                    return a % (tuple(b) if isinstance(b, list) else b)
+                except (TypeError, ValueError, KeyError) as e:
+                    raise Unresolved(f"% formatting: {e}") from e
+            if isinstance(n.op, (ast.Mult, ast.Add, ast.Sub, ast.Div, ast.FloorDiv)) and isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
+                return {ast.Mult: lambda: a * b, ast.Add: lambda: a + b, ast.Sub: lambda: a - b, ast.Div: lambda: a / b, ast.FloorDiv: lambda: a // b}[type(n.op)]()
+            raise Unresolved("an expression the reader does not evaluate")
+        if isinstance(n, ast.Name):
+            if n.id in self.env:
+                return self.env[n.id]
+            raise Unresolved(f"name {n.id} is not a literal in this file")
+        if isinstance(n, ast.Subscript):
+            base, idx = self.value(n.value), self.value(n.slice)
+            try:
+                return base[idx if not isinstance(base, dict) else str(idx)]
+            except (KeyError, IndexError, TypeError) as e:
+                raise Unresolved(f"subscript: {e}") from e
+        if isinstance(n, ast.IfExp):
+            return self.value(n.body) if self.cond(n.test) else self.value(n.orelse)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("format", "get", "lower", "upper", "replace", "strip", "join", "title") and (n.func.attr == "format" or not n.keywords):
+            m = n.func.attr
+            if m == "format":
+                base = self.value(n.func.value)
+                if not isinstance(base, str):
+                    raise Unresolved(".format on a non-string")
+                try:
+                    return base.format(*[self.value(a) for a in n.args], **{k.arg: self.value(k.value) for k in n.keywords if k.arg})
+                except (KeyError, IndexError, ValueError) as e:
+                    raise Unresolved(f".format: {e}") from e
+            if m in ("get", "lower", "upper", "replace", "strip", "join", "title"):
+                base = self.value(n.func.value)
+                args = [self.value(a) for a in n.args]
+                if m == "get" and isinstance(base, dict) and args:
+                    return base.get(str(args[0]), args[1] if len(args) > 1 else None)
+                if isinstance(base, str) and m in ("lower", "upper", "strip", "title"):
+                    return getattr(base, m)()
+                if isinstance(base, str) and m == "replace" and len(args) == 2:
+                    return base.replace(*args)
+                if isinstance(base, str) and m == "join" and args and isinstance(args[0], list) and all(isinstance(x, str) for x in args[0]):
+                    return base.join(args[0])
+            raise Unresolved(f"method .{m}(...) on a value")
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("str", "int", "len", "float", "bool") and len(n.args) == 1 and not n.keywords:
+            v = self.value(n.args[0])
+            try:
+                return {"str": str, "int": int, "len": len, "float": float, "bool": bool}[n.func.id](v)
+            except (TypeError, ValueError) as e:
+                raise Unresolved(f"{n.func.id}(): {e}") from e
+        if isinstance(n, ast.Call):
+            nm = self._call_name(n)
+            kw = {k.arg: k.value for k in n.keywords if k.arg}
+            if nm.endswith("timedelta") and not n.args:
+                try:
+                    return {"seconds": _dt.timedelta(**{k: self.value(v) for k, v in kw.items()}).total_seconds()}
+                except TypeError as e:
+                    raise Unresolved(f"timedelta: {e}") from e
+            if nm.endswith(("datetime.datetime", "datetime", "pendulum.datetime", "pendulum.DateTime")) and n.args and all(isinstance(a, ast.Constant) for a in n.args):
+                tz = kw.get("tz") or kw.get("tzinfo")
+                zone: Any = _dt.timezone.utc
+                if tz is not None:
+                    tn = None
+                    if isinstance(tz, ast.Constant) and isinstance(tz.value, str):
+                        tn = tz.value
+                    elif isinstance(tz, ast.Call) and (self._call_name(tz).endswith(("pendulum.timezone", "pendulum.tz.timezone", "timezone.timezone", "ZoneInfo", "pytz.timezone"))) and tz.args and isinstance(tz.args[0], ast.Constant):
+                        tn = tz.args[0].value
+                    elif (dotted(tz) or "").endswith(("utc", "UTC")):
+                        tn = "UTC"
+                    if tn is None:
+                        raise Unresolved("datetime with a time zone the reader cannot name")
+                    if tn.upper() != "UTC":
+                        try:
+                            from zoneinfo import ZoneInfo
+                            zone = ZoneInfo(tn)
+                        except Exception as e:                       # noqa: BLE001
+                            raise Unresolved(f"time zone {tn}") from e
+                try:
+                    return {"datetime": _dt.datetime(*[a.value for a in n.args], tzinfo=zone).isoformat()}
+                except (TypeError, ValueError) as e:
+                    raise Unresolved(f"datetime: {e}") from e
+            if nm.endswith("days_ago") and len(n.args) == 1 and isinstance(n.args[0], ast.Constant):
+                return {"relative": f"days_ago({n.args[0].value})"}
+            if nm.endswith(("Variable.get", "environ.get", "getenv", "Variable.get", "get_current_context", "now", "utcnow", "today")) or "Variable" in nm or "environ" in nm:
+                raise Unresolved(f"{nm}(...) is a runtime lookup")
+            raise Unresolved(f"call to {nm or 'a function'}(...)")
+        if isinstance(n, ast.Attribute):
+            d = dotted(n) or ""
+            head = d.split(".")[0]
+            full = self.imports.get(head, head) + d[len(head):]
+            if full.endswith(tuple(f"TriggerRule.{x}" for x in ("ALL_SUCCESS", "ALL_FAILED", "ALL_DONE", "ALL_DONE_MIN_ONE_SUCCESS", "ONE_SUCCESS", "ONE_FAILED", "ONE_DONE", "NONE_FAILED", "NONE_SKIPPED", "NONE_FAILED_MIN_ONE_SUCCESS", "NONE_FAILED_OR_SKIPPED", "ALWAYS", "ALL_SKIPPED"))):
+                return n.attr.lower()
+            if full.endswith(("timezone.utc", "UTC")):
+                return "UTC"
+            raise Unresolved(f"attribute {d}")
+        raise Unresolved(f"{type(n).__name__} expression")
+
+
+def _cond(self: Resolver, n: ast.AST) -> bool:
+    """A condition the reader can decide from literals (comparisons, and/or/not, `in`); anything else raises Unresolved."""
+    if isinstance(n, ast.BoolOp):
+        vals = [self.cond(x) for x in n.values]
+        return all(vals) if isinstance(n.op, ast.And) else any(vals)
+    if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not):
+        return not self.cond(n.operand)
+    if isinstance(n, ast.Compare) and len(n.ops) == 1:
+        a, b, op = self.value(n.left), self.value(n.comparators[0]), n.ops[0]
+        table = {ast.Eq: lambda: a == b, ast.NotEq: lambda: a != b, ast.Lt: lambda: a < b, ast.Gt: lambda: a > b, ast.LtE: lambda: a <= b, ast.GtE: lambda: a >= b,
+                 ast.In: lambda: a in b, ast.NotIn: lambda: a not in b, ast.Is: lambda: a is b, ast.IsNot: lambda: a is not b}
+        if type(op) in table:
+            try:
+                return bool(table[type(op)]())
+            except TypeError as e:
+                raise Unresolved(f"comparison: {e}") from e
+    return bool(self.value(n))
+
+
+Resolver.cond = _cond                                  # type: ignore[attr-defined]
+
+
+# ---- one DAG file --------------------------------------------------------------------------------------------------------------------------------------
+class Task:
+    def __init__(self, tid: str, ttype: str, module: str) -> None:
+        self.tid, self.ttype, self.module = tid, ttype, module
+        self.group: str | None = None
+        self.args: dict[str, Any] = {}
+        self.kwargs: dict[str, Any] = {}                      # BaseOperator-level settings as written
+        self.callable: dict[str, Any] | None = None
+        self.op_args: list[Any] = []
+        self.op_kwargs: dict[str, Any] = {}
+        self.upstream: set[str] = set()
+        self.unresolved: dict[str, str] = {}
+        self.notes: list[str] = []
+        self.line = 0
+
+
+class DagBuild:
+    def __init__(self, dag_id: str, node: ast.AST) -> None:
+        self.dag_id, self.node = dag_id, node
+        self.kw: dict[str, Any] = {}
+        self.default_args: dict[str, Any] = {}
+        self.tasks: dict[str, Task] = {}
+        self.groups: dict[str, dict[str, Any]] = {}          # group id -> {"parent", "prefix", "tasks": [ids]}
+        self.reasons: list[str] = []                         # needs_execution reasons
+        self.notes: list[str] = []
+        self.counters: dict[str, int] = {}
+        self.names: dict[str, Any] = {}                      # variable -> ("task", id) | ("group", id) | ("xcom", id) | ("list", [refs])
+        self.expansions = 0
+        self.var: str | None = None
+        self.seen: set[int] = set()                          # task-creating calls the reader followed
+        self.body: list[ast.stmt] = []
+        self.expanded: list[str] = []                        # what was expanded statically: "loop x3", "factory create_dag(...)"
+        self.line = getattr(node, "lineno", 0)
+
+
+class FileReader:
+    def __init__(self, path: Path, folder: Path, major: int, roots: list[Path]) -> None:
+        self.path, self.folder, self.major, self.roots = path, folder, major, roots
+        self.text = path.read_text(errors="replace")
+        self.tree = ast.parse(self.text)
+        self.rel = os.path.relpath(path, folder)
+        self.imports: dict[str, str] = {}
+        self.defs: dict[str, ast.FunctionDef] = {}
+        self.module_env: dict[str, Any] = {}
+        self.file_reasons: list[str] = []
+        self.dags: list[DagBuild] = []
+        self.lines = self.text.splitlines()
+        self._collect_module()
+        self.res = Resolver(self.module_env, self.imports)
+
+    # -- module scope
+    def _collect_module(self) -> None:
+        for n in ast.walk(self.tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    self.imports[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+            elif isinstance(n, ast.ImportFrom) and n.module:
+                for a in n.names:
+                    self.imports[a.asname or a.name] = f"{'.' * n.level}{n.module}.{a.name}"
+        for s in self.tree.body:
+            if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.defs[s.name] = s                          # type: ignore[assignment]
+        env: dict[str, Any] = {}
+        self.module_nodes: dict[str, ast.AST] = {}
+        self.factories: dict[str, ast.FunctionDef] = {}
+        for s in self.tree.body:
+            if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
+                self.module_nodes[s.targets[0].id] = s.value
+        for s in self.tree.body:                               # constants bound to literals, in order (a later one may use an earlier one)
+            if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
+                try:
+                    env[s.targets[0].id] = Resolver(env, self.imports).value(s.value)
+                except Unresolved:
+                    pass
+        self.module_env = env
+
+    def is_airflow_file(self) -> bool:
+        low = self.text.lower()
+        return "airflow" in low and "dag" in low                # Airflow's own safe-mode filter
+
+    # -- callables
+    def source_of(self, fn: ast.AST) -> str:
+        first = min([fn.lineno] + [d.lineno for d in getattr(fn, "decorator_list", [])])
+        return textwrap.dedent("\n".join(self.lines[first - 1:fn.end_lineno])) + "\n"
+
+    def find_def(self, name: str) -> tuple[ast.AST, "FileReader"] | None:
+        if name in self.defs:
+            return self.defs[name], self
+        target = self.imports.get(name)
+        if target and not target.startswith("airflow"):
+            mod, _, attr = target.rpartition(".")
+            rel = Path(*[p for p in mod.lstrip(".").split(".") if p])
+            for root in [self.path.parent, self.folder, self.folder.parent, *self.roots]:
+                for cand in (root / rel.with_suffix(".py"), root / rel / "__init__.py"):
+                    if cand.is_file():
+                        try:
+                            other = FileReader(cand, self.folder, self.major, self.roots)
+                        except (SyntaxError, OSError):
+                            return None
+                        if attr in other.defs:
+                            return other.defs[attr], other
+        return None
+
+    def callable_info(self, name: str, env: dict[str, Any] | None = None) -> dict[str, Any]:
+        found = self.find_def(name)
+        if found is None:
+            raise Unresolved(f"callable {name} is not defined in this file or a project module the reader can find")
+        fn, rd = found
+        args = fn.args                                          # type: ignore[attr-defined]
+        params = [a.arg for a in [*args.posonlyargs, *args.args]] + ([args.vararg.arg] if args.vararg else []) + [a.arg for a in args.kwonlyargs] + ([args.kwarg.arg] if args.kwarg else [])
+        info = {"name": fn.name, "module": rd.path.stem, "source": rd.source_of(fn), "file": str(rd.path), "params": params}      # type: ignore[attr-defined]
+        if env and rd is self:                                  # a callable defined inside a factory or loop reads the names the expansion bound: their values, as the runtime IR records them
+            loaded = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} - set(params)
+            clo = {}
+            for k in sorted(loaded & set(env)):
+                try:
+                    txt = repr(env[k])
+                    if ast.literal_eval(txt) == env[k]:
+                        clo[k] = txt
+                except Exception:                              # noqa: BLE001
+                    pass
+            if clo:
+                info["closure"] = clo
+        return info
+
+    # -- DAG discovery
+    def find_dags(self) -> None:
+        for mod in self.imports.values():
+            if mod.lstrip(".").startswith(FACTORY_MODULES) or ".dagfactory" in mod or ".gusty" in mod:
+                if ("dagfactory" in mod or "dag_factory" in mod) and EXPAND:
+                    self._dagfactory_yaml()
+                else:
+                    self.file_reasons.append(f"imports {mod.split('.')[0]}: its DAGs are generated from YAML when the file runs, in a layout this reader does not parse")
+                return
+        uses_globals = any(isinstance(n, ast.Call) and dotted(n.func) == "globals" for n in ast.walk(self.tree))
+        parents: dict[int, ast.AST] = {}
+        for p in ast.walk(self.tree):
+            for c in ast.iter_child_nodes(p):
+                parents[id(c)] = p
+
+        def ancestors(n: ast.AST) -> list[ast.AST]:
+            out = []
+            while id(n) in parents:
+                n = parents[id(n)]
+                out.append(n)
+            return out
+        seen: set[int] = set()
+        for n in ast.walk(self.tree):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(self._is_dag_ctor(d) for d in n.decorator_list):
+                anc = ancestors(n)
+                if any(isinstance(a, (ast.For, ast.While, ast.FunctionDef, ast.AsyncFunctionDef, ast.If)) for a in anc):
+                    self.file_reasons.append(f"@dag function {n.name} is defined inside a loop, condition or function")
+                    continue
+                self._decorated_dag(n)
+            elif isinstance(n, ast.Call) and self._is_dag_ctor(n) and id(n) not in seen:
+                seen.add(id(n))
+                anc = ancestors(n)
+                if any(isinstance(a, (ast.For, ast.While, ast.ListComp, ast.DictComp, ast.GeneratorExp, ast.SetComp, ast.Lambda)) for a in anc):
+                    self.file_reasons.append(f"DAG(...) at line {n.lineno} is created inside a loop or comprehension")
+                    continue
+                fns = [a for a in anc if isinstance(a, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                if fns:
+                    if not any(any(self._is_dag_ctor(d) for d in a.decorator_list) for a in fns):
+                        if len(fns) == 1 and fns[0] in self.tree.body:
+                            self.factories[fns[0].name] = fns[0]       # type: ignore[assignment]
+                        else:
+                            self.file_reasons.append(f"DAG(...) at line {n.lineno} is created inside a nested function")
+                    continue
+                if any(isinstance(a, (ast.If, ast.Try)) for a in anc):
+                    self.file_reasons.append(f"DAG(...) at line {n.lineno} is created conditionally")
+                    continue
+                self._classic_dag(n, parents)
+        if self.factories and not EXPAND:
+            self.file_reasons.append("DAG factory function (expansion off)")
+        elif self.factories:
+            self._factory_sites(self.tree.body, {})
+            for name in self.factories:
+                if not any(f"factory {name}(" in e for d in self.dags for e in d.expanded) and not any(name in r for r in self.file_reasons):
+                    self.file_reasons.append(f"DAG factory {name}() is not called with literal arguments in this file")
+        elif uses_globals and not self.dags:
+            self.file_reasons.append("registers DAGs through globals() (the DAG objects are built by code the reader does not follow)")
+
+    # -- DAG factories: a function that builds a DAG, called at module level with literal arguments (possibly in a loop over a literal)
+    def _factory_sites(self, stmts: list[ast.stmt], env: dict[str, Any]) -> None:
+        for s in stmts:
+            if isinstance(s, ast.For):
+                if not self._mentions_factory(s):
+                    continue
+                tmp = DagBuild("?", s)
+                tmp.names["_env"] = dict(env)
+                try:
+                    items = self._iter_items(tmp, s.iter)
+                except (Unresolved, NeedsExecution) as e:
+                    self.file_reasons.append(f"loop at line {s.lineno} calls a DAG factory over something that is not a literal ({e})")
+                    continue
+                if len(items) > MAX_EXPANSION:
+                    self.file_reasons.append(f"loop at line {s.lineno} calls a DAG factory {len(items)} times")
+                    continue
+                for item in items:
+                    e2 = dict(env)
+                    try:
+                        self._bind(e2, s.target, item)
+                    except Unresolved as e:
+                        self.file_reasons.append(f"loop at line {s.lineno}: {e}")
+                        break
+                    self._factory_sites(s.body, e2)
+                continue
+            if isinstance(s, ast.If) and self._mentions_factory(s):
+                try:
+                    c = Resolver(self.module_env | env, self.imports).cond(s.test)
+                except Unresolved:
+                    self.file_reasons.append(f"a DAG factory is called under a condition the reader cannot decide (line {s.lineno})")
+                    continue
+                self._factory_sites(s.body if c else s.orelse, env)
+                continue
+            val = s.value if isinstance(s, (ast.Assign, ast.Expr)) else None
+            if isinstance(val, ast.Call) and dotted(val.func) in self.factories:
+                try:
+                    self._instantiate(self.factories[dotted(val.func)], val, env)       # type: ignore[index]
+                except (Unresolved, NeedsExecution) as e:
+                    self.file_reasons.append(f"call of factory {dotted(val.func)}() at line {val.lineno}: {e}")
+            elif isinstance(s, (ast.Assign, ast.Expr, ast.With, ast.Try)) and self._mentions_factory(s):
+                self.file_reasons.append(f"a DAG factory is called in a construct the reader does not follow (line {s.lineno})")
+
+    def _mentions_factory(self, node: ast.AST) -> bool:
+        return any(isinstance(n, ast.Call) and dotted(n.func) in self.factories for n in ast.walk(node))
+
+    def _instantiate(self, fn: ast.FunctionDef, call: ast.Call, env: dict[str, Any]) -> None:
+        res = Resolver(self.module_env | env, self.imports)
+        a = fn.args
+        names = [x.arg for x in [*a.posonlyargs, *a.args]]
+        local = dict(env)
+        if call.keywords and any(k.arg is None for k in call.keywords) or any(isinstance(x, ast.Starred) for x in call.args):
+            raise Unresolved("arguments unpacked at the call")
+        for nm_, v in zip(names, call.args):
+            local[nm_] = res.value(v)
+        for k in call.keywords:
+            local[k.arg] = res.value(k.value)               # type: ignore[index]
+        dflt = dict(zip(reversed(names), reversed(a.defaults)))
+        dflt.update({x.arg: dv for x, dv in zip(a.kwonlyargs, a.kw_defaults) if dv is not None})
+        for nm_ in [*names, *[x.arg for x in a.kwonlyargs]]:
+            if nm_ not in local:
+                if nm_ not in dflt:
+                    raise Unresolved(f"argument {nm_} is not given")
+                local[nm_] = Resolver(self.module_env, self.imports).value(dflt[nm_])
+        if a.vararg or a.kwarg:
+            raise Unresolved("factory takes *args/**kwargs")
+        sres = lambda: Resolver(self.module_env | local, self.imports)           # noqa: E731
+        d: DagBuild | None = None
+        for i, st in enumerate(fn.body):
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.defs.setdefault(st.name, st)            # type: ignore[arg-type]
+                continue
+            ctor, var, rest = None, None, None
+            if isinstance(st, ast.With) and isinstance(st.items[0].context_expr, ast.Call) and self._is_dag_ctor(st.items[0].context_expr):
+                ctor, rest = st.items[0].context_expr, st.body
+                var = st.items[0].optional_vars.id if isinstance(st.items[0].optional_vars, ast.Name) else None
+            elif isinstance(st, ast.Assign) and isinstance(st.value, ast.Call) and self._is_dag_ctor(st.value) and isinstance(st.targets[0], ast.Name):
+                ctor, var, rest = st.value, st.targets[0].id, fn.body[i + 1:]
+            elif isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                try:
+                    local[st.targets[0].id] = sres().value(st.value)
+                except Unresolved:
+                    pass
+                continue
+            if ctor is None:
+                continue
+            d = DagBuild("?", ctor)
+            self._dag_kwargs(ctor, d, self.module_env | local)
+            did = d.kw.get("dag_id")
+            if not isinstance(did, str):
+                d.reasons.append("dag_id could not be read")
+                did = f"<line {call.lineno}>"
+            d.dag_id = did
+            d.names["_env"] = dict(local)
+            d.expanded.append(f"factory {fn.name}({', '.join(f'{k}={v!r}' for k, v in list(local.items())[:3])}...)"[:120])
+            self.dags.append(d)
+            d.body = list(rest or [])
+            self._body(d, rest or [], None, var, True)
+            return
+        raise Unresolved("the factory's DAG(...) is not at the top level of the function")
+
+    # -- dag-factory: the YAML is read declaratively (no import of dagfactory or the DAG code)
+    def _dagfactory_yaml(self) -> None:
+        try:
+            import yaml
+        except ImportError:
+            self.file_reasons.append("dag-factory YAML: PyYAML is not installed, so the YAML cannot be read here")
+            return
+        consts = {n.value for n in ast.walk(self.tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        named = {Path(c).name for c in consts if c.endswith((".yml", ".yaml")) and not c.startswith(".")}
+        suffixes = tuple(c for c in consts if c in (".yml", ".yaml")) or (".yml", ".yaml")
+        files = [p for p in sorted(self.path.parent.rglob("*")) if p.is_file() and p.suffix in (".yml", ".yaml") and (p.name in named if named else p.name.endswith(suffixes))
+                 and not any(x in p.parts for x in (".git", "node_modules", ".venv"))]
+        if not files:
+            self.file_reasons.append("imports dagfactory but no YAML file it loads was found next to the file")
+            return
+        for f in files:
+            try:
+                cfg = yaml.safe_load(f.read_text())
+            except Exception as e:                           # noqa: BLE001
+                self.file_reasons.append(f"{f.name}: YAML did not parse ({type(e).__name__})")
+                continue
+            if not isinstance(cfg, dict):
+                continue
+            default = cfg.get("default") or {}
+            for dag_id, conf in cfg.items():
+                if dag_id == "default" or not isinstance(conf, dict) or "tasks" not in conf:
+                    continue
+                d = DagBuild(str(dag_id), self.tree)
+                d.expanded.append(f"dag-factory YAML {f.name}")
+                try:
+                    self._yaml_dag(d, {**default, **conf, "default_args": {**(default.get("default_args") or {}), **(conf.get("default_args") or {})}}, f)
+                except (Unresolved, NeedsExecution) as e:
+                    d.reasons.append(str(e))
+                self.dags.append(d)
+
+    def _yaml_val(self, v: Any) -> Any:
+        if isinstance(v, _dt.datetime):
+            return {"datetime": fmt_dt(v)}
+        if isinstance(v, _dt.date):
+            return {"datetime": fmt_dt(_dt.datetime(v.year, v.month, v.day))}
+        if isinstance(v, dict):
+            return {str(k): self._yaml_val(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [self._yaml_val(x) for x in v]
+        return v
+
+    def _yaml_dag(self, d: DagBuild, conf: dict[str, Any], f: Path) -> None:
+        known = {"default_args", "schedule", "schedule_interval", "catchup", "tags", "description", "max_active_runs", "tasks", "task_groups", "start_date", "dagrun_timeout", "concurrency", "max_active_tasks"}
+        for k, v in conf.items():
+            if k not in known:
+                d.reasons.append(f"dag-factory key {k!r} is not read statically")
+        d.default_args = {k: self._yaml_val(v) for k, v in (conf.get("default_args") or {}).items()}
+        for k in ("catchup", "tags", "description", "max_active_runs", "start_date", "max_active_tasks", "concurrency"):
+            if k in conf:
+                d.kw[k] = self._yaml_val(conf[k])
+        sk = "schedule" if "schedule" in conf else "schedule_interval"
+        d.kw[sk] = ast.Constant(conf.get(sk))
+        d.kw["dag_id"] = d.dag_id
+        for cb in ("on_failure_callback", "on_success_callback", "on_retry_callback"):
+            if cb in d.default_args:
+                d.default_args[cb] = {"repr": f"<function {d.default_args[cb]}>", "_name": str(d.default_args[cb])}
+        groups = conf.get("task_groups") or {}
+        if groups:
+            d.reasons.append("dag-factory task_groups are not read statically")
+        tasks = conf["tasks"]
+        if isinstance(tasks, list):
+            tasks = {t["task_id"]: t for t in tasks if isinstance(t, dict) and "task_id" in t}
+        for tid, tc in tasks.items():
+            if not isinstance(tc, dict) or "operator" not in tc:
+                d.reasons.append(f"task {tid}: no operator")
+                continue
+            op = str(tc["operator"])
+            cls = op.rsplit(".", 1)[-1]
+            if "Sensor" in cls:
+                d.reasons.append(f"task {tid}: sensor {cls}")
+                continue
+            t = Task(str(tid), cls, op.rpartition(".")[0])
+            d.tasks[t.tid] = t
+            for k, v in tc.items():
+                if k in ("operator", "task_id"):
+                    continue
+                if k == "dependencies":
+                    t.upstream |= set(map(str, v or []))
+                elif k == "python_callable":
+                    self.imports["__yaml_fn"] = str(v)
+                    try:
+                        t.callable = self.callable_info("__yaml_fn")
+                    except Unresolved as e:
+                        t.unresolved[k] = str(e)
+                elif k == "python_callable_name":
+                    pf = tc.get("python_callable_file")
+                    cand = [Path(str(pf)), f.parent / str(pf), self.folder / str(pf)] if pf else []
+                    src = next((c for c in cand if c.is_file()), None)
+                    if src is None:
+                        t.unresolved[k] = "python_callable_file not found"
+                        continue
+                    other = FileReader(src, self.folder, self.major, self.roots)
+                    if str(v) not in other.defs:
+                        t.unresolved[k] = f"{v} not defined in {src.name}"
+                        continue
+                    other_imports = {str(v): str(v)}
+                    t.callable = other.callable_info(str(v))
+                elif k == "python_callable_file":
+                    continue
+                elif k == "op_args":
+                    t.op_args = self._yaml_val(v)
+                elif k == "op_kwargs":
+                    t.op_kwargs = self._yaml_val(v)
+                elif k in CALLBACKS:
+                    t.kwargs[k] = str(v)
+                elif k in BASE_PARAMS:
+                    t.kwargs[k] = self._yaml_val(v)
+                elif k == "task_group_name":
+                    t.unresolved[k] = "task groups"
+                else:
+                    t.args[k] = self._yaml_val(v)
+            if t.ttype in ("PythonOperator", "PythonVirtualenvOperator") and t.callable is None and "python_callable" not in t.unresolved:
+                t.unresolved["python_callable"] = "no callable"
+
+    def _is_dag_ctor(self, n: ast.AST) -> bool:
+        f = n.func if isinstance(n, ast.Call) else n
+        d = dotted(f) or ""
+        full = self.imports.get(d.split(".")[0], d.split(".")[0]) + d[len(d.split(".")[0]):]
+        return full.endswith(("airflow.DAG", "airflow.models.DAG", "airflow.models.dag.DAG", "airflow.sdk.DAG", "airflow.decorators.dag", "airflow.sdk.dag", "airflow.models.dag.dag")) or (d == "DAG" and "DAG" in self.imports)
+
+    def _dag_kwargs(self, call: ast.Call, d: DagBuild, scope_env: dict[str, Any]) -> None:
+        res = Resolver(scope_env, self.imports)
+        pos = ["dag_id", "description", "schedule_interval"]
+        for i, a in enumerate(call.args[:1]):
+            try:
+                d.kw["dag_id"] = res.value(a)
+            except Unresolved as e:
+                d.reasons.append(f"dag_id is not a literal ({e})")
+        for k in call.keywords:
+            if k.arg is None:
+                d.reasons.append("DAG(**kwargs): arguments built at runtime")
+                continue
+            if k.arg == "default_args":
+                try:
+                    v = k.value
+                    if isinstance(v, ast.Name) and v.id in scope_env and isinstance(scope_env[v.id], dict):
+                        d.default_args = dict(scope_env[v.id])
+                    elif isinstance(v, ast.Name) and v.id in self.module_nodes:
+                        d.default_args = self._default_args(self.module_nodes[v.id], res, d)
+                    else:
+                        d.default_args = self._default_args(v, res, d)
+                except Unresolved as e:
+                    d.reasons.append(f"default_args is not a literal dict ({e})")
+                continue
+            if k.arg in ("on_failure_callback", "on_success_callback", "sla_miss_callback"):
+                d.kw[k.arg] = dotted(k.value) or "<callable>"
+                continue
+            try:
+                if k.arg in ("schedule", "schedule_interval", "timetable"):
+                    try:
+                        d.kw[k.arg] = ast.Constant(res.value(k.value))              # a name bound by a factory parameter or a loop is resolved here
+                    except Unresolved:
+                        d.kw[k.arg] = k.value
+                else:
+                    d.kw[k.arg] = res.value(k.value)
+            except Unresolved as e:
+                if k.arg in COSMETIC or k.arg in ("params", "user_defined_macros", "user_defined_filters", "jinja_environment_kwargs", "access_control", "tags") and k.arg != "tags":
+                    d.notes.append(f"{k.arg} not a literal ({e}); left out")
+                else:
+                    d.reasons.append(f"DAG argument {k.arg} is not a literal ({e})")
+
+    def _default_args(self, node: ast.AST, res: Resolver, d: DagBuild) -> dict[str, Any]:
+        if isinstance(node, ast.Call) and dotted(node.func) == "dict" and not node.args and all(k.arg for k in node.keywords):
+            node = ast.Dict(keys=[ast.Constant(k.arg) for k in node.keywords], values=[k.value for k in node.keywords])
+        if not isinstance(node, ast.Dict):
+            raise Unresolved("not a dict literal")
+        out: dict[str, Any] = {}
+        for k, v in zip(node.keys, node.values):
+            if k is None:
+                raise Unresolved("dict unpacking")
+            key = str(res.value(k))
+            if key in CALLBACKS:
+                out[key] = {"repr": f"<function {dotted(v) or 'callback'}>", "_name": dotted(v)}
+                continue
+            try:
+                out[key] = res.value(v)
+            except Unresolved as e:
+                if key in COSMETIC:
+                    continue
+                d.reasons.append(f"default_args[{key!r}] is not a literal ({e})")
+        return out
+
+    def _classic_dag(self, call: ast.Call, parents: dict[int, ast.AST]) -> None:
+        d = DagBuild("?", call)
+        self._dag_kwargs(call, d, dict(self.module_env))
+        dag_id = d.kw.get("dag_id")
+        if not isinstance(dag_id, str):
+            d.reasons.append("dag_id could not be read")
+            dag_id = f"<line {call.lineno}>"
+        d.dag_id = dag_id
+        p = parents.get(id(call))
+        var = None
+        body: list[ast.stmt]
+        if isinstance(p, ast.withitem):
+            with_ = parents[id(p)]
+            var = p.optional_vars.id if isinstance(p.optional_vars, ast.Name) else None
+            body = with_.body                                # type: ignore[attr-defined]
+        elif isinstance(p, ast.Assign) and isinstance(p.targets[0], ast.Name):
+            var = p.targets[0].id
+            body = [s for s in self.tree.body if getattr(s, "lineno", 0) > p.lineno]
+        else:
+            d.reasons.append("DAG(...) is used in a form the reader does not follow")
+            self.dags.append(d)
+            return
+        self.dags.append(d)
+        d.var = var
+        d.body = list(body)
+        self._body(d, body, None, var, is_with=isinstance(p, ast.withitem))
+
+    def _decorated_dag(self, fn: ast.FunctionDef) -> None:
+        deco = next(x for x in fn.decorator_list if self._is_dag_ctor(x))
+        d = DagBuild(fn.name, fn)
+        if isinstance(deco, ast.Call):
+            self._dag_kwargs(deco, d, dict(self.module_env))
+            if deco.args:
+                pass
+        d.kw.setdefault("dag_id", fn.name)
+        if isinstance(d.kw.get("dag_id"), str):
+            d.dag_id = d.kw["dag_id"]
+        calls = [s for s in self.tree.body if (isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and dotted(s.value.func) == fn.name)
+                 or (isinstance(s, ast.Assign) and isinstance(s.value, ast.Call) and dotted(s.value.func) == fn.name)]
+        if len(calls) != 1:
+            d.reasons.append(f"@dag function {fn.name} is called {len(calls)} time(s) at module level (a DAG exists only where it is called)")
+        else:
+            c = calls[0].value                                # type: ignore[attr-defined]
+            if c.args or c.keywords:
+                d.reasons.append(f"@dag function {fn.name} is called with arguments")
+        if fn.args.args or fn.args.kwonlyargs:
+            d.reasons.append("@dag function takes parameters: they are DAG params resolved at runtime")
+        self.dags.append(d)
+        d.body = list(fn.body)
+        self._body(d, fn.body, None, None, is_with=True)
+
+    # -- inside a DAG
+    def _task_deco(self, fn: ast.FunctionDef) -> tuple[str, ast.Call | None] | None:
+        for dec in fn.decorator_list:
+            f = dec.func if isinstance(dec, ast.Call) else dec
+            d = dotted(f) or ""
+            head = d.split(".")[0]
+            src = self.imports.get(head, "")
+            if (src.startswith("airflow") and (d == head or d.startswith(head + "."))) and (d in DECORATORS or ("task" in d and d.split(".")[-1] != "task_group")):
+                key = d
+                if d.split(".")[0] != "task":
+                    key = "task" + d[len(head):]
+                if key not in DECORATORS:
+                    raise NeedsExecution(f"decorator @{d} is not read statically")
+                return DECORATORS[key], dec if isinstance(dec, ast.Call) else None
+        return None
+
+    def _creates_task(self, node: ast.AST, d: DagBuild) -> bool:
+        for n in ast.walk(node):
+            if isinstance(n, ast.Call):
+                if any(k.arg == "task_id" for k in n.keywords):
+                    return True
+                nm = dotted(n.func)
+                if nm and nm in d.names and d.names[nm][0] == "taskfn":
+                    return True
+                if nm and (nm in self.defs) and any(self._decorated_task_def(self.defs[nm])):
+                    return True
+        return False
+
+    def _decorated_task_def(self, fn: ast.AST) -> list[str]:
+        try:
+            r = self._task_deco(fn)       # type: ignore[arg-type]
+        except NeedsExecution:
+            return ["x"]
+        return [r[0]] if r else []
+
+    def _body(self, d: DagBuild, stmts: list[ast.stmt], group: str | None, dag_var: str | None, is_with: bool) -> None:
+        for s in stmts:
+            try:
+                self._stmt(d, s, group, dag_var)
+            except Unresolved as e:
+                d.reasons.append(f"line {getattr(s, 'lineno', '?')}: {e}")
+            except NeedsExecution as e:
+                d.reasons.append(f"line {getattr(s, 'lineno', '?')}: {e}")
+
+    def _stmt(self, d: DagBuild, s: ast.stmt, group: str | None, dag_var: str | None) -> None:
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self.defs.setdefault(s.name, s)                  # type: ignore[arg-type]
+            if any((dotted(x.func if isinstance(x, ast.Call) else x) or "").split(".")[-1] == "task_group" for x in s.decorator_list):
+                raise NeedsExecution(f"@task_group {s.name}: groups defined by a function are expanded at run time")
+            k = self._decorated_task_def(s)
+            if k:
+                d.names[s.name] = ("taskfn", s)
+            else:
+                for dec in s.decorator_list:
+                    base = dotted(dec.func if isinstance(dec, ast.Call) else dec) or ""
+                    if self.imports.get(base.split(".")[0], "").startswith("airflow") and base.split(".")[-1] in ("setup", "teardown", "task", "asset", "sensor", "bash", "virtualenv", "branch", "short_circuit"):
+                        raise NeedsExecution(f"decorator @{base} is not read statically")
+            return
+        if isinstance(s, ast.For):
+            if not self._creates_task(s, d):
+                return
+            if not EXPAND:
+                raise NeedsExecution("tasks are created inside a loop (expansion off)")
+            items = self._iter_items(d, s.iter)
+            env = d.names.setdefault("_env", {})
+            d.expanded.append(f"loop x{len(items)}")
+            for item in items:
+                d.expansions += 1
+                if d.expansions > MAX_EXPANSION:
+                    raise NeedsExecution(f"more than {MAX_EXPANSION} loop iterations")
+                self._bind(env, s.target, item)
+                self._body(d, s.body, group, dag_var, True)
+            return
+        if isinstance(s, (ast.While, ast.AsyncFor)):
+            if self._creates_task(s, d):
+                raise NeedsExecution("tasks are created inside a while/async loop")
+            return
+        if isinstance(s, ast.If):
+            try:
+                c = self._res(d).cond(s.test)
+            except Unresolved as e:
+                if self._creates_task(s, d):
+                    raise NeedsExecution(f"tasks are created under a condition the reader cannot decide ({e})")
+                return
+            self._body(d, s.body if c else s.orelse, group, dag_var, True)
+            return
+        if isinstance(s, (ast.With, ast.AsyncWith)):
+            for it in s.items:
+                c = it.context_expr
+                if isinstance(c, ast.Call) and (dotted(c.func) or "").split(".")[-1] == "TaskGroup":
+                    gid = self._group(d, c, group)
+                    if it.optional_vars is not None and isinstance(it.optional_vars, ast.Name):
+                        d.names[it.optional_vars.id] = ("group", gid)
+                    self._body(d, s.body, gid, dag_var, True)
+                    return
+                if isinstance(c, ast.Call) and self._is_dag_ctor(c):
+                    return                                    # another DAG's block: read on its own
+            self._body(d, s.body, group, dag_var, True)
+            return
+        if isinstance(s, ast.Try):
+            self._body(d, s.body, group, dag_var, True)
+            return
+        if isinstance(s, ast.Assign) and len(s.targets) == 1:
+            t = s.targets[0]
+            v = s.value
+            if isinstance(v, ast.Call) and (dotted(v.func) or "").split(".")[-1] == "TaskGroup":
+                gid = self._group(d, v, group)
+                if isinstance(t, ast.Name):
+                    d.names[t.id] = ("group", gid)
+                return
+            if isinstance(v, ast.ListComp) and self._creates_task(v, d):
+                if isinstance(t, ast.Name):
+                    d.names[t.id] = ("list", self._comp(d, v, group, dag_var))
+                return
+            ref = self._expr(d, v, group, dag_var)
+            if ref is not None and isinstance(t, ast.Name):
+                d.names[t.id] = ref
+            elif isinstance(t, ast.Name) and not self._creates_task(v, d):
+                try:
+                    d.names.setdefault("_env", {})[t.id] = Resolver(self.module_env | d.names.get("_env", {}), self.imports).value(v)       # a literal local
+                except Unresolved:
+                    pass
+            return
+        if isinstance(s, ast.Expr):
+            self._expr(d, s.value, group, dag_var, stmt=True)
+            return
+        if isinstance(s, (ast.AugAssign, ast.AnnAssign)) and self._creates_task(s, d):
+            raise NeedsExecution("a task is created by an augmented/annotated assignment")
+
+    def _res(self, d: DagBuild) -> Resolver:
+        return Resolver(self.module_env | d.names.get("_env", {}), self.imports)
+
+    def _bind(self, env: dict[str, Any], target: ast.AST, item: Any) -> None:
+        if isinstance(target, ast.Name):
+            env[target.id] = item
+        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(item, (list, tuple)) and len(item) == len(target.elts):
+            for t, v in zip(target.elts, item):
+                self._bind(env, t, v)
+        else:
+            raise Unresolved("loop target the reader does not bind")
+
+    def _iter_items(self, d: DagBuild, n: ast.AST) -> list[Any]:
+        res = self._res(d)
+        if isinstance(n, ast.Call):
+            nm = dotted(n.func) or ""
+            if nm == "range":
+                a = [res.value(x) for x in n.args]
+                if not a or not all(isinstance(x, int) and not isinstance(x, bool) for x in a):
+                    raise Unresolved("range() with a non-literal bound")
+                r = range(*a)
+                if len(r) > MAX_EXPANSION:
+                    raise NeedsExecution(f"range of {len(r)} items")
+                return list(r)
+            if nm == "enumerate" and n.args:
+                return list(enumerate(self._iter_items(d, n.args[0]), start=res.value(n.args[1]) if len(n.args) > 1 else 0))
+            if nm == "zip" and n.args:
+                return [list(x) for x in zip(*[self._iter_items(d, a) for a in n.args])]
+            if nm in ("sorted", "list", "tuple") and len(n.args) == 1:
+                items = self._iter_items(d, n.args[0])
+                return sorted(items, key=lambda x: json.dumps(x, default=str)) if nm == "sorted" else items
+            if isinstance(n.func, ast.Attribute) and n.func.attr in ("items", "keys", "values") and not n.args:
+                v = res.value(n.func.value)
+                if isinstance(v, dict):
+                    return [list(kv) for kv in v.items()] if n.func.attr == "items" else list(v) if n.func.attr == "keys" else list(v.values())
+            raise Unresolved(f"iterable {nm or 'call'}(...) is not a literal")
+        v = res.value(n)
+        if isinstance(v, dict):
+            return list(v)
+        if isinstance(v, list):
+            return v
+        raise Unresolved("iterable is not a list, tuple, dict or range literal")
+
+    def _comp(self, d: DagBuild, n: ast.ListComp, group: str | None, dag_var: str | None) -> list[Any]:
+        if not EXPAND:
+            raise NeedsExecution("tasks are created by a comprehension (expansion off)")
+        if len(n.generators) != 1 or n.generators[0].is_async:
+            raise NeedsExecution("a comprehension with several generators")
+        g = n.generators[0]
+        items = self._iter_items(d, g.iter)
+        env = d.names.setdefault("_env", {})
+        refs: list[Any] = []
+        d.expanded.append(f"comprehension x{len(items)}")
+        for item in items:
+            d.expansions += 1
+            if d.expansions > MAX_EXPANSION:
+                raise NeedsExecution(f"more than {MAX_EXPANSION} comprehension items")
+            self._bind(env, g.target, item)
+            if g.ifs and not all(self._res(d).cond(c) for c in g.ifs):
+                continue
+            ref = self._expr(d, n.elt, group, dag_var)
+            if ref is None:
+                raise NeedsExecution("a comprehension element that is not a task")
+            refs.append(ref)
+        return refs
+
+    def _group(self, d: DagBuild, call: ast.Call, parent: str | None) -> str:
+        res = Resolver(self.module_env, self.imports)
+        kw = {k.arg: k.value for k in call.keywords if k.arg}
+        name = res.value(call.args[0]) if call.args else res.value(kw["group_id"]) if "group_id" in kw else None
+        if not isinstance(name, str):
+            raise Unresolved("TaskGroup id is not a literal")
+        if "expand" in (dotted(call.func) or "") or any(k.arg in ("default_args",) for k in call.keywords) and False:
+            raise NeedsExecution("mapped TaskGroup")
+        prefix = True
+        if "prefix_group_id" in kw:
+            prefix = bool(res.value(kw["prefix_group_id"]))
+        gid = f"{parent}.{name}" if parent and prefix else name
+        d.groups[gid] = {"parent": parent, "prefix": prefix, "tasks": []}
+        return gid
+
+    # expression statements and values that create tasks or dependencies; returns a name binding ("task", id) | ("group", id) | None
+    def _expr(self, d: DagBuild, n: ast.AST, group: str | None, dag_var: str | None, stmt: bool = False) -> Any:
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.RShift, ast.LShift)):
+            left, right = self._operand(d, n.left, group, dag_var), self._operand(d, n.right, group, dag_var)
+            if isinstance(n.op, ast.LShift):
+                left, right = right, left
+            for a in left[1]:
+                for b in right[0]:
+                    d.tasks[b].upstream.add(a)
+            return None
+        if isinstance(n, ast.Call):
+            nm = dotted(n.func) or ""
+            tail = nm.split(".")[-1]
+            if tail in ("set_upstream", "set_downstream") and isinstance(n.func, ast.Attribute):
+                me = self._operand(d, n.func.value, group, dag_var)
+                other = self._operand(d, n.args[0], group, dag_var) if n.args else ([], [])
+                a, b = (me, other) if tail == "set_downstream" else (other, me)
+                for x in a[1]:
+                    for y in b[0]:
+                        d.tasks[y].upstream.add(x)
+                return None
+            if tail in ("chain", "cross_downstream") and self.imports.get(nm.split(".")[0], "").startswith("airflow"):
+                ops = []
+                for a in n.args:
+                    if isinstance(a, ast.Starred) and isinstance(a.value, ast.Name) and d.names.get(a.value.id, ("",))[0] == "list":
+                        ops += [self._ref_ends(d, r) for r in d.names[a.value.id][1]]
+                    else:
+                        ops.append(self._operand(d, a, group, dag_var))
+                if tail == "chain":
+                    for l, r in zip(ops, ops[1:]):
+                        if len(l[1]) != len(r[0]) and len(l[1]) > 1 and len(r[0]) > 1:
+                            raise NeedsExecution("chain() of lists with different lengths")
+                        for y in r[0]:
+                            for x in l[1] if not (len(l[1]) == len(r[0]) and len(l[1]) > 1) else [l[1][r[0].index(y)]]:
+                                d.tasks[y].upstream.add(x)
+                else:
+                    raise NeedsExecution("cross_downstream")
+                return None
+            return self._create(d, n, group, dag_var)
+        if isinstance(n, (ast.Name, ast.Attribute, ast.Subscript)) and stmt:
+            return None
+        if self._creates_task(n, d):
+            raise NeedsExecution("a task is created inside an expression the reader does not follow")
+        return None
+
+    def _operand(self, d: DagBuild, n: ast.AST, group: str | None, dag_var: str | None) -> tuple[list[str], list[str]]:
+        """(roots, leaves) of a dependency operand: a task, a group, a list of those, or a call that creates a task."""
+        if isinstance(n, (ast.List, ast.Tuple)):
+            parts = [self._operand(d, x, group, dag_var) for x in n.elts]
+            return [r for p in parts for r in p[0]], [l for p in parts for l in p[1]]
+        if isinstance(n, ast.Name):
+            ref = d.names.get(n.id)
+            if ref is None:
+                raise Unresolved(f"{n.id} is not a task or group known to this reader")
+            return self._ref_ends(d, ref)
+        if isinstance(n, ast.Attribute) and n.attr == "output" and isinstance(n.value, ast.Name) and n.value.id in d.names:
+            return self._ref_ends(d, d.names[n.value.id])
+        if isinstance(n, ast.ListComp):
+            return self._ref_ends(d, ("list", self._comp(d, n, group, dag_var)))
+        if isinstance(n, ast.Subscript):
+            return self._operand(d, n.value, group, dag_var)
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.RShift, ast.LShift)):
+            left, right = self._operand(d, n.left, group, dag_var), self._operand(d, n.right, group, dag_var)
+            lo, hi = (left, right) if isinstance(n.op, ast.RShift) else (right, left)
+            for a in lo[1]:
+                for b in hi[0]:
+                    d.tasks[b].upstream.add(a)
+            return (lo[0], hi[1]) if isinstance(n.op, ast.RShift) else (hi[0] if False else right[0], left[1]) if False else ((left[0], right[1]) if isinstance(n.op, ast.RShift) else (right[0], left[1]))
+        if isinstance(n, ast.Call):
+            ref = self._create(d, n, group, dag_var)
+            if ref is None:
+                raise Unresolved("a call that is not a task inside a dependency expression")
+            return self._ref_ends(d, ref)
+        raise Unresolved(f"dependency operand {type(n).__name__}")
+
+    def _ref_ends(self, d: DagBuild, ref: Any) -> tuple[list[str], list[str]]:
+        kind, ident = ref
+        if kind in ("task", "xcom"):
+            return [ident], [ident]
+        if kind == "list":
+            parts = [self._ref_ends(d, r) for r in ident]
+            return [x for p in parts for x in p[0]], [x for p in parts for x in p[1]]
+        if kind == "group":
+            members = [t.tid for t in d.tasks.values() if t.group == ident or (t.group or "").startswith(ident + ".")]
+            inner = set(members)
+            roots = [t for t in members if not (d.tasks[t].upstream & inner)]
+            leaves = [t for t in members if not any(t in d.tasks[o].upstream for o in members)]
+            if not members:
+                raise Unresolved(f"group {ident} has no tasks")
+            return roots, leaves
+        raise Unresolved("unknown reference")
+
+    def _new_id(self, d: DagBuild, base: str, group: str | None, prefix_ok: bool = True) -> str:
+        full = f"{group}.{base}" if group and prefix_ok and d.groups.get(group, {}).get("prefix", True) else base
+        if full in d.tasks:
+            raise NeedsExecution(f"task id {full!r} is created more than once")
+        return full
+
+    def _fn_creates_tasks(self, name: str) -> bool:
+        fn = self.defs.get(name)
+        if fn is None or self._decorated_task_def(fn):
+            return False
+        return any(isinstance(n, ast.Call) and (any(k.arg == "task_id" for k in n.keywords)) for n in ast.walk(fn))
+
+    def _create(self, d: DagBuild, n: ast.Call, group: str | None, dag_var: str | None) -> Any:
+        nm = dotted(n.func) or ""
+        if self._fn_creates_tasks(nm):
+            raise NeedsExecution(f"tasks are created inside the helper function {nm}() (called here)")
+        if (isinstance(n.func, ast.Call) or (isinstance(n.func, ast.Attribute) and n.func.attr in ("as_setup", "as_teardown", "setup", "teardown"))) and any(
+                isinstance(x, ast.Name) and x.id in d.names and d.names[x.id][0] == "taskfn" for x in ast.walk(n.func)):
+            raise NeedsExecution("a task built with .override()/.expand()/.as_setup()/.as_teardown() chaining")
+        if isinstance(n.func, ast.Attribute) and n.func.attr in ("as_setup", "as_teardown"):
+            raise NeedsExecution(f"setup/teardown task (.{n.func.attr}())")
+        d.seen.add(id(n))
+        kw = {k.arg: k.value for k in n.keywords if k.arg}
+        res = Resolver(self.module_env | d.names.get("_env", {}), self.imports)
+        # a call of a @task function
+        if nm in d.names and d.names[nm][0] == "taskfn":
+            return self._taskflow(d, d.names[nm][1], n, group, res)
+        if isinstance(n.func, ast.Attribute) and n.func.attr in ("expand", "partial", "expand_kwargs", "override", "bind"):
+            raise NeedsExecution(f"dynamic task mapping or .{n.func.attr}() on a task")
+        if "task_id" not in kw:
+            if self._creates_task(n, d):
+                raise NeedsExecution("a task is created by a call the reader does not follow")
+            if any(isinstance(x, ast.Name) and (x.id in d.names or x.id == dag_var) for a in [*n.args, *[k.value for k in n.keywords]] for x in ast.walk(a)) and not nm.startswith(("print", "logging", "log.")):
+                raise NeedsExecution(f"{nm or 'a call'}(...) receives the DAG or tasks as arguments and may add tasks or edges")
+            head = nm.split(".")[0]
+            mod = self.imports.get(head, "")
+            if mod and not mod.startswith(("airflow", ".")) and mod.split(".")[0] not in sys.stdlib_module_names and head not in ("pendulum",):
+                raise NeedsExecution(f"call to imported project code {nm}(...) inside the DAG may add tasks")
+            return None
+        # an operator call
+        head = nm.split(".")[0]
+        full = self.imports.get(head, head) + nm[len(head):]
+        cls = nm.split(".")[-1]
+        if cls in ("DummyOperator",):
+            cls, full = "EmptyOperator", "airflow.operators.empty.EmptyOperator"
+        if "dag" in kw and isinstance(kw["dag"], ast.Name) and dag_var and kw["dag"].id != dag_var:
+            return None                                        # belongs to another DAG of this file: read there
+        if cls.endswith("Sensor") or "Sensor" in cls:
+            raise NeedsExecution(f"sensor {cls}: poke settings are resolved at run time")
+        if "outlets" in kw or "inlets" in kw:
+            raise NeedsExecution("task with inlets/outlets (assets)")
+        tid_v = res.value(kw["task_id"])
+        if not isinstance(tid_v, str):
+            raise Unresolved("task_id is not a string")
+        tid = self._new_id(d, tid_v, group, prefix_ok=True)
+        mod = full.rpartition(".")[0] or None
+        t = Task(tid, cls, mod or "")
+        t.group, t.line = group, n.lineno
+        t.module = mod or ""
+        d.tasks[tid] = t
+        if group:
+            d.groups[group]["tasks"].append(tid)
+        if cls in ("BranchPythonOperator", "ShortCircuitOperator") or "Branch" in cls:
+            pass
+        for k, v in kw.items():
+            if k in ("task_id", "dag", "task_group"):
+                continue
+            if k in CALLBACKS:
+                t.kwargs[k] = dotted(v) or "<callable>"
+                continue
+            if k == "python_callable":
+                nm_ = dotted(v)
+                if nm_ is None:
+                    t.unresolved[k] = "python_callable is not a plain function name (a lambda or an expression)"
+                    continue
+                try:
+                    t.callable = self.callable_info(nm_, d.names.get("_env"))
+                except Unresolved as e:
+                    t.unresolved[k] = str(e)
+                continue
+            try:
+                val = res.value(v)
+            except Unresolved as e:
+                xr = self._xcom_ref(d, v)
+                if xr is not None:
+                    t.upstream.add(xr["xcom_from"])
+                    val = xr
+                elif k in COSMETIC:
+                    t.notes.append(f"{k} not a literal; left out")
+                    continue
+                else:
+                    t.unresolved[k] = str(e)
+                    continue
+            if k == "op_args":
+                t.op_args = val if isinstance(val, list) else [val]
+            elif k == "op_kwargs":
+                t.op_kwargs = val if isinstance(val, dict) else {}
+            elif k in BASE_PARAMS:
+                t.kwargs[k] = val
+            else:
+                t.args[k] = val
+        return ("task", tid)
+
+    def _xcom_ref(self, d: DagBuild, v: ast.AST) -> dict[str, Any] | None:
+        base = v
+        key = "return_value"
+        if isinstance(v, ast.Subscript) and isinstance(v.slice, ast.Constant):
+            base, key = v.value, str(v.slice.value)
+        if isinstance(base, ast.Attribute) and base.attr == "output":
+            base = base.value
+        if isinstance(base, ast.Name) and base.id in d.names and d.names[base.id][0] in ("task", "xcom"):
+            return {"xcom_from": d.names[base.id][1], "key": key}
+        return None
+
+    def _taskflow(self, d: DagBuild, fn: ast.FunctionDef, call: ast.Call, group: str | None, res: Resolver) -> Any:
+        ttype, deco = self._task_deco(fn) or ("", None)
+        kwd = {k.arg: k.value for k in (deco.keywords if deco else []) if k.arg}
+        name = fn.name
+        if "task_id" in kwd:
+            name = res.value(kwd["task_id"])
+        cnt = d.counters.get(f"{group}:{name}", 0)
+        d.counters[f"{group}:{name}"] = cnt + 1
+        if cnt:
+            name = f"{name}__{cnt}"
+        tid = self._new_id(d, name, group)
+        t = Task(tid, ttype, DECORATOR_MODULES.get(ttype, ""))
+        t.group, t.line = group, call.lineno
+        d.tasks[tid] = t
+        if group:
+            d.groups[group]["tasks"].append(tid)
+        try:
+            t.callable = self.callable_info(fn.name, d.names.get("_env"))
+        except Unresolved as e:
+            t.unresolved["python_callable"] = str(e)
+        for k, v in kwd.items():
+            if k == "task_id":
+                continue
+            if k in CALLBACKS:
+                t.kwargs[k] = dotted(v) or "<callable>"
+                continue
+            try:
+                val = res.value(v)
+            except Unresolved as e:
+                t.unresolved[k] = str(e)
+                continue
+            (t.kwargs if k in BASE_PARAMS else t.args)[k] = val
+        for a in call.args:
+            t.op_args.append(self._call_arg(d, a, group, t, res))
+        for k in call.keywords:
+            if k.arg is None:
+                raise NeedsExecution("**kwargs in a task call")
+            t.op_kwargs[k.arg] = self._call_arg(d, k.value, group, t, res)
+        return ("task", tid)
+
+    def _call_arg(self, d: DagBuild, a: ast.AST, group: str | None, t: Task, res: Resolver) -> Any:
+        if isinstance(a, ast.Call) and ((dotted(a.func) or "") in d.names and d.names[dotted(a.func) or ""][0] == "taskfn"):
+            ref = self._create(d, a, group, None)
+            t.upstream.add(ref[1])
+            return {"xcom_from": ref[1], "key": "return_value"}
+        xr = self._xcom_ref(d, a)
+        if xr is not None:
+            t.upstream.add(xr["xcom_from"])
+            return xr
+        try:
+            return res.value(a)
+        except Unresolved as e:
+            t.unresolved[f"argument {ast.unparse(a)[:40]}"] = str(e)
+            return None
+
+
+# ---- IR assembly ---------------------------------------------------------------------------------------------------------------------------------------
+def _template_path(root: str, name: str) -> str | None:
+    if not root or not name or os.path.isabs(name) or ".." in name.replace("\\", "/").split("/"):
+        return None
+    cand = os.path.join(root, name)
+    if not os.path.isfile(cand):
+        return None
+    rr, rc = os.path.realpath(root), os.path.realpath(cand)
+    return cand if rc == rr or rc.startswith(rr + os.sep) else None
+
+
+def secs(v: Any) -> float | None:
+    return v["seconds"] if isinstance(v, dict) and "seconds" in v else (float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None)
+
+
+def timetable_of(node: Any, major: int) -> dict[str, Any]:
+    """The IR `timetable` block for a literal schedule node (an ast node, or None when the DAG states none)."""
+    if node is None:
+        v: Any = None
+    else:
+        try:
+            v = Resolver({}, {}).value(node)
+        except Unresolved:
+            raise Unresolved("schedule is not a literal (an asset/dataset list, a Timetable object or an expression)")
+    if v is None:
+        return {"class": "NullTimetable", "timezone": "UTC", "summary": "None" if major == 2 else "", "kind": "manual"}
+    if isinstance(v, str):
+        if v == "@once":
+            return {"class": "OnceTimetable", "timezone": "UTC", "summary": "@once" if major == 2 else "", "kind": "once"}
+        if v == "@continuous":
+            raise Unresolved("@continuous schedule")
+        cron = PRESETS.get(v, v)
+        if not re.fullmatch(r"[\d*/,\-?LW#A-Za-z]+(\s+[\d*/,\-?LW#A-Za-z]+){4,5}", cron):
+            raise Unresolved(f"schedule string {v!r} is not a cron expression or preset")
+        cls, kind = ("CronDataIntervalTimetable", "cron_data_interval") if major == 2 else ("CronTriggerTimetable", "cron_trigger")
+        return {"class": cls, "cron": cron, "timezone": "UTC", "summary": cron if major == 2 else "", "kind": kind}
+    s = secs(v)
+    if s is not None:
+        return {"class": "DeltaDataIntervalTimetable", "timezone": "UTC", "interval_seconds": s, "summary": str(_dt.timedelta(seconds=s)), "kind": "delta"}
+    raise Unresolved("schedule is not a cron string, preset, timedelta or None")
+
+
+def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
+    kw = d.kw
+    da = d.default_args
+    sched_node = kw.get("schedule", kw.get("schedule_interval", kw.get("timetable")))
+    sched_ast = sched_node if isinstance(sched_node, ast.AST) else None
+    if "timetable" in kw and "schedule" not in kw and "schedule_interval" not in kw:
+        raise Unresolved("timetable= object")
+    tt = timetable_of(sched_ast, major)
+    start = kw.get("start_date", da.get("start_date"))
+    start_rel = start.get("relative") if isinstance(start, dict) else None
+    start_s = start["datetime"].replace("T", " ", 1) if isinstance(start, dict) and "datetime" in start else None
+    if isinstance(start, dict) and "relative" in start:
+        start, start_s = None, None
+        d.notes.append(f"start_date is relative to the parse time ({start_rel}); there is no fixed start date to record")
+    if start is not None and start_s is None:
+        raise Unresolved("start_date is not a literal datetime")
+    tasks_ir = []
+    roots_search = [*(kw.get("template_searchpath") or [] if isinstance(kw.get("template_searchpath"), list) else [kw["template_searchpath"]] if kw.get("template_searchpath") else []), str(rd.path.parent)]
+    down: dict[str, set[str]] = {tid: set() for tid in d.tasks}
+    for t in d.tasks.values():
+        for u in t.upstream:
+            if u not in d.tasks:
+                raise Unresolved(f"edge from unknown task {u}")
+            down[u].add(t.tid)
+    for t in d.tasks.values():
+        eff = {**{k: v for k, v in da.items() if k in BASE_PARAMS and k != "start_date"}, **t.kwargs}
+        rd_s = secs(eff.get("retry_delay"))
+        cbs = [a for a in CALLBACKS if eff.get(a)]
+        cb_fns: dict[str, Any] = {}
+        for a in cbs:
+            v = eff[a]
+            name = v.get("_name") if isinstance(v, dict) else v
+            if name and name in rd.defs:
+                cb_fns[a] = [rd.callable_info(name)]
+            elif name:
+                cb_fns[a] = [{"name": name.split(".")[-1], "module": None}]
+        template_fields = {k: v for k, v in t.args.items() if isinstance(v, (str, list, dict))}
+        if t.ttype == "BashOperator" or t.ttype == "_BashDecoratedOperator":
+            template_fields = {k: v for k, v in t.args.items() if k in ("bash_command", "env", "cwd")}
+        if t.ttype in ("PythonOperator", "_PythonDecoratedOperator"):
+            template_fields = {k: v for k, v in t.args.items() if k in ("templates_dict",)}
+            if t.op_args:
+                template_fields["op_args"] = t.op_args
+            if t.op_kwargs:
+                template_fields["op_kwargs"] = t.op_kwargs
+        files: dict[str, str] = {}
+        missing: dict[str, str] = {}
+        for f, val in template_fields.items():
+            if isinstance(val, str) and val.endswith(TEMPLATE_EXTS):
+                found = next((c for r in roots_search for c in [_template_path(r, val)] if c), None)
+                if found:
+                    files[f] = Path(found).read_text()
+                else:
+                    missing[f] = val
+        tir: dict[str, Any] = {
+            "task_id": t.tid, "type": t.ttype, "module": t.module, "group": t.group, "upstream": sorted(t.upstream), "downstream": sorted(down[t.tid]),
+            "retries": int(eff.get("retries", 0) if not isinstance(eff.get("retries"), dict) else 0), "retry_delay_s": rd_s if rd_s is not None else (300.0 if major == 2 else 300.0),
+            "pool": eff.get("pool") if eff.get("pool") not in (None, "default_pool") else None, "do_xcom_push": bool(eff.get("do_xcom_push", True)), "sensor": None, "operator_class": None,
+            "trigger_rule": str(eff.get("trigger_rule", "all_success")), "owner": eff.get("owner", "airflow"), "queue": eff.get("queue") if eff.get("queue") not in (None, "default") else None,
+            "execution_timeout_s": secs(eff.get("execution_timeout")), "expand": None, "is_mapped": False, "loop": None, "cosmos": None, "is_setup": False, "is_teardown": False,
+            "on_failure_fail_dagrun": False, "short_circuit_hard": True, "depends_on_past": bool(eff.get("depends_on_past", False)), "wait_for_downstream": bool(eff.get("wait_for_downstream", False)),
+            "max_active_tis_per_dag": eff.get("max_active_tis_per_dag"), "max_active_tis_per_dagrun": eff.get("max_active_tis_per_dagrun"), "pool_slots": eff.get("pool_slots", 1),
+            "retry_exponential_backoff": bool(eff.get("retry_exponential_backoff", False)), "max_retry_delay_s": secs(eff.get("max_retry_delay")), "sla_s": secs(eff.get("sla")),
+            "callback_fns": cb_fns, "callbacks": cbs, "outlets": [], "outlet_assets": [], "inlets": [], "template_fields": template_fields, "params": {}, "mapped_group": None,
+            "args": {k: v for k, v in t.args.items()}, "callable_args": {}, "callable_arg_info": {}}
+        if files:
+            tir["template_files"] = files
+        if missing:
+            tir["template_missing"] = missing
+        if t.callable:
+            tir["callable"] = t.callable
+            tir["op_args"] = t.op_args
+            tir["op_kwargs"] = t.op_kwargs
+        tir["static"] = {"line": t.line, **({"notes": t.notes} if t.notes else {})}
+        tasks_ir.append(tir)
+    notes = list(d.notes)
+    if any(isinstance(v, dict) and "_name" in v for v in da.values()):
+        notes.append("callbacks are known by name; their source is included when the function is defined in this file")
+    ir: dict[str, Any] = {
+        "dag_id": d.dag_id, "file": rd.rel, "description": kw.get("description"), **({"template_searchpath": [str(x) for x in (kw["template_searchpath"] if isinstance(kw["template_searchpath"], list) else [kw["template_searchpath"]])]} if kw.get("template_searchpath") else {}),
+        "tags": sorted(kw.get("tags") or []), "catchup": bool(kw.get("catchup", major == 2)), "max_active_runs": kw.get("max_active_runs", 16), "start_date": start_s,
+        "is_subdag": False, "parent_dag_id": None, "timetable": tt,
+        "default_args": {k: ({"repr": v["repr"]} if isinstance(v, dict) and "_name" in v else v) for k, v in da.items() if k != "start_date"},
+        "user_defined_macros": {}, "user_defined_macro_functions": [], "params": kw.get("params") if isinstance(kw.get("params"), dict) else {},
+        "dag_settings": {k: kw[k] for k in ("fail_stop", "max_active_tasks", "max_active_runs", "dagrun_timeout", "max_consecutive_failed_dag_runs", "render_template_as_native_obj", "is_paused_upon_creation", "concurrency") if k in kw},
+        "callback_fns": {}, "sla_miss_callback": bool(kw.get("sla_miss_callback")), "has_callbacks": any(kw.get(a) for a in ("on_failure_callback", "on_success_callback", "sla_miss_callback")),
+        "cosmos_groups": [], "mapped_groups": {}, "tasks": tasks_ir,
+        "static": {"status": "partial" if notes else "complete", "notes": notes, **({"expanded": d.expanded[:6]} if d.expanded else {})}}
+    for a in ("on_failure_callback", "on_success_callback"):
+        if kw.get(a):
+            nm = kw[a]
+            ir["callback_fns"][a] = [rd.callable_info(nm)] if nm in rd.defs else [{"name": str(nm).split(".")[-1], "module": None}]
+    return ir
+
+
+def discover(folder: Path) -> list[Path]:
+    skip = {"__pycache__", ".git", ".venv", "venv", "node_modules", ".tox"}
+    return sorted(p for p in folder.rglob("*.py") if not any(part in skip for part in p.relative_to(folder).parts))
+
+
+def import_roots(folders: list[Path]) -> list[Path]:
+    roots: list[Path] = []
+    for f in folders:
+        cands = [f, f.parent / "plugins"]
+        for anc in [f, *list(f.parents)[:4]]:
+            if anc.name == "dags":
+                cands += [anc, anc.parent / "plugins"]
+                break
+        for c in cands:
+            if c.is_dir() and c not in roots:
+                roots.append(c)
+    return roots
+
+
+def source_files(roots: list[Path], cap: tuple[int, int] = (3000, 8_000_000)) -> dict[str, str]:
+    out: dict[str, str] = {}
+    total = 0
+    for r in roots:
+        for f in sorted(Path(r).rglob("*.py")):
+            if any(part in ("__pycache__", ".venv", "venv", "node_modules", ".git") for part in f.parts):
+                continue
+            key = str(f.resolve())
+            if key in out:
+                continue
+            try:
+                t = f.read_text()
+            except (OSError, UnicodeDecodeError):
+                continue
+            out[key] = t
+            total += len(t)
+            if len(out) > cap[0] or total > cap[1]:
+                return {}
+    return out
+
+
+def extract(folders: list[Path], major: int = 2) -> dict[str, Any]:
+    folders = [f.resolve() for f in folders]
+    roots = import_roots(folders)
+    dags: list[dict[str, Any]] = []
+    needs: list[dict[str, Any]] = []
+    errors: dict[str, str] = {}
+    for folder in folders:
+        for path in discover(folder):
+            try:
+                rd = FileReader(path, folder, major, roots)
+            except SyntaxError as e:
+                errors[os.path.relpath(path, folder)] = f"SyntaxError: {e.msg} (line {e.lineno})"
+                continue
+            except (OSError, ValueError) as e:
+                errors[os.path.relpath(path, folder)] = f"{type(e).__name__}: {e}"[:200]
+                continue
+            if not rd.is_airflow_file():
+                continue
+            rd.find_dags()
+            for r in rd.file_reasons:
+                needs.append({"file": rd.rel, "dag_id": None, "reasons": [r]})
+            if not rd.dags and not rd.file_reasons:
+                has_factory_call = any(isinstance(s, (ast.Expr, ast.Assign)) and isinstance(getattr(s, "value", None), ast.Call)
+                                       and not (rd.imports.get((dotted(s.value.func) or "").split(".")[0], "airflow").startswith(("airflow", "datetime", "pendulum", "os", "logging", "sys")))
+                                       for s in rd.tree.body)
+                if has_factory_call and any(v.startswith(("airflow", ".")) or "airflow" in v for v in rd.imports.values()):
+                    needs.append({"file": rd.rel, "dag_id": None, "reasons": ["no DAG(...) or @dag in this file, but it calls imported code at module level and imports Airflow: it may build DAGs through a factory"]})
+            for d in rd.dags:
+                reasons = list(d.reasons)
+                if not reasons:                                   # every call that creates a task must have been followed: a miss would be a task silently absent from the IR
+                    expected = {id(n): n for st in d.body for n in ast.walk(st) if isinstance(n, ast.Call) and (any(k.arg == "task_id" for k in n.keywords) or (dotted(n.func) in rd.defs and rd._decorated_task_def(rd.defs[dotted(n.func)])))}
+                    for st in d.body:                                          # `fn.override(...)(...)`-style: a call whose function expression names a task function
+                        for n in ast.walk(st):
+                            if isinstance(n, ast.Call) and isinstance(n.func, ast.Call) and any(isinstance(x, ast.Name) and x.id in d.names and d.names[x.id][0] == "taskfn" for x in ast.walk(n.func)):
+                                expected[id(n)] = n
+                    missed = [n.lineno for i, n in expected.items() if i not in d.seen and not any(k.arg == "dag" and isinstance(k.value, ast.Name) and k.value.id != d.var for k in n.keywords)]
+                    if missed:
+                        reasons.append(f"{len(missed)} task-creating call(s) were not followed (first at line {missed[0]})")
+                for t in d.tasks.values():
+                    for k, why in t.unresolved.items():
+                        reasons.append(f"task {t.tid}: {k}: {why}")
+                if not reasons:
+                    try:
+                        dags.append(build_dag_ir(d, rd, major))
+                        continue
+                    except Unresolved as e:
+                        reasons.append(str(e))
+                needs.append({"file": rd.rel, "dag_id": d.dag_id if not d.dag_id.startswith("<") else None, "reasons": reasons[:12]})
+    dags.sort(key=lambda x: (x["dag_id"], str(x.get("file"))))
+    return {"airflow_version": None, "ir_kind": "static", "airflow_major_assumed": major, "dags": dags, "import_errors": dict(sorted(errors.items())), "needs_execution": needs,
+            "source_roots": [str(r) for r in roots], "source_files": source_files(roots), "package_versions": {},
+            "static": {"dags_read": len(dags), "needs_execution": len(needs), "note": "read without importing Airflow or running any DAG code; DAGs under needs_execution are not in `dags`"}}
+
+
+def merge_runtime(static_ir: dict[str, Any], runtime_ir: dict[str, Any]) -> dict[str, Any]:
+    """Add the DAGs of an `airflow_ir.py --execute` IR (run only for the needs_execution DAGs) to the static IR; a DAG both have keeps the static one."""
+    have = {d["dag_id"] for d in static_ir["dags"]}
+    extra = [d for d in runtime_ir.get("dags", []) if d["dag_id"] not in have]
+    out = dict(static_ir)
+    out["dags"] = sorted([*static_ir["dags"], *[{**d, "static": {"status": "runtime"}} for d in extra]], key=lambda x: (x["dag_id"], str(x.get("file"))))
+    served = {d["dag_id"] for d in extra}
+    out["needs_execution"] = [n for n in static_ir["needs_execution"] if n.get("dag_id") not in served]
+    for k in ("airflow_version", "package_versions"):
+        out[k] = runtime_ir.get(k) or out.get(k)
+    out["source_files"] = {**static_ir.get("source_files", {}), **runtime_ir.get("source_files", {})}
+    out["import_errors"] = {**static_ir.get("import_errors", {}), **runtime_ir.get("import_errors", {})}
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("folders", nargs="+", type=Path)
+    ap.add_argument("--out", type=Path, default=Path("ir.json"))
+    ap.add_argument("--airflow-major", type=int, choices=[2, 3], default=2, help="the Airflow major version the project runs: catchup's default and a cron string's timetable class differ")
+    ap.add_argument("--merge-runtime", type=Path, help="an IR written by `airflow_ir.py --execute` for the needs_execution DAGs: its DAGs are added to the static IR")
+    ap.add_argument("--pythonpath", type=Path, action="append", default=[], help="accepted for symmetry with airflow_ir.py; the reader only looks for a callable's module under the DAG folder and its parents")
+    ap.add_argument("--no-expand", action="store_true", help="do not expand loops, comprehensions, factories or dag-factory YAML (they are reported as needs_execution)")
+    a = ap.parse_args(argv)
+    global EXPAND
+    EXPAND = not a.no_expand
+    ir = extract(a.folders, a.airflow_major)
+    if a.merge_runtime:
+        ir = merge_runtime(ir, json.loads(a.merge_runtime.read_text()))
+    a.out.write_text(json.dumps(ir, indent=1, default=str) + "\n")
+    n_tasks = sum(len(d["tasks"]) for d in ir["dags"])
+    print(f"static IR: {len(ir['dags'])} DAGs, {n_tasks} tasks read without executing anything; {len(ir['needs_execution'])} item(s) need execution; {len(ir['import_errors'])} file(s) did not parse")
+    for n in ir["needs_execution"][:10]:
+        print(f"  needs_execution: {n.get('dag_id') or n['file']}: {n['reasons'][0][:140]}")
+    if ir["needs_execution"]:
+        print("  for those only: python3 airflow_ir.py <dags_folder> --out runtime_ir.json --execute   (inside a container with no network and no credentials), then re-run with --merge-runtime runtime_ir.json")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
