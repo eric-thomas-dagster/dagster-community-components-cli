@@ -127,7 +127,7 @@ def test_gate4_and_generated_project_have_no_project_components_module(tmp_path)
     out = tmp_path / "o"
     write_project(result, out, pkg)
     assert not (out / "src" / pkg / "components.py").exists()
-    assert "dagster-community-components>=0.10.216" in (out / "pyproject.toml").read_text()
+    assert "dagster-community-components>=0.10.217" in (out / "pyproject.toml").read_text()
 
 
 def test_a_second_pipeline_calling_the_same_procedure_with_other_parameters_stays_inline(tmp_path):

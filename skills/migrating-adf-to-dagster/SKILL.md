@@ -18,7 +18,7 @@ Add extras by what the factory uses; the generated project's own `pyproject.toml
 | Feature in the factory | Install |
 |---|---|
 | any generated project, `validate` gates | `dagster`, `dagster-dg-cli` |
-| registry components (SSIS, Synapse, Fabric, semantic model refresh, SQL copy, blob/ADLS file copy, stored procedures, `warehouse_pipeline`) | `dagster-community-components>=0.10.216` (the converter's emitted fields were run against 0.10.210; `tests/test_registry_adoption.py`) |
+| registry components (SSIS, Synapse, Fabric, semantic model refresh, SQL copy, blob/ADLS file copy, stored procedures, `warehouse_pipeline`) | `dagster-community-components>=0.10.217` (the converter's emitted fields were run against 0.10.210; `tests/test_registry_adoption.py`) |
 | SQL activities and SQL Copy | `sqlalchemy` and the driver your connection URL names (for example `pyodbc`, `psycopg2`) |
 | blob or ADLS storage, S3 | `fsspec` with `adlfs` or `s3fs` |
 | Parquet, Excel | `pyarrow`, `openpyxl`; delimited text and JSON need `pandas` |

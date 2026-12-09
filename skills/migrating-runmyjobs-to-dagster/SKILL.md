@@ -8,7 +8,7 @@ description: Guide for migrating Redwood RunMyJobs (formerly SAP CPS / Redwood S
 ## Install first
 
 ```
-uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.216 or later; checked against 0.10.216: the converter's tests and the generated projects were run on it)
+uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.217 or later; checked against 0.10.216: the converter's tests and the generated projects were run on it)
 ```
 
 | Feature | Needs |
@@ -168,4 +168,4 @@ The spec holds only facts (inferred statements are marked *inferred*): every cal
 | `cutover` | One cutover checklist per chain (writes text only) |
 | `snapshot save / check` | Regression snapshot of per-unit converter results over the fixtures; `check` exits 1 on a worse result |
 
-`reference/component-wishlist-open.md` lists only the open asks for the components repo (checked against 0.10.216); `reference/component-wishlist.md` is the evidence behind it. See `reference/mapping.md` for the object mapping and its verification status, and `reference/dagster-targets.md` for what each Dagster target (pools, schedules, sensors, run-status sensors, declarative automation, freshness policies) does and how to configure it.
+`reference/component-wishlist-open.md` lists only the open asks for the components repo (checked against 0.10.217); `reference/component-wishlist.md` is the evidence behind it. See `reference/mapping.md` for the object mapping and its verification status, and `reference/dagster-targets.md` for what each Dagster target (pools, schedules, sensors, run-status sensors, declarative automation, freshness policies) does and how to configure it.

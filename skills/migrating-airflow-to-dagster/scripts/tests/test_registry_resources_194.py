@@ -66,7 +66,7 @@ def _stubbed(service, region="us-east-1"):
 
 def test_the_mapping_table_and_resource_ids_name_real_components_of_0_10_194(reg207):
     import dagster_community_components as reg
-    assert RM.VERIFIED_IN == "0.10.216" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.216"
+    assert RM.VERIFIED_IN == "0.10.217" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.217"
     for typ, rid in RM.RESOURCE_TYPE_IDS.items():
         assert hasattr(reg, typ), (typ, rid)
     uses = " ".join(r["uses"] for r in RM.OPERATOR_MAP)

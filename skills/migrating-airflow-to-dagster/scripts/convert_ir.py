@@ -232,17 +232,20 @@ COMPONENT_META_FIELDS: dict[str, set[str]] = {
     "ShellCommandAssetComponent": {"owners", "asset_tags", "description"},
     "PythonCallableAssetComponent": {"owners", "asset_tags", "description"},
     "WaitUntilAssetComponent": {"owners", "asset_tags", "description"},
-    "K8sJobAssetComponent": {"owners", "asset_tags"},
-    "DockerContainerAssetComponent": set(),
-    "SodaCheckComponent": set(),
-    "CronScheduleComponent": set(),
+    "K8sJobAssetComponent": {"owners", "asset_tags", "description"},            # 0.10.217: description added (owners, asset_tags since 0.10.210)
+    "DockerContainerAssetComponent": {"owners", "asset_tags", "description"},   # 0.10.217: all three added
+    "SodaCheckComponent": {"description"},                                      # 0.10.217: description added (checks have no owners or tags in Dagster)
+    "CronScheduleComponent": {"description"},                                   # 0.10.217: description added (a schedule has no owners; `tags` are run tags)
 }
 
 
-def component_meta_attrs(typ: str, dag: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
+def component_meta_attrs(typ: str, dag: dict[str, Any], t: dict[str, Any] | None) -> dict[str, Any]:
     """`owners`, `asset_tags` and `description` attributes for one registry component of `--output components`, only those the component's schema has."""
     fields = COMPONENT_META_FIELDS.get(typ, set())
     out: dict[str, Any] = {}
+    if t is None:                                                  # a schedule has no task: the DAG's own description
+        d_ = dag.get("description") or dag.get("doc_md")
+        return {"description": str(d_).strip()[:2000]} if "description" in fields and d_ and str(d_).strip() else {}
     if "owners" in fields and asset_owners(t):
         out["owners"] = asset_owners(t)
     if "asset_tags" in fields and asset_tags(dag):
@@ -1331,7 +1334,7 @@ HINTS: dict[str, dict[str, Any]] = {
     "SnowflakeOperator": {"official": "dagster-snowflake SnowflakeResource", "registry": ["snowflake_sql_asset", "snowflake_resource", "snowflake_stored_procedure_call_asset"], "gap": "snowflake_sql_asset mirrors SnowflakeOperator / SQLExecuteQueryOperator (sql, parameters, session warehouse, database, schema and role); the converter does not route to it yet"},
     "SQLExecuteQueryOperator": {"official": "dagster-snowflake SnowflakeResource (Snowflake connections)", "registry": ["snowflake_sql_asset", "snowflake_resource"], "gap": "snowflake_sql_asset runs the statements as an asset; the converter does not route to it yet"},
     "KubernetesPodOperator": {"official": "dagster-k8s execute_k8s_job (PipesK8sClient needs a container that speaks the Pipes protocol)", "registry": ["k8s_job_asset"],
-                              "gap": "k8s_job_asset (checked on 0.10.216) has args, labels, node selector, tolerations, affinity, kubeconfig and use_pipes fields, but the converter does not route to it yet: it calls execute_k8s_job itself"},
+                              "gap": "k8s_job_asset (checked on 0.10.217) has args, labels, node selector, tolerations, affinity, kubeconfig and use_pipes fields, but the converter does not route to it yet: it calls execute_k8s_job itself"},
     "SimpleHttpOperator": {"registry": ["http_external_asset", "http_webhook_job", "http_resource"], "gap": "no component returns the response body as the asset value; the converter calls requests itself"},
     "HttpOperator": {"registry": ["http_external_asset", "http_webhook_job", "http_resource"], "gap": "no component returns the response body as the asset value; the converter calls requests itself"},
     "HttpSensor": {"registry": ["wait_until_asset", "http_poll_sensor"], "gap": "wait_until_asset (condition http: http_url, method, headers, auth, success status codes) holds a step open until the endpoint answers; the converter polls with requests inside the step and does not route to it yet. http_poll_sensor starts a run when a response changes, which is a different thing"},
@@ -2007,7 +2010,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
     uses_os = False
 
     def doc(typ: str, attrs: dict[str, Any], t: dict[str, Any] | None = None) -> None:
-        for field, val in (component_meta_attrs(typ, dag, t) if t is not None else {}).items():
+        for field, val in component_meta_attrs(typ, dag, t).items():
             attrs.setdefault(field, val)
         docs.append(f"type: dagster_community_components.{typ}\nattributes:\n" + "\n".join(f"  {k}: {json.dumps(_loader_safe(v))}" for k, v in attrs.items() if v is not None))
 
@@ -2034,7 +2037,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
         if soda_plan is not None:                                  # `soda scan ...`: the registry SodaCheckComponent (blocking asset checks) on a gate asset
             if not _plain(soda_plan):
                 return None
-            doc("SodaCheckComponent", soda_plan)
+            doc("SodaCheckComponent", soda_plan, t)
             step_fns.append(f"@dg.asset(key=dg.AssetKey({aname[tid]!r}), group_name={name!r}, deps=[{', '.join(f'dg.AssetKey({u!r})' for u in ups)}], kinds={{'soda'}}, " + "".join(x_ + ", " for x_ in asset_meta_kwargs(dag, t) if not x_.startswith("description=")) +
                             f"description={('Gate asset of the Airflow task ' + tid + ' (soda scan): it has no data product of its own; the SodaCheckComponent checks of the same key are blocking, so the assets after it run only when they pass.')!r})\n"
                             f"def {safe(aname[tid])}(context: dg.AssetExecutionContext):\n    return None\n")
@@ -6801,7 +6804,7 @@ class _SqlHook:
             try:
                 from dagster_community_components.resources.sql_url_resource.component import SQLUrlResource
             except ImportError as e:
-                raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.216' (and the driver of the connection's dialect)") from e
+                raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.217' (and the driver of the connection's dialect)") from e
             url = _sql_url(self.conn_id)                     # the same precedence and agreement check as the converted SQL steps: <ID>_URL and AIRFLOW_CONN_<ID> must agree, either alone is enough
             if self.database:
                 from sqlalchemy.engine import make_url

@@ -27,7 +27,7 @@ import dbt_shell as DBT
 import provider_ops as P
 import soda_shell as SODA
 
-VERIFIED_IN = "0.10.216"
+VERIFIED_IN = "0.10.217"
 DCC_REQUIREMENT = f"dagster-community-components>={VERIFIED_IN}"
 ANNOUNCED_NOT_VERIFIED: list[str] = []
 
@@ -69,10 +69,10 @@ OPERATOR_MAP: list[dict[str, str]] = [
      "why": "dbt_command_resource has no counterpart for Cosmos profile_mapping and the DbtCliResource path is already run; it would add nothing but lose the profile"},
     {"operator": "BashOperator running `dbt run|build|test|seed|snapshot|deps|ls|parse` (`dbt list` is `ls`) or `dbt source freshness`", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "dbt_command_resource",
      "why": "`run(command, select, exclude, full_refresh, target, vars, extra_args, cwd, env_vars)`; the command line is parsed by dbt_shell.py (a pipe, a second command, a shell variable or an unnamed project directory keep the shell command, with the reason in the report)",
-     "run": "RUN 0.10.216 (real dbt-core and dbt-duckdb)"},
+     "run": "RUN 0.10.217 (real dbt-core and dbt-duckdb)"},
     {"operator": "BashOperator running `soda scan -d <source> -c <configuration> [-v NAME=value] <checks files or directories>` (alone or after `cd <dir> &&`), `--output components` only", "shape": "asset", "verdict": "SodaCheckComponent: one blocking asset check per SodaCL check, on a gate asset", "uses": "soda_check",
      "why": "`data_source_name`, `soda_configuration_path`, `checks_yaml_paths`, `variables`, `working_directory`, `blocking: true` (a failed or errored scan fails the step, as soda's exit code 2/3 failed the task); the command line is parsed by soda_shell.py and the checks files are READ at conversion time (`warn:` / `fail:` thresholds, schema and failed-rows checks, repeated check text, nested directories and a `for each dataset` over literal datasets are components since 0.10.209; a filter-scoped `checks for <dataset> [filter]:` block with its `filter` and a wildcard `for each dataset` are components since 0.10.210, reported by the catch-all / aggregate check; a `warn:` adds `severity_override: ERROR` so exit code 1 still fails the step): other check types, `attributes:`, a block that is not one of those, a scoped header without its filter in the same file, a `warn:` beside a filter-scoped or wildcard block, a retry, a timeout, `env`, a template or a path the converter cannot find keep the shell command, with the reason in the report",
-     "run": "RUN 0.10.216 (real soda-core 3.5.6 on DuckDB, against real Airflow 2.10)"},
+     "run": "RUN 0.10.217 (real soda-core 3.5.6 on DuckDB, against real Airflow 2.10)"},
     {"operator": "KubernetesPodOperator", "shape": "asset", "verdict": "keep asset component", "uses": "k8s_job_asset", "why": "a pod run to completion is a job; command, args, env, labels, node_selector, tolerations, affinity, volumes, kubeconfig and context travel; a template, a secret-valued env var, resource requests or the default kubeconfig keep the plain-Python shim", "run": "RUN 0.10.210 (real execute_k8s_job against a recording fake of the cluster calls)"},
     {"operator": "other provider operators", "shape": "plain", "verdict": "plain Python (existing shims)", "uses": "provider_ops.py handlers", "why": "no registry resource fits"},
 ]

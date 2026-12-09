@@ -39,10 +39,10 @@ SODA_PY = Path(os.environ.get("EVAL_DAGSTER_SODA_PYTHON") or SCRATCH / "venvs" /
 # ---- 1. the release ---------------------------------------------------------------------------------------------------------------------------------
 
 def test_the_verified_release_is_0_10_209_everywhere_the_converter_states_it():
-    assert RM.VERIFIED_IN == "0.10.216" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.216"
+    assert RM.VERIFIED_IN == "0.10.217" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.217"
     assert not [r for r in RM.OPERATOR_MAP if "0.10.206" in r.get("run", "")]
     soda_rows = [r for r in RM.OPERATOR_MAP if r["uses"] == "soda_check"]
-    assert len(soda_rows) == 1 and soda_rows[0]["run"].startswith("RUN 0.10.216")
+    assert len(soda_rows) == 1 and soda_rows[0]["run"].startswith("RUN 0.10.217")
 
 
 def test_every_component_the_converter_emits_is_in_the_installed_release_with_the_fields_its_yaml_uses(reg207):
@@ -318,7 +318,7 @@ def test_components_route_writes_the_component_a_gate_asset_the_requirements_the
     assert 'deps: ["d1__scan"]' in yml                                                                    # the task after the scan depends on the gate asset
     steps = (defs / "d1_steps.py").read_text()
     assert "key=dg.AssetKey('d1__scan')" in steps and "deps=[dg.AssetKey('d1__pre')]" in steps and "kinds={'soda'}" in steps and "run_shell" not in steps
-    assert {"dagster-community-components>=0.10.216", "soda-core", "soda-core-duckdb"} <= set(rep["requirements"])
+    assert {"dagster-community-components>=0.10.217", "soda-core", "soda-core-duckdb"} <= set(rep["requirements"])
     notes = [n for n in rep["notes"] if n.startswith("scan:")]
     assert len(notes) == 1 and "through the registry component `soda_check`" in notes[0] and "kept as written" not in notes[0] and "d1__scan" in notes[0]
     assert any("soda_check" in c["reason"] and "gate asset" in c["reason"] and c["task"] == "scan" for c in rep["caveats"])

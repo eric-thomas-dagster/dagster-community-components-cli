@@ -42,9 +42,12 @@ def test_component_meta_attrs_emits_only_what_the_component_has():
     t = task("a", "BashOperator", owner="data-eng", template_fields={"bash_command": "true"})
     want = {"owners": ["team:data-eng"], "asset_tags": {"finance": "", "bad_tag": ""}, "description": "Nightly load"}
     assert C.component_meta_attrs("ShellCommandAssetComponent", d, t) == want
-    assert C.component_meta_attrs("K8sJobAssetComponent", d, t) == {"owners": want["owners"], "asset_tags": want["asset_tags"]}        # no description attribute
-    for none in ("DockerContainerAssetComponent", "SodaCheckComponent", "CronScheduleComponent", "SomethingElse"):
-        assert C.component_meta_attrs(none, d, t) == {}
+    for full in ("K8sJobAssetComponent", "DockerContainerAssetComponent"):                    # 0.10.217: owners, asset_tags and description
+        assert C.component_meta_attrs(full, d, t) == want, full
+    assert C.component_meta_attrs("SodaCheckComponent", d, t) == {"description": "Nightly load"}      # 0.10.217: description only (checks have no owners or tags)
+    assert C.component_meta_attrs("CronScheduleComponent", d, None) == {"description": "Nightly load"}    # a schedule has no task: the DAG's description
+    assert C.component_meta_attrs("CronScheduleComponent", dag([], kind="once"), None) == {}
+    assert C.component_meta_attrs("SomethingElse", d, t) == {}
     assert C.component_meta_attrs("ShellCommandAssetComponent", dag([], kind="once"), task("b", "BashOperator", owner="airflow")) == {}     # nothing to say: nothing emitted
 
 
@@ -93,3 +96,22 @@ def test_the_generated_components_project_loads_with_dg_list_defs(tmp_path):
     sh = keys["d1__sh"]                                                       # what `dg list defs --json` reports of the generated component
     assert sh["owners"] == [{"team": "data-eng"}, {"email": "ops@example.com"}] and sh["description"] == "Say hi"
     assert {t["key"] for t in sh["tags"]} == {"finance", "nightly"}
+
+
+def test_docker_component_and_cron_schedule_carry_owners_tags_and_description_since_0_10_217(tmp_path):
+    """the gap rows closed by 0.10.217: the DockerOperator component carries owners, tags and description, the cron schedule the DAG description; the real loader accepts every attribute."""
+    _reg_env()
+    from test_provider_ops import op, ir_of
+    ir = ir_of(op("run", "DockerOperator", args={"image": "busybox:1", "command": "echo hi"}, tf={}))
+    d = ir["dags"][0]
+    d.update(tags=["finance"], description="Nightly load", schedule="0 3 * * *", schedule_kind="cron")
+    d["tasks"][0].update(owner="data-eng", doc_md="Run the image")
+    rep = _convert(tmp_path, ir, "pkg_meta2")["dags"]["d1"]
+    assert rep["output"] == "components", rep
+    by = {x["type"].split(".")[-1]: x["attributes"] for x in _docs(tmp_path, "pkg_meta2")}
+    dk = by["DockerContainerAssetComponent"]
+    assert dk["owners"] == ["team:data-eng"] and dk["description"] == "Run the image" and dk["asset_tags"] == {"finance": ""}
+    assert by["CronScheduleComponent"]["description"] == "Nightly load"
+    defs = _load(tmp_path, "pkg_meta2")                                          # the loader's own pydantic models validate the fields
+    spec = next(a for ad in defs.assets for a in ad.specs)
+    assert set(spec.owners) == {"team:data-eng"} and spec.description == "Run the image" and "finance" in spec.tags

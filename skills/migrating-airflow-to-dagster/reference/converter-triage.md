@@ -728,3 +728,15 @@ Three items, each checked by running real code (Airflow 2.11 in `venvs/af210`, D
 | Wrong HINTS text fixed | `S3ListOperator`, `S3CopyObjectOperator`, `S3DeleteObjectsOperator`, `LocalFilesystemToS3Operator`, `CopyFromExternalStageToSnowflakeOperator`, `SnowflakeOperator`, `SQLExecuteQueryOperator` (a registry component exists, the old text said none); `EmailOperator` (`email_send_asset` sends one message, not `smtp_send_asset`); `HttpSensor` (`wait_until_asset` holds a step open); `DbtCloudRunJobOperator` (asset form exists); `DatabricksRunNowOperator` and `DatabricksSubmitRunOperator` (`databricks_jobs_resource`); `TimeSensor` (`wait_until_asset`) |
 | Provider coverage | `DayOfWeekSensor` and `LLMOperator` are curated B rows (not gaps): `cron_schedule` and `litellm_agent`; docs rebuilt against 0.10.216 |
 | Newer release | 0.10.217 exists (read only, not adopted): adds `description` and `owners` / `asset_tags` to the docker, k8s, soda and cron components (open rows 3 to 5 closed there). The `cron_schedule` `partition_type: cron` fix is not in it: fixed upstream, version TBD |
+
+## Pass 21: registry 0.10.216 -> 0.10.217
+
+`registry_map.VERIFIED_IN` is `0.10.217` (requirement `dagster-community-components>=0.10.217`, the `RUN` stamps, the tests; runner `p17/runsuite217.sh`, venv `reg217`). The Airflow suite and the ADF, RunMyJobs, SnapLogic and StreamSets suites pass on it.
+
+| Item | Result |
+|---|---|
+| Catalog metadata | `docker_container_asset` (owners, asset_tags, description), `k8s_job_asset` (description), `soda_check` and `cron_schedule` (description) are written by `--output components`; the open rows 3 to 5 are closed |
+| `sns_publish_asset`, `object_store_copy_asset` | read against `SnsPublishOperator` and `FileTransferOperator`; NOT adopted (one literal message vs DataFrame rows; connection ids vs storage options): curated B/partial rows |
+| Provider coverage | rebuilt against 0.10.217: A 124, B 973, C 236, D 444 |
+| `cron_schedule` `partition_type: cron` | not in 0.10.217; stays "fixed upstream, version TBD" |
+
