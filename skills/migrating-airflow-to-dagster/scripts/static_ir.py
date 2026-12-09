@@ -5,15 +5,15 @@
 
 This is the DEFAULT extraction, because executing a customer's DAG files runs their top-level code, `Variable.get` calls and hooks, and a DAG may touch production data.
 The pipeline is  inventory.py -> static_ir.py -> convert_ir.py.  What a literal reading cannot decide is never guessed: the DAG is left out of `dags` and listed under
-`needs_execution` with the reason (a loop or factory that builds tasks or DAGs, dag-factory / gusty YAML, a non-literal argument, a callable defined where this reader cannot see it,
-a sensor, dynamic task mapping, an asset or timetable schedule, ...). For those DAGs, and only those, the opt-in fallback is `airflow_ir.py --execute` (inside the execution guard,
+`needs_execution` with the reason (a loop or factory over non-literal input, a non-literal argument, a callable or helper defined where this reader cannot see it, a .map()/.zip() mapping input,
+a looped or mapped task group, Cosmos, an @asset function, a Timetable object, ...). Sensors, mapped tasks, setup/teardown, assets, task groups, same-repo helpers and gusty/dag-factory YAML are read.. For those DAGs, and only those, the opt-in fallback is `airflow_ir.py --execute` (inside the execution guard,
 ideally in a container with no network and no credentials), and its IR is merged in with `--merge-runtime`.
 
 Per DAG, `static.status` is `complete` (every task, operator, edge, schedule and argument was read from literals), `partial` (read, with notes that do not change what converts: a
 callback known only by name, template fields assumed from the argument types) or `needs_execution` (not in `dags`; see `needs_execution`). Task and DAG fields not recorded here carry
 the IR's defaults. Airflow 2 and 3 differ in two defaults the DAG file does not state (`catchup` and the timetable class of a cron string); pass `--airflow-major` (default 2).
 
-What this does not do: follow imports into the project's helper modules beyond finding a callable's definition, evaluate anything with side effects, or honour `.airflowignore`.
+What this does not do: follow helper imports deeper than 4 calls, import anything, evaluate anything with side effects, or honour `.airflowignore`.
 """
 from __future__ import annotations
 
