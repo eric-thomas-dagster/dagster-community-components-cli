@@ -52,6 +52,18 @@ MAX_EXPANSION = 500                                                             
 FACTORY_MODULES = ("dagfactory", "dag_factory", "gusty", "cosmos.airflow")                    # YAML-generated DAGs: the DAGs exist only after the library has read the YAML
 
 
+_READERS: dict[tuple[str, str, int], "FileReader"] = {}                                       # parsed same-repo helper modules, per extraction
+
+MAX_INLINE_DEPTH = 4                                                                            # helper calls followed inside helper calls
+
+
+class _TaskRef:
+    """Stands for a task or group bound to a name, in the one place a condition asks about it (`if prev is not None:`, `if prev:`)."""
+
+
+_TASKREF = _TaskRef()
+
+
 class Unresolved(Exception):
     """A value or construct a literal reading cannot decide."""
 
@@ -316,6 +328,7 @@ class DagBuild:
         self.seen: set[int] = set()                          # task-creating calls the reader followed
         self.body: list[ast.stmt] = []
         self.expanded: list[str] = []                        # what was expanded statically: "loop x3", "factory create_dag(...)"
+        self.inline_stack: list[str] = []                    # helper functions being followed (depth cap, recursion guard)
         self.line = getattr(node, "lineno", 0)
 
 
@@ -340,9 +353,9 @@ class FileReader:
             if isinstance(n, ast.Import):
                 for a in n.names:
                     self.imports[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
-            elif isinstance(n, ast.ImportFrom) and n.module:
+            elif isinstance(n, ast.ImportFrom) and (n.module or n.level):
                 for a in n.names:
-                    self.imports[a.asname or a.name] = f"{'.' * n.level}{n.module}.{a.name}"
+                    self.imports[a.asname or a.name] = f"{'.' * n.level}{n.module + '.' if n.module else ''}{a.name}"
         for s in self.tree.body:
             if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.defs[s.name] = s                          # type: ignore[assignment]
@@ -369,22 +382,41 @@ class FileReader:
         first = min([fn.lineno] + [d.lineno for d in getattr(fn, "decorator_list", [])])
         return textwrap.dedent("\n".join(self.lines[first - 1:fn.end_lineno])) + "\n"
 
+    def _load_module(self, modpath: str) -> "FileReader | None":
+        """The reader of a same-repo module named by an import path (relative or absolute), looked up under the DAG folder, its parents and the plugin roots; never imported."""
+        parts = [p for p in modpath.lstrip(".").split(".") if p]
+        if not parts or not all(p.isidentifier() for p in parts):
+            return None
+        rel = Path(*parts)
+        for root in [self.path.parent, self.folder, self.folder.parent, *self.roots]:
+            for cand in (root / rel.with_suffix(".py"), root / rel / "__init__.py"):
+                if cand.is_file():
+                    key = (str(cand), str(self.folder), self.major)
+                    if key not in _READERS:
+                        try:
+                            _READERS[key] = FileReader(cand, self.folder, self.major, self.roots)
+                        except (SyntaxError, OSError, ValueError):
+                            _READERS[key] = None                       # type: ignore[assignment]
+                    return _READERS[key]
+        return None
+
     def find_def(self, name: str) -> tuple[ast.AST, "FileReader"] | None:
         if name in self.defs:
             return self.defs[name], self
+        if "." in name:                                              # `helpers.make_tasks`: a module imported by name
+            head, _, attr = name.partition(".")
+            target = self.imports.get(head)
+            if target and not target.startswith("airflow") and "." not in attr:
+                other = self._load_module(target)
+                if other is not None and attr in other.defs:
+                    return other.defs[attr], other
+            return None
         target = self.imports.get(name)
         if target and not target.startswith("airflow"):
             mod, _, attr = target.rpartition(".")
-            rel = Path(*[p for p in mod.lstrip(".").split(".") if p])
-            for root in [self.path.parent, self.folder, self.folder.parent, *self.roots]:
-                for cand in (root / rel.with_suffix(".py"), root / rel / "__init__.py"):
-                    if cand.is_file():
-                        try:
-                            other = FileReader(cand, self.folder, self.major, self.roots)
-                        except (SyntaxError, OSError):
-                            return None
-                        if attr in other.defs:
-                            return other.defs[attr], other
+            other = self._load_module(mod)
+            if other is not None and attr in other.defs:
+                return other.defs[attr], other
         return None
 
     def callable_info(self, name: str, env: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -419,6 +451,8 @@ class FileReader:
             if mod.lstrip(".").startswith(FACTORY_MODULES) or ".dagfactory" in mod or ".gusty" in mod:
                 if ("dagfactory" in mod or "dag_factory" in mod) and EXPAND:
                     self._dagfactory_yaml()
+                elif mod.lstrip(".").startswith("gusty") and EXPAND:
+                    self._gusty()
                 else:
                     self.file_reasons.append(f"imports {mod.split('.')[0]}: its DAGs are generated from YAML when the file runs, in a layout this reader does not parse")
                 return
@@ -607,6 +641,136 @@ class FileReader:
                     d.reasons.append(str(e))
                 self.dags.append(d)
 
+    # -- gusty: a directory of YAML task specs is read as data (yaml.safe_load); gusty itself is never imported
+    def _gusty_path(self, n: ast.AST) -> Path | None:
+        """A directory expression made only of string literals, `__file__`, os.path.join/dirname/abspath/realpath and `Path(...) / "x"`; else None."""
+        def ev(x: ast.AST) -> str | None:
+            if isinstance(x, ast.Constant) and isinstance(x.value, str):
+                return x.value
+            if isinstance(x, ast.Name):
+                if x.id == "__file__":
+                    return str(self.path)
+                node = self.module_nodes.get(x.id)
+                return ev(node) if node is not None else None
+            if isinstance(x, ast.Call):
+                nm = dotted(x.func) or ""
+                tail = nm.split(".")[-1]
+                head = self.imports.get(nm.split(".")[0], nm.split(".")[0])
+                if tail in ("dirname", "abspath", "realpath", "normpath") and len(x.args) == 1 and head.startswith(("os", "posixpath")):
+                    a = ev(x.args[0])
+                    return None if a is None else (os.path.dirname(a) if tail == "dirname" else os.path.normpath(a))
+                if tail == "join" and head.startswith(("os", "posixpath")) and x.args:
+                    parts = [ev(a) for a in x.args]
+                    return None if any(p is None for p in parts) else os.path.join(*parts)           # type: ignore[arg-type]
+                if tail == "Path" and len(x.args) == 1 and not x.keywords:
+                    return ev(x.args[0])
+                if isinstance(x.func, ast.Attribute) and x.func.attr in ("resolve", "absolute") and not x.args:
+                    return ev(x.func.value)
+                return None
+            if isinstance(x, ast.Attribute) and x.attr == "parent":
+                a = ev(x.value)
+                return None if a is None else os.path.dirname(a)
+            if isinstance(x, ast.BinOp) and isinstance(x.op, (ast.Div, ast.Add)):
+                a, b = ev(x.left), ev(x.right)
+                return None if a is None or b is None else (os.path.join(a, b) if isinstance(x.op, ast.Div) else a + b)
+            return None
+        v = ev(n)
+        return Path(v) if v else None
+
+    def _gusty(self) -> None:
+        try:
+            import yaml
+        except ImportError:
+            self.file_reasons.append("gusty: PyYAML is not installed, so the YAML cannot be read here")
+            return
+        top = {id(x.value): x for x in self.tree.body if isinstance(x, (ast.Assign, ast.Expr)) and isinstance(x.value, ast.Call)}
+        calls = [n for n in ast.walk(self.tree) if isinstance(n, ast.Call) and (dotted(n.func) or "").split(".")[-1] in ("create_dag", "create_dags")
+                 and (self.imports.get((dotted(n.func) or "").split(".")[0], "").startswith("gusty"))]
+        if not calls:
+            self.file_reasons.append("imports gusty, but no gusty.create_dag(...) / create_dags(...) call the reader recognises")
+            return
+        for c in calls:
+            if id(c) not in top:
+                self.file_reasons.append(f"gusty call at line {c.lineno} is inside a loop, function or condition: the directories it builds DAGs from are only known when it runs")
+                continue
+            single = (dotted(c.func) or "").split(".")[-1] == "create_dag"
+            kw = {k.arg: k.value for k in c.keywords if k.arg}
+            if not c.args and "dag_dir" not in kw and "gusty_dags_dir" not in kw:
+                self.file_reasons.append(f"gusty call at line {c.lineno} has no directory argument the reader can see")
+                continue
+            base = self._gusty_path(c.args[0] if c.args else kw.get("dag_dir") or kw["gusty_dags_dir"])
+            if base is None:
+                self.file_reasons.append(f"gusty call at line {c.lineno}: the directory is not built from literals and __file__ (an environment variable, a config value or a loop variable)")
+                continue
+            bases = [(base.resolve(), None)]
+            allowed = [self.folder.resolve(), *[r.resolve() for r in self.roots]]
+            if not (bases[0][0].is_dir() and any(bases[0][0] == a or a in bases[0][0].parents for a in allowed)):
+                self.file_reasons.append(f"gusty call at line {c.lineno}: directory {base.name!r} was not found under the DAG folder")
+                continue
+            dirs = [bases[0][0]] if single else sorted(p for p in bases[0][0].iterdir() if p.is_dir() and not p.name.startswith((".", "_")))
+            extra = {k: v for k, v in kw.items() if k not in ("dag_dir", "gusty_dags_dir", "tags", "latest_only", "description", "extra_tags")}
+            if extra:
+                self.file_reasons.append(f"gusty call at line {c.lineno}: argument(s) {', '.join(sorted(extra))} are not read statically")
+                continue
+            res = Resolver({}, {})
+            try:
+                tags = res.value(kw["tags"]) if "tags" in kw else []
+                latest = bool(res.value(kw["latest_only"])) if "latest_only" in kw else True
+            except Unresolved as e:
+                self.file_reasons.append(f"gusty call at line {c.lineno}: tags/latest_only is not a literal ({e})")
+                continue
+            for dd in dirs:
+                self._gusty_dir(dd, tags if isinstance(tags, list) else [], latest, yaml)
+
+    def _gusty_dir(self, dd: Path, tags: list[Any], latest_only: bool, yaml: Any) -> None:
+        d = DagBuild(dd.name, self.tree)
+        d.expanded.append(f"gusty directory {dd.name}/")
+        self.dags.append(d)
+        meta: dict[str, Any] = {}
+        specs: dict[str, dict[str, Any]] = {}
+        for f in sorted(dd.iterdir()):
+            if f.name.startswith(".") or f.name == "__pycache__":
+                continue
+            if f.is_dir():
+                d.reasons.append(f"task group folder {f.name}/ (gusty builds a TaskGroup from it; not read statically)")
+                continue
+            if f.suffix in (".py", ".sql", ".ipynb", ".Rmd"):
+                d.reasons.append(f"task file {f.name}: gusty reads its front matter and builds an operator from it (not read statically)")
+                continue
+            if f.suffix not in (".yml", ".yaml"):
+                continue
+            try:
+                cfg = yaml.safe_load(f.read_text())
+            except Exception as e:                                           # noqa: BLE001
+                d.reasons.append(f"{f.name}: YAML did not parse ({type(e).__name__})")
+                continue
+            if f.stem.upper() == "METADATA":
+                meta = cfg if isinstance(cfg, dict) else {}
+                continue
+            if not isinstance(cfg, dict) or "operator" not in cfg:
+                d.reasons.append(f"{f.name}: not a task spec with an `operator` key")
+                continue
+            if cfg.get("external_dependencies"):
+                d.reasons.append(f"task {f.stem}: external_dependencies (gusty adds ExternalTaskSensors; not read statically)")
+                continue
+            specs[f.stem] = cfg
+        conf = {**meta, "tasks": {k: {**v, "task_id": k} for k, v in specs.items()}}
+        conf["tags"] = sorted({*(meta.get("tags") or []), *tags})
+        try:
+            self._yaml_dag(d, conf, dd)
+        except (Unresolved, NeedsExecution) as e:
+            d.reasons.append(str(e))
+        unknown = {u for t in d.tasks.values() for u in t.upstream if u not in d.tasks}
+        if unknown:
+            d.reasons.append(f"dependencies on tasks that are not in this directory: {', '.join(sorted(unknown))}")
+        if latest_only and d.tasks:                                          # gusty's default: a LatestOnlyOperator `latest_only` ahead of every task without an upstream
+            roots = [t.tid for t in d.tasks.values() if not t.upstream]
+            lo = Task("latest_only", "LatestOnlyOperator", "airflow.operators.latest_only")
+            d.tasks["latest_only"] = lo
+            for r in roots:
+                d.tasks[r].upstream.add("latest_only")
+        d.notes.append("read from gusty's directory layout by this reader's own rules (gusty itself was not run)")
+
     def _yaml_val(self, v: Any) -> Any:
         if isinstance(v, _dt.datetime):
             return {"datetime": fmt_dt(v)}
@@ -622,7 +786,7 @@ class FileReader:
         known = {"default_args", "schedule", "schedule_interval", "catchup", "tags", "description", "max_active_runs", "tasks", "task_groups", "start_date", "dagrun_timeout", "concurrency", "max_active_tasks"}
         for k, v in conf.items():
             if k not in known:
-                d.reasons.append(f"dag-factory key {k!r} is not read statically")
+                d.reasons.append(f"YAML key {k!r} is not read statically")
         d.default_args = {k: self._yaml_val(v) for k, v in (conf.get("default_args") or {}).items()}
         for k in ("catchup", "tags", "description", "max_active_runs", "start_date", "max_active_tasks", "concurrency"):
             if k in conf:
@@ -645,10 +809,11 @@ class FileReader:
                 continue
             op = str(tc["operator"])
             cls = op.rsplit(".", 1)[-1]
-            if "Sensor" in cls:
-                d.reasons.append(f"task {tid}: sensor {cls}")
+            if cls in CLOCK_SENSORS:
+                d.reasons.append(f"task {tid}: sensor {cls} (target time resolved when the DAG is parsed)")
                 continue
             t = Task(str(tid), cls, op.rpartition(".")[0])
+            t.is_sensor = "Sensor" in cls
             d.tasks[t.tid] = t
             for k, v in tc.items():
                 if k in ("operator", "task_id"):
@@ -682,6 +847,8 @@ class FileReader:
                     t.op_kwargs = self._yaml_val(v)
                 elif k in CALLBACKS:
                     t.kwargs[k] = str(v)
+                elif t.is_sensor and k in SENSOR_PARAMS:
+                    t.sensor_kw[k] = self._yaml_val(v)
                 elif k in BASE_PARAMS:
                     t.kwargs[k] = self._yaml_val(v)
                 elif k == "task_group_name":
@@ -855,10 +1022,14 @@ class FileReader:
                 if any(k.arg == "task_id" for k in n.keywords):
                     return True
                 nm = dotted(n.func)
-                if nm and nm in d.names and d.names[nm][0] == "taskfn":
+                if nm and nm in d.names and d.names[nm][0] in ("taskfn", "groupfn"):
                     return True
                 if nm and (nm in self.defs) and any(self._decorated_task_def(self.defs[nm])):
                     return True
+                if nm and "task_id" not in {k.arg for k in n.keywords}:
+                    h = self._helper(nm)
+                    if h is not None and self._adds_tasks(h[0], h[1]):
+                        return True
         return False
 
     def _decorated_task_def(self, fn: ast.AST) -> list[str]:
@@ -880,8 +1051,10 @@ class FileReader:
     def _stmt(self, d: DagBuild, s: ast.stmt, group: str | None, dag_var: str | None) -> None:
         if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
             self.defs.setdefault(s.name, s)                  # type: ignore[arg-type]
-            if any((dotted(x.func if isinstance(x, ast.Call) else x) or "").split(".")[-1] == "task_group" for x in s.decorator_list):
-                raise NeedsExecution(f"@task_group {s.name}: groups defined by a function are expanded at run time")
+            tg = [x for x in s.decorator_list if (dotted(x.func if isinstance(x, ast.Call) else x) or "").split(".")[-1] == "task_group"]
+            if tg:
+                d.names[s.name] = ("groupfn", s, tg[0])
+                return
             k = self._decorated_task_def(s)
             if k:
                 d.names[s.name] = ("taskfn", s)
@@ -892,12 +1065,23 @@ class FileReader:
                         raise NeedsExecution(f"decorator @{base} is not read statically")
             return
         if isinstance(s, ast.For):
-            if not self._creates_task(s, d):
+            if not (self._creates_task(s, d) or self._has_edges(s)):
                 return
             if not EXPAND:
                 raise NeedsExecution("tasks are created inside a loop (expansion off)")
-            items = self._iter_items(d, s.iter)
             env = d.names.setdefault("_env", {})
+            try:
+                items = self._iter_items(d, s.iter)
+            except Unresolved as e:
+                refs = self._iter_refs(d, s.iter)                      # `for t in [task_a, task_b]: start >> t`: a loop over tasks already created
+                if refs is None or not isinstance(s.target, ast.Name):
+                    raise NeedsExecution(f"a loop that creates tasks or wires dependencies over something the reader cannot enumerate ({e})") from e
+                d.expanded.append(f"loop over {len(refs)} tasks")
+                for ref in refs:
+                    d.names[s.target.id] = ref
+                    env.pop(s.target.id, None)
+                    self._body(d, s.body, group, dag_var, True)
+                return
             d.expanded.append(f"loop x{len(items)}")
             for item in items:
                 d.expansions += 1
@@ -907,15 +1091,15 @@ class FileReader:
                 self._body(d, s.body, group, dag_var, True)
             return
         if isinstance(s, (ast.While, ast.AsyncFor)):
-            if self._creates_task(s, d):
-                raise NeedsExecution("tasks are created inside a while/async loop")
+            if self._creates_task(s, d) or self._has_edges(s):
+                raise NeedsExecution("tasks or dependencies are created inside a while/async loop")
             return
         if isinstance(s, ast.If):
             try:
-                c = self._res(d).cond(s.test)
+                c = Resolver({**self.module_env, **d.names.get("_env", {}), **{k: _TASKREF for k, v in d.names.items() if k != "_env" and v[0] in ("task", "xcom", "group", "list")}}, self.imports).cond(s.test)
             except Unresolved as e:
-                if self._creates_task(s, d):
-                    raise NeedsExecution(f"tasks are created under a condition the reader cannot decide ({e})")
+                if self._creates_task(s, d) or self._has_edges(s):
+                    raise NeedsExecution(f"tasks or dependencies are created under a condition the reader cannot decide ({e})")
                 return
             self._body(d, s.body if c else s.orelse, group, dag_var, True)
             return
@@ -938,6 +1122,8 @@ class FileReader:
         if isinstance(s, ast.Assign) and len(s.targets) == 1:
             t = s.targets[0]
             v = s.value
+            if isinstance(t, (ast.Tuple, ast.List)) and isinstance(v, ast.Call) and not self._creates_task(v, d) and not any(isinstance(x, ast.Name) and x.id in d.names for a_ in [*v.args, *[k.value for k in v.keywords]] for x in ast.walk(a_)):
+                return                                              # a tuple unpacked from a call that touches no task
             if isinstance(v, ast.Call) and (dotted(v.func) or "").split(".")[-1] == "TaskGroup":
                 gid = self._group(d, v, group)
                 if isinstance(t, ast.Name):
@@ -947,12 +1133,22 @@ class FileReader:
                 if isinstance(t, ast.Name):
                     d.names[t.id] = ("list", self._comp(d, v, group, dag_var))
                 return
+            if isinstance(t, ast.Name) and isinstance(v, ast.Name) and v.id != "_env" and v.id in d.names and d.names[v.id][0] in ("task", "xcom", "group", "list"):
+                d.names[t.id] = d.names[v.id]                        # `prev = t`
+                d.names.get("_env", {}).pop(t.id, None)
+                return
             ref = self._expr(d, v, group, dag_var)
             if ref is not None and isinstance(t, ast.Name):
                 d.names[t.id] = ref
+                d.names.get("_env", {}).pop(t.id, None)
+            elif ref is not None and ref[0] == "list" and isinstance(t, (ast.Tuple, ast.List)) and len(t.elts) == len(ref[1]) and all(isinstance(x, ast.Name) for x in t.elts):
+                for x, r in zip(t.elts, ref[1]):                      # `first, second = make_pair(dag)`
+                    d.names[x.id] = r
             elif isinstance(t, ast.Name) and not self._creates_task(v, d):
                 try:
                     d.names.setdefault("_env", {})[t.id] = Resolver(self.module_env | d.names.get("_env", {}), self.imports).value(v)       # a literal local
+                    if t.id in d.names and t.id != "_env":
+                        del d.names[t.id]                           # rebound to a plain value: no longer a task
                 except Unresolved:
                     pass
             return
@@ -961,6 +1157,22 @@ class FileReader:
             return
         if isinstance(s, (ast.AugAssign, ast.AnnAssign)) and self._creates_task(s, d):
             raise NeedsExecution("a task is created by an augmented/annotated assignment")
+
+    def _has_edges(self, node: ast.AST) -> bool:
+        """Does this statement wire dependencies (`a >> b`, set_upstream, chain, ...)? A loop or branch that does must be followed or flagged, never skipped."""
+        for n in ast.walk(node):
+            if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.RShift, ast.LShift)):
+                return True
+            if isinstance(n, ast.Call) and (dotted(n.func) or "").split(".")[-1] in ("set_upstream", "set_downstream", "chain", "cross_downstream", "chain_linear"):
+                return True
+        return False
+
+    def _iter_refs(self, d: DagBuild, n: ast.AST) -> list[Any] | None:
+        if isinstance(n, ast.Name) and n.id in d.names and d.names[n.id][0] == "list":
+            return list(d.names[n.id][1])
+        if isinstance(n, (ast.List, ast.Tuple)) and n.elts and all(isinstance(x, ast.Name) and x.id in d.names and d.names[x.id][0] in ("task", "xcom", "group", "list") for x in n.elts):
+            return [d.names[x.id] for x in n.elts]                      # type: ignore[attr-defined]
+        return None
 
     def _res(self, d: DagBuild) -> Resolver:
         return Resolver(self.module_env | d.names.get("_env", {}), self.imports)
@@ -1029,19 +1241,166 @@ class FileReader:
         return refs
 
     def _group(self, d: DagBuild, call: ast.Call, parent: str | None) -> str:
-        res = Resolver(self.module_env, self.imports)
+        res = self._res(d)
         kw = {k.arg: k.value for k in call.keywords if k.arg}
         name = res.value(call.args[0]) if call.args else res.value(kw["group_id"]) if "group_id" in kw else None
         if not isinstance(name, str):
             raise Unresolved("TaskGroup id is not a literal")
-        if "expand" in (dotted(call.func) or "") or any(k.arg in ("default_args",) for k in call.keywords) and False:
+        if "expand" in (dotted(call.func) or ""):
             raise NeedsExecution("mapped TaskGroup")
+        return self._new_group(d, name, kw, parent, res)
+
+    def _new_group(self, d: DagBuild, name: str, kw: dict[str, ast.AST], parent: str | None, res: Resolver, suffix: bool = False) -> str:
         prefix = True
         if "prefix_group_id" in kw:
             prefix = bool(res.value(kw["prefix_group_id"]))
-        gid = f"{parent}.{name}" if parent and prefix else name
-        d.groups[gid] = {"parent": parent, "prefix": prefix, "tasks": []}
+        gid = f"{parent}.{name}" if parent else name                 # the group's own id always carries its parent's; prefix_group_id only decides whether its tasks do
+        if gid in d.groups:
+            if not suffix:
+                raise NeedsExecution(f"task group id {gid!r} is created more than once")
+            n = 1                                                    # @task_group calls that collide get `__1`, `__2`, ... (add_suffix_on_collision)
+            while f"{gid}__{n}" in d.groups:
+                n += 1
+            gid = f"{gid}__{n}"
+        gda: dict[str, Any] = {}
+        if "default_args" in kw:                                     # a group's default_args override the DAG's for the tasks inside it
+            try:
+                gda = self._default_args(kw["default_args"], res, d)
+            except Unresolved as e:
+                raise NeedsExecution(f"TaskGroup default_args is not a literal dict ({e})") from e
+        d.groups[gid] = {"parent": parent, "prefix": prefix, "tasks": [], "default_args": gda}
         return gid
+
+    def _group_fn(self, d: DagBuild, nm: str, call: ast.Call, group: str | None, dag_var: str | None) -> Any:
+        """A call of a @task_group function: its body is followed with the arguments bound, inside a new group."""
+        fn, deco = d.names[nm][1], d.names[nm][2]
+        res = self._res(d)
+        kw = {k.arg: k.value for k in (deco.keywords if isinstance(deco, ast.Call) else []) if k.arg}
+        name = res.value(kw["group_id"]) if "group_id" in kw else fn.name
+        if not isinstance(name, str):
+            raise Unresolved("task_group id is not a literal")
+        gid = self._new_group(d, name, kw, group, res, suffix=True)
+        ret = self._run_function(d, fn, self, call, gid, dag_var, nm)
+        return ret if ret is not None else ("group", gid)
+
+    # ---- a function whose body is followed (a @task_group, or a same-repo helper that adds tasks): arguments are bound, the body runs on the shared DagBuild
+    def _run_function(self, d: DagBuild, fn: ast.FunctionDef, rd: "FileReader", call: ast.Call, group: str | None, dag_var: str | None, label: str) -> Any:
+        key = f"{rd.path}:{fn.name}:{fn.lineno}"
+        if key in d.inline_stack or len(d.inline_stack) >= MAX_INLINE_DEPTH:
+            raise NeedsExecution(f"helper {label}() is recursive or nested deeper than {MAX_INLINE_DEPTH} calls")
+        a = fn.args
+        if a.vararg or a.kwarg or a.posonlyargs and False:
+            raise NeedsExecution(f"helper {label}() takes *args/**kwargs")
+        if any(isinstance(x, ast.Starred) for x in call.args) or any(k.arg is None for k in call.keywords):
+            raise NeedsExecution(f"helper {label}() is called with unpacked arguments")
+        params = [x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs]]
+        used = {n.id for st in fn.body for n in ast.walk(st) if isinstance(n, ast.Name)}
+        given: dict[str, ast.AST] = dict(zip([x.arg for x in [*a.posonlyargs, *a.args]], call.args))
+        given.update({k.arg: k.value for k in call.keywords if k.arg})
+        dflt = dict(zip(reversed([x.arg for x in [*a.posonlyargs, *a.args]]), reversed(a.defaults)))
+        dflt.update({x.arg: dv for x, dv in zip(a.kwonlyargs, a.kw_defaults) if dv is not None})
+        saved = d.names
+        scope = dict(saved)                                         # the helper sees the names bound so far (a closure over the DAG body, or the DAG it is handed)
+        env = dict(saved.get("_env", {}))
+        scope["_env"] = env
+        caller_res = self._res(d)
+        new_dag_var = dag_var
+        for pnm in params:
+            if pnm in given:
+                node = given[pnm]
+                if isinstance(node, ast.Name) and node.id == dag_var and dag_var:
+                    new_dag_var = pnm
+                    scope.pop(pnm, None)
+                    env.pop(pnm, None)
+                    continue
+                if isinstance(node, ast.Name) and node.id in saved and node.id != "_env":
+                    scope[pnm] = saved[node.id]
+                    env.pop(pnm, None)
+                    continue
+                if isinstance(node, ast.Call) and self._is_taskfn(d, node.func) or (isinstance(node, ast.Call) and dotted(node.func) in saved and saved[dotted(node.func)][0] == "taskfn"):
+                    ref = self._create(d, node, group, dag_var)
+                    if ref is not None:
+                        scope[pnm] = ref
+                        env.pop(pnm, None)
+                        continue
+                try:
+                    env[pnm] = caller_res.value(node)
+                    scope.pop(pnm, None)
+                    continue
+                except Unresolved as e:
+                    if pnm in used:
+                        raise NeedsExecution(f"argument {pnm} of helper {label}() is not a literal or a task ({e})") from e
+                    continue
+            elif pnm in dflt:
+                try:
+                    env[pnm] = Resolver(rd.module_env, rd.imports).value(dflt[pnm])
+                except Unresolved:
+                    if pnm in used:
+                        raise NeedsExecution(f"default of {pnm} in helper {label}() is not a literal") from None
+                scope.pop(pnm, None)
+            elif pnm in used:
+                raise NeedsExecution(f"argument {pnm} of helper {label}() is not given")
+        for st in fn.body:
+            if any(isinstance(x, ast.Return) for x in ast.walk(st)) and not isinstance(st, ast.Return):
+                if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    raise NeedsExecution(f"helper {label}() returns from inside a block")
+        d.names = scope
+        d.inline_stack.append(key)
+        ret: Any = None
+        try:
+            for st in fn.body:
+                if isinstance(st, ast.Return):
+                    ret = rd._return_ref(d, st.value, group, new_dag_var)
+                    break
+                try:
+                    rd._stmt(d, st, group, new_dag_var)
+                except (Unresolved, NeedsExecution) as e:
+                    d.reasons.append(f"in {label}(), line {getattr(st, 'lineno', '?')}: {e}")
+        finally:
+            d.inline_stack.pop()
+            d.names = saved
+            for k_ in ("_env",):
+                pass
+        return ret
+
+    def _return_ref(self, d: DagBuild, v: ast.AST | None, group: str | None, dag_var: str | None) -> Any:
+        if v is None or (isinstance(v, ast.Constant) and v.value is None):
+            return None
+        if isinstance(v, ast.Name):
+            return d.names.get(v.id)
+        if isinstance(v, (ast.List, ast.Tuple)):
+            refs = [self._return_ref(d, x, group, dag_var) for x in v.elts]
+            return ("list", refs) if all(r is not None for r in refs) else None
+        if isinstance(v, ast.Call):
+            return self._create(d, v, group, dag_var)
+        return None
+
+    def _helper(self, name: str) -> tuple[ast.FunctionDef, "FileReader"] | None:
+        """A same-repo function (this file or an imported module of the project) that is not a @task, found by name."""
+        found = self.find_def(name)
+        if found is None:
+            return None
+        fn, rd = found
+        if rd._decorated_task_def(fn) or any((dotted(x.func if isinstance(x, ast.Call) else x) or "").split(".")[-1] == "task_group" for x in fn.decorator_list):       # type: ignore[attr-defined]
+            return None
+        return fn, rd                                                # type: ignore[return-value]
+
+    def _adds_tasks(self, fn: ast.FunctionDef, rd: "FileReader", depth: int = 0) -> bool:
+        """Does this function body create tasks or edges (a call with task_id=, a @task call, a `>>`, or another helper that does)?"""
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Call):
+                if any(k.arg == "task_id" for k in n.keywords):
+                    return True
+                nm = dotted(n.func)
+                if nm and nm in rd.defs and rd._decorated_task_def(rd.defs[nm]):
+                    return True
+                if nm and depth < MAX_INLINE_DEPTH and nm != fn.name:
+                    h = rd._helper(nm)
+                    if h is not None and rd._adds_tasks(h[0], h[1], depth + 1):
+                        return True
+            elif isinstance(n, ast.BinOp) and isinstance(n.op, (ast.RShift, ast.LShift)):
+                return True
+        return False
 
     # expression statements and values that create tasks or dependencies; returns a name binding ("task", id) | ("group", id) | None
     def _expr(self, d: DagBuild, n: ast.AST, group: str | None, dag_var: str | None, stmt: bool = False) -> Any:
@@ -1126,7 +1485,13 @@ class FileReader:
             parts = [self._ref_ends(d, r) for r in ident]
             return [x for p in parts for x in p[0]], [x for p in parts for x in p[1]]
         if kind == "group":
-            members = [t.tid for t in d.tasks.values() if t.group == ident or (t.group or "").startswith(ident + ".")]
+            def _inside(g: str | None) -> bool:                      # structural: a group created with prefix_group_id=False is still nested in its parent
+                while g:
+                    if g == ident:
+                        return True
+                    g = d.groups.get(g, {}).get("parent")
+                return False
+            members = [t.tid for t in d.tasks.values() if _inside(t.group)]
             inner = set(members)
             roots = [t for t in members if not (d.tasks[t].upstream & inner)]
             leaves = [t for t in members if not any(t in d.tasks[o].upstream for o in members)]
@@ -1140,12 +1505,6 @@ class FileReader:
         if full in d.tasks:
             raise NeedsExecution(f"task id {full!r} is created more than once")
         return full
-
-    def _fn_creates_tasks(self, name: str) -> bool:
-        fn = self.defs.get(name)
-        if fn is None or self._decorated_task_def(fn):
-            return False
-        return any(isinstance(n, ast.Call) and (any(k.arg == "task_id" for k in n.keywords)) for n in ast.walk(fn))
 
     CHAIN = ("expand", "expand_kwargs", "partial", "override", "as_setup", "as_teardown")
 
@@ -1165,6 +1524,8 @@ class FileReader:
     def _create(self, d: DagBuild, n: ast.Call, group: str | None, dag_var: str | None) -> Any:
         nm = dotted(n.func) or ""
         base, ops = self._chain(n)
+        if ops and isinstance(base, ast.Name) and base.id in d.names and d.names[base.id][0] == "groupfn":
+            raise NeedsExecution("mapped task group (.expand() on a @task_group)")
         if ops and not (isinstance(base, ast.Name) and base.id in d.names and d.names[base.id][0] in ("group", "list")):
             d.seen.add(id(n))
             return self._chained(d, base, ops, group, dag_var)
@@ -1179,8 +1540,13 @@ class FileReader:
                         raise NeedsExecution(".override() with positional or ** arguments")
                     over.update({k.arg: k.value for k in c.keywords if k.arg})
                 return self._taskflow(d, d.names[b2.id][1], n, group, Resolver(self.module_env | d.names.get("_env", {}), self.imports), over=over)    # type: ignore[attr-defined]
-        if self._fn_creates_tasks(nm):
-            raise NeedsExecution(f"tasks are created inside the helper function {nm}() (called here)")
+        if nm in d.names and d.names[nm][0] == "groupfn":
+            d.seen.add(id(n))
+            return self._group_fn(d, nm, n, group, dag_var)
+        h = self._helper(nm) if nm and "task_id" not in {k.arg for k in n.keywords} else None
+        if h is not None and (self._adds_tasks(h[0], h[1]) or any(isinstance(x, ast.Name) and (x.id in d.names or x.id == dag_var) for a_ in [*n.args, *[k.value for k in n.keywords]] for x in ast.walk(a_))):
+            d.seen.add(id(n))
+            return self._run_function(d, h[0], h[1], n, group, dag_var, nm)                  # a project function that adds tasks or edges: its body is followed
         if isinstance(n.func, ast.Call) and any(isinstance(x, ast.Name) and x.id in d.names and d.names[x.id][0] == "taskfn" for x in ast.walk(n.func)):
             raise NeedsExecution("a task built with a call chain the reader does not follow")
         d.seen.add(id(n))
@@ -1617,10 +1983,18 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
                 raise Unresolved(f"edge from unknown task {u}")
             down[u].add(t.tid)
     for t in d.tasks.values():
-        eff = {**{k: v for k, v in da.items() if k in BASE_PARAMS and k != "start_date"}, **t.kwargs}
+        gda: dict[str, Any] = {}
+        gid_ = t.group
+        chain_: list[dict[str, Any]] = []
+        while gid_ and gid_ in d.groups:                                   # TaskGroup(default_args=...) overrides the DAG's for the tasks inside it (inner groups last)
+            chain_.append(d.groups[gid_].get("default_args") or {})
+            gid_ = d.groups[gid_]["parent"]
+        for g_ in reversed(chain_):
+            gda.update(g_)
+        eff = {**{k: v for k, v in da.items() if k in BASE_PARAMS and k != "start_date"}, **{k: v for k, v in gda.items() if k in BASE_PARAMS}, **t.kwargs}
         sensor_ir = None
         if t.is_sensor:                                                    # a sensor's settings: the operator's, else default_args', else the base class default
-            st = {**SENSOR_DEFAULTS, **{k: v for k, v in da.items() if k in SENSOR_PARAMS}, **t.sensor_kw}
+            st = {**SENSOR_DEFAULTS, **{k: v for k, v in da.items() if k in SENSOR_PARAMS}, **{k: v for k, v in gda.items() if k in SENSOR_PARAMS}, **t.sensor_kw}
             sensor_ir = {"poke_interval": secs(st["poke_interval"]), "timeout": secs(st["timeout"]), "mode": str(st["mode"]), "soft_fail": bool(st["soft_fail"]), "exponential_backoff": bool(st["exponential_backoff"]),
                          "silent_fail": bool(st["silent_fail"]), "never_fail": bool(st["never_fail"])}
         rd_s = secs(eff.get("retry_delay"))
@@ -1738,6 +2112,7 @@ def source_files(roots: list[Path], cap: tuple[int, int] = (3000, 8_000_000)) ->
 
 def extract(folders: list[Path], major: int = 2) -> dict[str, Any]:
     folders = [f.resolve() for f in folders]
+    _READERS.clear()
     roots = import_roots(folders)
     dags: list[dict[str, Any]] = []
     needs: list[dict[str, Any]] = []

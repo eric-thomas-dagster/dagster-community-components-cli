@@ -568,3 +568,218 @@ def test_asset_with_a_non_literal_uri_is_needs_execution(tmp_path):
             BashOperator(task_id="t", bash_command="x")
     '''}, major=3)
     assert ir["dags"] == [] and {n["dag_id"] for n in ir["needs_execution"]} == {"p", "q"}
+
+
+GROUPS = '''
+from datetime import datetime
+from airflow import DAG
+from airflow.decorators import task, task_group
+from airflow.operators.bash import BashOperator
+from airflow.utils.task_group import TaskGroup
+
+with DAG("groups", start_date=datetime(2024, 1, 1), schedule=None, default_args={"retries": 1}) as dag:
+    start = BashOperator(task_id="start", bash_command="echo")
+    with TaskGroup("outer", default_args={"retries": 4}) as outer:
+        a = BashOperator(task_id="a", bash_command="echo a")
+        with TaskGroup("inner", prefix_group_id=False) as inner:
+            b = BashOperator(task_id="b", bash_command="echo b", retries=7)
+        a >> inner
+
+    @task
+    def produce():
+        return [1]
+
+    @task
+    def consume(x):
+        return x
+
+    @task_group
+    def etl(src):
+        @task
+        def clean(v):
+            return v
+        r = clean(src)
+        return consume(r)
+
+    @task_group(group_id="named", default_args={"retries": 0})
+    def second():
+        BashOperator(task_id="only", bash_command="echo")
+
+    p = produce()
+    e1 = etl(p)
+    e2 = etl(p)
+    s = second()
+    start >> outer >> e1
+    e1 >> s
+    for t in [e2, s]:
+        start >> t
+'''
+
+HELPERS_DAG = '''
+from datetime import datetime
+from airflow import DAG
+from airflow.operators.bash import BashOperator
+from helpers import add_steps, make_pair
+import common.steps as steps
+
+with DAG("helpers", start_date=datetime(2024, 1, 1), schedule=None) as dag:
+    start = BashOperator(task_id="start", bash_command="echo")
+    last = add_steps(dag, "load", 3)
+    first, second = make_pair(dag, "pair")
+    start >> first
+    last >> start
+    steps.fan_out(dag, start, ["x", "y"])
+'''
+HELPERS = '''
+from airflow.operators.bash import BashOperator
+
+def add_steps(dag, prefix, n):
+    prev = None
+    for i in range(n):
+        t = BashOperator(task_id=f"{prefix}_{i}", bash_command=f"echo {i}", dag=dag)
+        if prev is not None:
+            prev >> t
+        prev = t
+    return prev
+
+def make_pair(dag, name):
+    a = BashOperator(task_id=f"{name}_a", bash_command="echo a", dag=dag)
+    b = BashOperator(task_id=f"{name}_b", bash_command="echo b", dag=dag)
+    a >> b
+    return a, b
+'''
+COMMON_STEPS = '''
+from .base import cmd
+
+def fan_out(dag, upstream, names):
+    for n in names:
+        upstream >> cmd(dag, n)
+'''
+COMMON_BASE = '''
+from airflow.operators.bash import BashOperator
+
+def cmd(dag, name):
+    return BashOperator(task_id=f"fan_{name}", bash_command=f"echo {name}", dag=dag)
+'''
+
+
+def write_pkg(tmp, files):
+    d = tmp / "dags"
+    d.mkdir(exist_ok=True)
+    for n, t in files.items():
+        (d / n).parent.mkdir(parents=True, exist_ok=True)
+        (d / n).write_text(textwrap.dedent(t))
+    return d
+
+
+def runtime_ir(tmp, d, major):
+    from test_converter_stage2a_v8 import af_python
+    os.environ.setdefault("AF_MIGRATION_EXECUTE", "1")
+    out = tmp / "rt.json"
+    subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300)
+    return json.loads(out.read_text())
+
+
+def assert_matches_runtime(st, rt, fields=("group", "retries", "upstream", "type", "trigger_rule")):
+    assert st["needs_execution"] == [], st["needs_execution"]
+    rows = M.measure(st, rt)
+    assert all(v["status"] in ("complete", "partial") and all(v["agree"].values()) for v in rows.values()), rows
+    for sd in st["dags"]:
+        rd = {x["task_id"]: x for x in next(x for x in rt["dags"] if x["dag_id"] == sd["dag_id"])["tasks"]}
+        for t in sd["tasks"]:
+            for f in fields:
+                assert t[f] == rd[t["task_id"]][f], (sd["dag_id"], t["task_id"], f, t[f], rd[t["task_id"]][f])
+
+
+@pytest.mark.parametrize("major", [2, 3])
+def test_task_groups_and_task_group_functions_match_real_airflow(tmp_path, major):
+    d = write(tmp_path, {"g.py": GROUPS})
+    st = S.extract([d], major)
+    assert_matches_runtime(st, runtime_ir(tmp_path, d, major))
+    t = {x["task_id"]: x for x in st["dags"][0]["tasks"]}
+    assert t["outer.a"]["retries"] == 4 and t["b"]["retries"] == 7 and t["start"]["retries"] == 1 and "etl__1.consume" in t and t["named.only"]["retries"] == 0
+
+
+@pytest.mark.parametrize("major", [2, 3])
+def test_helper_modules_in_the_same_repo_that_add_tasks_are_followed(tmp_path, major):
+    d = write_pkg(tmp_path, {"h.py": HELPERS_DAG, "helpers.py": HELPERS, "common/__init__.py": "", "common/steps.py": COMMON_STEPS, "common/base.py": COMMON_BASE})
+    st = S.extract([d], major)
+    assert_matches_runtime(st, runtime_ir(tmp_path, d, major))
+    by = {x["dag_id"]: x for x in st["dags"]}
+    t = {x["task_id"]: x for x in by["helpers"]["tasks"]}
+    assert set(t) == {"start", "load_0", "load_1", "load_2", "pair_a", "pair_b", "fan_x", "fan_y"} and t["start"]["upstream"] == ["load_2"] and t["fan_x"]["upstream"] == ["start"]
+
+
+def test_group_and_helper_dags_convert_the_same_from_static_and_runtime_ir(tmp_path):
+    reps = same_conversion(tmp_path, {"g.py": GROUPS})
+    assert reps["groups"]["status"] in ("converted", "deferred")
+
+
+def test_helper_that_cannot_be_followed_is_needs_execution(tmp_path):
+    d = write_pkg(tmp_path, {"h.py": '''
+        from datetime import datetime
+        from airflow import DAG
+        from helpers import add_steps, missing_module_fn
+        from not_in_repo import elsewhere
+        with DAG("h", start_date=datetime(2024, 1, 1), schedule=None) as dag:
+            add_steps(dag, "recursive")
+        with DAG("h2", start_date=datetime(2024, 1, 1), schedule=None) as dag2:
+            elsewhere(dag2)
+    ''', "helpers.py": '''
+        from airflow.operators.bash import BashOperator
+        def add_steps(dag, prefix):
+            BashOperator(task_id=f"{prefix}_a", bash_command="echo", dag=dag)
+            add_steps(dag, prefix + "x")
+    '''})
+    ir = S.extract([d], 2)
+    why = {n["dag_id"]: " ".join(n["reasons"]) for n in ir["needs_execution"]}
+    assert ir["dags"] == [] and "recursive" in why["h"] and "elsewhere" in why["h2"]
+
+
+def test_gusty_directory_is_read_as_data_without_importing_gusty(tmp_path):
+    marker = tmp_path / "ran.txt"
+    d = write(tmp_path, {"load.py": f'''
+        # airflow dag built by gusty
+        import os
+        import gusty
+        open({str(marker)!r}, "w").write("executed")
+        dag = gusty.create_dag(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gdag"), tags=["g"])
+    '''})
+    g = d / "gdag"
+    g.mkdir()
+    (g / "METADATA.yml").write_text("description: from gusty\nschedule_interval: '@daily'\ncatchup: false\ndefault_args:\n  owner: me\n  start_date: 2024-01-01\n  retries: 2\ntags: [m]\n")
+    (g / "first.yml").write_text("operator: airflow.operators.bash.BashOperator\nbash_command: echo 1\n")
+    (g / "second.yml").write_text("operator: airflow.operators.bash.BashOperator\nbash_command: echo 2\ndependencies: [first]\nretries: 5\n")
+    (g / "wait.yml").write_text("operator: airflow.sensors.filesystem.FileSensor\nfilepath: /x\npoke_interval: 30\nmode: reschedule\n")
+    ir = S.extract([d], 2)
+    assert not marker.exists() and ir["needs_execution"] == [], ir["needs_execution"]
+    dag = ir["dags"][0]
+    t = {x["task_id"]: x for x in dag["tasks"]}
+    assert dag["dag_id"] == "gdag" and dag["tags"] == ["g", "m"] and dag["timetable"]["cron"] == "0 0 * * *" and dag["catchup"] is False and dag["description"] == "from gusty"
+    assert set(t) == {"first", "second", "wait", "latest_only"} and t["second"]["upstream"] == ["first"] and t["first"]["upstream"] == ["latest_only"] and t["wait"]["upstream"] == ["latest_only"]
+    assert t["first"]["retries"] == 2 and t["second"]["retries"] == 5 and t["wait"]["sensor"]["poke_interval"] == 30.0 and t["wait"]["sensor"]["mode"] == "reschedule"
+    assert dag["static"]["status"] == "partial" and any("gusty itself was not run" in n for n in dag["static"]["notes"])
+
+
+def test_gusty_layouts_the_reader_does_not_recognise_are_needs_execution(tmp_path):
+    d = write(tmp_path, {"a.py": '''
+        # airflow
+        import os
+        import gusty
+        gusty.create_dag(os.environ["GUSTY_DIR"])
+        for n in ["x", "y"]:
+            gusty.create_dag(os.path.join(os.path.dirname(__file__), n))
+    ''', "b.py": '''
+        # airflow
+        import os
+        import gusty
+        gusty.create_dag(os.path.join(os.path.dirname(__file__), "withgroup"))
+        gusty.create_dag(os.path.join(os.path.dirname(__file__), "withsql"), latest_only=False)
+    '''})
+    (d / "withgroup" / "sub").mkdir(parents=True)
+    (d / "withgroup" / "t.yml").write_text("operator: airflow.operators.bash.BashOperator\nbash_command: x\n")
+    (d / "withsql").mkdir()
+    (d / "withsql" / "q.sql").write_text("select 1")
+    ir = S.extract([d], 2)
+    reasons = " | ".join(r for n in ir["needs_execution"] for r in n["reasons"])
+    assert ir["dags"] == [] and "environment variable" in reasons and "inside a loop" in reasons and "task group folder sub/" in reasons and "task file q.sql" in reasons
