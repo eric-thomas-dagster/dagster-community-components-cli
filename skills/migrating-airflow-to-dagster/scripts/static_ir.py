@@ -34,15 +34,18 @@ BASE_PARAMS = {
     "execution_timeout", "on_execute_callback", "on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback", "pre_execute", "post_execute", "trigger_rule", "resources",
     "run_as_user", "task_concurrency", "map_index_template", "max_active_tis_per_dag", "max_active_tis_per_dagrun", "executor", "executor_config", "do_xcom_push", "multiple_outputs", "inlets", "outlets",
     "task_group", "doc", "doc_md", "doc_json", "doc_yaml", "doc_rst", "task_display_name", "allow_nested_operators", "logger_name", "self", "args", "kwargs"}
+SENSOR_PARAMS = ("poke_interval", "timeout", "mode", "soft_fail", "exponential_backoff", "silent_fail", "never_fail")
+SENSOR_DEFAULTS = {"poke_interval": 60.0, "timeout": 604800.0, "mode": "poke", "soft_fail": False, "exponential_backoff": False, "silent_fail": False, "never_fail": False}      # BaseSensorOperator's
+CLOCK_SENSORS = ("TimeSensor", "TimeSensorAsync")                                               # their target is made from today's date in the DAG's time zone when the DAG is parsed
 CALLBACKS = ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback", "on_execute_callback")
 COSMETIC = {"doc", "doc_md", "doc_json", "doc_yaml", "doc_rst", "dag_display_name", "task_display_name", "owner_links", "email", "access_control", "max_active_tasks_per_dag"}
 PRESETS = {"@hourly": "0 * * * *", "@daily": "0 0 * * *", "@weekly": "0 0 * * 0", "@monthly": "0 0 1 * *", "@quarterly": "0 0 1 */3 *", "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *", "@midnight": "0 0 * * *"}
 DECORATORS = {"task": "_PythonDecoratedOperator", "task.python": "_PythonDecoratedOperator", "task.bash": "_BashDecoratedOperator", "task.branch": "_BranchPythonDecoratedOperator",
               "task.short_circuit": "_ShortCircuitDecoratedOperator", "task.virtualenv": "_PythonVirtualenvDecoratedOperator", "task.external_python": "_PythonExternalDecoratedOperator",
-              "task.kubernetes": "_KubernetesDecoratedOperator"}
+              "task.kubernetes": "_KubernetesDecoratedOperator", "task.sensor": "DecoratedSensorOperator"}
 DECORATOR_MODULES = {"_PythonDecoratedOperator": "airflow.decorators.python", "_BashDecoratedOperator": "airflow.decorators.bash", "_BranchPythonDecoratedOperator": "airflow.decorators.branch_python",
                      "_ShortCircuitDecoratedOperator": "airflow.decorators.short_circuit", "_PythonVirtualenvDecoratedOperator": "airflow.decorators.python_virtualenv",
-                     "_PythonExternalDecoratedOperator": "airflow.decorators.external_python", "_KubernetesDecoratedOperator": "airflow.providers.cncf.kubernetes.decorators.kubernetes"}
+                     "_PythonExternalDecoratedOperator": "airflow.decorators.external_python", "_KubernetesDecoratedOperator": "airflow.providers.cncf.kubernetes.decorators.kubernetes", "DecoratedSensorOperator": "airflow.decorators.sensor"}
 TEMPLATE_EXTS = (".sql", ".sh", ".bash")
 EXPAND = True                                                                                   # bounded static expansion (loops, comprehensions, factories, dag-factory YAML); False reads only what is written once
 MAX_EXPANSION = 500                                                                              # loop iterations / comprehension items per DAG: past this, execute instead
@@ -246,6 +249,8 @@ class Task:
         self.unresolved: dict[str, str] = {}
         self.notes: list[str] = []
         self.line = 0
+        self.sensor_kw: dict[str, Any] = {}                   # a sensor's polling settings as written (poke_interval, timeout, mode, ...)
+        self.is_sensor = False
 
 
 class DagBuild:
@@ -359,15 +364,15 @@ class FileReader:
 
     # -- DAG discovery
     def find_dags(self) -> None:
+        for name, mod in self.imports.items():
+            if mod.lstrip(".").split(".")[0] == "cosmos" and mod.rsplit(".", 1)[-1] in ("DbtDag", "DbtTaskGroup"):
+                self.file_reasons.append(f"Cosmos {mod.rsplit('.', 1)[-1]}: the tasks are rendered from a dbt project (manifest or `dbt ls`) when the file is parsed")
+                return
         for mod in self.imports.values():
             if mod.lstrip(".").startswith(FACTORY_MODULES) or ".dagfactory" in mod or ".gusty" in mod:
                 if ("dagfactory" in mod or "dag_factory" in mod) and EXPAND:
                     self._dagfactory_yaml()
                 else:
-        for name, mod in self.imports.items():
-            if mod.lstrip(".").split(".")[0] == "cosmos" and mod.rsplit(".", 1)[-1] in ("DbtDag", "DbtTaskGroup"):
-                self.file_reasons.append(f"Cosmos {mod.rsplit('.', 1)[-1]}: the tasks are rendered from a dbt project (manifest or `dbt ls`) when the file is parsed")
-                return
                     self.file_reasons.append(f"imports {mod.split('.')[0]}: its DAGs are generated from YAML when the file runs, in a layout this reader does not parse")
                 return
         uses_globals = any(isinstance(n, ast.Call) and dotted(n.func) == "globals" for n in ast.walk(self.tree))
@@ -639,6 +644,12 @@ class FileReader:
             if t.ttype in ("PythonOperator", "PythonVirtualenvOperator") and t.callable is None and "python_callable" not in t.unresolved:
                 t.unresolved["python_callable"] = "no callable"
 
+    def _is_asset_deco(self, n: ast.AST) -> bool:
+        d = dotted(n.func if isinstance(n, ast.Call) else n) or ""
+        head = d.split(".")[0]
+        full = self.imports.get(head, head) + d[len(head):]
+        return full.startswith("airflow") and (full.rsplit(".", 1)[-1] == "asset" or ".asset." in full + ".")
+
     def _is_dag_ctor(self, n: ast.AST) -> bool:
         f = n.func if isinstance(n, ast.Call) else n
         d = dotted(f) or ""
@@ -646,12 +657,6 @@ class FileReader:
         if full.endswith(("airflow.DAG", "airflow.models.DAG", "airflow.models.dag.DAG", "airflow.sdk.DAG", "airflow.decorators.dag", "airflow.sdk.dag", "airflow.models.dag.dag")) or (d == "DAG" and "DAG" in self.imports):
             return True
         return full.startswith("airflow.") and full.rsplit(".", 1)[-1] in ("DAG", "dag") and full.count(".") >= 2        # a compat re-export, e.g. airflow.providers.common.compat.sdk.dag
-    def _is_asset_deco(self, n: ast.AST) -> bool:
-        d = dotted(n.func if isinstance(n, ast.Call) else n) or ""
-        head = d.split(".")[0]
-        full = self.imports.get(head, head) + d[len(head):]
-        return full.startswith("airflow") and (full.rsplit(".", 1)[-1] == "asset" or ".asset." in full + ".")
-
 
     def _dag_kwargs(self, call: ast.Call, d: DagBuild, scope_env: dict[str, Any]) -> None:
         res = Resolver(scope_env, self.imports)
@@ -1115,8 +1120,9 @@ class FileReader:
             cls, full = "EmptyOperator", "airflow.operators.empty.EmptyOperator"
         if "dag" in kw and isinstance(kw["dag"], ast.Name) and dag_var and kw["dag"].id != dag_var:
             return None                                        # belongs to another DAG of this file: read there
-        if cls.endswith("Sensor") or "Sensor" in cls:
-            raise NeedsExecution(f"sensor {cls}: poke settings are resolved at run time")
+        is_sensor = "Sensor" in cls
+        if cls in CLOCK_SENSORS:
+            raise NeedsExecution(f"sensor {cls}: its target time is combined with the DAG's time zone and today's date when the DAG is parsed")
         if "outlets" in kw or "inlets" in kw:
             raise NeedsExecution("task with inlets/outlets (assets)")
         tid_v = res.value(kw["task_id"])
@@ -1127,6 +1133,7 @@ class FileReader:
         t = Task(tid, cls, mod or "")
         t.group, t.line = group, n.lineno
         t.module = mod or ""
+        t.is_sensor = is_sensor
         d.tasks[tid] = t
         if group:
             d.groups[group]["tasks"].append(tid)
@@ -1165,6 +1172,8 @@ class FileReader:
                 t.op_args = val if isinstance(val, list) else [val]
             elif k == "op_kwargs":
                 t.op_kwargs = val if isinstance(val, dict) else {}
+            elif is_sensor and k in SENSOR_PARAMS:
+                t.sensor_kw[k] = val
             elif k in BASE_PARAMS:
                 t.kwargs[k] = val
             else:
@@ -1213,7 +1222,11 @@ class FileReader:
             except Unresolved as e:
                 t.unresolved[k] = str(e)
                 continue
+            if ttype == "DecoratedSensorOperator" and k in SENSOR_PARAMS:
+                t.sensor_kw[k] = val
+                continue
             (t.kwargs if k in BASE_PARAMS else t.args)[k] = val
+        t.is_sensor = ttype == "DecoratedSensorOperator"
         for a in call.args:
             t.op_args.append(self._call_arg(d, a, group, t, res))
         for k in call.keywords:
@@ -1306,6 +1319,11 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
             down[u].add(t.tid)
     for t in d.tasks.values():
         eff = {**{k: v for k, v in da.items() if k in BASE_PARAMS and k != "start_date"}, **t.kwargs}
+        sensor_ir = None
+        if t.is_sensor:                                                    # a sensor's settings: the operator's, else default_args', else the base class default
+            st = {**SENSOR_DEFAULTS, **{k: v for k, v in da.items() if k in SENSOR_PARAMS}, **t.sensor_kw}
+            sensor_ir = {"poke_interval": secs(st["poke_interval"]), "timeout": secs(st["timeout"]), "mode": str(st["mode"]), "soft_fail": bool(st["soft_fail"]), "exponential_backoff": bool(st["exponential_backoff"]),
+                         "silent_fail": bool(st["silent_fail"]), "never_fail": bool(st["never_fail"])}
         rd_s = secs(eff.get("retry_delay"))
         cbs = [a for a in CALLBACKS if eff.get(a)]
         cb_fns: dict[str, Any] = {}
@@ -1337,7 +1355,7 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
         tir: dict[str, Any] = {
             "task_id": t.tid, "type": t.ttype, "module": t.module, "group": t.group, "upstream": sorted(t.upstream), "downstream": sorted(down[t.tid]),
             "retries": int(eff.get("retries", 0) if not isinstance(eff.get("retries"), dict) else 0), "retry_delay_s": rd_s if rd_s is not None else (300.0 if major == 2 else 300.0),
-            "pool": eff.get("pool") if eff.get("pool") not in (None, "default_pool") else None, "do_xcom_push": bool(eff.get("do_xcom_push", True)), "sensor": None, "operator_class": None,
+            "pool": eff.get("pool") if eff.get("pool") not in (None, "default_pool") else None, "do_xcom_push": bool(eff.get("do_xcom_push", True)), "sensor": sensor_ir, "operator_class": None,
             "trigger_rule": str(eff.get("trigger_rule", "all_success")), "owner": eff.get("owner", "airflow"), "queue": eff.get("queue") if eff.get("queue") not in (None, "default") else None,
             "execution_timeout_s": secs(eff.get("execution_timeout")), "expand": None, "is_mapped": False, "loop": None, "cosmos": None, "is_setup": False, "is_teardown": False,
             "on_failure_fail_dagrun": False, "short_circuit_hard": True, "depends_on_past": bool(eff.get("depends_on_past", False)), "wait_for_downstream": bool(eff.get("wait_for_downstream", False)),

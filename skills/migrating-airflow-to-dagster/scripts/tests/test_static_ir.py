@@ -156,7 +156,7 @@ def test_dag_factory_yaml_is_parsed_not_imported(tmp_path):
 
 
 @pytest.mark.parametrize("src, why", [
-    ("from airflow.sensors.filesystem import FileSensor\nwith DAG('s', schedule=None) as dag:\n    FileSensor(task_id='w', filepath='/x')\n", "sensor"),
+    ("from airflow.sensors.time_sensor import TimeSensor\nwith DAG('s', schedule=None) as dag:\n    TimeSensor(task_id='w', target_time=None)\n", "sensor"),
     ("with DAG('m', schedule=None) as dag:\n    BashOperator.partial(task_id='p', bash_command='x').expand(env=[{}])\n", "mapping"),
     ("import random\nwith DAG('r', schedule=None) as dag:\n    for i in range(random.randint(1, 3)):\n        BashOperator(task_id=f't{i}', bash_command='x')\n", "literal"),
     ("from airflow.models import Variable\nwith DAG('v', schedule=None) as dag:\n    BashOperator(task_id='t', bash_command=Variable.get('cmd'))\n", "runtime lookup"),
@@ -172,7 +172,7 @@ def test_what_cannot_be_read_is_named_never_guessed(tmp_path, src, why):
 
 def test_convert_ir_reports_needs_execution_items_and_converts_the_rest(tmp_path):
     pytest.importorskip("dagster")
-    d = write(tmp_path, {"ok.py": LIT, "bad.py": "from airflow import DAG\nfrom airflow.sensors.filesystem import FileSensor\nwith DAG('sens', schedule=None) as dag:\n    FileSensor(task_id='w', filepath='/x')\n"})
+    d = write(tmp_path, {"ok.py": LIT, "bad.py": "from airflow import DAG\nfrom airflow.sensors.filesystem import FileSensor\nwith DAG('sens', schedule=None) as dag:\n    FileSensor(task_id='w', filepath='/x', poke_interval=get_interval())\n"})
     ir = S.extract([d], 2)
     (tmp_path / "ir.json").write_text(json.dumps(ir))
     out = tmp_path / "out" / "src" / "pkg" / "defs"
@@ -269,3 +269,50 @@ def test_files_that_build_dags_in_ways_the_reader_does_not_follow_are_never_sile
     why = {n["file"]: n["reasons"][0] for n in ir["needs_execution"]}
     assert "Cosmos DbtDag" in why["cosmos_dag.py"] and "@asset only_asset" in why["asset_only.py"]      # the second file never says "dag"
 
+
+def test_sensors_are_read_with_their_poll_settings(tmp_path):
+    ir = extract(tmp_path, {"s.py": '''
+        from datetime import datetime, timedelta
+        from airflow import DAG
+        from airflow.decorators import task
+        from airflow.sensors.filesystem import FileSensor
+        from airflow.sensors.python import PythonSensor
+        from airflow.sensors.time_delta import TimeDeltaSensor
+
+        def ready():
+            return True
+
+        with DAG("sens", start_date=datetime(2024, 1, 1), schedule=None, default_args={"timeout": 900}) as dag:
+            f = FileSensor(task_id="wait_file", filepath="/data/in.csv", poke_interval=30, mode="reschedule", timeout=60 * 10, soft_fail=True)
+            p = PythonSensor(task_id="wait_py", python_callable=ready)
+            d = TimeDeltaSensor(task_id="wait_delta", delta=timedelta(minutes=5), poke_interval=timedelta(seconds=5))
+
+            @task.sensor(poke_interval=15, timeout=120, mode="reschedule")
+            def dec():
+                return True
+
+            f >> p >> d >> dec()
+    '''})
+    assert ir["needs_execution"] == [], ir["needs_execution"]
+    t = {x["task_id"]: x for x in ir["dags"][0]["tasks"]}
+    assert t["wait_file"]["sensor"] == {"poke_interval": 30.0, "timeout": 600.0, "mode": "reschedule", "soft_fail": True, "exponential_backoff": False, "silent_fail": False, "never_fail": False}
+    assert t["wait_file"]["args"] == {"filepath": "/data/in.csv"}                     # the polling settings are not operator arguments
+    assert t["wait_py"]["sensor"]["timeout"] == 900.0 and t["wait_py"]["sensor"]["poke_interval"] == 60.0 and t["wait_py"]["callable"]["name"] == "ready"          # default_args reach sensors
+    assert t["wait_delta"]["sensor"]["poke_interval"] == 5.0 and t["wait_delta"]["args"]["delta"] == {"seconds": 300.0}
+    assert t["dec"]["type"] == "DecoratedSensorOperator" and t["dec"]["sensor"]["mode"] == "reschedule" and t["dec"]["upstream"] == ["wait_delta"]
+    assert t["wait_file"]["upstream"] == [] and t["wait_py"]["upstream"] == ["wait_file"]
+
+
+def test_an_undecidable_sensor_is_still_needs_execution_with_a_reason(tmp_path):
+    ir = extract(tmp_path, {"s.py": '''
+        from airflow import DAG
+        from airflow.sensors.filesystem import FileSensor
+        from airflow.sensors.time_sensor import TimeSensor
+        from airflow.models import Variable
+        with DAG("a", schedule=None) as dag:
+            FileSensor(task_id="w", filepath="/x", poke_interval=Variable.get("p"))
+        with DAG("b", schedule=None) as dag2:
+            TimeSensor(task_id="t", target_time=None)
+    '''})
+    why = {n["dag_id"]: n["reasons"][0] for n in ir["needs_execution"]}
+    assert ir["dags"] == [] and "poke_interval" in why["a"] and "TimeSensor" in why["b"]
