@@ -584,7 +584,26 @@ HEAD (56ca910, extracted to a pinned folder) vs the new converter on 69 training
 | `filter` header, partition-filtered header, wildcard / include / exclude `for each`, `variables:` block | silent pass beside plain blocks | unchanged (silent pass) | shell (still open) |
 | `attributes:` (a severity) | not matched | a failed check is reported with WARN severity and the run succeeds, soda exits 2 | shell |
 
-The `sql_url_resource` change (DDL gives `None`, `%(x)s` binds) did NOT let the converter move the BaseSQLOperator / `DbApiHook.run` shim onto the resource's `run`: `run` returns dicts and has no `handler`, while the shim must hand the DBAPI cursor to a user handler and return tuples (`test_sql_url_resource_0_10_209_returns_none_...` pins this). The shim stays; the two original reasons are gone and its docstring says which reason remains.
+The `sql_url_resource` change (DDL gives `None`, `%(x)s` binds) did NOT let the converter move the BaseSQLOperator / `DbApiHook.run` shim onto the resource's `run` in 0.10.209 (no `handler`); 0.10.210 added `handler=` and the shim moved (Pass 19).
+
+
+## Pass 19: registry 0.10.209 -> 0.10.210, filter-scoped soda blocks and the SQL hook move to the resource
+
+`registry_map.VERIFIED_IN` is `0.10.210`; the `RUN` stamps, the requirement string, the docs and the tests say 0.10.210 (variable names `EVAL_REGISTRY_207` and friends are kept and now point at the 0.10.210 install, `p17/runsuite210.sh`, a `reg210dir` symlink folder and `venvs/reg210`). The whole suite was re-run on it. Field diff 209 to 210 of every exported class (run): no removed field in a component this converter emits; `SqlAssetComponent.connection_env` became `connection_env_var` with the old key as an alias (the Airflow converter does not emit it); commit `891ca7e1a` (checkpoint receipt to artifact) touches nothing here (grep).
+
+**Probed first, by running every open gap** (soda-core 3.5.6 on DuckDB, SQLite; nothing live): `component-wishlist-open.md`. Then:
+
+| Input | 0.10.209 | 0.10.210 (run, same CLI exit codes) | Converter now |
+|---|---|---|---|
+| `filter <ds> [n]:` + `checks for <ds> [n]:` beside plain blocks, failing | silent pass (soda exit 2, run succeeded) | the run FAILS: new catch-all check `_unenumerated_soda_results` `[False]`, `orders__row_count` `[True]` | component (filter must be in the same file) |
+| the same, passing | pass | pass, catch-all `[True]` | component |
+| wildcard / include / exclude `for each dataset`, pass or fail | aggregate check (right outcome) | unchanged (aggregate check) | component |
+| `checks for <ds> [daily]:` with no filter defined (soda exit 3) | run succeeds | run succeeds (catch-all passes) | shell (still open) |
+| `warn:` inside a filter-scoped or wildcard block, with or without `severity_override: ERROR` | run succeeds | run succeeds (catch-all `[False, WARN]`) | shell (new open row) |
+| filter-scoped and wildcard blocks in one scan | not run | not verified | shell |
+| plain scans | per-check results only | per-check results plus an always-present catch-all check `[True]` | component (test harness reports the catch-all separately) |
+
+`soda_shell.py` also stopped treating those files as a refusal reason; the catch-all adds one passing check to every `soda_check` the converter writes (a difference to say: one extra check in the UI). `sql_url_resource.run` takes `handler=` now (cursor in, your result out): the BaseSQLOperator / `DbApiHook.run` shim (`_SqlHook.run`) is the resource's `run(sql_list, handler=wrapper, return_last=False)` with a wrapper that keeps `descriptions`, one commit at the end. One case keeps the cursor loop: `autocommit=True` with several statements (DbApiHook commits after each statement, the resource once at the end). Not run: Postgres or MySQL (SQLite only).
 
 
 ## Field report (outside test on nine DAGs we do not have)

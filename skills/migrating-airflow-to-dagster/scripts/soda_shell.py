@@ -1,4 +1,4 @@
-"""Parse a simple `soda scan ...` shell command line into the fields of the registry `soda_check` component (`SodaCheckComponent`, 0.10.209), and decide from the checks files whether the component reports
+"""Parse a simple `soda scan ...` shell command line into the fields of the registry `soda_check` component (`SodaCheckComponent`, 0.10.210), and decide from the checks files whether the component reports
 the scan the way the command did.
 
     parse(command, cwd)           ->  SodaCall    the line is one `soda scan` (optionally after `cd <dir> &&`) the component can run
@@ -13,12 +13,16 @@ Not parsed (the shell command stays): a pipe, `;`, `||`, `&`, a redirection, a s
 itself, a missing `-c` (the default is `~/.soda/configuration.yml` of whoever runs it), more than one `-c`, `-s` (scan definition), `-t` (data timestamp), `-srf` (results file), `-T` (check templates), a relative
 path with no directory the command names (Airflow runs a command in a temporary directory), `~`, a repeated `-d`, and a `-v` without `=`.
 
-The checks files are read because the component enumerates the checks from them and reports ONLY the checks it enumerated (verified by run on 0.10.209: a block it does not enumerate, such as a
-`filter` header or a partition-filtered `checks for orders [daily]:` header beside a plain block, runs in the scan and is silently not reported). Since 0.10.209 the component matches each result to its check by
+The checks files are read because the component enumerates the checks from them and reports the checks it enumerated (0.10.209: a block it did not enumerate, such as a `filter` header or a
+partition-filtered `checks for orders [daily]:` header beside a plain block, ran in the scan and was silently not reported). Since 0.10.209 the component matches each result to its check by
 file, line and table, so a `warn:` / `fail:` threshold, a `schema:` check, a `failed rows:` check, the same check text twice, a nested directory (it expands recursively like `soda scan`) and a
-`for each dataset T:` block with a literal `datasets:` list are all reported with their real outcome, and the converter no longer refuses them. The shell command still stays when a file cannot be found, does not parse,
-has a top-level block that is not a plain `checks for <dataset>:` or such a `for each dataset` block, has a check type that was not verified with the component, or an attribute other than `name`, `warn`, `fail`
-(and `fail query` / `fail condition` on `failed rows`): `attributes:` (a severity there makes a failed check a warning, which the shell command's exit code 2 would not).
+`for each dataset T:` block with a literal `datasets:` list are all reported with their real outcome. Since 0.10.210 anything it cannot enumerate is reported by a catch-all check
+(`_unenumerated_soda_results`, fails with the scan's outcome and names the blocks in its metadata), so a `filter <dataset> [name]:` block with its `checks for <dataset> [name]:` block beside plain
+blocks is no longer a silent pass (verified by run, soda exit 2 and component run failed), and a wildcard or include/exclude `for each dataset` is reported by the aggregate check with the scan's
+outcome (no per-check detail). The converter writes the component for those, and the shell command still stays when a file cannot be found, does not parse, has a top-level block that is not one of
+those, has a check type that was not verified with the component, an attribute other than `name`, `warn`, `fail` (and `fail query` / `fail condition` on `failed rows`): `attributes:` (a severity
+there makes a failed check a warning, which the shell command's exit code 2 would not), a `checks for <dataset> [name]:` whose filter is not defined in the same file (soda exit 3, reported as a pass
+by the component), a `warn:` threshold in a scan that has a filter-scoped or wildcard block, or both kinds of block in one scan.
 
 A `warn:` outcome exits 1 in `soda scan`, which fails a BashOperator task; the component reports it as a WARN-severity check that does not fail the run, so a file with a `warn:` threshold gets
 `severity_override: ERROR` (a warning then fails the blocking check, as exit code 1 failed the task).
@@ -43,9 +47,12 @@ UNSUPPORTED_FLAGS = {"-s": "`-s` (scan definition name, used with Soda Cloud)", 
 VERIFIED_METRICS = ("row_count", "missing_count", "missing_percent", "duplicate_count", "duplicate_percent", "avg", "min", "max", "sum")
 _METRIC = re.compile(r"^(" + "|".join(VERIFIED_METRICS) + r")\b")
 _HEADER = re.compile(r"^checks\s+for\s+(\S+)\s*$", re.IGNORECASE)             # the component's own pattern (a `checks for orders [daily]:` filter, or `for each`, is not enumerated)
-SODA_OPEN_GAP = ("a `filter` header, a partition-filtered `checks for <dataset> [filter]:` header or a wildcard `for each dataset` block beside other checks runs in the scan and is not reported by the registry `soda_check` of 0.10.209, "
-                 "so a failing check there would be a silent pass (open: reference/component-wishlist-open.md)")
+SODA_OPEN_GAP = ("a `checks for <dataset> [name]:` header whose `filter <dataset> [name]:` is not defined in the same file is a soda error (exit 3) that the registry `soda_check` of 0.10.210 reports as a PASS, "
+                 "and a `warn:` threshold inside a filter-scoped or wildcard block is reported as a passing run whatever `severity_override` says (open: reference/component-wishlist-open.md)")
 FOR_EACH = re.compile(r"^for\s+each\s+dataset\s+\S+\s*$", re.IGNORECASE)
+FILTER_HEADER = re.compile(r"^filter\s+(\S+)\s+\[([^\]\s]+)\]\s*$", re.IGNORECASE)                  # `filter orders [big]:` (the body is a `where:`)
+SCOPED_HEADER = re.compile(r"^checks\s+for\s+(\S+)\s+\[([^\]\s]+)\]\s*$", re.IGNORECASE)             # `checks for orders [big]:` (a filter or partition name)
+WILDCARD = re.compile(r"[%*]|^\s*(include|exclude)\b")
 CHECK_ATTRS = {"name", "warn", "fail"}
 FAILED_ROWS_ATTRS = CHECK_ATTRS | {"fail query", "fail condition"}
 
@@ -63,6 +70,8 @@ class SodaCall:
     working_directory: str | None = None             # absolute: `cd <dir> &&` or the operator's cwd
     verbose: bool = False                            # `-V`: only changes the console log, so it is dropped
     warns: bool = False                              # set by inspect_checks: a check has a `warn:` threshold (exit code 1 fails a BashOperator; the component's WARN does not)
+    scoped: bool = False                             # set by inspect_checks: a `filter` header / filter-scoped `checks for <dataset> [filter]:` block (reported by the component's catch-all check, 0.10.210)
+    wild: bool = False                               # set by inspect_checks: a wildcard or include/exclude `for each dataset` block (reported by the component's aggregate check)
 
 
 def parse(command: str, cwd: str | None = None) -> SodaCall | None:
@@ -201,7 +210,7 @@ def _check_problem(check: str) -> str | None:
     return f"the check `{c[:60]}` is not of a type verified with the component (schema, failed rows, {', '.join(VERIFIED_METRICS)})"
 
 
-def _check_items(f: Path, header: str, items: Any, call: SodaCall) -> str | None:
+def _check_items(f: Path, header: str, items: Any, call: SodaCall, scoped: bool = False) -> str | None:
     if not isinstance(items, list) or not items:
         return f"{f.name}: the block `{header}` has no list of checks"
     for item in items:
@@ -218,7 +227,10 @@ def _check_items(f: Path, header: str, items: Any, call: SodaCall) -> str | None
                 else:
                     if "warn" in attrs:
                         call.warns = True
-                    if "name" in attrs and not isinstance(attrs["name"], str):
+                        if scoped:
+                            bad = (f"the check `{check[:50]}` has a `warn:` threshold inside a filter-scoped or wildcard block: the component reports its outcome as a passing run even with "
+                                   "`severity_override: ERROR` (verified on 0.10.210), where `soda scan` exits 1")
+                    if bad is None and "name" in attrs and not isinstance(attrs["name"], str):
                         bad = f"the check `{check[:50]}` has a `name:` that is not text"
         else:
             bad = "a check is not a text or a single check with attributes"
@@ -235,18 +247,37 @@ def _file_problem(f: Path, call: SodaCall) -> str | None:
         return f"{f.name} does not read as YAML ({str(e).splitlines()[0][:80]})"
     if not isinstance(data, dict) or not data:
         return f"{f.name} is empty or not a mapping of `checks for <dataset>:` blocks"
+    headers = [h.strip() if isinstance(h, str) else "" for h in data]
+    filters = {(m.group(1), m.group(2)) for m in map(FILTER_HEADER.match, headers) if m}
     for header, body in data.items():
         h = header.strip() if isinstance(header, str) else ""
         if _HEADER.match(h):
             bad = _check_items(f, header, body, call)
+        elif FILTER_HEADER.match(h):
+            m = FILTER_HEADER.match(h)
+            if not isinstance(body, dict) or set(body) != {"where"} or not isinstance(body["where"], str):
+                return f"{f.name}: the block `{header}` is not a filter with a single `where:` condition"
+            if not any(SCOPED_HEADER.match(x) and SCOPED_HEADER.match(x).groups() == m.groups() for x in headers):
+                return f"{f.name}: the filter `{header}` is defined but no `checks for {m.group(1)} [{m.group(2)}]:` block uses it"
+            call.scoped = True
+            continue
+        elif SCOPED_HEADER.match(h):
+            m = SCOPED_HEADER.match(h)
+            if m.groups() not in filters:
+                return (f"{f.name}: the block `{header}` names a filter that is not defined in the same file (`filter {m.group(1)} [{m.group(2)}]:`); soda stops with an error (exit 3) "
+                        "that the component reports as a passing run (verified on 0.10.210)")
+            call.scoped = True
+            bad = _check_items(f, header, body, call, scoped=True)
         elif FOR_EACH.match(h):
             ds = body.get("datasets") if isinstance(body, dict) else None
-            if not isinstance(ds, list) or not ds or any(not isinstance(d, str) or re.search(r"[%*]|^\s*(include|exclude)\b", d) for d in ds) or set(body) - {"datasets", "checks"}:
-                return f"{f.name}: the block `{header}` is not a `for each dataset` over a literal `datasets:` list (a wildcard, include/exclude or another key is not enumerated by the component)"
-            bad = _check_items(f, header, body.get("checks"), call)
+            if not isinstance(ds, list) or not ds or any(not isinstance(d, str) for d in ds) or set(body) - {"datasets", "checks"}:
+                return f"{f.name}: the block `{header}` is not a `for each dataset` over a `datasets:` list of names or patterns with a `checks:` list"
+            wild = any(WILDCARD.search(d) for d in ds)
+            call.wild = call.wild or wild
+            bad = _check_items(f, header, body.get("checks"), call, scoped=wild)
         else:
-            return (f"{f.name} has the top-level block `{header}`, which is not a plain `checks for <dataset>:` or a `for each dataset` over literal datasets (the component enumerates only those; a filter, "
-                    "a partition-filtered header, `variables:` or an automated-monitoring block would run in the scan and not be reported)")
+            return (f"{f.name} has the top-level block `{header}`, which is not a `checks for <dataset>:` (plain or filter-scoped), a `filter <dataset> [name]:` or a `for each dataset` "
+                    "(the component enumerates or reports only those; `variables:` or an automated-monitoring block would run in the scan and not be reported)")
         if bad:
             return bad
     return None
@@ -255,7 +286,7 @@ def _file_problem(f: Path, call: SodaCall) -> str | None:
 def inspect_checks(call: SodaCall, roots: list[Path]) -> tuple[list[str], str | None]:
     """(the files read, None) when every file is one the component reports faithfully, else (the files read, the reason the shell command stays). Sets `call.warns` when a check has a `warn:` threshold."""
     read: list[str] = []
-    call.warns = False
+    call.warns = call.scoped = call.wild = False
     for p in call.paths:
         loc = locate(p, call.working_directory, roots)
         if loc is None:
@@ -272,4 +303,9 @@ def inspect_checks(call: SodaCall, roots: list[Path]) -> tuple[list[str], str | 
             bad = _file_problem(f, call)
             if bad:
                 return read, bad
+    if call.scoped and call.wild:
+        return read, "a filter-scoped block and a wildcard `for each dataset` block are in the same scan: that combination was not verified with the component (each alone was, on 0.10.210)"
+    if (call.scoped or call.wild) and call.warns:
+        return read, ("a `warn:` threshold is in a scan that also has a filter-scoped or wildcard block: the component's reporting of a warning there was not verified to fail the run the way "
+                      "`soda scan` (exit 1) fails a BashOperator (a `warn:` inside such a block is reported as a passing run on 0.10.210)")
     return read, None

@@ -1,6 +1,6 @@
 # Component coverage: what becomes a registry component, what stays Python
 
-Measured with `dagster-community-components` **0.10.209** (verified release; the constant is `VERIFIED_REGISTRY` in `convert.py`, generated projects pin `>= MIN_REGISTRY`, both 0.10.209), `--output components` (the default route). Field lists are `model_fields` read from the installed classes ("read"). "Run" means the generated project was loaded and executed on Dagster 1.13.32 in a venv with that release. Nothing was run against a live RunMyJobs tenant, SAP system, SMTP server or dbt Cloud account.
+Measured with `dagster-community-components` **0.10.210** (verified release; the constant is `VERIFIED_REGISTRY` in `convert.py`, generated projects pin `>= MIN_REGISTRY`, both 0.10.210), `--output components` (the default route). Field lists are `model_fields` read from the installed classes ("read"). "Run" means the generated project was loaded and executed on Dagster 1.13.32 in a venv with that release. Nothing was run against a live RunMyJobs tenant, SAP system, SMTP server or dbt Cloud account.
 
 ## What is measured, and on what
 
@@ -23,7 +23,7 @@ Before and after the 0.10.206 round: the 3 mail calls with a caller-supplied rec
 |---|---|---|---|---|
 | Process definition, OS (call) | 75 + 17 folded into task-chain assets | component: `ShellCommandAssetComponent` (plain registry type, `dry_run` from the environment) | `shell_command_asset`: `asset_name`, `command`, `env_vars`, `timeout_seconds`, `success_exit_codes`, `skip_on_exit_code`, `dry_run`, `run_window`, `pool`, `deps`, retry fields | `run_as` is not enforced (Dagster runs as the code-location user). Run on 0.10.206: dry run on (`RMJ_DRY_RUN=1`) logs, off runs the command |
 | Process definition, Python | included above (script file run by the shell component) | component | same | same |
-| Process definition, SQL (call) | 1 + 1 folded | component: `SqlAssetComponent` | `sql_asset`: `connection_env` or `resource_key`, `sql`, `sql_statements`, `parameters`, `pre_sql`, `dry_run`, `pool`, `timeout_seconds`, `run_window`, retry fields | none for the fixtures; a connection resource or `RMJ_CONN_<NAME>` URL must be set |
+| Process definition, SQL (call) | 1 + 1 folded | component: `SqlAssetComponent` | `sql_asset`: `connection_env_var` (0.10.210 name; `connection_env` is an alias) or `resource_key`, `sql`, `sql_statements`, `parameters`, `pre_sql`, `dry_run`, `pool`, `timeout_seconds`, `run_window`, retry fields | none for the fixtures; a connection resource or `RMJ_CONN_<NAME>` URL must be set |
 | Chain, linear, one call per step | 7 chains (18 steps) | component: `TaskChainAssetComponent` | `task_chain_asset`: `steps`, `run_window`, `dry_run`, `pool`, `timeout_seconds`, retry fields | Per-step retries and timeouts must agree (summed into one timeout); a step that calls a chain, waits for an event, takes a chain parameter or has a precondition stays one asset per call |
 | Chain, other (parallel calls, nested chains, events) | 9 chains | one asset per call (the calls above), a job per chain | none: the structure is deps between assets | n/a |
 | SAP_AbapRun, SAP_BW_ProcessChain | 8 | component: `SapJobTriggerAssetComponent` when the job name or process chain is in the export, else stub | `sap_job_trigger_asset`: `sap_rfc_resource_key`, `target_type`, `job_name`, `program_name`, `process_chain_id`, `success_statuses`, `failure_statuses`, `poll_interval_seconds`, `timeout_seconds`, `dry_run`, `run_window`, `pool`, retry fields | Never run against a live SAP system; the three `tests/test_sap_xbp.py` tests (fake XBP system) pass on 0.10.206. Python output has no form for it (stub) |
@@ -36,8 +36,14 @@ Before and after the 0.10.206 round: the 3 mail calls with a caller-supplied rec
 | Submit frame | 2 | component: `CronScheduleComponent` per element (time zone, `end_date`) | `cron_schedule`: `schedule_name`, `cron_expression`, `asset_keys`, `job_name`, `execution_timezone`, `default_status`, `end_date`, `cadence` | "Last day of month" and minute-level windows are not expressible (see below) |
 | Queue | 4 | pool on each asset | `pool` field on the components above | The limit is instance configuration, listed in the report |
 | Maximum Starts, restart handler | per call | retry fields on the component | `retry_policy_max_retries`, `retry_policy_delay_seconds`, `retry_policy_backoff` | Interpretation of Maximum Starts unconfirmed |
-| Time window, calendar | per call (hand-written in the model; the extractor does not resolve TimeWindow objects) | `run_window` (`HH:MM-HH:MM tz [days]`) plus `run_window_exclude_dates` (ISO dates), skip not fail (run on 0.10.206: excluded date skipped, other date ran, on a shell asset and a task chain) | `run_window`, `run_window_exclude_dates` on shell, SQL, SAP, email, task chain | A rule-based named calendar (month end, business days) is not expressible, and 0.10.207 rejects it at validation (it used to be accepted and exclude nothing): the loader accepts only explicit ISO dates and says so |
+| Time window, calendar | per call (hand-written in the model; the extractor does not resolve TimeWindow objects) | `run_window` (`HH:MM-HH:MM tz [days]`) plus `run_window_exclude_dates` (ISO dates), skip not fail (run on 0.10.206: excluded date skipped, other date ran, on a shell asset and a task chain) | `run_window`, `run_window_exclude_dates` on shell, SQL, SAP, email, task chain | The named rules `month_end`, `month_start`, `first_business_day`, `last_business_day`, `weekend` are accepted since 0.10.210 (0.10.207 and 0.10.209 rejected them at validation, 0.10.206 accepted and ignored them); other names (a holiday calendar) still are not: the loader accepts ISO dates and those five rules and says so |
 | File event, raised event | 3 | sensor for files; raised events not built | `filesystem_monitor_sensor` (stability, minimum age and size; read earlier, not re-read here: its id is not in the 0.10.200 manifest under that name) and `event_automation` (`name`, `when`, `then`, `default_status`) | Raised events and status handlers need real export samples for the XML shapes |
+
+## What the 0.10.210 round changed
+
+1. **Named calendar rules: closed for five rules, adopted.** `run_window_exclude_dates` accepts `last_business_day`, `first_business_day`, `month_end`, `month_start` and `weekend` (RUN on fixed dates in the five components that carry `run_window`); the loader and the model pass them through. A holiday calendar by name, a single weekday and nested time windows are still written out as ISO dates.
+2. **`connection_env` renamed `connection_env_var`** on `sql_asset` and the task-chain sql step (alias kept; RUN). The converter writes the new name and the cutover scan reads both.
+3. Fixtures: no emission change except the key rename; the converter's own tests (90 tests, one of them new) were run on 0.10.210.
 
 ## What the 0.10.209 round changed
 
@@ -62,5 +68,5 @@ Before and after the 0.10.206 round: the 3 mail calls with a caller-supplied rec
 
 ## Asks that came out of this (per component, also in `component-wishlist-open.md`)
 
-- A rule-based calendar for `run_window`, if real exports need it (open since earlier rounds; the components now fail loudly instead of ignoring it).
+- A holiday calendar (by name) for `run_window_exclude_dates`, if real exports need it (the five recurring rules are accepted since 0.10.210; anything else fails loudly instead of being ignored).
 - Smaller note from the dbt adoption (see `component-wishlist-open.md`): `dbt_cloud_trigger_job` has no description, tags or `run_window`. (`dbt_cloud_resource` has a host field since 0.10.209.)

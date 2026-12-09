@@ -36,7 +36,7 @@ class ProcessDef:
     extraction_notes: list[str] = field(default_factory=list)  # attributes seen by an extractor but not converted
     success_exit_codes: list[int] = field(default_factory=list)  # extra exit codes counted as success (RunMyJobs return-code mapping to Completed)
     run_window: str = ""           # "HH:MM-HH:MM tz [day,day]": outside it the run is skipped, not failed (a RunMyJobs time window)
-    run_window_exclude_dates: list[str] = field(default_factory=list)   # ISO dates (YYYY-MM-DD) on which the window is closed (holidays, blackout days); needs run_window
+    run_window_exclude_dates: list[str] = field(default_factory=list)   # ISO dates (YYYY-MM-DD) or a named rule (last_business_day, first_business_day, month_end, month_start, weekend) on which the window is closed; needs run_window
 
 
 @dataclass
@@ -114,6 +114,7 @@ class Model:
     unparsed: dict[str, list[str]] = field(default_factory=dict)  # object types present in the export that no extractor reads: type -> object names (each becomes a manifest unit)
 
 
+NAMED_EXCLUDE_RULES = frozenset({"last_business_day", "first_business_day", "month_end", "month_start", "weekend"})   # the registry components' recurring rules (0.10.210)
 RUN_WINDOW_RE = r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}( [A-Za-z_]+/[A-Za-z_]+| UTC)?( (mon|tue|wed|thu|fri|sat|sun)(,(mon|tue|wed|thu|fri|sat|sun))*)?$"
 
 

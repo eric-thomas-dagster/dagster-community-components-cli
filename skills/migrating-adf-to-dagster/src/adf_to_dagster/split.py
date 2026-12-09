@@ -362,9 +362,6 @@ def _sproc(f: Factory, a: Activity, shared: dict) -> Comp:
         if "{partition_key}" in str(val) or "{run_id}" in str(val):
             raise NotEligible(f"parameter {k!r} contains a placeholder the component substitutes")
         params[k] = _sproc_value(val, typ)
-        if isinstance(params[k], str) and _coerces(params[k]):
-            raise NotEligible(f"parameter {k!r} is text that reads as a number or boolean ({params[k]!r}): the component's `params` pass through the YAML resolver, which would turn it into one "
-                              "(run on 0.10.207: '1.50' arrives as 1.5), so this call stays inline")
     env = "ADF_CONN_" + re.sub(r"\W", "_", ls.name).upper()
     qn = f"{schema}.{proc}"
     if shared.setdefault("sprocs", {}).get(qn, (ls.name, params)) != (ls.name, params):
@@ -373,15 +370,6 @@ def _sproc(f: Factory, a: Activity, shared: dict) -> Comp:
                 ["the component binds each parameter by name and keeps its type (an integer stays an integer; only text goes through SQL Server's own conversion); the activity "
                  "returns no result set in ADF and none is read here (capture_result_set would return only the first one)"],
                 [a.linked_service])
-
-
-def _coerces(value: str) -> bool:
-    """True when the Dagster YAML resolver would hand this string on as a number, boolean or list (checked on 0.10.207 for `assets_by_procedure.params`: '1.50' -> 1.5)."""
-    import ast
-    try:
-        return not isinstance(ast.literal_eval(value.strip()), str)
-    except (ValueError, SyntaxError, MemoryError, RecursionError):
-        return False
 
 
 _SPROC_INT = {"int16", "int32", "int64"}

@@ -342,7 +342,7 @@ def test_chains_assets_option_disables_collapse():
 def test_sql_steps_read_their_connection_from_an_env_var_so_no_resource_is_generated():
     r = convert(load_model(LINEAR), output="components", chains="assets")
     text = "".join(r.files.values())
-    assert 'connection_env: "RMJ_CONN_WAREHOUSE"' in text and "resource_key" not in text and "defs/resources.py" not in r.files
+    assert 'connection_env_var: "RMJ_CONN_WAREHOUSE"' in text and "resource_key" not in text and "defs/resources.py" not in r.files
 
 
 def test_return_code_parsing():
@@ -766,6 +766,38 @@ def test_task_chain_takes_the_excluded_dates_and_loader_validates_them(tmp_path)
     with pytest.raises(ModelError) as e:
         load_model(bad)
     assert "ISO dates" in str(e.value) and "needs a run_window" in str(e.value)
+
+
+def test_named_calendar_rules_in_the_exclude_dates_are_passed_through_and_evaluated_by_the_component_since_0_10_210(tmp_path):
+    """Open in 0.10.209 (the components rejected them at validation, so the loader demanded explicit dates), closed in 0.10.210. RUN: the project built from named rules loads
+    and runs on the installed registry, and the component's own window check (called on fixed dates, so the test does not depend on today) excludes exactly the dates each rule names.
+    Anything else ('Sat', a holiday calendar by name) is still rejected by the loader with a message."""
+    import datetime
+    import importlib
+    from runmyjobs_to_dagster.loader import ModelError
+    rules = ["month_end", "month_start", "first_business_day", "last_business_day", "weekend"]
+    mk = tmp_path / "ran"
+    m = Model()
+    m.processes["A"] = ProcessDef(name="A", type="os", command=f"touch {mk}", run_window="00:00-24:00 UTC", run_window_exclude_dates=rules)
+    proj = _project(tmp_path, m)
+    text = "".join(p.read_text() for p in proj.rglob("defs.yaml"))
+    assert all(r in text for r in rules)
+    out = _run_in_project(proj, "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n")
+    assert out == "OUT True"                                                                          # loads and succeeds (skips on a month-end, weekend... day, runs otherwise)
+    comp = importlib.import_module("dagster_community_components.assets.infrastructure.shell_command_asset.component")
+    expected = {"2026-12-31": {"month_end", "last_business_day"}, "2026-12-26": {"weekend"}, "2027-01-01": {"month_start", "first_business_day"}, "2026-10-30": {"last_business_day"}, "2026-12-09": set()}
+    for day, hits in expected.items():
+        ts = datetime.datetime.fromisoformat(day + "T12:00:00+00:00").timestamp()
+        assert {r for r in rules if comp._is_in_run_window(ts, "00:00-24:00 UTC", [r]) is False} == hits, day
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("process_definitions:\n  - {name: P, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: [Sat]}\n"
+                   "  - {name: Q, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: ['holiday:us']}\n")
+    with pytest.raises(ModelError) as e:
+        load_model(bad)
+    assert "'Sat'" in str(e.value) and "holiday:us" in str(e.value)
+    ok = tmp_path / "ok.yaml"
+    ok.write_text("process_definitions:\n  - {name: P, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: [month_end, 2026-12-25]}\n")
+    assert load_model(ok).processes["P"].run_window_exclude_dates == ["month_end", "2026-12-25"]
 
 
 def test_runtime_mail_recipient_resolves_from_run_config_or_env_and_fails_loudly_with_neither(tmp_path):

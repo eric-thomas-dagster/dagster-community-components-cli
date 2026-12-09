@@ -1,7 +1,7 @@
 type: rmj_fin.components.RmjTaskChainAssetComponent
 attributes:
   asset_key: "fin_nightly"
-  steps: [{"id": "pull", "type": "command", "command": "echo pull today", "env_vars": {"RMJ_PARAM_RUN_DATE": "today"}, "success_exit_codes": [3]}, {"id": "transform", "type": "command", "command": "python src/rmj_fin/scripts/fin_nightly__transform.py"}, {"id": "publish", "type": "sql", "connection_env": "RMJ_CONN_WAREHOUSE", "sql": "select 1"}]
+  steps: [{"id": "pull", "type": "command", "command": "echo pull today", "env_vars": {"RMJ_PARAM_RUN_DATE": "today"}, "success_exit_codes": [3]}, {"id": "transform", "type": "command", "command": "python src/rmj_fin/scripts/fin_nightly__transform.py"}, {"id": "publish", "type": "sql", "connection_env_var": "RMJ_CONN_WAREHOUSE", "sql": "select 1"}]
   group_name: "fin_nightly"
   description: "Nightly finance publish. [RunMyJobs source: chain:FIN_NIGHTLY]"
   run_window: "22:00-23:59 America/New_York mon,tue"

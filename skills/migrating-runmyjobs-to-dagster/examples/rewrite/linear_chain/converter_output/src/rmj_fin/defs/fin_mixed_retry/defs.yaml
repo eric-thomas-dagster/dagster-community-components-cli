@@ -17,7 +17,7 @@ attributes:
 type: rmj_fin.components.RmjSqlAssetComponent
 attributes:
   asset_key: "fin_mixed_retry__alone"
-  connection_env: "RMJ_CONN_WAREHOUSE"
+  connection_env_var: "RMJ_CONN_WAREHOUSE"
   sql: "select 2"
   kinds: ["sql"]
   pool: "batch_queue"

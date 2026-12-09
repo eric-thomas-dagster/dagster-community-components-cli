@@ -946,11 +946,11 @@ SHELL_TOOL_NOTES = [
 ]
 SODA_SHELL_NOTE = ("runs `soda scan` as a shell command, kept as written: {why}. The command's exit code, `-v` variables, a directory of checks and a configuration path relative to the working directory all behave as before; soda-core and its "
                    "data-source package must be installed in the code location. `--output components` runs a `soda scan -d <source> -c <configuration> [-v NAME=value] <checks>` as the registry `SodaCheckComponent` when the checks files "
-                   "(read at conversion time) hold only plain `checks for <dataset>:` (or `for each dataset` over literal datasets) blocks of verified check types with `name`, `warn` or `fail` attributes; open registry gap: " + SODA.SODA_OPEN_GAP)
+                   "(read at conversion time) hold only `checks for <dataset>:` blocks (plain or filter-scoped with the filter in the same file), `for each dataset` blocks (a literal list, or a wildcard) of verified check types with `name`, `warn` or `fail` attributes; open registry gap: " + SODA.SODA_OPEN_GAP)
 SODA_PY_NOTE = ("runs `soda scan` as a shell command, kept as written in this output (the Python route has no place for an asset check). The line is one the registry `SodaCheckComponent` runs (checks files read: {files}): "
                 "`--output components` converts it to blocking asset checks, one per SodaCL check, on a gate asset. Open registry gap kept in mind: " + SODA.SODA_OPEN_GAP)
 SODA_COMPONENT_NOTE = ("runs `soda scan` through the registry component `soda_check` (SodaCheckComponent, `blocking: true`): one asset check per SodaCL check on the asset key `{key}` (derived from the DAG and task id; the checks files read at conversion: {files}). "
-                       "A failed or errored check fails the run and keeps the assets after it from running, as soda's exit code 2 or 3 failed the task. Open registry gap kept in mind: " + SODA.SODA_OPEN_GAP)
+                       "A failed or errored check fails the run and keeps the assets after it from running, as soda's exit code 2 or 3 failed the task. A filter-scoped or wildcard block is reported by one catch-all or aggregate check (`_unenumerated_soda_results`, `soda_check_aggregate`) with the scan's outcome, not one check per SodaCL check. Open registry gap kept in mind: " + SODA.SODA_OPEN_GAP)
 DBT_RESOURCE_NOTE = ("runs `dbt {cmd}` through the registry resource `dbt_command_resource` (`DbtCommandResource.run`: command, select, exclude, full_refresh, target, vars, extra_args and the project directory parsed from the command line; "
                      "it raises on a non-zero exit as the shell command did, and the step returns dbt's last stdout line as the BashOperator's XCom). `dbt` must be on PATH in the code location, with its adapter. "
                      "For per-model assets, lineage and tests as asset checks use `DbtProjectComponent` (what the converter writes for Cosmos `DbtDag` / `DbtTaskGroup`)")
@@ -1317,7 +1317,7 @@ HINTS: dict[str, dict[str, Any]] = {
     "DatabricksRunNowOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_asset_bundle"], "gap": "no component runs an existing job by id"},
     "DatabricksSubmitRunOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_asset_bundle"], "gap": "no component submits a one-off run from a JSON body"},
     "SqlQuery": {"registry": ["sql_asset", "sql_url_resource"],
-                 "gap": "the converter runs the statements through sql_url_resource (`<CONN>_URL`) inside the step. sql_asset (0.10.209: `resource_key` or `connection_env`, `sql` / `sql_statements` / `sql_file`, `parameters`, `pre_sql`, "
+                 "gap": "the converter runs the statements through sql_url_resource (`<CONN>_URL`) inside the step. sql_asset (0.10.210: `resource_key` or `connection_env_var` (renamed from `connection_env`, which still works), `sql` / `sql_statements` / `sql_file`, `parameters`, `pre_sql`, "
                         "`commit_per_statement`, retry, pool, `owners`, `asset_tags`) runs them as an asset and can return the last statement's rows (`fetch_last_statement_rows`, `expose_rows_as_output`, capped at 1000 rows); "
                         "it is not routed to yet, and it has no Airflow `handler` / `output_processor` equivalent"},
     "TriggerDagRunOperator": {"registry": ["asset_to_job_trigger_sensor"], "gap": "usually an asset dependency or automation condition instead"},
@@ -6747,10 +6747,9 @@ def return_single_query_results(sql, return_last, split_statements):
 
 class _SqlHook:
     """What `BaseSQLOperator.get_db_hook()` returns (a DbApiHook's `run`, `get_records`, `get_first`, `get_pandas_df`, `insert_rows`, `get_conn`, `descriptions`) on the registry's `sql_url_resource`
-    class (`SQLUrlResource`, dagster-community-components 0.10.209): the connection `<CONN_ID>_URL` (a SQLAlchemy URL, the airflow connection's value is not copied) is the resource's `connection_url`, its
-    engine opens the DBAPI connection, and the helper methods are the resource's own. `run` executes on the DBAPI cursor like DbApiHook.run (the driver's own parameter style, the handler gets the cursor,
-    DDL gives None, one commit at the end or one per statement with autocommit) because the resource's `run` returns dicts and takes no `handler` (0.10.209 fixed the None-for-DDL and the
-    `%(x)s` binding it was first written for, but a user handler needs the cursor and `fetch_all_handler` gives tuples). `conn_type` is the URL's dialect (`mysql`, `postgresql`, `sqlite`, ...: any SQLAlchemy dialect whose driver is installed)."""
+    class (`SQLUrlResource`, dagster-community-components 0.10.210): the connection `<CONN_ID>_URL` (a SQLAlchemy URL, the airflow connection's value is not copied) is the resource's `connection_url`, its
+    engine opens the DBAPI connection, and the helper methods are the resource's own. `run` is the resource's own `run(handler=...)` (0.10.210: the handler gets the raw DBAPI cursor after each statement, so tuples from `fetch_all_handler`, DDL gives None, one commit at the end; a
+    wrapper keeps `descriptions`), except `autocommit=True` with several statements, which commits after each statement like DbApiHook and so still runs on the resource's DBAPI connection here. `conn_type` is the URL's dialect (`mysql`, `postgresql`, `sqlite`, ...: any SQLAlchemy dialect whose driver is installed)."""
     log_sql = True
 
     def __init__(self, conn_id, hook_params=None, database=None):
@@ -6766,7 +6765,7 @@ class _SqlHook:
             try:
                 from dagster_community_components.resources.sql_url_resource.component import SQLUrlResource
             except ImportError as e:
-                raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.209' (and the driver of the connection's dialect)") from e
+                raise AirflowException("the SQL operators need the registry's sql_url_resource: pip install 'dagster-community-components>=0.10.210' (and the driver of the connection's dialect)") from e
             url = _sql_url(self.conn_id)                     # the same precedence and agreement check as the converted SQL steps: <ID>_URL and AIRFLOW_CONN_<ID> must agree, either alone is enough
             if self.database:
                 from sqlalchemy.engine import make_url
@@ -6803,6 +6802,26 @@ class _SqlHook:
         if not sql_list:
             raise ValueError("List of SQL statements is empty")
         single = return_single_query_results(sql, return_last, split_statements)
+        if autocommit and len(sql_list) > 1:
+            return self._run_committing_each(sql_list, parameters, handler, single)
+        seen = []
+
+        def take(cur):                                   # the resource calls this with the DBAPI cursor after each statement (0.10.210 `handler=`): keep the description like DbApiHook.run
+            seen.append(cur.description)
+            return handler(cur) if handler is not None else None
+        self.log.info("Running statements: %s, parameters: %s", sql_list, parameters)
+        results = self.resource.run(sql_list, parameters=parameters or None, autocommit=True, return_last=False, handler=take)     # one commit at the end, like DbApiHook.run with autocommit False
+        if handler is None:
+            return None
+        if single:
+            self.descriptions = [seen[-1]]
+            return results[-1]
+        self.descriptions = list(seen)
+        return results
+
+    def _run_committing_each(self, sql_list, parameters, handler, single):
+        """`autocommit=True` with several statements: DbApiHook commits after each one, so an earlier statement stays committed when a later one fails. The resource's `run` commits once at the end,
+        so this one case still runs on the resource's own DBAPI connection and cursor here."""
         conn = self.get_conn()
         try:
             cur = conn.cursor()
@@ -6811,8 +6830,6 @@ class _SqlHook:
                 for stmt in sql_list:
                     self.log.info("Running statement: %s, parameters: %s", stmt, parameters)
                     cur.execute(stmt, parameters) if parameters else cur.execute(stmt)
-                    if cur.rowcount is not None and cur.rowcount >= 0:
-                        self.log.info("Rows affected: %s", cur.rowcount)
                     if handler is not None:
                         result = handler(cur)
                         if single:
@@ -6820,11 +6837,9 @@ class _SqlHook:
                         else:
                             results.append(result)
                             self.descriptions.append(cur.description)
-                    if autocommit:
-                        conn.commit()
+                    conn.commit()
             finally:
                 cur.close()
-            conn.commit()
         finally:
             conn.close()
         if handler is None:

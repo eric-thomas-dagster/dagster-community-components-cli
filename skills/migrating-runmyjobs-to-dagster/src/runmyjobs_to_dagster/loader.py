@@ -8,7 +8,7 @@ import yaml
 
 import re
 
-from .model import RUN_WINDOW_RE, Call, FileEvent, Chain, Model, Param, ProcessDef, Queue, Schedule, Step
+from .model import NAMED_EXCLUDE_RULES, RUN_WINDOW_RE, Call, FileEvent, Chain, Model, Param, ProcessDef, Queue, Schedule, Step
 
 
 class ModelError(ValueError):
@@ -74,11 +74,11 @@ def _validate(m: Model) -> None:
             errors.append(f"{owner}: run_window {w!r} must look like '22:00-23:59 America/New_York mon,tue' (a named calendar is not supported: write out its hours, days and, in run_window_exclude_dates, its closed dates)")
     for owner, w, dates in ([(f"process {p.name!r}", p.run_window, p.run_window_exclude_dates) for p in m.processes.values()]
                             + [(f"chain {c.name!r}", c.run_window, c.run_window_exclude_dates) for c in m.chains.values()]):
-        bad = [d for d in dates if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(d))]
+        bad = [d for d in dates if not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(d)) or str(d) in NAMED_EXCLUDE_RULES)]
         if bad:
-            errors.append(f"{owner}: run_window_exclude_dates must be ISO dates YYYY-MM-DD, got {bad}. Named or relative calendars ('month_end', 'last_business_day', a RunMyJobs "
-                          "TimeWindow or calendar by name) are not supported: the registry components reject them at validation (0.10.207; 0.10.206 accepted them and excluded nothing), "
-                          "so write the closed dates out as explicit ISO dates")
+            errors.append(f"{owner}: run_window_exclude_dates entries must be ISO dates YYYY-MM-DD or one of {sorted(NAMED_EXCLUDE_RULES)}, got {bad}. Other named or relative calendars (a holiday "
+                          "calendar by name, 'Sat', a RunMyJobs TimeWindow by name) are not supported: the registry components reject them at validation (verified on 0.10.210; 0.10.206 accepted "
+                          "them and excluded nothing), so write those closed dates out as explicit ISO dates")
         if dates and not w:
             errors.append(f"{owner}: run_window_exclude_dates needs a run_window (use '00:00-24:00 <tz>' for a whole-day calendar); the component ignores the dates otherwise")
     for p in m.processes.values():

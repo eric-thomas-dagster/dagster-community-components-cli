@@ -19,9 +19,10 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "needs review", "unmapped"
 # release a generated project may pin: `to_env_var`/`subject_env_var` on email_send_asset, `run_window_exclude_dates` and `dry_run` on every
 # chain component first appear in 0.10.206; 0.10.207 adds `pool`, `retry_policy_*`, `dry_run` and `step_timeout_seconds` to the asset form of
 # dbt_cloud_trigger_job (with a working dbt_cloud_resource) and run-config `body`/`html_body` on email_send_asset (read from the installed classes
-# and run: tests/test_convert.py, "registry 0.10.207 adoption").
-VERIFIED_REGISTRY = "0.10.209"
-MIN_REGISTRY = "0.10.209"
+# and run: tests/test_convert.py, "registry 0.10.207 adoption"); 0.10.210 adds the named recurring rules of `run_window_exclude_dates` (last_business_day,
+# first_business_day, month_end, month_start, weekend), which the loader now passes through.
+VERIFIED_REGISTRY = "0.10.210"
+MIN_REGISTRY = "0.10.210"
 
 # Every generated registry component takes its dry-run switch from the environment when the definitions load: gate 4 sets RMJ_DRY_RUN=1,
 # production leaves it unset (the expression is then false). Verified on 0.10.206 and 0.10.207: loads with the variable unset, set, and runs for real when unset.
@@ -390,7 +391,7 @@ def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
             "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
     if plan.kind == "sql":
         return _component_doc("SqlAssetComponent", {
-            "asset_key": plan.asset, "connection_env": plan.conn_env,
+            "asset_key": plan.asset, "connection_env_var": plan.conn_env,
             "sql": _render_params(plan.command, plan.params), "kinds": ["sql"],
             "pool": plan.pool or None, "timeout_seconds": plan.timeout, "run_window": plan.run_window or None,
             "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
@@ -455,7 +456,7 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
             sid += "_"
         ids.add(sid)
         if plan.kind == "sql":
-            sd = {"id": sid, "type": "sql", "connection_env": plan.conn_env, "sql": _render_params(plan.command, plan.params)}
+            sd = {"id": sid, "type": "sql", "connection_env_var": plan.conn_env, "sql": _render_params(plan.command, plan.params)}
             step_notes.append(f"SQL step: set env var {plan.conn_env} to a SQLAlchemy URL for the target database")
         else:
             if plan.kind == "python":

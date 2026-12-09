@@ -127,7 +127,7 @@ def test_gate4_and_generated_project_have_no_project_components_module(tmp_path)
     out = tmp_path / "o"
     write_project(result, out, pkg)
     assert not (out / "src" / pkg / "components.py").exists()
-    assert "dagster-community-components>=0.10.209" in (out / "pyproject.toml").read_text()
+    assert "dagster-community-components>=0.10.210" in (out / "pyproject.toml").read_text()
 
 
 def test_a_second_pipeline_calling_the_same_procedure_with_other_parameters_stays_inline(tmp_path):
@@ -222,7 +222,9 @@ def _fake_azure(monkeypatch, blobs: dict, seen: dict):
 
 def test_adls_to_database_asset_reproduces_the_inline_text_with_null_value_read(tmp_path, monkeypatch):
     """Flipped in 0.10.207 (it asserted the opposite on 0.10.206): `read_as_text` now honours `null_value`, so a blank field is NULL and everything else keeps its
-    text ('001', 'NA'), as the inline copy writes it. `null_value` alone (no `read_as_text`) still infers types in 0.10.209 (RUN): that remainder is still open and pinned here."""
+    text ('001', 'NA'), as the inline copy writes it. `null_value` alone (no `read_as_text`) still infers types in 0.10.210 (RUN: '001' becomes 1); 0.10.210 only adds a
+    UserWarning at construction for that combination (pinned below). That remainder is still open and pinned here."""
+    import warnings
     import dagster_community_components as dcc
     from dagster.components.testing import create_defs_folder_sandbox
     _fake_azure(monkeypatch, {"f.csv": b"id,zip,note\n1,001,\n2,002,NA\n"}, {})
@@ -233,10 +235,14 @@ def test_adls_to_database_asset_reproduces_the_inline_text_with_null_value_read(
     for n, extra in (("as_text", {"read_as_text": True, "null_value": ""}), ("null_only", {"null_value": ""})):
         attrs = {"asset_name": n, "connection_string_env_var": "T_CS", "database_url_env_var": "T_DB", "container_name": "c", "blob_name": "f.csv", "table_name": n,
                  "file_format": "csv", **extra}
-        with create_defs_folder_sandbox() as sb:
-            path = sb.scaffold_component(component_cls=cls, defs_yaml_contents={"type": f"{cls.__module__}.{cls.__name__}", "attributes": attrs})
-            with sb.load_component_and_build_defs(defs_path=path) as (_, defs):
-                assert dg.materialize(list(defs.assets), raise_on_error=True).success
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with create_defs_folder_sandbox() as sb:
+                path = sb.scaffold_component(component_cls=cls, defs_yaml_contents={"type": f"{cls.__module__}.{cls.__name__}", "attributes": attrs})
+                with sb.load_component_and_build_defs(defs_path=path) as (_, defs):
+                    assert dg.materialize(list(defs.assets), raise_on_error=True).success
+        warned = any("null_value" in str(w.message) and "read_as_text=false" in str(w.message) for w in caught)
+        assert warned is (n == "null_only")                                                                    # 0.10.210: the warning fires for the risky combination only
     with sqlite3.connect(db) as c:
         assert c.execute("select * from as_text").fetchall() == [("1", "001", None), ("2", "002", "NA")]        # text kept, blank is NULL: the inline result
         assert c.execute("select * from null_only").fetchall() == [(1, 1, None), (2, 2, None)]                  # still open: '001' loses its zeros, 'NA' is NULL
@@ -394,19 +400,26 @@ def test_gate4_no_longer_skips_the_adls_asset_because_the_components_dry_run_is_
     assert json.loads(got["skip"]) == [] and ex.skipped == [] and ex.ok
 
 
-@pytest.mark.parametrize("value,typ", [("1.50", "Decimal"), ("007", "String"), ("1e3", "String"), ("true", "String")])
-def test_stored_procedure_text_parameters_that_read_as_numbers_stay_inline(tmp_path, value, typ):
-    """Run on 0.10.207 and 0.10.209: a string param '1.50' reaches the call as the float 1.5 (the YAML resolver turns number-like text into numbers), so those calls are not split out."""
-    from adf_to_dagster import split
-    _factory(tmp_path / "f", [_sproc(params={"p": {"value": value, "type": typ}}, after=None)])
-    f = load(tmp_path / "f")
-    act = f.pipelines["Sync"].activities[0]
-    try:
-        comp = split._sproc(f, act, {})
-    except NotEligible as e:
-        assert "reads as a number" in str(e)
-    else:
-        assert comp.spec["params"]["p"] == value and not split._coerces(value)          # only text the resolver leaves alone is eligible ('007' is one of them)
+@pytest.mark.parametrize("value,typ,shown", [("1.50", "Decimal", "'1.50'"), ("007", "String", "'007'"), ("1e3", "String", "'1e3'"), ("true", "String", "'true'"), ("2024-01-02", "String", "'2024-01-02'")])
+def test_stored_procedure_text_parameters_that_read_as_numbers_stay_text_in_the_component_since_0_10_210(tmp_path, monkeypatch, value, typ, shown):
+    """Open in 0.10.207 and 0.10.209 (RUN: '1.50' reached the call as the float 1.5, so the converter kept such calls inline), closed in 0.10.210: `params` uses
+    Resolver.passthrough(), so the YAML text arrives as the same text. RUN here through the converter's project: the value is written quoted, the project loads, the dry run logs
+    the parameter as text (never 1.5, 1000.0 or True), and no step is stubbed. An unquoted integer parameter keeps its type."""
+    pkg, result = _convert(tmp_path, [_sproc(params={"p": {"value": value, "type": typ}, "n": {"value": "3", "type": "Int32"}}, after=None)])
+    out = tmp_path / "o"
+    write_project(result, out, pkg)
+    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text()
+    assert "type: dagster_community_components.SqlServerStoredProcedureWorkspaceComponent" in text
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    monkeypatch.syspath_prepend(str(out / "src"))
+    monkeypatch.chdir(out)
+    defs = dg.load_from_defs_folder(path_within_project=out / "src" / pkg)
+    key = dg.AssetKey(["sproc", "dbo", "RefreshPeople"])
+    inst = dg.DagsterInstance.ephemeral()
+    r = defs.get_implicit_global_asset_job_def().execute_in_process(asset_selection=[key], raise_on_error=True, instance=inst)
+    assert r.success
+    logged = " ".join(str(e.user_message) for e in inst.all_logs(r.run_id))
+    assert f"'p': {shown}" in logged and "'n': 3" in logged, logged[-600:]
 
 
 def test_the_adls_components_dry_run_needs_no_credentials_and_downloads_nothing_since_0_10_209(tmp_path, monkeypatch):
@@ -462,7 +475,7 @@ def test_capture_result_set_walks_every_result_set_of_a_procedure_on_0_10_209():
 
 
 def test_two_instances_with_the_same_prefix_still_collide_on_the_asset_key():
-    """Unchanged in 0.10.209 (RUN): the same prefix is the same asset key twice, so the converter keeps one instance per linked service and one owner per procedure."""
+    """Unchanged in 0.10.209 and 0.10.210 (RUN): the same prefix is the same asset key twice, so the converter keeps one instance per linked service and one owner per procedure."""
     import dagster_community_components as dcc
     from dagster.components.testing import create_defs_folder_sandbox
     cls = dcc._load_real_class("SqlServerStoredProcedureWorkspaceComponent")

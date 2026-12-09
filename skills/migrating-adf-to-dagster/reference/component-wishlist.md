@@ -122,3 +122,7 @@ A flow over SQL tables in one database now compiles to `warehouse_pipeline` step
 ## Behavior to confirm in your own tests
 
 - `AzureDataFactoryComponent` (the tier 1 observe-and-orchestrate path): run parameters, how failures and cancellations surface, whether its polling sensor handles tumbling windows.
+
+## Registry 0.10.210 re-probe (evidence for `component-wishlist-open.md`)
+
+All run (faked Azure client, sqlite, dry run; never a live service). `sql_server_stored_procedure_workspace` `assets_by_procedure.<proc>.params`: `'1.50'`, `'1e3'`, `'007'`, `'true'`, `'0x10'`, `'  5 '`, `'1_000'`, `'null'`, `'NaN'` and `'{{ env.X }}'` arrive as the same text (0.10.209: `'1.50'` arrived as 1.5); an int and a bool keep their type. `adls_to_database_asset` with `null_value` and `read_as_text` false still lands `001` as 1 and now warns at construction. Two instances with the same `asset_key_prefix` still raise `Duplicate asset key`.

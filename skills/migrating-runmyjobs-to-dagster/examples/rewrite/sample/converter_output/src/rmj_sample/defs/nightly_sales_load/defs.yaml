@@ -28,7 +28,7 @@ attributes:
 type: rmj_sample.components.RmjSqlAssetComponent
 attributes:
   asset_key: "nightly_sales_load__sales_fact"
-  connection_env: "RMJ_CONN_WAREHOUSE"
+  connection_env_var: "RMJ_CONN_WAREHOUSE"
   sql: "select 1"
   kinds: ["sql"]
   pool: "db_queue"
@@ -40,7 +40,7 @@ attributes:
 type: rmj_sample.components.RmjSqlAssetComponent
 attributes:
   asset_key: "nightly_sales_load__inventory_fact"
-  connection_env: "RMJ_CONN_WAREHOUSE"
+  connection_env_var: "RMJ_CONN_WAREHOUSE"
   sql: "select 1"
   kinds: ["sql"]
   pool: "db_queue"

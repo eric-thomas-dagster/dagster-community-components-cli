@@ -199,7 +199,7 @@ def test_python_route_runs_dbt_through_the_resource_and_keeps_the_rest_shell(mon
     notes = [n for n in summary["notes"] if n.startswith("build:") or n.startswith("piped:")]
     assert "dbt_command_resource" in notes[0] and "DbtProjectComponent" in notes[0] and "PATH" in notes[0]
     assert "shell operator `|`" in notes[1] and "kept as written" in notes[1]
-    assert "dagster-community-components>=0.10.209" in summary["requirements"]
+    assert "dagster-community-components>=0.10.210" in summary["requirements"]
 
 
 def test_python_route_templated_values_go_through_the_converters_render():
@@ -213,7 +213,7 @@ def test_a_templated_project_directory_keeps_the_shell_with_the_reason():
     out, summary = C.convert_dag(dag([bash("t", "cd {{ params.d }} && dbt run")], kind="once"), "note", {})
     assert "run_shell(" in out and "af_dbt_command(" not in out
     assert any("templated" in n and "kept as written" in n for n in summary["notes"])
-    assert "dagster-community-components>=0.10.209" not in summary["requirements"]
+    assert "dagster-community-components>=0.10.210" not in summary["requirements"]
 
 
 @pytest.mark.parametrize("line,command", [("dbt deps --project-dir /p", "deps"), ("dbt ls --project-dir /p", "ls"), ("dbt list --project-dir /p", "ls"), ("dbt parse --project-dir /p", "parse"),
@@ -318,7 +318,7 @@ def test_components_route_runs_dbt_through_the_registered_resource_for_real(dbt_
                bash("piped", f"cd {P} && dbt run --select tag:y | tail -n 1", up=["run_y"]), kind="once")
     rep = _convert(tmp_path, ir, "pkg_dbt_comp")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == ["DbtCommandResourceComponent"] and len(rep["registry_resources"]) == 1       # one project directory, one resource
-    assert "dagster-community-components>=0.10.209" in rep["requirements"]
+    assert "dagster-community-components>=0.10.210" in rep["requirements"]
     yml = (tmp_path / "pkg_dbt_comp" / "defs" / "registry_resources" / "defs.yaml").read_text()
     assert f'project_dir: "{P}"' in yml and "DbtCommandResourceComponent" in yml
     steps = (tmp_path / "pkg_dbt_comp" / "defs" / "d1_steps.py").read_text()

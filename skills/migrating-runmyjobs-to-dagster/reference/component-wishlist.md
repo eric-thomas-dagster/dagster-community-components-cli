@@ -136,3 +136,9 @@ Not a component gap but worth knowing: a component asset with a `run_window` ski
 
 - `dbt_cloud_resource`: gained `dbt_cloud_host` (default `https://cloud.getdbt.com/`) and reads the token lazily. **Run**: loads with `DBT_CLOUD_TOKEN` unset; in a generated project with `DBT_CLOUD_HOST=https://emea.example.com/` the mocked trigger request URL starts with that host. Adopted: the converter emits `dbt_cloud_host: "{{ env.DBT_CLOUD_HOST or 'https://cloud.getdbt.com/' }}"`, and gate 4 no longer sets a placeholder token (it still sets `DBT_CLOUD_ACCOUNT_ID`, an integer read at load).
 - `run_window_exclude_dates`: **run**, unchanged from 0.10.207: `last_business_day`, `month_end`, `month_start`, `first_business_day`, `Sat`, `weekend`, `holiday:us` are all rejected at validation; only literal ISO dates load. Still open.
+
+## Registry 0.10.210 round (re-probe; evidence for `component-wishlist-open.md`)
+
+- `run_window_exclude_dates`: **run**: `last_business_day`, `first_business_day`, `month_end`, `month_start` and `weekend` are accepted and evaluated recurringly by `shell_command_asset`, `task_chain_asset`, `sap_job_trigger_asset`, `email_send_asset` and `sql_to_file_asset` (`_is_in_run_window` on 2026-12-31, 2026-12-26, 2027-01-01, 2026-10-30 and 2026-12-09 matched exactly the rules each date satisfies); a typo or `holiday:us` is rejected with the supported list. Adopted in the loader (`NAMED_EXCLUDE_RULES`).
+- `sql_asset`, `task_chain_asset` step: `connection_env` renamed `connection_env_var` (**run**: both keys resolve on `SqlAssetComponent`); the converter writes the new name.
+- Not touched by this release for this converter (field diff, 0.10.209 to 0.10.210): `dbt_cloud_resource`, `dbt_cloud_trigger_job`, `email_send_asset` fields.

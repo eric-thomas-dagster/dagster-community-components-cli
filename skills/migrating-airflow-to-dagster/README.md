@@ -82,6 +82,6 @@ The full list is under "Limitations" in [reference/full-notes.md](reference/full
 ## Where things are
 
 - `SKILL.md`: the workflow (phases 0 to 7), hard rules, the tier choice (observe, bridge, native).
-- `scripts/`: the converter, extractors, manifest and gates, parity harness, rewrite-route tooling. `scripts/tests/` has the suite (1112 passed, 3 skipped on registry 0.10.209).
+- `scripts/`: the converter, extractors, manifest and gates, parity harness, rewrite-route tooling. `scripts/tests/` has the suite (1147 passed, 3 skipped on registry 0.10.210).
 - `reference/`: `conversion.md` and `mapping.md` (what maps to what), `parity.md`, `cutover-checklist.md`, `rewrite-route.md` and `rewrite-patterns/`, `converter-triage.md` (what changed and why, pass by pass), `component-wishlist-open.md` (open registry gaps), and `full-notes.md`.
 - `examples/`: completed trials, a wave plan with cutover checklists, and the rewrite route on sample DAGs.
