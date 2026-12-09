@@ -251,6 +251,11 @@ class Task:
         self.line = 0
         self.sensor_kw: dict[str, Any] = {}                   # a sensor's polling settings as written (poke_interval, timeout, mode, ...)
         self.is_sensor = False
+        self.is_setup = False
+        self.is_teardown = False
+        self.on_failure_fail_dagrun = False
+        self.expand: dict[str, Any] | None = None             # a mapped task: the IR's `expand` block
+        self.partial_kwargs: dict[str, Any] = {}              # a mapped classic operator's arguments that are not expanded
 
 
 class DagBuild:
@@ -772,20 +777,35 @@ class FileReader:
         self._body(d, fn.body, None, None, is_with=True)
 
     # -- inside a DAG
-    def _task_deco(self, fn: ast.FunctionDef) -> tuple[str, ast.Call | None] | None:
+    def _task_deco(self, fn: ast.FunctionDef) -> tuple[str, ast.Call | None, dict[str, Any]] | None:
+        """(operator type, the decorator call, flags) for a @task-style function; flags carry @setup / @teardown(on_failure_fail_dagrun=...)."""
+        flags: dict[str, Any] = {}
+        found: tuple[str, ast.Call | None] | None = None
         for dec in fn.decorator_list:
             f = dec.func if isinstance(dec, ast.Call) else dec
             d = dotted(f) or ""
             head = d.split(".")[0]
             src = self.imports.get(head, "")
-            if (src.startswith("airflow") and (d == head or d.startswith(head + "."))) and (d in DECORATORS or ("task" in d and d.split(".")[-1] != "task_group")):
+            if not src.startswith("airflow") or not (d == head or d.startswith(head + ".")):
+                continue
+            tail = d.split(".")[-1]
+            if tail in ("setup", "teardown"):
+                flags["is_" + tail] = True
+                if tail == "teardown" and isinstance(dec, ast.Call):
+                    for k in dec.keywords:
+                        if k.arg == "on_failure_fail_dagrun" and isinstance(k.value, ast.Constant):
+                            flags["on_failure_fail_dagrun"] = bool(k.value.value)
+                continue
+            if d in DECORATORS or ("task" in d and tail != "task_group"):
                 key = d
                 if d.split(".")[0] != "task":
                     key = "task" + d[len(head):]
                 if key not in DECORATORS:
                     raise NeedsExecution(f"decorator @{d} is not read statically")
-                return DECORATORS[key], dec if isinstance(dec, ast.Call) else None
-        return None
+                found = (DECORATORS[key], dec if isinstance(dec, ast.Call) else None)
+        if found is None and flags:
+            found = ("_PythonDecoratedOperator", None)                  # @setup / @teardown on a plain function wraps it in a Python task
+        return (found[0], found[1], flags) if found else None
 
     def _creates_task(self, node: ast.AST, d: DagBuild) -> bool:
         for n in ast.walk(node):
@@ -826,7 +846,7 @@ class FileReader:
             else:
                 for dec in s.decorator_list:
                     base = dotted(dec.func if isinstance(dec, ast.Call) else dec) or ""
-                    if self.imports.get(base.split(".")[0], "").startswith("airflow") and base.split(".")[-1] in ("setup", "teardown", "task", "asset", "sensor", "bash", "virtualenv", "branch", "short_circuit"):
+                    if self.imports.get(base.split(".")[0], "").startswith("airflow") and base.split(".")[-1] in ("task", "asset", "sensor", "bash", "virtualenv", "branch", "short_circuit"):
                         raise NeedsExecution(f"decorator @{base} is not read statically")
             return
         if isinstance(s, ast.For):
@@ -1085,23 +1105,50 @@ class FileReader:
             return False
         return any(isinstance(n, ast.Call) and (any(k.arg == "task_id" for k in n.keywords)) for n in ast.walk(fn))
 
+    CHAIN = ("expand", "expand_kwargs", "partial", "override", "as_setup", "as_teardown")
+
+    def _chain(self, n: ast.Call) -> tuple[ast.AST, list[tuple[str, ast.Call]]]:
+        """`X.partial(...).expand(...).as_teardown(...)` -> (X, [("partial", call), ("expand", call), ("as_teardown", call)])."""
+        ops: list[tuple[str, ast.Call]] = []
+        cur: ast.AST = n
+        while isinstance(cur, ast.Call) and isinstance(cur.func, ast.Attribute) and cur.func.attr in self.CHAIN:
+            ops.append((cur.func.attr, cur))
+            cur = cur.func.value
+        ops.reverse()
+        return cur, ops
+
+    def _is_taskfn(self, d: DagBuild, n: ast.AST) -> bool:
+        return isinstance(n, ast.Name) and n.id in d.names and d.names[n.id][0] == "taskfn"
+
     def _create(self, d: DagBuild, n: ast.Call, group: str | None, dag_var: str | None) -> Any:
         nm = dotted(n.func) or ""
+        base, ops = self._chain(n)
+        if ops and not (isinstance(base, ast.Name) and base.id in d.names and d.names[base.id][0] in ("group", "list")):
+            d.seen.add(id(n))
+            return self._chained(d, base, ops, group, dag_var)
+        if isinstance(n.func, ast.Call):                         # `fn.override(task_id=...)(args)`
+            b2, o2 = self._chain(n.func)
+            if o2 and all(a == "override" for a, _ in o2) and self._is_taskfn(d, b2):
+                d.seen.add(id(n))
+                over: dict[str, ast.AST] = {}
+                for _, c in o2:
+                    d.seen.add(id(c))
+                    if c.args or any(k.arg is None for k in c.keywords):
+                        raise NeedsExecution(".override() with positional or ** arguments")
+                    over.update({k.arg: k.value for k in c.keywords if k.arg})
+                return self._taskflow(d, d.names[b2.id][1], n, group, Resolver(self.module_env | d.names.get("_env", {}), self.imports), over=over)    # type: ignore[attr-defined]
         if self._fn_creates_tasks(nm):
             raise NeedsExecution(f"tasks are created inside the helper function {nm}() (called here)")
-        if (isinstance(n.func, ast.Call) or (isinstance(n.func, ast.Attribute) and n.func.attr in ("as_setup", "as_teardown", "setup", "teardown"))) and any(
-                isinstance(x, ast.Name) and x.id in d.names and d.names[x.id][0] == "taskfn" for x in ast.walk(n.func)):
-            raise NeedsExecution("a task built with .override()/.expand()/.as_setup()/.as_teardown() chaining")
-        if isinstance(n.func, ast.Attribute) and n.func.attr in ("as_setup", "as_teardown"):
-            raise NeedsExecution(f"setup/teardown task (.{n.func.attr}())")
+        if isinstance(n.func, ast.Call) and any(isinstance(x, ast.Name) and x.id in d.names and d.names[x.id][0] == "taskfn" for x in ast.walk(n.func)):
+            raise NeedsExecution("a task built with a call chain the reader does not follow")
         d.seen.add(id(n))
         kw = {k.arg: k.value for k in n.keywords if k.arg}
         res = Resolver(self.module_env | d.names.get("_env", {}), self.imports)
         # a call of a @task function
         if nm in d.names and d.names[nm][0] == "taskfn":
             return self._taskflow(d, d.names[nm][1], n, group, res)
-        if isinstance(n.func, ast.Attribute) and n.func.attr in ("expand", "partial", "expand_kwargs", "override", "bind"):
-            raise NeedsExecution(f"dynamic task mapping or .{n.func.attr}() on a task")
+        if isinstance(n.func, ast.Attribute) and n.func.attr in ("bind",):
+            raise NeedsExecution(f"task call .{n.func.attr}() on a task")
         if "task_id" not in kw:
             if self._creates_task(n, d):
                 raise NeedsExecution("a task is created by a call the reader does not follow")
@@ -1112,7 +1159,132 @@ class FileReader:
             if mod and not mod.startswith(("airflow", ".")) and mod.split(".")[0] not in sys.stdlib_module_names and head not in ("pendulum",):
                 raise NeedsExecution(f"call to imported project code {nm}(...) inside the DAG may add tasks")
             return None
-        # an operator call
+        return self._operator(d, n, nm, kw, group, dag_var, res)
+
+    # ---- call chains: .override() .partial() .expand() .expand_kwargs() .as_setup() .as_teardown()
+    def _chained(self, d: DagBuild, base: ast.AST, ops: list[tuple[str, ast.Call]], group: str | None, dag_var: str | None) -> Any:
+        post = []
+        while ops and ops[-1][0] in ("as_setup", "as_teardown"):
+            post.insert(0, ops.pop())
+        if not ops:                                              # `existing_task.as_teardown(...)` or `make().as_setup()`
+            if isinstance(base, ast.Name):
+                ref = d.names.get(base.id)
+                if ref is None or ref[0] not in ("task", "xcom"):
+                    raise Unresolved(f"{base.id} is not a task known to this reader")
+            elif isinstance(base, ast.Call):
+                ref = self._create(d, base, group, dag_var)
+                if ref is None:
+                    raise Unresolved("setup/teardown applied to something that is not a task")
+            else:
+                raise Unresolved("setup/teardown applied to an expression the reader does not follow")
+        else:
+            ref = self._mapped_or_overridden(d, base, ops, group, dag_var)
+        for attr, c in post:
+            self._mark_setup_teardown(d, ref, attr, c, group, dag_var)
+        return ref
+
+    def _mark_setup_teardown(self, d: DagBuild, ref: Any, attr: str, call: ast.Call, group: str | None, dag_var: str | None) -> None:
+        t = d.tasks[ref[1]]
+        kw = {k.arg: k.value for k in call.keywords if k.arg}
+        if call.args or any(k.arg is None for k in call.keywords):
+            raise NeedsExecution(f".{attr}() with positional or ** arguments")
+        if attr == "as_setup":
+            t.is_setup = True
+            return
+        t.is_teardown = True
+        if "on_failure_fail_dagrun" in kw:
+            v = self._res(d).value(kw["on_failure_fail_dagrun"])
+            t.on_failure_fail_dagrun = bool(v)
+        if "setups" in kw:                                       # each named setup is marked as a setup task and runs before this teardown
+            lo, _ = self._operand(d, kw["setups"], group, dag_var)
+            _, leaves = self._operand(d, kw["setups"], group, dag_var)
+            for sid in dict.fromkeys(lo + leaves):
+                d.tasks[sid].is_setup = True
+                t.upstream.add(sid)
+
+    def _mapped_or_overridden(self, d: DagBuild, base: ast.AST, ops: list[tuple[str, ast.Call]], group: str | None, dag_var: str | None) -> Any:
+        over: dict[str, ast.AST] = {}
+        partial: ast.Call | None = None
+        expand: tuple[str, ast.Call] | None = None
+        for a, c in ops:
+            d.seen.add(id(c))
+            if a == "override":
+                if c.args or any(k.arg is None for k in c.keywords):
+                    raise NeedsExecution(".override() with positional or ** arguments")
+                over.update({k.arg: k.value for k in c.keywords if k.arg})
+            elif a == "partial":
+                if c.args or any(k.arg is None for k in c.keywords):
+                    raise NeedsExecution(".partial() with positional or ** arguments")
+                partial = c
+                d.seen.add(id(c))
+            elif a in ("expand", "expand_kwargs"):
+                expand = (a, c)
+                d.seen.add(id(c))
+        if expand is None:
+            raise NeedsExecution("a .partial()/.override() chain that is neither expanded nor called creates no task the reader can see")
+        res = self._res(d)
+        if self._is_taskfn(d, base):
+            return self._taskflow(d, d.names[base.id][1], expand[1], group, res, over=over, expand=expand, partial=partial)      # type: ignore[attr-defined]
+        nm = dotted(base) or ""
+        if not nm or partial is None or over:
+            raise NeedsExecution("a mapped task the reader cannot name (expected Operator.partial(...).expand(...) or task_fn.expand(...))")
+        kw = {k.arg: k.value for k in partial.keywords if k.arg}
+        if "task_id" not in kw:
+            raise Unresolved("mapped operator without a literal task_id in partial()")
+        return self._operator(d, partial, nm, kw, group, dag_var, res, expand=expand)
+
+    # ---- the argument of a mapping: a literal list or another task's output; anything else cannot be decided from the file
+    def _source_ir(self, d: DagBuild, v: ast.AST, t: Task, group: str | None, dag_var: str | None, res: Resolver) -> dict[str, Any]:
+        if isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr in ("map", "zip", "concat"):
+            raise NeedsExecution(f"mapping over .{v.func.attr}(...): the transformation is applied at run time")
+        try:
+            val = res.value(v)
+        except Unresolved as e:
+            val = None
+            why = str(e)
+            xr = self._xcom_ref(d, v)
+            if xr is None and isinstance(v, ast.Call):
+                ref = self._create(d, v, group, dag_var)
+                xr = {"xcom_from": ref[1], "key": "return_value"} if ref is not None and ref[0] == "task" else None
+            if xr is not None:
+                t.upstream.add(xr["xcom_from"])
+                return {"kind": "xcom", "wrapper": "PlainXComArg", "task_id": xr["xcom_from"], "key": xr["key"]}
+            raise NeedsExecution(f"mapping over something that is not a literal list or a task's output ({why})") from e
+        if isinstance(val, list):
+            return {"kind": "literal", "value": val}
+        raise NeedsExecution("mapping over a value that is not a list (a dict or a scalar)")
+
+    def _expand_ir(self, d: DagBuild, t: Task, expand: tuple[str, ast.Call], fixed_nodes: dict[str, Any], partial: dict[str, Any], op_args: bool,
+                   group: str | None, dag_var: str | None, res: Resolver) -> dict[str, Any]:
+        form, call = expand
+        fixed: dict[str, Any] = {}
+        fixed_xcom: dict[str, Any] = {}
+        bad: list[str] = []
+        for k, v in fixed_nodes.items():
+            if not isinstance(v, ast.AST):
+                fixed[k] = v
+                continue
+            try:
+                fixed[k] = res.value(v)
+            except Unresolved as e:
+                xr = self._xcom_ref(d, v)
+                if xr is None:
+                    raise NeedsExecution(f"mapped task argument {k} is not a literal ({e})") from e
+                t.upstream.add(xr["xcom_from"])
+                fixed_xcom[k] = {"kind": "xcom", "wrapper": "PlainXComArg", "task_id": xr["xcom_from"], "key": xr["key"]}
+                bad.append(k)
+        if form == "expand_kwargs":
+            if len(call.args) != 1 or call.keywords:
+                raise NeedsExecution(".expand_kwargs() in a form the reader does not follow")
+            return {"form": "expand_kwargs", "args": {"*": self._source_ir(d, call.args[0], t, group, dag_var, res)}}
+        if call.args or not call.keywords or any(k.arg is None for k in call.keywords):
+            raise NeedsExecution(".expand() with positional or ** arguments")
+        args = {k.arg: self._source_ir(d, k.value, t, group, dag_var, res) for k in call.keywords}
+        partial = {k: v for k, v in partial.items() if k not in args}
+        return {"form": "expand", "args": args, "fixed": fixed, "fixed_unserializable": bad, "fixed_xcom": fixed_xcom, "partial": partial, "op_args": op_args}
+
+    def _operator(self, d: DagBuild, n: ast.Call, nm: str, kw: dict[str, ast.AST], group: str | None, dag_var: str | None, res: Resolver, expand: tuple[str, ast.Call] | None = None) -> Any:
+        """An operator call (or `Operator.partial(...).expand(...)`, with `expand`)."""
         head = nm.split(".")[0]
         full = self.imports.get(head, head) + nm[len(head):]
         cls = nm.split(".")[-1]
@@ -1137,8 +1309,9 @@ class FileReader:
         d.tasks[tid] = t
         if group:
             d.groups[group]["tasks"].append(tid)
-        if cls in ("BranchPythonOperator", "ShortCircuitOperator") or "Branch" in cls:
-            pass
+        m_fixed: dict[str, Any] = {}
+        m_partial: dict[str, Any] = {}
+        m_op_args = False
         for k, v in kw.items():
             if k in ("task_id", "dag", "task_group"):
                 continue
@@ -1168,7 +1341,14 @@ class FileReader:
                 else:
                     t.unresolved[k] = str(e)
                     continue
-            if k == "op_args":
+            if expand is not None and k in ("op_args", "op_kwargs", "bash_command", "env", "cwd"):          # a mapped operator's arguments that are not expanded
+                if k == "op_args":
+                    m_op_args = bool(val)
+                elif k == "op_kwargs":
+                    m_fixed = val if isinstance(val, dict) else {}
+                else:
+                    m_partial[k] = val
+            elif k == "op_args":
                 t.op_args = val if isinstance(val, list) else [val]
             elif k == "op_kwargs":
                 t.op_kwargs = val if isinstance(val, dict) else {}
@@ -1176,8 +1356,12 @@ class FileReader:
                 t.sensor_kw[k] = val
             elif k in BASE_PARAMS:
                 t.kwargs[k] = val
+            elif expand is not None:
+                t.partial_kwargs[k] = val
             else:
                 t.args[k] = val
+        if expand is not None:
+            t.expand = self._expand_ir(d, t, expand, m_fixed, m_partial, m_op_args, group, dag_var, res)
         return ("task", tid)
 
     def _xcom_ref(self, d: DagBuild, v: ast.AST) -> dict[str, Any] | None:
@@ -1191,9 +1375,11 @@ class FileReader:
             return {"xcom_from": d.names[base.id][1], "key": key}
         return None
 
-    def _taskflow(self, d: DagBuild, fn: ast.FunctionDef, call: ast.Call, group: str | None, res: Resolver) -> Any:
-        ttype, deco = self._task_deco(fn) or ("", None)
+    def _taskflow(self, d: DagBuild, fn: ast.FunctionDef, call: ast.Call, group: str | None, res: Resolver, over: dict[str, ast.AST] | None = None,
+                  expand: tuple[str, ast.Call] | None = None, partial: ast.Call | None = None) -> Any:
+        ttype, deco, flags = self._task_deco(fn) or ("", None, {})
         kwd = {k.arg: k.value for k in (deco.keywords if deco else []) if k.arg}
+        kwd.update(over or {})
         name = fn.name
         if "task_id" in kwd:
             name = res.value(kwd["task_id"])
@@ -1204,6 +1390,8 @@ class FileReader:
         tid = self._new_id(d, name, group)
         t = Task(tid, ttype, DECORATOR_MODULES.get(ttype, ""))
         t.group, t.line = group, call.lineno
+        t.is_setup, t.is_teardown = bool(flags.get("is_setup")), bool(flags.get("is_teardown"))
+        t.on_failure_fail_dagrun = bool(flags.get("on_failure_fail_dagrun"))
         d.tasks[tid] = t
         if group:
             d.groups[group]["tasks"].append(tid)
@@ -1227,6 +1415,10 @@ class FileReader:
                 continue
             (t.kwargs if k in BASE_PARAMS else t.args)[k] = val
         t.is_sensor = ttype == "DecoratedSensorOperator"
+        if expand is not None:                                   # a mapped task: `.partial(...)` values are the fixed arguments, `.expand(...)` the mapped ones
+            fixed = {k.arg: k.value for k in (partial.keywords if partial else []) if k.arg}
+            t.expand = self._expand_ir(d, t, expand, fixed, {}, False, group, None, res)
+            return ("task", tid)
         for a in call.args:
             t.op_args.append(self._call_arg(d, a, group, t, res))
         for k in call.keywords:
@@ -1356,13 +1548,17 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
             "task_id": t.tid, "type": t.ttype, "module": t.module, "group": t.group, "upstream": sorted(t.upstream), "downstream": sorted(down[t.tid]),
             "retries": int(eff.get("retries", 0) if not isinstance(eff.get("retries"), dict) else 0), "retry_delay_s": rd_s if rd_s is not None else (300.0 if major == 2 else 300.0),
             "pool": eff.get("pool") if eff.get("pool") not in (None, "default_pool") else None, "do_xcom_push": bool(eff.get("do_xcom_push", True)), "sensor": sensor_ir, "operator_class": None,
-            "trigger_rule": str(eff.get("trigger_rule", "all_success")), "owner": eff.get("owner", "airflow"), "queue": eff.get("queue") if eff.get("queue") not in (None, "default") else None,
-            "execution_timeout_s": secs(eff.get("execution_timeout")), "expand": None, "is_mapped": False, "loop": None, "cosmos": None, "is_setup": False, "is_teardown": False,
-            "on_failure_fail_dagrun": False, "short_circuit_hard": True, "depends_on_past": bool(eff.get("depends_on_past", False)), "wait_for_downstream": bool(eff.get("wait_for_downstream", False)),
+            "trigger_rule": "all_done_setup_success" if t.is_teardown else {"none_failed_or_skipped": "none_failed_min_one_success"}.get(str(eff.get("trigger_rule", "all_success")), str(eff.get("trigger_rule", "all_success"))), "owner": eff.get("owner", "airflow"), "queue": eff.get("queue") if eff.get("queue") not in (None, "default") else None,
+            "execution_timeout_s": secs(eff.get("execution_timeout")), "expand": t.expand, "is_mapped": t.expand is not None, "loop": None, "cosmos": None, "is_setup": t.is_setup, "is_teardown": t.is_teardown,
+            "on_failure_fail_dagrun": t.on_failure_fail_dagrun, "short_circuit_hard": True, "depends_on_past": bool(eff.get("depends_on_past", False)), "wait_for_downstream": bool(eff.get("wait_for_downstream", False)),
             "max_active_tis_per_dag": eff.get("max_active_tis_per_dag"), "max_active_tis_per_dagrun": eff.get("max_active_tis_per_dagrun"), "pool_slots": eff.get("pool_slots", 1),
             "retry_exponential_backoff": bool(eff.get("retry_exponential_backoff", False)), "max_retry_delay_s": secs(eff.get("max_retry_delay")), "sla_s": secs(eff.get("sla")),
             "callback_fns": cb_fns, "callbacks": cbs, "outlets": [], "outlet_assets": [], "inlets": [], "template_fields": template_fields, "params": {}, "mapped_group": None,
             "args": {k: v for k, v in t.args.items()}, "callable_args": {}, "callable_arg_info": {}}
+        if t.expand is not None:                                           # a mapped operator keeps its non-expanded arguments in partial_kwargs, as airflow_ir.py records them
+            tir["args"] = {"partial_kwargs": dict(t.partial_kwargs)} if t.partial_kwargs else {}
+            tir["template_fields"] = {}
+            files = {}
         if files:
             tir["template_files"] = files
         if missing:
@@ -1468,6 +1664,12 @@ def extract(folders: list[Path], major: int = 2) -> dict[str, Any]:
                         for n in ast.walk(st):
                             if isinstance(n, ast.Call) and isinstance(n.func, ast.Call) and any(isinstance(x, ast.Name) and x.id in d.names and d.names[x.id][0] == "taskfn" for x in ast.walk(n.func)):
                                 expected[id(n)] = n
+                    for st in d.body:                                          # `.expand(...)` / `.expand_kwargs(...)` on a task function or on `Operator.partial(...)`: a mapped task
+                        for n in ast.walk(st):
+                            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("expand", "expand_kwargs"):
+                                root, _ops = rd._chain(n)
+                                if (isinstance(root, ast.Name) and root.id in d.names and d.names[root.id][0] == "taskfn") or any(a == "partial" for a, _ in _ops):
+                                    expected[id(n)] = n
                     missed = [n.lineno for i, n in expected.items() if i not in d.seen and not any(k.arg == "dag" and isinstance(k.value, ast.Name) and k.value.id != d.var for k in n.keywords)]
                     if missed:
                         reasons.append(f"{len(missed)} task-creating call(s) were not followed (first at line {missed[0]})")

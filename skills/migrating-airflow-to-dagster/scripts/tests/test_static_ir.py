@@ -157,7 +157,7 @@ def test_dag_factory_yaml_is_parsed_not_imported(tmp_path):
 
 @pytest.mark.parametrize("src, why", [
     ("from airflow.sensors.time_sensor import TimeSensor\nwith DAG('s', schedule=None) as dag:\n    TimeSensor(task_id='w', target_time=None)\n", "sensor"),
-    ("with DAG('m', schedule=None) as dag:\n    BashOperator.partial(task_id='p', bash_command='x').expand(env=[{}])\n", "mapping"),
+    ("with DAG('m', schedule=None) as dag:\n    BashOperator.partial(task_id='p', bash_command='x').expand(env=make_envs())\n", "mapping"),
     ("import random\nwith DAG('r', schedule=None) as dag:\n    for i in range(random.randint(1, 3)):\n        BashOperator(task_id=f't{i}', bash_command='x')\n", "literal"),
     ("from airflow.models import Variable\nwith DAG('v', schedule=None) as dag:\n    BashOperator(task_id='t', bash_command=Variable.get('cmd'))\n", "runtime lookup"),
     ("with DAG('h', schedule=None) as dag:\n    make_tasks(dag)\n", "not followed"),
@@ -316,3 +316,157 @@ def test_an_undecidable_sensor_is_still_needs_execution_with_a_reason(tmp_path):
     '''})
     why = {n["dag_id"]: n["reasons"][0] for n in ir["needs_execution"]}
     assert ir["dags"] == [] and "poke_interval" in why["a"] and "TimeSensor" in why["b"]
+
+
+MAPPED = '''
+from datetime import datetime
+from airflow import DAG
+from airflow.decorators import task
+from airflow.operators.bash import BashOperator
+from airflow.operators.python import PythonOperator
+
+def work(x, y=1):
+    return x
+
+with DAG("mapped", start_date=datetime(2024, 1, 1), schedule=None) as dag:
+    @task
+    def get_items():
+        return [1, 2, 3]
+
+    @task(retries=3)
+    def double(x, factor=2):
+        return x * factor
+
+    @task
+    def total(xs):
+        return sum(xs)
+
+    items = get_items()
+    lit = double.partial(factor=5).expand(x=[10, 20])
+    dyn = double.override(task_id="double_dyn").expand(x=items)
+    kw = double.expand_kwargs([{"x": 1, "factor": 2}, {"x": 3, "factor": 4}])
+    sh = BashOperator.partial(task_id="sh", retries=2).expand(bash_command=["echo a", "echo b"])
+    py = PythonOperator.partial(task_id="py", python_callable=work, op_kwargs={"y": 9}).expand(op_args=[[1], [2]])
+    total(dyn)
+    items >> lit
+'''
+
+
+def test_mapped_tasks_are_read_with_their_inputs(tmp_path):
+    ir = extract(tmp_path, {"m.py": MAPPED})
+    assert ir["needs_execution"] == [], ir["needs_execution"]
+    t = {x["task_id"]: x for x in ir["dags"][0]["tasks"]}
+    assert t["double"]["is_mapped"] and t["double"]["expand"] == {"form": "expand", "args": {"x": {"kind": "literal", "value": [10, 20]}}, "fixed": {"factor": 5}, "fixed_unserializable": [], "fixed_xcom": {}, "partial": {}, "op_args": False}
+    assert t["double"]["retries"] == 3 and t["double"]["upstream"] == ["get_items"]
+    assert t["double_dyn"]["expand"]["args"]["x"] == {"kind": "xcom", "wrapper": "PlainXComArg", "task_id": "get_items", "key": "return_value"} and t["double_dyn"]["upstream"] == ["get_items"]
+    assert t["double__1"]["expand"] == {"form": "expand_kwargs", "args": {"*": {"kind": "literal", "value": [{"x": 1, "factor": 2}, {"x": 3, "factor": 4}]}}} or t["double__1"]["expand"]["form"] == "expand_kwargs"
+    assert t["sh"]["type"] == "BashOperator" and t["sh"]["is_mapped"] and t["sh"]["retries"] == 2 and t["sh"]["expand"]["args"] == {"bash_command": {"kind": "literal", "value": ["echo a", "echo b"]}}
+    assert t["py"]["expand"]["fixed"] == {"y": 9} and t["py"]["expand"]["args"]["op_args"]["value"] == [[1], [2]] and t["py"]["callable"]["name"] == "work"
+    assert t["total"]["upstream"] == ["double_dyn"] and t["get_items"]["is_mapped"] is False
+
+
+def test_mapping_over_something_undecidable_is_needs_execution(tmp_path):
+    ir = extract(tmp_path, {"m.py": '''
+        from airflow import DAG
+        from airflow.decorators import task
+        with DAG("m", schedule=None) as dag:
+            @task
+            def f(x):
+                return x
+            @task
+            def src():
+                return [1]
+            f.expand(x=src().map(str))
+            f.override(task_id="g").expand(x=range(3))
+    '''})
+    assert ir["dags"] == [] and ir["needs_execution"][0]["dag_id"] == "m"
+    assert any("map" in r for r in ir["needs_execution"][0]["reasons"])
+
+
+SETUP_TEARDOWN = '''
+from datetime import datetime
+from airflow import DAG
+from airflow.decorators import setup, task, teardown
+from airflow.operators.bash import BashOperator
+
+with DAG("st", start_date=datetime(2024, 1, 1), schedule=None) as dag:
+    @setup
+    def create():
+        return 1
+
+    @task
+    def work(x):
+        return x
+
+    @teardown(on_failure_fail_dagrun=True)
+    def delete():
+        pass
+
+    @task
+    def make_other():
+        pass
+
+    c = create()
+    w = work(c)
+    delete().as_teardown(setups=c)
+    c >> w
+    s2 = BashOperator(task_id="s2", bash_command="echo up").as_setup()
+    t2 = BashOperator(task_id="t2", bash_command="echo down").as_teardown(setups=[s2])
+    s2 >> make_other() >> t2
+'''
+
+
+def test_setup_and_teardown_markers_are_read(tmp_path):
+    ir = extract(tmp_path, {"s.py": SETUP_TEARDOWN})
+    assert ir["needs_execution"] == [], ir["needs_execution"]
+    t = {x["task_id"]: x for x in ir["dags"][0]["tasks"]}
+    assert t["create"]["is_setup"] and not t["create"]["is_teardown"] and t["work"]["is_setup"] is False
+    assert t["delete"]["is_teardown"] and t["delete"]["on_failure_fail_dagrun"] is True and t["delete"]["upstream"] == ["create"] and t["delete"]["trigger_rule"] == "all_done_setup_success"
+    assert t["s2"]["is_setup"] and t["t2"]["is_teardown"] and t["t2"]["on_failure_fail_dagrun"] is False and set(t["t2"]["upstream"]) == {"s2", "make_other"}
+
+
+@pytest.mark.parametrize("major", [2, 3])
+def test_mapped_and_setup_teardown_match_real_airflow(tmp_path, major):
+    from test_converter_stage2a_v8 import af_python
+    d = write(tmp_path, {"m.py": MAPPED, "s.py": SETUP_TEARDOWN})
+    os.environ.setdefault("AF_MIGRATION_EXECUTE", "1")
+    out = tmp_path / "rt.json"
+    r = subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300)
+    assert out.exists(), r.stderr[-500:]
+    rt = json.loads(out.read_text())
+    st = S.extract([d], major)
+    rows = M.measure(st, rt)
+    assert {k: v["status"] for k, v in rows.items()} == {"mapped": "complete", "st": "complete"} and all(all(v["agree"].values()) for v in rows.values()), rows
+    for sd in st["dags"]:
+        rd = {x["task_id"]: x for x in next(x for x in rt["dags"] if x["dag_id"] == sd["dag_id"])["tasks"]}
+        for t in sd["tasks"]:
+            r = rd[t["task_id"]]
+            for f in ("is_mapped", "is_setup", "is_teardown", "on_failure_fail_dagrun", "trigger_rule", "upstream"):
+                assert t[f] == r[f], (sd["dag_id"], t["task_id"], f, t[f], r[f])
+            if t["expand"]:
+                assert t["expand"]["form"] == r["expand"]["form"] and t["expand"]["args"] == r["expand"]["args"] and t["expand"].get("fixed") == r["expand"].get("fixed")
+
+
+def same_conversion(tmp_path, files, major=2):
+    """The converter's output from the static IR is identical to its output from real Airflow's IR of the same files (the strongest check that the static IR is convertible)."""
+    pytest.importorskip("dagster")
+    from test_converter_stage2a_v8 import af_python
+    d = write(tmp_path, files)
+    os.environ.setdefault("AF_MIGRATION_EXECUTE", "1")
+    subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(tmp_path / "rt.json"), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300)
+    (tmp_path / "static.json").write_text(json.dumps(S.extract([d], major), default=str))
+    reps = {}
+    for nm in ("static", "rt"):
+        out = tmp_path / f"out_{nm}" / "src" / "pkg" / "defs"
+        out.mkdir(parents=True)
+        subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / f"{nm}.json"), "--out-dir", str(out), "--report", str(tmp_path / f"rep_{nm}.json")], capture_output=True, text=True)
+        reps[nm] = json.loads((tmp_path / f"rep_{nm}.json").read_text())["dags"]
+    assert {k: v["status"] for k, v in reps["static"].items()} == {k: v["status"] for k, v in reps["rt"].items()}
+    cmp = subprocess.run(["diff", "-r", str(tmp_path / "out_static"), str(tmp_path / "out_rt")], capture_output=True, text=True)
+    assert cmp.returncode == 0, cmp.stdout[:2000]
+    return reps["static"]
+
+
+def test_mapped_and_setup_teardown_convert_the_same_from_static_and_runtime_ir(tmp_path):
+    reps = same_conversion(tmp_path, {"m.py": MAPPED, "s.py": SETUP_TEARDOWN})
+    assert reps["mapped"]["status"] == "converted" and reps["st"]["status"] == "converted"

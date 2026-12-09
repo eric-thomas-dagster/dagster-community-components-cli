@@ -33,6 +33,12 @@ def _same(a: Any, b: Any) -> bool:
     return json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
 
 
+def _arg_ok(k: str, v: Any, rv: Any) -> bool:
+    if k == "partial_kwargs" and isinstance(v, dict) and isinstance(rv, dict):          # a mapped operator's non-expanded arguments: airflow_ir.py records all of Airflow's partial_kwargs (defaults too), the static reading only what is written
+        return all(a in rv and _same(b, rv[a]) for a, b in v.items())
+    return _same(v, rv)
+
+
 def compare_dag(s: dict[str, Any], r: dict[str, Any]) -> dict[str, bool]:
     st, rt = {t["task_id"]: t for t in s["tasks"]}, {t["task_id"]: t for t in r["tasks"]}
     both = sorted(set(st) & set(rt))
@@ -42,7 +48,7 @@ def compare_dag(s: dict[str, Any], r: dict[str, Any]) -> dict[str, bool]:
         "edges": set(st) == set(rt) and all(set(st[i]["upstream"]) == set(rt[i]["upstream"]) for i in both),
         "schedule": _sched(s) == _sched(r),
         "retries": set(st) == set(rt) and all(st[i]["retries"] == rt[i]["retries"] and st[i]["retry_delay_s"] == rt[i]["retry_delay_s"] for i in both),
-        "args": set(st) == set(rt) and all(all(k in rt[i]["args"] and _same(v, rt[i]["args"][k]) for k, v in st[i]["args"].items()) for i in both),
+        "args": set(st) == set(rt) and all(all(k in rt[i]["args"] and _arg_ok(k, v, rt[i]["args"][k]) for k, v in st[i]["args"].items()) for i in both),
     }
 
 
