@@ -629,6 +629,7 @@ def _task_ir(task: Any) -> dict[str, Any]:
         "sensor": _sensor_ir(task),
         "operator_class": _operator_class_info(task),     # Cosmos operators are mapped by cosmos_ops.py, not copied
         "trigger_rule": str(getattr(task.trigger_rule, "value", task.trigger_rule)),
+        **({"doc_md": str(getattr(task, "doc_md", None) or getattr(task, "doc", None))[:4000]} if (getattr(task, "doc_md", None) or getattr(task, "doc", None)) else {}),
         "owner": task.owner, "queue": task.queue if getattr(task, "queue", None) != "default" else None,
         "execution_timeout_s": task.execution_timeout.total_seconds() if getattr(task, "execution_timeout", None) else None,
         # Airflow 2 decorated mapped tasks are DecoratedMappedOperator, a SUBCLASS of MappedOperator: test the whole MRO
@@ -757,6 +758,7 @@ def _dag_ir(dag: Any, folder: Path) -> dict[str, Any]:
     da = getattr(dag, "default_args", None) or {}
     return {
         "dag_id": dag.dag_id, "file": os.path.relpath(dag.fileloc, folder), "description": dag.description,
+        **({"doc_md": str(dag.doc_md)[:4000]} if getattr(dag, "doc_md", None) else {}),
         "tags": sorted(dag.tags or []), "catchup": dag.catchup, "max_active_runs": dag.max_active_runs,
         "start_date": str(getattr(dag, "start_date", None) or da.get("start_date") or "") or None,
         "is_subdag": bool(getattr(dag, "is_subdag", False)), "parent_dag_id": getattr(getattr(dag, "parent_dag", None), "dag_id", None),

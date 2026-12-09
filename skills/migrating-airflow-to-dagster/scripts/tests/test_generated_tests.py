@@ -102,5 +102,6 @@ def test_the_s3_check_passes_when_the_object_exists_and_fails_when_it_does_not(t
 
 def test_checks_are_structural_non_blocking_and_say_so(tmp_path):
     convert(tmp_path, chain())
-    src = (tmp_path / "gpkg" / "defs" / "d1.py").read_text()
-    assert "blocking=False" in src and "not a business check" in src and "'kind': 'structural'" in src
+    assert "returned_value_check(" in (tmp_path / "gpkg" / "defs" / "d1.py").read_text()          # the one shared builder (runtime.py) carries the definition
+    src = (tmp_path / "gpkg" / "runtime.py").read_text().split("def returned_value_check")[1].split("def af_caveat")[0]
+    assert "blocking=False" in src and "not a business check" in src and '"kind": "structural"' in src

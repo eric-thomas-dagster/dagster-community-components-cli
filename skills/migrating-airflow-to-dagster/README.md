@@ -65,6 +65,8 @@ Scored against real Airflow, comparing behavior (outcome, task states, values, c
 - An outside field test (MAR-322, 9 DAGs) found one high-severity bug and ten smaller ones; all are fixed and all 9 DAGs reach a valid parity verdict. That project is training data too.
 - Nothing here has run against real external systems (cloud warehouses, Kubernetes clusters, SMTP, hosted Airflow services). Parity covers DAGs without external systems; operator-based tasks and sensors need a side-by-side run on the same logical window.
 
+- Fifth pass (idiom review of the MAR-322 output against `dagster-expert`; training data): sensor timeouts are no longer retried, assets carry owners/tags/description, shared callback and structural-check code, the report names the right SQL component. Parity on that project is unchanged (9/9 identical, 13 files and tables identical). See `reference/converter-triage.md`.
+
 Per-set detail, the verdict snapshot and the rewrite-route measurements are in [reference/full-notes.md](reference/full-notes.md) and [reference/converter-triage.md](reference/converter-triage.md).
 
 ## Limits to know first

@@ -147,6 +147,10 @@ python3 scripts/status.py defer   manifest.json A031 --reason "custom timetable;
 
 `--advance` only marks MECH units that load and match their plan; it does not prove behavior. If a gate fails, retry with the validator output in context (cap around ten attempts, then defer with the failure class).
 
+### Idiom check (after conversion, before Phase 5)
+
+Review the converted output against `dagster-expert` for four things: owners/tags/description on assets, hooks (`failure_hook`, `@on_hooks`), sensors vs in-run polling, and registry components. Do not churn what the converter already does idiomatically: per-task `RetryPolicy`, `pool=`, `kinds`, `group_name` per DAG, task group to key prefix, dataset schedules as `AutomationCondition.eager()`, DAG callbacks as `run_status_sensor`, `owners` (`team:<owner>`) / DAG `tags` / `description` from the DAG, one shared function per distinct task callback, one shared `returned_value_check` builder, and sensor timeouts that fail without retry as Airflow does. Opt-in alternatives (a real `@dg.sensor`, partitioned schedules, `ConfigurableResource` for Connections, `run_failure_sensor`) change behavior and are listed with their trade-offs in `reference/conversion.md`, "Opt-in idiom options (not implemented)". The review that produced this list is `reference/converter-triage.md`, "Fifth pass".
+
 ### Phase 5: Platform layer
 
 Connections: `scripts/connections_to_resources.py connections.json` turns `airflow connections export --format json` (or the names-only list) into a resources section and a `.env.example` with variable names only, and never reads a secret value (`reference/conversion.md`, "Connections export"); then variables to environment variables or secrets (your deployment's secret store or environment configuration, never in the repo), Connections to resources, pools to Dagster pools (limits configured in Dagster), `default_args` retries to `RetryPolicy`, alerts and callbacks to alert policies or failure sensors, deployment to your Dagster host, self-hosted or hosted (see the CI/CD walkthrough in this repo's `examples/`).

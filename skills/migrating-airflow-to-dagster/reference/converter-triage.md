@@ -671,3 +671,18 @@ Same nine DAGs of the MAR-322 estate (TRAINING data: none of the numbers below m
 *Fixes made afterwards (deterministic, NO second worker run: UNMEASURED).* The pattern `trigger_rules.py: risky_absorbed` / `absorbed_tail` (tested: absorb on the last attempt, retries first, state kept as metadata, alert written by the asset, the tail runs) and its text in `trigger_rules.md`, so the prompt now lists the form the worker invented; the gate advice distinguishes a skipped upstream (`all_done_tail`) from a failed one (`risky_absorbed`); the kit's spec carries the libraries and project modules (item 5). Whether either changes a worker's result is not known.
 
 **Tests (fourth pass).** Full skill suite, serial, registry 0.10.209: 1112 passed, 3 skipped (the baseline was 1096 passed, 3 skipped; 16 new tests in `test_round4_hooks.py`, `test_round4_dop.py`, `test_round4_spec.py`). The first full run had one failure, a committed example spec (`examples/rewrite/specs`) that the new spec fields made stale; regenerated.
+
+## Fifth pass: idiom review against dagster-expert (MAR-322 output; training data, not a generalization number)
+
+A read-only reviewer compared the converter's output for the nine MAR-322 DAGs with `dagster-expert`; it ran no code. Five converter-wide findings were implemented, each measured by running real code; the opt-in ones are documented, not built (`conversion.md`, "Opt-in idiom options").
+
+| Item | Result | Evidence |
+|---|---|---|
+| (a) FileSensor timeout was retried | done | Real Airflow 2.11, 2 s timeout, `retries=2`: 1 attempt (`AirflowSensorTimeout`). Dagster before: 3 attempts; after: 1. Graph form had the same bug through `af_guard` (fixed via `af_no_retry`). `soft_fail`: Airflow `skipped`, Dagster skipped. BashSensor's unexpected exit code now non-retryable (`AirflowFailException` in Airflow). The registry HttpSensor plan hard-coded `soft_fail=False`; fixed |
+| (b) owners / tags / description | done | asset and graph forms; tag keys validated with Dagster's `normalize_tags(strict=True)`; `dg list defs --json` loads 31 assets, 7 checks, 9 jobs with owners and tags; components-mode YAML does not carry them yet |
+| (c) duplicated callbacks | done (dedupe); native hooks NOT adopted | six `_af_cb_*_failure_0` in `warehouse_audit.py` became one. Native `failure_hook`: graph form never fires (`af_guard` swallows the failure), asset form loses the attempt number (`ti.try_number` 1 vs 2); callback-raises and once-after-retries behavior matched. Pinned in tests |
+| (d) per-asset `returned_value_present` | done | one `returned_value_check()` builder; same results (None: ERROR, empty: WARN, else pass; same metadata) |
+| (e) wrong component in the report | done | row was keyed by the original class (`SQLExecuteQueryOperator`) while the task became `SqlQuery`; now chosen by connection; `sql_asset` text checked against registry 0.10.209 (it can return the last statement's rows) |
+
+Parity on a copy of the MAR-322 project (Airflow 2.11 `dag.test()` vs Dagster 1.13.32, DuckDB 1.1.3 and pandas 2.1.4 on both sides), before and after: 9 of 9 identical outcome, output diff 13 identical and 0 different, both times (the only notes: run timestamps in `run_windows` and `alerts.jsonl`, which the shared failure callback still writes). Parity does not fire callbacks or retries; those are covered by the new tests (`test_converter_pass13.py`). One shared-callback side effect to know: a callback function now has the name `_af_cb_<function name>` (a second, different function of the same name gets a numeric suffix).
+

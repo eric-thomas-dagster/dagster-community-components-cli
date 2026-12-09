@@ -162,6 +162,70 @@ def safe(name: str) -> str:
     return f"_{s}" if s[:1].isdigit() else s
 
 
+# ---- catalog metadata: owners, tags and description of an asset (no runtime effect) -------------------------------------------------------------------------------
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z|]{2,7}")        # dagster's own owner check (an email is accepted as is)
+_TAG_PART_RE = re.compile(r"[^A-Za-z0-9_.-]+")                                      # Dagster tag keys/values: alphanumeric, `_`, `-`, `.`, at most 63 characters
+
+
+def asset_owners(t: dict[str, Any]) -> list[str]:
+    """Airflow `owner` (task owner / default_args owner; a comma separated list is several owners) -> Dagster `owners`: an email stays, anything else becomes `team:<slug>`.
+    Airflow's default owner `airflow` means nobody chose one: no owner is emitted. Never returns a string Dagster would reject."""
+    out: list[str] = []
+    for raw in str(t.get("owner") or "").split(","):
+        raw = raw.strip()
+        if not raw or raw == "airflow":
+            continue
+        if _EMAIL_RE.fullmatch(raw):
+            o = raw
+        else:
+            slug = re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9_.-]+", "-", raw.lower())).strip("-")
+            o = f"team:{slug}" if slug else ""
+        if o and o not in out:
+            out.append(o)
+    return out
+
+
+def asset_tags(dag: dict[str, Any]) -> dict[str, str]:
+    """Airflow DAG tags -> Dagster tags `{<tag>: ''}` (a label with no value). A tag is sanitized to Dagster's tag-key rules (alphanumeric, `_` `-` `.`, at most 63 characters; other characters become `_`);
+    one that is empty after that, or that would collide, is dropped: an invalid tag is never emitted."""
+    out: dict[str, str] = {}
+    for raw in dag.get("tags") or []:
+        k = _TAG_PART_RE.sub("_", str(raw).strip()).strip("_")[:63]
+        if k and k not in out:
+            out[k] = ""
+    return out
+
+
+def asset_description(dag: dict[str, Any], t: dict[str, Any]) -> str | None:
+    """The task's own documentation (`doc_md` / `doc`, else its callable's docstring), else the DAG's description (`description`, else `doc_md`)."""
+    doc = t.get("doc_md")
+    if not doc:
+        src = (t.get("callable") or {}).get("source")
+        if src:
+            try:
+                import ast
+                import textwrap
+                node = next((n for n in ast.parse(textwrap.dedent(src)).body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+                doc = ast.get_docstring(node) if node is not None else None
+            except SyntaxError:
+                doc = None
+    doc = doc or dag.get("description") or dag.get("doc_md")
+    return str(doc).strip()[:2000] or None if doc else None
+
+
+def asset_meta_kwargs(dag: dict[str, Any], t: dict[str, Any]) -> list[str]:
+    """`owners=`, `tags=` and `description=` for one asset decorator (empty when the DAG has none)."""
+    out = []
+    own, tags, desc = asset_owners(t), asset_tags(dag), asset_description(dag, t)
+    if own:
+        out.append(f"owners={own!r}")
+    if tags:
+        out.append(f"tags={tags!r}")
+    if desc:
+        out.append(f"description={desc!r}")
+    return out
+
+
 def key_from_asset(ref: str) -> list[str]:
     """Airflow asset/dataset name or URI -> Dagster key path (s3://bucket/a/b -> [s3, bucket, a, b]).
     With --dataset-keys script-orchestrator: one flat key named as the script_orchestrator component names it.
@@ -1252,7 +1316,10 @@ HINTS: dict[str, dict[str, Any]] = {
     "FivetranOperator": {"official": "dagster-fivetran FivetranResource", "registry": ["fivetran_sync_trigger_job"], "gap": "fivetran_sync_trigger_job is a job, not a step in a DAG, and does not wait"},
     "DatabricksRunNowOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_asset_bundle"], "gap": "no component runs an existing job by id"},
     "DatabricksSubmitRunOperator": {"official": "dagster-databricks DatabricksClientResource", "registry": ["databricks_asset_bundle"], "gap": "no component submits a one-off run from a JSON body"},
-    "SqlQuery": {"registry": ["sql_asset"], "gap": "sql_asset (connection_env) runs the statements but returns no rows"},
+    "SqlQuery": {"registry": ["sql_asset", "sql_url_resource"],
+                 "gap": "the converter runs the statements through sql_url_resource (`<CONN>_URL`) inside the step. sql_asset (0.10.209: `resource_key` or `connection_env`, `sql` / `sql_statements` / `sql_file`, `parameters`, `pre_sql`, "
+                        "`commit_per_statement`, retry, pool, `owners`, `asset_tags`) runs them as an asset and can return the last statement's rows (`fetch_last_statement_rows`, `expose_rows_as_output`, capped at 1000 rows); "
+                        "it is not routed to yet, and it has no Airflow `handler` / `output_processor` equivalent"},
     "TriggerDagRunOperator": {"registry": ["asset_to_job_trigger_sensor"], "gap": "usually an asset dependency or automation condition instead"},
     "ExternalTaskSensor": {"registry": [], "gap": "usually an asset dependency; no sensor component for a task state in another job"},
     "TimeSensor": {"registry": [], "gap": "no time-of-day wait component; usually a schedule"},
@@ -1260,6 +1327,22 @@ HINTS: dict[str, dict[str, Any]] = {
                                  "gap": "converted in-process in the project's environment with its requirements added to converted_requirements.txt (isolation_ops.py)"},
     "ExternalPythonOperator": {"official": "Dagster Pipes (PipesSubprocessClient)", "registry": [], "gap": "no run-a-callable-on-a-given-interpreter component; converted through PipesSubprocessClient with a generated script (isolation_ops.py)"},
 }
+
+
+def operator_hint(ty: str, tasks: list[dict[str, Any]]) -> dict[str, Any]:
+    """The registry / integration hint of an operator type in the report. A SQL operator is converted by what its CONNECTION is (`normalise_provider_tasks`): on Snowflake it stays the Snowflake route
+    (`HINTS[ty]`), on any other database it becomes `SqlQuery`, so its hint is `HINTS["SqlQuery"]`; a type used on both gets both (`SQLExecuteQueryOperator`, which used to be reported as Snowflake-only)."""
+    if ty in P.SQL_OPS:
+        snow = [t for t in tasks if "snowflake" in P.sql_conn(t).lower()]
+        other = len(tasks) - len(snow)
+        if other and not snow:
+            return dict(HINTS["SqlQuery"])
+        if other and snow:
+            sn = HINTS.get(ty) or HINTS["SnowflakeOperator"]
+            sq = HINTS["SqlQuery"]
+            return {"official": sn.get("official"), "registry": sorted({*(sn.get("registry") or []), *sq["registry"]}),
+                    "gap": f"{len(snow)} task(s) on a Snowflake connection: {sn.get('gap')}; {other} on another database: {sq['gap']}"}
+    return dict(HINTS.get(ty) or ({"registry": [OPERATOR_COMPONENTS[ty]]} if ty in OPERATOR_COMPONENTS else {}))
 
 
 # Operators the converter does not translate, and the registry components that cover the same work: named in the caveat so the stub can be replaced by hand.
@@ -2016,7 +2099,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
                 retry = (f", retry_policy=dg.RetryPolicy(max_retries={int(t['retries'])}, delay={retry_delay_s(t)}, "
                          f"backoff=dg.Backoff.{'EXPONENTIAL' if t.get('retry_exponential_backoff') else 'LINEAR'})")
             step_fns.append(f"@dg.asset(key=dg.AssetKey({aname[tid]!r}), group_name={name!r}, deps=[{', '.join(f'dg.AssetKey({u!r})' for u in ups)}], "
-                            f"required_resource_keys={('{' + ', '.join(repr(k) for k in sorted(keys_)) + '}') if keys_ else 'set()'}, kinds={{{kind_!r}}}{retry})\n"
+                            f"required_resource_keys={('{' + ', '.join(repr(k) for k in sorted(keys_)) + '}') if keys_ else 'set()'}, kinds={{{kind_!r}}}{retry}" + "".join(", " + x_ for x_ in asset_meta_kwargs(dag, t)) + ")\n"
                             f"def {safe(aname[tid])}(context: dg.AssetExecutionContext):\n" + "".join(f"    {ln}\n" for ln in stmt.split("\n")) + "    return None\n")
         elif ty in ("BashSensor", "TimeSensor"):                 # wait_until_asset
             sn = t.get("sensor") or {}
@@ -2817,11 +2900,26 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         cb_blocks.append(re.sub(r"^def\s+\w+", f"def {fn_name}", code, count=1))
         return True
 
+    shared_cb: dict[str, str] = {}                                # one copy of a callback that several tasks (or kinds) share: `default_args={"on_failure_callback": f}` is one function, not one per task
+
+    def shared_cb_name(info: Any, kind: str) -> str:
+        base = "_af_cb_" + safe(((info or {}).get("notifier") or {}).get("class", {}).get("name") or (info or {}).get("name") or kind)
+        name, n_ = base, 1
+        while name in shared_cb.values():
+            n_ += 1
+            name = f"{base}_{n_}"
+        return name
+
     for t in real:
         for kind, fns in (t.get("callback_fns") or {}).items():
             for k, info in enumerate(fns):
-                fn_name = f"_af_cb_{safe(t['task_id'])}_{kind if kind in HOOK_KINDS else kind[3:-9]}_{k}"
+                ck = json.dumps(info, sort_keys=True, default=str)
+                if ck in shared_cb:
+                    cb_code.setdefault(t["task_id"], []).append((kind, shared_cb[ck]))
+                    continue
+                fn_name = shared_cb_name(info, kind)
                 if copy_callback(info, fn_name, t["task_id"], kind):
+                    shared_cb[ck] = fn_name
                     cb_code.setdefault(t["task_id"], []).append((kind, fn_name))
     for kind, fns in (dag.get("callback_fns") or {}).items():
         for k, info in enumerate(fns):
@@ -3313,7 +3411,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         kbo = ",\n        ".join(f"{outs[tid]!r}: dg.AssetKey({keyparts[tid]!r})" for tid in keyed) + (f",\n        'o_run_check': dg.AssetKey({[safe(dag_id), 'run_check']!r})" if fail_aware else "")
         deps_decl = ",\n        ".join(f"{n!r}: " + ("{" + ", ".join(f"dg.AssetKey({k_!r})" for k_ in internal[n]) + "}" if internal[n] else "set()") for n in out_names)
         meta_decl = ",\n        ".join(f"{outs[tid]!r}: {{'airflow_dag': {dag_id!r}, 'airflow_task': {tid!r}, 'airflow_operator': {tasks[tid]['type']!r}}}" for tid in keyed)
-        tags_decl = ",\n        ".join(f"{outs[tid]!r}: {{'dagster/kind/{kind_tag(tid)}': ''}}" for tid in keyed) + (",\n        'o_run_check': {'dagster/kind/python': ''}" if fail_aware else "")
+        tags_decl = ",\n        ".join(f"{outs[tid]!r}: {({f'dagster/kind/{kind_tag(tid)}': '', **asset_tags(dag)})!r}" for tid in keyed) + (",\n        'o_run_check': {'dagster/kind/python': ''}" if fail_aware else "")
+        own_decl = ",\n        ".join(f"{outs[tid]!r}: {asset_owners(tasks[tid])!r}" for tid in keyed if asset_owners(tasks[tid]))
+        desc_decl = ",\n        ".join(f"{outs[tid]!r}: {asset_description(dag, tasks[tid])!r}" for tid in keyed if asset_description(dag, tasks[tid]))
+        meta_extra = (f"    owners_by_output_name={{\n        {own_decl},\n    }},\n" if own_decl else "") + (f"    descriptions_by_output_name={{\n        {desc_decl},\n    }},\n" if desc_decl else "")
         auto_decl = (f"    automation_conditions_by_output_name={{\n        " + ",\n        ".join(f"{outs[tid]!r}: {trig_cond}" for tid in keyed) + "\n    },\n") if trig_cond else ""
         gouts = ", ".join(f"{n!r}: dg.GraphOut()" for n in out_names)
         ret = "{" + ", ".join(f"{outs[tid]!r}: {val[tid]}" for tid in keyed) + (", 'o_run_check': fin" if fail_aware else "") + "}"
@@ -3323,7 +3424,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                       f"    keys_by_output_name={{\n        {kbo},\n    }},\n"
                       f"    internal_asset_deps={{\n        {deps_decl},\n    }},\n"
                       f"    metadata_by_output_name={{\n        {meta_decl},\n    }},\n"
-                      f"    tags_by_output_name={{\n        {tags_decl},\n    }},\n" + auto_decl + ")\n")
+                      f"    tags_by_output_name={{\n        {tags_decl},\n    }},\n" + meta_extra + auto_decl + ")\n")
         notes.append("dynamic task mapping became dynamic outputs inside one graph asset: the whole DAG runs as one Dagster run, mapped tasks are mapped ops "
                      "and a task after them receives the collected list. Differences from Airflow: retries and pools apply per op; individual tasks cannot be "
                      "re-run on their own (the asset is the unit), and an empty list skips the mapped step and gives the next step an empty list.")
@@ -3450,7 +3551,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     + (", keys=" + repr({u: keyparts[u] for u in ti_inputs[tid]}) if ti_inputs.get(tid) else "")
                     + (", xdag=" + repr(xpulls) if xpulls else "") + ")\n") if ctxn else ""
         args = ["    context: dg.AssetExecutionContext"] + [f"    {params[u]}" for u in ordered if u in data]
-        deco = [f"key={keyparts[tid]!r}", f"group_name={safe(dag_id)!r}"]
+        deco = [f"key={keyparts[tid]!r}", f"group_name={safe(dag_id)!r}", *asset_meta_kwargs(dag, t)]
         if tid in per_run_limits:
             deco.append(f"op_tags={{'airflow/task': {dag_id + '.' + tid!r}}}")
         if data:
@@ -3759,16 +3860,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         task_info[tid] = {"deps": sorted({"/".join(d) for d in deps} | {"/".join(keyparts[u]) for u in ordered if u in data}), "pool": pool_name, "retries": int(t["retries"] or 0)}
         if tid in consumed and not ret_none and not (pplan or ppart) and not t.get("_caveat"):
             nm = f"chk_{safe(tid)}_value"
-            check_blocks.append(
-                f"@dg.asset_check(asset=dg.AssetKey({keyparts[tid]!r}), name='returned_value_present', blocking=False,\n"
-                f"                description=\"Structural check generated from the Airflow DAG (not a business check): the task's return value is consumed downstream, so it must not be None; an empty list, dict, string or DataFrame is a warning.\")\n"
-                f"def {nm}(value) -> dg.AssetCheckResult:\n"
-                "    if value is None:\n"
-                "        return dg.AssetCheckResult(passed=False, severity=dg.AssetCheckSeverity.ERROR, metadata={'kind': 'structural', 'why': 'the value is None but a downstream task consumes it'})\n"
-                "    size = structural_size(value)\n"
-                "    if size == 0:\n"
-                "        return dg.AssetCheckResult(passed=False, severity=dg.AssetCheckSeverity.WARN, metadata={'kind': 'structural', 'size': 0, 'why': 'the value is empty'})\n"
-                "    return dg.AssetCheckResult(passed=True, metadata={'kind': 'structural', 'type': type(value).__name__, **({'size': size} if size is not None else {})})\n")
+            check_blocks.append(f"{nm} = returned_value_check({keyparts[tid]!r})\n")
             check_list.append({"name": "returned_value_present", "asset": "/".join(keyparts[tid]), "kind": "returned_value"})
         if ty in S3_OPS and not t.get("is_mapped") and not (pplan or ppart):
             dest = {"S3CopyObjectOperator": ("dest_bucket_name", "dest_bucket_key"), "LocalFilesystemToS3Operator": ("dest_bucket", "dest_key"),
@@ -5311,6 +5403,12 @@ class AirflowFailException(AirflowException):
     """Raised by a task to fail without retrying."""
 
 
+def af_no_retry(e):
+    """True when a failure must not be retried: Airflow's AirflowFailException and AirflowSensorTimeout (force_fail) and, here, a dg.Failure raised with allow_retries=False
+    (the graph form decides retries itself, so it reads this)."""
+    return isinstance(e, AirflowFailException) or (isinstance(e, dg.Failure) and not e.allow_retries)
+
+
 class AirflowNotFoundException(AirflowException):
     """Raised for a connection (or variable) that is not defined, as Airflow does."""
 
@@ -5946,7 +6044,7 @@ def af_guard(context, run, retries, delay):
     except AirflowSkipException:
         return af_skip(context, False)
     except Exception as e:                                         # noqa: BLE001
-        if context.retry_number < retries and not isinstance(e, AirflowFailException):
+        if context.retry_number < retries and not af_no_retry(e):
             raise dg.RetryRequested(max_retries=retries, seconds_to_wait=delay) from e
         context.add_output_metadata({"airflow/state": "failed", "error": str(e)[:1000]})
         return Failed(f"{type(e).__name__}: {str(e)[:300]}")
@@ -5994,7 +6092,7 @@ def af_task_callbacks(context, run, dag_id, task_id, params, retries, cbs, bash=
         call("on_skipped_callback", "skipped", e)
         raise
     except Exception as e:                                         # noqa: BLE001
-        if context.retry_number < retries and not isinstance(e, AirflowFailException):
+        if context.retry_number < retries and not af_no_retry(e):
             call("on_retry_callback", "up_for_retry", e)
         else:
             call("on_failure_callback", "failed", e)
@@ -6189,6 +6287,20 @@ def structural_size(value):
         return None
 
 
+def returned_value_check(asset_key):
+    """The structural `returned_value_present` check of one asset, built once here for every asset instead of being written out per asset (the value is loaded by the IO manager)."""
+    @dg.asset_check(asset=dg.AssetKey(asset_key), name="returned_value_present", blocking=False,
+                    description="Structural check generated from the Airflow DAG (not a business check): the task's return value is consumed downstream, so it must not be None; an empty list, dict, string or DataFrame is a warning.")
+    def _returned_value_present(value) -> dg.AssetCheckResult:
+        if value is None:
+            return dg.AssetCheckResult(passed=False, severity=dg.AssetCheckSeverity.ERROR, metadata={"kind": "structural", "why": "the value is None but a downstream task consumes it"})
+        size = structural_size(value)
+        if size == 0:
+            return dg.AssetCheckResult(passed=False, severity=dg.AssetCheckSeverity.WARN, metadata={"kind": "structural", "size": 0, "why": "the value is empty"})
+        return dg.AssetCheckResult(passed=True, metadata={"kind": "structural", "type": type(value).__name__, **({"size": size} if size is not None else {})})
+    return _returned_value_present
+
+
 def af_caveat(reason, skip=False):
     """A task the converter could not translate. It fails with the reason, or (skip mode) returns nothing so the rest of the DAG runs."""
     if skip:
@@ -6281,7 +6393,8 @@ af_timedelta = _dt.timedelta
 
 
 def af_poke(context, check, interval, timeout, soft_fail=False):
-    """BaseSensorOperator.execute in `poke` mode: check, give up (or skip, with soft_fail) once the timeout has passed, sleep, repeat."""
+    """BaseSensorOperator.execute in `poke` mode: check, give up (or skip, with soft_fail) once the timeout has passed, sleep, repeat. A timeout is Airflow's AirflowSensorTimeout:
+    the task is force-failed with NO retry (taskinstance.py: `except (AirflowFailException, AirflowSensorTimeout): handle_failure(force_fail=True)`), so the failure is not retryable here either."""
     import time
     start = time.monotonic()
     while True:
@@ -6291,7 +6404,7 @@ def af_poke(context, check, interval, timeout, soft_fail=False):
         if time.monotonic() - start > timeout:
             if soft_fail:
                 return af_skip(context, False)
-            raise dg.Failure(description=f"Sensor has timed out after {timeout} s")
+            raise dg.Failure(description=f"Sensor has timed out after {timeout} s", allow_retries=False)
         time.sleep(interval)
 
 
@@ -6306,7 +6419,7 @@ def bash_sensor(command, env, retry_exit_code):
     if retry_exit_code is not None:
         if proc.returncode == retry_exit_code:
             return False
-        raise dg.Failure(description=f"Command exited with return code {proc.returncode}")
+        raise dg.Failure(description=f"Command exited with return code {proc.returncode}", allow_retries=False)      # BashSensor raises AirflowFailException here: no retry
     return False
 
 
@@ -7365,7 +7478,7 @@ def main(argv: list[str] | None = None) -> int:
         report["requirements_file"] = {"path": req_file.name, "pinned": pinned, "unpinned": loose, "pins_recorded": bool(ir.get("package_versions"))}
     supported = ELIDED | PY_TASKS | BASH | BASH_DEC | S3_OPS | SNOWFLAKE_OPS | PROV | P.SQL_OPS | set(P.ALIASES)
     ops = Counter(t["type"] for d in ir["dags"] for t in d["tasks"])
-    report["operators"] = {ty: {"tasks": n, "mapped_by_converter": ty in supported, **(HINTS.get(ty) or ({"registry": [OPERATOR_COMPONENTS[ty]]} if ty in OPERATOR_COMPONENTS else {}))} for ty, n in ops.most_common()}
+    report["operators"] = {ty: {"tasks": n, "mapped_by_converter": ty in supported, **operator_hint(ty, [t for d in ir["dags"] for t in d["tasks"] if t["type"] == ty])} for ty, n in ops.most_common()}
     if VENDORED[0]:
         rt_ = a.out_dir.parent / "runtime.py"
         rt_.write_text(rt_.read_text() + "\n\n# the project's own helper modules (copied unchanged from the Airflow project's dags folder, which Airflow keeps on sys.path)\nimport sys as _sys\nfrom pathlib import Path as _Path\n_PM = str(_Path(__file__).resolve().parent / \"project_modules\")\nif _PM not in _sys.path:\n    _sys.path.insert(0, _PM)\n")

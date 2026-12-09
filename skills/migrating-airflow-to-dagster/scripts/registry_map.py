@@ -201,7 +201,7 @@ def _http(t, a, ex):
     if sensor:
         sn = t.get("sensor") or {}
         call = (f"return af_poke(context, lambda: {_res(conn)}.poke({method!r}, {ex(a.get('endpoint') or '')}, headers={ex(a.get('headers') or None)}, params={ex(a.get('request_params') or None)}, "
-                f"timeout_seconds={opts.get('timeout')!r}), {sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, False)")
+                f"timeout_seconds={opts.get('timeout')!r}), {sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, {bool(sn.get('soft_fail'))!r})")
         cav.append("HttpSensor on http_resource.poke: any status outside 2xx (and any connection error) means 'not yet'; Airflow fails the sensor on a non-404 error status unless it is in response_error_codes_allowlist")
         return Plan("HTTPResourceComponent", conn, attrs, call, ["requests"], conn_env=[f"{e}_BASE_URL", f"{e}_AUTH_HEADER (optional)"], caveats=cav)
     call = f"http_resource_call({_res(conn)}, {method!r}, {ex(a.get('endpoint'))}, {ex(a.get('data'))}, {ex(a.get('headers'))}, {opts!r}{', log=context.log' if a.get('log_response') else ''})"
