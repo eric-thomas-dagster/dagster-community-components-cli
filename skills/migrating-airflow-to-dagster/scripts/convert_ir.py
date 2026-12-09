@@ -1998,14 +1998,14 @@ def shell_task_caveats(t: dict[str, Any]) -> list[dict[str, str]]:
         return []
     if t.get("type") not in SHELL_TASKS:                       # a SQL operator: a Jinja value rendered into an identifier position
         sc = JS.sql_caveat((t.get("template_files") or {}).get("sql") or (t.get("template_fields") or {}).get("sql") or (t.get("args") or {}).get("sql"))
-        return [{"task": t["task_id"], "kind": "degraded", "reason": sc}] if sc else []
+        return [{"task": t["task_id"], "kind": "degraded", "shell_check": True, "reason": sc}] if sc else []
     tf, a = t.get("template_fields") or {}, t.get("args") or {}
     if t["type"] == "SSHOperator":
         cmd, env, remote = a.get("command") if a.get("command") is not None else tf.get("command"), a.get("environment") or tf.get("environment"), True
     else:
         cmd, env, remote = (t.get("template_files") or {}).get("bash_command") or tf.get("bash_command"), tf.get("env") or a.get("env"), False
     jc = JS.shell_caveat(cmd)
-    return ([{"task": t["task_id"], "kind": "degraded", "reason": jc}] if jc else []) + [{"task": t["task_id"], "kind": "degraded", "reason": r} for r in SH.shell_caveats(cmd, env, operator={"_BashDecoratedOperator": "@task.bash"}.get(t["type"], t["type"]), remote=remote)]
+    return ([{"task": t["task_id"], "kind": "degraded", "shell_check": True, "reason": jc}] if jc else []) + [{"task": t["task_id"], "kind": "degraded", "shell_check": True, "reason": r} for r in SH.shell_caveats(cmd, env, operator={"_BashDecoratedOperator": "@task.bash"}.get(t["type"], t["type"]), remote=remote)]
 
 
 def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> tuple[dict[str, str], dict[str, Any]] | None:
@@ -2016,7 +2016,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
     dag = normalise_provider_tasks(dag)
     own = {t_["task_id"] for t_ in dag["tasks"] if t_["type"] in STEP_TASKS | {"DockerOperator"}}      # tasks whose Python-route caveats are replaced or carried below
     if summary.get("mapping") or summary.get("partitions") or summary.get("triggers") or summary.get("pools") or summary.get("max_active_runs") \
-            or summary.get("run_timeout_s") or any(c.get("task") not in own for c in summary.get("caveats") or []) or summary.get("uses_context") or summary.get("snowflake_resources"):
+            or summary.get("run_timeout_s") or any(c.get("task") not in own and not c.get("shell_check") for c in summary.get("caveats") or []) or summary.get("uses_context") or summary.get("snowflake_resources"):
         return None
     tasks = {t["task_id"]: t for t in dag["tasks"]}
     dag_id, name = dag["dag_id"], safe(dag["dag_id"])
