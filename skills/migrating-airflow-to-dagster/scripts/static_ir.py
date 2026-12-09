@@ -310,7 +310,7 @@ class FileReader:
 
     def is_airflow_file(self) -> bool:
         low = self.text.lower()
-        return "airflow" in low and "dag" in low                # Airflow's own safe-mode filter
+        return "airflow" in low and ("dag" in low or "asset" in low)       # Airflow's safe-mode filter (3.x also accepts a file that only uses `asset`, as an @asset module does)
 
     # -- callables
     def source_of(self, fn: ast.AST) -> str:
@@ -364,6 +364,10 @@ class FileReader:
                 if ("dagfactory" in mod or "dag_factory" in mod) and EXPAND:
                     self._dagfactory_yaml()
                 else:
+        for name, mod in self.imports.items():
+            if mod.lstrip(".").split(".")[0] == "cosmos" and mod.rsplit(".", 1)[-1] in ("DbtDag", "DbtTaskGroup"):
+                self.file_reasons.append(f"Cosmos {mod.rsplit('.', 1)[-1]}: the tasks are rendered from a dbt project (manifest or `dbt ls`) when the file is parsed")
+                return
                     self.file_reasons.append(f"imports {mod.split('.')[0]}: its DAGs are generated from YAML when the file runs, in a layout this reader does not parse")
                 return
         uses_globals = any(isinstance(n, ast.Call) and dotted(n.func) == "globals" for n in ast.walk(self.tree))
@@ -380,7 +384,9 @@ class FileReader:
             return out
         seen: set[int] = set()
         for n in ast.walk(self.tree):
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(self._is_dag_ctor(d) for d in n.decorator_list):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(self._is_asset_deco(d) for d in n.decorator_list):
+                self.file_reasons.append(f"@asset {n.name}: the decorator builds a DAG and a task when the file is parsed")
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(self._is_dag_ctor(d) for d in n.decorator_list):
                 anc = ancestors(n)
                 if any(isinstance(a, (ast.For, ast.While, ast.FunctionDef, ast.AsyncFunctionDef, ast.If)) for a in anc):
                     self.file_reasons.append(f"@dag function {n.name} is defined inside a loop, condition or function")
@@ -637,7 +643,15 @@ class FileReader:
         f = n.func if isinstance(n, ast.Call) else n
         d = dotted(f) or ""
         full = self.imports.get(d.split(".")[0], d.split(".")[0]) + d[len(d.split(".")[0]):]
-        return full.endswith(("airflow.DAG", "airflow.models.DAG", "airflow.models.dag.DAG", "airflow.sdk.DAG", "airflow.decorators.dag", "airflow.sdk.dag", "airflow.models.dag.dag")) or (d == "DAG" and "DAG" in self.imports)
+        if full.endswith(("airflow.DAG", "airflow.models.DAG", "airflow.models.dag.DAG", "airflow.sdk.DAG", "airflow.decorators.dag", "airflow.sdk.dag", "airflow.models.dag.dag")) or (d == "DAG" and "DAG" in self.imports):
+            return True
+        return full.startswith("airflow.") and full.rsplit(".", 1)[-1] in ("DAG", "dag") and full.count(".") >= 2        # a compat re-export, e.g. airflow.providers.common.compat.sdk.dag
+    def _is_asset_deco(self, n: ast.AST) -> bool:
+        d = dotted(n.func if isinstance(n, ast.Call) else n) or ""
+        head = d.split(".")[0]
+        full = self.imports.get(head, head) + d[len(head):]
+        return full.startswith("airflow") and (full.rsplit(".", 1)[-1] == "asset" or ".asset." in full + ".")
+
 
     def _dag_kwargs(self, call: ast.Call, d: DagBuild, scope_env: dict[str, Any]) -> None:
         res = Resolver(scope_env, self.imports)

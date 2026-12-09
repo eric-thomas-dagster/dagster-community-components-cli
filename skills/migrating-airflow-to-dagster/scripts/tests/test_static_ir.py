@@ -234,3 +234,38 @@ def test_safe_eval_end_to_end_blocks_network_tools(tmp_path):
     assert "FAKE RUN" in r.stdout and r.returncode == 1                           # the curl task was stopped by the guard's shim, not run
     ev = json.loads((tmp_path / "ev.json").read_text())
     assert ev["fake_run"] and ev["run_state"] == "failed" and any(t["verdict"] == "failed" for t in ev["tasks"])
+
+
+def test_compat_sdk_dag_and_task_imports_are_read(tmp_path):
+    ir = extract(tmp_path, {"c.py": '''
+        from airflow.providers.common.compat.sdk import dag, task
+
+        @dag(tags=["example"])
+        def compat_dag():
+            @task
+            def one() -> str:
+                return "x"
+            one()
+
+        compat_dag()
+    '''})
+    assert ir["needs_execution"] == [] and [d["dag_id"] for d in ir["dags"]] == ["compat_dag"] and ir["dags"][0]["tasks"][0]["task_id"] == "one"
+
+
+def test_files_that_build_dags_in_ways_the_reader_does_not_follow_are_never_silently_dropped(tmp_path):
+    ir = extract(tmp_path, {
+        "cosmos_dag.py": '''
+            # An Airflow DAG rendered from a dbt project
+            from cosmos import DbtDag, ProjectConfig
+            x = DbtDag(project_config=ProjectConfig("p"), dag_id="dbt_x", schedule=None)
+        ''',
+        "asset_only.py": '''
+            from airflow.sdk import asset
+
+            @asset(schedule="0 16 * * *")
+            def only_asset(self):
+                return 1
+        '''})
+    why = {n["file"]: n["reasons"][0] for n in ir["needs_execution"]}
+    assert "Cosmos DbtDag" in why["cosmos_dag.py"] and "@asset only_asset" in why["asset_only.py"]      # the second file never says "dag"
+
