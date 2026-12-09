@@ -30,6 +30,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import exec_guard  # noqa: E402
+
 EXCLUDE_DIRS = {"__pycache__", ".git", ".pytest_cache", "logs", ".venv", "dagster_home", "airflow_home", ".dagster"}
 EXCLUDE_SUFFIX = {".pyc", ".pyo"}
 
@@ -137,6 +140,7 @@ class Sandbox:
             shutil.copy2(src, dst)
             self.seed_hash[f"cwd/{rel}"] = _sha(dst.read_bytes())
         self._apply_environment()
+        exec_guard.check_connection_env(None, {a for a in os.environ.get(exec_guard.ALLOW_ENV, "").split(",") if a})      # a connection (the profile's too) whose host is not loopback or an inert .test name is refused
         tempfile.tempdir = str(self.tmp)
         os.chdir(self.cwd)
         self._patch_sleep()
@@ -145,6 +149,27 @@ class Sandbox:
         self._patch_smtp()
         self._start_moto()
         return self
+
+    # ---- what the run's connections are: stand-ins, never the real systems ----------------------------------------------------------------
+    @staticmethod
+    def standins() -> dict[str, str]:
+        """{connection id: what answers it in this sandbox}. Anything not listed as a stand-in is a stub with no service behind it: a task that needs one cannot be verified here."""
+        out: dict[str, str] = {}
+        for k, v in os.environ.items():
+            if not k.startswith("AIRFLOW_CONN_"):
+                continue
+            u = str(v).lower()
+            if u.startswith("sqlite"):
+                out[k[13:].lower()] = "SQLite file in the sandbox (starts empty or seeded)"
+            elif u.startswith("http") and ".test" in u:
+                out[k[13:].lower()] = "fake HTTP (every request answered 200 {\"ok\": true} and recorded)"
+            elif u.startswith("smtp"):
+                out[k[13:].lower()] = "recorded SMTP (nothing is sent)"
+            elif u.startswith("aws"):
+                out[k[13:].lower()] = "moto S3 stand-in (placeholder credentials)"
+            else:
+                out[k[13:].lower()] = "recorded connection stub: no service behind it"
+        return out
 
     # ---- the observation layer (call_trace.py): start AFTER the DAG module is imported and BEFORE the run -----------------------------------
     def trace_start(self) -> None:

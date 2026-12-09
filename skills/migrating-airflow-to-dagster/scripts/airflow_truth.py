@@ -3,10 +3,12 @@
 
     python3 airflow_truth.py <dags_folder> [<dags_folder> ...] --out truth.json [--pythonpath <import root> ...]
 
-WARNING: this EXECUTES the DAG files (their top-level code), exactly as Airflow's own parser does.
-Run it only on code you trust, in a sandbox, in an environment where Airflow and the DAGs' providers
-are installed (a venv of the same Airflow version the project runs). It never touches a metadata DB:
-AIRFLOW_HOME points at a temp directory.
+WARNING: this EXECUTES the DAG files (their top-level code), exactly as Airflow's own parser does, so it needs `--execute`
+(not the default) and runs inside the safety guard (parity/exec_guard.py: non-loopback network blocked, credentials and
+AIRFLOW_CONN_/AIRFLOW_VAR_ variables removed, non-loopback connection URIs refused unless `--allow-network HOST`). The guard
+does not stop local file writes: use a container with no network and no credentials. It needs an environment where Airflow and
+the DAGs' providers are installed (a venv of the same Airflow version the project runs). It never touches a metadata DB:
+AIRFLOW_HOME points at a temp directory. Without `--execute`, `static_ir.py` reads the DAG files without running them.
 
 Use the output with `reconcile.py` to close the gaps a static scan cannot see (DAGs and tasks built by
 factories, loops, or constructs the scanner does not know). Files that fail to import are reported, not hidden.
@@ -20,6 +22,12 @@ import sys
 import tempfile
 import warnings
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "parity"))
+import exec_guard as EG  # noqa: E402
+
+if __name__ == "__main__":
+    EG.early_activate("airflow_truth.py", "imports and executes the DAG files (top-level code, Variable.get, hooks)")
 
 
 def default_import_roots(folders: list[Path]) -> list[Path]:
@@ -42,7 +50,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("folders", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, default=Path("truth.json"))
     ap.add_argument("--pythonpath", type=Path, action="append", default=[], help="extra import root, repeatable (as airflow_ir.py); the DAG folder and the plugins/ folder next to dags/ are always added after these")
+    EG.add_args(ap)
     a = ap.parse_args(argv)
+    rc = EG.activate(a, "airflow_truth.py", "imports and executes the DAG files (top-level code, Variable.get, hooks)")
+    if rc is not None:
+        return rc
     warnings.filterwarnings("ignore")
     os.environ["AIRFLOW_HOME"] = tempfile.mkdtemp(prefix="af_truth_")
     os.environ["AIRFLOW__CORE__LOAD_EXAMPLES"] = "False"
@@ -97,6 +109,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"airflow parsed {len(dags)} DAGs, {sum(len(d['tasks']) for d in dags.values())} tasks; {len(errors)} file(s) failed to import")
     for f, e in list(errors.items())[:10]:
         print(f"  import error: {f}: {e}")
+    if EG.summary():
+        print(EG.summary(), file=sys.stderr)
     return 0
 
 

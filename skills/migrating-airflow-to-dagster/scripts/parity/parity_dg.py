@@ -5,6 +5,13 @@ import importlib, json, os, signal, sys, tempfile, warnings
 warnings.filterwarnings("ignore")
 srcdir, ids_file, report_file, out = sys.argv[1:5]
 ids_file, report_file, out = os.path.abspath(ids_file), os.path.abspath(report_file), os.path.abspath(out)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import exec_guard as _EG  # noqa: E402  the safety guard: non-loopback network blocked in this process (parity/exec_guard.py)
+try:
+    _EG.install_from_env()
+except _EG.GuardError as _e:
+    print(f"refused by the safety guard: {_e}", file=sys.stderr)
+    raise SystemExit(4)
 sys.path.insert(0, srcdir)
 if os.environ.get("PARITY_ENVIRONMENT"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

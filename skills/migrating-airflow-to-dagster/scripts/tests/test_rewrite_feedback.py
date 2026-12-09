@@ -208,12 +208,12 @@ def test_kit_with_baseline_is_self_contained_and_the_tool_runs_from_it_alone(tmp
     defs.mkdir(parents=True)
     (defs / "fixture_pipeline.py").write_text('"""t: folded into `x`"""\nimport dagster as dg\n\n\n@dg.asset\ndef x() -> None:\n    pass\n\n\nj = dg.define_asset_job("fixture_pipeline", selection=[x])\ndefs = dg.Definitions(assets=[x], jobs=[j])\n')
     spec = json.loads((d / "spec.json").read_text())
-    r = subprocess.run([sys.executable, "-I", "tools/compare_behavior.py", "--project", str(proj), "--spec", "spec.json", "--source", "source"], cwd=d, capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+    r = subprocess.run([sys.executable, "-I", "tools/compare_behavior.py", "--execute", "--project", str(proj), "--spec", "spec.json", "--source", "source"], cwd=d, capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
     assert "VERDICT:" in r.stdout and "Airflow baseline:" in r.stdout and "DIFFERENT" in r.stdout or "match" in r.stdout, r.stdout + r.stderr
     assert r.returncode in (0, 1), r.stdout + r.stderr
     # no baseline: exit 2 with a plain message
     shutil.rmtree(d / "tools" / "baseline")
-    r = subprocess.run([sys.executable, "-I", "tools/compare_behavior.py", "--project", str(proj), "--spec", "spec.json"], cwd=d, capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+    r = subprocess.run([sys.executable, "-I", "tools/compare_behavior.py", "--execute", "--project", str(proj), "--spec", "spec.json"], cwd=d, capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
     assert r.returncode == 2 and "no Airflow baseline" in r.stdout
     assert spec["dag_id"] == "fixture_pipeline"
 

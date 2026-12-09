@@ -91,7 +91,7 @@ Passing the gates does not mean the behaviour is right.
   for `sqlite_default`, `http_default`, `smtp_default`, `aws_default`. Variables are `AIRFLOW_VAR_<NAME>` (upper case). Never put a credential in code.
 - There is no network. HTTP through `requests` or `urllib` is answered with 200 `{{"ok": true}}` and recorded (method, URL, body). `smtplib` is a recorder. S3 through boto3 is a local stand-in (moto).
   SQLite files are real. `time.sleep` is real.
-- Try it: `out/{project}/.venv/bin/python tools/run_in_sandbox.py --project out/{project} --dag-id {dag_id} --spec spec.json --source source` runs your job there and prints outcomes, values, files, requests.
+- Try it: `out/{project}/.venv/bin/python tools/run_in_sandbox.py --execute --project out/{project} --dag-id {dag_id} --spec spec.json --source source` runs your job there and prints outcomes, values, files, requests.
 {profile_note}
 ## Rules
 
@@ -157,12 +157,12 @@ Every place the spec or source was ambiguous and which reading you took.
 
 FEEDBACK_A = """## Behaviour feedback: run it, read it, iterate
 
-""" + "```\ncd out/{project} && .venv/bin/python ../../tools/compare_behavior.py --project . --spec ../../spec.json --source ../../source\n```\n\nAirflow is not needed: the original DAG was run in real Airflow when this kit was built; its results are in `tools/baseline/`. The tool runs your project in the sandbox, then prints each dimension (outcome, each\ntask's state, values, files, SQLite rows, HTTP requests, mails, S3 objects, failure behaviour, schedule, retries, pools, dependencies, job) as `match`, `DIFFERENT` or `not compared`, and for DIFFERENT\nexactly what differs. **Iterate until every DIFFERENT dimension is fixed or explicitly justified** (a `not preserved: <why>` line in the decision record and a sentence in `WORKER_REPORT.md`). If the\ntool says Airflow itself failed in the sandbox (a missing package, no network), that is not yours to fix: a rewrite that fails the same way is correct. Each run of the tool after a change is an attempt.\nAfter you finish, the harness measures the same thing and the result is what counts.\n\n"
+""" + "```\ncd out/{project} && .venv/bin/python ../../tools/compare_behavior.py --execute --project . --spec ../../spec.json --source ../../source\n```\n\nAirflow is not needed: the original DAG was run in real Airflow when this kit was built; its results are in `tools/baseline/`. The tool runs your project in the sandbox, then prints each dimension (outcome, each\ntask's state, values, files, SQLite rows, HTTP requests, mails, S3 objects, failure behaviour, schedule, retries, pools, dependencies, job) as `match`, `DIFFERENT` or `not compared`, and for DIFFERENT\nexactly what differs. **Iterate until every DIFFERENT dimension is fixed or explicitly justified** (a `not preserved: <why>` line in the decision record and a sentence in `WORKER_REPORT.md`). If the\ntool says Airflow itself failed in the sandbox (a missing package, no network), that is not yours to fix: a rewrite that fails the same way is correct. Each run of the tool after a change is an attempt.\nAfter you finish, the harness measures the same thing and the result is what counts.\n\n"
 
 
 KIT_PROFILE_KEYS = ("retry_cap", "http_shapes", "s3_buckets", "run_conf", "sqlite_conns", "environment")
 TOOLS_TOP = ("accept_rewrite.py", "rewrite_envelope.py", "gen_tests.py", "status.py", "rewrite_patterns.py", "rewrite_project.py")
-TOOLS_PARITY = ("environment.py", "sandbox.py", "run_dagster.py", "run_in_sandbox.py", "behavior_compare.py", "harness_cfg.py", "compare_behavior.py", "call_trace.py", "trace_compare.py")
+TOOLS_PARITY = ("exec_guard.py", "environment.py", "sandbox.py", "run_dagster.py", "run_in_sandbox.py", "behavior_compare.py", "harness_cfg.py", "compare_behavior.py", "call_trace.py", "trace_compare.py")
 
 
 def bake_baseline(a: argparse.Namespace, work: Path, manifest: dict[str, Any], row: dict[str, Any], name: str, spec: dict[str, Any], dest: Path, profile: dict[str, Any] | None = None) -> str:

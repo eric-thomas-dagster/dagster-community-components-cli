@@ -3,9 +3,12 @@
 
     python3 airflow_ir.py <dags_folder> [<dags_folder> ...] --out ir.json [--pythonpath <import root> ...]
 
-WARNING: this EXECUTES the DAG files, exactly as Airflow's parser does. Run it only on code you trust, in a
-sandbox, in an environment with the same Airflow version and providers the project uses. AIRFLOW_HOME points at a
-temp directory; no real metadata database is touched.
+WARNING: this EXECUTES the DAG files, exactly as Airflow's parser does, so it needs `--execute` and is NOT the default
+(the default is `static_ir.py`, which reads the files without running them). It runs inside the safety guard
+(parity/exec_guard.py): non-loopback network blocked, credential and AIRFLOW_CONN_/AIRFLOW_VAR_ variables removed from the
+environment, connections to non-loopback hosts refused unless `--allow-network HOST`. The guard does not stop local file
+writes: run it in a container with no network and no credentials, on code you would run in a sandbox. AIRFLOW_HOME points
+at a temp directory; no real metadata database is touched. Use it for the DAGs `static_ir.py` reports as `needs_execution`.
 
 Because Airflow has already expanded loops, factories, dag-factory YAML and Blueprints, the IR contains the DAGs as
 they really are: every task, resolved arguments, dependencies, schedule, retries, pools, groups, callable source.
@@ -24,6 +27,12 @@ import textwrap
 import warnings
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "parity"))
+import exec_guard as EG  # noqa: E402
+
+if __name__ == "__main__":                                  # BEFORE Airflow is imported below: opt-in check, environment scrub, socket guard
+    EG.early_activate("airflow_ir.py", "imports and executes the DAG files (top-level code, Variable.get, hooks)")
 
 # A clean sandbox BEFORE anything imports Airflow: importing it reads AIRFLOW_HOME and may open a metadata database, and an existing
 # ~/airflow created by a different release makes older Airflow fail with an alembic revision error.
@@ -852,7 +861,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("folders", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, default=Path("ir.json"))
     ap.add_argument("--pythonpath", type=Path, action="append", default=[], help="extra import root, repeatable (e.g. the project root for `include.x` imports); the DAG folder and the plugins/ folder next to dags/ are always added after these")
+    EG.add_args(ap)
     a = ap.parse_args(argv)
+    rc = EG.activate(a, "airflow_ir.py", "imports and executes the DAG files (top-level code, Variable.get, hooks)")
+    if rc is not None:
+        return rc
     warnings.filterwarnings("ignore")
     os.environ["AIRFLOW_HOME"] = tempfile.mkdtemp(prefix="af_ir_")
     os.environ["AIRFLOW__CORE__LOAD_EXAMPLES"] = "False"
@@ -895,6 +908,8 @@ def main(argv: list[str] | None = None) -> int:
                        "source_roots": roots, "source_files": _source_files(roots), "package_versions": _package_versions()}, indent=1, default=str) + "\n"
     a.out.write_text(re.sub(r" at 0x[0-9a-f]{6,}", "", text))                 # the default repr of an object carries its memory address: different in every process
     print(f"IR: {len(dags)} DAGs, {sum(len(d['tasks']) for d in dags)} tasks, {len(errors)} problem(s); Airflow {airflow.__version__}")
+    if EG.summary():
+        print(EG.summary(), file=sys.stderr)
     return 0
 
 

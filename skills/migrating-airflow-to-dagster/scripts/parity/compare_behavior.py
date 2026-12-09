@@ -1,6 +1,6 @@
 """Behaviour feedback for a rewrite worker: run YOUR project in the measurement's sandbox and compare it with what the original DAG did in real Airflow.
 
-    python tools/compare_behavior.py --project out/<project> --spec spec.json --source source [--baseline tools/baseline] [--dag-id <id>]
+    python tools/compare_behavior.py --execute --project out/<project> --spec spec.json --source source [--baseline tools/baseline] [--dag-id <id>]
 
 Run it with your project's interpreter (`out/<project>/.venv/bin/python tools/compare_behavior.py ...`). Airflow is NOT needed: the original DAG was run in real Airflow (twice) when your kit was built and
 its results are in `tools/baseline/` (this DAG only). Your project is run in the same sandbox the measurement uses (scratch working directory with your `source/` files, SQLite, HTTP and SMTP
@@ -46,7 +46,7 @@ def run_rewrite(project: Path, spec: dict[str, Any], dag_id: str, source: Path |
     (root / "config.json").write_text(json.dumps(cfg))
     venv_py = project / ".venv" / "bin" / "python"
     py = python or (str(venv_py) if venv_py.exists() else sys.executable)
-    env = {**os.environ, "PYTHONWARNINGS": "ignore", "PATH": str(Path(py).parent) + os.pathsep + os.environ.get("PATH", "")}
+    env = {**__import__("exec_guard").child_env(), "PYTHONWARNINGS": "ignore", "PATH": str(Path(py).parent) + os.pathsep + os.environ.get("PATH", "")}
     proc_out = ""
     try:
         proc_out = subprocess.run([py, "-W", "ignore", str(HERE / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True, timeout=timeout + 60, env=env).stdout
@@ -126,7 +126,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dag-id")
     ap.add_argument("--python", help="interpreter to run your project with (default: the project's .venv, else this one)")
     ap.add_argument("--timeout", type=int, default=300)
+    import exec_guard as EG
+    EG.add_args(ap)
     a = ap.parse_args(argv)
+    rc = EG.activate(a, "compare_behavior.py", "runs your project's code in the sandbox")
+    if rc is not None:
+        return rc
     spec = json.loads(a.spec.read_text())
     if a.dag_id and a.dag_id != spec["dag_id"]:
         print(f"--dag-id {a.dag_id} does not match the spec ({spec['dag_id']})")

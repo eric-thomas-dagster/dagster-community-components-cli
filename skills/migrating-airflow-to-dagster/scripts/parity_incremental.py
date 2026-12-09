@@ -27,6 +27,7 @@ Each side runs in its own interpreter because Airflow and Dagster usually cannot
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -38,6 +39,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE / "parity"))
+import exec_guard as EG  # noqa: E402
 
 
 def safe(n: str) -> str:
@@ -72,8 +75,11 @@ def pin_mismatches(pins: dict[str, str], python: str) -> list[str]:
 
 
 def main() -> int:
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    flags = {a for a in sys.argv[1:] if a.startswith("--")}
+    gp = argparse.ArgumentParser(add_help=False)
+    EG.add_args(gp)
+    guard_args, rest = gp.parse_known_args(sys.argv[1:])
+    args = [a for a in rest if not a.startswith("--")]
+    flags = {a for a in rest if a.startswith("--")}
     cfg = json.loads(Path(args[0]).read_text())
     state = Path(cfg.get("state_dir", "parity_state")); state.mkdir(parents=True, exist_ok=True)
     pkg = cfg.get("package", "pkg")
@@ -101,6 +107,9 @@ def main() -> int:
         for side, py in (("Dagster", cfg["dagster_python"]), ("Airflow", r["airflow_python"])):
             for ln in pin_mismatches(pins, py):
                 print(f"WARNING: {r['name']}: the {side} interpreter differs from converted_requirements.txt: {ln}. Install one version on both sides, or table comparisons (DuckDB files of two storage formats) will not be possible.")
+    rc = EG.activate(guard_args, "parity_incremental.py", "runs the original DAGs in Airflow and the converted code, both executing task code")
+    if rc is not None:
+        return rc
     new = Path(tempfile.mkdtemp(prefix="parity_new_"))
     for r in cfg["repos"]:
         todo = plan[r["name"]]
@@ -117,9 +126,11 @@ def main() -> int:
                     shutil.rmtree(data)                                                # a full run starts from empty data on both sides; an incremental run keeps what earlier DAGs left
                 senv[side] = {"PARITY_ENVIRONMENT": json.dumps(penv.resolve(r["environment"], str(data)))}
         env = {**os.environ, **senv.get("af", {}), "PYTHONPATH": os.pathsep.join([r.get("airflow_repo_root", ""), *r.get("pythonpath", []), os.environ.get("PYTHONPATH", "")])}
+        env = EG.child_env(env)
         subprocess.run([r["airflow_python"], str(HERE / "parity" / "parity_af.py"), r.get("airflow_repo_root", "."), os.pathsep.join(r["dag_folders"]).replace(os.pathsep, ":"),
                         str(ids_file), str(new / f"af_{r['name']}.json")], env=env, check=False, capture_output=True)
-        env = {**os.environ, **senv.get("dg", {}), "PYTHONPATH": os.pathsep.join([r["converted_src"], r.get("airflow_repo_root", ""), *r.get("pythonpath", [])]), "PARITY_PKG": pkg}   # the DAGs' own local modules (include/) are in the repo
+        env = {**os.environ, **senv.get("dg", {}), "PYTHONPATH": os.pathsep.join([r["converted_src"], r.get("airflow_repo_root", ""), *r.get("pythonpath", [])]), "PARITY_PKG": pkg}
+        env = EG.child_env(env)   # the DAGs' own local modules (include/) are in the repo
         subprocess.run([cfg["dagster_python"], str(HERE / "parity" / "parity_dg.py"), r["converted_src"], str(ids_file), r["report"],
                         str(new / f"dg_{r['name']}.json")], env=env, check=False, capture_output=True)
     for side in ("af", "dg"):

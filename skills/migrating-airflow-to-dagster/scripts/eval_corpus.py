@@ -69,6 +69,9 @@ CONTAINER_OPS = re.compile(r"Docker|Kubernetes|KPO|Ecs|Eks|Batch|Container|Spark
 BRANCH_OPS = re.compile(r"Branch|ShortCircuit")
 
 
+GUARD_ALLOW: list[str] = []                                                   # --allow-network hosts, passed to every airflow_ir.py child (the guard itself runs in the child)
+
+
 def sh(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess:
     if kw.get("timeout"):                                                     # bounded: the whole process tree is killed at the limit (subprocess.run's timeout can hang on a grandchild holding the pipes)
         return C.run_group(cmd, **kw)
@@ -110,7 +113,7 @@ def extract_ir(py: str, root: Path, folders: list[Path], out: Path) -> dict[str,
     if out.exists():
         return json.loads(out.read_text())
     env = {**os.environ, "PYTHONWARNINGS": "ignore", "AIRFLOW__CORE__LOAD_EXAMPLES": "False"}
-    cmd = [py, "-W", "ignore", str(HERE / "airflow_ir.py"), *map(str, folders), "--out", str(out), "--pythonpath", str(root)]
+    cmd = [py, "-W", "ignore", str(HERE / "airflow_ir.py"), *map(str, folders), "--out", str(out), "--pythonpath", str(root), "--execute", *[x for h in GUARD_ALLOW for x in ("--allow-network", h)]]
     try:
         r = sh(cmd, env=env, timeout=1800, cwd=str(root))
     except subprocess.TimeoutExpired:
@@ -364,9 +367,16 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--venv-3")
     b.add_argument("--no-clone", action="store_true")
     b.add_argument("--jobs", type=int, default=6)
+    b.add_argument("--execute", action="store_true", help="REQUIRED: building the corpus EXECUTES every cloned repository's DAG files (airflow_ir.py --execute, inside the safety guard)")
+    b.add_argument("--allow-network", action="append", default=[], metavar="HOST")
     s = sub.add_parser("summary")
     s.add_argument("--manifest", type=Path, required=True)
     a = ap.parse_args(argv)
+    if a.cmd == "build":
+        if not (a.execute or os.environ.get("AF_MIGRATION_EXECUTE") == "1"):
+            print("eval_corpus.py build: not running. It executes third-party DAG code (airflow_ir.py --execute in each repo); pass --execute, in a container with no credentials.", file=sys.stderr)
+            return 3
+        GUARD_ALLOW[:] = a.allow_network
     return build(a) if a.cmd == "build" else summary(a.manifest)
 
 

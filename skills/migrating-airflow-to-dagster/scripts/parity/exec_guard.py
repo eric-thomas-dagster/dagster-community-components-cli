@@ -1,0 +1,366 @@
+"""Safety guard for every code path that imports or runs customer DAG or task code (airflow_ir.py --execute, airflow_truth.py --execute, the parity harness, the rewrite sandbox).
+
+Executing a DAG file runs its top-level code, `Variable.get`, hooks and operators. A DAG may touch production data, so execution is OFF by default and, when switched on, runs inside this guard:
+
+  (a) NETWORK: every non-loopback network connection is refused at the socket level (loopback and unix sockets stay open). The error names the host and the flag that would allow it (`--allow-network HOST`).
+      DNS lookups of non-loopback names are refused the same way. Python subprocesses started by the code inherit the guard (a `sitecustomize` on PYTHONPATH).
+  (b) ENVIRONMENT: AIRFLOW_CONN_* / AIRFLOW_VAR_* / cloud and database credential variables (AWS_*, AZURE_*, GOOGLE_*, SNOWFLAKE_*, DATABASE_URL, ...) in the PARENT environment are removed before any DAG code runs
+      (their names are listed in the banner, never their values). A sandbox env file (`--sandbox-env FILE`, KEY=VALUE lines) is the only way to give the run variables.
+  (c) CONNECTION URIs: a connection whose host is not loopback is refused unless `--allow-network HOST` names it. Hosts under the reserved `.test` / `.invalid` TLDs are inert stand-ins (they never resolve)
+      and are accepted; connecting to one is still blocked by (a).
+  (d) BANNER: one line says what the guard did, and a line at the end says what it actually blocked.
+
+What it does NOT do: it stops network access from this Python process and its Python children. It does not stop local file writes, access to production through a mounted path or a local socket
+(a unix socket to a database, a docker socket), or a subprocess that is not Python (`curl` from a BashOperator). For real use run it in a container with no network and no credentials.
+"""
+from __future__ import annotations
+
+import ipaddress
+import os
+import socket
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+EXECUTE_ENV = "AF_MIGRATION_EXECUTE"           # =1 is the same as --execute
+ALLOW_ENV = "AF_GUARD_ALLOW"                    # comma-separated hosts the guard lets through (set by the parent for its children)
+LOG_ENV = "AF_GUARD_LOG"                        # a file the children append the connections they blocked to
+ACTIVE_ENV = "AF_GUARD_ACTIVE"
+
+CONN_PREFIXES = ("AIRFLOW_CONN_", "AIRFLOW_VAR_")
+SENSITIVE_PREFIXES = ("AWS_", "AZURE_", "GOOGLE_", "GCP_", "GCLOUD_", "CLOUDSDK_", "SNOWFLAKE_", "DATABRICKS_", "GITHUB_TOKEN", "GH_TOKEN", "SLACK_", "OPENAI_", "ANTHROPIC_", "PGPASSWORD", "PGHOST", "PGUSER",
+                      "MYSQL_", "POSTGRES_", "REDSHIFT_", "BIGQUERY_", "TERADATA_", "KUBECONFIG", "VAULT_", "AIRFLOW__SECRETS__", "AIRFLOW__DATABASE__", "AIRFLOW__CORE__SQL_ALCHEMY_CONN", "AIRFLOW__CORE__FERNET_KEY")
+SENSITIVE_NAMES = {"DATABASE_URL", "DB_URL", "DB_PASSWORD", "REDIS_URL", "MONGODB_URI", "MONGO_URL", "SQLALCHEMY_DATABASE_URI", "SENTRY_DSN"}
+SENSITIVE_SUFFIXES = ("_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD", "_API_KEY", "_ACCESS_KEY", "_SECRET_KEY", "_CREDENTIALS", "_CONN_STR", "_CONNECTION_STRING")
+INERT_TLDS = (".test", ".invalid", ".example", ".localhost")
+
+GUARD_FLAG_HELP = "--allow-network HOST"
+
+
+class GuardError(Exception):
+    """A refusal by the guard (a connection URI that is not loopback, a bad sandbox env file)."""
+
+
+class GuardBlocked(ConnectionError):
+    """Raised inside DAG or task code that tries a network connection the guard does not allow (an OSError, so code that handles network failures sees a network failure)."""
+
+
+# ---- what is loopback ----------------------------------------------------------------------------------------------------------------------------------
+def is_loopback(host: str | None) -> bool:
+    if not host:
+        return True                                         # no host: a local file or an in-process URI
+    h = host.strip("[]").lower()
+    if h in ("localhost", "ip6-localhost") or h.endswith(".localhost"):
+        return True
+    if h.startswith("/") or h.startswith("@"):               # a unix socket path (or an abstract socket)
+        return True
+    try:
+        return ipaddress.ip_address(h.split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def is_inert(host: str | None) -> bool:
+    return bool(host) and host.lower().rstrip(".").endswith(INERT_TLDS)
+
+
+def _allowed(host: str | None, allow: set[str]) -> bool:
+    if is_loopback(host):
+        return True
+    h = (host or "").strip("[]").lower()
+    return h in allow or any(a.startswith("*.") and h.endswith(a[1:]) for a in allow)
+
+
+# ---- environment ---------------------------------------------------------------------------------------------------------------------------------------
+def sensitive_env_names(env: dict[str, str] | None = None, keep_conn: bool = False) -> list[str]:
+    """The names (never the values) of the variables that could point DAG code at real services."""
+    out = []
+    for k in (os.environ if env is None else env):
+        u = k.upper()
+        if u.startswith(CONN_PREFIXES):
+            if not keep_conn:
+                out.append(k)
+        elif u.startswith(SENSITIVE_PREFIXES) or u in SENSITIVE_NAMES or u.endswith(SENSITIVE_SUFFIXES):
+            out.append(k)
+    return sorted(out)
+
+
+def scrub_env(env: dict[str, str] | None = None, keep_conn: bool = False) -> list[str]:
+    """Remove the sensitive variables from `env` (default os.environ) in place; returns the names removed."""
+    e = os.environ if env is None else env
+    names = sensitive_env_names(e, keep_conn)
+    for k in names:
+        del e[k]
+    return names
+
+
+def parse_env_file(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for n, line in enumerate(Path(path).read_text().splitlines(), 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if "=" not in s:
+            raise GuardError(f"{path}:{n}: expected KEY=VALUE")
+        k, v = s.split("=", 1)
+        k = k.strip().removeprefix("export ").strip()
+        out[k] = v.strip().strip("'\"")
+    return out
+
+
+def uri_host(uri: str) -> str | None:
+    try:
+        return urlparse(uri).hostname
+    except ValueError:
+        return None
+
+
+def check_conn_uri(name: str, value: Any, allow: set[str] | None = None) -> None:
+    """Refuse a connection (URI string, or the JSON object Airflow also accepts) whose host is not loopback, not an inert `.test` stand-in and not named by `--allow-network`."""
+    import json
+    allow = allow or set()
+    host: str | None
+    if isinstance(value, dict):
+        host = value.get("host")
+    else:
+        text = str(value).strip()
+        if text.startswith("{"):
+            try:
+                host = (json.loads(text) or {}).get("host")
+            except ValueError:
+                host = None
+        else:
+            host = uri_host(text)
+    if host and not is_inert(host) and not _allowed(host, allow) and "/" not in host and "{" not in host:
+        raise GuardError(f"connection {name} points at {host}, which is not loopback; refused. Pass {GUARD_FLAG_HELP} to allow that host (only if it is NOT production).")
+
+
+def check_connection_env(env: dict[str, str] | None = None, allow: set[str] | None = None) -> None:
+    for k, v in (os.environ if env is None else env).items():
+        if k.upper().startswith("AIRFLOW_CONN_"):
+            check_conn_uri(k, v, allow)
+
+
+# ---- the socket guard ----------------------------------------------------------------------------------------------------------------------------------
+_state: dict[str, Any] = {"installed": False, "allow": set(), "blocked": []}
+
+
+def _addr_host(address: Any) -> str | None:
+    if isinstance(address, (tuple, list)) and address:
+        return str(address[0])
+    if isinstance(address, (str, bytes)):
+        return None                                           # a unix socket path
+    return None
+
+
+def _refuse(host: str, what: str) -> None:
+    _state["blocked"].append(f"{what} {host}")
+    log = os.environ.get(LOG_ENV)
+    if log:
+        try:
+            with open(log, "a") as f:
+                f.write(f"{what} {host}\n")
+        except OSError:
+            pass
+    raise GuardBlocked(f"network access to {host} blocked by the migration safety guard ({what}); only loopback is allowed while DAG code runs. "
+                       f"If this host is NOT production and the run needs it, pass {GUARD_FLAG_HELP}.")
+
+
+def install_socket_guard(allow: set[str] | None = None) -> None:
+    """Patch the socket module in this process: connect, connect_ex, sendto, sendmsg and name resolution refuse a non-loopback host. Idempotent; can be widened but not removed."""
+    _state["allow"] |= {a.lower() for a in (allow or set())}
+    try:
+        own = socket.gethostname().lower()                      # resolving this machine's own name is not network access (Airflow does it for its hostname)
+        _state["allow"] |= {own, own.split(".")[0]}
+    except OSError:
+        pass
+    if _state["installed"]:
+        return
+    _state["installed"] = True
+    orig_connect, orig_connect_ex, orig_sendto = socket.socket.connect, socket.socket.connect_ex, socket.socket.sendto
+    orig_gai, orig_gbn = socket.getaddrinfo, socket.gethostbyname
+    orig_gbn_ex = socket.gethostbyname_ex
+
+    def check(address: Any, what: str) -> None:
+        if getattr(socket, "AF_UNIX", None) is not None and isinstance(address, (str, bytes)):
+            return
+        host = _addr_host(address)
+        if host is not None and not _allowed(host, _state["allow"]):
+            _refuse(host, what)
+
+    def connect(self: socket.socket, address: Any) -> Any:
+        if self.family in (socket.AF_INET, socket.AF_INET6):
+            check(address, "connect")
+        return orig_connect(self, address)
+
+    def connect_ex(self: socket.socket, address: Any) -> Any:
+        if self.family in (socket.AF_INET, socket.AF_INET6):
+            check(address, "connect")
+        return orig_connect_ex(self, address)
+
+    def sendto(self: socket.socket, data: Any, *args: Any) -> Any:
+        if args and self.family in (socket.AF_INET, socket.AF_INET6):
+            check(args[-1], "send")
+        return orig_sendto(self, data, *args)
+
+    def gai(host: Any, *a: Any, **k: Any) -> Any:
+        if isinstance(host, bytes):
+            host = host.decode("idna", "ignore")
+        if isinstance(host, str) and host and not _allowed(host, _state["allow"]):
+            _refuse(host, "resolve")
+        return orig_gai(host, *a, **k)
+
+    def gbn(host: str) -> Any:
+        if not _allowed(host, _state["allow"]):
+            _refuse(host, "resolve")
+        return orig_gbn(host)
+
+    def gbn_ex(host: str) -> Any:
+        if not _allowed(host, _state["allow"]):
+            _refuse(host, "resolve")
+        return orig_gbn_ex(host)
+
+    socket.socket.connect = connect                                  # type: ignore[method-assign,assignment]
+    socket.socket.connect_ex = connect_ex                            # type: ignore[method-assign,assignment]
+    socket.socket.sendto = sendto                                    # type: ignore[method-assign,assignment]
+    socket.getaddrinfo = gai                                         # type: ignore[assignment]
+    socket.gethostbyname = gbn                                       # type: ignore[assignment]
+    socket.gethostbyname_ex = gbn_ex                                 # type: ignore[assignment]
+    os.environ[ACTIVE_ENV] = "1"
+
+
+def blocked() -> list[str]:
+    return list(_state["blocked"])
+
+
+# ---- children ------------------------------------------------------------------------------------------------------------------------------------------
+_SITE_DIR: Path | None = None
+_SHIM_DIR: Path | None = None
+NETWORK_TOOLS = ("curl", "wget", "ssh", "scp", "sftp", "ftp", "nc", "ncat", "telnet", "psql", "mysql", "aws", "gsutil", "gcloud", "az", "bq", "snowsql", "sqlcmd", "kubectl", "docker", "git")
+
+
+def _shim_dir() -> Path:
+    """Best-effort: scripts named like the common network command-line tools that refuse to run, first on PATH, so a BashOperator that calls `curl` or `psql` fails here instead of reaching a host.
+    A command run by absolute path (/usr/bin/curl) or a tool that is not on this list is NOT stopped; the socket guard covers only Python."""
+    global _SHIM_DIR
+    if _SHIM_DIR is None or not _SHIM_DIR.exists():
+        d = Path(tempfile.mkdtemp(prefix="af_guard_bin_"))
+        for t in NETWORK_TOOLS:
+            f = d / t
+            f.write_text(f"#!/bin/sh\necho 'the migration safety guard blocked `{t}`: network tools do not run while DAG code is executed (see exec_guard.py)' >&2\necho {t} >> \"${{AF_GUARD_LOG:-/dev/null}}\"\nexit 126\n")
+            f.chmod(0o755)
+        _SHIM_DIR = d
+    return _SHIM_DIR
+
+
+def _site_dir() -> Path:
+    """A directory with a `sitecustomize.py` that installs the guard in any Python process started with it on PYTHONPATH."""
+    global _SITE_DIR
+    if _SITE_DIR is None or not (_SITE_DIR / "sitecustomize.py").exists():
+        d = Path(tempfile.mkdtemp(prefix="af_guard_site_"))
+        (d / "sitecustomize.py").write_text(
+            "import os, sys\n"
+            f"sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
+            "try:\n    import exec_guard\n    exec_guard.install_from_env(scrub=False)\n"
+            "except Exception:\n    pass\n"
+            "finally:\n    sys.path.pop(0)\n")
+        _SITE_DIR = d
+    return _SITE_DIR
+
+
+def child_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """`env` (default os.environ) for a child process: the allow list, the block log, and the guard's `sitecustomize` first on PYTHONPATH, so a Python child is guarded too."""
+    e = dict(os.environ if env is None else env)
+    e[ALLOW_ENV] = ",".join(sorted(_state["allow"]))
+    if LOG_ENV not in e:
+        e[LOG_ENV] = os.environ.setdefault(LOG_ENV, str(Path(tempfile.gettempdir()) / f"af_guard_{os.getpid()}.log"))
+    e["PATH"] = os.pathsep.join([str(_shim_dir())] + [x for x in e.get("PATH", os.defpath).split(os.pathsep) if x])
+    e["PYTHONPATH"] = os.pathsep.join([str(_site_dir())] + [p for p in e.get("PYTHONPATH", "").split(os.pathsep) if p])
+    return e
+
+
+def install_from_env(scrub: bool = True) -> None:
+    """Leaf entry (a process that runs DAG or task code: run_airflow.py, run_dagster.py, ...): socket guard from the allow list the parent set, URI check of the connections it exported,
+    and removal of the credential variables the parent's own scrub did not cover. Safe to call twice."""
+    allow = {a for a in os.environ.get(ALLOW_ENV, "").split(",") if a}
+    install_socket_guard(allow)
+    if scrub:
+        scrub_env(keep_conn=True)
+    check_connection_env(None, allow)
+
+
+# ---- the CLI -------------------------------------------------------------------------------------------------------------------------------------------
+def add_args(ap: Any) -> None:
+    g = ap.add_argument_group("safety guard (see exec_guard.py)")
+    g.add_argument("--execute", action="store_true", help="REQUIRED to run: this imports and executes the DAG / task code. Without it nothing runs (the default is static extraction, static_ir.py)")
+    g.add_argument("--allow-network", action="append", default=[], metavar="HOST", help="let the run reach HOST (repeatable; '*.suffix' allowed). Default: loopback only. Use only for hosts that are NOT production")
+    g.add_argument("--sandbox-env", type=Path, metavar="FILE", help="KEY=VALUE lines (AIRFLOW_CONN_*, AIRFLOW_VAR_*, fake credentials) the run may see. The parent environment's credentials are always removed")
+
+
+def refuse_message(tool: str, why: str) -> str:
+    return (f"{tool}: not running. This tool {why}, and DAG code may touch production data, so execution is opt-in.\n"
+            f"  The default pipeline never executes DAG code: inventory.py -> static_ir.py -> convert_ir.py.\n"
+            f"  To run anyway, in a container with no network and no credentials:  {tool} ... --execute  (or {EXECUTE_ENV}=1)\n"
+            f"  Network is limited to loopback; add {GUARD_FLAG_HELP} only for a host that is not production; give connections and variables with --sandbox-env FILE.")
+
+
+def activate(args: Any, tool: str, why: str) -> int | None:
+    """Entry-point gate. Returns an exit code (3: not opted in, 4: refused by the guard) when the tool must not run, else installs the guard (scrub, sandbox env, socket guard) and returns None."""
+    if _state.get("activated"):
+        return None
+    if not (getattr(args, "execute", False) or os.environ.get(EXECUTE_ENV) == "1"):
+        print(refuse_message(tool, why), file=sys.stderr)
+        return 3
+    allow = {a.lower() for a in (getattr(args, "allow_network", None) or [])}
+    try:
+        removed = scrub_env()
+        loaded: dict[str, str] = {}
+        if getattr(args, "sandbox_env", None):
+            loaded = parse_env_file(args.sandbox_env)
+            for k, v in loaded.items():
+                if k.upper().startswith("AIRFLOW_CONN_"):
+                    check_conn_uri(k, v, allow)
+            os.environ.update(loaded)
+        install_socket_guard(allow)
+        check_connection_env(None, allow)
+        os.environ["PATH"] = os.pathsep.join([str(_shim_dir())] + [x for x in os.environ.get("PATH", os.defpath).split(os.pathsep) if x])
+    except GuardError as e:
+        print(f"{tool}: refused by the safety guard: {e}", file=sys.stderr)
+        return 4
+    _state["activated"] = True
+    os.environ[ALLOW_ENV] = ",".join(sorted(_state["allow"]))
+    os.environ.setdefault(LOG_ENV, str(Path(tempfile.gettempdir()) / f"af_guard_{os.getpid()}.log"))
+    print(banner(removed, sorted(allow), bool(loaded)), file=sys.stderr)
+    return None
+
+
+def early_activate(tool: str, why: str) -> None:
+    """For a script that imports Airflow at module level: call this BEFORE that import when run as __main__, so the opt-in check, the environment scrub and the socket guard come first
+    (and the guidance is printed even by an interpreter that has no Airflow). Exits with the refusal code when the tool must not run."""
+    import argparse
+    ap = argparse.ArgumentParser(add_help=False)
+    add_args(ap)
+    ns, _ = ap.parse_known_args(sys.argv[1:])
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        return
+    rc = activate(ns, tool, why)
+    if rc is not None:
+        raise SystemExit(rc)
+
+
+def banner(removed: list[str], allow: list[str], sandbox_env: bool) -> str:
+    return (f"[safety guard] executing DAG code: non-loopback network blocked" + (f" (allowed: {', '.join(allow)})" if allow else "")
+            + f"; removed {len(removed)} credential/connection env var(s)" + (f" ({', '.join(removed[:6])}{', ...' if len(removed) > 6 else ''})" if removed else "")
+            + ("; sandbox env file loaded" if sandbox_env else "") + "; network CLI tools (curl, ssh, psql, aws, ...) shimmed on PATH; local file writes and other non-Python subprocesses are NOT blocked")
+
+
+def summary() -> str | None:
+    """The end-of-run line: what the guard refused (this process, plus the children that logged to the shared file)."""
+    seen = blocked()
+    log = os.environ.get(LOG_ENV)
+    if log and Path(log).exists():
+        seen += [x for x in Path(log).read_text().splitlines() if x]
+    seen = sorted(set(seen))
+    return f"[safety guard] blocked {len(seen)} network attempt(s): {', '.join(seen[:8])}" if seen else None

@@ -17,6 +17,12 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 cfg = json.loads(Path(sys.argv[1]).read_text())
 sys.path.insert(0, str(Path(__file__).parent))
+import exec_guard as _EG  # noqa: E402  the safety guard: non-loopback network blocked in this process (parity/exec_guard.py)
+try:
+    _EG.install_from_env()
+except _EG.GuardError as _e:
+    print(f"refused by the safety guard: {_e}", file=sys.stderr)
+    raise SystemExit(4)
 from sandbox import Sandbox  # noqa: E402
 
 sb = Sandbox(Path(cfg["sandbox"]["root"]), cfg["sandbox"].get("connections"), cfg["sandbox"].get("variables"), cfg["sandbox"].get("sleep_cap"), seed=cfg["sandbox"].get("seed"), http_shapes=cfg["sandbox"].get("http_shapes"), plugins=cfg["sandbox"].get("plugins"), moto_server=cfg["sandbox"].get("moto_server"), s3_buckets=cfg["sandbox"].get("s3_buckets"), trace=cfg["sandbox"].get("trace"), environment=cfg["sandbox"].get("environment")).install()
@@ -259,6 +265,7 @@ except Exception:  # noqa: BLE001
     pass
 try:
     res["observed"] = sb.snapshot()
+    res["stand_ins"] = {"fake_run": True, "network": "loopback only (parity/exec_guard.py)", "connections": sb.standins(), "network_blocked": _EG.blocked()}      # what this run talked to: stand-ins, never the real systems
 finally:
     sb.stop()
 Path(cfg["out"]).write_text(json.dumps(res, indent=1, default=str))

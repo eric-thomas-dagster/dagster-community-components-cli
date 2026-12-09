@@ -32,6 +32,7 @@ import rewrite_project as RPJ
 
 sys.path.insert(0, str(C.HERE / "parity"))
 import behavior_compare as B  # noqa: E402
+import exec_guard as EG  # noqa: E402
 from harness_cfg import conn_uri, load_profile, safe_module, sandbox_cfg, trace_cfg  # noqa: E402,F401
 
 PARITY = C.HERE / "parity"
@@ -162,7 +163,7 @@ GRACE_S = 30                                                                  # 
 
 def launch(cmd: list[str], env: dict[str, str], timeout: int, log: Path) -> subprocess.Popen:
     with open(log, "w") as f:
-        return subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, **env}, start_new_session=True)
+        return subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=EG.child_env({**os.environ, **env}), start_new_session=True)
 
 
 ABS_SHARED_PATH = re.compile(r"(?<![\w:/.$}-])/(?:tmp|var/tmp|opt|data|mnt|srv|home/airflow|usr/local/airflow)/")
@@ -460,6 +461,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--conv-dir", type=Path, help="where to cache the converter's --return-all output (default <work>/conv); point it at a fresh folder to convert with the CURRENT converter")
         p.add_argument("--timeout", type=int, default=300)
         p.add_argument("--profile", type=Path, help="JSON file of per-DAG harness options {\"*\": defaults, \"<repo>::<dag_id>\": {...}} (parity/harness_cfg.py)")
+        EG.add_args(p)
         p.add_argument("--no-trace", action="store_true", help="do not record the call and command trace (the observation layer)")
         if n == "one":
             p.add_argument("--key", required=True)
@@ -467,6 +469,10 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--jobs", type=int, default=3)
             p.add_argument("--only", nargs="*")
     a = ap.parse_args(argv)
+    if a.cmd in ("one", "batch"):
+        rc = EG.activate(a, "eval_behavior.py", "runs the original DAG in Airflow and the converted code, both executing task code")
+        if rc is not None:
+            return rc
     global CONV_DIR, PROFILE_FILE
     CONV_DIR = getattr(a, "conv_dir", None)
     PROFILE_FILE = getattr(a, "profile", None)

@@ -1,6 +1,6 @@
 """Run a Dagster project's DAG in the same sandbox the evaluation harness uses, and print what happened. For the rewrite worker's own checks.
 
-    python tools/run_in_sandbox.py --project out/<project> --dag-id <dag_id> [--module <pkg>.defs.<module>] [--connections-from spec.json]
+    python tools/run_in_sandbox.py --execute --project out/<project> --dag-id <dag_id> [--module <pkg>.defs.<module>] [--connections-from spec.json]
 
 Runs in the interpreter you start it with (use the project's: `out/<project>/.venv/bin/python`). The sandbox is a scratch directory used as the working directory, with local stand-ins:
 HTTP requests (answered 200 `{"ok": true}`, and recorded), SMTP (recorded), S3 (moto), SQLite files, and real `time.sleep`. Connections come from `AIRFLOW_CONN_<ID>` and Variables from
@@ -25,7 +25,13 @@ def main() -> int:
     ap.add_argument("--spec", type=Path, help="the spec.json in your folder: its connection names are exported")
     ap.add_argument("--source", type=Path, help="your folder's source/ directory: its files are copied into the sandbox's working directory at the same paths, as the measurement does")
     ap.add_argument("--timeout", type=int, default=300)
+    sys.path.insert(0, str(HERE))
+    import exec_guard as EG
+    EG.add_args(ap)
     a = ap.parse_args()
+    rc = EG.activate(a, "run_in_sandbox.py", "runs your project's code")
+    if rc is not None:
+        return rc
     conns = {}
     if a.spec and a.spec.exists():
         for c in json.loads(a.spec.read_text()).get("connections", []):
@@ -45,7 +51,7 @@ def main() -> int:
     cfg = {"kind": "rewrite", "dag_id": a.dag_id, "out": str(root / "result.json"), "timeout_s": a.timeout, "profile": profile, "sandbox": sb,
            "rewrite": {"project": str(a.project.resolve()), "module": a.module}}
     (root / "config.json").write_text(json.dumps(cfg))
-    r = subprocess.run([sys.executable, str(HERE / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(HERE / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True, env=EG.child_env())
     if not (root / "result.json").exists():
         print(r.stdout[-2000:], r.stderr[-2000:])
         return 1

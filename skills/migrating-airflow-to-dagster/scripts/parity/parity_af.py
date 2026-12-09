@@ -3,6 +3,13 @@ import json, os, signal, sys, tempfile, warnings
 warnings.filterwarnings("ignore")
 repo, dags_folder, ids_file, out = sys.argv[1:5]
 ids_file, out = os.path.abspath(ids_file), os.path.abspath(out)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import exec_guard as _EG  # noqa: E402  the safety guard: non-loopback network blocked in this process (parity/exec_guard.py)
+try:
+    _EG.install_from_env()
+except _EG.GuardError as _e:
+    print(f"refused by the safety guard: {_e}", file=sys.stderr)
+    raise SystemExit(4)
 os.environ["AIRFLOW_HOME"] = tempfile.mkdtemp(); os.environ["AIRFLOW__CORE__LOAD_EXAMPLES"] = "False"
 sys.path.insert(0, repo)
 import airflow
