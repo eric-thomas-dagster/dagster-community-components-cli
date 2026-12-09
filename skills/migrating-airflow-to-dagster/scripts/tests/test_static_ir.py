@@ -470,3 +470,101 @@ def same_conversion(tmp_path, files, major=2):
 def test_mapped_and_setup_teardown_convert_the_same_from_static_and_runtime_ir(tmp_path):
     reps = same_conversion(tmp_path, {"m.py": MAPPED, "s.py": SETUP_TEARDOWN})
     assert reps["mapped"]["status"] == "converted" and reps["st"]["status"] == "converted"
+
+
+ASSETS3 = '''
+from datetime import datetime
+from airflow import DAG
+from airflow.operators.bash import BashOperator
+from airflow.sdk import Asset, AssetAlias, AssetAll, AssetAny
+from airflow.timetables.assets import AssetOrTimeSchedule
+from airflow.timetables.trigger import CronTriggerTimetable
+
+a = Asset("s3://b/a")
+b = Asset(name="nm", uri="s3://b/b", group="g", extra={"k": 1})
+c = Asset(name="onlyname")
+u = Asset(uri="s3://b/u")
+
+with DAG("prod", start_date=datetime(2024, 1, 1), schedule="@daily") as d0:
+    BashOperator(task_id="p", bash_command="x", outlets=[a, b, c, u, AssetAlias("al")], inlets=[a])
+with DAG("c1", start_date=datetime(2024, 1, 1), schedule=[a]) as d1:
+    BashOperator(task_id="x", bash_command="x")
+with DAG("c2", start_date=datetime(2024, 1, 1), schedule=a) as d2:
+    BashOperator(task_id="x", bash_command="x")
+with DAG("c3", start_date=datetime(2024, 1, 1), schedule=(a & b & c)) as d3:
+    BashOperator(task_id="x", bash_command="x")
+with DAG("c4", start_date=datetime(2024, 1, 1), schedule=AssetAny(a, AssetAll(b, c))) as d4:
+    BashOperator(task_id="x", bash_command="x")
+with DAG("c5", start_date=datetime(2024, 1, 1), schedule=(a | b)) as d5:
+    BashOperator(task_id="x", bash_command="x")
+with DAG("c6", start_date=datetime(2024, 1, 1), schedule=AssetOrTimeSchedule(timetable=CronTriggerTimetable("0 1 * * 3", timezone="UTC"), assets=(a & b))) as d6:
+    BashOperator(task_id="x", bash_command="x")
+with DAG("c7", start_date=datetime(2024, 1, 1), schedule=[a, b]) as d7:
+    BashOperator(task_id="x", bash_command="x")
+'''
+
+DATASETS2 = '''
+from datetime import datetime
+from airflow import DAG
+from airflow.operators.bash import BashOperator
+from airflow.datasets import Dataset, DatasetAlias
+from airflow.timetables.datasets import DatasetOrTimeSchedule
+from airflow.timetables.trigger import CronTriggerTimetable
+
+a = Dataset("s3://b/a")
+b = Dataset("s3://b/b", extra={"k": 1})
+
+with DAG("prod", start_date=datetime(2024, 1, 1), schedule="@daily") as d0:
+    BashOperator(task_id="p", bash_command="x", outlets=[a, b, DatasetAlias("al")], inlets=[a])
+with DAG("c1", start_date=datetime(2024, 1, 1), schedule=[a]) as d1:
+    BashOperator(task_id="x", bash_command="x")
+with DAG("c3", start_date=datetime(2024, 1, 1), schedule=(a & b)) as d3:
+    BashOperator(task_id="x", bash_command="x")
+with DAG("c5", start_date=datetime(2024, 1, 1), schedule=(a | b)) as d5:
+    BashOperator(task_id="x", bash_command="x")
+with DAG("c6", start_date=datetime(2024, 1, 1), schedule=DatasetOrTimeSchedule(timetable=CronTriggerTimetable("0 1 * * 3", timezone="UTC"), datasets=(a & b))) as d6:
+    BashOperator(task_id="x", bash_command="x")
+with DAG("c7", start_date=datetime(2024, 1, 1), schedule=[a, b]) as d7:
+    BashOperator(task_id="x", bash_command="x")
+'''
+
+
+@pytest.mark.parametrize("major, src", [(3, ASSETS3), (2, DATASETS2)])
+def test_asset_outlets_inlets_and_schedules_match_real_airflow(tmp_path, major, src):
+    from test_converter_stage2a_v8 import af_python
+    d = write(tmp_path, {"a.py": src})
+    os.environ.setdefault("AF_MIGRATION_EXECUTE", "1")
+    out = tmp_path / "rt.json"
+    subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300)
+    rt = {x["dag_id"]: x for x in json.loads(out.read_text())["dags"]}
+    st = S.extract([d], major)
+    assert st["needs_execution"] == [], st["needs_execution"]
+    assert {x["dag_id"] for x in st["dags"]} == set(rt)
+    for sd in st["dags"]:
+        r = rt[sd["dag_id"]]
+        assert sd["timetable"] == {k: v for k, v in r["timetable"].items() if k in sd["timetable"]} and set(sd["timetable"]) >= {"class", "kind", "summary"}, (sd["dag_id"], sd["timetable"], r["timetable"])
+        assert ("assets" in sd["timetable"]) == ("assets" in r["timetable"]), sd["dag_id"]
+        for t, rtk in zip(sd["tasks"], r["tasks"]):
+            for f in ("outlets", "outlet_assets", "inlets"):
+                assert t[f] == rtk[f], (sd["dag_id"], f, t[f], rtk[f])
+    assert M.summarize(M.measure(st, json.loads(out.read_text())))["all_fields_agree"] == [len(rt), len(rt)]
+
+
+def test_asset_dags_convert_the_same_from_static_and_runtime_ir(tmp_path):
+    reps = same_conversion(tmp_path, {"a.py": ASSETS3}, major=3)
+    assert {k: v["status"] for k, v in reps.items() if k != "prod"} == {k: "converted" for k in ("c1", "c2", "c3", "c4", "c5", "c6", "c7")}
+    assert reps["prod"]["status"] == "deferred" and "outlets" in reps["prod"]["reason"]            # the converter's own limit (five outlets on one task); it says the same from the runtime IR
+
+
+def test_asset_with_a_non_literal_uri_is_needs_execution(tmp_path):
+    ir = extract(tmp_path, {"a.py": '''
+        from airflow import DAG
+        from airflow.models import Variable
+        from airflow.operators.bash import BashOperator
+        from airflow.sdk import Asset
+        with DAG("p", schedule=None) as dag:
+            BashOperator(task_id="t", bash_command="x", outlets=[Asset(Variable.get("uri"))])
+        with DAG("q", schedule=[Asset(Variable.get("uri"))]) as dag2:
+            BashOperator(task_id="t", bash_command="x")
+    '''}, major=3)
+    assert ir["dags"] == [] and {n["dag_id"] for n in ir["needs_execution"]} == {"p", "q"}

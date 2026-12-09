@@ -115,6 +115,10 @@ class Resolver:
                 return -v
         if isinstance(n, ast.BinOp):
             a, b = self.value(n.left), self.value(n.right)
+            if isinstance(n.op, (ast.BitAnd, ast.BitOr)) and all(isinstance(x, dict) and ("asset_obj" in x or "asset_cond" in x) for x in (a, b)):         # `asset_a & asset_b` / `asset_a | asset_b`
+                op_ = "and" if isinstance(n.op, ast.BitAnd) else "or"
+                left = a["asset_cond"]["items"] if "asset_cond" in a and a["asset_cond"]["op"] == op_ else [a]          # Airflow's AssetAll/AssetAny.__and__/__or__ extend their own list
+                return {"asset_cond": {"op": op_, "items": [*left, b]}}
             if isinstance(n.op, ast.Add) and type(a) is type(b) and isinstance(a, (str, list)):
                 return a + b
             if isinstance(n.op, ast.Mod) and isinstance(a, str):
@@ -168,6 +172,41 @@ class Resolver:
         if isinstance(n, ast.Call):
             nm = self._call_name(n)
             kw = {k.arg: k.value for k in n.keywords if k.arg}
+            tail_ = nm.rsplit(".", 1)[-1]
+            if nm.startswith("airflow") and tail_ in ("Asset", "Dataset") and len(n.args) <= 2 and not any(k.arg is None for k in n.keywords):
+                pos = [self.value(a) for a in n.args]
+                name_ = self.value(kw["name"]) if "name" in kw else None
+                uri_ = self.value(kw["uri"]) if "uri" in kw else None
+                if tail_ == "Dataset" and pos:                                      # Airflow 2's Dataset(uri, extra=None)
+                    uri_ = pos[0] if uri_ is None else uri_
+                    extra_ = pos[1] if len(pos) > 1 else None
+                else:
+                    name_ = pos[0] if pos and name_ is None else name_
+                    uri_ = pos[1] if len(pos) > 1 and uri_ is None else uri_
+                    extra_ = None
+                if "extra" in kw:
+                    extra_ = self.value(kw["extra"])
+                if not isinstance(name_ or uri_, str):
+                    raise Unresolved("Asset without a literal name or uri")
+                if "watchers" in kw:
+                    raise Unresolved("Asset with watchers (event sources started by Airflow's triggerer)")
+                return {"asset_obj": {"cls": tail_, "name": (name_ or uri_) if tail_ == "Asset" else None, "uri": uri_ or name_, "extra": extra_ if isinstance(extra_, dict) else {}}}
+            if nm.startswith("airflow") and tail_ in ("AssetAlias", "DatasetAlias") and len(n.args) + len(kw) == 1:
+                v_ = self.value(n.args[0] if n.args else next(iter(kw.values())))
+                if isinstance(v_, str):
+                    return {"asset_alias": v_}
+            if nm.startswith("airflow") and tail_ in ("AssetAll", "AssetAny", "DatasetAll", "DatasetAny") and n.args and not kw:
+                items = [self.value(a) for a in n.args]
+                if all(isinstance(x, dict) and ("asset_obj" in x or "asset_cond" in x) for x in items):
+                    return {"asset_cond": {"op": "and" if tail_.endswith("All") else "or", "items": items}}
+            if nm.startswith("airflow") and tail_ in ("CronTriggerTimetable", "CronDataIntervalTimetable") and len(n.args) == 1 and not (set(kw) - {"timezone"}):
+                cron_, tz_ = self.value(n.args[0]), self.value(kw["timezone"]) if "timezone" in kw else "UTC"
+                if isinstance(cron_, str) and tz_ in ("UTC", "Etc/UTC"):
+                    return {"timetable_obj": {"cls": tail_, "cron": PRESETS.get(cron_, cron_)}}
+            if nm.startswith("airflow") and tail_ in ("AssetOrTimeSchedule", "DatasetOrTimeSchedule") and not n.args and set(kw) == {"timetable", ("assets" if tail_ == "AssetOrTimeSchedule" else "datasets")}:
+                tt_, as_ = self.value(kw["timetable"]), self.value(kw["assets" if tail_ == "AssetOrTimeSchedule" else "datasets"])
+                if isinstance(tt_, dict) and "timetable_obj" in tt_:
+                    return {"asset_or_time": {"cls": tail_, "cron": tt_["timetable_obj"]["cron"], "assets": as_}}
             if nm.endswith("timedelta") and not n.args:
                 try:
                     return {"seconds": _dt.timedelta(**{k: self.value(v) for k, v in kw.items()}).total_seconds()}
@@ -256,6 +295,9 @@ class Task:
         self.on_failure_fail_dagrun = False
         self.expand: dict[str, Any] | None = None             # a mapped task: the IR's `expand` block
         self.partial_kwargs: dict[str, Any] = {}              # a mapped classic operator's arguments that are not expanded
+        self.outlets: list[str] = []                          # asset uris (or alias names) the task produces / reads
+        self.outlet_assets: list[dict[str, str]] = []
+        self.inlets: list[str] = []
 
 
 class DagBuild:
@@ -1295,8 +1337,6 @@ class FileReader:
         is_sensor = "Sensor" in cls
         if cls in CLOCK_SENSORS:
             raise NeedsExecution(f"sensor {cls}: its target time is combined with the DAG's time zone and today's date when the DAG is parsed")
-        if "outlets" in kw or "inlets" in kw:
-            raise NeedsExecution("task with inlets/outlets (assets)")
         tid_v = res.value(kw["task_id"])
         if not isinstance(tid_v, str):
             raise Unresolved("task_id is not a string")
@@ -1341,7 +1381,12 @@ class FileReader:
                 else:
                     t.unresolved[k] = str(e)
                     continue
-            if expand is not None and k in ("op_args", "op_kwargs", "bash_command", "env", "cwd"):          # a mapped operator's arguments that are not expanded
+            if k in ("outlets", "inlets"):
+                try:
+                    self._set_assets(t, k, val)
+                except Unresolved as e:
+                    t.unresolved[k] = str(e)
+            elif expand is not None and k in ("op_args", "op_kwargs", "bash_command", "env", "cwd"):          # a mapped operator's arguments that are not expanded
                 if k == "op_args":
                     m_op_args = bool(val)
                 elif k == "op_kwargs":
@@ -1363,6 +1408,25 @@ class FileReader:
         if expand is not None:
             t.expand = self._expand_ir(d, t, expand, m_fixed, m_partial, m_op_args, group, dag_var, res)
         return ("task", tid)
+
+    def _set_assets(self, t: Task, key: str, val: Any) -> None:
+        """`outlets=[Asset(...), AssetAlias(...)]` / `inlets=[...]`: the IR lists each one's uri (an alias: its name); Airflow 3 also records the Asset's name and uri in `outlet_assets`."""
+        names: list[str] = []
+        assets: list[dict[str, str]] = []
+        for x in val if isinstance(val, list) else [val]:
+            if isinstance(x, dict) and "asset_obj" in x:
+                o = x["asset_obj"]
+                names.append(o["uri"])
+                if key == "outlets" and self.major >= 3:
+                    assets.append({"uri": o["uri"], "name": o["name"]})
+            elif isinstance(x, dict) and "asset_alias" in x:
+                names.append(x["asset_alias"])
+            else:
+                raise Unresolved(f"{key} entry that is not an Asset, Dataset or alias")
+        if key == "outlets":
+            t.outlets, t.outlet_assets = names, assets
+        else:
+            t.inlets = names
 
     def _xcom_ref(self, d: DagBuild, v: ast.AST) -> dict[str, Any] | None:
         base = v
@@ -1413,6 +1477,12 @@ class FileReader:
             if ttype == "DecoratedSensorOperator" and k in SENSOR_PARAMS:
                 t.sensor_kw[k] = val
                 continue
+            if k in ("outlets", "inlets"):
+                try:
+                    self._set_assets(t, k, val)
+                except Unresolved as e:
+                    t.unresolved[k] = str(e)
+                continue
             (t.kwargs if k in BASE_PARAMS else t.args)[k] = val
         t.is_sensor = ttype == "DecoratedSensorOperator"
         if expand is not None:                                   # a mapped task: `.partial(...)` values are the fixed arguments, `.expand(...)` the mapped ones
@@ -1458,6 +1528,36 @@ def secs(v: Any) -> float | None:
     return v["seconds"] if isinstance(v, dict) and "seconds" in v else (float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None)
 
 
+def asset_tree(v: Any) -> Any:
+    """The IR's `asset_tree` of a schedule's asset condition: a uri for a leaf, {"op": "and" | "or", "items": [...]} for a combination; a plain list means all of them."""
+    if isinstance(v, list):
+        return {"op": "and", "items": [asset_tree(x) for x in v]}
+    if "asset_obj" in v:
+        return v["asset_obj"]["uri"]
+    if "asset_cond" in v:
+        return {"op": v["asset_cond"]["op"], "items": [asset_tree(x) for x in v["asset_cond"]["items"]]}
+    raise Unresolved("a schedule built from something other than assets")
+
+
+def tree_leaves(tree: Any) -> tuple[list[str], str]:
+    if isinstance(tree, str):
+        return [tree], "single"
+    logic = "all" if tree["op"] == "and" else "any"
+    out: list[str] = []
+    for i in tree["items"]:
+        sub, sl = tree_leaves(i)
+        out += sub
+        if sl != "single" and sl != logic:
+            logic = "mixed"
+    return out, logic
+
+
+def asset_tt_fields(v: Any) -> dict[str, Any]:
+    tree = asset_tree(v)
+    leaves, logic = tree_leaves(tree)
+    return {"assets": leaves, "asset_logic": logic, "asset_tree": tree}
+
+
 def timetable_of(node: Any, major: int) -> dict[str, Any]:
     """The IR `timetable` block for a literal schedule node (an ast node, or None when the DAG states none)."""
     if node is None:
@@ -1467,6 +1567,13 @@ def timetable_of(node: Any, major: int) -> dict[str, Any]:
             v = Resolver({}, {}).value(node)
         except Unresolved:
             raise Unresolved("schedule is not a literal (an asset/dataset list, a Timetable object or an expression)")
+    asset_part = v if isinstance(v, dict) and ("asset_obj" in v or "asset_cond" in v) else v if isinstance(v, list) and v and all(isinstance(x, dict) and "asset_obj" in x for x in v) else None
+    if isinstance(v, dict) and "asset_or_time" in v:
+        ot = v["asset_or_time"]
+        pre = "Asset" if ot["cls"].startswith("Asset") else "Dataset"
+        return {"class": ot["cls"], "timezone": "UTC", "summary": f"{pre} or {ot['cron']}", **asset_tt_fields(ot["assets"]), "kind": "asset_triggered"}
+    if asset_part is not None:
+        return {"class": "AssetTriggeredTimetable" if major == 3 else "DatasetTriggeredTimetable", "timezone": "UTC", "summary": "" if major == 3 else "Dataset", **asset_tt_fields(asset_part), "kind": "asset_triggered"}
     if v is None:
         return {"class": "NullTimetable", "timezone": "UTC", "summary": "None" if major == 2 else "", "kind": "manual"}
     if isinstance(v, str):
@@ -1553,7 +1660,7 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
             "on_failure_fail_dagrun": t.on_failure_fail_dagrun, "short_circuit_hard": True, "depends_on_past": bool(eff.get("depends_on_past", False)), "wait_for_downstream": bool(eff.get("wait_for_downstream", False)),
             "max_active_tis_per_dag": eff.get("max_active_tis_per_dag"), "max_active_tis_per_dagrun": eff.get("max_active_tis_per_dagrun"), "pool_slots": eff.get("pool_slots", 1),
             "retry_exponential_backoff": bool(eff.get("retry_exponential_backoff", False)), "max_retry_delay_s": secs(eff.get("max_retry_delay")), "sla_s": secs(eff.get("sla")),
-            "callback_fns": cb_fns, "callbacks": cbs, "outlets": [], "outlet_assets": [], "inlets": [], "template_fields": template_fields, "params": {}, "mapped_group": None,
+            "callback_fns": cb_fns, "callbacks": cbs, "outlets": t.outlets, "outlet_assets": t.outlet_assets, "inlets": t.inlets, "template_fields": template_fields, "params": {}, "mapped_group": None,
             "args": {k: v for k, v in t.args.items()}, "callable_args": {}, "callable_arg_info": {}}
         if t.expand is not None:                                           # a mapped operator keeps its non-expanded arguments in partial_kwargs, as airflow_ir.py records them
             tir["args"] = {"partial_kwargs": dict(t.partial_kwargs)} if t.partial_kwargs else {}
@@ -1684,7 +1791,7 @@ def extract(folders: list[Path], major: int = 2) -> dict[str, Any]:
                         reasons.append(str(e))
                 needs.append({"file": rd.rel, "dag_id": d.dag_id if not d.dag_id.startswith("<") else None, "reasons": reasons[:12]})
     dags.sort(key=lambda x: (x["dag_id"], str(x.get("file"))))
-    return {"airflow_version": None, "ir_kind": "static", "airflow_major_assumed": major, "dags": dags, "import_errors": dict(sorted(errors.items())), "needs_execution": needs,
+    return {"airflow_version": f"{major} (assumed; read statically)", "ir_kind": "static", "airflow_major_assumed": major, "dags": dags, "import_errors": dict(sorted(errors.items())), "needs_execution": needs,
             "source_roots": [str(r) for r in roots], "source_files": source_files(roots), "package_versions": {},
             "static": {"dags_read": len(dags), "needs_execution": len(needs), "note": "read without importing Airflow or running any DAG code; DAGs under needs_execution are not in `dags`"}}
 
