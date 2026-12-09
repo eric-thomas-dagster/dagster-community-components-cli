@@ -783,3 +783,59 @@ def test_gusty_layouts_the_reader_does_not_recognise_are_needs_execution(tmp_pat
     ir = S.extract([d], 2)
     reasons = " | ".join(r for n in ir["needs_execution"] for r in n["reasons"])
     assert ir["dags"] == [] and "environment variable" in reasons and "inside a loop" in reasons and "task group folder sub/" in reasons and "task file q.sql" in reasons
+
+
+SCOPES = '''
+from datetime import datetime
+from airflow import DAG
+from airflow.operators.bash import BashOperator
+
+with DAG("sc", start_date=datetime(2024, 1, 1), schedule=None) as dag:
+    s = BashOperator(task_id="s", bash_command="x").as_setup()
+    t = BashOperator(task_id="t", bash_command="x").as_teardown(setups=s)
+    with s >> t:
+        a = BashOperator(task_id="a", bash_command="x")
+        b = BashOperator(task_id="b", bash_command="x")
+        c = BashOperator(task_id="c", bash_command="x")
+        a >> b
+    s2 = BashOperator(task_id="s2", bash_command="x").as_setup()
+    t2 = BashOperator(task_id="t2", bash_command="x").as_teardown()
+    with s2:
+        d = BashOperator(task_id="d", bash_command="x")
+    with t2:
+        e = BashOperator(task_id="e", bash_command="x")
+'''
+
+NO_SCHEDULE = '''
+from datetime import datetime
+from airflow import DAG
+from airflow.operators.bash import BashOperator
+with DAG("nosched", start_date=datetime(2024, 1, 1)) as dag:
+    BashOperator(task_id="a", bash_command="x")
+'''
+
+
+@pytest.mark.parametrize("major", [2, 3])
+def test_setup_teardown_scopes_and_the_default_schedule_match_real_airflow(tmp_path, major):
+    d = write(tmp_path, {"sc.py": SCOPES, "ns.py": NO_SCHEDULE})
+    st = S.extract([d], major)
+    assert_matches_runtime(st, runtime_ir(tmp_path, d, major), fields=("upstream", "is_setup", "is_teardown", "trigger_rule"))
+    by = {x["dag_id"]: x for x in st["dags"]}
+    assert by["nosched"]["timetable"]["kind"] == ("delta" if major == 2 else "manual")
+
+
+def test_looped_or_mapped_task_group_functions_are_needs_execution(tmp_path):
+    ir = extract(tmp_path, {"g.py": '''
+        from airflow import DAG
+        from airflow.decorators import task, task_group
+        with DAG("lg", schedule=None) as dag:
+            @task_group
+            def grp(x):
+                @task
+                def t(y):
+                    return y
+                t(x)
+            grp.expand(x=[1, 2])
+            grp.loop(max_iterations=3)
+    '''})
+    assert ir["dags"] == [] and any("task group function" in r for r in ir["needs_execution"][0]["reasons"])

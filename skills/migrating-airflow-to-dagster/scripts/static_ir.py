@@ -34,7 +34,7 @@ BASE_PARAMS = {
     "execution_timeout", "on_execute_callback", "on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback", "pre_execute", "post_execute", "trigger_rule", "resources",
     "run_as_user", "task_concurrency", "map_index_template", "max_active_tis_per_dag", "max_active_tis_per_dagrun", "executor", "executor_config", "do_xcom_push", "multiple_outputs", "inlets", "outlets",
     "task_group", "doc", "doc_md", "doc_json", "doc_yaml", "doc_rst", "task_display_name", "allow_nested_operators", "logger_name", "self", "args", "kwargs"}
-SENSOR_PARAMS = ("poke_interval", "timeout", "mode", "soft_fail", "exponential_backoff", "silent_fail", "never_fail")
+SENSOR_PARAMS = ("poke_interval", "timeout", "mode", "soft_fail", "exponential_backoff", "silent_fail", "never_fail", "max_wait")
 SENSOR_DEFAULTS = {"poke_interval": 60.0, "timeout": 604800.0, "mode": "poke", "soft_fail": False, "exponential_backoff": False, "silent_fail": False, "never_fail": False}      # BaseSensorOperator's
 CLOCK_SENSORS = ("TimeSensor", "TimeSensorAsync")                                               # their target is made from today's date in the DAG's time zone when the DAG is parsed
 CALLBACKS = ("on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback", "on_execute_callback")
@@ -1114,6 +1114,9 @@ class FileReader:
                     return
                 if isinstance(c, ast.Call) and self._is_dag_ctor(c):
                     return                                    # another DAG's block: read on its own
+                if (isinstance(c, ast.Name) and c.id in d.names and d.names[c.id][0] in ("task", "xcom")) or (isinstance(c, ast.BinOp) and isinstance(c.op, (ast.RShift, ast.LShift))):
+                    self._scope(d, s, c, group, dag_var)           # `with setup >> teardown:` / `with setup_task:`
+                    return
             self._body(d, s.body, group, dag_var, True)
             return
         if isinstance(s, ast.Try):
@@ -1157,6 +1160,24 @@ class FileReader:
             return
         if isinstance(s, (ast.AugAssign, ast.AnnAssign)) and self._creates_task(s, d):
             raise NeedsExecution("a task is created by an augmented/annotated assignment")
+
+    def _scope(self, d: DagBuild, s: ast.With, expr: ast.AST, group: str | None, dag_var: str | None) -> None:
+        """A setup/teardown scope: tasks created inside are downstream of the setups (those with no upstream in the scope) and upstream of the teardowns (those with no downstream in it)."""
+        roots, leaves = self._operand(d, expr, group, dag_var)
+        ids = list(dict.fromkeys([*roots, *leaves]))
+        setups = [i for i in ids if d.tasks[i].is_setup]
+        teardowns = [i for i in ids if d.tasks[i].is_teardown]
+        if not ids or any(not (d.tasks[i].is_setup or d.tasks[i].is_teardown) for i in ids):
+            raise NeedsExecution("`with` on a task that is not marked as setup or teardown")
+        before = set(d.tasks)
+        self._body(d, s.body, group, dag_var, True)
+        new = [i for i in d.tasks if i not in before]
+        for n in new:
+            if not (d.tasks[n].upstream & set(new)):
+                d.tasks[n].upstream |= set(setups)
+            if not any(n in d.tasks[o].upstream for o in new):
+                for td in teardowns:
+                    d.tasks[td].upstream.add(n)
 
     def _has_edges(self, node: ast.AST) -> bool:
         """Does this statement wire dependencies (`a >> b`, set_upstream, chain, ...)? A loop or branch that does must be followed or flagged, never skipped."""
@@ -1524,8 +1545,11 @@ class FileReader:
     def _create(self, d: DagBuild, n: ast.Call, group: str | None, dag_var: str | None) -> Any:
         nm = dotted(n.func) or ""
         base, ops = self._chain(n)
-        if ops and isinstance(base, ast.Name) and base.id in d.names and d.names[base.id][0] == "groupfn":
-            raise NeedsExecution("mapped task group (.expand() on a @task_group)")
+        root_: ast.AST = n.func
+        while isinstance(root_, (ast.Attribute, ast.Call)):
+            root_ = root_.value if isinstance(root_, ast.Attribute) else root_.func
+        if root_ is not n.func and isinstance(root_, ast.Name) and root_.id in d.names and d.names[root_.id][0] == "groupfn":
+            raise NeedsExecution(f"task group function used as {root_.id}.<method>(...) (mapped or looped groups are expanded at run time)")
         if ops and not (isinstance(base, ast.Name) and base.id in d.names and d.names[base.id][0] in ("group", "list")):
             d.seen.add(id(n))
             return self._chained(d, base, ops, group, dag_var)
@@ -1719,7 +1743,7 @@ class FileReader:
         m_partial: dict[str, Any] = {}
         m_op_args = False
         for k, v in kw.items():
-            if k in ("task_id", "dag", "task_group"):
+            if k in ("task_id", "dag", "task_group", "provide_context"):                # provide_context is accepted and dropped by Airflow 2
                 continue
             if k in CALLBACKS:
                 t.kwargs[k] = dotted(v) or "<callable>"
@@ -1963,6 +1987,8 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
     da = d.default_args
     sched_node = kw.get("schedule", kw.get("schedule_interval", kw.get("timetable")))
     sched_ast = sched_node if isinstance(sched_node, ast.AST) else None
+    if major == 2 and not any(k in kw for k in ("schedule", "schedule_interval", "timetable")):
+        sched_ast = ast.Constant({"seconds": 86400.0})                     # Airflow 2 runs a DAG that states no schedule once a day (timedelta(days=1)); Airflow 3's default is no schedule
     if "timetable" in kw and "schedule" not in kw and "schedule_interval" not in kw:
         raise Unresolved("timetable= object")
     tt = timetable_of(sched_ast, major)
