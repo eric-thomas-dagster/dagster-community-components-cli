@@ -62,6 +62,7 @@ import import_failures as IMF
 import script_files as SF
 import jinja_safety as JS
 import registry_map as RM
+import elision as EL
 
 provider_ops_more.register()          # more provider operators: Slack API, S3 key sensor, GCS, SSH, Docker, Lambda, BigQuery query jobs, Spark submit
 
@@ -2008,6 +2009,49 @@ def shell_task_caveats(t: dict[str, Any]) -> list[dict[str, str]]:
     return ([{"task": t["task_id"], "kind": "degraded", "shell_check": True, "reason": jc}] if jc else []) + [{"task": t["task_id"], "kind": "degraded", "shell_check": True, "reason": r} for r in SH.shell_caveats(cmd, env, operator={"_BashDecoratedOperator": "@task.bash"}.get(t["type"], t["type"]), remote=remote)]
 
 
+COLLAPSE_NOTES: dict[str, list[dict[str, Any]]] = {}     # dag id -> caveats about lifecycles the converter looked at and kept (read by main when the DAG stays on the Python route)
+
+
+def collapse_for_components(dag: dict[str, Any], note: str, produced: dict[str, str]) -> dict[str, Any]:
+    """The DAG with its Dataproc cluster lifecycles folded into the job steps (scripts/elision.py), when the gate allows AND the folded DAG has a component form; else the DAG as it is.
+    What the gate kept, and what it allowed but could not use, is recorded in COLLAPSE_NOTES for the report (never silent)."""
+    new, col, kept = EL.collapse_dataproc(dag)
+    notes = [{"task": r["tasks"][0], "kind": "degraded", "reason": f"Dataproc cluster `{r['cluster']}`: create/delete tasks kept as separate steps, not collapsed into the job step: {r['reason']}"} for r in kept]
+    out = dag
+    if col:
+        try:
+            s2 = convert_dag(new, note, dict(produced))[1]
+            ok = not (s2.get("cosmos") or s2.get("cosmos_steps")) and component_files(new, s2, "trial") is not None
+        except Exception:                                          # noqa: BLE001 (a trial: any failure means the DAG is not collapsed)
+            ok = False
+        if ok:
+            out = new
+        else:
+            notes += [{"task": r["tasks"][0], "kind": "degraded", "reason": f"Dataproc cluster `{r['cluster']}`: the removal gate allowed folding the lifecycle into the job steps, but the DAG has no registry-component form, so the create/delete tasks stay as they are"} for r in col]
+    COLLAPSE_NOTES[dag["dag_id"]] = notes
+    return out
+
+
+def dp_fold_body(t: dict[str, Any], stmt: str, ex_) -> tuple[str, list[str]] | None:
+    """The job step's statement with the cluster lifecycle folded in: ensure_cluster before it and delete_cluster in a `finally` after it. None: a plan for the create or delete is missing."""
+    fold = t.get("_dp_fold") or {}
+    pre = post = None
+    cav: list[str] = []
+    if fold.get("create"):
+        pre = RM.plan_or_reason(fold["create"], ex_)[0]
+        if pre is None:
+            return None
+        cav += pre.caveats
+    if fold.get("delete"):
+        post = RM.plan_or_reason(fold["delete"], ex_)[0]
+        if post is None:
+            return None
+        cav += post.caveats
+    out = (pre.body + "\n" if pre else "") + (f"try:\n    {stmt}\nfinally:\n    {post.body}" if post else stmt)
+    cav += [f"Dataproc lifecycle collapsed: {x}" for x in fold.get("flags") or []]
+    return out, cav
+
+
 def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> tuple[dict[str, str], dict[str, Any]] | None:
     """The DAG as registry components, or None when some part of it has no component form (the caller then keeps the generated Python).
 
@@ -2170,6 +2214,14 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
             except Defer:
                 return None
             stmt = stmt[len("return "):] if stmt.startswith("return ") else stmt
+            if t.get("_dp_fold"):
+                folded = dp_fold_body(t, stmt, ex_)
+                if folded is None:
+                    return None
+                stmt = folded[0]
+                step_caveats += [{"task": tid, "kind": "degraded", "reason": c} for c in dict.fromkeys(folded[1])]
+                step_caveats.append({"task": tid, "kind": "degraded", "reason": "Dataproc cluster lifecycle collapsed into this step: the cluster is created before the job and deleted in a `finally` after it; the create/delete tasks "
+                                     + ", ".join(f"`{x['task_id']}`" for x in (t["_dp_fold"].get(k) for k in ("create", "delete")) if x) + " are not separate assets"})
             retry = ""
             if t["retries"]:
                 retry = (f", retry_policy=dg.RetryPolicy(max_retries={int(t['retries'])}, delay={retry_delay_s(t)}, "
@@ -2221,7 +2273,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
                 pass
     reqs = (set(summary.get("requirements") or []) - prov_reqs_all - {"dagster-aws"}) | step_reqs | ({RM.DCC_REQUIREMENT} if (reg_res or docs) else set())
     reqs.discard("dagster-community-components")
-    comp_caveats = [c for c in step_caveats if c["task"] in tasks]
+    comp_caveats = [c for c in step_caveats if c["task"] in tasks] + [c for c in COLLAPSE_NOTES.get(dag["dag_id"], []) if c["task"] in tasks]
     overrides = {"caveats": comp_caveats, "keys": [[aname[t["task_id"]]] for t in real], "task_keys": {t["task_id"]: aname[t["task_id"]] for t in real}, "output": "components",
                  "external": [], "resources": sorted(step_resources), "provider_connections": step_conns, "requirements": sorted(reqs),
                  "resource_types": sorted({typ_ for typ_, _ in reg_res.values()}), "registry_resources": sorted(reg_res),
@@ -7433,6 +7485,8 @@ def main(argv: list[str] | None = None) -> int:
     for dag in ir["dags"]:
         name = safe(dag["dag_id"])
         try:
+            if OUTPUT == "components":
+                dag = collapse_for_components(dag, note, produced)
             code, summary = convert_dag(dag, note, produced)
             compile(code, name, "exec")
             for rel, text in (summary.get("cosmos_files") or {}).items():       # dbt components (defs/<dag>_dbt*/defs.yaml) and generated profiles
@@ -7467,6 +7521,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 (a.out_dir / f"{name}.py").write_text(code)
                 summary = {**summary, "output": "python"}
+                if OUTPUT == "components" and COLLAPSE_NOTES.get(dag["dag_id"]):      # a Dataproc lifecycle the gate kept: said even though the DAG stays on the Python route
+                    summary["caveats"] = [*(summary.get("caveats") or []), *COLLAPSE_NOTES[dag["dag_id"]]]
                 ti = summary.pop("test_info", None)
                 if ti:                                           # a pytest file per converted DAG (see gen_tests.py)
                     pkg_dir = a.out_dir.resolve().parent
