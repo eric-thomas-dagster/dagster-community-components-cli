@@ -2006,12 +2006,13 @@ def shell_task_caveats(t: dict[str, Any]) -> list[dict[str, str]]:
     else:
         cmd, env, remote = (t.get("template_files") or {}).get("bash_command") or tf.get("bash_command"), tf.get("env") or a.get("env"), False
     jc = JS.shell_caveat(cmd)
-    return ([{"task": t["task_id"], "kind": "degraded", "shell_check": True, "reason": jc}] if jc else []) + [{"task": t["task_id"], "kind": "degraded", "shell_check": True, "reason": r} for r in SH.shell_caveats(cmd, env, operator={"_BashDecoratedOperator": "@task.bash"}.get(t["type"], t["type"]), remote=remote)]
+    return ([{"task": t["task_id"], "kind": "degraded", "shell_check": True, "reason": jc}] if jc else []) + [{"task": t["task_id"], "kind": "degraded", "shell_check": True, "reason": r} for r in SH.shell_caveats(cmd, env, operator={"_BashDecoratedOperator": "@task.bash"}.get(t["type"], t["type"]), remote=remote, cwd=cwd if isinstance(cwd, str) else None)]
 
 
 COLLAPSE_NOTES: dict[str, list[dict[str, Any]]] = {}     # dag id -> caveats about lifecycles the converter looked at and kept (read by main when the DAG stays on the Python route)
 
 
+    cwd = None if remote else (tf.get("cwd") or a.get("cwd"))
 def collapse_for_components(dag: dict[str, Any], note: str, produced: dict[str, str]) -> dict[str, Any]:
     """The DAG with its Dataproc cluster lifecycles folded into the job steps (scripts/elision.py), when the gate allows AND the folded DAG has a component form; else the DAG as it is.
     What the gate kept, and what it allowed but could not use, is recorded in COLLAPSE_NOTES for the report (never silent)."""
