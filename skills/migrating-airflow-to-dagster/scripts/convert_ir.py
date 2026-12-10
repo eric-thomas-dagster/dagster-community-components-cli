@@ -2765,6 +2765,9 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 reasons += [f"{tid}: {tname(t)}: {x}" for x in stubs_]
                 for x in deg_:
                     soften(f"{tid}: {tname(t)}: {x}", tid)
+                ign_ = P.unconsumed_args(t, lambda v: "None") if CAVEATS != "off" else []
+                if ign_:                                       # the shim's consumed / ignored table (reference/provider-arg-table.md): a set argument the shim never reads has no effect in the converted step
+                    caveats.append({"task": tid, "kind": "degraded", "ignored_args": ign_, "reason": RM.IGNORED_ARGS.format(names=", ".join(f"`{n}`" for n in ign_)).replace("resource plan does not read them", "converted step does not read them")})
         if ty in TRIGGER:
             a = t.get("args") or {}
             for k in ("reset_dag_run", "trigger_run_id", "logical_date", "skip_when_already_exists", "fail_when_dag_is_paused"):

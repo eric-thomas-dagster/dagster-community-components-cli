@@ -38,9 +38,31 @@ UNVERIFIED = ("UNVERIFIED against a live {what}: the call and its arguments were
               "or a recording fake, not against a real {what}")
 
 
+_TRACK: set[str] | None = None            # while set, every key a shim reads through `_a` is recorded here (see `unconsumed_args`)
+
+
+class _Seen(dict):
+    """The merged arguments of a task; records each key read (`get`, `[]`, `in`) into the active tracking set."""
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        if _TRACK is not None:
+            _TRACK.add(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key: Any) -> Any:
+        if _TRACK is not None:
+            _TRACK.add(key)
+        return super().__getitem__(key)
+
+    def __contains__(self, key: object) -> bool:
+        if _TRACK is not None:
+            _TRACK.add(key)                                  # type: ignore[arg-type]
+        return super().__contains__(key)
+
+
 def _a(t: dict[str, Any]) -> dict[str, Any]:
     """Constructor arguments and template fields together (the same value appears in both for template fields)."""
-    return {**(t.get("args") or {}), **(t.get("template_fields") or {})}
+    return _Seen({**(t.get("args") or {}), **(t.get("template_fields") or {})})
 
 
 def _empty(v: Any) -> bool:
@@ -848,3 +870,53 @@ def databricks_run(context, resource, path, body, wait=True, poll_interval=30.0)
         client.wait_for_run_to_complete(logger=context.log, databricks_run_id=run_id, poll_interval_sec=poll_interval, max_wait_time_sec=604800, verbose_logs=True)
     return run_id
 '''
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Consumed / ignored arguments of a shim
+# ---------------------------------------------------------------------------------------------------------------------
+GENERIC_ARGS = frozenset({"doc_md", "doc", "doc_rst", "doc_json", "doc_yaml", "params", "task_id", "do_xcom_push", "multiple_outputs", "show_return_value_in_logs", "outlets", "inlets",
+                          "map_index_template", "weight_rule", "deferrable", "hook_params", "tcp_keep_alive", "tcp_keep_alive_count", "tcp_keep_alive_idle", "tcp_keep_alive_interval"})
+
+
+def consumed_args(t: dict[str, Any], ex: Callable[[Any], str]) -> set[str]:
+    """The argument names the shim of this task reads when it checks, builds and lists its template fields (recorded, not declared)."""
+    global _TRACK
+    h = handler_for(t)
+    if h is None:
+        return set()
+    _TRACK = set()
+    try:
+        for fn in (lambda: h.check(t), lambda: h.build(t, ex), lambda: h.fields(t)):
+            try:
+                fn()
+            except Exception:                                # noqa: BLE001 (a refusal still read what it looked at)
+                pass
+        return set(_TRACK)
+    finally:
+        _TRACK = None
+
+
+def unconsumed_args(t: dict[str, Any], ex: Callable[[Any], str]) -> list[str]:
+    """Arguments the operator sets to a non-empty value that its shim never reads: the converted step does not carry them. `_empty` values, generic ones, and values equal to the
+    constructor default recorded in `DEFAULT_ARGS` are not reported."""
+    read = consumed_args(t, ex)
+    out = []
+    for k, v in (t.get("args") or {}).items():
+        if k in read or k in GENERIC_ARGS or str(k).startswith("_") or _empty(v):
+            continue
+        if k in DEFAULT_ARGS.get(t.get("orig_type") or t["type"], {}) and DEFAULT_ARGS[t.get("orig_type") or t["type"]][k] == v:
+            continue
+        out.append(k)
+    return sorted(out)
+
+
+# Constructor defaults of arguments that are not read by the shim and are not empty (an argument equal to its default is not "set"). Taken from Airflow 2.10.5 with the provider packages
+# the test IR was produced with (tests/fixtures_providers/ir.json); an operator absent here has no non-empty unread default recorded.
+DEFAULT_ARGS: dict[str, dict[str, Any]] = {
+    "KubernetesPodOperator": {"base_container_name": "base", "container_logs": "base", "log_pod_spec_on_failure": True, "poll_interval": 2, "random_name_suffix": True, "reattach_on_restart": True,
+                              "startup_check_interval_seconds": 5, "termination_message_policy": "File"},
+    "AirbyteTriggerSyncOperator": {"api_version": "v1"},
+    "DatabricksRunNowOperator": {"databricks_retry_delay": 1, "databricks_retry_limit": 3},
+    "DatabricksSubmitRunOperator": {"databricks_retry_delay": 1, "databricks_retry_limit": 3},
+}
