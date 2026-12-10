@@ -51,7 +51,10 @@ A rewrite may be module style (`defs/<name>.py`) or component style (a `defs.yam
 | Script | Purpose |
 |---|---|
 | `scripts/inventory.py` | Scan the Airflow repo into a manifest (read-only); warns on Airflow 1.10-era imports |
-| `scripts/shell_check.py` | Unset `$VAR` reads and programs the runtime may not have in BashOperator / SSHOperator commands (caveats) |
+| `scripts/shell_check.py` | Unset `$VAR` reads (incl. inside `bash -c` strings, with export/scoping), programs the runtime may not have, relative paths, `set -e/-u/pipefail` wording, constructs it does not follow, in BashOperator / SSHOperator commands (caveats) |
+| `scripts/elision.py` | The general removal-safety gate for an elided task and the Dataproc cluster-lifecycle collapse (`--output components`) |
+| `scripts/bteq.py` | BTEQ and TPT scripts read as text: plain SQL for the SQL resource, blocking constructs named, passwords redacted |
+| `scripts/provider_args.py` | Generates `reference/provider-arg-table.md` (consumed / refused / ignored arguments per provider shim and plan) from the code; a test fails on drift |
 | `scripts/script_files.py` | Copy scripts a command runs by path into the package under refusal rules; Jinja-statement caveat |
 | `scripts/jinja_safety.py` | Caveats for Jinja values in SQL identifiers and unquoted shell words |
 | `scripts/import_failures.py` | Skeleton report rows and specs for DAG files that fail to import |
