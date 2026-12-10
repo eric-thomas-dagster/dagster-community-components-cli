@@ -25,6 +25,7 @@ from typing import Any, Callable
 
 import dbt_shell as DBT
 import provider_ops as P
+import bteq as BQ
 import soda_shell as SODA
 
 VERIFIED_IN = "0.10.217"
@@ -46,6 +47,7 @@ OPERATOR_MAP: list[dict[str, str]] = [
     {"operator": "SlackWebhookOperator, SlackAPIPostOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "slack_resource (SlackPostResource)", "why": "`post_message` by webhook URL or bot token", "run": "RUN 0.10.210 (webhook: local server; token: recording fake WebClient)"},
     {"operator": "SSHOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "ssh_resource", "why": "`run_command`; a non-zero exit fails the step as the operator does", "run": "RUN 0.10.210 (recording fake paramiko client)"},
     {"operator": "LambdaInvokeFunctionOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "lambda_resource", "why": "`invoke`", "run": "RUN 0.10.210 (botocore stubber)"},
+    {"operator": "BteqOperator, TeradataOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "sql_url_resource", "why": "plain SQL only (`scripts/bteq.py` reads BTEQ dot-commands; `.GOTO`, `.IMPORT`/`.EXPORT`, `.OS`, `USING`, other `.IF` keep the script attached); the connection is `<CONN>_URL`, never a password from the script", "run": "RUN 0.10.210 (SQLite stand-in, no Teradata)"},
     {"operator": "SQLExecuteQueryOperator and the database SQL operators (not Snowflake)", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "sql_url_resource", "why": "`execute` from a SQLAlchemy URL in `<CONN>_URL`; one statement per call (split in the converter)", "run": "RUN 0.10.210 (SQLite)"},
     {"operator": "DatabricksRunNowOperator, DatabricksSubmitRunOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "databricks_jobs_resource", "why": "`run_now_and_wait` (job_id or job_name), `submit_run_and_wait`", "run": "RUN 0.10.210 (fake SDK client)"},
     {"operator": "SparkSubmitOperator", "shape": "resource", "verdict": "move to resource + plain Python", "uses": "spark_submit_resource", "why": "spark-submit through a resource (all flags; keytab, principal, proxy_user as extra_args)", "run": "RUN 0.10.210 (stand-in binary)"},
@@ -90,7 +92,7 @@ COMPONENT_IDS = {"DockerContainerAssetComponent": "docker_container_asset", "K8s
 PLAN_ONLY_TYPES = {"EmrAddStepsOperator", "EmrCreateJobFlowOperator", "EmrTerminateJobFlowOperator", "AthenaOperator", "RedshiftDataOperator",
                    "DataprocCreateClusterOperator", "DataprocDeleteClusterOperator", "DataprocSubmitJobOperator", "DataprocCreateBatchOperator",
                    "PubSubCreateTopicOperator", "PubSubDeleteTopicOperator", "PubSubCreateSubscriptionOperator", "PubSubDeleteSubscriptionOperator", "PubSubPublishMessageOperator",
-                   "BigQueryCreateEmptyDatasetOperator", "BigQueryDeleteDatasetOperator", "BigQueryCreateEmptyTableOperator", "BigQueryDeleteTableOperator", "BigQueryValueCheckOperator"}
+                   "BigQueryCreateEmptyDatasetOperator", "BigQueryDeleteDatasetOperator", "BigQueryCreateEmptyTableOperator", "BigQueryDeleteTableOperator", "BigQueryValueCheckOperator", "BteqOperator", "TeradataOperator"}
 SENSOR_PLAN_TYPES = {"HttpSensor"}      # a sensor with a plan runs inside af_poke; one without keeps the Python route
 
 
@@ -466,14 +468,81 @@ def _sql(t, a, ex):
         stmts = _named_params(stmts, params)
     elif any(re.search(r"(?<![:\w]):[A-Za-z_]", s.replace("::", "")) for s in stmts):
         raise NoPlan("the SQL contains `:name` text that sql_url_resource would read as a bind parameter")
-    conn = P.sql_conn(t)
+    return _sql_plan(stmts, params, P.sql_conn(t), bool(a.get("autocommit")))
+
+
+def _sql_plan(stmts: list[str], params: Any, conn: str, autocommit: bool, extra_caveats: list[str] | None = None, requirements: list[str] | None = None) -> Plan:
+    """One statement per `sql_url_resource.execute` call, the connection by name only (`<CONN>_URL` holds the SQLAlchemy URL, read from the environment at run time)."""
     e = P.envname(conn)
     key = f"{conn}__sql"
     call = f"for _stmt in {stmts!r}:\n    context.log.info(f'Running statement: {{_stmt[:500]}}')\n    {_res(key)}.execute(_stmt{', ' + repr(params) if isinstance(params, dict) and params else ''})"
     cav = [f"sql_url_resource reads the SQLAlchemy URL from `{e}_URL` (name only; the driver for its dialect must be installed in the code location)"]
-    if len(stmts) > 1 and not a.get("autocommit"):
+    if len(stmts) > 1 and not autocommit:
         cav.append("each statement is committed on its own (sql_url_resource.execute has one statement per call and no shared transaction); Airflow runs them in one transaction")
-    return Plan("SQLUrlResourceComponent", key, {"connection_url_env_var": f"{e}_URL"}, call, ["sqlalchemy"], conn_env=[f"{e}_URL"], caveats=cav)
+    return Plan("SQLUrlResourceComponent", key, {"connection_url_env_var": f"{e}_URL"}, call, requirements or ["sqlalchemy"], conn_env=[f"{e}_URL"], caveats=cav + (extra_caveats or []))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Teradata: BteqOperator (BTEQ script) and TeradataOperator (SQL) on the SQL resource, when the text is plain SQL (scripts/bteq.py names what blocks the rest)
+# ---------------------------------------------------------------------------------------------------------------------
+TERADATA_REQS = ["sqlalchemy", "teradatasqlalchemy"]
+
+
+@_plan("TeradataOperator")
+def _td_sql(t, a, ex):
+    sql = (t.get("template_files") or {}).get("sql") or a.get("sql")
+    a.get("teradata_conn_id")
+    texts = [sql] if isinstance(sql, str) else list(sql) if isinstance(sql, list) and all(isinstance(x, str) for x in sql) else None
+    if texts is None:
+        raise NoPlan("sql is not a string or a list of strings")
+    if any(re.search(r"\{\{|\{%", x) for x in texts):
+        raise NoPlan("the SQL holds Jinja (Airflow renders it at run time)")
+    _refuse(a, ("parameters",))
+    conn = a.get("teradata_conn_id") or "teradata_default"
+    stmts: list[str] = []
+    for x in texts:
+        parts = split_sql(x)
+        if parts is None:
+            raise NoPlan("the SQL has a procedural body, dollar quoting or a backslash and cannot be split exactly here")
+        stmts += parts
+    if any(re.search(r"(?<![:\w]):[A-Za-z_]", s_.replace("::", "")) for s_ in stmts):
+        raise NoPlan("the SQL contains `:name` text that sql_url_resource would read as a bind parameter")
+    return _sql_plan(stmts, None, conn, bool(a.get("autocommit")), requirements=TERADATA_REQS,
+                     extra_caveats=["the Teradata dialect for SQLAlchemy (`teradatasqlalchemy`) must be installed and `<CONN>_URL` must be a `teradatasql://` URL; no Teradata system was available, the call ran against SQLite and a recording fake only"])
+
+
+@_plan("BteqOperator")
+def _bteq(t, a, ex):
+    text = (t.get("template_files") or {}).get("bteq") or a.get("bteq")
+    if not isinstance(text, str) or not text.strip():
+        raise NoPlan("the BTEQ script is not text")
+    if a.get("xcom_push_flag"):
+        raise NoPlan("xcom_push_flag=True (the script's output is the task's result; the SQL resource step returns nothing)")
+    _refuse(a, ("timeout_rc", "bteq_quit_rc", "bteq_session_encoding"))
+    a.get("timeout")
+    a.get("bteq_script_encoding")
+    remote = [k for k in ("remote_host", "ssh_conn_id") if a.get(k)]
+    if a.get("remote_password"):
+        remote.append("remote_password")
+    parsed, why = BQ.bteq_plan(text)
+    if parsed is None:
+        raise NoPlan(why)
+    conn = a.get("ttu_conn_id") or a.get("teradata_conn_id") or "teradata_default"
+    cav = ["the BTEQ script's SQL runs on the SQL resource; its dot-commands were read (`.LOGON`/`.LOGOFF`/`.QUIT` and `.IF ERRORCODE <> 0 THEN .QUIT` carried: the resource raises on a failed statement and the step fails)"]
+    if parsed.logon.get("password_present"):
+        cav.append("the script's `.LOGON` wrote a password: it was NOT copied anywhere; the connection is `" + P.envname(conn) + "_URL` (a name only), so set that variable from your secret store")
+    if parsed.unchecked:
+        cav.append(f"{parsed.unchecked} statement(s) have no `.IF ERRORCODE` check after them: BTEQ would continue to the next statement after a failure and exit with the highest severity at the end, the converted step stops at the first failure")
+    if parsed.quit_codes and set(parsed.quit_codes) - {0}:
+        cav.append(f"`.QUIT {sorted(set(parsed.quit_codes))}`: BTEQ's own return codes are not reproduced, a failure fails the step")
+    if parsed.ignored:
+        cav.append(f"formatting `.SET` option(s) ignored (they shape the printed report, which is not captured): {', '.join(dict.fromkeys(x.split()[1].upper() for x in parsed.ignored))}")
+    if any(re.match(r"\s*(SEL|SELECT)\b", x, re.I) for x in parsed.statements):
+        cav.append("a SELECT in the script printed its rows in BTEQ's report; the step runs it and does not capture the output")
+    if remote:
+        cav.append(f"{', '.join(remote)} made BTEQ run on a remote host; the converted step connects from the Dagster code location instead (the password field, if any, is not copied)")
+    stmts = [x for x in parsed.statements]
+    return _sql_plan(stmts, None, conn, False, requirements=TERADATA_REQS, extra_caveats=cav + ["no Teradata system was available: the call ran against SQLite and a recording fake only"])
 
 
 # ---------------------------------------------------------------------------------------------------------------------

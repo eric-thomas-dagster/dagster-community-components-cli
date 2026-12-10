@@ -126,7 +126,7 @@ def test_a_teradata_stub_carries_the_bteq_script_into_the_report_and_the_prompt(
     d = dag([task("bt", "BteqOperator", args={"bteq": script, "ttu_conn_id": "ttu_default"}, template_fields={"bteq": script})], kind="once")
     _, summary = C.convert_dag(d, "", {})
     stub = next(c for c in summary["caveats"] if c["kind"] == "stub")
-    assert stub["attached_source"]["kind"] == "BTEQ" and stub["attached_source"]["text"] == script and stub["attached_source"]["connection"] == "ttu_default"
+    assert stub["attached_source"]["kind"] == "BTEQ" and stub["attached_source"]["text"] == script.replace(",pw", ",<redacted>") and stub["attached_source"]["connection"] == "ttu_default"
     assert "attached" in stub["reason"]
     cp = {"dir": "x", "module": "m", "status": "converted", "reason": None, "stubs": [stub], "degraded": [], "notes": [], "shims": [], "local_modules": [], "requirements": [], "runtime": False}
     assert "SELECT 1;" in RP.converter_reference_section(cp) and "SELECT 1;" in RP.converter_section(cp)

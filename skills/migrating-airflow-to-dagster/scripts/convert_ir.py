@@ -62,6 +62,7 @@ import import_failures as IMF
 import script_files as SF
 import jinja_safety as JS
 import registry_map as RM
+import bteq as BQ
 import elision as EL
 
 provider_ops_more.register()          # more provider operators: Slack API, S3 key sensor, GCS, SSH, Docker, Lambda, BigQuery query jobs, Spark submit
@@ -1988,8 +1989,14 @@ def attached_source(t: dict[str, Any]) -> dict[str, Any] | None:
     text = (t.get("template_files") or {}).get(field) or tf.get(field) or a.get(field)
     if not isinstance(text, str) or not text.strip():
         return None
-    return {"kind": kind, "operator": t.get("orig_type") or t.get("type"), "field": field, "text": text[:ATTACH_LIMIT], "truncated": len(text) > ATTACH_LIMIT, "chars": len(text),
-            "connection": a.get("teradata_conn_id") or a.get("ttu_conn_id") or None}
+    out = {"kind": kind, "operator": t.get("orig_type") or t.get("type"), "field": field, "text": BQ.redact(text)[:ATTACH_LIMIT], "truncated": len(text) > ATTACH_LIMIT, "chars": len(text),
+           "connection": a.get("teradata_conn_id") or a.get("ttu_conn_id") or None, "credentials_redacted": BQ.redact(text) != text}
+    if kind == "BTEQ":                                                      # what blocks a conversion to the SQL resource (scripts/bteq.py): named, so the work is visible
+        parsed, why = BQ.bteq_plan(text)
+        out["bteq"] = {"plain_sql": parsed is not None, "blocked_by": why, "statements": len(BQ.parse_bteq(text).statements)}
+    if re.search(r"\bDEFINE\s+JOB\b", text, re.I):                         # a TPT script: never converted
+        out["tpt"] = BQ.parse_tpt(text)
+    return out
 
 
 def shell_task_caveats(t: dict[str, Any]) -> list[dict[str, str]]:
@@ -2005,6 +2012,7 @@ def shell_task_caveats(t: dict[str, Any]) -> list[dict[str, str]]:
         cmd, env, remote = a.get("command") if a.get("command") is not None else tf.get("command"), a.get("environment") or tf.get("environment"), True
     else:
         cmd, env, remote = (t.get("template_files") or {}).get("bash_command") or tf.get("bash_command"), tf.get("env") or a.get("env"), False
+    cwd = None if remote else (tf.get("cwd") or a.get("cwd"))
     jc = JS.shell_caveat(cmd)
     return ([{"task": t["task_id"], "kind": "degraded", "shell_check": True, "reason": jc}] if jc else []) + [{"task": t["task_id"], "kind": "degraded", "shell_check": True, "reason": r} for r in SH.shell_caveats(cmd, env, operator={"_BashDecoratedOperator": "@task.bash"}.get(t["type"], t["type"]), remote=remote, cwd=cwd if isinstance(cwd, str) else None)]
 
@@ -2012,7 +2020,6 @@ def shell_task_caveats(t: dict[str, Any]) -> list[dict[str, str]]:
 COLLAPSE_NOTES: dict[str, list[dict[str, Any]]] = {}     # dag id -> caveats about lifecycles the converter looked at and kept (read by main when the DAG stays on the Python route)
 
 
-    cwd = None if remote else (tf.get("cwd") or a.get("cwd"))
 def collapse_for_components(dag: dict[str, Any], note: str, produced: dict[str, str]) -> dict[str, Any]:
     """The DAG with its Dataproc cluster lifecycles folded into the job steps (scripts/elision.py), when the gate allows AND the folded DAG has a component form; else the DAG as it is.
     What the gate kept, and what it allowed but could not use, is recorded in COLLAPSE_NOTES for the report (never silent)."""
