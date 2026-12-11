@@ -132,6 +132,9 @@ def _closure_literals(fn: Any) -> dict[str, str]:
 def _callable_info(fn: Any) -> dict[str, Any] | None:
     if fn is None or not callable(fn):
         return None
+    si = getattr(fn, "__af_stand_in__", None) if isinstance(fn, type) else getattr(type(fn), "__af_stand_in__", None)
+    if si:                                                   # a function of a missing module (stand_ins.py): no source, so the converter stubs the task
+        return {"name": si.rsplit(".", 1)[-1], "module": si.rsplit(".", 1)[0], "source_error": f"stand-in: {si} is in a module that was not installed or not in the project"}
     info: dict[str, Any] = {"name": getattr(fn, "__name__", "?"), "module": getattr(fn, "__module__", None)}
     if not hasattr(fn, "__code__") and not isinstance(fn, type) and not inspect.ismethod(fn) and not inspect.isbuiltin(fn):
         cls = type(fn)                                        # a callable OBJECT, e.g. a notifier instance (`on_failure_callback=MyNotifier()`): the class source and the instance's state
@@ -753,6 +756,8 @@ def _task_ir(task: Any) -> dict[str, Any]:
         t["template_files"] = files
     if missing:
         t["template_missing"] = missing
+    if getattr(type(task), "__af_stand_in__", None):         # a task built from a class of a missing module (stand_ins.py): its type names that class
+        t["stand_in"] = type(task).__af_stand_in__
     fn = getattr(task, "python_callable", None) or (getattr(task, "partial_kwargs", None) or {}).get("python_callable")      # a mapped classic PythonOperator keeps it in partial_kwargs
     if fn is not None:
         t["callable"] = _callable_info(fn)
@@ -860,6 +865,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, default=Path("ir.json"))
+    ap.add_argument("--stand-in-missing", action="store_true", help="give a module the DAG file imports that is neither installed nor in the project a stand-in "
+                    "(stand_ins.py), so the DAG's structure can still be read; tasks and callables from a stand-in become stubs, and each DAG lists the stand-ins it used")
     ap.add_argument("--pythonpath", type=Path, action="append", default=[], help="extra import root, repeatable (e.g. the project root for `include.x` imports); the DAG folder and the plugins/ folder next to dags/ are always added after these")
     EG.add_args(ap)
     a = ap.parse_args(argv)
@@ -885,6 +892,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Airflow is not importable here: {e}", file=sys.stderr)
         return 2
     import airflow
+    if a.stand_in_missing:
+        import stand_ins as SI
+        SI.install([str(f.resolve()) for f in a.folders])
     if airflow.__version__.startswith("2."):
         from airflow.utils.db import initdb
         initdb()
@@ -900,6 +910,11 @@ def main(argv: list[str] | None = None) -> int:
         for dag in bag.dags.values():
             try:
                 dags.append(_dag_ir(dag, folder))
+                if a.stand_in_missing:
+                    mods = [m for m in list(sys.modules.values()) if getattr(m, "__file__", None) and os.path.realpath(m.__file__) == os.path.realpath(dag.fileloc)]
+                    used = sorted({u for m in mods for u in SI.used_by(vars(m))})
+                    if used:
+                        dags[-1]["stand_ins"] = used
             except Exception as e:                      # never lose a DAG silently
                 errors[f"{dag.dag_id} (IR extraction)"] = f"{type(e).__name__}: {e}"[:300]
     dags.sort(key=lambda d: (d["dag_id"], str(d.get("file"))))      # the DagBag's order is not stable between processes: the IR is, so the converted output is too

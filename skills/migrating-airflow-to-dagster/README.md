@@ -30,6 +30,7 @@ python3 scripts/static_ir.py path/to/dags --out ir.json          # --airflow-maj
 #    is listed under `needs_execution` with the reason, never guessed; convert_ir.py defers those DAGs and says why.
 #    OPT-IN fallback for exactly those DAGs: executes DAG code, so only in a container with no network and no credentials. See "Safety" below.
 python3 scripts/airflow_ir.py path/to/dags --out runtime_ir.json --execute && python3 scripts/static_ir.py path/to/dags --out ir.json --merge-runtime runtime_ir.json
+# add --stand-in-missing to read DAGs whose helper modules or packages are not installed: tasks and callables from them become stubs, and the DAG is marked degraded
 python3 scripts/airflow_truth.py path/to/dags --out truth.json --execute   # optional: Airflow's own DAG/task lists (also executes)
 python3 scripts/reconcile.py manifest.json truth.json --out manifest.json
 

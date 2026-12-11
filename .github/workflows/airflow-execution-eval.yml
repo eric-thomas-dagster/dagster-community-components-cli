@@ -9,6 +9,10 @@ on:
       manifest:
         description: "manifest of public DAG files (repo, sha, path), relative to the repo root"
         default: "skills/migrating-airflow-to-dagster/evals/github_sample.json"
+      stand_ins:
+        description: "give modules that are not installed and not in the project a stand-in (airflow_ir.py --stand-in-missing)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -72,7 +76,7 @@ jobs:
         run: |
           docker run --rm --network none --user "$(id -u):0" \
             -v "$PWD/$SKILL:/skill:ro" -v "$PWD/work/exec:/dags:ro" -v "$PWD/work/out:/out" \
-            --entrypoint python apache/airflow:2.10.5 /skill/airflow_ir.py /dags --out /out/runtime_af2.json --execute || true
+            --entrypoint python apache/airflow:2.10.5 /skill/airflow_ir.py /dags --out /out/runtime_af2.json --execute ${{ inputs.stand_ins && '--stand-in-missing' || '' }} || true
 
       - name: Execute what Airflow 2 could not import in Airflow 3 (same isolation)
         run: |
@@ -90,7 +94,7 @@ jobs:
           mkdir -p work/exec3 && chmod -R a+rwX work/exec3
           docker run --rm --network none --user "$(id -u):0" \
             -v "$PWD/$SKILL:/skill:ro" -v "$PWD/work/exec3:/dags:ro" -v "$PWD/work/out:/out" \
-            --entrypoint python apache/airflow:3.0.6 /skill/airflow_ir.py /dags --out /out/runtime_af3.json --execute || true
+            --entrypoint python apache/airflow:3.0.6 /skill/airflow_ir.py /dags --out /out/runtime_af3.json --execute ${{ inputs.stand_ins && '--stand-in-missing' || '' }} || true
 
       - name: Combine the two runs
         run: |
@@ -116,6 +120,7 @@ jobs:
           python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
           import collections, json, re
           s, e = json.load(open("work/counts_static.json"))["total"], json.load(open("work/counts_with_execution.json"))["total"]
+          print("Stand-ins for missing modules: ${{ inputs.stand_ins }}\n")
           print("| Measure | Static only | With the execution path |\n|---|---|---|")
           for k in s:
               print(f"| {k} | {s[k]} | {e[k]} |")
