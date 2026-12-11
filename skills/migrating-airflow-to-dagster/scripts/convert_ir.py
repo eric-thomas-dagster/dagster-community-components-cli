@@ -2954,6 +2954,12 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                                                                            f"boundary start_date + n x interval, with the Airflow logical date as run tags")
         else:
             reasons.append(f"schedule type {tt['class']} ({why})")
+    if dag.get("stand_ins"):                                  # read by airflow_ir.py --stand-in-missing
+        if CAVEATS != "off":
+            caveats.append({"task": "", "kind": "degraded", "reason": f"read with stand-ins for modules that were not installed or not in the project ({', '.join(dag['stand_ins'])}): "
+                            "tasks and callables from them are stubs, and any value taken from them reads AF_STAND_IN(...) in the converted code; install or add those modules and re-extract"})
+        else:
+            reasons.append(f"read with stand-ins for missing modules ({', '.join(dag['stand_ins'])})")
     if tt.get("kind") in ("cron_trigger", "cron_data_interval") and isinstance(tt.get("cron"), str):
         tt, cron_cav = normalize_cron(tt)
         if cron_cav and CAVEATS != "off":
