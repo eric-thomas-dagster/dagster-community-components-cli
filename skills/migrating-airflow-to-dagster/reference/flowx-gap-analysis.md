@@ -80,6 +80,6 @@ flowx was not run on the same corpus: installing it in this environment was not 
 
 1. Sensors after other tasks (the DAG would become two runs), and sensors that wait on an upstream asset as `AutomationCondition`s. Root sensors, scheduled or not, are done.
 2. `catchup=True` DAGs converted to partitioned assets with a backfill plan by default.
-3. `--output components` refuses a whole DAG when any task has a pool, callback, retry policy, XCom input or a DAG-level caveat. Those DAGs stay Python, and the report does not yet say why. The Python output now calls registry resources for service operators, which narrows the gap.
+3. `--output components` still keeps a whole DAG as Python when one task has no component form (a pool, a callback, a trigger rule, an XCom input, `depends_on_past`, a virtualenv). The report now says why per DAG (`output_reason`), and the run context, `max_active_runs` and `dagrun_timeout` no longer block (0 of 10 to 3 of 10 on `examples/general_dags/`). Next: such a task as a Python step beside the components of the others.
 4. `DatabricksWorkflowTaskGroup` as one job (bundle) or Pipes calls on a shared cluster, instead of a stub.
 5. Switch the Databricks SQL plan to `databricks_sql_resource.execute()`, and RunNow to the new fields, once a dagster-community-components PyPI release includes e7ef1e9; then raise `VERIFIED_IN` in `registry_map.py`.
