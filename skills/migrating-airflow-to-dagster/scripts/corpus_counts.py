@@ -58,13 +58,13 @@ def _run(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, *args], capture_output=True, text=True, env=env, timeout=3600)
 
 
-def measure(folder: Path, env: dict[str, str]) -> tuple[dict[str, int], collections.Counter]:
+def measure(folder: Path, env: dict[str, str], runtime: Path | None = None) -> tuple[dict[str, int], collections.Counter]:
     out = dict.fromkeys(KEYS, 0)
     reasons: collections.Counter = collections.Counter()
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td)
         ir = tdp / "ir.json"
-        _run([str(HERE / "static_ir.py"), str(folder), "--out", str(ir)], env)
+        _run([str(HERE / "static_ir.py"), str(folder), "--out", str(ir), *(["--merge-runtime", str(runtime)] if runtime else [])], env)
         data = json.loads(ir.read_text()) if ir.exists() else {"dags": []}
         out["dags_read"] = len(data.get("dags", []))
         out["tasks"] = sum(len(d.get("tasks", [])) for d in data.get("dags", []))
@@ -99,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("folders", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, help="write the counts as JSON here (default: print)")
     ap.add_argument("--reasons", type=int, default=15, help="how many of the most common deferral reasons to list (0: none)")
+    ap.add_argument("--merge-runtime", type=Path, help="an IR written by `airflow_ir.py --execute` for the needs_execution DAGs (one folder only): counted together with the static reading")
     a = ap.parse_args(argv)
     env = {k: v for k, v in os.environ.items() if k != "AIRFLOW_MIGRATION_SERVICE_CALLS"}
     env["PYTHONUTF8"] = "1"                                  # DAG files are UTF-8; Windows' default code page is not
@@ -109,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         if not f.is_dir():
             print(f"skipped folder {i}: not a directory", file=sys.stderr)
             continue
-        c, r = measure(f, env)
+        c, r = measure(f, env, a.merge_runtime)
         per_folder.append({"folder": i, **c})                    # folders are numbered, not named: a path can be private too
         reasons.update(r)
         for k in KEYS:

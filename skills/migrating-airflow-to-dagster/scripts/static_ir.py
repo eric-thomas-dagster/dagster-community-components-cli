@@ -2349,7 +2349,9 @@ def merge_runtime(static_ir: dict[str, Any], runtime_ir: dict[str, Any]) -> dict
     out = dict(static_ir)
     out["dags"] = sorted([*static_ir["dags"], *[{**d, "static": {"status": "runtime"}} for d in extra]], key=lambda x: (x["dag_id"], str(x.get("file"))))
     served = {d["dag_id"] for d in extra}
-    out["needs_execution"] = [n for n in static_ir["needs_execution"] if n.get("dag_id") not in served]
+    served_files = {str(d.get("file") or "").replace("\\", "/") for d in runtime_ir.get("dags", [])}
+    out["needs_execution"] = [n for n in static_ir["needs_execution"] if n.get("dag_id") not in served
+                              and not (n.get("dag_id") is None and str(n.get("file") or "").replace("\\", "/") in served_files)]   # a file-level entry the run read
     for k in ("airflow_version", "package_versions"):
         out[k] = runtime_ir.get(k) or out.get(k)
     out["source_files"] = {**static_ir.get("source_files", {}), **runtime_ir.get("source_files", {})}
