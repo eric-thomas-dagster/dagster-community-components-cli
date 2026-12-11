@@ -28,7 +28,7 @@ import provider_ops as P
 import bteq as BQ
 import soda_shell as SODA
 
-VERIFIED_IN = "0.10.217"
+VERIFIED_IN = "0.10.222"
 DCC_REQUIREMENT = f"dagster-community-components>={VERIFIED_IN}"
 ANNOUNCED_NOT_VERIFIED: list[str] = []
 
@@ -598,7 +598,8 @@ def _bteq(t, a, ex):
 # ---------------------------------------------------------------------------------------------------------------------
 # Databricks
 # ---------------------------------------------------------------------------------------------------------------------
-RUN_NOW_KEYS = ("job_id", "job_name", "notebook_params", "python_params", "jar_params", "spark_submit_params", "job_parameters", "idempotency_token")
+RUN_NOW_KEYS = ("job_id", "job_name", "notebook_params", "python_params", "jar_params", "spark_submit_params", "job_parameters", "idempotency_token",
+                "python_named_params", "sql_params", "dbt_commands", "only")      # 0.10.222: run_now_and_wait takes every run-now field Airflow sends
 SUBMIT_TASK_KEYS = ("notebook_task", "spark_jar_task", "spark_python_task", "spark_submit_task", "pipeline_task", "python_wheel_task", "dbt_task", "new_cluster", "existing_cluster_id", "libraries")
 SUBMIT_TOP_KEYS = ("tasks", "run_name", "timeout_seconds", "idempotency_token", "access_control_list", "git_source", "email_notifications", "notification_settings", "webhook_notifications",
                    "health", "queue", "run_as", "budget_policy_id", "environments")
@@ -708,12 +709,15 @@ def _dbx_sql(t, a, ex):
         attrs["catalog"] = a["catalog"]
     if a.get("schema"):
         attrs["schema_name"] = a["schema"]
-    call = (f"with {_res(key)}.get_connection() as _conn, _conn.cursor() as _cur:\n"
-            f"    for _stmt in {ex(stmts)}:\n        context.log.info(f'Running statement: {{_stmt[:500]}}')\n        _cur.execute(_stmt)")
-    cav = [f"databricks_sql_resource connects with `{e}_HOST`: give the bare hostname (no https://) until a dagster-community-components release strips the scheme "
-           "(merged in dagster-component-templates e7ef1e9 with execute(), which returns the rows; not yet in a PyPI release the converter is verified on), "
-           f"the warehouse HTTP path ({'from the operator' if a.get('http_path') else f'`{e}_HTTP_PATH`'}) and the token in `{e}_TOKEN` (names only)",
-           "the rows of the last statement are not passed downstream (Airflow pushed them to XCom); a reader of that XCom needs the rewrite route"]
+    rl = a.get("return_last", True)
+    if not isinstance(rl, bool):
+        raise NoPlan("return_last is not a literal True / False")
+    if a.get("handler") or a.get("split_statements") or a.get("output_path") or a.get("output_format"):
+        raise NoPlan("handler, split_statements or output_path / output_format: databricks_sql_resource.execute runs the statements as given and returns the rows")
+    call = f"{_res(key)}.execute({ex(stmts)}, return_last={rl!r})"
+    cav = [f"databricks_sql_resource.execute (0.10.222) runs the statements in order on one cursor and returns the rows as Airflow's default handler pushed them to XCom "
+           f"(the last statement's rows, or one entry per statement with return_last=False): they are the step's value. It connects with `{e}_HOST` (a workspace URL is accepted), "
+           f"the warehouse HTTP path ({'from the operator' if a.get('http_path') else f'`{e}_HTTP_PATH`'}) and the token in `{e}_TOKEN` (names only)"]
     if a.get("sql_endpoint_name"):
         cav.append(f"sql_endpoint_name={a['sql_endpoint_name']!r} was a lookup by name in Airflow; set `{e}_HTTP_PATH` to that warehouse's HTTP path")
     return Plan("DatabricksSqlResourceComponent", key, attrs, call, ["databricks-sql-connector"], conn_env=[f"{e}_HOST", f"{e}_HTTP_PATH", f"{e}_TOKEN"], caveats=cav)
