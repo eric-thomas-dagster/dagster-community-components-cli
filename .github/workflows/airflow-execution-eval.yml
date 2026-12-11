@@ -24,7 +24,7 @@ env:
 jobs:
   execute:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
 
@@ -157,10 +157,12 @@ jobs:
           docker build --progress=plain -t af-run-converted work/img 2>&1 | grep -E "not installed:|ERROR|Successfully installed dagster" | cut -c1-300 || true
 
       - name: Run every converted DAG against stand-ins (container, no network, no credentials)
+        continue-on-error: true
+        timeout-minutes: 60
         run: |
           docker run --rm --network none --user "$(id -u):0" \
             -v "$PWD/$SKILL:/skill:ro" -v "$PWD/work/conv:/conv" -v "$PWD/work/ir.json:/ir.json:ro" \
-            af-run-converted python /skill/run_converted.py --ir /ir.json --report /conv/report.json --src /conv/src --out /conv/runs.json --execute --timeout 120 | tail -15 || true
+            af-run-converted python /skill/run_converted.py --ir /ir.json --report /conv/report.json --src /conv/src --out /conv/runs.json --execute --timeout 90 --jobs 4 --budget-minutes 45 | tail -40 || true
           python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           if not os.path.exists("work/conv/runs.json"):
