@@ -38,6 +38,7 @@ import ast
 import builtins
 import json
 import os
+import copy
 import re
 import shutil
 import sys
@@ -2080,6 +2081,126 @@ def collapse_for_components(dag: dict[str, Any], note: str, produced: dict[str, 
             notes += [{"task": r["tasks"][0], "kind": "degraded", "reason": f"Dataproc cluster `{r['cluster']}`: the removal gate allowed folding the lifecycle into the job steps, but the DAG has no registry-component form, so the create/delete tasks stay as they are"} for r in col]
     COLLAPSE_NOTES[dag["dag_id"]] = notes
     return out
+
+
+WF_NOTES: dict[str, list[dict[str, Any]]] = {}     # dag id -> caveats about DatabricksWorkflowTaskGroups (folded into one Databricks run, or kept as stubs and why)
+WF_TASK_TYPES = ("DatabricksNotebookOperator", "DatabricksTaskOperator")
+
+
+def fold_databricks_workflows(dag: dict[str, Any]) -> dict[str, Any]:
+    """Each DatabricksWorkflowTaskGroup (static_ir.py records it in `databricks_workflows`) becomes ONE step that submits the group as one multi-task Databricks run
+    (a synthetic DatabricksSubmitRunOperator: runs/submit with a `tasks` entry per group task, `depends_on` from the edges inside the group, each task's job cluster
+    inlined as its `new_cluster`). Airflow runs the group as one Databricks job, so the job is the unit either way. A group this cannot express stays as it was
+    (its tasks stubs) and WF_NOTES says why."""
+    wfs = dag.get("databricks_workflows") or {}
+    notes: list[dict[str, Any]] = []
+    if not wfs:
+        WF_NOTES[dag["dag_id"]] = notes
+        return dag
+    dag = copy.deepcopy(dag)
+    by_id = {t["task_id"]: t for t in dag["tasks"]}
+    for gid, wf in wfs.items():
+        members = [m for m in wf.get("tasks") or [] if m in by_id]
+        first = members[0] if members else gid
+
+        def keep(why: str) -> None:
+            notes.append({"task": first, "kind": "degraded", "reason": f"DatabricksWorkflowTaskGroup `{gid}` not converted to one Databricks run: {why}; its tasks stay as stubs (reference/databricks.md)"})
+        if not members:
+            keep("the group has no tasks the reader saw")
+            continue
+        if wf.get("_unresolved"):
+            keep(f"group arguments {wf['_unresolved']} are not literals")
+            continue
+        odd = [m for m in members if by_id[m]["type"] not in WF_TASK_TYPES]
+        if odd:
+            keep(f"tasks {odd} are not DatabricksNotebookOperator / DatabricksTaskOperator")
+            continue
+        unsupported = sorted(k for k in ("jar_params", "python_params", "spark_submit_params") if wf.get(k))
+        if unsupported:
+            keep(f"{unsupported} are run-now parameters of the job Airflow creates; a submitted run has no job-level parameters")
+            continue
+        extra = dict(wf.get("extra_job_params") or {})
+        bad = sorted(set(extra) - set(RM.SUBMIT_TOP_KEYS) - {"tasks", "run_name"})
+        if bad:
+            keep(f"extra_job_params {bad} are not arguments of a submitted run")
+            continue
+        clusters = {c.get("job_cluster_key"): c.get("new_cluster") for c in wf.get("job_clusters") or [] if isinstance(c, dict)}
+        entries: list[dict[str, Any]] = []
+        why = ""
+        conns = {str(by_id[m]["args"].get("databricks_conn_id") or wf.get("databricks_conn_id") or "databricks_default") for m in members}
+        for m in members:
+            t, a = by_id[m], by_id[m]["args"]
+            key = re.sub(r"[^\w\-]", "_", m)[:100]
+            if t["type"] == "DatabricksNotebookOperator":
+                nb = {"notebook_path": a.get("notebook_path"), "source": a.get("source") or "WORKSPACE"}
+                params = {**dict(wf.get("notebook_params") or {}), **dict(a.get("notebook_params") or {})}
+                if params:
+                    nb["base_parameters"] = params
+                entry: dict[str, Any] = {"task_key": key, "notebook_task": nb}
+                libs = [*(wf.get("notebook_packages") or []), *(a.get("notebook_packages") or [])]
+                if libs:
+                    entry["libraries"] = libs
+            else:
+                if not isinstance(a.get("task_config"), dict) or not a.get("task_config"):
+                    why = f"`{m}` has no literal task_config"
+                    break
+                entry = {"task_key": key, **dict(a["task_config"])}
+            if a.get("job_cluster_key"):
+                if clusters.get(a["job_cluster_key"]) is None:
+                    why = f"`{m}` uses job cluster {a['job_cluster_key']!r}, which job_clusters does not define"
+                    break
+                entry["new_cluster"] = clusters[a["job_cluster_key"]]
+            elif a.get("existing_cluster_id"):
+                entry["existing_cluster_id"] = a["existing_cluster_id"]
+            elif a.get("new_cluster"):
+                entry["new_cluster"] = a["new_cluster"]
+            elif "sql_task" not in entry and "pipeline_task" not in entry:
+                why = f"`{m}` has no cluster (no job_cluster_key, existing_cluster_id or new_cluster)"
+                break
+            deps = [re.sub(r"[^\w\-]", "_", u)[:100] for u in by_id[m]["upstream"] if u in members]
+            if deps:
+                entry["depends_on"] = [{"task_key": d_} for d_ in deps]
+            if by_id[m].get("execution_timeout_s"):
+                entry["timeout_seconds"] = int(by_id[m]["execution_timeout_s"])
+            entries.append(entry)
+        if why:
+            keep(why)
+            continue
+        if len(conns) > 1:
+            keep(f"the tasks use several Databricks connections {sorted(conns)}")
+            continue
+        body = {"run_name": f"{dag['dag_id']}.{gid}", **extra, "tasks": entries}
+        ms = set(members)
+        ups = sorted({u for m in members for u in by_id[m]["upstream"] if u not in ms})
+        downs = sorted({d_ for m in members for d_ in by_id[m]["downstream"] if d_ not in ms})
+        base = by_id[members[0]]
+        step = {**copy.deepcopy(base), "task_id": gid, "type": "DatabricksSubmitRunOperator", "module": "airflow.providers.databricks.operators.databricks", "group": None,
+                "upstream": ups, "downstream": downs, "args": {"json": body, "databricks_conn_id": conns.pop()}, "template_fields": {"json": body},
+                "callable": None, "operator_class": None, "outlets": sorted({o for m in members for o in by_id[m].get("outlets") or []}),
+                "execution_timeout_s": None, "retries": max(int(by_id[m].get("retries") or 0) for m in members)}
+        for k_ in ("template_files", "template_missing", "callable", "op_args", "op_kwargs"):
+            step.pop(k_, None)
+        new_tasks = []
+        for t in dag["tasks"]:
+            if t["task_id"] in ms:
+                if t["task_id"] == members[0]:
+                    new_tasks.append(step)
+                continue
+            t["upstream"] = sorted({gid if u in ms else u for u in t["upstream"]})
+            t["downstream"] = sorted({gid if d_ in ms else d_ for d_ in t["downstream"]})
+            new_tasks.append(t)
+        dag["tasks"] = new_tasks
+        by_id = {t["task_id"]: t for t in dag["tasks"]}
+        cav = [f"DatabricksWorkflowTaskGroup `{gid}` ({', '.join(f'`{m}`' for m in members)}) is one step that submits the group as one Databricks run "
+               f"({len(entries)} tasks, depends_on from the edges inside the group): the tasks are not separate Dagster steps; a failed task fails the step, and a step retry resubmits the whole run (Airflow repairs the failed task)"]
+        if clusters:
+            cav.append("each task's job cluster is inlined as its own new_cluster (a submitted run has no shared job_clusters): tasks that shared a cluster in Airflow start their own, which costs more cluster start-up")
+        if wf.get("max_concurrent_runs"):
+            cav.append(f"max_concurrent_runs={wf['max_concurrent_runs']} limited the Databricks job; a submitted run has no job, so it does not carry")
+        notes += [{"task": gid, "kind": "degraded", "reason": c_} for c_ in cav]
+    dag.pop("databricks_workflows", None)
+    WF_NOTES[dag["dag_id"]] = notes
+    return dag
 
 
 def collapse_for_python(dag: dict[str, Any], note: str, produced: dict[str, str]) -> dict[str, Any]:
@@ -7875,10 +7996,13 @@ def main(argv: list[str] | None = None) -> int:
     for dag in ir["dags"]:
         name = safe(dag["dag_id"])
         try:
+            dag = fold_databricks_workflows(dag)
             if OUTPUT == "components":
                 dag = collapse_for_components(dag, note, produced)
             elif SERVICE_CALLS == "registry":
                 dag = collapse_for_python(dag, note, produced)
+            if WF_NOTES.get(dag["dag_id"]):                 # said in the report with the lifecycle notes (both routes read COLLAPSE_NOTES)
+                COLLAPSE_NOTES[dag["dag_id"]] = [*WF_NOTES[dag["dag_id"]], *COLLAPSE_NOTES.get(dag["dag_id"], [])]
             code, summary = convert_dag(dag, note, produced)
             compile(code, name, "exec")
             for rel, text in (summary.get("cosmos_files") or {}).items():       # dbt components (defs/<dag>_dbt*/defs.yaml) and generated profiles

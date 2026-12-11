@@ -1130,7 +1130,7 @@ class FileReader:
         if isinstance(s, (ast.With, ast.AsyncWith)):
             for it in s.items:
                 c = it.context_expr
-                if isinstance(c, ast.Call) and (dotted(c.func) or "").split(".")[-1] == "TaskGroup":
+                if isinstance(c, ast.Call) and (dotted(c.func) or "").split(".")[-1] in ("TaskGroup", "DatabricksWorkflowTaskGroup"):
                     gid = self._group(d, c, group)
                     if it.optional_vars is not None and isinstance(it.optional_vars, ast.Name):
                         d.names[it.optional_vars.id] = ("group", gid)
@@ -1151,7 +1151,7 @@ class FileReader:
             v = s.value
             if isinstance(t, (ast.Tuple, ast.List)) and isinstance(v, ast.Call) and not self._creates_task(v, d) and not any(isinstance(x, ast.Name) and x.id in d.names for a_ in [*v.args, *[k.value for k in v.keywords]] for x in ast.walk(a_)):
                 return                                              # a tuple unpacked from a call that touches no task
-            if isinstance(v, ast.Call) and (dotted(v.func) or "").split(".")[-1] == "TaskGroup":
+            if isinstance(v, ast.Call) and (dotted(v.func) or "").split(".")[-1] in ("TaskGroup", "DatabricksWorkflowTaskGroup"):
                 gid = self._group(d, v, group)
                 if isinstance(t, ast.Name):
                     d.names[t.id] = ("group", gid)
@@ -1293,7 +1293,18 @@ class FileReader:
             raise Unresolved("TaskGroup id is not a literal")
         if "expand" in (dotted(call.func) or ""):
             raise NeedsExecution("mapped TaskGroup")
-        return self._new_group(d, name, kw, parent, res)
+        gid = self._new_group(d, name, kw, parent, res)
+        if (dotted(call.func) or "").split(".")[-1] == "DatabricksWorkflowTaskGroup":     # one Databricks job for the group: its settings go to the IR (databricks_workflows)
+            wf: dict[str, Any] = {}
+            for k_, v_ in kw.items():
+                if k_ in ("group_id", "default_args", "prefix_group_id", "tooltip", "ui_color", "ui_fgcolor", "dag", "parent_group"):
+                    continue
+                try:
+                    wf[k_] = res.value(v_)
+                except Unresolved:
+                    wf.setdefault("_unresolved", []).append(k_)
+            d.groups[gid]["databricks_workflow"] = wf
+        return gid
 
     def _new_group(self, d: DagBuild, name: str, kw: dict[str, ast.AST], parent: str | None, res: Resolver, suffix: bool = False) -> str:
         prefix = True
@@ -2146,6 +2157,8 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
         "dag_settings": {k: kw[k] for k in ("fail_stop", "max_active_tasks", "max_active_runs", "dagrun_timeout", "max_consecutive_failed_dag_runs", "render_template_as_native_obj", "is_paused_upon_creation", "concurrency") if k in kw},
         "callback_fns": {}, "sla_miss_callback": bool(kw.get("sla_miss_callback")), "has_callbacks": any(kw.get(a) for a in ("on_failure_callback", "on_success_callback", "sla_miss_callback")),
         "cosmos_groups": [], "mapped_groups": {}, "tasks": tasks_ir,
+        **({"databricks_workflows": {g: {**v["databricks_workflow"], "tasks": list(v["tasks"])} for g, v in d.groups.items() if "databricks_workflow" in v}}
+           if any("databricks_workflow" in v for v in d.groups.values()) else {}),
         "static": {"status": "partial" if notes else "complete", "notes": notes, **({"expanded": d.expanded[:6]} if d.expanded else {})}}
     for a in ("on_failure_callback", "on_success_callback"):
         if kw.get(a):
