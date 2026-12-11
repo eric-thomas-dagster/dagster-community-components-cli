@@ -143,17 +143,18 @@ jobs:
           cp work/conv/src/pkg/converted_requirements.txt work/img/ 2>/dev/null || touch work/img/converted_requirements.txt
           cat > work/img/Dockerfile <<'EOF'
           FROM python:3.12-slim
-          RUN pip install --no-cache-dir dagster pyyaml jinja2 croniter requests sqlalchemy sqlparse boto3 "moto[s3]" pandas pendulum
           COPY converted_requirements.txt /tmp/req.txt
-          # the converted code's own libraries, one at a time, never changing what is already installed (a pin recorded in the Airflow image,
-          # such as SQLAlchemy 1.4, would break Dagster's own libraries): a package that does not install is left out, and its tasks fail and say so
-          # only pinned names (recorded where the DAGs ran) and dagster-* packages: an unpinned name the DAGs import may be the project's own module
-          # (utils, src, hooks), and installing a PyPI package of that name would run unrelated code
-          RUN pip freeze > /tmp/base.txt && grep -E '==|^dagster' /tmp/req.txt | grep -v '^#' | while read -r r; do \
+          # Dagster and the dagster-* libraries the converted code uses, in one resolve, so their versions agree
+          RUN pip install --no-cache-dir dagster pyyaml jinja2 croniter requests sqlalchemy sqlparse boto3 "moto[s3]" pandas pendulum \
+                $(grep -E '^dagster' /tmp/req.txt | tr '\n' ' ')
+          # then the other libraries, one at a time, never changing what is already installed (a pin recorded in the Airflow image, such as
+          # SQLAlchemy 1.4, would break Dagster's own libraries). Only pinned names (recorded where the DAGs ran): an unpinned name the DAGs
+          # import may be the project's own module (utils, src, hooks), and a PyPI package of that name would be unrelated code
+          RUN pip freeze > /tmp/base.txt && grep -E '==' /tmp/req.txt | grep -v '^#' | while read -r r; do \
                 pip install --no-cache-dir -c /tmp/base.txt "$r" >/dev/null 2>&1 || pip install --no-cache-dir -c /tmp/base.txt "$(echo "$r" | sed -E 's/[<>=!~].*//')" >/dev/null 2>&1 \
                 || echo "not installed: $r"; done
           EOF
-          docker build -q -t af-run-converted work/img
+          docker build --progress=plain -t af-run-converted work/img 2>&1 | grep -E "not installed:|ERROR|Successfully installed dagster" | cut -c1-300 || true
 
       - name: Run every converted DAG against stand-ins (container, no network, no credentials)
         run: |
