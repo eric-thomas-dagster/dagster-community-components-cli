@@ -77,6 +77,39 @@ class StandIn(metaclass=_Meta):
     def __format__(self, spec: str) -> str:
         return repr(self)
 
+    # comparisons are False and arithmetic yields the stand-in, so a stand-in that reaches library state (a logging handler's level, a
+    # numeric setting) cannot crash the process; the value still prints AF_STAND_IN(...) wherever it lands
+    def __lt__(self, other: Any) -> bool:
+        return False
+
+    __le__ = __gt__ = __ge__ = __lt__
+
+    def __eq__(self, other: Any) -> bool:
+        return self is other
+
+    def __hash__(self) -> int:
+        return id(self)
+
+    def __int__(self) -> int:
+        return 0
+
+    __index__ = __int__
+
+    def __float__(self) -> float:
+        return 0.0
+
+    def _same(self, *a: Any) -> Any:
+        return self
+
+    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = __truediv__ = __rtruediv__ = __floordiv__ = __mod__ = __neg__ = _same
+    __or__ = __ror__ = __and__ = __rand__ = _same
+
+    def __enter__(self) -> Any:
+        return self
+
+    def __exit__(self, *a: Any) -> bool:
+        return False
+
     def __rshift__(self, other: Any) -> Any:
         return other
 
