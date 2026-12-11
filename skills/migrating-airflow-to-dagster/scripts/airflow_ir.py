@@ -901,22 +901,38 @@ def main(argv: list[str] | None = None) -> int:
     dags: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
     for folder in [f.resolve() for f in a.folders]:
-        try:
-            bag = DagBag(dag_folder=str(folder), include_examples=False, safe_mode=False)
-        except TypeError:
-            bag = DagBag(dag_folder=str(folder), safe_mode=False)
-        for path, err in bag.import_errors.items():
-            errors[os.path.relpath(path, folder)] = err.strip().splitlines()[-1][:300]
-        for dag in bag.dags.values():
+        def _bag(path: str) -> Any:
             try:
-                dags.append(_dag_ir(dag, folder))
-                if a.stand_in_missing:
-                    mods = [m for m in list(sys.modules.values()) if getattr(m, "__file__", None) and os.path.realpath(m.__file__) == os.path.realpath(dag.fileloc)]
-                    used = sorted({u for m in mods for u in SI.used_by(vars(m))})
-                    if used:
-                        dags[-1]["stand_ins"] = used
-            except Exception as e:                      # never lose a DAG silently
-                errors[f"{dag.dag_id} (IR extraction)"] = f"{type(e).__name__}: {e}"[:300]
+                return DagBag(dag_folder=path, include_examples=False, safe_mode=False)
+            except TypeError:
+                return DagBag(dag_folder=path, safe_mode=False)
+        try:
+            bags = [_bag(str(folder))]
+        except Exception as e:                              # noqa: BLE001  one file broke the process-wide state (logging, ...): load the files one by one
+            print(f"loading the folder at once failed ({type(e).__name__}: {e}); loading its files one by one", file=sys.stderr)
+            bags = []
+            for f_ in sorted(folder.rglob("*.py")):
+                try:
+                    bags.append(_bag(str(f_)))
+                except Exception as e2:                     # noqa: BLE001
+                    errors[os.path.relpath(f_, folder)] = f"{type(e2).__name__}: {e2}"[:300]
+        seen_: set[str] = {d["dag_id"] for d in dags}
+        for bag in bags:
+            for path, err in bag.import_errors.items():
+                errors[os.path.relpath(path, folder)] = err.strip().splitlines()[-1][:300]
+            for dag in bag.dags.values():
+                if dag.dag_id in seen_:                     # per-file loading can see a DAG twice (a file that imports another DAG file)
+                    continue
+                seen_.add(dag.dag_id)
+                try:
+                    dags.append(_dag_ir(dag, folder))
+                    if a.stand_in_missing:
+                        mods = [m for m in list(sys.modules.values()) if getattr(m, "__file__", None) and os.path.realpath(m.__file__) == os.path.realpath(dag.fileloc)]
+                        used = sorted({u for m in mods for u in SI.used_by(vars(m))})
+                        if used:
+                            dags[-1]["stand_ins"] = used
+                except Exception as e:                      # never lose a DAG silently
+                    errors[f"{dag.dag_id} (IR extraction)"] = f"{type(e).__name__}: {e}"[:300]
     dags.sort(key=lambda d: (d["dag_id"], str(d.get("file"))))      # the DagBag's order is not stable between processes: the IR is, so the converted output is too
     roots = sorted({str(f.resolve()) for f in a.folders} | {str(r) for r in default_import_roots([f.resolve() for f in a.folders])} | {str(p.resolve()) for p in a.pythonpath})
     text = json.dumps({"airflow_version": airflow.__version__, "dags": dags, "import_errors": dict(sorted(errors.items())),
