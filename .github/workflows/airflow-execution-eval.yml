@@ -145,8 +145,13 @@ jobs:
           FROM python:3.12-slim
           RUN pip install --no-cache-dir dagster pyyaml jinja2 croniter requests sqlalchemy sqlparse boto3 "moto[s3]" pandas pendulum
           COPY converted_requirements.txt /tmp/req.txt
-          # the converted code's own libraries, one at a time: a package that does not install is left out (its tasks then fail and say so)
-          RUN grep -vE '^\s*(#|$)' /tmp/req.txt | while read -r r; do pip install --no-cache-dir "$r" >/dev/null 2>&1 || echo "not installed: $r"; done
+          # the converted code's own libraries, one at a time, never changing what is already installed (a pin recorded in the Airflow image,
+          # such as SQLAlchemy 1.4, would break Dagster's own libraries): a package that does not install is left out, and its tasks fail and say so
+          # only pinned names (recorded where the DAGs ran) and dagster-* packages: an unpinned name the DAGs import may be the project's own module
+          # (utils, src, hooks), and installing a PyPI package of that name would run unrelated code
+          RUN pip freeze > /tmp/base.txt && grep -E '==|^dagster' /tmp/req.txt | grep -v '^#' | while read -r r; do \
+                pip install --no-cache-dir -c /tmp/base.txt "$r" >/dev/null 2>&1 || pip install --no-cache-dir -c /tmp/base.txt "$(echo "$r" | sed -E 's/[<>=!~].*//')" >/dev/null 2>&1 \
+                || echo "not installed: $r"; done
           EOF
           docker build -q -t af-run-converted work/img
 
