@@ -101,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reasons", type=int, default=15, help="how many of the most common deferral reasons to list (0: none)")
     a = ap.parse_args(argv)
     env = {k: v for k, v in os.environ.items() if k != "AIRFLOW_MIGRATION_SERVICE_CALLS"}
+    env["PYTHONUTF8"] = "1"                                  # DAG files are UTF-8; Windows' default code page is not
     total = dict.fromkeys(KEYS, 0)
     reasons: collections.Counter = collections.Counter()
     per_folder = []
