@@ -251,6 +251,12 @@ class Resolver:
                         tn = tz.args[0].value
                     elif (dotted(tz) or "").endswith(("utc", "UTC")):
                         tn = "UTC"
+                    else:                                           # `LOCAL_TZ = pendulum.timezone("Europe/Istanbul")` bound earlier in the file
+                        try:
+                            tv = self.value(tz)
+                            tn = tv["tz"] if isinstance(tv, dict) and "tz" in tv else tv if isinstance(tv, str) else None
+                        except Unresolved:
+                            tn = None
                     if tn is None:
                         raise Unresolved("datetime with a time zone the reader cannot name")
                     if tn.upper() != "UTC":
@@ -263,6 +269,8 @@ class Resolver:
                     return {"datetime": _dt.datetime(*[a.value for a in n.args], tzinfo=zone).isoformat()}
                 except (TypeError, ValueError) as e:
                     raise Unresolved(f"datetime: {e}") from e
+            if nm.endswith(("pendulum.timezone", "pendulum.tz.timezone", "ZoneInfo", "pytz.timezone", "dateutil.tz.gettz", "tz.gettz")) and len(n.args) == 1 and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str):
+                return {"tz": n.args[0].value}
             if nm.endswith("days_ago") and len(n.args) == 1 and isinstance(n.args[0], ast.Constant):
                 return {"relative": f"days_ago({n.args[0].value})"}
             if nm.endswith(("Variable.get", "environ.get", "getenv", "Variable.get", "get_current_context", "now", "utcnow", "today")) or "Variable" in nm or "environ" in nm:
@@ -303,6 +311,8 @@ Resolver.cond = _cond                                  # type: ignore[attr-defin
 
 
 # ---- one DAG file --------------------------------------------------------------------------------------------------------------------------------------
+CALLABLE_ARGS = ("response_check", "response_filter")          # function-valued HTTP operator arguments the converter can carry as source
+
 class Task:
     def __init__(self, tid: str, ttype: str, module: str) -> None:
         self.tid, self.ttype, self.module = tid, ttype, module
@@ -314,6 +324,8 @@ class Task:
         self.op_kwargs: dict[str, Any] = {}
         self.upstream: set[str] = set()
         self.unresolved: dict[str, str] = {}
+        self.callable_args: dict[str, str] = {}               # a function-valued operator argument (an HTTP response_check / response_filter): its name
+        self.callable_arg_info: dict[str, Any] = {}           # ... and its source, as airflow_ir.py records them
         self.notes: list[str] = []
         self.line = 0
         self.sensor_kw: dict[str, Any] = {}                   # a sensor's polling settings as written (poke_interval, timeout, mode, ...)
@@ -930,12 +942,33 @@ class FileReader:
                     except Unresolved:
                         d.kw[k.arg] = k.value
                 else:
-                    d.kw[k.arg] = res.value(k.value)
+                    try:
+                        d.kw[k.arg] = res.value(k.value)
+                    except Unresolved:
+                        rel = self._parse_time_start(k.value, res) if k.arg == "start_date" else None
+                        if rel is None:
+                            raise
+                        d.kw[k.arg] = rel
             except Unresolved as e:
                 if k.arg in COSMETIC or k.arg in ("params", "user_defined_macros", "user_defined_filters", "jinja_environment_kwargs", "access_control", "tags") and k.arg != "tags":
                     d.notes.append(f"{k.arg} not a literal ({e}); left out")
                 else:
                     d.reasons.append(f"DAG argument {k.arg} is not a literal ({e})")
+
+    @staticmethod
+    def _parse_time_start(node: ast.AST, res: Resolver) -> dict[str, str] | None:
+        """`datetime.now()`, `pendulum.today("UTC")`, `datetime.now() - timedelta(days=1)` as a start date: relative to the parse time, as days_ago() is."""
+        base = node.left if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)) else node
+        if not (isinstance(base, ast.Call) and res._call_name(base).split(".")[-1] in ("now", "utcnow", "today", "yesterday")
+                and res._call_name(base).split(".")[0] in ("datetime", "pendulum", "airflow")):
+            return None
+        if base is not node:
+            try:
+                if res.value(node.right).get("seconds") is None:
+                    return None
+            except (Unresolved, AttributeError):
+                return None
+        return {"relative": ast.unparse(node)}
 
     def _default_args(self, node: ast.AST, res: Resolver, d: DagBuild) -> dict[str, Any]:
         if isinstance(node, ast.Call) and dotted(node.func) == "dict" and not node.args and all(k.arg for k in node.keywords):
@@ -953,6 +986,9 @@ class FileReader:
             try:
                 out[key] = res.value(v)
             except Unresolved as e:
+                if key == "start_date" and (rel := self._parse_time_start(v, res)) is not None:
+                    out[key] = rel
+                    continue
                 if key in COSMETIC:
                     continue
                 d.reasons.append(f"default_args[{key!r}] is not a literal ({e})")
@@ -1823,6 +1859,10 @@ class FileReader:
                 except Unresolved as e:
                     t.unresolved[k] = str(e)
                 continue
+            if k in CALLABLE_ARGS and (isinstance(v, ast.Lambda) and not v.args.defaults and not v.args.kw_defaults or isinstance(v, ast.Name) and self.find_def(v.id) is not None):
+                info_ = self.lambda_info(v, f"{tid}_{k}") if isinstance(v, ast.Lambda) else self.callable_info(v.id)
+                t.callable_args[k], t.callable_arg_info[k] = info_["name"], info_
+                continue
             try:
                 val = res.value(v)
             except Unresolved as e:
@@ -2164,7 +2204,7 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
             "max_active_tis_per_dag": eff.get("max_active_tis_per_dag"), "max_active_tis_per_dagrun": eff.get("max_active_tis_per_dagrun"), "pool_slots": eff.get("pool_slots", 1),
             "retry_exponential_backoff": bool(eff.get("retry_exponential_backoff", False)), "max_retry_delay_s": secs(eff.get("max_retry_delay")), "sla_s": secs(eff.get("sla")),
             "callback_fns": cb_fns, "callbacks": cbs, "outlets": t.outlets, "outlet_assets": t.outlet_assets, "inlets": t.inlets, "template_fields": template_fields, "params": {}, "mapped_group": None,
-            "args": {k: v for k, v in t.args.items()}, "callable_args": {}, "callable_arg_info": {}}
+            "args": {k: v for k, v in t.args.items()}, "callable_args": dict(t.callable_args), "callable_arg_info": dict(t.callable_arg_info)}
         if t.expand is not None:                                           # a mapped operator keeps its non-expanded arguments in partial_kwargs, as airflow_ir.py records them
             tir["args"] = {"partial_kwargs": dict(t.partial_kwargs)} if t.partial_kwargs else {}
             tir["template_fields"] = {}

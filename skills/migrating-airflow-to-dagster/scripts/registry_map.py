@@ -220,6 +220,9 @@ HTTP_AUTH_CAVEAT = ("http_resource is configured with `{e}_BASE_URL` and `auth_h
 @_plan("HttpOperator", "HttpSensor")
 def _http(t, a, ex):
     _handler_ok(t)
+    for k_ in ("response_filter", "response_check"):          # http_resource.request / .poke return the body or a bool: the DAG's function needs the response object
+        if k_ in (t.get("callable_args") or {}):
+            raise NoPlan(f"{k_} needs the response object; the generated http step carries it, http_resource does not")
     opts = a.get("extra_options") or {}
     if set(opts) - {"timeout", "check_response"}:
         raise NoPlan(f"extra_options {sorted(set(opts) - {'timeout', 'check_response'})} are not carried by http_resource.request")
