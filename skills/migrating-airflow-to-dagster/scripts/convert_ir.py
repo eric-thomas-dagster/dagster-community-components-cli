@@ -4509,7 +4509,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     keys = [keyparts[t["task_id"]] for t in real] + ([[safe(dag_id), "run_check"]] if graph_outs else []) + cosmos_keys
     imports = (["import itertools"] if gplan else []) + ["import dagster as dg"] + (["from dagster_community_components import on_hooks"] if not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_) else []) \
         + (["from dagster_community_components import PartitionWindowSensorComponent"] if ppart and ppart.get("via") else []) + ["", "from ..runtime import *  # noqa: F401,F403"]
-    mod = [f'"""Converted from Airflow DAG `{dag_id}` ({dag["file"]}) by convert_ir.py.', "", note, '"""', *imports, ""]
+    mod = [f'"""Converted from Airflow DAG `{dag_id}` ({str(dag["file"]).replace(chr(92), "/")}) by convert_ir.py.', "", note, '"""', *imports, ""]
     if support:
         mod += [s for s, _ in sorted(support.items(), key=lambda kv: kv[1])] + [""]
     if map_blocks:
@@ -8319,7 +8319,7 @@ def main(argv: list[str] | None = None) -> int:
         except Defer as e:
             report["dags"][dag["dag_id"]] = {"status": "deferred", "reason": str(e)}
         except SyntaxError as e:
-            report["dags"][dag["dag_id"]] = {"status": "deferred", "reason": f"generated code did not compile: {e.msg}"}
+            report["dags"][dag["dag_id"]] = {"status": "deferred", "reason": f"generated code did not compile: {e.msg} (generated line {e.lineno}: {(e.text or '').strip()[:160]})"}
         except Exception as e:                       # a converter bug must show up as a named deferral, never a crash or a silent skip
             report["dags"][dag["dag_id"]] = {"status": "deferred", "reason": f"CONVERTER ERROR {type(e).__name__}: {e}"}
     if REG_RESOURCES:                                # one file for every registry resource, so two DAGs that use one connection do not register its key twice
@@ -8465,4 +8465,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if os.name == "nt" and not sys.flags.utf8_mode:      # Windows: DAG files and generated code are UTF-8, but open() defaults to the ANSI code page
+        import subprocess
+        raise SystemExit(subprocess.call([sys.executable, "-X", "utf8", *sys.argv]))
     raise SystemExit(main())

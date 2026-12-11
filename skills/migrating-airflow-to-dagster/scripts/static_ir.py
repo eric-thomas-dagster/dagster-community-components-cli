@@ -2342,4 +2342,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if os.name == "nt" and not sys.flags.utf8_mode:      # Windows: DAG files and generated code are UTF-8, but open() defaults to the ANSI code page
+        import subprocess
+        raise SystemExit(subprocess.call([sys.executable, "-X", "utf8", *sys.argv]))
     raise SystemExit(main())
