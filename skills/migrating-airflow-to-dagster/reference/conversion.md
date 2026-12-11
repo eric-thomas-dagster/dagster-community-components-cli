@@ -243,6 +243,9 @@ Added after measuring which operators were still stubbed (below). Each is transl
   - `Label(...)` inside `>>` chains (`a >> Label("x") >> b` is `a >> b`; the label is a UI annotation);
   - `CronTriggerTimetable` / `CronDataIntervalTimetable("<cron>", timezone="UTC")` schedules, converted to a cron schedule;
   - `schedule=[AssetAlias("x")]`, triggered by the asset of the task whose `outlets` name the alias. This comes with a degraded caveat: Airflow resolves an alias at run time, so assets that other DAGs add to it must be added to the condition by hand.
+  - `start_date=datetime.now()` (or `pendulum.now()`, `today()`, plus or minus a timedelta), read as relative to the parse time, as `days_ago()` is;
+  - a time zone bound to a name (`LOCAL_TZ = pendulum.timezone("Europe/Istanbul")`, then `tz=LOCAL_TZ` or `tzinfo=LOCAL_TZ`);
+  - HTTP `response_filter` and `response_check` given as a lambda or a function in the file: carried as source and run on the response in the generated step (only builtins, `json`, `re`, `datetime` and `math` may be read; anything else stays a stub). A task with either uses the generated HTTP step, not the registry `http_resource`, whose calls return only the body.
 
 ## Converter burn-down (what the 242-DAG burn-down moved)
 

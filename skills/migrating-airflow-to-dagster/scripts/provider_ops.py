@@ -101,10 +101,10 @@ HTTP_OPS = {"HttpOperator", "SimpleHttpOperator", "HttpSensor"}
 _CHECK_NAMES = {"json", "re", "datetime", "math"}
 
 
-def _carriable_check(t: dict[str, Any]) -> dict[str, Any] | None:
+def _carriable_check(t: dict[str, Any], key: str = "response_check") -> dict[str, Any] | None:
     """An HttpSensor `response_check` the converter can carry: its source is known, it takes the response (one parameter, `response`, plus an optional `**kwargs`/context), has no closure, and every name it reads is a
     builtin, a parameter or a local, or one of `json` / `re` / `datetime` / `math` (the step imports those). Anything else (a helper from the DAG file, a Variable read) stays a stub: it needs the DAG's own code."""
-    info = (t.get("callable_arg_info") or {}).get("response_check")
+    info = (t.get("callable_arg_info") or {}).get(key)
     if not info or not info.get("source") or info.get("closure"):
         return None
     import ast
@@ -139,6 +139,8 @@ def _http_check(t: dict[str, Any]) -> tuple[list[str], list[str]]:
         if k in ca:
             if k == "response_check" and t["type"] == "HttpSensor" and _carriable_check(t) is not None:
                 continue                                    # carried: the function's source runs on the response in `http_poke`
+            if k == "response_filter" and t["type"] != "HttpSensor" and _carriable_check(t, k) is not None:
+                continue                                    # carried: `http_run` returns response_filter(response)
             stubs.append(f"{k} is a function ({ca[k]}); the converter does not carry it into the step")
     if not _empty(a.get("auth_type")):
         stubs.append("auth_type is set (the connection's login and password are not applied through it here)")
@@ -167,7 +169,9 @@ def _http_build(t: dict[str, Any], ex: Callable[[Any], str]) -> Prov:
         chk = _carriable_check(t) if "response_check" in (t.get("callable_args") or {}) else None
         call = (f"http_poke({common}, {ex(a.get('request_params'))}, {ex(a.get('headers'))}, {opts!r}, {codes!r}" + (f", response_check_src={chk['source']!r}, response_check_name={chk['name']!r}" if chk else "") + ")")
         return Prov(call, "http", conn)
-    call = f"http_run(context, {common}, {ex(a.get('data'))}, {ex(a.get('headers'))}, {opts!r}, {bool(a.get('log_response'))!r})"
+    flt = _carriable_check(t, "response_filter") if "response_filter" in (t.get("callable_args") or {}) else None
+    call = (f"http_run(context, {common}, {ex(a.get('data'))}, {ex(a.get('headers'))}, {opts!r}, {bool(a.get('log_response'))!r}"
+            + (f", response_filter_src={flt['source']!r}, response_filter_name={flt['name']!r}" if flt else "") + ")")
     return Prov("return " + call, "http", conn, kinds_tag="http")
 
 
@@ -733,11 +737,16 @@ def _http_send(conn_id, method, endpoint, data, headers, options):
     return response
 
 
-def http_run(context, conn_id, method, endpoint, data=None, headers=None, options=None, log_response=False):
-    """HttpOperator.execute: the response body is the task's value."""
+def http_run(context, conn_id, method, endpoint, data=None, headers=None, options=None, log_response=False, response_filter_src=None, response_filter_name=None):
+    """HttpOperator.execute: the response body is the task's value, or `response_filter(response)` when the DAG gave one."""
     response = _http_send(conn_id, method, endpoint, data, headers, options or {})
     if log_response:
         context.log.info(response.text)
+    if response_filter_src:                                # the DAG's own filter, carried as source (its names were checked at conversion: builtins, json, re, datetime, math only)
+        import datetime, json, math, re  # noqa: E401,F401
+        ns = {"json": json, "re": re, "datetime": datetime, "math": math}
+        exec(response_filter_src, ns)                      # noqa: S102
+        return ns[response_filter_name](response)
     return response.text
 
 
