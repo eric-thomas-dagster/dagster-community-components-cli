@@ -38,7 +38,7 @@ jobs:
       - name: Check out the skill at the given commit
         run: |
           mkdir -p work/base
-          git archive "${{ inputs.ref }}" skills/migrating-airflow-to-dagster/scripts | tar -x -C work/base
+          git archive "${{ inputs.ref }}" skills/migrating-airflow-to-dagster | tar -x -C work/base
           echo "BASE=work/base/skills/migrating-airflow-to-dagster/scripts" >> "$GITHUB_ENV"
 
       - name: Fetch the DAG files named in the manifest (raw content at the pinned commit)
@@ -103,8 +103,8 @@ jobs:
 
       - name: Convert with the same version and count (the counts corpus_counts.py uses)
         run: |
-          python $BASE/convert_ir.py work/out/ir.json --out-dir work/py/pkg/defs --report work/report_python.json | tail -1 || true
-          python $BASE/convert_ir.py work/out/ir.json --out-dir work/cmp/pkg/defs --report work/report_components.json --output components | tail -1 || true
+          python $BASE/convert_ir.py work/out/ir.json --out-dir work/py/pkg/defs --report work/report_python.json 2>&1 | tail -3 || true
+          python $BASE/convert_ir.py work/out/ir.json --out-dir work/cmp/pkg/defs --report work/report_components.json --output components 2>&1 | tail -3 || true
           python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import json, os
           ir = json.load(open("work/out/ir.json"))
