@@ -3003,6 +3003,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 reasons.append("a rollup or fan-out over several upstream assets (the sensor watches one)")
             elif outs:
                 ppart = {"role": "consumer", "info": same_partitions(outs[0][0]), "via": outs[0][0].get("via")}
+        if tt.get("asset_aliases") and CAVEATS != "off":
+            caveats.append({"task": "", "kind": "degraded", "reason": f"scheduled on asset alias(es) {', '.join(tt['asset_aliases'])}, read statically: the trigger is the "
+                            "asset of the task whose outlets name the alias. Airflow resolves an alias to the assets added to it at run time; if other DAGs add "
+                            "events to it, add those assets to the automation condition"})
         if not leaves and CAVEATS != "off":
             caveats.append({"task": "", "kind": "degraded", "reason": "the DAG is scheduled on an asset alias that the extractor could not resolve to assets; it converts without a trigger (add an automation condition on the assets that feed the alias)"})
             tt = {**tt, "kind": "manual", "cron": None}

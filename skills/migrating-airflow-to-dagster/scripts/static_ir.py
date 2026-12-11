@@ -235,7 +235,7 @@ class Resolver:
                 tt_, as_ = self.value(kw["timetable"]), self.value(kw["assets" if tail_ == "AssetOrTimeSchedule" else "datasets"])
                 if isinstance(tt_, dict) and "timetable_obj" in tt_:
                     return {"asset_or_time": {"cls": tail_, "cron": tt_["timetable_obj"]["cron"], "assets": as_}}
-            if nm.endswith("timedelta") and not n.args:
+            if (nm.endswith("timedelta") or nm in ("pendulum.duration", "pendulum.Duration")) and not n.args:       # pendulum's Duration is a timedelta subclass
                 try:
                     return {"seconds": _dt.timedelta(**{k: self.value(v) for k, v in kw.items()}).total_seconds()}
                 except TypeError as e:
@@ -1472,6 +1472,9 @@ class FileReader:
 
     # expression statements and values that create tasks or dependencies; returns a name binding ("task", id) | ("group", id) | None
     def _expr(self, d: DagBuild, n: ast.AST, group: str | None, dag_var: str | None, stmt: bool = False) -> Any:
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.RShift, ast.LShift)) and (self._is_label(n.left) or self._is_label(n.right)):
+            self._operand(d, n.right if self._is_label(n.left) else n.left, group, dag_var)          # a statement ending or starting in a Label adds no edge
+            return None
         if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.RShift, ast.LShift)):
             left, right = self._operand(d, n.left, group, dag_var), self._operand(d, n.right, group, dag_var)
             if isinstance(n.op, ast.LShift):
@@ -1515,6 +1518,14 @@ class FileReader:
             raise NeedsExecution("a task is created inside an expression the reader does not follow")
         return None
 
+    def _is_label(self, n: ast.AST) -> bool:
+        """`Label("...")` (airflow.utils.edgemodifier / airflow.sdk): an edge annotation in the UI, no task and no dependency of its own."""
+        if not isinstance(n, ast.Call):
+            return False
+        nm = dotted(n.func) or ""
+        head = nm.split(".")[0]
+        return nm.split(".")[-1] == "Label" and (self.imports.get(head, "") or "").startswith("airflow")
+
     def _operand(self, d: DagBuild, n: ast.AST, group: str | None, dag_var: str | None) -> tuple[list[str], list[str]]:
         """(roots, leaves) of a dependency operand: a task, a group, a list of those, or a call that creates a task."""
         if isinstance(n, (ast.List, ast.Tuple)):
@@ -1532,6 +1543,10 @@ class FileReader:
         if isinstance(n, ast.Subscript):
             return self._operand(d, n.value, group, dag_var)
         if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.RShift, ast.LShift)):
+            if self._is_label(n.right):                       # `a >> Label("x")`: the label annotates the next edge; the chain carries a's ends on
+                return self._operand(d, n.left, group, dag_var)
+            if self._is_label(n.left):
+                return self._operand(d, n.right, group, dag_var)
             left, right = self._operand(d, n.left, group, dag_var), self._operand(d, n.right, group, dag_var)
             lo, hi = (left, right) if isinstance(n.op, ast.RShift) else (right, left)
             for a in lo[1]:
@@ -1981,6 +1996,8 @@ def asset_tree(v: Any) -> Any:
         return {"op": "and", "items": [asset_tree(x) for x in v]}
     if "asset_obj" in v:
         return v["asset_obj"]["uri"]
+    if "asset_alias" in v:                    # an alias leaf is its name: the IR records a task's alias outlet the same way, so it links to that producer
+        return v["asset_alias"]
     if "asset_cond" in v:
         return {"op": v["asset_cond"]["op"], "items": [asset_tree(x) for x in v["asset_cond"]["items"]]}
     raise Unresolved("a schedule built from something other than assets")
@@ -2002,7 +2019,8 @@ def tree_leaves(tree: Any) -> tuple[list[str], str]:
 def asset_tt_fields(v: Any) -> dict[str, Any]:
     tree = asset_tree(v)
     leaves, logic = tree_leaves(tree)
-    return {"assets": leaves, "asset_logic": logic, "asset_tree": tree}
+    aliases = sorted({x["asset_alias"] for x in (v if isinstance(v, list) else [v]) if isinstance(x, dict) and "asset_alias" in x})
+    return {"assets": leaves, "asset_logic": logic, "asset_tree": tree, **({"asset_aliases": aliases} if aliases else {})}
 
 
 def timetable_of(node: Any, major: int) -> dict[str, Any]:
@@ -2014,11 +2032,15 @@ def timetable_of(node: Any, major: int) -> dict[str, Any]:
             v = Resolver({}, {}).value(node)
         except Unresolved:
             raise Unresolved("schedule is not a literal (an asset/dataset list, a Timetable object or an expression)")
-    asset_part = v if isinstance(v, dict) and ("asset_obj" in v or "asset_cond" in v) else v if isinstance(v, list) and v and all(isinstance(x, dict) and "asset_obj" in x for x in v) else None
+    asset_part = v if isinstance(v, dict) and ("asset_obj" in v or "asset_cond" in v or "asset_alias" in v) else v if isinstance(v, list) and v and all(isinstance(x, dict) and ("asset_obj" in x or "asset_alias" in x) for x in v) else None
     if isinstance(v, dict) and "asset_or_time" in v:
         ot = v["asset_or_time"]
         pre = "Asset" if ot["cls"].startswith("Asset") else "Dataset"
         return {"class": ot["cls"], "timezone": "UTC", "summary": f"{pre} or {ot['cron']}", **asset_tt_fields(ot["assets"]), "kind": "asset_triggered"}
+    if isinstance(v, dict) and "timetable_obj" in v:                      # CronTriggerTimetable / CronDataIntervalTimetable("<cron>", timezone="UTC")
+        to = v["timetable_obj"]
+        return {"class": to["cls"], "cron": to["cron"], "timezone": "UTC", "summary": to["cron"],
+                "kind": "cron_trigger" if to["cls"] == "CronTriggerTimetable" else "cron_data_interval"}
     if asset_part is not None:
         return {"class": "AssetTriggeredTimetable" if major == 3 else "DatasetTriggeredTimetable", "timezone": "UTC", "summary": "" if major == 3 else "Dataset", **asset_tt_fields(asset_part), "kind": "asset_triggered"}
     if v is None:
