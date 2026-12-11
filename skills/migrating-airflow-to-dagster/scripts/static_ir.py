@@ -1063,7 +1063,19 @@ class FileReader:
             return ["x"]
         return [r[0]] if r else []
 
+    def _module_taskfns(self, d: DagBuild) -> None:
+        """`@task` functions defined at module level and called inside the DAG (the common TaskFlow layout): known to every DAG of the file, as if
+        defined in its body. A definition in the body still wins; a decorator the reader cannot follow is left out, so its call defers as before."""
+        if getattr(d, "_module_tasks_done", False):
+            return
+        d._module_tasks_done = True                               # type: ignore[attr-defined]
+        for s in self.tree.body:
+            if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s.name not in d.names and self._decorated_task_def(s) not in ([], ["x"]):
+                self.defs.setdefault(s.name, s)                  # type: ignore[arg-type]
+                d.names[s.name] = ("taskfn", s)
+
     def _body(self, d: DagBuild, stmts: list[ast.stmt], group: str | None, dag_var: str | None, is_with: bool) -> None:
+        self._module_taskfns(d)
         for s in stmts:
             try:
                 self._stmt(d, s, group, dag_var)
