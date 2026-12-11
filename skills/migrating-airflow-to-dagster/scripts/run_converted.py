@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Run EVERY converted DAG of a converted project against local stand-ins (safe_eval.py, one DAG at a time) and total what happened.
 
-    python3 run_converted.py --ir ir.json --report conversion_report.json --src <converted src dir> --out runs.json --execute [--timeout 120]
+    python3 run_converted.py --ir ir.json --report conversion_report.json --src <converted src dir> --out runs.json --execute [--timeout 120] [--jobs 4] [--budget-minutes 60]
+
+runs.json is rewritten after every DAG, so a run that is stopped part way still leaves the totals so far (with "complete": false).
 
 Each DAG runs in its own process, in the parity sandbox, inside the execution guard (non-loopback network blocked, credentials removed):
 see safe_eval.py for what each task verdict means. The totals answer "does the converted code actually run?":
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import concurrent.futures as CF
 import json
 import sys
 import time
@@ -44,6 +47,29 @@ def run_one(dag: dict, rep: dict, src: Path, pkg: str, timeout: int) -> dict:
     return ev
 
 
+def write(out: Path, ids: list[str], runs: dict[str, dict], complete: bool) -> dict:
+    v: collections.Counter = collections.Counter()
+    for r in runs.values():
+        v.update(r["counts"])
+    total = {"dags_converted": len(ids), "dags_run": len(runs), "dags_skipped": len(ids) - len(runs),
+             "dags_run_clean": sum(1 for r in runs.values() if r["run_state"] == "success"),
+             "dags_run_clean_no_stub": sum(1 for r in runs.values() if r["run_state"] == "success" and not r["stub_tasks"]),
+             "tasks": sum(v.values()), "tasks_ran": v["ran-local"] + v["ran-on-stand-in"], "tasks_ran_on_stand_in": v["ran-on-stand-in"],
+             "tasks_failed": v["failed"], "tasks_no_stand_in": v["no-stand-in"], "tasks_not_run": v["not-run"]}
+    errs: collections.Counter = collections.Counter()
+    for r in runs.values():
+        for t in r["tasks"]:
+            if t["verdict"] == "failed" and t.get("error"):
+                errs[t["error"].strip().splitlines()[-1][:120]] += 1
+        if r["run_state"] != "success" and r.get("error"):
+            errs["(run) " + str(r["error"]).strip().splitlines()[-1][:120]] += 1
+    doc = {"fake_run": True, "banner": SE.FAKE_RUN_BANNER, "complete": complete, "total": total, "top_failures": errs.most_common(25), "dags": dict(sorted(runs.items()))}
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    tmp.replace(out)
+    return total
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ir", type=Path, required=True)
@@ -51,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--src", type=Path, required=True)
     ap.add_argument("--pkg", default="pkg")
     ap.add_argument("--timeout", type=int, default=120, help="seconds per DAG")
+    ap.add_argument("--jobs", type=int, default=4, help="DAGs run at once")
+    ap.add_argument("--budget-minutes", type=float, default=0, help="stop starting new DAGs after this long (0: no limit)")
     ap.add_argument("--only", action="append", default=[], help="run only these DAG ids")
     ap.add_argument("--out", type=Path, required=True)
     EG.add_args(ap)
@@ -62,29 +90,29 @@ def main(argv: list[str] | None = None) -> int:
     reps = json.loads(a.report.read_text(encoding="utf-8"))["dags"]
     ids = sorted(k for k, r in reps.items() if r.get("status") == "converted" and k in ir and (not a.only or k in a.only))
     runs: dict[str, dict] = {}
-    for i, k in enumerate(ids, 1):
-        ev = run_one(ir[k], reps[k], a.src, a.pkg, a.timeout)
-        runs[k] = {"run_state": ev["run_state"], "error": ev.get("error"), "counts": ev["counts"], "seconds": ev["seconds"],
-                   "stub_tasks": sum(1 for c in reps[k].get("caveats", []) if c.get("kind") == "stub"),
-                   "tasks": [{"task": r["task"], "operator": r["operator"], "verdict": r["verdict"], **({"error": r["errors"][0][:300]} if r.get("errors") else {})}
-                             for r in ev["tasks"]]}
-        print(f"[{i}/{len(ids)}] {k}: {ev['run_state']} {ev['counts']} ({ev['seconds']} s)", flush=True)
-    v = collections.Counter()
-    for r in runs.values():
-        v.update(r["counts"])
-    total = {"dags_converted": len(ids), "dags_run_clean": sum(1 for r in runs.values() if r["run_state"] == "success"),
-             "dags_run_clean_no_stub": sum(1 for r in runs.values() if r["run_state"] == "success" and not r["stub_tasks"]),
-             "tasks": sum(v.values()), "tasks_ran": v["ran-local"] + v["ran-on-stand-in"], "tasks_ran_on_stand_in": v["ran-on-stand-in"],
-             "tasks_failed": v["failed"], "tasks_no_stand_in": v["no-stand-in"], "tasks_not_run": v["not-run"]}
-    errs = collections.Counter()
-    for r in runs.values():
-        for t in r["tasks"]:
-            if t["verdict"] == "failed" and t.get("error"):
-                errs[t["error"].strip().splitlines()[-1][:120]] += 1
-        if r["run_state"] != "success" and r.get("error"):
-            errs["(run) " + str(r["error"]).strip().splitlines()[-1][:120]] += 1
-    out = {"fake_run": True, "banner": SE.FAKE_RUN_BANNER, "total": total, "top_failures": errs.most_common(25), "dags": runs}
-    a.out.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
+    deadline = time.time() + a.budget_minutes * 60 if a.budget_minutes else None
+
+    def row(k: str, ev: dict) -> dict:
+        return {"run_state": ev["run_state"], "error": ev.get("error"), "counts": ev["counts"], "seconds": ev["seconds"],
+                "stub_tasks": sum(1 for c in reps[k].get("caveats", []) if c.get("kind") == "stub"),
+                "tasks": [{"task": r["task"], "operator": r["operator"], "verdict": r["verdict"], **({"error": r["errors"][0][:300]} if r.get("errors") else {})}
+                          for r in ev["tasks"]]}
+
+    def job(k: str) -> tuple[str, dict | None]:
+        if deadline and time.time() > deadline:              # out of time: leave it unrun, counted in dags_skipped
+            return k, None
+        return k, run_one(ir[k], reps[k], a.src, a.pkg, a.timeout)
+
+    total: dict = {}
+    with CF.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:      # each DAG runs in its own subprocess, so threads are enough
+        for i, fut in enumerate(CF.as_completed([ex.submit(job, k) for k in ids]), 1):
+            k, ev = fut.result()
+            if ev is None:
+                continue
+            runs[k] = row(k, ev)
+            print(f"[{i}/{len(ids)}] {k}: {ev['run_state']} {ev['counts']} ({ev['seconds']} s)", flush=True)
+            total = write(a.out, ids, runs, complete=False)
+    total = write(a.out, ids, runs, complete=len(runs) == len(ids))
     print(json.dumps(total, indent=1))
     return 0
 
