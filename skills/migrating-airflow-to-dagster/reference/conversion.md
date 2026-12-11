@@ -237,6 +237,12 @@ Added after measuring which operators were still stubbed (below). Each is transl
 - **Async callables** run with `asyncio.run`; `templates_dict` is rendered and passed when the callable takes it; `task_instance_key_str` and `literal()` strings work.
 - **Odd schedules**: `ContinuousTimetable` becomes a sensor (`<dag>_continuous`, 10 s tick) that requests a run of the job whenever none is queued or in progress (pass 10; no caveat), `AfterWorkdayTimetable` a weekday cron with a degraded caveat. `catchup=True` converts to a schedule from now on, with a caveat, unless `--caveats off`.
 - **Unresolved asset aliases** convert without a trigger, with a caveat; unordered writers of one asset each keep their own asset.
+- **Read statically, no longer deferred:**
+  - `@task` functions defined at module level and called inside the DAG;
+  - `pendulum.duration(...)`, read as a timedelta (in `default_args` and task arguments);
+  - `Label(...)` inside `>>` chains (`a >> Label("x") >> b` is `a >> b`; the label is a UI annotation);
+  - `CronTriggerTimetable` / `CronDataIntervalTimetable("<cron>", timezone="UTC")` schedules, converted to a cron schedule;
+  - `schedule=[AssetAlias("x")]`, triggered by the asset of the task whose `outlets` name the alias. This comes with a degraded caveat: Airflow resolves an alias at run time, so assets that other DAGs add to it must be added to the condition by hand.
 
 ## Converter burn-down (what the 242-DAG burn-down moved)
 
@@ -476,6 +482,8 @@ These were found by the idiom review and left out on purpose: each changes behav
 - Airflow 3's `dag.test()` needs the DAG serialized into the database first (`sync_bag_to_db`) and a migrated database; Airflow 2 needs `initdb()`.
 
 ## Measured results
+
+**Counts on a private corpus, without executing or sharing it:** `python3 scripts/corpus_counts.py <dag folder> [...] --out counts.json` reads each folder statically, converts it to Python and to components in a temporary directory, and prints only counts. These are DAGs read, converted, converted with no stub, stub tasks, degraded caveats, DAGs as components and items left to the execution path. It also prints the most common deferral reasons, with project names, literals and line numbers stripped. Folders are numbered, not named.
 
 Corpus: 292 DAGs from 14 public repos (heavy on teaching repos for exactly the constructs that need a design decision, so do not read the conversion rate as typical).
 
