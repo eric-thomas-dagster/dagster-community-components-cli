@@ -120,7 +120,8 @@ BRANCH = {"BranchPythonOperator", "_BranchPythonDecoratedOperator"} | ISOLATED_B
 SHORT = {"ShortCircuitOperator", "_ShortCircuitDecoratedOperator"}
 TRIGGER = {"TriggerDagRunOperator"}          # launches another converted DAG's job and waits for it (wait_for_completion=True)
 SENSOR_CALL = {"PythonSensor", "DecoratedSensorOperator"}                                # sensors that poll a callable
-SENSORS = SENSOR_CALL | {"BashSensor", "FileSensor", "TimeSensor", "TimeDeltaSensor", "HttpSensor"} | P.SENSOR_TYPES   # converted as a polling step (Airflow's default `poke` behavior)
+DATETIME_SENSORS = {"DateTimeSensor", "DateTimeSensorAsync"}                              # wait until target_time (a template or a datetime)
+SENSORS = SENSOR_CALL | {"BashSensor", "FileSensor", "TimeSensor", "TimeDeltaSensor", "HttpSensor"} | DATETIME_SENSORS | P.SENSOR_TYPES   # converted as a polling step (Airflow's default `poke` behavior)
 CLOCK_BRANCH = {"BranchDateTimeOperator", "BranchDayOfWeekOperator"}      # branch on the clock or the logical date: no callable
 GATE_RULES = {"all_success", "all_failed", "all_done", "one_success", "one_failed", "one_done", "none_failed", "none_failed_min_one_success",
               "none_skipped", "all_skipped", "all_done_min_one_success", "always", "all_done_setup_success"}
@@ -1128,6 +1129,11 @@ def xcom_refs(x: Any) -> set[str]:
 GROUP_ITEM: list[str | None] = [None]                    # the variable holding the mapped task group's item while a member task's step is written
 
 
+def registry_only(t: dict[str, Any]) -> bool:
+    """An operator with a registry resource plan and no plain-Python shim (registry_map.PLAN_ONLY_TYPES), converted in generated Python with `--service-calls registry`."""
+    return SERVICE_CALLS == "registry" and (t.get("orig_type") or t["type"]) in RM.PLAN_ONLY_TYPES and not t.get("is_mapped")
+
+
 def expr(v: Any, params: dict[str, str], ctx: str | None = None) -> str:
     if isinstance(v, dict):
         if "group_arg" in v:                                   # an argument of the mapped task group the task sits in: the group's current item
@@ -1250,12 +1256,16 @@ def task_templates(t: dict[str, Any]) -> Any:
     h = P.handler_for(t)
     if h:
         return h.fields(t)
+    if (t.get("orig_type") or ty) in RM.RESOURCE_PLANS:      # an operator converted only through a registry resource plan: its recorded template fields are rendered as Airflow renders them
+        return list(tf.values())
     if t.get("operator_class"):
         return [t.get("args")]
     if ty == "BashSensor":
         return [tf.get("bash_command"), tf.get("env")]
     if ty == "FileSensor":
         return [tf.get("filepath")]
+    if ty in DATETIME_SENSORS:
+        return [tf.get("target_time")]
     if ty in PY_TASKS | BASH_DEC | BRANCH | SHORT | SENSOR_CALL:
         return [t.get("op_args"), t.get("op_kwargs"), tf.get("env") if ty in BASH_DEC else None, tf.get("templates_dict")]
     if ty in BASH:
@@ -1802,8 +1812,8 @@ def plan_graph(dag: dict[str, Any], tasks: dict[str, Any]) -> tuple[dict[str, An
         return None, []
     why: list[str] = []
     for tid, t in tasks.items():
-        if t["type"] not in ELIDED | PY_TASKS | BASH | BASH_DEC | BRANCH | SHORT | CLOCK_BRANCH | SENSORS | S3_OPS | SNOWFLAKE_OPS | PROV and not is_custom(t):
-            why.append(f"{tid}: a {t['type']} inside a DAG with mapped tasks (only Python and shell tasks are converted there)")
+        if t["type"] not in ELIDED | PY_TASKS | BASH | BASH_DEC | BRANCH | SHORT | CLOCK_BRANCH | SENSORS | S3_OPS | SNOWFLAKE_OPS | PROV and not is_custom(t) and not registry_only(t):
+            why.append(f"{tid}: a {t['type']} inside a DAG converted as one graph (mapped tasks, branches or gating trigger rules), where this operator has no op form")
     mp: dict[str, Any] = {}
     for tid, t in mapped.items():
         e = t.get("expand") or {}
@@ -2405,6 +2415,9 @@ def stock_base(t: dict[str, Any]) -> str | None:
 ASYNC_SENSOR_ALIASES = {"TimeSensorAsync": "TimeSensor", "TimeDeltaSensorAsync": "TimeDeltaSensor"}
 
 
+GCP_CONN_ALIASES = ("google_cloud_conn_id", "google_cloud_storage_conn_id", "bigquery_conn_id")
+
+
 def normalise_provider_tasks(dag: dict[str, Any]) -> dict[str, Any]:
     """Give provider operators that share a handler one type: SimpleHttpOperator is HttpOperator, and SQL operators on a connection that is not Snowflake
     (SQLExecuteQueryOperator, PostgresOperator, MySqlOperator, ...) are `SqlQuery`. The type the DAG used stays in `orig_type` for messages."""
@@ -2419,6 +2432,10 @@ def normalise_provider_tasks(dag: dict[str, Any]) -> dict[str, Any]:
         if base_:                                           # `class MyBash(BashOperator): def __init__(...)`: nothing but the constructor differs, so the task is the stock operator (the instance's own settings are already in the IR)
             t = {**t, "type": base_, "orig_type": ty, "operator_class": None}
             ty = base_
+        a_ = t.get("args") or {}
+        legacy_ = [k for k in GCP_CONN_ALIASES if a_.get(k)]
+        if legacy_ and (t.get("module") or "").startswith("airflow.providers.google") and not a_.get("gcp_conn_id"):
+            t = {**t, "args": {**{k: v for k, v in a_.items() if k not in legacy_}, "gcp_conn_id": a_[legacy_[0]]}}     # older Google provider names of the connection argument: the shims read `gcp_conn_id`, so the DAG's connection is never swapped for google_cloud_default
         if t.get("template_missing") and ty in PY_TASKS and isinstance(t.get("callable"), dict) and t["callable"].get("name"):
             path_ = next(iter(t["template_missing"].values()))      # Airflow loads a templated string that ends with the operator's template extension as a file; a missing file fails the task (jinja2.TemplateNotFound) before the callable runs
             cname = t["callable"]["name"]
@@ -2522,6 +2539,11 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 stubs, _ = h.check(t)
                 if stubs:
                     return f"{tname(t)}: " + "; ".join(stubs)
+            if registry_only(t):                                # an operator whose only conversion is a registry resource (Dataproc, EMR, Athena, Pub/Sub, ...): its plan, or the reason there is none
+                plan_, why_ = RM.plan_or_reason(t, lambda v: expr(v, {}, None))
+                if plan_ is None:
+                    return f"{tname(t)}: the registry resource cannot carry these arguments: {why_}" if why_ else f"operator {t['type']} has no conversion for these arguments"
+                return None
             if t["type"] not in soft_known and not is_custom(t):
                 hint = OPERATOR_COMPONENTS.get(t["type"])
                 return f"operator {t['type']} has no conversion yet" + (f" (registry: {hint})" if hint else "") + (" (the script text is attached to this stub in the report, `attached_source`: it is the work to port)" if attached_source(t) else "")
@@ -2788,7 +2810,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 reasons.append(f"{tid}: TimeDeltaSensor delta not found")
             if sn.get("soft_fail") and not (mplan and mplan["mode"] == "graph"):
                 reasons.append(f"{tid}: a sensor with soft_fail (skip handling needs the graph form)")
-        if ty not in ELIDED | PY_TASKS | BASH | BASH_DEC | S3_OPS | SNOWFLAKE_OPS | PROV | SENSORS | TRIGGER | COSMOS_STEP and not is_custom(t) and not (mplan and mplan["mode"] == "graph" and ty in BRANCH | SHORT | CLOCK_BRANCH):
+        if ty not in ELIDED | PY_TASKS | BASH | BASH_DEC | S3_OPS | SNOWFLAKE_OPS | PROV | SENSORS | TRIGGER | COSMOS_STEP and not is_custom(t) and not registry_only(t) and not (mplan and mplan["mode"] == "graph" and ty in BRANCH | SHORT | CLOCK_BRANCH):
             reasons.append(f"{tid}: operator {ty}")
         _, jprob = jinja_vars(task_templates(t))
         if jprob:
@@ -3160,8 +3182,13 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         setup = ""
         if ty in SENSOR_CALL:
             check = call_inner
-        elif ty in P.SENSOR_TYPES:                                     # HttpSensor
-            check = prov_for(t, params, ctxn).stmt
+        elif ty in P.SENSOR_TYPES:                                     # HttpSensor, SqlSensor
+            pv_ = prov_for(t, params, ctxn)
+            if pv_.kind == "registry":                                 # a registry plan writes the whole poke loop (af_poke around the resource call)
+                return setup + "\n".join(f"    {ln}" for ln in pv_.stmt.split("\n"))
+            check = pv_.stmt
+        elif ty in DATETIME_SENSORS:                                   # DateTimeSensor: wait until the (rendered) target time
+            check = f"af_utcnow() > af_parse_target({expr(tf.get('target_time'), params, ctxn)})"
         elif ty == "BashSensor":
             check = f"bash_sensor({expr(tf.get('bash_command'), params, ctxn)}, {tf.get('env')!r}, {a.get('retry_exit_code')!r})"
         elif ty == "FileSensor":
@@ -3401,7 +3428,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 sf_resources.add(conn)
                 deco.append(f"required_resource_keys={{{conn!r}}}")
                 body = ctx_line + f"    {stmt}\n    return None"
-            elif ty in PROV_STEPS:
+            elif ty in PROV_STEPS or registry_only(t):
                 pv = prov_for(t, params, ctxn)
                 if pv.resource:
                     deco.append(f"required_resource_keys={{{pv.conn!r}}}")
@@ -3913,7 +3940,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 caveats.append({"task": tid, "kind": "degraded", "reason": "the Cosmos `callback` is not applied"})
             if cs.get("mode_note"):
                 notes.append(cs["mode_note"])
-        elif ty in PROV_STEPS:
+        elif ty in PROV_STEPS or registry_only(t):
             pv = prov_for(t, params, ctxn)
             if pv.resource:
                 deco.append(f"required_resource_keys={{{pv.conn!r}}}")
@@ -4259,7 +4286,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     mat_skip: str | None = None
     if cosmos_clusters or cosmos_steps:
         mat_skip = "the DAG runs dbt (Cosmos) against a warehouse"
-    elif resources or sf_resources or prov_conns or any(t["type"] in ext_ops for t in real):
+    elif resources or sf_resources or prov_conns or reg_conns or any(t["type"] in ext_ops or registry_only(t) for t in real):
         mat_skip = "the DAG calls external systems (cloud storage, a warehouse, an HTTP or SQL service, a sensor, a container or a triggered DAG): only the load and shape tests apply; run it side by side with Airflow instead"
     elif any(c.get("kind") == "stub" for c in caveats):
         mat_skip = ("the DAG contains a loud stub (AIRFLOW-CAVEAT), which fails when it runs by design" if any(c.get("kind") == "stub" and not c.get("residual") for c in caveats)
@@ -4361,6 +4388,8 @@ def af_dbt_command(context: dg.OpExecutionContext, project_dir: str, profiles_di
     except ImportError as e:
         raise dg.Failure(description="dagster-community-components (the registry's dbt_command_resource) is not installed in this code location; `dbt` must be on PATH too") from e
     res = DbtCommandResource(project_dir=project_dir, profiles_dir=profiles_dir)
+    if os.environ.get("AIRFLOW_MIGRATION_DBT_TARGET"):       # a staging run (safe_validate.py): every dbt step uses the dev/staging target the env file names, never the code's own
+        run_kwargs["target"] = os.environ["AIRFLOW_MIGRATION_DBT_TARGET"]
     if "log" in inspect.signature(res.run).parameters:      # newer releases stream dbt's output to the run log
         run_kwargs["log"] = context.log
     context.log.info(f"dbt_command_resource: {run_kwargs}")
@@ -6566,6 +6595,16 @@ def branch_weekday(ctx, week_day, if_true, if_false, tzname):
 
 af_utcnow = lambda: _dt.datetime.now(_dt.timezone.utc)
 af_timedelta = _dt.timedelta
+
+
+def af_parse_target(value):
+    """DateTimeSensor's target_time: a datetime, or a string parsed as Airflow's timezone.parse does (ISO 8601; a naive time is UTC, Airflow's default_timezone)."""
+    import datetime as _dt
+    if isinstance(value, _dt.datetime):
+        d = value
+    else:
+        d = _dt.datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=_dt.timezone.utc)
 
 
 def af_poke(context, check, interval, timeout, soft_fail=False):

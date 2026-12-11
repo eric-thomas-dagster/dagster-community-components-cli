@@ -146,6 +146,7 @@ def level_staging(project: Path, report: Path | None, a: argparse.Namespace) -> 
     missing = sorted(n for n in names if n not in file_env)
     verdicts = PG.classify_env({n: file_env[n] for n in names if n in file_env}, pol)
     verdicts += PG.classify_env({k: v for k, v in {**os.environ, **file_env}.items() if k.upper() in PG.PROD_ENV_NAMES}, pol)
+    verdicts += PG.classify_dbt_targets(PG.project_dbt_targets(project), file_env, pol)      # dbt steps: the target in the code (`--target prod`) or the profile's default
     if any(k.startswith("DAGSTER_CLOUD_") for k in file_env) or os.environ.get("DAGSTER_CLOUD_API_TOKEN"):
         verdicts.append(PG.Verdict("DAGSTER_CLOUD_*", "production", "a Dagster+ deployment would run this; staging validation uses a local, temporary instance only"))
     PG.apply_confirmations(verdicts, a.confirm_production)

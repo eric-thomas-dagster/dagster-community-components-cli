@@ -29,6 +29,45 @@ Its Airflow coverage table is at https://github.com/databricks-solutions/flowx/b
 | Reconciliation audit that blocks output on unexplained loss | equivalent: `reconcile.py` against Airflow's own view, `status.py summary` exits nonzero on any unit not `complete` or `deferred` |
 | Multiple bundle layouts and ordered deploy | not applicable (Dagster code locations; `dg` deploy) |
 
+## All DAGs, not only Databricks: family by family
+
+flowx converts every Airflow DAG to Databricks Lakeflow Jobs, whatever the DAG runs: Python, shell, SQL on any database, Hive, Spark and Dataproc, dbt, sensors and schedules. Its coverage table was compared row by row with this skill on `examples/general_dags/` (eight files, ten DAGs, one or more per family). The numbers below are from that corpus.
+
+| Family | flowx | This skill |
+|---|---|---|
+| `PythonOperator`, TaskFlow, XCom | notebook task; values via `taskValues`; callables reading `**context`, `ti` or XCom become placeholders | assets or ops; context, XCom and `Variable.get` are carried by the runtime shims |
+| `PythonVirtualenvOperator`, `ExternalPythonOperator` | notebook with `%pip install` | in-process, with requirements merged into the project's (degraded caveat), or Pipes for an external interpreter |
+| `BranchPythonOperator`, `ShortCircuitOperator`, `@task.branch` | failing placeholder | converted, as a graph with the branch and skip semantics; a lambda callable is now read statically |
+| `BashOperator`, `SSHOperator` | `%sh` notebook; reads `.sh` from the DAG folder; names unset variables and missing programs | shell component or `run_shell`; same checks (scripts copied, unset variables and missing programs named); `SSHOperator` on `ssh_resource` |
+| dbt in `BashOperator`, dbt operators, Cosmos | `dbt_task` / dbt factory job | `dbt_command_resource` for parsed command lines, `DbtProjectComponent` for Cosmos; **new**: the staging guard refuses `--target prod` and the profile default |
+| SQL operators (`SQLExecuteQueryOperator`, Postgres, MySQL, ...), `.sql` files | `sql_task` with Jinja as parameters | `sql_url_resource` with the template rendered as Airflow renders it (**fixed**: the registry path sent `{{ ds }}` unrendered) |
+| `HiveOperator`, `.hql` files | `sql_task` | **new**: HiveServer2 through PyHive on `sql_url_resource`; Hive CLI settings and `${hiveconf:}` are refused with the reason |
+| `SparkSubmitOperator` | Spark task | `spark_submit_resource` |
+| Dataproc (create, submit, delete, batches) | routed by payload key; the cluster lifecycle is absorbed into Jobs compute | **new in generated Python**: `dataproc_resource` calls with the teardown kept (`all_done`); folded into one step with `--output components` |
+| EMR, Athena, Redshift Data, BigQuery DDL, Pub/Sub, GCS and S3 buckets | placeholders (not in its table) | **new in generated Python**: their registry resources (they converted only with `--output components` before) |
+| Teradata / BTEQ | gap carrying the script | plain SQL and BTEQ dot-commands on `sql_url_resource`; blocking constructs named |
+| File sensors (S3, GCS, local) | `file_arrival` trigger when the sensor gates the whole DAG, else polling | polling step (**fixed**: the legacy `google_cloud_conn_id` was ignored and `google_cloud_default` polled) |
+| `SqlSensor` | `table_update` trigger or polling | **new**: polling step on `sql_url_resource.get_first` (shims: the driver directly), Airflow's default truth test and `fail_on_empty` |
+| `HttpSensor` | polling notebook | polling step on `http_resource` (**fixed**: under the registry default it failed to compile) |
+| `DateTimeSensor`, `TimeSensor`, `TimeDeltaSensor` | placeholder for the time sensors | **new** for `DateTimeSensor` (rendered target, UTC for a naive time); the other two were already converted |
+| `ExternalTaskSensor` | placeholder | a dependency on the other DAG's asset where the shape allows |
+| `TriggerDagRunOperator`, `EmailOperator` | `run_job_task`; placeholder for email | launches the target job; `smtp_resource` |
+| Schedules, `dagrun_timeout`, `max_active_runs`, `depends_on_past`, `catchup` | Quartz cron anchored to `start_date`; timeout and concurrency on the Job; `depends_on_past` a placeholder | cron schedules; `dagster/max_runtime`; run-queue limits (a `dagster.yaml` snippet); `depends_on_past` checked by failing the step; `catchup` a degraded caveat (follow-up below) |
+| Module constants, factories, `globals()` loops | literal constants, a narrow factory shape, bounded `globals()` loops | same, plus **new**: tuple-unpacked and chained constants (`A, B = "x", "y"`); other factories through the guarded execution path |
+
+**Measured on `examples/general_dags/`:**
+
+| | Converted | Needed execution | Stubs |
+|---|---|---|---|
+| Before | 8 of 10 DAGs | 2 | 3 tasks |
+| After | 10 of 10 DAGs | 0 | 0 |
+
+The output passes `safe_validate.py --level mock`:
+- `dg check defs`: 35 assets, 10 jobs, 9 resources, 10 schedules;
+- generated tests: 40 passed, 10 skipped.
+
+flowx was not run on the same corpus: installing it in this environment was not approved, so its column comes from its published coverage table.
+
 ## What this skill does that flowx does not
 
 - **Runs and compares, safely.** flowx has no way to execute a migrated job and compare it with the original. Here: generated pytest per DAG, the stand-in parity harness (task states, values, calls and commands), and now level-2 staging runs and level-3 read-only output comparison (`compare_outputs.py`). All sit behind `prod_guard.py`, which refuses production and unknown targets unless the user confirms that exact target.

@@ -46,6 +46,8 @@ python3 scripts/prod_guard.py check-env .env.staging                  # before a
 python3 scripts/prod_guard.py check-project <dagster project> --env-file .env.staging --report report.json
 ```
 
+**dbt targets.** A converted dbt step keeps the target of its command line (`dbt run --target prod`), and a step with no target uses the profile's default target, often production. `check-project` and `safe_validate.py --level staging` classify each target like a connection id: `prod` is refused, and so is the profile default. Set `AIRFLOW_MIGRATION_DBT_TARGET=<dev target>` in the env file: the runtime then runs every dbt step against that target, and the guard checks that one target instead.
+
 `check-project` lists the variable names the project reads (`dg.EnvVar('X')`, `{{ env.X }}`, `*_env_var: X`, `os.environ[...]`, and the converter report's connection table) and the ones missing from the env file.
 
 ## Comparing the two sides (level 3)

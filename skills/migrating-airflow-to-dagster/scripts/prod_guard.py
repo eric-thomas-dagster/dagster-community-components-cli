@@ -242,6 +242,50 @@ def project_env_names(project: Path, report: Path | None = None) -> set[str]:
     return {n for n in names if (n.isupper() or "_" in n) and not n.endswith("_") and n not in RUNTIME_INTERNAL and not n.startswith("AIRFLOW__")}
 
 
+DBT_TARGET_ENV = "AIRFLOW_MIGRATION_DBT_TARGET"           # set in the env file of a staging run: every converted dbt step uses this target instead of the one in the code
+_DBT_CALL = re.compile(r"af_dbt_command\((?P<args>[^\n]*)\)")
+_DBT_TARGET_KW = re.compile(r"""\btarget=(['"])(?P<t>[^'"]+)\1""")
+_DBT_TARGET_FLAG = re.compile(r"""dbt\b[^'"\n]*?(?:--target[ =]|\s-t\s*)(?P<t>[\w.-]+)""")
+
+
+def project_dbt_targets(project: Path) -> list[tuple[str, str]]:
+    """The dbt targets converted steps run against: (target, file). A dbt step with no target runs the profile's default target, recorded as `<profile default>`."""
+    out: list[tuple[str, str]] = []
+    for f in list(project.rglob("*.py")) + list(project.rglob("*.yaml")) + list(project.rglob("*.yml")):
+        if any(part in (".venv", "venv", "node_modules", "__pycache__", ".git") for part in f.parts) or f.name == "runtime.py":
+            continue
+        try:
+            text = f.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for m in _DBT_CALL.finditer(text):
+            k = _DBT_TARGET_KW.search(m.group("args"))
+            out.append((k.group("t") if k else "<profile default>", f.name))
+        out += [(m.group("t"), f.name) for m in _DBT_TARGET_FLAG.finditer(text)]
+    return sorted(set(out))
+
+
+def classify_dbt_targets(targets: list[tuple[str, str]], env: dict[str, str], policy: Policy) -> list[Verdict]:
+    """One verdict per dbt target a staging run would use. With AIRFLOW_MIGRATION_DBT_TARGET in the env file, that target replaces the code's (the runtime applies it to every dbt step)."""
+    if not targets:
+        return []
+    override = env.get(DBT_TARGET_ENV)
+    if override:
+        v = classify_connection(override, policy)
+        return [Verdict(f"dbt target {override}", v.klass, f"{DBT_TARGET_ENV} in the env file: {v.why}")]
+    out = []
+    for tgt, where in targets:
+        if tgt == "<profile default>":
+            out.append(Verdict(f"dbt target <profile default> ({where})", "unknown", f"the step names no target, so dbt uses the profile's default target, often production; set {DBT_TARGET_ENV}=<dev target> in the env file"))
+            continue
+        v = classify_connection(tgt, policy)
+        why = v.why.replace("the connection id", "the target name")
+        if v.klass != "nonprod":
+            why += f"; set {DBT_TARGET_ENV}=<dev target> in the env file to run every dbt step against it"
+        out.append(Verdict(f"dbt target {tgt} ({where})", v.klass, why))
+    return out
+
+
 def parse_env_file(path: Path) -> dict[str, str]:
     env: dict[str, str] = {}
     for ln in path.read_text(encoding="utf-8").splitlines():
@@ -309,6 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         missing = sorted(n for n in names if n not in env)
         vs = classify_env({n: env[n] for n in names if n in env}, pol)
         vs += classify_env({k: v for k, v in env.items() if k.upper() in PROD_ENV_NAMES}, pol)
+        vs += classify_dbt_targets(project_dbt_targets(Path(a.project)), env, pol)
         print(f"project reads {len(names)} environment variable(s); {len(missing)} not set in the run's environment" + (f": {', '.join(missing)}" if missing else ""))
     apply_confirmations(vs, a.confirm_production)
     print_verdicts(vs)

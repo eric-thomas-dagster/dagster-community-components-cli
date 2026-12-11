@@ -46,7 +46,7 @@ DECORATORS = {"task": "_PythonDecoratedOperator", "task.python": "_PythonDecorat
 DECORATOR_MODULES = {"_PythonDecoratedOperator": "airflow.decorators.python", "_BashDecoratedOperator": "airflow.decorators.bash", "_BranchPythonDecoratedOperator": "airflow.decorators.branch_python",
                      "_ShortCircuitDecoratedOperator": "airflow.decorators.short_circuit", "_PythonVirtualenvDecoratedOperator": "airflow.decorators.python_virtualenv",
                      "_PythonExternalDecoratedOperator": "airflow.decorators.external_python", "_KubernetesDecoratedOperator": "airflow.providers.cncf.kubernetes.decorators.kubernetes", "DecoratedSensorOperator": "airflow.decorators.sensor"}
-TEMPLATE_EXTS = (".sql", ".sh", ".bash")
+TEMPLATE_EXTS = (".sql", ".hql", ".sh", ".bash")             # .hql: HiveOperator's template_ext
 EXPAND = True                                                                                   # bounded static expansion (loops, comprehensions, factories, dag-factory YAML); False reads only what is written once
 MAX_EXPANSION = 500                                                                              # loop iterations / comprehension items per DAG: past this, execute instead
 FACTORY_MODULES = ("dagfactory", "dag_factory", "gusty", "cosmos.airflow")                    # YAML-generated DAGs: the DAGs exist only after the library has read the YAML
@@ -62,6 +62,22 @@ class _TaskRef:
 
 
 _TASKREF = _TaskRef()
+
+
+def _simple_bindings(s: ast.AST) -> list[tuple[str, ast.AST]]:
+    """The (name, value node) pairs a module-level statement binds plainly: `X = v`, `A = B = v`, `A, B = v1, v2` (same length), `X: T = v`."""
+    if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name) and s.value is not None:
+        return [(s.target.id, s.value)]
+    if not isinstance(s, ast.Assign):
+        return []
+    out: list[tuple[str, ast.AST]] = []
+    for t in s.targets:
+        if isinstance(t, ast.Name):
+            out.append((t.id, s.value))
+        elif isinstance(t, (ast.Tuple, ast.List)) and isinstance(s.value, (ast.Tuple, ast.List)) and len(t.elts) == len(s.value.elts) \
+                and all(isinstance(x, ast.Name) for x in t.elts) and not any(isinstance(x, ast.Starred) for x in s.value.elts):
+            out += [(x.id, v) for x, v in zip(t.elts, s.value.elts)]       # type: ignore[attr-defined]
+    return out
 
 
 class Unresolved(Exception):
@@ -363,14 +379,14 @@ class FileReader:
         self.module_nodes: dict[str, ast.AST] = {}
         self.factories: dict[str, ast.FunctionDef] = {}
         for s in self.tree.body:
-            if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
-                self.module_nodes[s.targets[0].id] = s.value
+            for nm_, node_ in _simple_bindings(s):
+                self.module_nodes[nm_] = node_
         for s in self.tree.body:                               # constants bound to literals, in order (a later one may use an earlier one)
-            if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
+            for nm_, node_ in _simple_bindings(s):
                 try:
-                    env[s.targets[0].id] = Resolver(env, self.imports).value(s.value)
+                    env[nm_] = Resolver(env, self.imports).value(node_)
                 except Unresolved:
-                    pass
+                    env.pop(nm_, None)                         # a rebinding to something unreadable hides the earlier literal
         self.module_env = env
 
     def is_airflow_file(self) -> bool:
@@ -418,6 +434,14 @@ class FileReader:
             if other is not None and attr in other.defs:
                 return other.defs[attr], other
         return None
+
+    def lambda_info(self, lam: ast.Lambda, task_id: str) -> dict[str, Any]:
+        """A lambda callable as the def it is equivalent to (`lambda a, **kw: body` -> `def _lambda_<task>(a, **kw): return body`); names it reads resolve as a def's would."""
+        a = lam.args
+        params = [x.arg for x in [*a.posonlyargs, *a.args]] + ([a.vararg.arg] if a.vararg else []) + [x.arg for x in a.kwonlyargs] + ([a.kwarg.arg] if a.kwarg else [])
+        name = "_lambda_" + re.sub(r"\W", "_", task_id)
+        src = f"def {name}({ast.unparse(a)}):\n    return {ast.unparse(lam.body)}\n"
+        return {"name": name, "module": self.path.stem, "source": src, "file": str(self.path), "params": params, "from_lambda": True}
 
     def callable_info(self, name: str, env: dict[str, Any] | None = None) -> dict[str, Any]:
         found = self.find_def(name)
@@ -1750,8 +1774,11 @@ class FileReader:
                 continue
             if k == "python_callable":
                 nm_ = dotted(v)
+                if isinstance(v, ast.Lambda) and not v.args.defaults and not v.args.kw_defaults:
+                    t.callable = self.lambda_info(v, tid)       # `python_callable=lambda: ...`: the same function, written as a def
+                    continue
                 if nm_ is None:
-                    t.unresolved[k] = "python_callable is not a plain function name (a lambda or an expression)"
+                    t.unresolved[k] = "python_callable is not a plain function name (an expression)"
                     continue
                 try:
                     t.callable = self.callable_info(nm_, d.names.get("_env"))
