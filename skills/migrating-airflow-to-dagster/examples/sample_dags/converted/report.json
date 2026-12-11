@@ -1,0 +1,694 @@
+{
+ "airflow_version": "2 (assumed; read statically)",
+ "dataset_keys": "path",
+ "dags": {
+  "databricks_lakehouse": {
+   "status": "converted",
+   "assets": 4,
+   "elided": 0,
+   "schedule": "30 2 * * *",
+   "timezone": "UTC",
+   "triggers": [],
+   "resources": [],
+   "snowflake_resources": [],
+   "provider_connections": {},
+   "registry_connections": {
+    "databricks_dev__jobs": {
+     "kind": "databricks_jobs_resource",
+     "environment": [
+      "DATABRICKS_DEV_HOST",
+      "DATABRICKS_DEV_TOKEN"
+     ],
+     "read_by": "registry resource in defs/registry_resources/defs.yaml"
+    },
+    "databricks_dev__sql": {
+     "kind": "databricks_sql_resource",
+     "environment": [
+      "DATABRICKS_DEV_HOST",
+      "DATABRICKS_DEV_HTTP_PATH",
+      "DATABRICKS_DEV_TOKEN"
+     ],
+     "read_by": "registry resource in defs/registry_resources/defs.yaml"
+    }
+   },
+   "shims": [],
+   "notes": [
+    "task callbacks: on_execute_callback is called at the start of each attempt; on_success/on_failure/on_retry through `@on_hooks` (on_skipped through `af_task_callbacks`); ti.state is set to 'running', 'success', 'failed' or 'up_for_retry' (Airflow's own transient states such as 'scheduled' are not reproduced); notifier instances run through a plain `BaseNotifier` shim (their template_fields are not rendered)"
+   ],
+   "caveats": [
+    {
+     "task": "ingest_raw_orders",
+     "kind": "degraded",
+     "reason": "DatabricksSubmitRunOperator: UNVERIFIED against a live Databricks workspace: the call and its arguments were checked against the real library (its signature, and where noted its client run against a local fake of the service) or a recording fake, not against a real Databricks workspace"
+    },
+    {
+     "task": "transform_silver",
+     "kind": "degraded",
+     "reason": "DatabricksRunNowOperator: UNVERIFIED against a live Databricks workspace: the call and its arguments were checked against the real library (its signature, and where noted its client run against a local fake of the service) or a recording fake, not against a real Databricks workspace"
+    },
+    {
+     "task": "publish_gold",
+     "kind": "degraded",
+     "reason": "DatabricksNotebookOperator: UNVERIFIED against a live Databricks workspace: the call and its arguments were checked against the real library (its signature, and where noted its client run against a local fake of the service) or a recording fake, not against a real Databricks workspace"
+    },
+    {
+     "task": "check_gold_rowcount",
+     "kind": "degraded",
+     "reason": "DatabricksSqlOperator: UNVERIFIED against a live Databricks SQL warehouse: the call and its arguments were checked against the real library (its signature, and where noted its client run against a local fake of the service) or a recording fake, not against a real Databricks SQL warehouse"
+    },
+    {
+     "task": "check_gold_rowcount",
+     "kind": "degraded",
+     "reason": "DatabricksSqlOperator: sql_endpoint_name='dev-warehouse' is looked up by name in Airflow; the step connects to the warehouse whose HTTP path is in DATABRICKS_DEV_HTTP_PATH (set it to that warehouse's path)"
+    },
+    {
+     "task": "ingest_raw_orders",
+     "kind": "degraded",
+     "reason": "registry resource databricks_jobs_resource: databricks_jobs_resource polls `jobs.get_run` every polling_period_seconds (30 s unless the operator sets it) and the poll timeout is set to 7 days (the step has no other limit, as the Airflow task)"
+    },
+    {
+     "task": "ingest_raw_orders",
+     "kind": "degraded",
+     "reason": "registry resource databricks_jobs_resource: the single-task fields (notebook_task, new_cluster, existing_cluster_id, ...) are wrapped into one entry of `tasks`, the form jobs.submit takes"
+    },
+    {
+     "task": "ingest_raw_orders",
+     "kind": "degraded",
+     "reason": "registry resource databricks_jobs_resource: the workspace host is read from `DATABRICKS_DEV_HOST` and the token from `DATABRICKS_DEV_TOKEN` (name only; an unset token variable fails the call, an unset host fails definitions load)"
+    },
+    {
+     "task": "ingest_raw_orders",
+     "kind": "degraded",
+     "reason": "registry resource databricks_jobs_resource: service call through the registry resource databricks_jobs_resource (key 'databricks_dev__jobs'); run only against recording fakes or local stand-ins by the converter's tests, check it in a dev or staging workspace (reference/safe-validation.md)"
+    },
+    {
+     "task": "transform_silver",
+     "kind": "degraded",
+     "reason": "registry resource databricks_jobs_resource: databricks_jobs_resource polls `jobs.get_run` every polling_period_seconds (30 s unless the operator sets it) and the poll timeout is set to 7 days (the step has no other limit, as the Airflow task)"
+    },
+    {
+     "task": "transform_silver",
+     "kind": "degraded",
+     "reason": "registry resource databricks_jobs_resource: the workspace host is read from `DATABRICKS_DEV_HOST` and the token from `DATABRICKS_DEV_TOKEN` (name only; an unset token variable fails the call, an unset host fails definitions load)"
+    },
+    {
+     "task": "transform_silver",
+     "kind": "degraded",
+     "reason": "registry resource databricks_jobs_resource: service call through the registry resource databricks_jobs_resource (key 'databricks_dev__jobs'); run only against recording fakes or local stand-ins by the converter's tests, check it in a dev or staging workspace (reference/safe-validation.md)"
+    },
+    {
+     "task": "publish_gold",
+     "kind": "degraded",
+     "reason": "registry resource databricks_jobs_resource: the notebook is submitted as a one-task runs/submit body (what the operator itself sends); the run's result is the step's value"
+    },
+    {
+     "task": "publish_gold",
+     "kind": "degraded",
+     "reason": "registry resource databricks_jobs_resource: the workspace host is read from `DATABRICKS_DEV_HOST` and the token from `DATABRICKS_DEV_TOKEN` (name only)"
+    },
+    {
+     "task": "publish_gold",
+     "kind": "degraded",
+     "reason": "registry resource databricks_jobs_resource: service call through the registry resource databricks_jobs_resource (key 'databricks_dev__jobs'); run only against recording fakes or local stand-ins by the converter's tests, check it in a dev or staging workspace (reference/safe-validation.md)"
+    },
+    {
+     "task": "check_gold_rowcount",
+     "kind": "degraded",
+     "reason": "registry resource databricks_sql_resource: databricks_sql_resource connects with `DATABRICKS_DEV_HOST`: give the bare hostname (no https://) until a dagster-community-components release strips the scheme (merged in dagster-component-templates e7ef1e9 with execute(), which returns the rows; not yet in a PyPI release the converter is verified on), the warehouse HTTP path (`DATABRICKS_DEV_HTTP_PATH`) and the token in `DATABRICKS_DEV_TOKEN` (names only)"
+    },
+    {
+     "task": "check_gold_rowcount",
+     "kind": "degraded",
+     "reason": "registry resource databricks_sql_resource: the rows of the last statement are not passed downstream (Airflow pushed them to XCom); a reader of that XCom needs the rewrite route"
+    },
+    {
+     "task": "check_gold_rowcount",
+     "kind": "degraded",
+     "reason": "registry resource databricks_sql_resource: sql_endpoint_name='dev-warehouse' was a lookup by name in Airflow; set `DATABRICKS_DEV_HTTP_PATH` to that warehouse's HTTP path"
+    },
+    {
+     "task": "check_gold_rowcount",
+     "kind": "degraded",
+     "reason": "registry resource databricks_sql_resource: service call through the registry resource databricks_sql_resource (key 'databricks_dev__sql'); run only against recording fakes or local stand-ins by the converter's tests, check it in a dev or staging workspace (reference/safe-validation.md)"
+    }
+   ],
+   "catalog_keys": [],
+   "local_modules": [],
+   "local_module_files": {},
+   "requirements": [
+    "croniter",
+    "dagster-community-components",
+    "dagster-community-components>=0.10.217",
+    "databricks-sdk",
+    "databricks-sql-connector"
+   ],
+   "external": [],
+   "keys": [
+    [
+     "databricks_lakehouse",
+     "ingest_raw_orders"
+    ],
+    [
+     "databricks_lakehouse",
+     "transform_silver"
+    ],
+    [
+     "databricks_lakehouse",
+     "publish_gold"
+    ],
+    [
+     "databricks_lakehouse",
+     "check_gold_rowcount"
+    ]
+   ],
+   "cosmos": [],
+   "cosmos_steps": [],
+   "cosmos_files": [],
+   "isolated": {},
+   "external_files": [],
+   "cosmos_tasks": {},
+   "cosmos_sinks": {},
+   "uses_context": true,
+   "ti_inputs": {},
+   "run_timeout_s": null,
+   "partitions": null,
+   "mapping": null,
+   "max_active_runs": 1,
+   "max_active_tasks": null,
+   "pools": {
+    "databricks_jobs": null
+   },
+   "task_keys": {
+    "ingest_raw_orders": "databricks_lakehouse/ingest_raw_orders",
+    "transform_silver": "databricks_lakehouse/transform_silver",
+    "publish_gold": "databricks_lakehouse/publish_gold",
+    "check_gold_rowcount": "databricks_lakehouse/check_gold_rowcount"
+   },
+   "loop_members": {},
+   "folded": {},
+   "glue": [],
+   "granularity": {
+    "mode": "product",
+    "decisions": {
+     "check_gold_rowcount": {
+      "role": "product",
+      "reason": "DatabricksSqlOperator is an external or special step (storage, warehouse, sensor, trigger, branch, mapped, stub), kept as its own asset"
+     },
+     "ingest_raw_orders": {
+      "role": "product",
+      "reason": "DatabricksSubmitRunOperator is an external or special step (storage, warehouse, sensor, trigger, branch, mapped, stub), kept as its own asset"
+     },
+     "publish_gold": {
+      "role": "product",
+      "reason": "DatabricksNotebookOperator is an external or special step (storage, warehouse, sensor, trigger, branch, mapped, stub), kept as its own asset"
+     },
+     "transform_silver": {
+      "role": "product",
+      "reason": "DatabricksRunNowOperator is an external or special step (storage, warehouse, sensor, trigger, branch, mapped, stub), kept as its own asset"
+     }
+    }
+   },
+   "asset_checks": [],
+   "output": "python",
+   "generated_tests": {
+    "file": "tests/test_databricks_lakehouse.py",
+    "functions": 5,
+    "materializes": false,
+    "materialize_skip_reason": "the DAG calls external systems (cloud storage, a warehouse, an HTTP or SQL service, a sensor, a container or a triggered DAG): only the load and shape tests apply; run it side by side with Airflow instead",
+    "needs_shell": false
+   },
+   "import_check": {
+    "module": "defs.databricks_lakehouse",
+    "ok": false,
+    "kind": "missing-library",
+    "error": "ModuleNotFoundError: No module named 'dagster_community_components'"
+   }
+  },
+  "orders_taskgroup_branching": {
+   "status": "converted",
+   "assets": 8,
+   "elided": 0,
+   "schedule": "0 6 * * *",
+   "timezone": "UTC",
+   "triggers": [],
+   "resources": [],
+   "snowflake_resources": [],
+   "provider_connections": {},
+   "registry_connections": {
+    "warehouse_dev__sql": {
+     "kind": "sql_url_resource",
+     "environment": [
+      "WAREHOUSE_DEV_URL"
+     ],
+     "read_by": "registry resource in defs/registry_resources/defs.yaml"
+    }
+   },
+   "shims": [
+    "Variable"
+   ],
+   "notes": [
+    "catchup=True: Airflow runs every interval missed since the start date (2024-01-01); the converted schedule runs from now on. Replay history with a Dagster backfill if you need it",
+    "dynamic task mapping became dynamic outputs inside one graph asset: the whole DAG runs as one Dagster run, mapped tasks are mapped ops and a task after them receives the collected list. Differences from Airflow: retries and pools apply per op; individual tasks cannot be re-run on their own (the asset is the unit), and an empty list skips the mapped step and gives the next step an empty list."
+   ],
+   "caveats": [
+    {
+     "task": "",
+     "kind": "degraded",
+     "reason": "catchup=True: Airflow replays every interval since the start date; this schedule runs from now on (backfill history with Dagster partitions if needed)"
+    },
+    {
+     "task": "load_orders",
+     "kind": "degraded",
+     "reason": "registry resource sql_url_resource: sql_url_resource reads the SQLAlchemy URL from `WAREHOUSE_DEV_URL` (name only; the driver for its dialect must be installed in the code location)"
+    },
+    {
+     "task": "load_orders",
+     "kind": "degraded",
+     "reason": "registry resource sql_url_resource: operator argument(s) `conn_id`, `sql` are set but this resource plan does not read them, so they have no effect in the converted step (check each against the Airflow operator; the idea of a per-argument consumed / ignored table is from Databricks flowx, Apache-2.0)"
+    },
+    {
+     "task": "load_orders",
+     "kind": "degraded",
+     "reason": "registry resource sql_url_resource: service call through the registry resource sql_url_resource (key 'warehouse_dev__sql'); run only against recording fakes or local stand-ins by the converter's tests, check it in a dev or staging workspace (reference/safe-validation.md)"
+    }
+   ],
+   "catalog_keys": [],
+   "local_modules": [],
+   "local_module_files": {},
+   "requirements": [
+    "croniter",
+    "dagster-community-components>=0.10.217",
+    "sqlalchemy"
+   ],
+   "external": [],
+   "keys": [
+    [
+     "orders_taskgroup_branching",
+     "choose_path"
+    ],
+    [
+     "orders_taskgroup_branching",
+     "full_refresh"
+    ],
+    [
+     "orders_taskgroup_branching",
+     "incremental"
+    ],
+    [
+     "orders_taskgroup_branching",
+     "load_orders"
+    ],
+    [
+     "orders_taskgroup_branching",
+     "clean",
+     "extract"
+    ],
+    [
+     "orders_taskgroup_branching",
+     "clean",
+     "add_tax"
+    ],
+    [
+     "orders_taskgroup_branching",
+     "clean",
+     "drop_nulls"
+    ],
+    [
+     "orders_taskgroup_branching",
+     "summarize"
+    ]
+   ],
+   "cosmos": [],
+   "cosmos_steps": [],
+   "cosmos_files": [],
+   "isolated": {},
+   "external_files": [],
+   "cosmos_tasks": {},
+   "cosmos_sinks": {},
+   "uses_context": true,
+   "ti_inputs": {},
+   "run_timeout_s": null,
+   "partitions": null,
+   "mapping": {
+    "kind": "graph",
+    "mapped": []
+   },
+   "max_active_runs": null,
+   "max_active_tasks": null,
+   "pools": {},
+   "task_keys": {
+    "choose_path": "orders_taskgroup_branching/choose_path",
+    "full_refresh": "orders_taskgroup_branching/full_refresh",
+    "incremental": "orders_taskgroup_branching/incremental",
+    "load_orders": "orders_taskgroup_branching/load_orders",
+    "clean.extract": "orders_taskgroup_branching/clean/extract",
+    "clean.add_tax": "orders_taskgroup_branching/clean/add_tax",
+    "clean.drop_nulls": "orders_taskgroup_branching/clean/drop_nulls",
+    "summarize": "orders_taskgroup_branching/summarize"
+   },
+   "loop_members": {},
+   "folded": {},
+   "glue": [],
+   "granularity": {
+    "mode": "product",
+    "decisions": {
+     "choose_path": {
+      "role": "product",
+      "reason": "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
+     },
+     "clean.add_tax": {
+      "role": "product",
+      "reason": "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
+     },
+     "clean.drop_nulls": {
+      "role": "product",
+      "reason": "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
+     },
+     "clean.extract": {
+      "role": "product",
+      "reason": "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
+     },
+     "full_refresh": {
+      "role": "product",
+      "reason": "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
+     },
+     "incremental": {
+      "role": "product",
+      "reason": "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
+     },
+     "load_orders": {
+      "role": "product",
+      "reason": "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
+     },
+     "summarize": {
+      "role": "product",
+      "reason": "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
+     }
+    }
+   },
+   "asset_checks": [],
+   "output": "python",
+   "generated_tests": {
+    "file": "tests/test_orders_taskgroup_branching.py",
+    "functions": 5,
+    "materializes": false,
+    "materialize_skip_reason": "the DAG calls external systems (cloud storage, a warehouse, an HTTP or SQL service, a sensor, a container or a triggered DAG): only the load and shape tests apply; run it side by side with Airflow instead",
+    "needs_shell": false
+   },
+   "import_check": {
+    "module": "defs.orders_taskgroup_branching",
+    "ok": true
+   }
+  },
+  "regional_sales_consumer": {
+   "status": "converted",
+   "assets": 1,
+   "elided": 0,
+   "schedule": null,
+   "timezone": null,
+   "triggers": [
+    "s3://acme-dev-lake/sales/daily"
+   ],
+   "resources": [],
+   "snowflake_resources": [],
+   "provider_connections": {},
+   "registry_connections": {},
+   "shims": [],
+   "notes": [],
+   "caveats": [],
+   "catalog_keys": [],
+   "local_modules": [],
+   "local_module_files": {},
+   "requirements": [],
+   "external": [
+    "s3/acme_dev_lake/sales/daily"
+   ],
+   "keys": [
+    [
+     "regional_sales_consumer",
+     "refresh_dashboard"
+    ]
+   ],
+   "cosmos": [],
+   "cosmos_steps": [],
+   "cosmos_files": [],
+   "isolated": {},
+   "external_files": [],
+   "cosmos_tasks": {},
+   "cosmos_sinks": {},
+   "uses_context": true,
+   "ti_inputs": {},
+   "run_timeout_s": null,
+   "partitions": null,
+   "mapping": null,
+   "max_active_runs": null,
+   "max_active_tasks": null,
+   "pools": {},
+   "task_keys": {
+    "refresh_dashboard": "regional_sales_consumer/refresh_dashboard"
+   },
+   "loop_members": {},
+   "folded": {},
+   "glue": [],
+   "granularity": {
+    "mode": "product",
+    "decisions": {
+     "refresh_dashboard": {
+      "role": "product",
+      "reason": "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
+     }
+    }
+   },
+   "asset_checks": [],
+   "output": "python",
+   "generated_tests": {
+    "file": "tests/test_regional_sales_consumer.py",
+    "functions": 5,
+    "materializes": false,
+    "materialize_skip_reason": "the DAG reads assets that are produced outside this DAG (by another converted DAG, or by nothing: sources.py lists the ones no converted DAG produces); a run of this DAG alone cannot supply them",
+    "needs_shell": true
+   },
+   "import_check": {
+    "module": "defs.regional_sales_consumer",
+    "ok": true
+   }
+  },
+  "regional_sales_producer": {
+   "status": "converted",
+   "assets": 2,
+   "elided": 0,
+   "schedule": "0 0 * * *",
+   "timezone": "UTC",
+   "triggers": [],
+   "resources": [],
+   "snowflake_resources": [],
+   "provider_connections": {},
+   "registry_connections": {},
+   "shims": [],
+   "notes": [
+    "dynamic task mapping became dynamic outputs inside one graph asset: the whole DAG runs as one Dagster run, mapped tasks are mapped ops and a task after them receives the collected list. Differences from Airflow: retries and pools apply per op; individual tasks cannot be re-run on their own (the asset is the unit), and an empty list skips the mapped step and gives the next step an empty list."
+   ],
+   "caveats": [],
+   "catalog_keys": [],
+   "local_modules": [],
+   "local_module_files": {},
+   "requirements": [],
+   "external": [],
+   "keys": [
+    [
+     "s3",
+     "acme_dev_lake",
+     "sales",
+     "daily"
+    ],
+    [
+     "regional_sales_producer",
+     "fetch_region"
+    ]
+   ],
+   "cosmos": [],
+   "cosmos_steps": [],
+   "cosmos_files": [],
+   "isolated": {},
+   "external_files": [],
+   "cosmos_tasks": {},
+   "cosmos_sinks": {},
+   "uses_context": false,
+   "ti_inputs": {},
+   "run_timeout_s": null,
+   "partitions": null,
+   "mapping": {
+    "kind": "graph",
+    "mapped": [
+     "fetch_region"
+    ]
+   },
+   "max_active_runs": null,
+   "max_active_tasks": null,
+   "pools": {
+    "regional_api": null
+   },
+   "task_keys": {
+    "combine": "s3/acme_dev_lake/sales/daily",
+    "fetch_region": "regional_sales_producer/fetch_region"
+   },
+   "loop_members": {},
+   "folded": {},
+   "glue": [],
+   "granularity": {
+    "mode": "product",
+    "decisions": {
+     "combine": {
+      "role": "product",
+      "reason": "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
+     },
+     "fetch_region": {
+      "role": "product",
+      "reason": "product folding is not applied to graph-form, partitioned, asset-triggered, runtime-partitioned or Cosmos DAGs"
+     }
+    }
+   },
+   "asset_checks": [],
+   "output": "python",
+   "generated_tests": {
+    "file": "tests/test_regional_sales_producer.py",
+    "functions": 5,
+    "materializes": true,
+    "materialize_skip_reason": null,
+    "needs_shell": false
+   },
+   "import_check": {
+    "module": "defs.regional_sales_producer",
+    "ok": true
+   }
+  },
+  "sensors_and_legacy": {
+   "status": "deferred",
+   "reason": "needs_execution (not read statically): task legacy: subdag: call to make_subdag(...) -- run `airflow_ir.py --execute` for it, in a sandbox, and merge with static_ir.py --merge-runtime"
+  }
+ },
+ "connections": {
+  "databricks_dev__jobs": {
+   "kind": "databricks_jobs_resource",
+   "environment": [
+    "DATABRICKS_DEV_HOST",
+    "DATABRICKS_DEV_TOKEN"
+   ],
+   "read_by": "registry resource in defs/registry_resources/defs.yaml"
+  },
+  "databricks_dev__sql": {
+   "kind": "databricks_sql_resource",
+   "environment": [
+    "DATABRICKS_DEV_HOST",
+    "DATABRICKS_DEV_HTTP_PATH",
+    "DATABRICKS_DEV_TOKEN"
+   ],
+   "read_by": "registry resource in defs/registry_resources/defs.yaml"
+  },
+  "warehouse_dev__sql": {
+   "kind": "sql_url_resource",
+   "environment": [
+    "WAREHOUSE_DEV_URL"
+   ],
+   "read_by": "registry resource in defs/registry_resources/defs.yaml"
+  }
+ },
+ "generated": {
+  "test_files": 4,
+  "test_functions": 20,
+  "materialize_tests": 1,
+  "materialize_skipped": 3,
+  "asset_checks": 0
+ },
+ "requirements_file": {
+  "path": "converted_requirements.txt",
+  "pinned": [],
+  "unpinned": [
+   "croniter",
+   "databricks-sdk",
+   "databricks-sql-connector",
+   "sqlalchemy"
+  ],
+  "pins_recorded": false
+ },
+ "operators": {
+  "_PythonDecoratedOperator": {
+   "tasks": 6,
+   "mapped_by_converter": true
+  },
+  "EmptyOperator": {
+   "tasks": 2,
+   "mapped_by_converter": true
+  },
+  "DatabricksSubmitRunOperator": {
+   "tasks": 1,
+   "mapped_by_converter": true,
+   "official": "dagster-databricks DatabricksClientResource",
+   "registry": [
+    "databricks_jobs_resource"
+   ],
+   "gap": "databricks_jobs_resource has submit_run_and_wait (a one-off run from a JSON body; a resource, the call stays plain Python in the step); the converter uses it"
+  },
+  "DatabricksRunNowOperator": {
+   "tasks": 1,
+   "mapped_by_converter": true,
+   "official": "dagster-databricks DatabricksClientResource",
+   "registry": [
+    "databricks_jobs_resource"
+   ],
+   "gap": "databricks_jobs_resource is run_now plus wait for an existing job (a resource, the call stays plain Python in the step); the converter uses it"
+  },
+  "DatabricksNotebookOperator": {
+   "tasks": 1,
+   "mapped_by_converter": true
+  },
+  "DatabricksSqlOperator": {
+   "tasks": 1,
+   "mapped_by_converter": true
+  },
+  "BranchPythonOperator": {
+   "tasks": 1,
+   "mapped_by_converter": false
+  },
+  "SQLExecuteQueryOperator": {
+   "tasks": 1,
+   "mapped_by_converter": true,
+   "registry": [
+    "sql_asset",
+    "sql_url_resource"
+   ],
+   "gap": "the converter runs the statements through sql_url_resource (`<CONN>_URL`) inside the step. sql_asset (0.10.216: `resource_key` or `connection_string_env_var` (renamed from `connection_env_var`, which still works, as does `connection_env`), `sql` / `sql_statements` / `sql_file`, `parameters`, `pre_sql`, `commit_per_statement`, retry, pool, `owners`, `asset_tags`) runs them as an asset and can return the last statement's rows (`fetch_last_statement_rows`, `expose_rows_as_output`, capped at 1000 rows); it is not routed to yet, and it has no Airflow `handler` / `output_processor` equivalent"
+  },
+  "BashOperator": {
+   "tasks": 1,
+   "mapped_by_converter": true,
+   "registry": [
+    "shell_command_asset"
+   ],
+   "gap": "no retries, pool, multi-part asset key, automation condition or metadata attributes"
+  }
+ },
+ "needs_execution": [
+  {
+   "file": "sensors_and_legacy.py",
+   "dag_id": null,
+   "reasons": [
+    "a DAG factory is called in a construct the reader does not follow (line 20)"
+   ]
+  },
+  {
+   "file": "sensors_and_legacy.py",
+   "dag_id": null,
+   "reasons": [
+    "DAG factory make_subdag() is not called with literal arguments in this file"
+   ]
+  },
+  {
+   "file": "sensors_and_legacy.py",
+   "dag_id": "sensors_and_legacy",
+   "reasons": [
+    "task legacy: subdag: call to make_subdag(...)"
+   ]
+  }
+ ]
+}

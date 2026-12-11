@@ -297,6 +297,20 @@ def add_args(ap: Any) -> None:
     g.add_argument("--execute", action="store_true", help="REQUIRED to run: this imports and executes the DAG / task code. Without it nothing runs (the default is static extraction, static_ir.py)")
     g.add_argument("--allow-network", action="append", default=[], metavar="HOST", help="let the run reach HOST (repeatable; '*.suffix' allowed). Default: loopback only. Use only for hosts that are NOT production")
     g.add_argument("--sandbox-env", type=Path, metavar="FILE", help="KEY=VALUE lines (AIRFLOW_CONN_*, AIRFLOW_VAR_*, fake credentials) the run may see. The parent environment's credentials are always removed")
+    g.add_argument("--confirm-production", action="append", default=[], metavar="HOST",
+                   help="let --allow-network name this production-looking HOST (repeatable; prod_guard.py classifies hosts). ONLY after the user explicitly approved it in chat")
+
+
+def production_hosts(allow: set[str], confirmed: set[str]) -> list[str]:
+    """The --allow-network hosts that prod_guard.py classifies as production (a production marker in the name, or the policy's production_hosts), minus the confirmed ones.
+    Unknown hosts pass here (this guard's run uses stand-ins and sandbox credentials); real runs against warehouses go through prod_guard's stricter rule (unknown is refused)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    try:
+        import prod_guard as PG                                         # scripts/prod_guard.py
+    except ImportError:                                                 # the guard copied alone into a sandbox: no classification there
+        return []
+    pol = PG.Policy.load(None)
+    return sorted(h for h in allow if h not in confirmed and PG.classify_host(h.lstrip("*."), pol).klass == "production")
 
 
 def refuse_message(tool: str, why: str) -> str:
@@ -314,6 +328,11 @@ def activate(args: Any, tool: str, why: str) -> int | None:
         print(refuse_message(tool, why), file=sys.stderr)
         return 3
     allow = {a.lower() for a in (getattr(args, "allow_network", None) or [])}
+    prod = production_hosts(allow, {c.lower() for c in (getattr(args, "confirm_production", None) or [])})
+    if prod:
+        print(f"{tool}: refused by the safety guard: --allow-network names production host(s) {', '.join(prod)} (scripts/prod_guard.py). Use a dev or staging host, list it under "
+              "nonprod_hosts in migration_safety.json, or, only if the user explicitly approved this exact host in chat, add --confirm-production HOST.", file=sys.stderr)
+        return 4
     try:
         removed = scrub_env()
         loaded: dict[str, str] = {}

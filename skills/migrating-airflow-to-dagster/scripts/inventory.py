@@ -45,7 +45,7 @@ OPERATOR_RULES: list[tuple[str, str, str]] = [
     ("BigQuery", "JUDG", "provider operator: official dagster-gcp or a registry component"),
     ("S3", "JUDG", "provider operator: dagster-aws or a registry component"),
     ("Spark", "JUDG", "provider operator: dagster-spark/databricks or a registry component"),
-    ("Databricks", "JUDG", "provider operator: dagster-databricks"),
+    ("Databricks", "JUDG", "provider operator: registry databricks_jobs_resource / databricks_sql_resource (reference/databricks.md)"),
     ("Email", "JUDG", "notification: alerts or a notification component"),
 ]
 OPERATOR_FALLBACK = ("JUDG", "no mapping row for this operator: record the finding, then search the registry (`dagster-component search --json`) before hand-writing")

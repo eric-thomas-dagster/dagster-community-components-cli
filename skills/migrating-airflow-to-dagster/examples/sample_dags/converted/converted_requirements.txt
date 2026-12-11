@@ -1,0 +1,7 @@
+# NOT pinned: this IR records no package versions (it was extracted with an older airflow_ir.py); re-extract to get pins, or pin by hand
+croniter
+dagster-community-components
+dagster-community-components>=0.10.217
+databricks-sdk
+databricks-sql-connector
+sqlalchemy

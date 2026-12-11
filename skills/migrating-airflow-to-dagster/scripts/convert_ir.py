@@ -139,6 +139,7 @@ class Defer(Exception):
     pass
 
 
+SERVICE_CALLS = os.environ.get("AIRFLOW_MIGRATION_SERVICE_CALLS", "registry")   # --service-calls registry|shims: Python output calls registry resources for service operators that have a plan (default), or the plain-Python shims
 OUTPUT = "python"     # --output python|components: generated Python, or component YAML (registry components) for the DAGs whose every task has a component
 CAVEATS = "raise"    # --caveats off|raise|skip: what to do with a task whose callable or arguments cannot be translated (a marked stub instead of deferring the DAG)
 DATASET_KEYS = "path"     # --dataset-keys path (s3://bucket/a/b -> s3/bucket/a/b) | script-orchestrator (airflow_dataset_bucket_a_b, the script_orchestrator component's naming)
@@ -3097,12 +3098,37 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
 
     prov_conns: dict[str, str] = {}                              # connection id -> kind of the provider operators that use it (listed in the report)
     prov_reqs: set[str] = set()
+    reg_conns: dict[str, dict[str, Any]] = {}                     # registry resource key -> what it reads (names only), for the report
 
     def prov_for(t: dict[str, Any], params: dict[str, str], ctxn: str | None) -> "P.Prov":
-        """The body of a provider operator (see provider_ops.py), with its connection and the packages it needs recorded."""
-        pv = P.handler_for(t).build(t, lambda v: expr(v, params, ctxn))
-        if pv.conn:
-            prov_conns[pv.conn] = pv.kind
+        """The body of a provider operator (see provider_ops.py), with its connection and the packages it needs recorded.
+
+        With `--service-calls registry` (the default) an operator that has a registry resource plan (registry_map.py: Databricks jobs and SQL, HTTP, SQL URL, SMTP, Slack, SSH,
+        Lambda, Spark, ...) calls that registry resource, registered once in defs/registry_resources/defs.yaml, instead of the plain-Python shim: the generated module keeps
+        what the components route cannot carry (pools, callbacks, retries, XCom, SLAs) and the service call is still a registry component. No plan, or a plan refused for these
+        arguments, keeps the shim and the report says why."""
+        ex_ = lambda v: expr(v, params, ctxn)
+        if SERVICE_CALLS == "registry":
+            plan, why = RM.plan_or_reason(t, ex_)
+            if plan is not None and REG_RESOURCES.get(plan.resource_key, (plan.resource_type, plan.attrs)) == (plan.resource_type, plan.attrs):
+                REG_RESOURCES[plan.resource_key] = (plan.resource_type, plan.attrs)
+                rid = RM.RESOURCE_TYPE_IDS[plan.resource_type]
+                prov_reqs.update([RM.DCC_REQUIREMENT, *plan.requirements])
+                reg_conns[plan.resource_key] = {"kind": rid, "environment": list(plan.conn_env), "read_by": "registry resource in defs/registry_resources/defs.yaml"}
+                for c_ in [*plan.caveats, f"service call through the registry resource {rid} (key {plan.resource_key!r}); run only against recording fakes or local stand-ins by the converter's tests, "
+                           "check it in a dev or staging workspace (reference/safe-validation.md)"]:
+                    item = {"task": t["task_id"], "kind": "degraded", "reason": f"registry resource {rid}: {c_}"}
+                    if item not in caveats:
+                        caveats.append(item)
+                body = plan.body if "\n" in plan.body or plan.body.startswith("return ") else "return " + plan.body
+                return P.Prov(body, "registry", plan.resource_key, resource=True, kinds_tag=rid.split("_resource")[0].split("_")[0])
+            if why:
+                item = {"task": t["task_id"], "kind": "degraded", "reason": f"registry resource not used for this task: {why}; the plain-Python shim carries the call"}
+                if item not in caveats:
+                    caveats.append(item)
+        pv = P.handler_for(t).build(t, ex_)
+        if pv.conn and not (prov_conns.get(pv.conn) in P.RESOURCE_KINDS and pv.kind not in P.RESOURCE_KINDS):
+            prov_conns[pv.conn] = pv.kind                          # one connection used by a resource kind (Databricks jobs) and an env kind (Databricks SQL) keeps the resource
         prov_reqs.update(P.REQUIREMENTS.get(pv.kind, []))
         if pv.kind == "sql" and "split=True" in pv.stmt:           # split_statements=True: the step splits the text with sqlparse
             prov_reqs.add("sqlparse")
@@ -4264,7 +4290,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                  "checks": check_list, "loadable_alone": not cosmos_keys, "sql_connections": sorted(c_ for c_, k_ in prov_conns.items() if k_ == "sql")}
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"),
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
-                 "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
+                 "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "registry_connections": dict(sorted(reg_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
                  "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if (not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_)) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
                  "cosmos": cosmos_out, "cosmos_steps": cosmos_steps, "cosmos_files": cosmos_files,
                  "isolated": {k_: {"kind": v_["kind"], "requirements": v_["requirements"], **({"python_env": v_["spec"].get("python_env"), "python": v_["spec"].get("python")} if v_["spec"] and v_["spec"]["kind"] == "external" else {}),
@@ -7412,6 +7438,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="a task whose callable or arguments cannot be translated (it uses the Airflow API, an unrecognised import, a template the runtime does not rebuild) "
                          "becomes a marked stub and the DAG still converts: raise (default) makes the stub fail with an AIRFLOW-CAVEAT message when it runs, "
                          "skip makes it return nothing, off defers the whole DAG with the reason")
+    ap.add_argument("--service-calls", choices=["registry", "shims"], default=os.environ.get("AIRFLOW_MIGRATION_SERVICE_CALLS", "registry"),
+                    help="registry (default): in generated Python, a service-calling operator with a registry resource plan (Databricks jobs and SQL, HTTP, SQL, SMTP, Slack, SSH, Lambda, Spark, ...) "
+                         "calls that registry resource (defs/registry_resources/defs.yaml); shims: the plain-Python shims of provider_ops.py, as before")
     ap.add_argument("--output", choices=["python", "components"], default="python",
                     help="python (default): generated Python for every DAG. components: registry components (a defs.yaml per DAG with one component per task, "
                          "a schedule component, post-processing where needed) for each DAG whose every task has a component form; the others stay Python")
@@ -7435,10 +7464,11 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.provided_tools:
         SH.set_provided_tools([*os.environ.get("AIRFLOW_MIGRATION_PROVIDED_TOOLS", "").split(","), *a.provided_tools.split(",")])
-    global RETURN_ALL, MAP_MODE, AF_MAJOR, DATASET_KEYS, CATCHUP, CAVEATS, OUTPUT, DBT_DIR, GRANULARITY
+    global RETURN_ALL, MAP_MODE, AF_MAJOR, DATASET_KEYS, CATCHUP, CAVEATS, OUTPUT, DBT_DIR, GRANULARITY, SERVICE_CALLS
     GRANULARITY = a.granularity
     DBT_DIR = a.dbt_dir
     OUTPUT = a.output
+    SERVICE_CALLS = a.service_calls
     CAVEATS = a.caveats
     RETURN_ALL = a.return_all
     MAP_MODE = a.mapping
@@ -7554,7 +7584,9 @@ def main(argv: list[str] | None = None) -> int:
                     report["dags"][dag["dag_id"]]["scripts_copied"] = sc_files
             resources |= set(summary["resources"])
             sf_resources |= set(summary["snowflake_resources"])
-            prov_conns.update(summary.get("provider_connections") or {})
+            for c_, k_ in (summary.get("provider_connections") or {}).items():
+                if not (prov_conns.get(c_) in P.RESOURCE_KINDS and k_ not in P.RESOURCE_KINDS):
+                    prov_conns[c_] = k_
             external |= set(summary["external"])
         except Defer as e:
             report["dags"][dag["dag_id"]] = {"status": "deferred", "reason": str(e)}
@@ -7587,6 +7619,9 @@ def main(argv: list[str] | None = None) -> int:
         for kind_, ids_ in (("aws", resources), ("snowflake", sf_resources)):
             for c_ in sorted(ids_):
                 report["connections"][c_] = {"kind": kind_, "environment": CN.env_names(kind_, c_), "read_by": "resource in resources.py"}
+    for v_ in report["dags"].values():               # registry resources used by Python output (--service-calls registry): what each reads, by name only
+        if v_.get("status") == "converted" and v_.get("registry_connections"):
+            report.setdefault("connections", {}).update(v_["registry_connections"])
     if prov_conns:                                   # what each provider connection needs, by name only: no value is ever copied
         report.setdefault("connections", {}).update({c: {"kind": k, "environment": (P.RESOURCE_KINDS[k]["env"](c) if k in P.RESOURCE_KINDS else P.ENV_KINDS[k](c)),
                                                          "read_by": "resource in resources.py" if k in P.RESOURCE_KINDS else "the step, when it runs"}

@@ -1888,7 +1888,14 @@ class FileReader:
         return ("task", tid)
 
     def _call_arg(self, d: DagBuild, a: ast.AST, group: str | None, t: Task, res: Resolver) -> Any:
-        if isinstance(a, ast.Call) and ((dotted(a.func) or "") in d.names and d.names[dotted(a.func) or ""][0] == "taskfn"):
+        chained_taskfn = False
+        if isinstance(a, ast.Call):                              # `combine(fetch.expand(x=...))`, `use(fn.override(task_id=...)(...))`: a chained @task call passed as an argument
+            b_, o_ = self._chain(a)
+            chained_taskfn = bool(o_) and self._is_taskfn(d, b_)
+            if not chained_taskfn and isinstance(a.func, ast.Call):
+                b_, o_ = self._chain(a.func)
+                chained_taskfn = bool(o_) and all(x == "override" for x, _ in o_) and self._is_taskfn(d, b_)
+        if isinstance(a, ast.Call) and (chained_taskfn or ((dotted(a.func) or "") in d.names and d.names[dotted(a.func) or ""][0] == "taskfn")):
             ref = self._create(d, a, group, None)
             t.upstream.add(ref[1])
             return {"xcom_from": ref[1], "key": "return_value"}
@@ -1982,6 +1989,28 @@ def timetable_of(node: Any, major: int) -> dict[str, Any]:
     raise Unresolved("schedule is not a cron string, preset, timedelta or None")
 
 
+CONN_PROVIDER = {"aws": "amazon", "s3": "amazon", "emr": "amazon", "redshift": "amazon", "gcp": "google", "google_cloud": "google", "bigquery": "google", "azure": "microsoft", "wasb": "microsoft",
+                 "mssql": "microsoft", "adls": "microsoft", "spark": "spark", "dbt_cloud": "dbt", "ssh": "ssh", "sftp": "sftp"}
+
+
+def conn_defaults(da: dict[str, Any], gda: dict[str, Any], module: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The `<provider>_conn_id` keys of the DAG's (and task group's) default_args that Airflow would pass to this operator: Airflow's `apply_defaults` hands a default_args key to
+    every operator whose constructor takes it. The static reader does not know constructor signatures, so it applies a key only when the operator comes from the provider package the key
+    names (`databricks_conn_id` -> `airflow.providers.databricks...`, `aws_conn_id` -> `airflow.providers.amazon...`), and never over an argument the task sets itself. A key it cannot place
+    is left out, as before: the converter then uses the operator's default connection id and the report names it."""
+    out: dict[str, Any] = {}
+    if not module.startswith("airflow.providers."):
+        return out
+    provider = module.split(".")[2]
+    for k, v in {**da, **gda}.items():
+        if not isinstance(k, str) or not k.endswith("_conn_id") or k in args or not isinstance(v, str):
+            continue
+        token = k[: -len("_conn_id")]
+        if token == provider or CONN_PROVIDER.get(token) == provider:
+            out[k] = v
+    return out
+
+
 def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
     kw = d.kw
     da = d.default_args
@@ -2033,6 +2062,8 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
                 cb_fns[a] = [rd.callable_info(name)]
             elif name:
                 cb_fns[a] = [{"name": name.split(".")[-1], "module": None}]
+        for k_, v_ in conn_defaults(da, gda, t.module or "", t.args).items():   # Airflow applies a default_args `<provider>_conn_id` to every operator that takes it
+            t.args[k_] = v_
         template_fields = {k: v for k, v in t.args.items() if isinstance(v, (str, list, dict))}
         if t.ttype == "BashOperator" or t.ttype == "_BashDecoratedOperator":
             template_fields = {k: v for k, v in t.args.items() if k in ("bash_command", "env", "cwd")}

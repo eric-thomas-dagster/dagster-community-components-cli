@@ -414,17 +414,87 @@ def _fivetran_build(t: dict[str, Any], ex: Callable[[Any], str]) -> Prov:
     return Prov("return " + call, "fivetran", conn, resource=True, kinds_tag="fivetran")
 
 
+DBX_RUN_NOW_KEYS = ("job_id", "job_name", "notebook_params", "python_params", "jar_params", "spark_submit_params", "python_named_params", "job_parameters", "idempotency_token", "dbt_commands")
+DBX_SUBMIT_TASK_KEYS = ("notebook_task", "spark_jar_task", "spark_python_task", "spark_submit_task", "pipeline_task", "python_wheel_task", "dbt_task", "new_cluster", "existing_cluster_id",
+                        "libraries")
+DBX_SUBMIT_TOP_KEYS = ("tasks", "run_name", "timeout_seconds", "idempotency_token", "access_control_list", "git_source", "email_notifications", "notification_settings",
+                       "webhook_notifications", "health", "queue", "run_as", "budget_policy_id", "environments", "job_clusters")
+
+
+def dbx_body(t: dict[str, Any]) -> dict[str, Any]:
+    """The JSON body Airflow sends for a Databricks operator. Airflow's constructor copies each named argument (`job_id=`, `notebook_task=`, `new_cluster=`, ...) into `json`, the named
+    argument winning over a key of the same name in `json`; a runtime IR already holds the merged `json`, a static IR holds the named arguments separately, so merge them the same way.
+    DatabricksNotebookOperator / DatabricksTaskOperator build a one-task runs/submit body from their own arguments."""
+    a = _a(t)
+    body = dict(a.get("json") or {}) if _plain_dict(a.get("json") or {}) else {}
+    ty = t["type"]
+    if ty == "DatabricksRunNowOperator":
+        for k in DBX_RUN_NOW_KEYS:
+            if not _empty(a.get(k)):
+                body[k] = a[k]
+    elif ty == "DatabricksSubmitRunOperator":
+        task = {k: body.pop(k) for k in list(body) if k in DBX_SUBMIT_TASK_KEYS}
+        for k in DBX_SUBMIT_TASK_KEYS:
+            if not _empty(a.get(k)):
+                task[k] = a[k]
+        for k in DBX_SUBMIT_TOP_KEYS:
+            if not _empty(a.get(k)):
+                body[k] = a[k]
+        if task and not body.get("tasks"):                    # the single-task form; jobs/runs/submit 2.1 takes it as one entry of `tasks`
+            rn = str(body.get("run_name") or t["task_id"])
+            body["tasks"] = [{"task_key": rn if re.fullmatch(r"[\w\-]{1,100}", rn) else re.sub(r"[^\w\-]", "_", t["task_id"])[:100], **task}]
+        elif task:
+            body["_conflict"] = sorted(task)
+        body.setdefault("run_name", t["task_id"])
+    elif ty in ("DatabricksNotebookOperator", "DatabricksTaskOperator"):
+        key = re.sub(r"[^\w\-]", "_", t["task_id"])[:100]
+        if ty == "DatabricksNotebookOperator":
+            nb = {"notebook_path": a.get("notebook_path"), "source": a.get("source") or "WORKSPACE"}
+            if not _empty(a.get("notebook_params")):
+                nb["base_parameters"] = a["notebook_params"]
+            task = {"task_key": key, "notebook_task": nb}
+            if not _empty(a.get("notebook_packages")):
+                task["libraries"] = a["notebook_packages"]
+        else:
+            task = {"task_key": key, **dict(a.get("task_config") or {})}
+        for k in ("new_cluster", "existing_cluster_id"):
+            if not _empty(a.get(k)):
+                task[k] = a[k]
+        if not _empty(a.get("execution_timeout_s")):
+            task["timeout_seconds"] = int(a["execution_timeout_s"])
+        body = {"run_name": t["task_id"], "tasks": [task]}
+    return body
+
+
 def _dbx_check(t: dict[str, Any]) -> tuple[list[str], list[str]]:
     a = _a(t)
-    body = a.get("json") or {}
     stubs = []
-    if not _plain_dict(body):
+    if not _plain_dict(a.get("json") or {}):
         stubs.append("json is not a plain dict")
-    elif t["type"] == "DatabricksRunNowOperator":
+        return stubs, []
+    body = dbx_body(t)
+    ty = t["type"]
+    if ty == "DatabricksRunNowOperator":
         if body.get("job_name") and not body.get("job_id"):
-            stubs.append("job_name needs a lookup of the job id, which is not converted (use job_id)")
-        if not body.get("job_id"):
+            stubs.append("job_name needs a lookup of the job id, which the Python output does not do (use job_id, or --output components: databricks_jobs_resource looks the name up)")
+        elif not body.get("job_id"):
             stubs.append("no job_id")
+    elif ty == "DatabricksSubmitRunOperator":
+        if body.get("_conflict"):
+            stubs.append(f"both `tasks` and single-task fields {body['_conflict']} are set")
+        elif not body.get("tasks"):
+            stubs.append("no task to submit (no notebook_task, spark_*_task, pipeline_task, ... and no tasks)")
+    elif ty == "DatabricksNotebookOperator":
+        if _empty(a.get("notebook_path")):
+            stubs.append("no notebook_path")
+        if not _empty(a.get("job_cluster_key")) or (_empty(a.get("new_cluster")) and _empty(a.get("existing_cluster_id"))):
+            stubs.append("the notebook runs on a job cluster of a DatabricksWorkflowTaskGroup (job_cluster_key, or no cluster of its own): the group is one Databricks job; "
+                         "convert the group as one DatabricksRunNowOperator-style step, or rewrite it with PipesDatabricksClient (reference/databricks.md)")
+    elif ty == "DatabricksTaskOperator":
+        if not _plain_dict(a.get("task_config") or {}) or not a.get("task_config"):
+            stubs.append("task_config is not a plain dict")
+        if not _empty(a.get("job_cluster_key")):
+            stubs.append("job_cluster_key: the task runs on a DatabricksWorkflowTaskGroup job cluster (reference/databricks.md)")
     for k in ("repair_run", "cancel_previous_runs"):
         if a.get(k):
             stubs.append(f"{k}=True is not supported")
@@ -437,7 +507,8 @@ def _dbx_check(t: dict[str, Any]) -> tuple[list[str], list[str]]:
 def _dbx_build(t: dict[str, Any], ex: Callable[[Any], str]) -> Prov:
     a = _a(t)
     conn = a.get("databricks_conn_id") or "databricks_default"
-    body = dict(a.get("json") or {})
+    body = dbx_body(t)
+    body.pop("_conflict", None)
     if t["type"] == "DatabricksRunNowOperator" and "job_id" in body:
         try:
             body["job_id"] = int(body["job_id"])          # Airflow stores the id as given; the API wants a number
@@ -447,6 +518,34 @@ def _dbx_build(t: dict[str, Any], ex: Callable[[Any], str]) -> Prov:
     call = (f"databricks_run(context, getattr(context.resources, {conn!r}), {path!r}, {ex(body)}, wait={bool(a.get('wait_for_termination', True))!r}, "
             f"poll_interval={float(a.get('polling_period_seconds') or 30)!r})")
     return Prov("return " + call, "databricks", conn, resource=True, kinds_tag="databricks")
+
+
+DBX_SQL_REFUSED = ("output_path", "output_format", "csv_params", "client_parameters", "http_headers", "session_configuration")
+
+
+def _dbx_sql_check(t: dict[str, Any]) -> tuple[list[str], list[str]]:
+    a = _a(t)
+    stubs = [f"{k} is set (writing the result to a file is not converted)" if k.startswith("output") else f"{k} is set (not carried)" for k in DBX_SQL_REFUSED if not _empty(a.get(k))]
+    sql = a.get("sql")
+    if not (isinstance(sql, str) or (isinstance(sql, list) and all(isinstance(x, str) for x in sql))):
+        stubs.append("sql is not a string or a list of strings")
+    if not _empty(a.get("parameters")):
+        stubs.append("parameters is set (bind parameters are not converted)")
+    deg = [UNVERIFIED.format(what="Databricks SQL warehouse")]
+    conn = a.get("databricks_conn_id") or "databricks_default"
+    if not _empty(a.get("sql_endpoint_name")):
+        deg.append(f"sql_endpoint_name={a['sql_endpoint_name']!r} is looked up by name in Airflow; the step connects to the warehouse whose HTTP path is in {envname(conn)}_HTTP_PATH (set it to that warehouse's path)")
+    return stubs, deg
+
+
+def _dbx_sql_build(t: dict[str, Any], ex: Callable[[Any], str]) -> Prov:
+    a = _a(t)
+    conn = a.get("databricks_conn_id") or "databricks_default"
+    sql = a.get("sql")
+    stmts = sql if isinstance(sql, list) else [sql]
+    call = (f"databricks_sql({conn!r}, {ex(stmts)}, http_path={ex(a.get('http_path'))}, catalog={ex(a.get('catalog'))}, schema={ex(a.get('schema'))}, "
+            f"return_last={bool(a.get('return_last', True))!r})")
+    return Prov("return " + call, "databricks_sql", conn, kinds_tag="databricks")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -473,7 +572,9 @@ HANDLERS: dict[str, Handler] = {
     "dbt_cloud": Handler({"DbtCloudRunJobOperator"}, _dbt_check, _dbt_build, _tf("job_id", "trigger_reason", "steps_override", "schema_override", "additional_run_config")),
     "airbyte": Handler({"AirbyteTriggerSyncOperator"}, _airbyte_check, _airbyte_build, _tf("connection_id")),
     "fivetran": Handler({"FivetranOperator"}, _fivetran_check, _fivetran_build, _tf("connector_id")),
-    "databricks": Handler({"DatabricksRunNowOperator", "DatabricksSubmitRunOperator"}, _dbx_check, _dbx_build, _tf("json")),
+    "databricks": Handler({"DatabricksRunNowOperator", "DatabricksSubmitRunOperator", "DatabricksNotebookOperator", "DatabricksTaskOperator"}, _dbx_check, _dbx_build,
+                          lambda t: dbx_body(t)),
+    "databricks_sql": Handler({"DatabricksSqlOperator"}, _dbx_sql_check, _dbx_sql_build, _tf("sql")),
 }
 
 
@@ -524,10 +625,12 @@ ENV_KINDS: dict[str, Callable[[str], list[str]]] = {
     "smtp": lambda c: [f"{envname(c)}_HOST", f"{envname(c)}_PORT (default 25)", f"{envname(c)}_USER and {envname(c)}_PASSWORD (optional)",
                        f"{envname(c)}_STARTTLS / {envname(c)}_SSL (1 to enable)", f"{envname(c)}_FROM (default sender)"],
     "slack": lambda c: [f"{envname(c)}_WEBHOOK_URL"],
+    "databricks_sql": lambda c: [f"{envname(c)}_HOST (workspace hostname)", f"{envname(c)}_HTTP_PATH (the SQL warehouse's HTTP path)", f"{envname(c)}_TOKEN"],
 }
 REQUIREMENTS: dict[str, list[str]] = {
     "http": ["requests"], "sql": ["sqlalchemy"], "k8s": ["dagster-k8s"], "smtp": [], "slack": ["requests"],
     "dbt_cloud": ["dagster-dbt"], "airbyte": ["dagster-airbyte"], "fivetran": ["dagster-fivetran"], "databricks": ["dagster-databricks"],
+    "databricks_sql": ["databricks-sql-connector"],
 }
 
 
@@ -869,6 +972,24 @@ def databricks_run(context, resource, path, body, wait=True, poll_interval=30.0)
     if wait:
         client.wait_for_run_to_complete(logger=context.log, databricks_run_id=run_id, poll_interval_sec=poll_interval, max_wait_time_sec=604800, verbose_logs=True)
     return run_id
+
+def databricks_sql(conn_id, statements, http_path=None, catalog=None, schema=None, return_last=True):
+    """DatabricksSqlOperator: run the statements on a SQL warehouse with databricks-sql-connector (the connection is `<CONN>_HOST`, `<CONN>_HTTP_PATH` and `<CONN>_TOKEN`, names only);
+    the value is the last statement's rows (Airflow's default handler), or every statement's rows with return_last=False."""
+    from databricks import sql as _dbsql
+    e = _envname(conn_id)
+    kwargs = {"server_hostname": _need_env(e + "_HOST", conn_id).replace("https://", "").rstrip("/"),
+              "http_path": http_path or _need_env(e + "_HTTP_PATH", conn_id), "access_token": _need_env(e + "_TOKEN", conn_id)}
+    if catalog:
+        kwargs["catalog"] = catalog
+    if schema:
+        kwargs["schema"] = schema
+    results = []
+    with _dbsql.connect(**kwargs) as conn, conn.cursor() as cur:
+        for stmt in statements:
+            cur.execute(stmt)
+            results.append([tuple(r) for r in cur.fetchall()] if cur.description else None)
+    return results[-1] if return_last else results
 '''
 
 

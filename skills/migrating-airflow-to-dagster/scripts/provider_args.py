@@ -119,10 +119,11 @@ def _analyse(fn: Any) -> tuple[set[str], set[str], bool]:
 def _shim_fields(h: Any) -> set[str]:
     P._TRACK = set()
     try:
-        try:
-            h.fields({"type": next(iter(h.types)), "args": {}, "template_fields": {}})
-        except Exception:                                            # noqa: BLE001
-            pass
+        for ty in sorted(h.types):                                   # every type of the handler, in a fixed order: a handler whose types read different fields (Databricks) stays deterministic
+            try:
+                h.fields({"type": ty, "task_id": "t", "args": {}, "template_fields": {}})
+            except Exception:                                        # noqa: BLE001
+                pass
         return set(P._TRACK)
     finally:
         P._TRACK = None
