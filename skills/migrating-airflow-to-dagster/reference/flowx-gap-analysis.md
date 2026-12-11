@@ -43,7 +43,7 @@ flowx converts every Airflow DAG to Databricks Lakeflow Jobs, whatever the DAG r
 | SQL operators (`SQLExecuteQueryOperator`, Postgres, MySQL, ...), `.sql` files | `sql_task` with Jinja as parameters | `sql_url_resource` with the template rendered as Airflow renders it (**fixed**: the registry path sent `{{ ds }}` unrendered) |
 | `HiveOperator`, `.hql` files | `sql_task` | **new**: HiveServer2 through PyHive on `sql_url_resource`; Hive CLI settings and `${hiveconf:}` are refused with the reason |
 | `SparkSubmitOperator` | Spark task | `spark_submit_resource` |
-| Dataproc (create, submit, delete, batches) | routed by payload key; the cluster lifecycle is absorbed into Jobs compute | **new in generated Python**: `dataproc_resource` calls with the teardown kept (`all_done`); folded into one step with `--output components` |
+| Dataproc (create, submit, delete, batches) | routed by payload key; the cluster lifecycle is absorbed into Jobs compute | **new in generated Python**: `dataproc_resource` calls; the create -> job -> delete lifecycle is folded into the job step in both outputs (create first, delete in a `finally`, so a failed job still removes the cluster, as Airflow's `all_done` teardown does) where the removal gate allows |
 | EMR, Athena, Redshift Data, BigQuery DDL, Pub/Sub, GCS and S3 buckets | placeholders (not in its table) | **new in generated Python**: their registry resources (they converted only with `--output components` before) |
 | Teradata / BTEQ | gap carrying the script | plain SQL and BTEQ dot-commands on `sql_url_resource`; blocking constructs named |
 | File sensors (S3, GCS, local) | `file_arrival` trigger when the sensor gates the whole DAG, else polling | **trigger sensor** when the sensors are the roots of a scheduled DAG, else a polling step (**fixed**: the legacy `google_cloud_conn_id` was ignored and `google_cloud_default` polled) |
@@ -79,7 +79,7 @@ flowx was not run on the same corpus: installing it in this environment was not 
 ## Open gaps (follow-ups)
 
 1. Sensors after other tasks (the DAG would become two runs), and sensors that wait on an upstream asset as `AutomationCondition`s. Root sensors, scheduled or not, are done.
-2. `catchup=True` DAGs converted to partitioned assets with a backfill plan by default.
+2. `catchup=True` as partitions is done as an opt-in (`--catchup partitions`: cron-aligned partitions from `start_date`, a backfill plan in the report); still open: partitioned DAGs with mapped, branching or sensor steps, and making it the default.
 3. `--output components` still keeps a whole DAG as Python when one task has no component form (a pool, a callback, a trigger rule, an XCom input, `depends_on_past`, a virtualenv). The report now says why per DAG (`output_reason`), and the run context, `max_active_runs` and `dagrun_timeout` no longer block (0 of 10 to 3 of 10 on `examples/general_dags/`). Next: such a task as a Python step beside the components of the others.
-4. `DatabricksWorkflowTaskGroup` as one job (bundle) or Pipes calls on a shared cluster, instead of a stub.
+4. `DatabricksWorkflowTaskGroup` is done: one step that submits the group as one multi-task Databricks run (`reference/databricks.md`); still open: shared job clusters (a job created from a bundle and run with `run_now_and_wait`).
 5. Switch the Databricks SQL plan to `databricks_sql_resource.execute()`, and RunNow to the new fields, once a dagster-community-components PyPI release includes e7ef1e9; then raise `VERIFIED_IN` in `registry_map.py`.

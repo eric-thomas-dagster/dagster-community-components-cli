@@ -38,6 +38,7 @@ import ast
 import builtins
 import json
 import os
+import copy
 import re
 import shutil
 import sys
@@ -145,7 +146,7 @@ SERVICE_CALLS = os.environ.get("AIRFLOW_MIGRATION_SERVICE_CALLS", "registry")   
 OUTPUT = "python"     # --output python|components: generated Python, or component YAML (registry components) for the DAGs whose every task has a component
 CAVEATS = "raise"    # --caveats off|raise|skip: what to do with a task whose callable or arguments cannot be translated (a marked stub instead of deferring the DAG)
 DATASET_KEYS = "path"     # --dataset-keys path (s3://bucket/a/b -> s3/bucket/a/b) | script-orchestrator (airflow_dataset_bucket_a_b, the script_orchestrator component's naming)
-CATCHUP = "defer"      # --catchup defer | ignore: what to do with catchup=True (Airflow runs every missed interval since start_date)
+CATCHUP = "defer"      # --catchup defer | ignore | partitions: what to do with catchup=True (Airflow runs every missed interval since start_date)
 ALL_DAG_IDS: set[str] = set()
 TASK_TYPES: dict[tuple[str, str], str] = {}
 PARTITION_START = "2025-01-01"   # --partition-start: where partitioned assets begin (Airflow's partitions have no start; Dagster needs one)
@@ -1470,11 +1471,17 @@ def partitions_code(info: dict[str, Any]) -> str:
     if info.get("static"):
         return f"dg.StaticPartitionsDefinition({list(info['static'])!r})"
     tz, start, g = info["tz"], info["start"], info["grain"]
+    if g == "cron":                                      # any other cron (every 2 hours, every 6 hours, ...): a window per cron interval
+        return f"dg.TimeWindowPartitionsDefinition(cron_schedule={info['cron']!r}, start={start!r}, timezone={tz!r}, fmt='%Y-%m-%d-%H:%M', end_offset={info.get('end_offset', 1)})"
     if g == "hourly" and len(start) == 10:
         start += "-00:00"                                # Dagster's hourly partitions take a start in the hourly key format
     cls = {"hourly": "HourlyPartitionsDefinition", "daily": "DailyPartitionsDefinition", "weekly": "WeeklyPartitionsDefinition", "monthly": "MonthlyPartitionsDefinition"}[g]
     extra = f", day_offset={info['offset']}" if g in ("weekly", "monthly") else ""
-    return f"dg.{cls}(start_date={start!r}, timezone={tz!r}{extra}, end_offset=1)"
+    if info.get("minute_offset"):
+        extra += f", minute_offset={info['minute_offset']}"
+    if info.get("hour_offset") and g != "hourly":
+        extra += f", hour_offset={info['hour_offset']}"
+    return f"dg.{cls}(start_date={start!r}, timezone={tz!r}{extra}, end_offset={info.get('end_offset', 1)})"
 
 
 def mapper_kind(m: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
@@ -2076,6 +2083,146 @@ def collapse_for_components(dag: dict[str, Any], note: str, produced: dict[str, 
     return out
 
 
+WF_NOTES: dict[str, list[dict[str, Any]]] = {}     # dag id -> caveats about DatabricksWorkflowTaskGroups (folded into one Databricks run, or kept as stubs and why)
+WF_TASK_TYPES = ("DatabricksNotebookOperator", "DatabricksTaskOperator")
+
+
+def fold_databricks_workflows(dag: dict[str, Any]) -> dict[str, Any]:
+    """Each DatabricksWorkflowTaskGroup (static_ir.py records it in `databricks_workflows`) becomes ONE step that submits the group as one multi-task Databricks run
+    (a synthetic DatabricksSubmitRunOperator: runs/submit with a `tasks` entry per group task, `depends_on` from the edges inside the group, each task's job cluster
+    inlined as its `new_cluster`). Airflow runs the group as one Databricks job, so the job is the unit either way. A group this cannot express stays as it was
+    (its tasks stubs) and WF_NOTES says why."""
+    wfs = dag.get("databricks_workflows") or {}
+    notes: list[dict[str, Any]] = []
+    if not wfs:
+        WF_NOTES[dag["dag_id"]] = notes
+        return dag
+    dag = copy.deepcopy(dag)
+    by_id = {t["task_id"]: t for t in dag["tasks"]}
+    for gid, wf in wfs.items():
+        members = [m for m in wf.get("tasks") or [] if m in by_id]
+        first = members[0] if members else gid
+
+        def keep(why: str) -> None:
+            notes.append({"task": first, "kind": "degraded", "reason": f"DatabricksWorkflowTaskGroup `{gid}` not converted to one Databricks run: {why}; its tasks stay as stubs (reference/databricks.md)"})
+        if not members:
+            keep("the group has no tasks the reader saw")
+            continue
+        if wf.get("_unresolved"):
+            keep(f"group arguments {wf['_unresolved']} are not literals")
+            continue
+        odd = [m for m in members if by_id[m]["type"] not in WF_TASK_TYPES]
+        if odd:
+            keep(f"tasks {odd} are not DatabricksNotebookOperator / DatabricksTaskOperator")
+            continue
+        unsupported = sorted(k for k in ("jar_params", "python_params", "spark_submit_params") if wf.get(k))
+        if unsupported:
+            keep(f"{unsupported} are run-now parameters of the job Airflow creates; a submitted run has no job-level parameters")
+            continue
+        extra = dict(wf.get("extra_job_params") or {})
+        bad = sorted(set(extra) - set(RM.SUBMIT_TOP_KEYS) - {"tasks", "run_name"})
+        if bad:
+            keep(f"extra_job_params {bad} are not arguments of a submitted run")
+            continue
+        clusters = {c.get("job_cluster_key"): c.get("new_cluster") for c in wf.get("job_clusters") or [] if isinstance(c, dict)}
+        entries: list[dict[str, Any]] = []
+        why = ""
+        conns = {str(by_id[m]["args"].get("databricks_conn_id") or wf.get("databricks_conn_id") or "databricks_default") for m in members}
+        for m in members:
+            t, a = by_id[m], by_id[m]["args"]
+            key = re.sub(r"[^\w\-]", "_", m)[:100]
+            if t["type"] == "DatabricksNotebookOperator":
+                nb = {"notebook_path": a.get("notebook_path"), "source": a.get("source") or "WORKSPACE"}
+                params = {**dict(wf.get("notebook_params") or {}), **dict(a.get("notebook_params") or {})}
+                if params:
+                    nb["base_parameters"] = params
+                entry: dict[str, Any] = {"task_key": key, "notebook_task": nb}
+                libs = [*(wf.get("notebook_packages") or []), *(a.get("notebook_packages") or [])]
+                if libs:
+                    entry["libraries"] = libs
+            else:
+                if not isinstance(a.get("task_config"), dict) or not a.get("task_config"):
+                    why = f"`{m}` has no literal task_config"
+                    break
+                entry = {"task_key": key, **dict(a["task_config"])}
+            if a.get("job_cluster_key"):
+                if clusters.get(a["job_cluster_key"]) is None:
+                    why = f"`{m}` uses job cluster {a['job_cluster_key']!r}, which job_clusters does not define"
+                    break
+                entry["new_cluster"] = clusters[a["job_cluster_key"]]
+            elif a.get("existing_cluster_id"):
+                entry["existing_cluster_id"] = a["existing_cluster_id"]
+            elif a.get("new_cluster"):
+                entry["new_cluster"] = a["new_cluster"]
+            elif "sql_task" not in entry and "pipeline_task" not in entry:
+                why = f"`{m}` has no cluster (no job_cluster_key, existing_cluster_id or new_cluster)"
+                break
+            deps = [re.sub(r"[^\w\-]", "_", u)[:100] for u in by_id[m]["upstream"] if u in members]
+            if deps:
+                entry["depends_on"] = [{"task_key": d_} for d_ in deps]
+            if by_id[m].get("execution_timeout_s"):
+                entry["timeout_seconds"] = int(by_id[m]["execution_timeout_s"])
+            entries.append(entry)
+        if why:
+            keep(why)
+            continue
+        if len(conns) > 1:
+            keep(f"the tasks use several Databricks connections {sorted(conns)}")
+            continue
+        body = {"run_name": f"{dag['dag_id']}.{gid}", **extra, "tasks": entries}
+        ms = set(members)
+        ups = sorted({u for m in members for u in by_id[m]["upstream"] if u not in ms})
+        downs = sorted({d_ for m in members for d_ in by_id[m]["downstream"] if d_ not in ms})
+        base = by_id[members[0]]
+        step = {**copy.deepcopy(base), "task_id": gid, "type": "DatabricksSubmitRunOperator", "module": "airflow.providers.databricks.operators.databricks", "group": None,
+                "upstream": ups, "downstream": downs, "args": {"json": body, "databricks_conn_id": conns.pop()}, "template_fields": {"json": body},
+                "callable": None, "operator_class": None, "outlets": sorted({o for m in members for o in by_id[m].get("outlets") or []}),
+                "execution_timeout_s": None, "retries": max(int(by_id[m].get("retries") or 0) for m in members)}
+        for k_ in ("template_files", "template_missing", "callable", "op_args", "op_kwargs"):
+            step.pop(k_, None)
+        new_tasks = []
+        for t in dag["tasks"]:
+            if t["task_id"] in ms:
+                if t["task_id"] == members[0]:
+                    new_tasks.append(step)
+                continue
+            t["upstream"] = sorted({gid if u in ms else u for u in t["upstream"]})
+            t["downstream"] = sorted({gid if d_ in ms else d_ for d_ in t["downstream"]})
+            new_tasks.append(t)
+        dag["tasks"] = new_tasks
+        by_id = {t["task_id"]: t for t in dag["tasks"]}
+        cav = [f"DatabricksWorkflowTaskGroup `{gid}` ({', '.join(f'`{m}`' for m in members)}) is one step that submits the group as one Databricks run "
+               f"({len(entries)} tasks, depends_on from the edges inside the group): the tasks are not separate Dagster steps; a failed task fails the step, and a step retry resubmits the whole run (Airflow repairs the failed task)"]
+        if clusters:
+            cav.append("each task's job cluster is inlined as its own new_cluster (a submitted run has no shared job_clusters): tasks that shared a cluster in Airflow start their own, which costs more cluster start-up")
+        if wf.get("max_concurrent_runs"):
+            cav.append(f"max_concurrent_runs={wf['max_concurrent_runs']} limited the Databricks job; a submitted run has no job, so it does not carry")
+        notes += [{"task": gid, "kind": "degraded", "reason": c_} for c_ in cav]
+    dag.pop("databricks_workflows", None)
+    WF_NOTES[dag["dag_id"]] = notes
+    return dag
+
+
+def collapse_for_python(dag: dict[str, Any], note: str, produced: dict[str, str]) -> dict[str, Any]:
+    """Python output with registry service calls: the DAG with its Dataproc cluster lifecycles folded into the job steps where the removal gate allows it and the folded DAG
+    converts with every fold on a registry Dataproc step (a trial conversion); else the DAG as it is. Notes go to COLLAPSE_NOTES, as for the components route."""
+    new, col, kept = EL.collapse_dataproc(dag)
+    notes = [{"task": r["tasks"][0], "kind": "degraded", "reason": f"Dataproc cluster `{r['cluster']}`: create/delete tasks kept as separate steps, not collapsed into the job step: {r['reason']}"} for r in kept]
+    out = dag
+    if col:
+        try:
+            code_ = convert_dag(new, note, dict(produced))[0]
+            ok = code_.count(".ensure_cluster(") >= len(col)
+        except Exception:                                          # noqa: BLE001 (a trial: any failure means the DAG is not collapsed)
+            ok = False
+        if ok:
+            out = new
+        else:
+            notes += [{"task": r["tasks"][0], "kind": "degraded", "reason": f"Dataproc cluster `{r['cluster']}`: the removal gate allowed folding the lifecycle into the job steps, but the job step is not a registry Dataproc call here; kept as separate steps"} for r in col]
+    COLLAPSE_NOTES[dag["dag_id"]] = notes
+    return out
+
+
 def dp_fold_body(t: dict[str, Any], stmt: str, ex_) -> tuple[str, list[str]] | None:
     """The job step's statement with the cluster lifecycle folded in: ensure_cluster before it and delete_cluster in a `finally` after it. None: a plan for the create or delete is missing."""
     fold = t.get("_dp_fold") or {}
@@ -2091,7 +2238,8 @@ def dp_fold_body(t: dict[str, Any], stmt: str, ex_) -> tuple[str, list[str]] | N
         if post is None:
             return None
         cav += post.caveats
-    out = (pre.body + "\n" if pre else "") + (f"try:\n    {stmt}\nfinally:\n    {post.body}" if post else stmt)
+    ind = lambda x: "\n".join("    " + ln for ln in x.split("\n"))            # every line of a multi-line statement goes inside the try / finally
+    out = (pre.body + "\n" if pre else "") + (f"try:\n{ind(stmt)}\nfinally:\n{ind(post.body)}" if post else stmt)
     cav += [f"Dataproc lifecycle collapsed: {x}" for x in fold.get("flags") or []]
     return out, cav
 
@@ -2774,10 +2922,34 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     max_failed = int(ds.get("max_consecutive_failed_dag_runs") or 0)          # enforced by the schedule where it is a plain cron one (see the emission below); otherwise a stated gap
     if ds.get("render_template_as_native_obj"):
         soften("render_template_as_native_obj (templates render to strings here, not to Python objects)")
-    if dag.get("catchup") and tt["kind"] in ("cron_trigger", "cron_data_interval", "interval"):
-        if CATCHUP == "ignore" or CAVEATS != "off":
+    catchup_grain = None
+    if dag.get("catchup") and CATCHUP == "partitions" and tt["kind"] in ("cron_trigger", "cron_data_interval") and not ppart and dag.get("start_date"):
+        catchup_grain = cron_grain(tt.get("cron") or "")
+        if catchup_grain is None:
+            try:                                             # any cron Dagster can window: TimeWindowPartitionsDefinition(cron_schedule=...)
+                from dagster import TimeWindowPartitionsDefinition as _TW
+                _TW(cron_schedule=tt["cron"], start=str(dag["start_date"])[:10] + "-00:00", fmt="%Y-%m-%d-%H:%M", timezone=tz_name(tt["timezone"]))
+                catchup_grain = {"grain": "cron"}
+            except Exception:                                # noqa: BLE001  not a cron Dagster windows (or dagster not installed here): keep the caveat
+                catchup_grain = None
+    if catchup_grain and catchup_grain["grain"] == "cron":
+        sem_c = "data_interval" if tt["kind"] == "cron_data_interval" else "trigger"
+        ppart = {"role": "producer", "catchup": sem_c,
+                 "info": {"grain": "cron", "tz": tz_name(tt["timezone"]), "start": str(dag["start_date"])[:10] + "-" + (str(dag["start_date"])[11:16] if len(str(dag["start_date"])) >= 16 else "00:00"),
+                          "cron": tt["cron"], "end_offset": 0 if sem_c == "data_interval" else 1}}
+    elif catchup_grain:
+        f_ = tt["cron"].split()
+        sem_c = "data_interval" if tt["kind"] == "cron_data_interval" else "trigger"
+        start_c = str(dag["start_date"])[:16].replace("T", "-").replace(":", ":") if catchup_grain["grain"] == "hourly" else str(dag["start_date"])[:10]
+        if catchup_grain["grain"] == "hourly":
+            start_c = str(dag["start_date"])[:10] + "-" + str(dag["start_date"])[11:13] + ":00" if len(str(dag["start_date"])) >= 13 else str(dag["start_date"])[:10] + "-00:00"
+        ppart = {"role": "producer", "catchup": sem_c,
+                 "info": {**catchup_grain, "tz": tz_name(tt["timezone"]), "start": start_c, "cron": tt["cron"], "minute_offset": int(f_[0]),
+                          "hour_offset": int(f_[1]) if f_[1].isdigit() else 0, "end_offset": 0 if sem_c == "data_interval" else 1}}
+    elif dag.get("catchup") and tt["kind"] in ("cron_trigger", "cron_data_interval", "interval"):
+        if CATCHUP in ("ignore", "partitions") or CAVEATS != "off":
             if CATCHUP != "ignore":
-                caveats.append({"task": "", "kind": "degraded", "reason": "catchup=True: Airflow replays every interval since the start date; this schedule runs from now on (backfill history with Dagster partitions if needed)"})
+                caveats.append({"task": "", "kind": "degraded", "reason": ("catchup=True with a schedule --catchup partitions cannot window as partitions: " if CATCHUP == "partitions" else "") + "catchup=True: Airflow replays every interval since the start date; this schedule runs from now on (backfill history with Dagster partitions if needed)"})
             catchup_note = (f"catchup=True: Airflow runs every interval missed since the start date ({(dag.get('start_date') or 'none')[:10]}); the converted schedule "
                             "runs from now on. Replay history with a Dagster backfill if you need it")
         else:
@@ -2888,6 +3060,12 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     pplan = mplan if mplan and mplan["mode"] == "partitions" else None
     gplan = mplan if mplan and mplan["mode"] == "graph" else None
     part_var = f"{safe(dag_id)}_partitions"
+    if ppart and ppart.get("catchup") and (mplan or any(t["type"] in BRANCH | SHORT | SENSORS | TRIGGER for t in tasks.values())):
+        ppart = None                                     # --catchup partitions never makes a DAG worse than the default: these shapes keep the plain schedule and the catchup caveat
+        caveats.append({"task": "", "kind": "degraded", "reason": "catchup=True: --catchup partitions was not applied (a partitioned DAG with mapped, branching, sensor or trigger steps is not converted yet); "
+                        "Airflow replays every interval since the start date; this schedule runs from now on (backfill history with Dagster partitions if needed)"})
+        catchup_note = (f"catchup=True: Airflow runs every interval missed since the start date ({(dag.get('start_date') or 'none')[:10]}); the converted schedule "
+                        "runs from now on. Replay history with a Dagster backfill if you need it")
     if ppart and (mplan or any(t["type"] in BRANCH | SHORT | SENSORS | TRIGGER for t in tasks.values())):
         raise Defer("a partitioned DAG with mapped, branching, sensor or trigger steps (not converted yet)")
     has_cosmos = bool(cosmos_clusters) or any(t["type"] in COSMOS_STEP for t in tasks.values())
@@ -3210,6 +3388,16 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     if item not in caveats:
                         caveats.append(item)
                 body = plan.body if "\n" in plan.body or plan.body.startswith("return ") else "return " + plan.body
+                if t.get("_dp_fold"):                                     # a Dataproc lifecycle folded into this job step (collapse_for_python): create before it, delete in a finally after it
+                    folded_ = dp_fold_body(t, body, ex_)
+                    if folded_ is None:
+                        raise Defer("a folded Dataproc lifecycle whose create or delete has no registry plan")
+                    body = folded_[0]
+                    for c_ in [*dict.fromkeys(folded_[1]), "Dataproc cluster lifecycle collapsed into this step: the cluster is created before the job and deleted in a `finally` after it; the create/delete tasks "
+                               + ", ".join(f"`{x['task_id']}`" for x in (t["_dp_fold"].get(k) for k in ("create", "delete")) if x) + " are not separate assets"]:
+                        item = {"task": t["task_id"], "kind": "degraded", "reason": c_}
+                        if item not in caveats:
+                            caveats.append(item)
                 return P.Prov(body, "registry", plan.resource_key, resource=True, kinds_tag=rid.split("_resource")[0].split("_")[0], check=plan.check)
             if why:
                 item = {"task": t["task_id"], "kind": "degraded", "reason": f"registry resource not used for this task: {why}; the plain-Python shim carries the call"}
@@ -4180,6 +4368,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         elif ppart["info"].get("dynamic"):
             notes.append(f"the assets are partitioned by the dynamic partition set {ppart['info']['dynamic']!r}, whose keys the upstream producer registers while it runs; "
                          "the assets update for each key the upstream records (Airflow's identity partition mapping)")
+        elif ppart.get("catchup"):
+          notes.append(f"catchup=True as partitions: the assets are {ppart['info']['grain']} partitions from the DAG's start_date {ppart['info']['start']}, aligned to the cron "
+                       f"{ppart['info']['cron']!r} (timezone {ppart['info']['tz']}), so ds / data_interval_start / data_interval_end of a partition are Airflow's for that run. "
+                       "Each tick runs its own partition; replay the history Airflow would catch up on as a backfill of the earlier partitions (report.json `backfill`)")
         else:
           notes.append(f"the assets are {ppart['info']['grain']} partitions starting {ppart['info']['start']} (set with --partition-start; Airflow's partitions have no start date). "
                      "Partition keys are Dagster's own format for the grain, not the key_format of the Airflow timetable"
@@ -4350,6 +4542,15 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         args_s = ", ".join(f"{k}={v[k]!r}" for k in ("mode", "window_type", "upstream_key_format", "downstream_key_format", "wait_policy", "minimum_count", "max_downstream_keys", "direction") if k in v)
         out += (f"\n{safe(dag_id)}_window_sensor = PartitionWindowSensorComponent(sensor_name={safe(dag_id) + '_window'!r}, upstream_asset_key={up_key!r}, "
                 f"job_name={safe(dag_id)!r}, {args_s}, default_status='running').build_defs(None).sensors[0]\n")
+    elif ppart and ppart["role"] == "producer" and ppart.get("catchup"):
+        back_ = ("the interval that ended at the tick (Airflow 2's data interval: the tick's logical date is the previous tick)" if ppart["catchup"] == "data_interval"
+                 else "the window that starts at the tick (Airflow 3's trigger timetable)")
+        out += (f"\n\n@dg.schedule(name={safe(dag_id) + '_schedule'!r}, job={safe(dag_id)}_job, cron_schedule={ppart['info']['cron']!r}, "
+                f"execution_timezone={ppart['info']['tz']!r})\n"
+                f"def {safe(dag_id)}_schedule(context):\n"
+                f"    \"\"\"catchup=True as partitions: each tick runs {back_}; history is a backfill of the partitions before the first tick.\"\"\"\n"
+                f"    ts = context.scheduled_execution_time.timestamp(){' - 1' if ppart['catchup'] == 'data_interval' else ''}\n"
+                f"    return dg.RunRequest(run_key=context.scheduled_execution_time.isoformat(), partition_key={part_var}.get_partition_key_for_timestamp(ts))\n")
     elif ppart and ppart["role"] == "producer":
         out += (f"\n\n@dg.schedule(name={safe(dag_id) + '_schedule'!r}, job={safe(dag_id)}_job, cron_schedule={ppart['info']['cron']!r}, "
                 f"execution_timezone={ppart['info']['tz']!r})\n"
@@ -4420,7 +4621,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                  "external_files": iso_files,
                  "cosmos_tasks": {m: ["/".join(k) for k in c["keys"]] for c in cosmos_clusters for m in c["members"]},
                  "cosmos_sinks": {m: ["/".join(k) for k in c["sink_keys"]] for c in cosmos_clusters for m in c["members"]},
-                 "uses_context": uses_ctx, "ti_inputs": {k_: sorted(v_) for k_, v_ in ti_inputs.items() if v_}, "run_timeout_s": run_timeout, "partitions": (({"role": ppart["role"], **ppart["info"]}) if ppart else None), "mapping": ({"kind": pplan["kind"], "mapped": sorted(pplan["args"]), "producer": pplan.get("producer")} if pplan else
+                 "uses_context": uses_ctx, "ti_inputs": {k_: sorted(v_) for k_, v_ in ti_inputs.items() if v_}, "run_timeout_s": run_timeout, "partitions": (({"role": ppart["role"], **ppart["info"]}) if ppart else None),
+                 "backfill": ({"job": safe(dag_id), "partitions": f"{ppart['info']['grain']} from {ppart['info']['start']} ({ppart['info']['tz']})",
+                               "how": f"Dagster UI: Jobs > {safe(dag_id)} > Partitions > select the range > Launch backfill; or `dagster job backfill -j {safe(dag_id)} --from <first key> --to <last key>`. "
+                                      "max_active_runs limits how many backfill runs run at once only once concurrency_limits.yaml is applied"} if ppart and ppart.get("catchup") else None), "mapping": ({"kind": pplan["kind"], "mapped": sorted(pplan["args"]), "producer": pplan.get("producer")} if pplan else
                              ({"kind": "graph", "mapped": sorted(gplan["mapped"])} if gplan else None)), "max_active_runs": max_runs, "max_active_tasks": max_tasks, "pools": pool_limits,
                  "task_keys": {**{t["task_id"]: "/".join(keyparts[t["task_id"]]) for t in real}, **{f: "/".join(keyparts[c]) for f, c in fold_into.items()}, **loop_members_report(dag, keyparts, fold_into)},
                  "loop_members": loop_members_report(dag, keyparts, fold_into),
@@ -7692,9 +7896,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dataset-keys", choices=["path", "script-orchestrator"], default="path",
                     help="how Airflow Dataset/Asset names become Dagster asset keys: path parts (s3/bucket/a/b), or the flat airflow_dataset_<name> keys "
                          "the script_orchestrator component uses, so both tools produce the same lineage")
-    ap.add_argument("--catchup", choices=["defer", "ignore"], default="defer",
+    ap.add_argument("--catchup", choices=["defer", "ignore", "partitions"], default="defer",
                     help="catchup=True runs every interval missed since start_date (it is the default in Airflow 2 when the DAG does not say): defer the DAG (default), "
-                         "or convert it and say in the report that history is not replayed")
+                         "convert it and say in the report that history is not replayed (ignore), or make its assets time partitions from start_date, aligned to the cron, "
+                         "with a backfill plan for the history (partitions; hourly, daily, weekly and monthly crons)")
     ap.add_argument("--caveats", choices=["off", "raise", "skip"], default="raise",
                     help="a task whose callable or arguments cannot be translated (it uses the Airflow API, an unrecognised import, a template the runtime does not rebuild) "
                          "becomes a marked stub and the DAG still converts: raise (default) makes the stub fail with an AIRFLOW-CAVEAT message when it runs, "
@@ -7791,8 +7996,13 @@ def main(argv: list[str] | None = None) -> int:
     for dag in ir["dags"]:
         name = safe(dag["dag_id"])
         try:
+            dag = fold_databricks_workflows(dag)
             if OUTPUT == "components":
                 dag = collapse_for_components(dag, note, produced)
+            elif SERVICE_CALLS == "registry":
+                dag = collapse_for_python(dag, note, produced)
+            if WF_NOTES.get(dag["dag_id"]):                 # said in the report with the lifecycle notes (both routes read COLLAPSE_NOTES)
+                COLLAPSE_NOTES[dag["dag_id"]] = [*WF_NOTES[dag["dag_id"]], *COLLAPSE_NOTES.get(dag["dag_id"], [])]
             code, summary = convert_dag(dag, note, produced)
             compile(code, name, "exec")
             for rel, text in (summary.get("cosmos_files") or {}).items():       # dbt components (defs/<dag>_dbt*/defs.yaml) and generated profiles
@@ -7829,7 +8039,7 @@ def main(argv: list[str] | None = None) -> int:
                 summary = {**summary, "output": "python"}
                 if OUTPUT == "components":
                     summary["output_reason"] = (COMPONENT_REFUSALS.get(dag["dag_id"]) or ("dbt / Cosmos DAG: converted to dbt components and Python" if summary.get("cosmos") or summary.get("cosmos_steps") else "no component form"))
-                if OUTPUT == "components" and COLLAPSE_NOTES.get(dag["dag_id"]):      # a Dataproc lifecycle the gate kept: said even though the DAG stays on the Python route
+                if COLLAPSE_NOTES.get(dag["dag_id"]):      # a Dataproc lifecycle the gate kept (or a fold refused): said in the report
                     summary["caveats"] = [*(summary.get("caveats") or []), *COLLAPSE_NOTES[dag["dag_id"]]]
                 ti = summary.pop("test_info", None)
                 if ti:                                           # a pytest file per converted DAG (see gen_tests.py)
