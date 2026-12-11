@@ -131,10 +131,52 @@ jobs:
               print(f"- {n} × {k}")
           EOF
 
+      - name: Convert (static reading plus the execution path)
+        run: |
+          python $SKILL/static_ir.py work/files --out work/ir.json --merge-runtime work/out/runtime_ir.json
+          python $SKILL/convert_ir.py work/ir.json --out-dir work/conv/src/pkg/defs --report work/conv/report.json | tail -1
+          chmod -R a+rwX work/conv
+
+      - name: Build a Dagster image (network only while building)
+        run: |
+          mkdir -p work/img
+          cp work/conv/src/pkg/converted_requirements.txt work/img/ 2>/dev/null || touch work/img/converted_requirements.txt
+          cat > work/img/Dockerfile <<'EOF'
+          FROM python:3.12-slim
+          RUN pip install --no-cache-dir dagster pyyaml jinja2 croniter requests sqlalchemy sqlparse boto3 "moto[s3]" pandas pendulum
+          COPY converted_requirements.txt /tmp/req.txt
+          # the converted code's own libraries, one at a time: a package that does not install is left out (its tasks then fail and say so)
+          RUN grep -vE '^\s*(#|$)' /tmp/req.txt | while read -r r; do pip install --no-cache-dir "$r" >/dev/null 2>&1 || echo "not installed: $r"; done
+          EOF
+          docker build -q -t af-run-converted work/img
+
+      - name: Run every converted DAG against stand-ins (container, no network, no credentials)
+        run: |
+          docker run --rm --network none --user "$(id -u):0" \
+            -v "$PWD/$SKILL:/skill:ro" -v "$PWD/work/conv:/conv" -v "$PWD/work/ir.json:/ir.json:ro" \
+            af-run-converted python /skill/run_converted.py --ir /ir.json --report /conv/report.json --src /conv/src --out /conv/runs.json --execute --timeout 120 | tail -15 || true
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          if not os.path.exists("work/conv/runs.json"):
+              print("\n**Running the converted DAGs left no result.**")
+          else:
+              r = json.load(open("work/conv/runs.json"))
+              print("\n**Running the converted DAGs (a FAKE RUN: stand-ins answer instead of real systems)**\n")
+              print("| Measure | Count |\n|---|---|")
+              for k, v in r["total"].items():
+                  print(f"| {k} | {v} |")
+              print("\n**Most common task failures:**\n")
+              for e, n in r["top_failures"][:15]:
+                  print(f"- {n} × `{e}`")
+          EOF
+
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: airflow-execution-eval
           path: |
             work/counts_static.json
             work/counts_with_execution.json
             work/out/runtime_ir.json
+            work/conv/report.json
+            work/conv/runs.json
