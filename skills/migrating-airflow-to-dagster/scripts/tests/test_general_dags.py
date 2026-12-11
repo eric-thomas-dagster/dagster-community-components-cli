@@ -220,10 +220,15 @@ def test_components_output_says_why_each_dag_stays_python_and_carries_context_an
     kept = {d: v["output_reason"] for d, v in rep.items() if v.get("output") == "python"}
     assert kept and all(kept.values())
     assert "kept as Python" in r.stdout
-    assert "mapped tasks" in kept["ml_features"] and "TriggerDagRunOperator" in kept["dbt_nightly"]
+    assert "mapped tasks" in kept["ml_features"]
+    # a task with no component form keeps only itself as Python (was: the whole DAG): dbt_nightly's TriggerDagRunOperator is a Python step, the dbt and mail tasks stay components
+    assert "dbt_nightly" not in kept
+    dn = (tmp_path / "p" / "defs" / "dbt_nightly_steps.py").read_text()
+    assert "def py_dbt_nightly__trigger_reports(" in dn and "deps=[dg.AssetKey('dbt_nightly__dbt_test')]" in dn
+    assert any("`trigger_reports` is a plain Python step" in c["reason"] for c in rep["dbt_nightly"]["caveats"])
     # run context, max_active_runs and dagrun_timeout no longer keep a DAG as Python: the job and schedule go into <dag>_steps.py (Airflow's dates as run tags, limits as job tags)
     comp = {d for d, v in rep.items() if v.get("converted_with_component")}
-    assert {"warehouse_daily", "clickstream_hourly", "dataproc_etl"} <= comp
+    assert {"warehouse_daily", "clickstream_hourly", "dataproc_etl", "dbt_nightly"} <= comp
     defs = tmp_path / "p" / "defs"
     for f in defs.glob("*_steps.py"):
         compile(f.read_text(), f.name, "exec")

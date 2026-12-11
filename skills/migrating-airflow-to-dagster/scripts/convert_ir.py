@@ -1155,6 +1155,41 @@ def trigger_gates(real: list[dict[str, Any]], roots: list[str], tt: dict[str, An
     return out
 
 
+def split_gates(real: list[dict[str, Any]], eff_up: Any, tt: dict[str, Any], continuous: bool, pplan: Any, ppart: Any, max_failed: int) -> tuple[dict[str, dict[str, Any]], list[str], list[str]]:
+    """--sensor-triggers split: sensors after other tasks. ({sensor: settings}, tasks before, tasks after) when the DAG splits cleanly at its first sensors: every task is an
+    ancestor of one of them or comes after one, every trigger rule is all_success, no XCom crosses the cut, no setup/teardown. Else ({}, [], [])."""
+    none: tuple[dict[str, dict[str, Any]], list[str], list[str]] = ({}, [], [])
+    if tt.get("kind") not in ("cron_trigger", "cron_data_interval", "manual") or continuous or pplan or ppart or max_failed:
+        return none
+    by = {t["task_id"]: t for t in real}
+
+    def anc(tid: str) -> set[str]:
+        out: set[str] = set()
+        for u in eff_up(tid):
+            if u in by:
+                out |= {u, *anc(u)}
+        return out
+    cand = [t["task_id"] for t in real if t["type"] in GATE_TYPES and eff_up(t["task_id"])]
+    first = [c for c in cand if not any(o in anc(c) for o in cand if o != c)]       # the first layer: a later sensor polls in its run as before
+    if not first:
+        return none
+    for c in first:
+        t, sn = by[c], by[c].get("sensor") or {}
+        if t.get("is_mapped") or t.get("_caveat") or t.get("callbacks") or t.get("callback_fns") or t.get("outlets") or sn.get("exponential_backoff") or sn.get("silent_fail") \
+                or sn.get("never_fail") or t.get("isolation") or (t.get("callable") or {}).get("isolation") or (tt.get("kind") == "manual" and t["type"] in DATETIME_SENSORS):
+            return none
+    before = set().union(*(anc(c) for c in first))
+    after = {t["task_id"] for t in real} - before
+    if set(first) & before or any(not (set(first) & ({tid} | anc(tid))) for tid in after):
+        return none                                    # a sensor before another, or a task that runs alongside the sensors (neither before nor after them)
+    if any(t["trigger_rule"] != "all_success" or t.get("is_setup") or t.get("is_teardown") for t in real):
+        return none
+    if any(x in before for tid in after for x in xcom_refs(by[tid].get("op_args")) | xcom_refs(by[tid].get("op_kwargs")) | xcom_refs(by[tid]["template_fields"])):
+        return none
+    order = [t["task_id"] for t in real]
+    return {c: by[c].get("sensor") or {} for c in first}, [x for x in order if x in before], [x for x in order if x in after]
+
+
 def registry_only(t: dict[str, Any]) -> bool:
     """An operator with a registry resource plan and no plain-Python shim (registry_map.PLAN_ONLY_TYPES), converted in generated Python with `--service-calls registry`."""
     return SERVICE_CALLS == "registry" and (t.get("orig_type") or t["type"]) in RM.PLAN_ONLY_TYPES and not t.get("is_mapped")
@@ -2071,8 +2106,8 @@ def collapse_for_components(dag: dict[str, Any], note: str, produced: dict[str, 
     out = dag
     if col:
         try:
-            s2 = convert_dag(new, note, dict(produced))[1]
-            ok = not (s2.get("cosmos") or s2.get("cosmos_steps")) and component_files(new, s2, "trial") is not None
+            c2, s2 = convert_dag(new, note, dict(produced))
+            ok = not (s2.get("cosmos") or s2.get("cosmos_steps")) and component_files(new, s2, "trial", c2) is not None
         except Exception:                                          # noqa: BLE001 (a trial: any failure means the DAG is not collapsed)
             ok = False
         if ok:
@@ -2244,37 +2279,139 @@ def dp_fold_body(t: dict[str, Any], stmt: str, ex_) -> tuple[str, list[str]] | N
     return out, cav
 
 
-def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> tuple[dict[str, str], dict[str, Any]] | None:
+PY_FALLBACK_ASK: dict[str, set[str]] = {}     # dag id -> the tasks whose refusal is their own (a Python step for them would let the rest be components)
+
+
+def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, code: str | None = None) -> tuple[dict[str, str], dict[str, Any]] | None:
+    """The DAG as registry components, with the tasks that have no component form kept as plain Python steps (their asset lifted from the Python output `code`)
+    when only those tasks block; None when the DAG as a whole stays Python (COMPONENT_REFUSALS says why)."""
+    dag_id_ = dag["dag_id"]
+    force: dict[str, str] = {}
+    real_ = {t_["task_id"] for t_ in dag["tasks"] if t_["type"] not in ELIDED}
+    first = None
+    for _ in range(len(dag["tasks"]) + 1):
+        COMPONENT_REFUSALS.pop(dag_id_, None)
+        PY_FALLBACK_ASK.pop(dag_id_, None)
+        out = _component_files(dag, summary, pkg, code, dict(force))
+        if out is not None:
+            return out
+        why = COMPONENT_REFUSALS.get(dag_id_, "")
+        first = first or why
+        ask = PY_FALLBACK_ASK.pop(dag_id_, set())
+        if not code or not ask or ask & set(force) or not all(py_step_source(code, dag_id_, t_, {}, []) for t_ in ask) or real_ <= set(force) | ask:
+            if force:                                              # a partial attempt failed: say the first reason (the one the user can act on)
+                COMPONENT_REFUSALS[dag_id_] = first + (f" (a Python step for {sorted(set(force) | ask)} did not make the rest components: {why})" if why != first else "")
+            return None
+        force.update({t_: why for t_ in ask})
+    return None
+
+
+def py_step_source(code: str, dag_id: str, tid: str, aname: dict[str, str], ups: list[str]) -> tuple[str, list[str], list[str]] | None:
+    """The Python-output asset of one Airflow task, re-keyed for the components output: (source, helper statements it uses, resource keys), or None when it cannot stand alone
+    (not one plain @dg.asset, folded tasks, XCom inputs, a reference to another asset or the job)."""
+    try:
+        mod = ast.parse(code)
+    except SyntaxError:
+        return None
+    assets: dict[str, ast.FunctionDef] = {}
+    target = None
+    top_names: dict[str, ast.stmt] = {}
+    for st in mod.body:
+        if isinstance(st, ast.FunctionDef):
+            for dc in st.decorator_list:
+                if isinstance(dc, ast.Call) and ast.unparse(dc.func) in ("dg.asset", "dg.multi_asset"):
+                    assets[st.name] = st
+                    kw = {k.arg: k.value for k in dc.keywords}
+                    try:
+                        key = ast.literal_eval(kw["key"]) if "key" in kw else None
+                    except ValueError:
+                        key = None
+                    if ast.unparse(dc.func) == "dg.asset" and key == [dag_id, tid]:
+                        target = (st, dc)
+            if st.name not in assets:
+                top_names[st.name] = st
+        elif isinstance(st, (ast.Assign, ast.AnnAssign)):
+            for tg in (st.targets if isinstance(st, ast.Assign) else [st.target]):
+                if isinstance(tg, ast.Name):
+                    top_names[tg.id] = st
+        elif isinstance(st, ast.ClassDef):
+            top_names[st.name] = st
+    if target is None:
+        return None
+    fn, dc = target
+    src = ast.get_source_segment(code, fn) or ""
+    if "folded from Airflow task" in src or any(k.arg in ("ins", "outs") for k in dc.keywords) or len(fn.args.args) > 1:
+        return None
+    used: list[str] = []
+    todo = [fn]
+    while todo:
+        node = todo.pop()
+        for n_ in ast.walk(node):
+            if isinstance(n_, ast.Name) and isinstance(n_.ctx, ast.Load):
+                if n_.id in assets or n_.id.endswith(("_job", "_schedule", "_sensor")) and n_.id in top_names:
+                    return None
+                if n_.id in top_names and n_.id not in used:
+                    used.append(n_.id)
+                    todo.append(top_names[n_.id])
+    helpers = list(dict.fromkeys(ast.get_source_segment(code, top_names[u]) or ast.unparse(top_names[u]) for u in reversed(used)))
+    res_keys: list[str] = []
+    new_kw = []
+    for k in dc.keywords:
+        if k.arg == "key":
+            k = ast.keyword("key", ast.parse(f"dg.AssetKey({aname.get(tid, tid)!r})", mode="eval").body)
+        elif k.arg == "deps":
+            continue
+        elif k.arg == "required_resource_keys":
+            try:
+                res_keys = sorted(ast.literal_eval(k.value))
+            except ValueError:
+                return None
+        new_kw.append(k)
+    if ups:
+        new_kw.append(ast.keyword("deps", ast.parse("[" + ", ".join(f"dg.AssetKey({u!r})" for u in ups) + "]", mode="eval").body))
+    dc.keywords = new_kw
+    fn.name = "py_" + safe(aname.get(tid, tid))
+    return ast.unparse(fn) + "\n", helpers, res_keys
+
+
+def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_code: str | None, force_py: dict[str, str]) -> tuple[dict[str, str], dict[str, Any]] | None:
     """The DAG as registry components, or None when some part of it has no component form (the caller then keeps the generated Python).
 
     Returns ({relative path: content}, summary overrides). One component per task in a `defs.yaml` (documents separated by `---`), a schedule
     component for the cron, and a module with the copied callables for Python tasks."""
-    def refuse(reason: str) -> None:                       # why this DAG stays Python: said in the report (output_reason), not only implied
+    def refuse(reason: str, own_tasks: set[str] | None = None) -> None:     # why this DAG stays Python: said in the report (output_reason), not only implied
         COMPONENT_REFUSALS[dag["dag_id"]] = reason
+        if own_tasks:                                     # the reason is these tasks' own: component_files may retry with them as Python steps
+            PY_FALLBACK_ASK[dag["dag_id"]] = set(own_tasks)
         return None
 
     dag = normalise_provider_tasks(dag)
     own = {t_["task_id"] for t_ in dag["tasks"] if t_["type"] in STEP_TASKS | {"DockerOperator"}}      # tasks whose Python-route caveats are replaced or carried below
     carried = [c for c in summary.get("caveats") or [] if not c.get("task") and c.get("kind") == "degraded" and str(c.get("reason", "")).startswith("catchup=")]     # DAG-level notes that hold for the components output too
-    blocking = [c for c in summary.get("caveats") or [] if c.get("task") not in own and not c.get("shell_check") and c not in carried]
+    blocking = [c for c in summary.get("caveats") or [] if c.get("task") not in own and c.get("task") not in force_py and not c.get("shell_check") and c not in carried]
     if summary.get("mapping") or summary.get("partitions") or summary.get("triggers") or summary.get("pools") or blocking or summary.get("snowflake_resources") \
             or (summary.get("uses_context") and summary.get("schedule_kind") not in ("cron_trigger", "cron_data_interval", "manual", None)):
         return refuse("; ".join(w_ for w_, on_ in (("mapped tasks", summary.get("mapping")), ("partitions", summary.get("partitions")), ("dataset or asset triggers", summary.get("triggers")),
                                                         ("pools", summary.get("pools")), ("Snowflake resources", summary.get("snowflake_resources")),
                                                         (f"a task reads the run context under a {summary.get('schedule_kind')} timetable", summary.get("uses_context") and summary.get("schedule_kind") not in ("cron_trigger", "cron_data_interval", "manual", None)),
-                                                        ("caveats: " + "; ".join(sorted({(c.get("task") or "DAG") + ": " + str(c.get("reason"))[:120] for c in blocking})), blocking)) if on_))
+                                                        ("caveats: " + "; ".join(sorted({(c.get("task") or "DAG") + ": " + str(c.get("reason"))[:120] for c in blocking})), blocking)) if on_),
+                      {c["task"] for c in blocking} if blocking and all(c.get("task") for c in blocking) and not (summary.get("mapping") or summary.get("partitions") or summary.get("triggers")
+                                                                                                                   or summary.get("pools") or summary.get("snowflake_resources")
+                                                                                                                   or (summary.get("uses_context") and summary.get("schedule_kind") not in ("cron_trigger", "cron_data_interval", "manual", None))) else None)
     tasks = {t["task_id"]: t for t in dag["tasks"]}
     dag_id, name = dag["dag_id"], safe(dag["dag_id"])
     if any(t["type"] not in COMPONENT_TASKS | STEP_TASKS or t.get("is_mapped") or t["trigger_rule"] != "all_success" or t["outlets"] or t["inlets"] or t.get("sla_s")
            or t.get("is_setup") or t.get("is_teardown") or t.get("callback_fns") or t.get("callbacks") or t.get("pool")
            or (t.get("sensor") or {}).get("soft_fail")
-           for t in tasks.values()):
-        bad_ = next(t for t in tasks.values() if t["type"] not in COMPONENT_TASKS | STEP_TASKS or t.get("is_mapped") or t["trigger_rule"] != "all_success" or t["outlets"] or t["inlets"] or t.get("sla_s")
-                    or t.get("is_setup") or t.get("is_teardown") or t.get("callback_fns") or t.get("callbacks") or t.get("pool") or (t.get("sensor") or {}).get("soft_fail"))
+           for t in tasks.values() if t["task_id"] not in force_py):
+        bad_ = next(t for t in tasks.values() if t["task_id"] not in force_py and (t["type"] not in COMPONENT_TASKS | STEP_TASKS or t.get("is_mapped") or t["trigger_rule"] != "all_success" or t["outlets"] or t["inlets"] or t.get("sla_s")
+                    or t.get("is_setup") or t.get("is_teardown") or t.get("callback_fns") or t.get("callbacks") or t.get("pool") or (t.get("sensor") or {}).get("soft_fail")))
         return refuse(bad_["task_id"] + ": " + ", ".join(w_ for w_, on_ in ((f"no component form for {bad_['type']}", bad_["type"] not in COMPONENT_TASKS | STEP_TASKS), ("mapped", bad_.get("is_mapped")),
                       (f"trigger_rule={bad_['trigger_rule']}", bad_["trigger_rule"] != "all_success"), ("outlets", bad_["outlets"]), ("inlets", bad_["inlets"]), ("sla", bad_.get("sla_s")),
                       ("setup/teardown", bad_.get("is_setup") or bad_.get("is_teardown")), ("callbacks", bad_.get("callback_fns") or bad_.get("callbacks")), (f"pool={bad_.get('pool')}", bad_.get("pool")),
-                      ("soft_fail sensor", (bad_.get("sensor") or {}).get("soft_fail"))) if on_))
+                      ("soft_fail sensor", (bad_.get("sensor") or {}).get("soft_fail"))) if on_),
+                      {bad_["task_id"]} if not (bad_.get("is_mapped") or bad_["trigger_rule"] != "all_success" or bad_["outlets"] or bad_["inlets"] or bad_.get("is_setup") or bad_.get("is_teardown")
+                                                or bad_.get("pool")) else None)
     real = [t for t in tasks.values() if t["type"] not in ELIDED]
     if not real:
         return refuse('no task to convert (every task is elided)')
@@ -2312,6 +2449,26 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
         a = t.get("args") or {}
         attrs: dict[str, Any] = {"asset_name": aname[tid], "group_name": name}
         ups = [aname[u] for u in eff_up(tid)]
+        if tid in force_py:                                # no component form for this task alone: its Python-output asset, re-keyed, in defs/<dag>_steps.py
+            lifted = py_step_source(py_code or "", dag_id, tid, aname, ups)
+            if lifted is None:
+                return refuse(f"{tid}: {force_py[tid]} (and its Python asset cannot stand alone)")
+            src_, helpers_, keys_ = lifted
+            for h_ in helpers_:
+                if h_ not in step_fns:
+                    step_fns.insert(0, h_ + "\n")
+            step_fns.append(src_)
+            for k_ in keys_:
+                if k_ in (summary.get("registry_resources") or []) and k_ in REG_RESOURCES:
+                    reg_res[k_] = REG_RESOURCES[k_]
+                    reg_env.setdefault(k_, set()).update((summary.get("registry_resource_env") or {}).get(k_, []))
+                elif k_ in (summary.get("provider_connections") or {}):
+                    step_conns[k_] = summary["provider_connections"][k_]
+                else:
+                    step_resources.add(k_)
+            step_caveats.append({"task": tid, "kind": "degraded", "reason": f"components output: `{tid}` is a plain Python step in defs/{name}_steps.py (the rest of the DAG is components) because {force_py[tid].split(': ', 1)[-1] if force_py[tid].startswith(tid + ': ') else force_py[tid]}"})
+            step_caveats += [c for c in summary.get("caveats") or [] if c.get("task") == tid]
+            continue
         if ups:
             attrs["deps"] = ups
         if t["retries"]:
@@ -2331,7 +2488,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
             step_caveats += shell_task_caveats(t)                  # variables read but never set, programs the runtime may not have
         if soda_plan is not None:                                  # `soda scan ...`: the registry SodaCheckComponent (blocking asset checks) on a gate asset
             if not _plain(soda_plan):
-                return refuse(f"{tid}: the soda scan command is templated")
+                return refuse(f"{tid}: the soda scan command is templated", {tid})
             doc("SodaCheckComponent", soda_plan, t)
             step_fns.append(f"@dg.asset(key=dg.AssetKey({aname[tid]!r}), group_name={name!r}, deps=[{', '.join(f'dg.AssetKey({u!r})' for u in ups)}], kinds={{'soda'}}, " + "".join(x_ + ", " for x_ in asset_meta_kwargs(dag, t) if not x_.startswith("description=")) +
                             f"description={('Gate asset of the Airflow task ' + tid + ' (soda scan): it has no data product of its own; the SodaCheckComponent checks of the same key are blocking, so the assets after it run only when they pass.')!r})\n"
@@ -2353,7 +2510,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
                                 f"    return run_shell(context, render(ctx, {cmd!r}), env={env!r}, cwd={cwd!r}, timeout={t.get('execution_timeout_s')!r}{', xcom_json=True' if AF_MAJOR >= 3 else ''})\n")
                 continue
             if not isinstance(cmd, str) or not _plain([cmd, env, cwd]) or (env is not None and not isinstance(env, dict)):
-                return refuse(f"{tid}: the shell command, env or cwd is templated or not plain text")
+                return refuse(f"{tid}: the shell command, env or cwd is templated or not plain text", {tid})
             attrs.update(command=cmd, env_vars=env or None, cwd=cwd, skip_on_exit_code=99, timeout_seconds=int(t["execution_timeout_s"]) if t.get("execution_timeout_s") else None)
             doc("ShellCommandAssetComponent", attrs, t)
         elif ty in PY_TASKS:
@@ -2361,9 +2518,9 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
             try:
                 code, sup = resolve_callable(t.get("callable"), set(), meta)
             except Defer:
-                return refuse(f"{tid}: the callable could not be copied as plain code")
+                return refuse(f"{tid}: the callable could not be copied as plain code", {tid})
             if meta.get("needs_ctx") or meta.get("needs_ti") or meta.get("async") or not _plain([t.get("op_args"), t.get("op_kwargs")]):
-                return refuse(f"{tid}: the callable reads the Airflow context, the task instance, is async, or its arguments are templated")
+                return refuse(f"{tid}: the callable reads the Airflow context, the task instance, is async, or its arguments are templated", {tid})
             fn = f"task_{safe(tid)}"
             for line in sup:
                 support.setdefault(line, len(support))
@@ -2388,18 +2545,18 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
             try:
                 plain_view = [P.k8s_obj(a_), P.k8s_obj(tf)] if ty == "KubernetesPodOperator" else [a_, tf]       # a Kubernetes object is recorded as its repr: the shim reads it back
             except ValueError:
-                return refuse(f"{tid}: an argument cannot be written as YAML")
+                return refuse(f"{tid}: an argument cannot be written as YAML", {tid})
             if t.get("execution_timeout_s"):
-                return refuse(f"{tid}: execution_timeout (a step asset has no per-step time limit here)")
+                return refuse(f"{tid}: execution_timeout (a step asset has no per-step time limit here)", {tid})
             templated_ = not _plain(plain_view)                 # templated arguments: rendered in the step with the run's Airflow context, as the Python route does
             ex_ = (lambda v: expr(v, {**(summary.get("dag_params") or {}), **(t.get("params") or {})}, "ctx")) if templated_ else (lambda v: expr(v, {}, None))
             try:
                 plan, no_plan = (dbt_plan, None) if dbt_plan is not None else RM.plan_or_reason(t, ex_)
                 if plan is None and (P.handler_for(t) is None or (ty in P.SENSOR_TYPES)):
-                    return refuse(f"{tid}: {ty} converts only to a registry resource and its arguments need more than the resource has ({no_plan})")                                   # an operator whose only conversion is a registry resource (or a sensor), and its arguments need more than the resource has: the Python route stubs it
+                    return refuse(f"{tid}: {ty} converts only to a registry resource and its arguments need more than the resource has ({no_plan})", {tid})                                   # an operator whose only conversion is a registry resource (or a sensor), and its arguments need more than the resource has: the Python route stubs it
                 if plan is not None:
                     if reg_res.get(plan.resource_key, (plan.resource_type, plan.attrs)) != (plan.resource_type, plan.attrs):
-                        return refuse(f"{tid}: another task of this DAG uses the resource key {plan.resource_key!r} with other settings")                               # two tasks of one DAG want the same resource key with different settings: keep this DAG as Python
+                        return refuse(f"{tid}: another task of this DAG uses the resource key {plan.resource_key!r} with other settings", {tid})                               # two tasks of one DAG want the same resource key with different settings: keep this DAG as Python
                     reg_res[plan.resource_key] = (plan.resource_type, plan.attrs)
                     reg_env.setdefault(plan.resource_key, set()).update(plan.conn_env)
                     step_reqs.update(plan.requirements)
@@ -2416,7 +2573,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
                     keys_, kind_ = {conn_}, "s3"
                 else:
                     if P.handler_for(t).check(t)[0]:
-                        return refuse(f"{tid}: the {ty} call has caveats ({P.handler_for(t).check(t)[0]})")
+                        return refuse(f"{tid}: the {ty} call has caveats ({P.handler_for(t).check(t)[0]})", {tid})
                     pv = P.handler_for(t).build(t, ex_)
                     if pv.conn:
                         step_conns[pv.conn] = pv.kind
@@ -2428,12 +2585,12 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
                     if no_plan:                                   # the operator has a registry resource, but not for these arguments: the plain-Python shim carries the call, and the report says why
                         step_caveats.append({"task": tid, "kind": "degraded", "reason": f"registry resource not used for this task: {no_plan}; the plain-Python call in resources.py / runtime.py carries it"})
             except Defer:
-                return refuse(f"{tid}: the {ty} arguments could not be converted")
+                return refuse(f"{tid}: the {ty} arguments could not be converted", {tid})
             stmt = stmt[len("return "):] if stmt.startswith("return ") else stmt
             if t.get("_dp_fold"):
                 folded = dp_fold_body(t, stmt, ex_)
                 if folded is None:
-                    return refuse(f"{tid}: the Dataproc lifecycle could not be folded into one step")
+                    return refuse(f"{tid}: the Dataproc lifecycle could not be folded into one step", {tid})
                 stmt = folded[0]
                 step_caveats += [{"task": tid, "kind": "degraded", "reason": c} for c in dict.fromkeys(folded[1])]
                 step_caveats.append({"task": tid, "kind": "degraded", "reason": "Dataproc cluster lifecycle collapsed into this step: the cluster is created before the job and deleted in a `finally` after it; the create/delete tasks "
@@ -2453,21 +2610,21 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
             if ty == "BashSensor":
                 cmd = (t.get("template_fields") or {}).get("bash_command")
                 if not isinstance(cmd, str) or not _plain(cmd) or (t.get("template_fields") or {}).get("env") or (a.get("retry_exit_code") is None):
-                    return refuse(f"{tid}: BashSensor with a templated command, env, or no retry_exit_code (the component fails on any non-zero exit)")                                  # without retry_exit_code Airflow keeps polling on any failure; the component fails at once
+                    return refuse(f"{tid}: BashSensor with a templated command, env, or no retry_exit_code (the component fails on any non-zero exit)", {tid})                                  # without retry_exit_code Airflow keeps polling on any failure; the component fails at once
                 attrs.update(condition="shell_exit_zero", command=cmd, retry_exit_code=a["retry_exit_code"])
             else:
                 import datetime as _d
                 import zoneinfo
                 tzn = summary.get("timezone") or "UTC"
                 if not sn.get("target_datetime") or sn.get("target_clock"):
-                    return refuse(f"{tid}: TimeSensor target computed from the clock at parse time")                                  # a target computed from the clock at parse time is not a time of day
+                    return refuse(f"{tid}: TimeSensor target computed from the clock at parse time", {tid})                                  # a target computed from the clock at parse time is not a time of day
                 at = _d.datetime.fromisoformat(sn["target_datetime"]).astimezone(zoneinfo.ZoneInfo(tzn)).time()
                 if at.second or at.microsecond:
-                    return refuse(f"{tid}: TimeSensor target has seconds (time_of_day has minute precision)")                                  # time_of_day has minute precision
+                    return refuse(f"{tid}: TimeSensor target has seconds (time_of_day has minute precision)", {tid})                                  # time_of_day has minute precision
                 attrs.update(condition="time_of_day", time_of_day=at.strftime("%H:%M"), timezone=tzn)
             doc("WaitUntilAssetComponent", attrs, t)
         else:
-            return refuse(f"{tid}: no component form for {ty}")
+            return refuse(f"{tid}: no component form for {ty}", {tid})
     job_tags_ = {**({"airflow/dag_id": dag_id} if summary.get("max_active_runs") else {}), **({"dagster/max_runtime": str(summary["run_timeout_s"])} if summary.get("run_timeout_s") else {})}
     if summary.get("uses_context") or job_tags_ or summary.get("max_active_tasks"):          # the run context needs Airflow's dates (airflow_schedule) and the limits need job tags: the job and schedule are Python
         exec_ = {"max_concurrent": summary["max_active_tasks"]} if summary.get("max_active_tasks") else {}
@@ -2497,7 +2654,7 @@ def component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str) -> t
     prov_reqs_all = set()
     for t_ in tasks.values():
         h_ = P.handler_for(t_)
-        if h_ is not None and t_["type"] in PROV_STEPS:
+        if h_ is not None and t_["type"] in PROV_STEPS and t_["task_id"] not in force_py:      # a Python step keeps the requirements its shim needs
             try:
                 prov_reqs_all.update(P.REQUIREMENTS.get(h_.build(t_, lambda v: "None").kind, []))
             except Exception:
@@ -3177,7 +3334,9 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     support: dict[str, int] = {}
     blocks: list[str] = []
     roots = [t["task_id"] for t in real if not eff_up(t["task_id"])]
-    gates = trigger_gates(real, roots, tt, continuous, pplan, ppart, max_failed) if SENSOR_TRIGGERS == "auto" else {}
+    gates = trigger_gates(real, roots, tt, continuous, pplan, ppart, max_failed) if SENSOR_TRIGGERS in ("auto", "split") else {}
+    split, split_before, split_after = split_gates(real, eff_up, tt, continuous, pplan, ppart, max_failed) if SENSOR_TRIGGERS == "split" and not gates else ({}, [], [])
+    gating = {**gates, **split}
     gate_fns: dict[str, tuple[str, str]] = {}                       # gate task -> (check expression, poke settings), filled by sensor_body
     gate_keys: set[str] = set()                                     # resources the trigger sensor reads
 
@@ -3442,7 +3601,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             if pv_.kind == "registry" and not pv_.check:               # a registry plan that writes the whole poke loop itself
                 return setup + "\n".join(f"    {ln}" for ln in pv_.stmt.split("\n"))
             check = pv_.check if pv_.kind == "registry" else pv_.stmt
-            if tid in gates and pv_.resource:
+            if tid in gating and pv_.resource:
                 gate_keys.add(pv_.conn)
         elif ty in DATETIME_SENSORS:                                   # DateTimeSensor: wait until the (rendered) target time
             check = f"af_utcnow() > af_parse_target({expr(tf.get('target_time'), params, ctxn)})"
@@ -3465,7 +3624,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             seconds = d["seconds"] if isinstance(d, dict) else int(d) * 60
             check = f"af_utcnow() > ctx['data_interval_end'] + af_timedelta(seconds={seconds!r})"
         poke = f"{sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, {bool(sn.get('soft_fail'))!r}"
-        if tid in gates and not any(x_ in str(check) for x_ in ("af_pipes_run(", "af_caveat(", "combo", "item")):      # the DAG's trigger sensor checks this before the run starts; a manual launch still polls
+        if tid in gating and not any(x_ in str(check) for x_ in ("af_pipes_run(", "af_caveat(", "combo", "item")):      # the DAG's trigger sensor checks this before the run starts; a manual launch still polls
             gate_fns[tid] = (check, poke)
             return setup + f"    return af_sensor_gate(context, {tid!r}, lambda: {check}, {poke})"
         return setup + f"    return af_poke(context, lambda: {check}, {poke})"
@@ -4478,9 +4637,32 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 **({"dagster/max_retries": str(cosmos_retries)} if cosmos_retries else {})}
     exec_cfg: dict[str, Any] = {**({"max_concurrent": max_tasks} if max_tasks else {}),
                                 **({"tag_concurrency_limits": [{"key": "airflow/task", "value": f"{dag_id}.{k_}", "limit": n_} for k_, n_ in per_run_limits.items()]} if per_run_limits else {})}
+    split_ok = bool(split) and set(gate_fns) >= set(split) and not pd_arg
+    if split_ok:
+        where_ = lambda x: fold_into.get(x, x)                   # a task folded into the step it feeds runs in that step's asset
+        crosses_ = any((where_(x) in split_after) != (x in split_after) for x in [*split_before, *split_after])
+        bk_ = [k for k in job_keys if any(keyparts.get(x) == k for x in split_before)]
+        ak_ = [k for k in job_keys if any(keyparts.get(x) == k for x in split_after)]
+        split_ok = not crosses_ and bool(bk_) and bool(ak_) and not set(map(tuple, bk_)) & set(map(tuple, ak_)) and len(bk_) + len(ak_) == len(job_keys)
+        if split_ok:
+            job_keys = bk_
     out += (f"\n{safe(dag_id)}_job = dg.define_asset_job({safe(dag_id)!r}, selection=[dg.AssetKey(k) for k in {job_keys!r}]{pd_arg}"
             + (f", tags={job_tags!r}" if job_tags else "")
             + (f", executor_def=dg.multiprocess_executor.configured({exec_cfg!r})" if exec_cfg else "") + ")\n")
+    if split_ok:                                       # the tasks from the sensors on: a second job, started by a sensor once the first run succeeded and the sensors are met
+        out += (f"\n{safe(dag_id)}_after_job = dg.define_asset_job({safe(dag_id) + '_after_sensors'!r}, selection=[dg.AssetKey(k) for k in {ak_!r}]"
+                + (f", tags={job_tags!r}" if job_tags else "") + (f", executor_def=dg.multiprocess_executor.configured({exec_cfg!r})" if exec_cfg else "") + ")\n")
+        for g_ in sorted(split):
+            out += f"\n\ndef _af_gate_{safe(g_)}(context, ctx):\n    return {gate_fns[g_][0]}\n"
+        spec_ = "{" + ", ".join(f"{g_!r}: (_af_gate_{safe(g_)}, {gate_fns[g_][1]})" for g_ in sorted(split)) + "}"
+        out += (f"\n\n{safe(dag_id)}_continue = airflow_split_sensor({safe(dag_id) + '_continue'!r}, {safe(dag_id)}_after_job, {safe(dag_id)!r}, {dag_id!r}, {dict(dag_params)!r}, {spec_}, "
+                f"{sorted(gate_keys)!r})\n")
+        caveats.append({"task": "", "kind": "degraded", "reason": f"sensor split: the DAG is two jobs. `{safe(dag_id)}` runs {', '.join(split_before)}; when one of its runs succeeds, the sensor "
+                        f"`{safe(dag_id)}_continue` checks {', '.join(sorted(split))} with that run's Airflow dates and starts `{safe(dag_id)}_after_sensors` ({', '.join(split_after)}) once every one is met, "
+                        "so no worker waits; a check still unmet after its timeout (counted from the end of the first run) starts a run whose sensor step fails (soft_fail: no run). "
+                        "The checks run in the code server. A run of the first job that fails starts nothing, as Airflow stops at the failed task. A manual launch of either job runs only that part"})
+    elif split:
+        caveats.append({"task": "", "kind": "degraded", "reason": f"--sensor-triggers split: not split ({', '.join(sorted(split))} keep their in-run poll): the tasks before and after the sensors share an asset, or a sensor check is not a plain expression"})
     for kind_ in dict.fromkeys(k_ for k_, _ in dag_cb):             # DAG-level callbacks: a run-status sensor on this DAG's job (needs the sensor daemon), one per kind, calling every function of that kind
         status_ = "SUCCESS" if kind_ == "on_success_callback" else "FAILURE"
         nm_ = f"{safe(dag_id)}_{kind_}"
@@ -5649,6 +5831,56 @@ def airflow_arrival_sensor(name, job, dag_id, params, gates, resource_keys=()):
         return dg.SkipReason("met, and a run was already requested for this arrival" if now_met else "waiting for " + ", ".join(g for g, v in states.items() if not v))
 
     return arrival
+
+
+def airflow_split_sensor(name, job, first_job, dag_id, params, gates, resource_keys=()):
+    """--sensor-triggers split: the second half of a DAG whose sensors come after other tasks. For each successful run of `first_job` (since the sensor was first evaluated),
+    check every gate with that run's Airflow dates and request the second job (run key = the first run's id, its airflow/* tags copied) once all are met. A gate still unmet
+    when its timeout has passed since the first run ended: the run is requested with `airflow/gate_timed_out`, so that sensor step fails (soft_fail: no run)."""
+    import json
+    utc = _dt.timezone.utc
+    interval = max(30, int(min(g[1] for g in gates.values())))
+
+    @dg.sensor(name=name, job=job, minimum_interval_seconds=interval, required_resource_keys=set(resource_keys), default_status=dg.DefaultSensorStatus.RUNNING)
+    def continue_(context):
+        now = _dt.datetime.now(utc)
+        cur = json.loads(context.cursor) if context.cursor else {}
+        pending = dict(cur.get("pending", {}))
+        since = cur.get("since", now.timestamp())
+        recs = context.instance.get_run_records(dg.RunsFilter(job_name=first_job, statuses=[dg.DagsterRunStatus.SUCCESS], updated_after=_dt.datetime.fromtimestamp(since, utc)),
+                                                limit=200, ascending=True)
+        for r in recs:
+            run = r.dagster_run
+            if run.run_id not in pending and run.run_id not in cur.get("done", []):
+                pending[run.run_id] = {"tags": {k: v for k, v in (run.tags or {}).items() if k.startswith("airflow/") and not k.startswith("airflow/gate")},
+                                       "end": r.end_time or r.update_timestamp.timestamp()}
+            since = max(since, r.update_timestamp.timestamp())
+        requests, waiting, done = [], [], list(cur.get("done", []))[-500:]
+        for run_id, p in list(pending.items()):
+            tags = p["tags"]
+            states = {g: _af_gate_met(context, dag_id, g, params, fn, tags) for g, (fn, _i, _t, _s) in gates.items()}
+            failed = {g: v for g, v in states.items() if isinstance(v, str)}
+            unmet = [g for g, v in states.items() if not v]
+            base = {**tags, "airflow/continues_run": run_id}
+            if failed:
+                requests.append(dg.RunRequest(run_key=run_id, tags={**base, "airflow/gate_failed": json.dumps(failed)}))
+            elif not unmet:
+                requests.append(dg.RunRequest(run_key=run_id, tags={**base, "airflow/gates_met": "1"}))
+            else:
+                late = [g for g in unmet if now.timestamp() - p["end"] > gates[g][2]]
+                if late and all(gates[g][3] for g in late):
+                    context.log.info(f"{run_id}: {', '.join(late)} timed out with soft_fail: the rest of the DAG is skipped")
+                elif late:
+                    requests.append(dg.RunRequest(run_key=run_id, tags={**base, "airflow/gate_timed_out": ",".join(late)}))
+                else:
+                    waiting.append(f"{run_id}: waiting for {', '.join(unmet)}")
+                    continue
+            pending.pop(run_id)
+            done.append(run_id)
+        context.update_cursor(json.dumps({"since": since, "pending": pending, "done": done}))
+        return requests or dg.SkipReason("; ".join(waiting) or "no finished run of " + first_job + " to continue")
+
+    return continue_
 
 
 def airflow_gated_schedule(name, job, cron, tz, semantics, dag_id, params, gates, resource_keys=()):
@@ -7092,9 +7324,23 @@ def time_sensor_target(time_str, tzname):
 def reconstruct_dag_job(module, job_name):
     """Rebuild a converted DAG's job in a fresh process, for execute_job (the same mechanism as the registry's trigger_job_asset)."""
     import importlib
-    mod = importlib.import_module(module)
-    assets = [v for v in vars(mod).values() if isinstance(v, dg.AssetsDefinition)]
-    return dg.Definitions(assets=assets, jobs=[v for v in vars(mod).values() if getattr(v, "name", None) == job_name and hasattr(v, "selection")]).get_job_def(job_name)
+    try:
+        mod = importlib.import_module(module)
+    except ModuleNotFoundError as e:
+        if e.name != module:
+            raise
+        mod = None
+    assets = [v for v in vars(mod).values() if isinstance(v, dg.AssetsDefinition)] if mod is not None else []
+    if assets:                                   # a converted module (a DAG converted to components is a folder: a namespace package with no assets)
+        return dg.Definitions(assets=assets, jobs=[v for v in vars(mod).values() if getattr(v, "name", None) == job_name and hasattr(v, "selection")]).get_job_def(job_name)
+    # a DAG converted to registry components has no module of its own (defs/<dag>/defs.yaml): load the defs folder and take its job (the schedule's), else its asset group
+    from dagster.components import load_defs
+    defs = load_defs(importlib.import_module(module.rsplit(".", 1)[0]))
+    resolve = getattr(defs, "resolve_job_def", None) or defs.get_job_def
+    try:
+        return resolve(job_name)
+    except Exception:  # noqa: BLE001  no job of that name (a DAG with no schedule): the DAG's asset group as a job
+        return dg.Definitions.merge(defs, dg.Definitions(jobs=[dg.define_asset_job(job_name, selection=dg.AssetSelection.groups(job_name))])).get_job_def(job_name)
 
 
 def trigger_dag_run(context, calling_module, dag_id, conf=None, wait=True):
@@ -7904,9 +8150,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="a task whose callable or arguments cannot be translated (it uses the Airflow API, an unrecognised import, a template the runtime does not rebuild) "
                          "becomes a marked stub and the DAG still converts: raise (default) makes the stub fail with an AIRFLOW-CAVEAT message when it runs, "
                          "skip makes it return nothing, off defers the whole DAG with the reason")
-    ap.add_argument("--sensor-triggers", choices=["auto", "off"], default=os.environ.get("AIRFLOW_MIGRATION_SENSOR_TRIGGERS", "auto"),
+    ap.add_argument("--sensor-triggers", choices=["auto", "split", "off"], default=os.environ.get("AIRFLOW_MIGRATION_SENSOR_TRIGGERS", "auto"),
                     help="auto (default): a cron-scheduled DAG whose root tasks are all sensors (S3, GCS, file, SQL, HTTP, date-time) is started by a Dagster sensor that checks them for each tick, "
-                         "instead of a schedule whose run polls; off: always the schedule and the in-run poll")
+                         "instead of a schedule whose run polls; split: that, and a DAG whose sensors come after other tasks becomes two jobs, the second started by a sensor once the "
+                         "first run succeeded and the sensors are met (no worker waits); off: always the schedule and the in-run poll")
     ap.add_argument("--service-calls", choices=["registry", "shims"], default=os.environ.get("AIRFLOW_MIGRATION_SERVICE_CALLS", "registry"),
                     help="registry (default): in generated Python, a service-calling operator with a registry resource plan (Databricks jobs and SQL, HTTP, SQL, SMTP, Slack, SSH, Lambda, Spark, ...) "
                          "calls that registry resource (defs/registry_resources/defs.yaml); shims: the plain-Python shims of provider_ops.py, as before")
@@ -8024,7 +8271,7 @@ def main(argv: list[str] | None = None) -> int:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(text)
             summary = {**summary, "external_files": sorted((summary.get("external_files") or {}))}
-            comp = component_files(dag, summary, a.out_dir.parent.name) if OUTPUT == "components" and not summary.get("cosmos") and not summary.get("cosmos_steps") else None
+            comp = component_files(dag, summary, a.out_dir.parent.name, code) if OUTPUT == "components" and not summary.get("cosmos") and not summary.get("cosmos_steps") else None
             if comp:
                 files, over = comp
                 for rel, text in files.items():
