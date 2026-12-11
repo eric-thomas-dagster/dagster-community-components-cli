@@ -104,8 +104,8 @@ What flowx reports that is worth keeping as a check here:
 
 ## Open gaps (follow-ups)
 
-1. Sensors after other tasks (the DAG would become two runs), and sensors that wait on an upstream asset as `AutomationCondition`s. Root sensors, scheduled or not, are done.
+1. Sensors after other tasks: done as an opt-in (`--sensor-triggers split`: two jobs, the second started by a sensor once the first run succeeded and the sensors are met; `reference/conversion.md`). Still open: making it the default, sensors alongside other tasks (no clean cut), and sensors that wait on an upstream asset as `AutomationCondition`s.
 2. `catchup=True` as partitions is done as an opt-in (`--catchup partitions`: cron-aligned partitions from `start_date`, a backfill plan in the report); still open: partitioned DAGs with mapped, branching or sensor steps, and making it the default.
-3. `--output components` still keeps a whole DAG as Python when one task has no component form (a pool, a callback, a trigger rule, an XCom input, `depends_on_past`, a virtualenv). The report now says why per DAG (`output_reason`), and the run context, `max_active_runs` and `dagrun_timeout` no longer block (0 of 10 to 3 of 10 on `examples/general_dags/`). Next: such a task as a Python step beside the components of the others.
+3. `--output components` keeps only the blocking task as a Python step when the reason is that task's own (done: `dbt_nightly` moved, 4 of 10 example DAGs are components). Still whole-DAG Python: XComs between tasks, trigger rules, mapped tasks, pools, and DAGs whose only task blocks.
 4. `DatabricksWorkflowTaskGroup` is done: one step that submits the group as one multi-task Databricks run (`reference/databricks.md`); still open: shared job clusters (a job created from a bundle and run with `run_now_and_wait`).
 5. Switch the Databricks SQL plan to `databricks_sql_resource.execute()`, and RunNow to the new fields, once a dagster-community-components PyPI release includes e7ef1e9; then raise `VERIFIED_IN` in `registry_map.py`.
