@@ -145,7 +145,7 @@ SERVICE_CALLS = os.environ.get("AIRFLOW_MIGRATION_SERVICE_CALLS", "registry")   
 OUTPUT = "python"     # --output python|components: generated Python, or component YAML (registry components) for the DAGs whose every task has a component
 CAVEATS = "raise"    # --caveats off|raise|skip: what to do with a task whose callable or arguments cannot be translated (a marked stub instead of deferring the DAG)
 DATASET_KEYS = "path"     # --dataset-keys path (s3://bucket/a/b -> s3/bucket/a/b) | script-orchestrator (airflow_dataset_bucket_a_b, the script_orchestrator component's naming)
-CATCHUP = "defer"      # --catchup defer | ignore: what to do with catchup=True (Airflow runs every missed interval since start_date)
+CATCHUP = "defer"      # --catchup defer | ignore | partitions: what to do with catchup=True (Airflow runs every missed interval since start_date)
 ALL_DAG_IDS: set[str] = set()
 TASK_TYPES: dict[tuple[str, str], str] = {}
 PARTITION_START = "2025-01-01"   # --partition-start: where partitioned assets begin (Airflow's partitions have no start; Dagster needs one)
@@ -1470,11 +1470,17 @@ def partitions_code(info: dict[str, Any]) -> str:
     if info.get("static"):
         return f"dg.StaticPartitionsDefinition({list(info['static'])!r})"
     tz, start, g = info["tz"], info["start"], info["grain"]
+    if g == "cron":                                      # any other cron (every 2 hours, every 6 hours, ...): a window per cron interval
+        return f"dg.TimeWindowPartitionsDefinition(cron_schedule={info['cron']!r}, start={start!r}, timezone={tz!r}, fmt='%Y-%m-%d-%H:%M', end_offset={info.get('end_offset', 1)})"
     if g == "hourly" and len(start) == 10:
         start += "-00:00"                                # Dagster's hourly partitions take a start in the hourly key format
     cls = {"hourly": "HourlyPartitionsDefinition", "daily": "DailyPartitionsDefinition", "weekly": "WeeklyPartitionsDefinition", "monthly": "MonthlyPartitionsDefinition"}[g]
     extra = f", day_offset={info['offset']}" if g in ("weekly", "monthly") else ""
-    return f"dg.{cls}(start_date={start!r}, timezone={tz!r}{extra}, end_offset=1)"
+    if info.get("minute_offset"):
+        extra += f", minute_offset={info['minute_offset']}"
+    if info.get("hour_offset") and g != "hourly":
+        extra += f", hour_offset={info['hour_offset']}"
+    return f"dg.{cls}(start_date={start!r}, timezone={tz!r}{extra}, end_offset={info.get('end_offset', 1)})"
 
 
 def mapper_kind(m: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
@@ -2774,10 +2780,34 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     max_failed = int(ds.get("max_consecutive_failed_dag_runs") or 0)          # enforced by the schedule where it is a plain cron one (see the emission below); otherwise a stated gap
     if ds.get("render_template_as_native_obj"):
         soften("render_template_as_native_obj (templates render to strings here, not to Python objects)")
-    if dag.get("catchup") and tt["kind"] in ("cron_trigger", "cron_data_interval", "interval"):
-        if CATCHUP == "ignore" or CAVEATS != "off":
+    catchup_grain = None
+    if dag.get("catchup") and CATCHUP == "partitions" and tt["kind"] in ("cron_trigger", "cron_data_interval") and not ppart and dag.get("start_date"):
+        catchup_grain = cron_grain(tt.get("cron") or "")
+        if catchup_grain is None:
+            try:                                             # any cron Dagster can window: TimeWindowPartitionsDefinition(cron_schedule=...)
+                from dagster import TimeWindowPartitionsDefinition as _TW
+                _TW(cron_schedule=tt["cron"], start=str(dag["start_date"])[:10] + "-00:00", fmt="%Y-%m-%d-%H:%M", timezone=tz_name(tt["timezone"]))
+                catchup_grain = {"grain": "cron"}
+            except Exception:                                # noqa: BLE001  not a cron Dagster windows (or dagster not installed here): keep the caveat
+                catchup_grain = None
+    if catchup_grain and catchup_grain["grain"] == "cron":
+        sem_c = "data_interval" if tt["kind"] == "cron_data_interval" else "trigger"
+        ppart = {"role": "producer", "catchup": sem_c,
+                 "info": {"grain": "cron", "tz": tz_name(tt["timezone"]), "start": str(dag["start_date"])[:10] + "-" + (str(dag["start_date"])[11:16] if len(str(dag["start_date"])) >= 16 else "00:00"),
+                          "cron": tt["cron"], "end_offset": 0 if sem_c == "data_interval" else 1}}
+    elif catchup_grain:
+        f_ = tt["cron"].split()
+        sem_c = "data_interval" if tt["kind"] == "cron_data_interval" else "trigger"
+        start_c = str(dag["start_date"])[:16].replace("T", "-").replace(":", ":") if catchup_grain["grain"] == "hourly" else str(dag["start_date"])[:10]
+        if catchup_grain["grain"] == "hourly":
+            start_c = str(dag["start_date"])[:10] + "-" + str(dag["start_date"])[11:13] + ":00" if len(str(dag["start_date"])) >= 13 else str(dag["start_date"])[:10] + "-00:00"
+        ppart = {"role": "producer", "catchup": sem_c,
+                 "info": {**catchup_grain, "tz": tz_name(tt["timezone"]), "start": start_c, "cron": tt["cron"], "minute_offset": int(f_[0]),
+                          "hour_offset": int(f_[1]) if f_[1].isdigit() else 0, "end_offset": 0 if sem_c == "data_interval" else 1}}
+    elif dag.get("catchup") and tt["kind"] in ("cron_trigger", "cron_data_interval", "interval"):
+        if CATCHUP in ("ignore", "partitions") or CAVEATS != "off":
             if CATCHUP != "ignore":
-                caveats.append({"task": "", "kind": "degraded", "reason": "catchup=True: Airflow replays every interval since the start date; this schedule runs from now on (backfill history with Dagster partitions if needed)"})
+                caveats.append({"task": "", "kind": "degraded", "reason": ("catchup=True with a schedule --catchup partitions cannot window as partitions: " if CATCHUP == "partitions" else "") + "catchup=True: Airflow replays every interval since the start date; this schedule runs from now on (backfill history with Dagster partitions if needed)"})
             catchup_note = (f"catchup=True: Airflow runs every interval missed since the start date ({(dag.get('start_date') or 'none')[:10]}); the converted schedule "
                             "runs from now on. Replay history with a Dagster backfill if you need it")
         else:
@@ -2888,6 +2918,12 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     pplan = mplan if mplan and mplan["mode"] == "partitions" else None
     gplan = mplan if mplan and mplan["mode"] == "graph" else None
     part_var = f"{safe(dag_id)}_partitions"
+    if ppart and ppart.get("catchup") and (mplan or any(t["type"] in BRANCH | SHORT | SENSORS | TRIGGER for t in tasks.values())):
+        ppart = None                                     # --catchup partitions never makes a DAG worse than the default: these shapes keep the plain schedule and the catchup caveat
+        caveats.append({"task": "", "kind": "degraded", "reason": "catchup=True: --catchup partitions was not applied (a partitioned DAG with mapped, branching, sensor or trigger steps is not converted yet); "
+                        "Airflow replays every interval since the start date; this schedule runs from now on (backfill history with Dagster partitions if needed)"})
+        catchup_note = (f"catchup=True: Airflow runs every interval missed since the start date ({(dag.get('start_date') or 'none')[:10]}); the converted schedule "
+                        "runs from now on. Replay history with a Dagster backfill if you need it")
     if ppart and (mplan or any(t["type"] in BRANCH | SHORT | SENSORS | TRIGGER for t in tasks.values())):
         raise Defer("a partitioned DAG with mapped, branching, sensor or trigger steps (not converted yet)")
     has_cosmos = bool(cosmos_clusters) or any(t["type"] in COSMOS_STEP for t in tasks.values())
@@ -4180,6 +4216,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         elif ppart["info"].get("dynamic"):
             notes.append(f"the assets are partitioned by the dynamic partition set {ppart['info']['dynamic']!r}, whose keys the upstream producer registers while it runs; "
                          "the assets update for each key the upstream records (Airflow's identity partition mapping)")
+        elif ppart.get("catchup"):
+          notes.append(f"catchup=True as partitions: the assets are {ppart['info']['grain']} partitions from the DAG's start_date {ppart['info']['start']}, aligned to the cron "
+                       f"{ppart['info']['cron']!r} (timezone {ppart['info']['tz']}), so ds / data_interval_start / data_interval_end of a partition are Airflow's for that run. "
+                       "Each tick runs its own partition; replay the history Airflow would catch up on as a backfill of the earlier partitions (report.json `backfill`)")
         else:
           notes.append(f"the assets are {ppart['info']['grain']} partitions starting {ppart['info']['start']} (set with --partition-start; Airflow's partitions have no start date). "
                      "Partition keys are Dagster's own format for the grain, not the key_format of the Airflow timetable"
@@ -4350,6 +4390,15 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         args_s = ", ".join(f"{k}={v[k]!r}" for k in ("mode", "window_type", "upstream_key_format", "downstream_key_format", "wait_policy", "minimum_count", "max_downstream_keys", "direction") if k in v)
         out += (f"\n{safe(dag_id)}_window_sensor = PartitionWindowSensorComponent(sensor_name={safe(dag_id) + '_window'!r}, upstream_asset_key={up_key!r}, "
                 f"job_name={safe(dag_id)!r}, {args_s}, default_status='running').build_defs(None).sensors[0]\n")
+    elif ppart and ppart["role"] == "producer" and ppart.get("catchup"):
+        back_ = ("the interval that ended at the tick (Airflow 2's data interval: the tick's logical date is the previous tick)" if ppart["catchup"] == "data_interval"
+                 else "the window that starts at the tick (Airflow 3's trigger timetable)")
+        out += (f"\n\n@dg.schedule(name={safe(dag_id) + '_schedule'!r}, job={safe(dag_id)}_job, cron_schedule={ppart['info']['cron']!r}, "
+                f"execution_timezone={ppart['info']['tz']!r})\n"
+                f"def {safe(dag_id)}_schedule(context):\n"
+                f"    \"\"\"catchup=True as partitions: each tick runs {back_}; history is a backfill of the partitions before the first tick.\"\"\"\n"
+                f"    ts = context.scheduled_execution_time.timestamp(){' - 1' if ppart['catchup'] == 'data_interval' else ''}\n"
+                f"    return dg.RunRequest(run_key=context.scheduled_execution_time.isoformat(), partition_key={part_var}.get_partition_key_for_timestamp(ts))\n")
     elif ppart and ppart["role"] == "producer":
         out += (f"\n\n@dg.schedule(name={safe(dag_id) + '_schedule'!r}, job={safe(dag_id)}_job, cron_schedule={ppart['info']['cron']!r}, "
                 f"execution_timezone={ppart['info']['tz']!r})\n"
@@ -4420,7 +4469,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                  "external_files": iso_files,
                  "cosmos_tasks": {m: ["/".join(k) for k in c["keys"]] for c in cosmos_clusters for m in c["members"]},
                  "cosmos_sinks": {m: ["/".join(k) for k in c["sink_keys"]] for c in cosmos_clusters for m in c["members"]},
-                 "uses_context": uses_ctx, "ti_inputs": {k_: sorted(v_) for k_, v_ in ti_inputs.items() if v_}, "run_timeout_s": run_timeout, "partitions": (({"role": ppart["role"], **ppart["info"]}) if ppart else None), "mapping": ({"kind": pplan["kind"], "mapped": sorted(pplan["args"]), "producer": pplan.get("producer")} if pplan else
+                 "uses_context": uses_ctx, "ti_inputs": {k_: sorted(v_) for k_, v_ in ti_inputs.items() if v_}, "run_timeout_s": run_timeout, "partitions": (({"role": ppart["role"], **ppart["info"]}) if ppart else None),
+                 "backfill": ({"job": safe(dag_id), "partitions": f"{ppart['info']['grain']} from {ppart['info']['start']} ({ppart['info']['tz']})",
+                               "how": f"Dagster UI: Jobs > {safe(dag_id)} > Partitions > select the range > Launch backfill; or `dagster job backfill -j {safe(dag_id)} --from <first key> --to <last key>`. "
+                                      "max_active_runs limits how many backfill runs run at once only once concurrency_limits.yaml is applied"} if ppart and ppart.get("catchup") else None), "mapping": ({"kind": pplan["kind"], "mapped": sorted(pplan["args"]), "producer": pplan.get("producer")} if pplan else
                              ({"kind": "graph", "mapped": sorted(gplan["mapped"])} if gplan else None)), "max_active_runs": max_runs, "max_active_tasks": max_tasks, "pools": pool_limits,
                  "task_keys": {**{t["task_id"]: "/".join(keyparts[t["task_id"]]) for t in real}, **{f: "/".join(keyparts[c]) for f, c in fold_into.items()}, **loop_members_report(dag, keyparts, fold_into)},
                  "loop_members": loop_members_report(dag, keyparts, fold_into),
@@ -7692,9 +7744,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dataset-keys", choices=["path", "script-orchestrator"], default="path",
                     help="how Airflow Dataset/Asset names become Dagster asset keys: path parts (s3/bucket/a/b), or the flat airflow_dataset_<name> keys "
                          "the script_orchestrator component uses, so both tools produce the same lineage")
-    ap.add_argument("--catchup", choices=["defer", "ignore"], default="defer",
+    ap.add_argument("--catchup", choices=["defer", "ignore", "partitions"], default="defer",
                     help="catchup=True runs every interval missed since start_date (it is the default in Airflow 2 when the DAG does not say): defer the DAG (default), "
-                         "or convert it and say in the report that history is not replayed")
+                         "convert it and say in the report that history is not replayed (ignore), or make its assets time partitions from start_date, aligned to the cron, "
+                         "with a backfill plan for the history (partitions; hourly, daily, weekly and monthly crons)")
     ap.add_argument("--caveats", choices=["off", "raise", "skip"], default="raise",
                     help="a task whose callable or arguments cannot be translated (it uses the Airflow API, an unrecognised import, a template the runtime does not rebuild) "
                          "becomes a marked stub and the DAG still converts: raise (default) makes the stub fail with an AIRFLOW-CAVEAT message when it runs, "
