@@ -140,6 +140,7 @@ class Defer(Exception):
     pass
 
 
+SENSOR_TRIGGERS = os.environ.get("AIRFLOW_MIGRATION_SENSOR_TRIGGERS", "auto")   # --sensor-triggers auto|off: a scheduled DAG whose root tasks are all sensors gets a trigger sensor instead of a schedule
 SERVICE_CALLS = os.environ.get("AIRFLOW_MIGRATION_SERVICE_CALLS", "registry")   # --service-calls registry|shims: Python output calls registry resources for service operators that have a plan (default), or the plain-Python shims
 OUTPUT = "python"     # --output python|components: generated Python, or component YAML (registry components) for the DAGs whose every task has a component
 CAVEATS = "raise"    # --caveats off|raise|skip: what to do with a task whose callable or arguments cannot be translated (a marked stub instead of deferring the DAG)
@@ -1127,6 +1128,28 @@ def xcom_refs(x: Any) -> set[str]:
 
 
 GROUP_ITEM: list[str | None] = [None]                    # the variable holding the mapped task group's item while a member task's step is written
+
+
+GATE_TYPES = P.SENSOR_TYPES | {"FileSensor"} | DATETIME_SENSORS          # sensors a trigger sensor can check outside a run (no callable, no shell)
+
+
+def trigger_gates(real: list[dict[str, Any]], roots: list[str], tt: dict[str, Any], continuous: bool, pplan: Any, ppart: Any, max_failed: int) -> dict[str, dict[str, Any]]:
+    """The sensors that gate a cron-scheduled DAG (every root task is one of them, and something else runs after them): {task_id: sensor settings}, or {} when the DAG keeps
+    its schedule and in-run polls. flowx makes the same move for unscheduled DAGs (file_arrival / table_update triggers); here it is the scheduled case, where the run keeps its logical date."""
+    if tt.get("kind") not in ("cron_trigger", "cron_data_interval") or continuous or pplan or ppart or max_failed:
+        return {}
+    by = {t["task_id"]: t for t in real}
+    if not roots or len(roots) == len(real):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for r in roots:
+        t = by[r]
+        sn = t.get("sensor") or {}
+        if t["type"] not in GATE_TYPES or t.get("is_mapped") or t.get("_caveat") or t.get("callbacks") or t.get("callback_fns") or t.get("outlets") \
+                or sn.get("exponential_backoff") or sn.get("silent_fail") or sn.get("never_fail"):
+            return {}
+        out[r] = sn
+    return out
 
 
 def registry_only(t: dict[str, Any]) -> bool:
@@ -2935,6 +2958,9 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     support: dict[str, int] = {}
     blocks: list[str] = []
     roots = [t["task_id"] for t in real if not eff_up(t["task_id"])]
+    gates = trigger_gates(real, roots, tt, continuous, pplan, ppart, max_failed) if SENSOR_TRIGGERS == "auto" else {}
+    gate_fns: dict[str, tuple[str, str]] = {}                       # gate task -> (check expression, poke settings), filled by sensor_body
+    gate_keys: set[str] = set()                                     # resources the trigger sensor reads
 
     def ancestors(tid: str) -> list[str]:
         out: list[str] = []
@@ -3143,7 +3169,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     if item not in caveats:
                         caveats.append(item)
                 body = plan.body if "\n" in plan.body or plan.body.startswith("return ") else "return " + plan.body
-                return P.Prov(body, "registry", plan.resource_key, resource=True, kinds_tag=rid.split("_resource")[0].split("_")[0])
+                return P.Prov(body, "registry", plan.resource_key, resource=True, kinds_tag=rid.split("_resource")[0].split("_")[0], check=plan.check)
             if why:
                 item = {"task": t["task_id"], "kind": "degraded", "reason": f"registry resource not used for this task: {why}; the plain-Python shim carries the call"}
                 if item not in caveats:
@@ -3184,9 +3210,11 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             check = call_inner
         elif ty in P.SENSOR_TYPES:                                     # HttpSensor, SqlSensor
             pv_ = prov_for(t, params, ctxn)
-            if pv_.kind == "registry":                                 # a registry plan writes the whole poke loop (af_poke around the resource call)
+            if pv_.kind == "registry" and not pv_.check:               # a registry plan that writes the whole poke loop itself
                 return setup + "\n".join(f"    {ln}" for ln in pv_.stmt.split("\n"))
-            check = pv_.stmt
+            check = pv_.check if pv_.kind == "registry" else pv_.stmt
+            if tid in gates and pv_.resource:
+                gate_keys.add(pv_.conn)
         elif ty in DATETIME_SENSORS:                                   # DateTimeSensor: wait until the (rendered) target time
             check = f"af_utcnow() > af_parse_target({expr(tf.get('target_time'), params, ctxn)})"
         elif ty == "BashSensor":
@@ -3207,7 +3235,11 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             d = a.get("delta")
             seconds = d["seconds"] if isinstance(d, dict) else int(d) * 60
             check = f"af_utcnow() > ctx['data_interval_end'] + af_timedelta(seconds={seconds!r})"
-        return setup + f"    return af_poke(context, lambda: {check}, {sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, {bool(sn.get('soft_fail'))!r})"
+        poke = f"{sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, {bool(sn.get('soft_fail'))!r}"
+        if tid in gates:                                               # the DAG's trigger sensor checks this before the run starts (airflow_gated_schedule); a manual launch still polls
+            gate_fns[tid] = (check, poke)
+            return setup + f"    return af_sensor_gate(context, {tid!r}, lambda: {check}, {poke})"
+        return setup + f"    return af_poke(context, lambda: {check}, {poke})"
 
     def emit_graph() -> None:
         """One graph asset for the whole DAG: every task is an op, a mapped task a mapped op, a task after it gets the collected list."""
@@ -4239,7 +4271,20 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 f"name={safe(dag_id) + '_fanout'!r}, default_status=dg.DefaultSensorStatus.RUNNING)\n"
                 f"def {safe(dag_id)}_fanout(context, asset_event):\n"
                 f"    return fan_out(context, asset_event, {safe(dag_id) + '_items'!r})\n")
-    if pplan and pplan["kind"] == "literal" and tt["kind"] in ("cron_trigger", "cron_data_interval"):
+    if gates and set(gate_fns) == set(gates):
+        sem_ = "data_interval" if tt["kind"] == "cron_data_interval" else "trigger"
+        gp_ = {**dag_params}
+        for g_ in sorted(gates):
+            chk_, poke_ = gate_fns[g_]
+            out += f"\n\ndef _af_gate_{safe(g_)}(context, ctx):\n    return {chk_}\n"
+        spec_ = "{" + ", ".join(f"{g_!r}: (_af_gate_{safe(g_)}, {gate_fns[g_][1]})" for g_ in sorted(gates)) + "}"
+        out += (f"\n\n{safe(dag_id)}_schedule = airflow_gated_schedule({safe(dag_id) + '_schedule'!r}, {safe(dag_id)}_job, {tt['cron']!r}, {tz_name(tt['timezone'])!r}, {sem_!r}, "
+                f"{dag_id!r}, {gp_!r}, {spec_}, {sorted(gate_keys)!r})\n")
+        caveats.append({"task": "", "kind": "degraded", "reason": f"sensor trigger: the schedule is a Dagster sensor that checks {', '.join(sorted(gates))} for each tick and starts the run only when "
+                        "every one is met (the run's sensor steps then pass at once, so no worker waits); a check still unmet after its timeout starts a run whose sensor step fails "
+                        "(soft_fail: no run), as Airflow fails or skips it. The checks run in the code server, not in a run: a FileSensor path and the connections must be reachable from there. "
+                        "A manual launch polls in the run as before. `--sensor-triggers off` keeps the in-run poll"})
+    elif pplan and pplan["kind"] == "literal" and tt["kind"] in ("cron_trigger", "cron_data_interval"):
         out += (f"\n\n@dg.schedule(name={safe(dag_id) + '_schedule'!r}, job={safe(dag_id)}_job, cron_schedule={tt['cron']!r}, "
                 f"execution_timezone={tz_name(tt['timezone'])!r})\n"
                 f"def {safe(dag_id)}_schedule(context):\n"
@@ -4301,9 +4346,10 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         sem_ = "data_interval" if tt["kind"] == "cron_data_interval" else "trigger"
         out = out.replace(note, "Schedule semantics: tasks converted here read the run context (date values such as ds, logical_date, data_interval_start / _end, prev_ds, next_ds, or the task instance), so the schedule is "
                           f"`airflow_schedule(..., {sem_!r})`: each run is tagged with the logical date Airflow's {'data-interval timetable (the default in Airflow 2)' if sem_ == 'data_interval' else 'trigger timetable (the default in Airflow 3)'} would give it. "
-                          "A plain cron schedule would not give the same dates.", 1)
+                          "A plain cron schedule would not give the same dates." + (f" The DAG's root tasks are sensors ({', '.join(sorted(gates))}), so the schedule is a trigger sensor "
+                          "(`airflow_gated_schedule`): it checks them for each tick and starts the run, with the same tags, once they are met." if gates and set(gate_fns) == set(gates) else ""), 1)
     sched_info: Any = {"cron": tt.get("cron"), "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None} if tt["kind"] in ("cron_trigger", "cron_data_interval") and not (ppart or pplan) else None
-    if ppart or pplan or tt["kind"] == "interval":
+    if ppart or pplan or tt["kind"] == "interval" or (gates and set(gate_fns) == set(gates)):
         sched_info = "unchecked"
     var_names = sorted({m_ for t_ in tasks.values() for txt_ in [json.dumps([t_.get("template_fields"), t_.get("op_args"), t_.get("op_kwargs"), (t_.get("callable") or {}).get("source"), (t_.get("operator_class") or {}).get("source")], default=str)]
                         for rx_ in (r"var\.(?:value|json)\.([A-Za-z0-9_\-]+)", r"Variable\.(?:get|set)\(\s*\\?['\"]([^'\"\\]+)", r"Variable\.key\s*==\s*\\?['\"]([^'\"\\]+)")
@@ -4318,7 +4364,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"),
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
                  "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "registry_connections": dict(sorted(reg_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
-                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if (not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_)) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
+                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params or gates else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if (not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_)) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
                  "cosmos": cosmos_out, "cosmos_steps": cosmos_steps, "cosmos_files": cosmos_files,
                  "isolated": {k_: {"kind": v_["kind"], "requirements": v_["requirements"], **({"python_env": v_["spec"].get("python_env"), "python": v_["spec"].get("python")} if v_["spec"] and v_["spec"]["kind"] == "external" else {}),
                                    **({"script": v_["script"][0]} if v_["script"] else {})} for k_, v_ in isolation.items()},
@@ -5284,6 +5330,93 @@ def airflow_schedule(name, job, cron, tz, semantics, max_failed=0):
         return dg.RunRequest(tags=tags)
 
     return dg.ScheduleDefinition(name=name, job=job, cron_schedule=cron, execution_timezone=tz, execution_fn=execution_fn)
+
+
+def af_sensor_gate(context, task_id, check, interval, timeout, soft_fail=False):
+    """A sensor task the DAG's trigger sensor checks before the run starts (airflow_gated_schedule). A run it started passes at once; a run it started after the check
+    timed out fails here, as Airflow's sensor fails (AirflowSensorTimeout, no retry), or skips with soft_fail; any other run (a manual launch) polls as before."""
+    tags = dict(getattr(getattr(context, "run", None), "tags", None) or {})
+    if task_id in (tags.get("airflow/gate_timed_out") or "").split(","):
+        if soft_fail:
+            return af_skip(context, False)
+        raise dg.Failure(description=f"Sensor has timed out: the trigger sensor checked {task_id} until its timeout ({timeout} s after the tick) and it was never met", allow_retries=False)
+    if tags.get("airflow/gates_met") == "1":
+        context.log.info(f"{task_id}: met before the run started (checked by the trigger sensor)")
+        return None
+    return af_poke(context, check, interval, timeout, soft_fail)
+
+
+class _SensorRunView:
+    """Enough of a Dagster run context for af_context, inside a sensor evaluation: the would-be run's tags, the instance, the log, the resources."""
+    def __init__(self, sctx, tags):
+        import types
+        self.run = types.SimpleNamespace(tags=tags, run_id="trigger-sensor", job_name=None)
+        self.instance = getattr(sctx, "instance", None)
+        self.log = getattr(sctx, "log", None)
+        self.resources = getattr(sctx, "resources", None)
+        self.retry_number = 0
+        self.has_partition_key = False
+
+
+def airflow_gated_schedule(name, job, cron, tz, semantics, dag_id, params, gates, resource_keys=()):
+    """A cron schedule whose runs wait for the DAG's root sensors without holding a worker: a Dagster sensor that, for each tick since the last evaluation, checks every gate with
+    the tick's Airflow context (logical date as airflow_schedule sets it) and requests the run (run key = the tick) once all are met. A gate still unmet when its own timeout has passed
+    since the tick: the run is requested with `airflow/gate_timed_out`, so that gate's step fails as Airflow's sensor does (soft_fail: skipped). The first evaluation starts
+    from the latest tick (no backfill), as a schedule does. gates: {task_id: (check(context, ctx), poke_interval, timeout, soft_fail)}."""
+    import json
+    import zoneinfo
+    from croniter import croniter
+    utc = _dt.timezone.utc
+
+    def tags_for(tick):
+        logical = croniter(cron, tick).get_prev(_dt.datetime) if semantics == "data_interval" else tick
+        return {"airflow/logical_date": logical.astimezone(utc).isoformat(), "airflow/data_interval_end": tick.astimezone(utc).isoformat(), "airflow/run_after": tick.astimezone(utc).isoformat(),
+                "airflow/prev_logical_date": croniter(cron, logical).get_prev(_dt.datetime).astimezone(utc).isoformat(),
+                "airflow/next_logical_date": (tick if semantics == "data_interval" else croniter(cron, tick).get_next(_dt.datetime)).astimezone(utc).isoformat()}
+
+    def met(sctx, gate, fn, tags):
+        try:
+            ctx = af_context(_SensorRunView(sctx, tags), dag_id, gate, params, {})
+            return bool(getattr(r := fn(sctx, ctx), "is_done", r))
+        except Exception as e:                       # noqa: BLE001  Airflow fails the sensor try on an error; here the check is repeated at the next evaluation until the timeout
+            sctx.log.warning(f"{gate}: the check raised {type(e).__name__}: {e}")
+            return False
+
+    interval = max(30, int(min(g[1] for g in gates.values())))
+
+    @dg.sensor(name=name, job=job, minimum_interval_seconds=interval, required_resource_keys=set(resource_keys))
+    def gated(context):
+        now = _dt.datetime.now(zoneinfo.ZoneInfo(tz))
+        cur = json.loads(context.cursor) if context.cursor else {}
+        pending, last = list(cur.get("pending", [])), cur.get("last_tick")
+        if last is None:
+            last = croniter(cron, now).get_prev(_dt.datetime).isoformat()
+            pending.append(last)
+        else:
+            it = croniter(cron, _dt.datetime.fromisoformat(last))
+            while (nxt := it.get_next(_dt.datetime)) <= now:
+                pending.append(nxt.isoformat())
+                last = nxt.isoformat()
+        requests, keep, waiting = [], [], []
+        for tick_s in pending:
+            tick = _dt.datetime.fromisoformat(tick_s)
+            tags = tags_for(tick)
+            unmet = [g for g, (fn, _i, _t, _s) in gates.items() if not met(context, g, fn, tags)]
+            if not unmet:
+                requests.append(dg.RunRequest(run_key=tick_s, tags={**tags, "airflow/gates_met": "1"}))
+                continue
+            late = [g for g in unmet if (now - tick).total_seconds() > gates[g][2]]
+            if late and all(gates[g][3] for g in late):
+                context.log.info(f"{tick_s}: {', '.join(late)} timed out with soft_fail: the run is skipped")
+            elif late:
+                requests.append(dg.RunRequest(run_key=tick_s, tags={**tags, "airflow/gate_timed_out": ",".join(late)}))
+            else:
+                keep.append(tick_s)
+                waiting.append(f"{tick_s}: waiting for {', '.join(unmet)}")
+        context.update_cursor(json.dumps({"last_tick": last, "pending": keep}))
+        return requests or dg.SkipReason("; ".join(waiting) or "no tick is due")
+
+    return gated
 
 
 def copy_into_sql(*, table, stage, file_format, schema=None, prefix=None, files=None, pattern=None, copy_options=None, validation_mode=None):
@@ -7477,6 +7610,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="a task whose callable or arguments cannot be translated (it uses the Airflow API, an unrecognised import, a template the runtime does not rebuild) "
                          "becomes a marked stub and the DAG still converts: raise (default) makes the stub fail with an AIRFLOW-CAVEAT message when it runs, "
                          "skip makes it return nothing, off defers the whole DAG with the reason")
+    ap.add_argument("--sensor-triggers", choices=["auto", "off"], default=os.environ.get("AIRFLOW_MIGRATION_SENSOR_TRIGGERS", "auto"),
+                    help="auto (default): a cron-scheduled DAG whose root tasks are all sensors (S3, GCS, file, SQL, HTTP, date-time) is started by a Dagster sensor that checks them for each tick, "
+                         "instead of a schedule whose run polls; off: always the schedule and the in-run poll")
     ap.add_argument("--service-calls", choices=["registry", "shims"], default=os.environ.get("AIRFLOW_MIGRATION_SERVICE_CALLS", "registry"),
                     help="registry (default): in generated Python, a service-calling operator with a registry resource plan (Databricks jobs and SQL, HTTP, SQL, SMTP, Slack, SSH, Lambda, Spark, ...) "
                          "calls that registry resource (defs/registry_resources/defs.yaml); shims: the plain-Python shims of provider_ops.py, as before")
@@ -7503,11 +7639,12 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.provided_tools:
         SH.set_provided_tools([*os.environ.get("AIRFLOW_MIGRATION_PROVIDED_TOOLS", "").split(","), *a.provided_tools.split(",")])
-    global RETURN_ALL, MAP_MODE, AF_MAJOR, DATASET_KEYS, CATCHUP, CAVEATS, OUTPUT, DBT_DIR, GRANULARITY, SERVICE_CALLS
+    global RETURN_ALL, MAP_MODE, AF_MAJOR, DATASET_KEYS, CATCHUP, CAVEATS, OUTPUT, DBT_DIR, GRANULARITY, SERVICE_CALLS, SENSOR_TRIGGERS
     GRANULARITY = a.granularity
     DBT_DIR = a.dbt_dir
     OUTPUT = a.output
     SERVICE_CALLS = a.service_calls
+    SENSOR_TRIGGERS = a.sensor_triggers
     CAVEATS = a.caveats
     RETURN_ALL = a.return_all
     MAP_MODE = a.mapping

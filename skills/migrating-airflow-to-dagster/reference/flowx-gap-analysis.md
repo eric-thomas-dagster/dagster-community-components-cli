@@ -23,7 +23,7 @@ Its Airflow coverage table is at https://github.com/databricks-solutions/flowx/b
 | `DatabricksNotebookOperator`, `DatabricksSql*`, `DatabricksCopyInto` converted | **closed in this change** for Notebook, Task and SQL operators, on registry `databricks_jobs_resource` / `databricks_sql_resource` (`reference/databricks.md`). `DatabricksCopyIntoOperator` and the Databricks sensors are reported stubs with the target named |
 | Named Databricks arguments (`notebook_task=`, `new_cluster=`, ...) merged into the run body | **closed** (the static path used to submit an empty body); `databricks_conn_id` from `default_args` is applied as Airflow does (`static_ir.conn_defaults`) |
 | `.expand()` over a literal list read statically | already read; **widened**: a mapped call passed as another task's argument (`combine(fetch.expand(x=LIST))`) is now followed, where it used to fall back to execution |
-| File and table sensors become Lakeflow `file_arrival` / `table_update` **triggers** (not polling) | gap: the converter's sensors poll inside the run (a step); `@dg.sensor` and `AutomationCondition` forms are opt-in idioms (`conversion.md`, "Opt-in idiom options"); the rewrite route writes real sensors (`rewrite-patterns/sensors.md`). Follow-up |
+| File and table sensors become Lakeflow `file_arrival` / `table_update` **triggers** (not polling) | **closed for scheduled DAGs**: when every root task of a cron-scheduled DAG is a file, S3, GCS, SQL, HTTP or date-time sensor, the schedule becomes a Dagster sensor (`airflow_gated_schedule`) that checks them for each tick and starts the run once they are met, with the tick's logical date; no worker waits (`conversion.md`, "Sensors as triggers"). flowx does this only for unscheduled DAGs, where the trigger replaces the missing schedule. Sensors after other tasks, and sensors in unscheduled DAGs, still poll in the run |
 | Native backfill parameter (`{{backfill.iso_datetime}}`) and interval macros computed by a generated first task | partly: macros are rebuilt from run tags; `catchup=True` is a **degraded caveat** by default, with `--mapping partitions` / `partitions.md` for partitioned backfills. Making partitions the default for catchup DAGs is a follow-up |
 | Per-pipeline complexity report (`profile_report.csv`) and `inventory.json` coverage counts | equivalent: `inventory.py` (MECH / JUDG / REDESIGN per unit), `plan.py` (pattern, complexity bucket, wave, effort), `report.json` (converted / stub / degraded per task) |
 | Reconciliation audit that blocks output on unexplained loss | equivalent: `reconcile.py` against Airflow's own view, `status.py summary` exits nonzero on any unit not `complete` or `deferred` |
@@ -46,8 +46,8 @@ flowx converts every Airflow DAG to Databricks Lakeflow Jobs, whatever the DAG r
 | Dataproc (create, submit, delete, batches) | routed by payload key; the cluster lifecycle is absorbed into Jobs compute | **new in generated Python**: `dataproc_resource` calls with the teardown kept (`all_done`); folded into one step with `--output components` |
 | EMR, Athena, Redshift Data, BigQuery DDL, Pub/Sub, GCS and S3 buckets | placeholders (not in its table) | **new in generated Python**: their registry resources (they converted only with `--output components` before) |
 | Teradata / BTEQ | gap carrying the script | plain SQL and BTEQ dot-commands on `sql_url_resource`; blocking constructs named |
-| File sensors (S3, GCS, local) | `file_arrival` trigger when the sensor gates the whole DAG, else polling | polling step (**fixed**: the legacy `google_cloud_conn_id` was ignored and `google_cloud_default` polled) |
-| `SqlSensor` | `table_update` trigger or polling | **new**: polling step on `sql_url_resource.get_first` (shims: the driver directly), Airflow's default truth test and `fail_on_empty` |
+| File sensors (S3, GCS, local) | `file_arrival` trigger when the sensor gates the whole DAG, else polling | **trigger sensor** when the sensors are the roots of a scheduled DAG, else a polling step (**fixed**: the legacy `google_cloud_conn_id` was ignored and `google_cloud_default` polled) |
+| `SqlSensor` | `table_update` trigger or polling | **new**: on `sql_url_resource.get_first` (shims: the driver directly), Airflow's default truth test and `fail_on_empty`; a trigger sensor or a polling step, as for file sensors |
 | `HttpSensor` | polling notebook | polling step on `http_resource` (**fixed**: under the registry default it failed to compile) |
 | `DateTimeSensor`, `TimeSensor`, `TimeDeltaSensor` | placeholder for the time sensors | **new** for `DateTimeSensor` (rendered target, UTC for a naive time); the other two were already converted |
 | `ExternalTaskSensor` | placeholder | a dependency on the other DAG's asset where the shape allows |
@@ -78,7 +78,7 @@ flowx was not run on the same corpus: installing it in this environment was not 
 
 ## Open gaps (follow-ups)
 
-1. Sensors as Dagster sensors or automation conditions by default, not in-run polls.
+1. Sensors as triggers in unscheduled DAGs (flowx's case: a DAG run only when a file lands), and sensors that wait on an upstream asset as `AutomationCondition`s. Scheduled DAGs whose roots are sensors are done.
 2. `catchup=True` DAGs converted to partitioned assets with a backfill plan by default.
 3. `--output components` refuses a whole DAG when any task has a pool, callback, retry policy, XCom input or a DAG-level caveat. Those DAGs stay Python, and the report does not yet say why. The Python output now calls registry resources for service operators, which narrows the gap.
 4. `DatabricksWorkflowTaskGroup` as one job (bundle) or Pipes calls on a shared cluster, instead of a stub.

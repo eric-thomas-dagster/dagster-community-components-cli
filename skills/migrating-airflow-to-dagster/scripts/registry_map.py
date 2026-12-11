@@ -110,6 +110,7 @@ class Plan:
     caveats: list[str] = field(default_factory=list)
     conn_env: list[str] = field(default_factory=list)    # environment variables the resource or the call reads, for the report
     needs_os: bool = False
+    check: str | None = None                             # sensors: the poke expression alone (the body wraps it in af_poke), so a trigger sensor can evaluate it outside a run
 
 
 IGNORED_ARGS = ("operator argument(s) {names} are set but this resource plan does not read them, so they have no effect in the converted step (check each against the Airflow operator; the idea of a per-argument "
@@ -230,10 +231,11 @@ def _http(t, a, ex):
     cav = [HTTP_AUTH_CAVEAT.format(e=e)]
     if sensor:
         sn = t.get("sensor") or {}
-        call = (f"return af_poke(context, lambda: {_res(conn)}.poke({method!r}, {ex(a.get('endpoint') or '')}, headers={ex(a.get('headers') or None)}, params={ex(a.get('request_params') or None)}, "
-                f"timeout_seconds={opts.get('timeout')!r}), {sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, {bool(sn.get('soft_fail'))!r})")
+        chk = (f"{_res(conn)}.poke({method!r}, {ex(a.get('endpoint') or '')}, headers={ex(a.get('headers') or None)}, params={ex(a.get('request_params') or None)}, "
+               f"timeout_seconds={opts.get('timeout')!r})")
+        call = f"return af_poke(context, lambda: {chk}, {sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, {bool(sn.get('soft_fail'))!r})"
         cav.append("HttpSensor on http_resource.poke: any status outside 2xx (and any connection error) means 'not yet'; Airflow fails the sensor on a non-404 error status unless it is in response_error_codes_allowlist")
-        return Plan("HTTPResourceComponent", conn, attrs, call, ["requests"], conn_env=[f"{e}_BASE_URL", f"{e}_AUTH_HEADER (optional)"], caveats=cav)
+        return Plan("HTTPResourceComponent", conn, attrs, call, ["requests"], conn_env=[f"{e}_BASE_URL", f"{e}_AUTH_HEADER (optional)"], caveats=cav, check=chk)
     call = f"http_resource_call({_res(conn)}, {method!r}, {ex(a.get('endpoint'))}, {ex(a.get('data'))}, {ex(a.get('headers'))}, {opts!r}{', log=context.log' if a.get('log_response') else ''})"
     return Plan("HTTPResourceComponent", conn, attrs, call, ["requests"], conn_env=[f"{e}_BASE_URL", f"{e}_AUTH_HEADER (optional)"], caveats=cav)
 
@@ -523,11 +525,11 @@ def _sql_sensor(t, a, ex):
         raise NoPlan("the SQL contains `:name` text that sql_url_resource would read as a bind parameter")
     conn = P.sql_conn(t)
     e, key, sn = P.envname(conn), f"{conn}__sql", t.get("sensor") or {}
-    call = (f"return af_poke(context, lambda: sql_sensor_result({_res(key)}.get_first({ex(sql)}), {bool(a.get('fail_on_empty'))!r}), "
-            f"{sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, {bool(sn.get('soft_fail'))!r})")
+    chk = f"sql_sensor_result({_res(key)}.get_first({ex(sql)}), {bool(a.get('fail_on_empty'))!r})"
+    call = f"return af_poke(context, lambda: {chk}, {sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, {bool(sn.get('soft_fail'))!r})"
     cav = [f"sql_url_resource reads the SQLAlchemy URL from `{e}_URL` (name only; the driver for its dialect must be installed in the code location)",
            "SqlSensor: each poke opens a connection and commits after the query (sql_url_resource.get_first); keep the sensor's SQL read-only"]
-    return Plan("SQLUrlResourceComponent", key, {"connection_url_env_var": f"{e}_URL"}, call, ["sqlalchemy"], conn_env=[f"{e}_URL"], caveats=cav)
+    return Plan("SQLUrlResourceComponent", key, {"connection_url_env_var": f"{e}_URL"}, call, ["sqlalchemy"], conn_env=[f"{e}_URL"], caveats=cav, check=chk)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

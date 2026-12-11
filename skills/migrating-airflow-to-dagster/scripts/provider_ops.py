@@ -28,6 +28,7 @@ class Prov:
     resource: bool = False                       # True: the body reads `context.resources.<conn>` (an integration resource in resources.py)
     kinds_tag: str = "python"                    # the Dagster asset kind shown in the catalog
     degraded: list[str] = field(default_factory=list)
+    check: str | None = None                     # a registry sensor plan: its poke expression alone
 
 
 def envname(conn_id: str) -> str:
