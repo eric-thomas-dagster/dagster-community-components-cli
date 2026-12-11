@@ -155,7 +155,12 @@ def test_http_sensor_on_the_registry_resource_compiles(tmp_path):
 def test_dataproc_converts_in_python_output_and_renders_the_cluster_name(general):
     code = _code(general, "dataproc_etl")
     assert ".ensure_cluster('acme-analytics-dev', 'us-central1', render(ctx, 'etl-{{ ds_nodash }}')" in code
-    assert ".submit_job_and_wait(" in code and ".delete_cluster(" in code and "af_gate(context, 'all_done'" in code
+    # the create -> job -> delete lifecycle is folded into the job step (was: three steps, the delete gated by af_gate(context, 'all_done')): the delete runs in a finally,
+    # so the cluster goes away whether the job succeeds or fails, as Airflow's all_done delete does
+    i, j, k = code.index(".ensure_cluster("), code.index("try:\n        return getattr(context.resources, 'google_cloud_default__dataproc').submit_job_and_wait("), code.index("finally:\n        getattr(context.resources, 'google_cloud_default__dataproc').delete_cluster(")
+    assert i < j < k and "af_gate(context, 'all_done'" not in code
+    rep = general["report"]["dags"]["dataproc_etl"]
+    assert any("Dataproc cluster lifecycle collapsed into this step" in c["reason"] for c in rep["caveats"])
 
 
 def test_registry_only_operators_stay_stubs_with_shims(tmp_path, general):

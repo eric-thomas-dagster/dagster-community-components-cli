@@ -2082,6 +2082,26 @@ def collapse_for_components(dag: dict[str, Any], note: str, produced: dict[str, 
     return out
 
 
+def collapse_for_python(dag: dict[str, Any], note: str, produced: dict[str, str]) -> dict[str, Any]:
+    """Python output with registry service calls: the DAG with its Dataproc cluster lifecycles folded into the job steps where the removal gate allows it and the folded DAG
+    converts with every fold on a registry Dataproc step (a trial conversion); else the DAG as it is. Notes go to COLLAPSE_NOTES, as for the components route."""
+    new, col, kept = EL.collapse_dataproc(dag)
+    notes = [{"task": r["tasks"][0], "kind": "degraded", "reason": f"Dataproc cluster `{r['cluster']}`: create/delete tasks kept as separate steps, not collapsed into the job step: {r['reason']}"} for r in kept]
+    out = dag
+    if col:
+        try:
+            code_ = convert_dag(new, note, dict(produced))[0]
+            ok = code_.count(".ensure_cluster(") >= len(col)
+        except Exception:                                          # noqa: BLE001 (a trial: any failure means the DAG is not collapsed)
+            ok = False
+        if ok:
+            out = new
+        else:
+            notes += [{"task": r["tasks"][0], "kind": "degraded", "reason": f"Dataproc cluster `{r['cluster']}`: the removal gate allowed folding the lifecycle into the job steps, but the job step is not a registry Dataproc call here; kept as separate steps"} for r in col]
+    COLLAPSE_NOTES[dag["dag_id"]] = notes
+    return out
+
+
 def dp_fold_body(t: dict[str, Any], stmt: str, ex_) -> tuple[str, list[str]] | None:
     """The job step's statement with the cluster lifecycle folded in: ensure_cluster before it and delete_cluster in a `finally` after it. None: a plan for the create or delete is missing."""
     fold = t.get("_dp_fold") or {}
@@ -2097,7 +2117,8 @@ def dp_fold_body(t: dict[str, Any], stmt: str, ex_) -> tuple[str, list[str]] | N
         if post is None:
             return None
         cav += post.caveats
-    out = (pre.body + "\n" if pre else "") + (f"try:\n    {stmt}\nfinally:\n    {post.body}" if post else stmt)
+    ind = lambda x: "\n".join("    " + ln for ln in x.split("\n"))            # every line of a multi-line statement goes inside the try / finally
+    out = (pre.body + "\n" if pre else "") + (f"try:\n{ind(stmt)}\nfinally:\n{ind(post.body)}" if post else stmt)
     cav += [f"Dataproc lifecycle collapsed: {x}" for x in fold.get("flags") or []]
     return out, cav
 
@@ -3246,6 +3267,16 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                     if item not in caveats:
                         caveats.append(item)
                 body = plan.body if "\n" in plan.body or plan.body.startswith("return ") else "return " + plan.body
+                if t.get("_dp_fold"):                                     # a Dataproc lifecycle folded into this job step (collapse_for_python): create before it, delete in a finally after it
+                    folded_ = dp_fold_body(t, body, ex_)
+                    if folded_ is None:
+                        raise Defer("a folded Dataproc lifecycle whose create or delete has no registry plan")
+                    body = folded_[0]
+                    for c_ in [*dict.fromkeys(folded_[1]), "Dataproc cluster lifecycle collapsed into this step: the cluster is created before the job and deleted in a `finally` after it; the create/delete tasks "
+                               + ", ".join(f"`{x['task_id']}`" for x in (t["_dp_fold"].get(k) for k in ("create", "delete")) if x) + " are not separate assets"]:
+                        item = {"task": t["task_id"], "kind": "degraded", "reason": c_}
+                        if item not in caveats:
+                            caveats.append(item)
                 return P.Prov(body, "registry", plan.resource_key, resource=True, kinds_tag=rid.split("_resource")[0].split("_")[0], check=plan.check)
             if why:
                 item = {"task": t["task_id"], "kind": "degraded", "reason": f"registry resource not used for this task: {why}; the plain-Python shim carries the call"}
@@ -7846,6 +7877,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if OUTPUT == "components":
                 dag = collapse_for_components(dag, note, produced)
+            elif SERVICE_CALLS == "registry":
+                dag = collapse_for_python(dag, note, produced)
             code, summary = convert_dag(dag, note, produced)
             compile(code, name, "exec")
             for rel, text in (summary.get("cosmos_files") or {}).items():       # dbt components (defs/<dag>_dbt*/defs.yaml) and generated profiles
@@ -7882,7 +7915,7 @@ def main(argv: list[str] | None = None) -> int:
                 summary = {**summary, "output": "python"}
                 if OUTPUT == "components":
                     summary["output_reason"] = (COMPONENT_REFUSALS.get(dag["dag_id"]) or ("dbt / Cosmos DAG: converted to dbt components and Python" if summary.get("cosmos") or summary.get("cosmos_steps") else "no component form"))
-                if OUTPUT == "components" and COLLAPSE_NOTES.get(dag["dag_id"]):      # a Dataproc lifecycle the gate kept: said even though the DAG stays on the Python route
+                if COLLAPSE_NOTES.get(dag["dag_id"]):      # a Dataproc lifecycle the gate kept (or a fold refused): said in the report
                     summary["caveats"] = [*(summary.get("caveats") or []), *COLLAPSE_NOTES[dag["dag_id"]]]
                 ti = summary.pop("test_info", None)
                 if ti:                                           # a pytest file per converted DAG (see gen_tests.py)
