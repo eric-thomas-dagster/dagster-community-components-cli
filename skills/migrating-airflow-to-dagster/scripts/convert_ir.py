@@ -8344,7 +8344,7 @@ def main(argv: list[str] | None = None) -> int:
         if sf_resources:
             lines.append("from dagster_snowflake import SnowflakeResource")
         lines += sorted({P.RESOURCE_KINDS[k]["import"] for k in lib_res.values()})
-        by_conn = {**{c: CN.resource_entry("aws", c) for c in resources}, **{c: CN.resource_entry("snowflake", c) for c in sf_resources},
+        by_conn = {**{c: CN.resource_entry("aws", c) for c in resources}, **{c: CN.resource_entry("snowflake", c, len(sf_resources) > 1) for c in sf_resources},
                    **{c: P.RESOURCE_KINDS[k]["ctor"](c) for c, k in lib_res.items()}}
         entries = [f"{c!r}: {ctor}" for c, ctor in sorted(by_conn.items())]
         (a.out_dir / "resources.py").write_text("\n".join(lines) + "\n\n\n@dg.definitions\ndef resources() -> dg.Definitions:\n    return dg.Definitions(resources={" + ", ".join(entries) + "})\n")
@@ -8352,7 +8352,7 @@ def main(argv: list[str] | None = None) -> int:
         report.setdefault("connections", {})
         for kind_, ids_ in (("aws", resources), ("snowflake", sf_resources)):
             for c_ in sorted(ids_):
-                report["connections"][c_] = {"kind": kind_, "environment": CN.env_names(kind_, c_), "read_by": "resource in resources.py"}
+                report["connections"][c_] = {"kind": kind_, "environment": CN.env_names(kind_, c_, kind_ == "snowflake" and len(sf_resources) > 1), "read_by": "resource in resources.py"}
     for v_ in report["dags"].values():               # registry resources used by Python output (--service-calls registry): what each reads, by name only
         if v_.get("status") == "converted" and v_.get("registry_connections"):
             report.setdefault("connections", {}).update(v_["registry_connections"])
@@ -8419,8 +8419,10 @@ def main(argv: list[str] | None = None) -> int:
             head = [f"# pinned to the versions installed where the IR was extracted ({len(pinned)}): loosen a pin if it conflicts with the Dagster project's own resolution"]
             if loose:
                 head.append("# NOT pinned (no version recorded for them there): " + ", ".join(loose))
+                head.append("# Check each unpinned name before installing: one the DAGs import may be the project's own module, and a PyPI package of the same name may be unrelated.")
         else:
-            head = ["# NOT pinned: this IR records no package versions (it was extracted with an older airflow_ir.py); re-extract to get pins, or pin by hand"]
+            head = ["# NOT pinned: this IR records no package versions (it was read statically, or extracted with an older airflow_ir.py); pin by hand.",
+                    "# Check each name before installing: a name the DAGs import may be the project's own module, and a PyPI package of the same name may be unrelated."]
         req_file = a.out_dir.parent / "converted_requirements.txt"
         req_file.write_text("\n".join([*head, *lines]) + "\n")
         report["requirements_file"] = {"path": req_file.name, "pinned": pinned, "unpinned": loose, "pins_recorded": bool(ir.get("package_versions"))}
