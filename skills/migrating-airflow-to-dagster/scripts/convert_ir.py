@@ -1130,13 +1130,13 @@ def xcom_refs(x: Any) -> set[str]:
 GROUP_ITEM: list[str | None] = [None]                    # the variable holding the mapped task group's item while a member task's step is written
 
 
-GATE_TYPES = P.SENSOR_TYPES | {"FileSensor"} | DATETIME_SENSORS          # sensors a trigger sensor can check outside a run (no callable, no shell)
+GATE_TYPES = P.SENSOR_TYPES | {"FileSensor", "BashSensor"} | DATETIME_SENSORS | SENSOR_CALL      # sensors a trigger sensor can check outside a run (a callable one unless it is isolated)
 
 
 def trigger_gates(real: list[dict[str, Any]], roots: list[str], tt: dict[str, Any], continuous: bool, pplan: Any, ppart: Any, max_failed: int) -> dict[str, dict[str, Any]]:
     """The sensors that gate a cron-scheduled DAG (every root task is one of them, and something else runs after them): {task_id: sensor settings}, or {} when the DAG keeps
     its schedule and in-run polls. flowx makes the same move for unscheduled DAGs (file_arrival / table_update triggers); here it is the scheduled case, where the run keeps its logical date."""
-    if tt.get("kind") not in ("cron_trigger", "cron_data_interval") or continuous or pplan or ppart or max_failed:
+    if tt.get("kind") not in ("cron_trigger", "cron_data_interval", "manual") or continuous or pplan or ppart or max_failed:
         return {}
     by = {t["task_id"]: t for t in real}
     if not roots or len(roots) == len(real):
@@ -1146,7 +1146,8 @@ def trigger_gates(real: list[dict[str, Any]], roots: list[str], tt: dict[str, An
         t = by[r]
         sn = t.get("sensor") or {}
         if t["type"] not in GATE_TYPES or t.get("is_mapped") or t.get("_caveat") or t.get("callbacks") or t.get("callback_fns") or t.get("outlets") \
-                or sn.get("exponential_backoff") or sn.get("silent_fail") or sn.get("never_fail"):
+                or sn.get("exponential_backoff") or sn.get("silent_fail") or sn.get("never_fail") or t.get("isolation") or (t.get("callable") or {}).get("isolation") \
+                or (tt.get("kind") == "manual" and t["type"] in DATETIME_SENSORS):          # a date-time wait with no schedule is a one-off, not an arrival
             return {}
         out[r] = sn
     return out
@@ -3236,7 +3237,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             seconds = d["seconds"] if isinstance(d, dict) else int(d) * 60
             check = f"af_utcnow() > ctx['data_interval_end'] + af_timedelta(seconds={seconds!r})"
         poke = f"{sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, {bool(sn.get('soft_fail'))!r}"
-        if tid in gates:                                               # the DAG's trigger sensor checks this before the run starts (airflow_gated_schedule); a manual launch still polls
+        if tid in gates and not any(x_ in str(check) for x_ in ("af_pipes_run(", "af_caveat(", "combo", "item")):      # the DAG's trigger sensor checks this before the run starts; a manual launch still polls
             gate_fns[tid] = (check, poke)
             return setup + f"    return af_sensor_gate(context, {tid!r}, lambda: {check}, {poke})"
         return setup + f"    return af_poke(context, lambda: {check}, {poke})"
@@ -4271,7 +4272,15 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 f"name={safe(dag_id) + '_fanout'!r}, default_status=dg.DefaultSensorStatus.RUNNING)\n"
                 f"def {safe(dag_id)}_fanout(context, asset_event):\n"
                 f"    return fan_out(context, asset_event, {safe(dag_id) + '_items'!r})\n")
-    if gates and set(gate_fns) == set(gates):
+    if gates and set(gate_fns) == set(gates) and tt["kind"] == "manual":
+        for g_ in sorted(gates):
+            out += f"\n\ndef _af_gate_{safe(g_)}(context, ctx):\n    return {gate_fns[g_][0]}\n"
+        spec_ = "{" + ", ".join(f"{g_!r}: (_af_gate_{safe(g_)}, {gate_fns[g_][1]})" for g_ in sorted(gates)) + "}"
+        out += (f"\n\n{safe(dag_id)}_arrival = airflow_arrival_sensor({safe(dag_id) + '_arrival'!r}, {safe(dag_id)}_job, {dag_id!r}, {dict(dag_params)!r}, {spec_}, {sorted(gate_keys)!r})\n")
+        caveats.append({"task": "", "kind": "degraded", "reason": f"sensor trigger (unscheduled DAG): `{safe(dag_id)}_arrival` checks {', '.join(sorted(gates))} and starts a run each time they become met "
+                        "(Databricks flowx's file_arrival / table_update trigger). It is created STOPPED: in Airflow this DAG ran only when someone triggered it; turn the sensor on to run on arrival. "
+                        "The checks run in the code server. A manual launch polls in the run as before"})
+    elif gates and set(gate_fns) == set(gates) and tt["kind"] != "manual":
         sem_ = "data_interval" if tt["kind"] == "cron_data_interval" else "trigger"
         gp_ = {**dag_params}
         for g_ in sorted(gates):
@@ -4347,7 +4356,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         out = out.replace(note, "Schedule semantics: tasks converted here read the run context (date values such as ds, logical_date, data_interval_start / _end, prev_ds, next_ds, or the task instance), so the schedule is "
                           f"`airflow_schedule(..., {sem_!r})`: each run is tagged with the logical date Airflow's {'data-interval timetable (the default in Airflow 2)' if sem_ == 'data_interval' else 'trigger timetable (the default in Airflow 3)'} would give it. "
                           "A plain cron schedule would not give the same dates." + (f" The DAG's root tasks are sensors ({', '.join(sorted(gates))}), so the schedule is a trigger sensor "
-                          "(`airflow_gated_schedule`): it checks them for each tick and starts the run, with the same tags, once they are met." if gates and set(gate_fns) == set(gates) else ""), 1)
+                          "(`airflow_gated_schedule`): it checks them for each tick and starts the run, with the same tags, once they are met." if gates and set(gate_fns) == set(gates) and tt["kind"] != "manual" else ""), 1)
     sched_info: Any = {"cron": tt.get("cron"), "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None} if tt["kind"] in ("cron_trigger", "cron_data_interval") and not (ppart or pplan) else None
     if ppart or pplan or tt["kind"] == "interval" or (gates and set(gate_fns) == set(gates)):
         sched_info = "unchecked"
@@ -4364,7 +4373,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"),
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
                  "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "registry_connections": dict(sorted(reg_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
-                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params or gates else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if (not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_)) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
+                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params or (gates and tt["kind"] != "manual") else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if (not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_)) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
                  "cosmos": cosmos_out, "cosmos_steps": cosmos_steps, "cosmos_files": cosmos_files,
                  "isolated": {k_: {"kind": v_["kind"], "requirements": v_["requirements"], **({"python_env": v_["spec"].get("python_env"), "python": v_["spec"].get("python")} if v_["spec"] and v_["spec"]["kind"] == "external" else {}),
                                    **({"script": v_["script"][0]} if v_["script"] else {})} for k_, v_ in isolation.items()},
@@ -5336,13 +5345,15 @@ def af_sensor_gate(context, task_id, check, interval, timeout, soft_fail=False):
     """A sensor task the DAG's trigger sensor checks before the run starts (airflow_gated_schedule). A run it started passes at once; a run it started after the check
     timed out fails here, as Airflow's sensor fails (AirflowSensorTimeout, no retry), or skips with soft_fail; any other run (a manual launch) polls as before."""
     tags = dict(getattr(getattr(context, "run", None), "tags", None) or {})
+    failed = json.loads(tags.get("airflow/gate_failed") or "{}")
+    if task_id in failed:                              # the check raised a failure (BashSensor's retry_exit_code mismatch, a dg.Failure from the callable): Airflow fails the try
+        raise dg.Failure(description=f"{task_id}: the trigger sensor's check failed: {failed[task_id]}", allow_retries=False)
     if task_id in (tags.get("airflow/gate_timed_out") or "").split(","):
         if soft_fail:
             return af_skip(context, False)
         raise dg.Failure(description=f"Sensor has timed out: the trigger sensor checked {task_id} until its timeout ({timeout} s after the tick) and it was never met", allow_retries=False)
-    if tags.get("airflow/gates_met") == "1":
-        context.log.info(f"{task_id}: met before the run started (checked by the trigger sensor)")
-        return None
+    if tags.get("airflow/gates_met") == "1":           # met when the run was requested: the one check here returns at once, with the sensor's XCom value (PokeReturnValue)
+        context.log.info(f"{task_id}: met before the run started (checked by the trigger sensor); checking once more for its value")
     return af_poke(context, check, interval, timeout, soft_fail)
 
 
@@ -5356,6 +5367,44 @@ class _SensorRunView:
         self.resources = getattr(sctx, "resources", None)
         self.retry_number = 0
         self.has_partition_key = False
+
+
+def _af_gate_met(sctx, dag_id, gate, params, fn, tags):
+    """One gate check inside a sensor evaluation: True / False, or the failure message when the check fails the way Airflow fails the sensor try (dg.Failure:
+    BashSensor's unexpected exit code, AirflowFailException in a callable). Any other error is logged and the check is repeated at the next evaluation."""
+    try:
+        ctx = af_context(_SensorRunView(sctx, tags), dag_id, gate, params, {})
+        r = fn(sctx, ctx)
+        return bool(getattr(r, "is_done", r))
+    except dg.Failure as e:
+        return str(e.description or e)[:500]
+    except Exception as e:                           # noqa: BLE001
+        sctx.log.warning(f"{gate}: the check raised {type(e).__name__}: {e}")
+        return False
+
+
+def airflow_arrival_sensor(name, job, dag_id, params, gates, resource_keys=()):
+    """An unscheduled DAG whose roots are sensors, run on arrival (Databricks flowx's file_arrival / table_update trigger): each evaluation checks every gate with a
+    manual-run context (logical date = now) and requests a run when all become met, i.e. on the change from not met to met (the cursor keeps the last state), so a file
+    that stays in place starts one run, not one per evaluation. Created STOPPED: in Airflow the DAG ran only when someone triggered it."""
+    import json
+    interval = max(30, int(min(g[1] for g in gates.values())))
+
+    @dg.sensor(name=name, job=job, minimum_interval_seconds=interval, required_resource_keys=set(resource_keys), default_status=dg.DefaultSensorStatus.STOPPED)
+    def arrival(context):
+        states = {g: _af_gate_met(context, dag_id, g, params, fn, {}) for g, (fn, _i, _t, _s) in gates.items()}
+        failed = {g: v for g, v in states.items() if isinstance(v, str)}
+        now_met = not failed and all(states.values())
+        was_met = (json.loads(context.cursor) if context.cursor else {}).get("met", False)
+        context.update_cursor(json.dumps({"met": now_met}))
+        if failed:
+            return dg.SkipReason("; ".join(f"{g}: {m}" for g, m in failed.items()))
+        if now_met and not was_met:
+            at = _dt.datetime.now(_dt.timezone.utc).isoformat()
+            return dg.RunRequest(run_key=f"arrival:{at}", tags={"airflow/gates_met": "1", "airflow/arrival": at})
+        return dg.SkipReason("met, and a run was already requested for this arrival" if now_met else "waiting for " + ", ".join(g for g, v in states.items() if not v))
+
+    return arrival
 
 
 def airflow_gated_schedule(name, job, cron, tz, semantics, dag_id, params, gates, resource_keys=()):
@@ -5375,12 +5424,7 @@ def airflow_gated_schedule(name, job, cron, tz, semantics, dag_id, params, gates
                 "airflow/next_logical_date": (tick if semantics == "data_interval" else croniter(cron, tick).get_next(_dt.datetime)).astimezone(utc).isoformat()}
 
     def met(sctx, gate, fn, tags):
-        try:
-            ctx = af_context(_SensorRunView(sctx, tags), dag_id, gate, params, {})
-            return bool(getattr(r := fn(sctx, ctx), "is_done", r))
-        except Exception as e:                       # noqa: BLE001  Airflow fails the sensor try on an error; here the check is repeated at the next evaluation until the timeout
-            sctx.log.warning(f"{gate}: the check raised {type(e).__name__}: {e}")
-            return False
+        return _af_gate_met(sctx, dag_id, gate, params, fn, tags)
 
     interval = max(30, int(min(g[1] for g in gates.values())))
 
@@ -5401,7 +5445,12 @@ def airflow_gated_schedule(name, job, cron, tz, semantics, dag_id, params, gates
         for tick_s in pending:
             tick = _dt.datetime.fromisoformat(tick_s)
             tags = tags_for(tick)
-            unmet = [g for g, (fn, _i, _t, _s) in gates.items() if not met(context, g, fn, tags)]
+            states = {g: met(context, g, fn, tags) for g, (fn, _i, _t, _s) in gates.items()}
+            failed = {g: v for g, v in states.items() if isinstance(v, str)}
+            if failed:
+                requests.append(dg.RunRequest(run_key=tick_s, tags={**tags, "airflow/gate_failed": json.dumps(failed)}))
+                continue
+            unmet = [g for g, v in states.items() if not v]
             if not unmet:
                 requests.append(dg.RunRequest(run_key=tick_s, tags={**tags, "airflow/gates_met": "1"}))
                 continue

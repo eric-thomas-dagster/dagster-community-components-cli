@@ -20,6 +20,10 @@ from airflow import DAG
 from airflow.sensors.filesystem import FileSensor
 from airflow.operators.bash import BashOperator
 from airflow.operators.python import PythonOperator
+from airflow.sensors.python import PythonSensor
+from airflow.sensors.bash import BashSensor
+from airflow.sensors.date_time import DateTimeSensor
+from airflow.sensors.base import PokeReturnValue
 
 with DAG("gated_ok", start_date=datetime(2024, 1, 1), schedule="0 0 * * *", catchup=False) as d1:
     FileSensor(task_id="wait", filepath="INBOX/{{ ds }}_ok.csv", poke_interval=30, timeout=259200) >> BashOperator(task_id="load", bash_command="echo loaded {{ ds }}")
@@ -32,6 +36,20 @@ with DAG("not_gated", start_date=datetime(2024, 1, 1), schedule="0 0 * * *", cat
     a >> FileSensor(task_id="wait", filepath="INBOX/x.csv") >> BashOperator(task_id="load", bash_command="echo loaded")
 with DAG("manual_gated", start_date=datetime(2024, 1, 1), schedule=None) as d5:
     FileSensor(task_id="wait", filepath="INBOX/m.csv") >> BashOperator(task_id="load", bash_command="echo loaded")
+with DAG("manual_once", start_date=datetime(2024, 1, 1), schedule=None) as d6:
+    DateTimeSensor(task_id="wait", target_time="2030-01-01T00:00:00") >> BashOperator(task_id="load", bash_command="echo loaded")
+
+def _ready(path):
+    import os
+    return PokeReturnValue(is_done=os.path.exists(path), xcom_value=path)
+
+def _use(ti):
+    return "used " + ti.xcom_pull(task_ids="wait_py")
+
+with DAG("py_gated", start_date=datetime(2024, 1, 1), schedule="0 0 * * *", catchup=False) as d7:
+    PythonSensor(task_id="wait_py", python_callable=_ready, op_kwargs={"path": "INBOX/py.flag"}, timeout=259200) >> PythonOperator(task_id="use", python_callable=_use)
+with DAG("bash_gated", start_date=datetime(2024, 1, 1), schedule="0 0 * * *", catchup=False) as d8:
+    BashSensor(task_id="wait_sh", bash_command="exit 3", retry_exit_code=1, timeout=259200) >> BashOperator(task_id="load", bash_command="echo loaded")
 '''
 
 
@@ -77,7 +95,9 @@ def _run(dg, mod, sensor, inst, tags):
 def test_only_root_sensor_dags_on_a_cron_schedule_get_a_trigger(conv):
     _inbox, pkg, rep = conv
     gated = {p.stem for p in (pkg / "defs").glob("*.py") if "airflow_gated_schedule(" in p.read_text()}
-    assert gated == {"gated_ok", "gated_late", "gated_soft"}          # not_gated: the sensor is not a root; manual_gated: no schedule to gate
+    assert gated == {"gated_ok", "gated_late", "gated_soft", "py_gated", "bash_gated"}      # not_gated: the sensor is not a root
+    arrival = {p.stem for p in (pkg / "defs").glob("*.py") if "airflow_arrival_sensor(" in p.read_text()}
+    assert arrival == {"manual_gated"}                                 # manual_once: a date-time wait with no schedule is not an arrival
     cav = [c["reason"] for c in rep["dags"]["gated_ok"]["caveats"]]
     assert any(c.startswith("sensor trigger:") for c in cav)
     assert "af_sensor_gate(context, 'wait'" in (pkg / "defs" / "gated_ok.py").read_text()
@@ -163,3 +183,58 @@ def test_registry_sensors_gate_through_their_check(tmp_path):
     assert "sql_sensor_result(getattr(context.resources, 'warehouse__sql').get_first(render(ctx," in code
     assert code.count("af_sensor_gate(context, ") == 5
     assert code.count("af_poke(") == 1 and "ctx['data_interval_end'] + af_timedelta(seconds=900.0)" in code      # wait_buffer, a TimeDeltaSensor after the gates: still a poll in the run
+
+
+def test_unscheduled_dag_runs_once_per_arrival_and_is_created_stopped(conv):
+    dg = pytest.importorskip("dagster")
+    inbox, _pkg, rep = conv
+    mod = _mod("manual_gated")
+    sensor = mod.manual_gated_arrival
+    assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
+    assert any("sensor trigger (unscheduled DAG)" in c["reason"] for c in rep["dags"]["manual_gated"]["caveats"])
+    with dg.instance_for_test() as inst:
+        r = sensor.evaluate_tick(dg.build_sensor_context(instance=inst))
+        assert not r.run_requests and "waiting for wait" in r.skip_message
+        (inbox / "m.csv").write_text("x")
+        r2 = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, cursor=r.cursor))
+        assert len(r2.run_requests) == 1 and r2.run_requests[0].tags["airflow/gates_met"] == "1"
+        r3 = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, cursor=r2.cursor))
+        assert not r3.run_requests                                     # the file stayed: no second run
+        (inbox / "m.csv").unlink()
+        r4 = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, cursor=r3.cursor))
+        (inbox / "m.csv").write_text("y")
+        r5 = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, cursor=r4.cursor))
+        assert len(r5.run_requests) == 1                                # it came back: a new arrival
+        res, steps = _run(dg, mod, sensor, inst, r5.run_requests[0].tags)
+        assert res.success and steps == {"manual_gated__wait": "STEP_SUCCESS", "manual_gated__load": "STEP_SUCCESS"}
+
+
+def test_python_sensor_gates_and_its_xcom_value_reaches_the_next_task(conv):
+    dg = pytest.importorskip("dagster")
+    pytest.importorskip("croniter")
+    inbox, _pkg, _rep = conv
+    mod = _mod("py_gated")
+    sensor = mod.py_gated_schedule
+    with dg.instance_for_test() as inst:
+        r = sensor.evaluate_tick(dg.build_sensor_context(instance=inst))
+        assert not r.run_requests and "waiting for wait_py" in r.skip_message
+        (inbox / "py.flag").write_text("x")
+        r2 = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, cursor=r.cursor))
+        assert len(r2.run_requests) == 1
+        res, steps = _run(dg, mod, sensor, inst, r2.run_requests[0].tags)
+        assert res.success and steps["py_gated__wait_py"] == steps["py_gated__use"] == "STEP_SUCCESS"      # `use` concatenates the pulled value: it would raise on None
+        assert steps.get("py_gated__wait_py_returned_value_present") == "STEP_SUCCESS"                       # the sensor step returned PokeReturnValue.xcom_value
+
+
+def test_bash_sensor_failure_in_the_trigger_fails_the_run_step(conv):
+    dg = pytest.importorskip("dagster")
+    pytest.importorskip("croniter")
+    if not __import__("shutil").which("bash"):
+        pytest.skip("no bash")
+    mod = _mod("bash_gated")
+    sensor = mod.bash_gated_schedule
+    with dg.instance_for_test() as inst:
+        r = sensor.evaluate_tick(dg.build_sensor_context(instance=inst))
+        assert len(r.run_requests) == 1 and "wait_sh" in json.loads(r.run_requests[0].tags["airflow/gate_failed"])
+        res, steps = _run(dg, mod, sensor, inst, r.run_requests[0].tags)
+        assert not res.success and steps == {"bash_gated__wait_sh": "STEP_FAILURE"}
