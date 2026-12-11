@@ -1,0 +1,139 @@
+name: airflow-baseline-eval
+
+# Measures an EARLIER version of the migration skill (input `ref`) on the same public DAG files as airflow-execution-eval, with the
+# same counts, so two versions can be compared on identical input. Versions before the static reader read DAGs only by importing them
+# in Airflow; that happens here inside an Airflow container started with --network none and no credentials, on a throwaway runner.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "the commit of the skill to measure"
+        default: "7ecf090"
+      manifest:
+        description: "manifest of public DAG files (repo, sha, path), relative to the repo root"
+        default: "skills/migrating-airflow-to-dagster/evals/github_sample.json"
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the converter's own dependencies
+        run: pip install pyyaml jinja2 croniter
+
+      - name: Check out the skill at the given commit
+        run: |
+          mkdir -p work/base
+          git archive "${{ inputs.ref }}" skills/migrating-airflow-to-dagster/scripts | tar -x -C work/base
+          echo "BASE=work/base/skills/migrating-airflow-to-dagster/scripts" >> "$GITHUB_ENV"
+
+      - name: Fetch the DAG files named in the manifest (raw content at the pinned commit)
+        env:
+          MANIFEST: ${{ inputs.manifest }}
+        run: |
+          python - <<'PY'
+          import json, os, time, urllib.request
+          m = json.load(open(os.environ["MANIFEST"]))
+          ok = 0
+          for f in m["files"]:
+              d = os.path.join("work", "files", f["repo"].replace("/", "__"))
+              os.makedirs(d, exist_ok=True)
+              url = f"https://raw.githubusercontent.com/{f['repo']}/{f['sha']}/{f['path']}"
+              for attempt in range(3):
+                  try:
+                      open(os.path.join(d, os.path.basename(f["path"])), "wb").write(urllib.request.urlopen(url, timeout=30).read())
+                      ok += 1
+                      break
+                  except Exception:
+                      time.sleep(2)
+          print(ok, "of", len(m["files"]), "files fetched")
+          PY
+          mkdir -p work/out && chmod -R a+rwX work/files work/out
+
+      - name: Read every file in Airflow 2 (container, no network, no credentials)
+        run: |
+          docker run --rm --network none --user "$(id -u):0" \
+            -v "$PWD/$BASE:/skill:ro" -v "$PWD/work/files:/dags:ro" -v "$PWD/work/out:/out" \
+            --entrypoint python apache/airflow:2.10.5 /skill/airflow_ir.py /dags --out /out/ir_af2.json || true
+
+      - name: Read what Airflow 2 could not import in Airflow 3 (same isolation)
+        run: |
+          python - <<'PY'
+          import json, os, shutil
+          r = json.load(open("work/out/ir_af2.json")) if os.path.exists("work/out/ir_af2.json") else {"dags": [], "import_errors": {}}
+          got = {d["file"] for d in r["dags"]}
+          redo = [f for f in r.get("import_errors", {}) if f not in got and os.path.exists(os.path.join("work", "files", f))]
+          for f in redo:
+              dst = os.path.join("work", "files3", f)
+              os.makedirs(os.path.dirname(dst), exist_ok=True)
+              shutil.copy(os.path.join("work", "files", f), dst)
+          print(len(redo), "files retried on Airflow 3")
+          PY
+          mkdir -p work/files3 && chmod -R a+rwX work/files3
+          docker run --rm --network none --user "$(id -u):0" \
+            -v "$PWD/$BASE:/skill:ro" -v "$PWD/work/files3:/dags:ro" -v "$PWD/work/out:/out" \
+            --entrypoint python apache/airflow:3.0.6 /skill/airflow_ir.py /dags --out /out/ir_af3.json || true
+          python - <<'PY'
+          import json, os
+          def load(p):
+              return json.load(open(p)) if os.path.exists(p) else {"dags": [], "import_errors": {}}
+          a, b = load("work/out/ir_af2.json"), load("work/out/ir_af3.json")
+          have = {d["dag_id"] for d in a["dags"]}
+          b_files = {d["file"] for d in b["dags"]}
+          out = dict(a)
+          out["dags"] = [*a["dags"], *[d for d in b["dags"] if d["dag_id"] not in have]]
+          out["import_errors"] = {**{k: v for k, v in a.get("import_errors", {}).items() if k not in b_files}, **{f"[af3] {k}": v for k, v in b.get("import_errors", {}).items()}}
+          json.dump(out, open("work/out/ir.json", "w"))
+          print("DAGs:", len(a["dags"]), "on Airflow 2 +", len(out["dags"]) - len(a["dags"]), "on Airflow 3; files not importable:", len(b.get("import_errors", {})))
+          PY
+
+      - name: Convert with the same version and count (the counts corpus_counts.py uses)
+        run: |
+          python $BASE/convert_ir.py work/out/ir.json --out-dir work/py/pkg/defs --report work/report_python.json | tail -1 || true
+          python $BASE/convert_ir.py work/out/ir.json --out-dir work/cmp/pkg/defs --report work/report_components.json --output components | tail -1 || true
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os
+          ir = json.load(open("work/out/ir.json"))
+          out = {"dags_read": len(ir["dags"]), "files_not_read": len(ir.get("import_errors", {})), "tasks": sum(len(d["tasks"]) for d in ir["dags"]),
+                 "converted": 0, "dags_without_stub": 0, "stub_tasks": 0, "degraded_caveats": 0, "as_components": 0}
+          if os.path.exists("work/report_python.json"):
+              for d in json.load(open("work/report_python.json")).get("dags", {}).values():
+                  cav = d.get("caveats") or []
+                  stubs = {c.get("task") for c in cav if c.get("kind") == "stub"}
+                  out["stub_tasks"] += len(stubs)
+                  out["degraded_caveats"] += sum(1 for c in cav if c.get("kind") == "degraded")
+                  if d.get("status") == "converted":
+                      out["converted"] += 1
+                      out["dags_without_stub"] += not stubs
+          if os.path.exists("work/report_components.json"):
+              out["as_components"] = sum(1 for d in json.load(open("work/report_components.json")).get("dags", {}).values()
+                                         if d.get("output") == "components" or d.get("converted_with_component"))
+          out["runnable_tasks"] = out["tasks"] - out["stub_tasks"]
+          json.dump(out, open("work/counts_baseline.json", "w"), indent=1)
+          print("Skill at ${{ inputs.ref }}\n\n| Measure | Count |\n|---|---|")
+          for k, v in out.items():
+              print(f"| {k} | {v} |")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: airflow-baseline-eval
+          path: |
+            work/counts_baseline.json
+            work/out/ir.json
+            work/report_python.json
