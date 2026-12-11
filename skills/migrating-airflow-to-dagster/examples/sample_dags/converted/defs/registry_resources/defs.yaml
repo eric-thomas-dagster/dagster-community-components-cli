@@ -1,0 +1,19 @@
+type: dagster_community_components.DatabricksJobsResourceComponent
+attributes:
+  resource_key: "databricks_dev__jobs"
+  workspace_host: "{{ env.DATABRICKS_DEV_HOST }}"
+  workspace_token_env_var: "DATABRICKS_DEV_TOKEN"
+
+---
+type: dagster_community_components.DatabricksSqlResourceComponent
+attributes:
+  resource_key: "databricks_dev__sql"
+  server_hostname: "{{ env.DATABRICKS_DEV_HOST }}"
+  http_path: "{{ env.DATABRICKS_DEV_HTTP_PATH }}"
+  access_token_env_var: "DATABRICKS_DEV_TOKEN"
+
+---
+type: dagster_community_components.SQLUrlResourceComponent
+attributes:
+  resource_key: "warehouse_dev__sql"
+  connection_url_env_var: "WAREHOUSE_DEV_URL"

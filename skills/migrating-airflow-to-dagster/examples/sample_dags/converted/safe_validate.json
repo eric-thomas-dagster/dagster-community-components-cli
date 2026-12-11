@@ -1,0 +1,19 @@
+{
+  "level": "mock",
+  "static": {
+    "check_defs": true,
+    "defs": {
+      "assets": 15,
+      "asset_checks": 0,
+      "jobs": 4,
+      "resources": 3,
+      "schedules": 3,
+      "sensors": 1
+    }
+  },
+  "mock": {
+    "passed": 17,
+    "skipped": 3,
+    "failed": 0
+  }
+}

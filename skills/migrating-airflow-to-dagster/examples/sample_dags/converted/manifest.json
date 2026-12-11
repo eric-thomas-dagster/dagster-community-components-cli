@@ -1,0 +1,977 @@
+{
+  "version": 1,
+  "root": "examples/sample_dags/airflow_src",
+  "units": [
+    {
+      "id": "A001",
+      "kind": "dag",
+      "dag_id": "databricks_lakehouse",
+      "file": "databricks_lakehouse.py",
+      "line": 30,
+      "schedule": {
+        "kind": "cron",
+        "raw": "30 2 * * *",
+        "cron": "30 2 * * *"
+      },
+      "catchup": false,
+      "max_active_runs": 1,
+      "tags": [
+        "databricks",
+        "lakehouse"
+      ],
+      "default_args": {
+        "owner": "data-platform",
+        "retries": 2,
+        "retry_delay": "timedelta(minutes=10)",
+        "on_failure_callback": "notify_failure",
+        "databricks_conn_id": "databricks_dev"
+      },
+      "edges": [
+        [
+          "ingest_raw_orders",
+          "transform_silver"
+        ],
+        [
+          "publish_gold",
+          "check_gold_rowcount"
+        ],
+        [
+          "transform_silver",
+          "publish_gold"
+        ]
+      ],
+      "dynamic_dag_id": false,
+      "factory": null,
+      "signals": {
+        "jinja_template": 4,
+        "sla": 1
+      },
+      "task_ids": [
+        "check_gold_rowcount",
+        "ingest_raw_orders",
+        "publish_gold",
+        "transform_silver"
+      ],
+      "task_classes": {
+        "JUDG": 4
+      },
+      "classification": "JUDG",
+      "classification_reason": "SLA: freshness policy or alert; tasks: 4 JUDG",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A002",
+      "kind": "task",
+      "dag_id": "databricks_lakehouse",
+      "task_id": "ingest_raw_orders",
+      "file": "databricks_lakehouse.py",
+      "line": 39,
+      "operator": "DatabricksSubmitRunOperator",
+      "style": "operator",
+      "pool": "databricks_jobs",
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "jinja_template": 4,
+        "sla": 1
+      },
+      "classification": "JUDG",
+      "classification_reason": "provider operator: dagster-databricks",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A003",
+      "kind": "task",
+      "dag_id": "databricks_lakehouse",
+      "task_id": "transform_silver",
+      "file": "databricks_lakehouse.py",
+      "line": 47,
+      "operator": "DatabricksRunNowOperator",
+      "style": "operator",
+      "pool": "databricks_jobs",
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [
+        "ingest_raw_orders"
+      ],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "jinja_template": 4,
+        "sla": 1
+      },
+      "classification": "JUDG",
+      "classification_reason": "provider operator: dagster-databricks",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A004",
+      "kind": "task",
+      "dag_id": "databricks_lakehouse",
+      "task_id": "publish_gold",
+      "file": "databricks_lakehouse.py",
+      "line": 54,
+      "operator": "DatabricksNotebookOperator",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [
+        "transform_silver"
+      ],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "jinja_template": 4,
+        "sla": 1
+      },
+      "classification": "JUDG",
+      "classification_reason": "provider operator: dagster-databricks",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A005",
+      "kind": "task",
+      "dag_id": "databricks_lakehouse",
+      "task_id": "check_gold_rowcount",
+      "file": "databricks_lakehouse.py",
+      "line": 63,
+      "operator": "DatabricksSqlOperator",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [
+        "publish_gold"
+      ],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "jinja_template": 4,
+        "sla": 1
+      },
+      "classification": "JUDG",
+      "classification_reason": "SQL operator: check registry/official integration for the warehouse",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A006",
+      "kind": "dag",
+      "dag_id": "regional_sales_producer",
+      "file": "dynamic_mapping_datasets.py",
+      "line": 11,
+      "schedule": {
+        "kind": "cron",
+        "raw": "@daily",
+        "cron": "0 0 * * *"
+      },
+      "catchup": false,
+      "max_active_runs": null,
+      "tags": null,
+      "default_args": {},
+      "edges": [
+        [
+          "fetch_region",
+          "combine"
+        ]
+      ],
+      "dynamic_dag_id": false,
+      "factory": null,
+      "signals": {
+        "dataset_or_asset": 1,
+        "dynamic_task_mapping": 1,
+        "dataset_lineage": 1,
+        "jinja_template": 1
+      },
+      "task_ids": [
+        "combine",
+        "fetch_region"
+      ],
+      "task_classes": {
+        "REDESIGN": 1,
+        "JUDG": 1
+      },
+      "classification": "JUDG",
+      "classification_reason": "tasks: 1 JUDG, 1 REDESIGN",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A007",
+      "kind": "task",
+      "dag_id": "regional_sales_producer",
+      "task_id": "fetch_region",
+      "file": "dynamic_mapping_datasets.py",
+      "line": 21,
+      "operator": "@task",
+      "style": "python",
+      "pool": "regional_api",
+      "retries": 3,
+      "trigger_rule": null,
+      "mapped": true,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "dataset_or_asset": 1,
+        "dynamic_task_mapping": 1,
+        "dataset_lineage": 1,
+        "jinja_template": 1
+      },
+      "classification": "REDESIGN",
+      "classification_reason": "TaskFlow task: asset or op running the same function; dynamic task mapping: dynamic partitions or a multi-asset/graph",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A008",
+      "kind": "task",
+      "dag_id": "regional_sales_producer",
+      "task_id": "combine",
+      "file": "dynamic_mapping_datasets.py",
+      "line": 21,
+      "operator": "@task",
+      "style": "python",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": true,
+      "upstream": [
+        "fetch_region"
+      ],
+      "outlets": "[DAILY_SALES]",
+      "inlets": "",
+      "signals": {
+        "dataset_or_asset": 1,
+        "dynamic_task_mapping": 1,
+        "dataset_lineage": 1,
+        "jinja_template": 1
+      },
+      "classification": "JUDG",
+      "classification_reason": "TaskFlow task: asset or op running the same function; receives an upstream task's return value (implicit XCom): decide per edge between fusing, explicit storage or an IO manager",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A009",
+      "kind": "dag",
+      "dag_id": "regional_sales_consumer",
+      "file": "dynamic_mapping_datasets.py",
+      "line": 23,
+      "schedule": {
+        "kind": "dataset",
+        "raw": "[DAILY_SALES]"
+      },
+      "catchup": false,
+      "max_active_runs": null,
+      "tags": null,
+      "default_args": {},
+      "edges": [],
+      "dynamic_dag_id": false,
+      "factory": null,
+      "signals": {
+        "dataset_or_asset": 1,
+        "dynamic_task_mapping": 1,
+        "dataset_lineage": 1,
+        "jinja_template": 1
+      },
+      "task_ids": [
+        "refresh_dashboard"
+      ],
+      "task_classes": {
+        "MECH": 1
+      },
+      "classification": "JUDG",
+      "classification_reason": "dataset-triggered schedule: asset dependencies and an automation condition",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A010",
+      "kind": "task",
+      "dag_id": "regional_sales_consumer",
+      "task_id": "refresh_dashboard",
+      "file": "dynamic_mapping_datasets.py",
+      "line": 24,
+      "operator": "BashOperator",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "dataset_or_asset": 1,
+        "dynamic_task_mapping": 1,
+        "dataset_lineage": 1,
+        "jinja_template": 1
+      },
+      "classification": "MECH",
+      "classification_reason": "shell command: asset running the command (Pipes subprocess or component)",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A011",
+      "kind": "dag",
+      "dag_id": "orders_taskgroup_branching",
+      "file": "orders_taskgroup_branching.py",
+      "line": 24,
+      "schedule": {
+        "kind": "cron",
+        "raw": "0 6 * * *",
+        "cron": "0 6 * * *"
+      },
+      "catchup": true,
+      "max_active_runs": null,
+      "tags": [
+        "orders"
+      ],
+      "default_args": {
+        "owner": "analytics",
+        "retries": 1,
+        "retry_delay": "timedelta(minutes=5)",
+        "sla": "timedelta(hours=1)"
+      },
+      "edges": [
+        [
+          "choose_path",
+          "full_refresh"
+        ],
+        [
+          "choose_path",
+          "incremental"
+        ],
+        [
+          "clean.drop_nulls",
+          "clean.add_tax"
+        ],
+        [
+          "full_refresh",
+          "load_orders"
+        ],
+        [
+          "incremental",
+          "load_orders"
+        ],
+        [
+          "load_orders",
+          "summarize"
+        ]
+      ],
+      "dynamic_dag_id": false,
+      "factory": null,
+      "signals": {
+        "airflow_variable": 1,
+        "connection_id": 1,
+        "trigger_rule": 1,
+        "jinja_template": 1
+      },
+      "task_ids": [
+        "choose_path",
+        "clean.add_tax",
+        "clean.drop_nulls",
+        "extract",
+        "full_refresh",
+        "incremental",
+        "load_orders",
+        "summarize"
+      ],
+      "task_classes": {
+        "REDESIGN": 1,
+        "MECH": 5,
+        "JUDG": 2
+      },
+      "classification": "JUDG",
+      "classification_reason": "catchup=True: partitions plus backfill, not a plain schedule; Airflow Variables/Connections: map to env vars, secrets and resources (Phase 5); tasks: 2 JUDG, 5 MECH, 1 REDESIGN",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A012",
+      "kind": "task",
+      "dag_id": "orders_taskgroup_branching",
+      "task_id": "choose_path",
+      "file": "orders_taskgroup_branching.py",
+      "line": 41,
+      "operator": "BranchPythonOperator",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "airflow_variable": 1,
+        "connection_id": 1,
+        "trigger_rule": 1,
+        "jinja_template": 1
+      },
+      "classification": "REDESIGN",
+      "classification_reason": "branching: model as conditional asset logic, asset checks or an op with dynamic outputs",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A013",
+      "kind": "task",
+      "dag_id": "orders_taskgroup_branching",
+      "task_id": "full_refresh",
+      "file": "orders_taskgroup_branching.py",
+      "line": 42,
+      "operator": "EmptyOperator",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [
+        "choose_path"
+      ],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "airflow_variable": 1,
+        "connection_id": 1,
+        "trigger_rule": 1,
+        "jinja_template": 1
+      },
+      "classification": "MECH",
+      "classification_reason": "no-op: becomes a dependency join only, usually no asset",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A014",
+      "kind": "task",
+      "dag_id": "orders_taskgroup_branching",
+      "task_id": "incremental",
+      "file": "orders_taskgroup_branching.py",
+      "line": 43,
+      "operator": "EmptyOperator",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [
+        "choose_path"
+      ],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "airflow_variable": 1,
+        "connection_id": 1,
+        "trigger_rule": 1,
+        "jinja_template": 1
+      },
+      "classification": "MECH",
+      "classification_reason": "no-op: becomes a dependency join only, usually no asset",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A015",
+      "kind": "task",
+      "dag_id": "orders_taskgroup_branching",
+      "task_id": "load_orders",
+      "file": "orders_taskgroup_branching.py",
+      "line": 45,
+      "operator": "SQLExecuteQueryOperator",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": "none_failed_min_one_success",
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [
+        "full_refresh",
+        "incremental"
+      ],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "airflow_variable": 1,
+        "connection_id": 1,
+        "trigger_rule": 1,
+        "jinja_template": 1
+      },
+      "classification": "JUDG",
+      "classification_reason": "SQL operator: check registry/official integration for the warehouse; trigger_rule=none_failed_min_one_success: no direct equivalent; model with checks, hooks or automation conditions",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A016",
+      "kind": "task",
+      "dag_id": "orders_taskgroup_branching",
+      "task_id": "clean.drop_nulls",
+      "file": "orders_taskgroup_branching.py",
+      "line": 39,
+      "operator": "@task",
+      "style": "python",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "airflow_variable": 1,
+        "connection_id": 1,
+        "trigger_rule": 1,
+        "jinja_template": 1
+      },
+      "classification": "MECH",
+      "classification_reason": "TaskFlow task: asset or op running the same function",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A017",
+      "kind": "task",
+      "dag_id": "orders_taskgroup_branching",
+      "task_id": "clean.add_tax",
+      "file": "orders_taskgroup_branching.py",
+      "line": 39,
+      "operator": "@task",
+      "style": "python",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": true,
+      "upstream": [
+        "clean.drop_nulls"
+      ],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "airflow_variable": 1,
+        "connection_id": 1,
+        "trigger_rule": 1,
+        "jinja_template": 1
+      },
+      "classification": "JUDG",
+      "classification_reason": "TaskFlow task: asset or op running the same function; receives an upstream task's return value (implicit XCom): decide per edge between fusing, explicit storage or an IO manager",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A018",
+      "kind": "task",
+      "dag_id": "orders_taskgroup_branching",
+      "task_id": "extract",
+      "file": "orders_taskgroup_branching.py",
+      "line": 58,
+      "operator": "@task",
+      "style": "python",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "airflow_variable": 1,
+        "connection_id": 1,
+        "trigger_rule": 1,
+        "jinja_template": 1
+      },
+      "classification": "MECH",
+      "classification_reason": "TaskFlow task: asset or op running the same function",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A019",
+      "kind": "task",
+      "dag_id": "orders_taskgroup_branching",
+      "task_id": "summarize",
+      "file": "orders_taskgroup_branching.py",
+      "line": 60,
+      "operator": "@task",
+      "style": "python",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [
+        "load_orders"
+      ],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "airflow_variable": 1,
+        "connection_id": 1,
+        "trigger_rule": 1,
+        "jinja_template": 1
+      },
+      "classification": "MECH",
+      "classification_reason": "TaskFlow task: asset or op running the same function",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A020",
+      "kind": "dag",
+      "dag_id": "f'{parent}.{child}'",
+      "file": "sensors_and_legacy.py",
+      "line": 13,
+      "schedule": {
+        "kind": "manual",
+        "raw": "None"
+      },
+      "catchup": null,
+      "max_active_runs": null,
+      "tags": null,
+      "default_args": {},
+      "edges": [],
+      "dynamic_dag_id": true,
+      "factory": "make_subdag",
+      "signals": {
+        "connection_id": 1,
+        "jinja_template": 2
+      },
+      "task_ids": [
+        "legacy_step"
+      ],
+      "task_classes": {
+        "MECH": 1
+      },
+      "classification": "REDESIGN",
+      "classification_reason": "DAG built inside factory function `make_subdag`: migrate the function once as a Dagster component with a config model; each call (see the factory_call units) becomes an instance",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A021",
+      "kind": "task",
+      "dag_id": "f'{parent}.{child}'",
+      "task_id": "legacy_step",
+      "file": "sensors_and_legacy.py",
+      "line": 14,
+      "operator": "BashOperator",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "connection_id": 1,
+        "jinja_template": 2
+      },
+      "classification": "MECH",
+      "classification_reason": "shell command: asset running the command (Pipes subprocess or component)",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A022",
+      "kind": "dag",
+      "dag_id": "sensors_and_legacy",
+      "file": "sensors_and_legacy.py",
+      "line": 20,
+      "schedule": {
+        "kind": "expression",
+        "raw": "CronTriggerTimetable('0 7 * * 1-5', timezone='UTC')"
+      },
+      "catchup": false,
+      "max_active_runs": null,
+      "tags": null,
+      "default_args": {
+        "owner": "ops",
+        "start_date": "datetime(2024, 1, 1)"
+      },
+      "edges": [
+        [
+          "legacy",
+          "report"
+        ],
+        [
+          "wait_for_export",
+          "legacy"
+        ],
+        [
+          "wait_for_orders",
+          "legacy"
+        ]
+      ],
+      "dynamic_dag_id": false,
+      "factory": null,
+      "signals": {
+        "connection_id": 1,
+        "jinja_template": 2
+      },
+      "task_ids": [
+        "legacy",
+        "report",
+        "wait_for_export",
+        "wait_for_orders"
+      ],
+      "task_classes": {
+        "JUDG": 2,
+        "REDESIGN": 1,
+        "MECH": 1
+      },
+      "classification": "JUDG",
+      "classification_reason": "schedule \"CronTriggerTimetable('0 7 * * 1-5', timezone='UTC')\" needs a custom schedule or sensor; Airflow Variables/Connections: map to env vars, secrets and resources (Phase 5); tasks: 2 JUDG, 1 MECH, 1 REDESIGN",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A023",
+      "kind": "task",
+      "dag_id": "sensors_and_legacy",
+      "task_id": "wait_for_export",
+      "file": "sensors_and_legacy.py",
+      "line": 26,
+      "operator": "S3KeySensor",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "connection_id": 1,
+        "jinja_template": 2
+      },
+      "classification": "JUDG",
+      "classification_reason": "sensor: Dagster sensor or declarative automation (eager/on_cron); check the registry for the service",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A024",
+      "kind": "task",
+      "dag_id": "sensors_and_legacy",
+      "task_id": "wait_for_orders",
+      "file": "sensors_and_legacy.py",
+      "line": 35,
+      "operator": "ExternalTaskSensor",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "connection_id": 1,
+        "jinja_template": 2
+      },
+      "classification": "JUDG",
+      "classification_reason": "cross-DAG wait: usually an asset dependency",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A025",
+      "kind": "task",
+      "dag_id": "sensors_and_legacy",
+      "task_id": "legacy",
+      "file": "sensors_and_legacy.py",
+      "line": 42,
+      "operator": "SubDagOperator",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [
+        "wait_for_export",
+        "wait_for_orders"
+      ],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "connection_id": 1,
+        "jinja_template": 2
+      },
+      "classification": "REDESIGN",
+      "classification_reason": "SubDAG: flatten into the parent job/asset graph",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A026",
+      "kind": "task",
+      "dag_id": "sensors_and_legacy",
+      "task_id": "report",
+      "file": "sensors_and_legacy.py",
+      "line": 43,
+      "operator": "BashOperator",
+      "style": "operator",
+      "pool": null,
+      "retries": null,
+      "trigger_rule": null,
+      "mapped": false,
+      "dynamic_id": false,
+      "in_loop": false,
+      "implicit_xcom": false,
+      "upstream": [
+        "legacy"
+      ],
+      "outlets": "",
+      "inlets": "",
+      "signals": {
+        "connection_id": 1,
+        "jinja_template": 2
+      },
+      "classification": "MECH",
+      "classification_reason": "shell command: asset running the command (Pipes subprocess or component)",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    },
+    {
+      "id": "A027",
+      "kind": "factory_call",
+      "factory": "make_subdag",
+      "file": "sensors_and_legacy.py",
+      "line": 42,
+      "signals": {},
+      "dag_id": "",
+      "config": {},
+      "in_loop": false,
+      "loop_over": "",
+      "classification": "JUDG",
+      "classification_reason": "configuration for factory `make_subdag`: becomes one component instance (a defs.yaml entry)",
+      "status": "pending",
+      "evidence": "",
+      "reason": "",
+      "target": {}
+    }
+  ]
+}

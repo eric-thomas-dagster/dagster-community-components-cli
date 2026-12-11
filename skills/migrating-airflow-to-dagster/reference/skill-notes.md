@@ -25,6 +25,10 @@ A rewrite may be module style (`defs/<name>.py`) or component style (a `defs.yam
 | Need | Read |
 |---|---|
 | What maps to what, and how sure we are | `reference/mapping.md` |
+| Validating without touching production: the ladder (static, mock, staging, compare), the production guard and its policy file | `reference/safe-validation.md` |
+| Databricks operators: what converts, to which registry resource, and the Pipes / bundle targets for the rewrite route | `reference/databricks.md` |
+| How this skill compares with Databricks flowx, and the open gaps | `reference/flowx-gap-analysis.md` |
+| Four sample DAG files (Databricks, branching, mapping and datasets, sensors and a SubDAG) converted and validated | `examples/sample_dags/` |
 | Parity checks that justify advancing judgment units, and running them incrementally (`scripts/parity_incremental.py`); the call and command trace and its pairing rules | `reference/parity.md` |
 | DAG factories, Blueprint, dag-factory, loops that generate DAGs | `reference/factories.md` |
 | Dynamic task mapping (`.expand`): static and dynamic partitions | `reference/dynamic-mapping.md` |
@@ -51,6 +55,9 @@ A rewrite may be module style (`defs/<name>.py`) or component style (a `defs.yam
 | Script | Purpose |
 |---|---|
 | `scripts/inventory.py` | Scan the Airflow repo into a manifest (read-only); warns on Airflow 1.10-era imports |
+| `scripts/safe_validate.py` | The validation ladder for a converted project: `static` (load with inert placeholders), `mock` (generated tests, network blocked), `staging` (plan, then `--run` after `prod_guard.py`) |
+| `scripts/prod_guard.py` | Classifies hosts, URLs, connection ids and deployments as inert / nonprod / production / unknown; refuses production and unknown for real runs unless `--confirm-production TARGET` |
+| `scripts/compare_outputs.py` | Read-only comparison of the Airflow and Dagster output tables (row counts, column aggregates, sampled rows) on non-prod data |
 | `scripts/shell_check.py` | Unset `$VAR` reads (incl. inside `bash -c` strings, with export/scoping), programs the runtime may not have, relative paths, `set -e/-u/pipefail` wording, constructs it does not follow, in BashOperator / SSHOperator commands (caveats) |
 | `scripts/elision.py` | The general removal-safety gate for an elided task and the Dataproc cluster-lifecycle collapse (`--output components`) |
 | `scripts/bteq.py` | BTEQ and TPT scripts read as text: plain SQL for the SQL resource, blocking constructs named, passwords redacted |

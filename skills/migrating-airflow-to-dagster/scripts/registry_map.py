@@ -81,7 +81,7 @@ OPERATOR_MAP: list[dict[str, str]] = [
 
 
 # registry component class -> registry id (the folder under resources/)
-RESOURCE_TYPE_IDS = {"HTTPResourceComponent": "http_resource", "DatabricksJobsResourceComponent": "databricks_jobs_resource", "SparkSubmitResourceComponent": "spark_submit_resource",
+RESOURCE_TYPE_IDS = {"HTTPResourceComponent": "http_resource", "DatabricksJobsResourceComponent": "databricks_jobs_resource", "DatabricksSqlResourceComponent": "databricks_sql_resource", "SparkSubmitResourceComponent": "spark_submit_resource",
                      "S3BucketResourceComponent": "s3_bucket_resource", "GcsBucketResourceComponent": "gcs_bucket_resource", "SMTPResourceComponent": "smtp_resource",
                      "SlackResourceComponent": "slack_resource", "SSHResourceComponent": "ssh_resource", "LambdaResourceComponent": "lambda_resource",
                      "SQLUrlResourceComponent": "sql_url_resource", "EmrResourceComponent": "emr_resource", "DataprocResourceComponent": "dataproc_resource",
@@ -617,6 +617,56 @@ def _dbx(t, a, ex):
     cav.append(f"the workspace host is read from `{e}_HOST` and the token from `{e}_TOKEN` (name only; an unset token variable fails the call, an unset host fails definitions load)")
     return Plan("DatabricksJobsResourceComponent", key, {"workspace_host": "{{ env." + e + "_HOST }}", "workspace_token_env_var": f"{e}_TOKEN"}, call, ["databricks-sdk"],
                 conn_env=[f"{e}_HOST", f"{e}_TOKEN"], caveats=cav)
+
+
+@_plan("DatabricksNotebookOperator", "DatabricksTaskOperator")
+def _dbx_notebook(t, a, ex):
+    """A notebook (or a task_config) run as a one-off run: the same runs/submit body the operator builds, sent through databricks_jobs_resource.submit_run_and_wait."""
+    _handler_ok(t)
+    if a.get("wait_for_termination") is False:
+        raise NoPlan("wait_for_termination=False (databricks_jobs_resource always waits for the run)")
+    for k in ("notebook_path", "source", "notebook_params", "notebook_packages", "task_config", "new_cluster", "existing_cluster_id", "job_cluster_key"):
+        a.get(k)                                                  # read: dbx_body carries them (job_cluster_key is refused by the shim's check)
+    conn = a.get("databricks_conn_id") or "databricks_default"
+    e = P.envname(conn)
+    key = f"{conn}__jobs"
+    try:
+        poll = float(a.get("polling_period_seconds") or 5)        # the notebook operator polls every 5 s by default
+    except (TypeError, ValueError):
+        raise NoPlan("polling_period_seconds is not a number")
+    body = P.dbx_body(t)
+    call = f"{_res(key)}.submit_run_and_wait({ex(body)}, poll_timeout_seconds=604800, poll_interval_seconds={poll!r})"
+    cav = ["the notebook is submitted as a one-task runs/submit body (what the operator itself sends); the run's result is the step's value",
+           f"the workspace host is read from `{e}_HOST` and the token from `{e}_TOKEN` (name only)"]
+    return Plan("DatabricksJobsResourceComponent", key, {"workspace_host": "{{ env." + e + "_HOST }}", "workspace_token_env_var": f"{e}_TOKEN"}, call, ["databricks-sdk"],
+                conn_env=[f"{e}_HOST", f"{e}_TOKEN"], caveats=cav)
+
+
+@_plan("DatabricksSqlOperator")
+def _dbx_sql(t, a, ex):
+    """DatabricksSqlOperator on the registry's databricks_sql_resource (databricks-sql-connector, a DB-API connection): one cursor, the statements in order."""
+    _handler_ok(t, allow=("sql_endpoint_name",))
+    sql = a.get("sql")
+    stmts = sql if isinstance(sql, list) else [sql]
+    conn = a.get("databricks_conn_id") or "databricks_default"
+    e = P.envname(conn)
+    key = f"{conn}__sql"
+    for k in ("catalog", "schema", "http_path", "sql_endpoint_name", "return_last"):
+        a.get(k)
+    attrs = {"server_hostname": "{{ env." + e + "_HOST }}", "http_path": a.get("http_path") or "{{ env." + e + "_HTTP_PATH }}", "access_token_env_var": f"{e}_TOKEN"}
+    if a.get("catalog"):
+        attrs["catalog"] = a["catalog"]
+    if a.get("schema"):
+        attrs["schema_name"] = a["schema"]
+    call = (f"with {_res(key)}.get_connection() as _conn, _conn.cursor() as _cur:\n"
+            f"    for _stmt in {ex(stmts)}:\n        context.log.info(f'Running statement: {{_stmt[:500]}}')\n        _cur.execute(_stmt)")
+    cav = [f"databricks_sql_resource connects with `{e}_HOST`: give the bare hostname (no https://) until a dagster-community-components release strips the scheme "
+           "(merged in dagster-component-templates e7ef1e9 with execute(), which returns the rows; not yet in a PyPI release the converter is verified on), "
+           f"the warehouse HTTP path ({'from the operator' if a.get('http_path') else f'`{e}_HTTP_PATH`'}) and the token in `{e}_TOKEN` (names only)",
+           "the rows of the last statement are not passed downstream (Airflow pushed them to XCom); a reader of that XCom needs the rewrite route"]
+    if a.get("sql_endpoint_name"):
+        cav.append(f"sql_endpoint_name={a['sql_endpoint_name']!r} was a lookup by name in Airflow; set `{e}_HTTP_PATH` to that warehouse's HTTP path")
+    return Plan("DatabricksSqlResourceComponent", key, attrs, call, ["databricks-sql-connector"], conn_env=[f"{e}_HOST", f"{e}_HTTP_PATH", f"{e}_TOKEN"], caveats=cav)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
