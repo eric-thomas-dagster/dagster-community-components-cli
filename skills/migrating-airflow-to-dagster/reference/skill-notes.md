@@ -29,6 +29,7 @@ A rewrite may be module style (`defs/<name>.py`) or component style (a `defs.yam
 | Databricks operators: what converts, to which registry resource, and the Pipes / bundle targets for the rewrite route | `reference/databricks.md` |
 | How this skill compares with Databricks flowx, and the open gaps | `reference/flowx-gap-analysis.md` |
 | Four sample DAG files (Databricks, branching, mapping and datasets, sensors and a SubDAG) converted and validated | `examples/sample_dags/` |
+| Eight general DAG files (ten DAGs: SQL, Hive, Spark, Dataproc, dbt, sensors, virtualenvs, factories, Kubernetes, SSH), the families flowx lists, converted and validated | `examples/general_dags/`, `scripts/tests/test_general_dags.py` |
 | Parity checks that justify advancing judgment units, and running them incrementally (`scripts/parity_incremental.py`); the call and command trace and its pairing rules | `reference/parity.md` |
 | DAG factories, Blueprint, dag-factory, loops that generate DAGs | `reference/factories.md` |
 | Dynamic task mapping (`.expand`): static and dynamic partitions | `reference/dynamic-mapping.md` |

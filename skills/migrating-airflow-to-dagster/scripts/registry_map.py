@@ -89,11 +89,11 @@ RESOURCE_TYPE_IDS = {"HTTPResourceComponent": "http_resource", "DatabricksJobsRe
                      "BigQueryDdlResourceComponent": "bigquery_ddl_resource", "DbtCommandResourceComponent": "dbt_command_resource"}
 COMPONENT_IDS = {"DockerContainerAssetComponent": "docker_container_asset", "K8sJobAssetComponent": "k8s_job_asset", "SodaCheckComponent": "soda_check"}      # asset components the converter emits (registry id)
 # operators with a resource plan but no plain-Python handler: with no plan (an argument the resource cannot carry) the DAG keeps the Python route, where the task is a stub
-PLAN_ONLY_TYPES = {"EmrAddStepsOperator", "EmrCreateJobFlowOperator", "EmrTerminateJobFlowOperator", "AthenaOperator", "RedshiftDataOperator",
+PLAN_ONLY_TYPES = {"HiveOperator", "EmrAddStepsOperator", "EmrCreateJobFlowOperator", "EmrTerminateJobFlowOperator", "AthenaOperator", "RedshiftDataOperator",
                    "DataprocCreateClusterOperator", "DataprocDeleteClusterOperator", "DataprocSubmitJobOperator", "DataprocCreateBatchOperator",
                    "PubSubCreateTopicOperator", "PubSubDeleteTopicOperator", "PubSubCreateSubscriptionOperator", "PubSubDeleteSubscriptionOperator", "PubSubPublishMessageOperator",
                    "BigQueryCreateEmptyDatasetOperator", "BigQueryDeleteDatasetOperator", "BigQueryCreateEmptyTableOperator", "BigQueryDeleteTableOperator", "BigQueryValueCheckOperator", "BteqOperator", "TeradataOperator"}
-SENSOR_PLAN_TYPES = {"HttpSensor"}      # a sensor with a plan runs inside af_poke; one without keeps the Python route
+SENSOR_PLAN_TYPES = {"HttpSensor", "SqlSensor"}      # a sensor with a plan runs inside af_poke; one without keeps the Python route
 
 
 class NoPlan(Exception):
@@ -449,6 +449,7 @@ def _named_params(stmts: list[str], params: dict[str, Any]) -> list[str]:
 @_plan("SqlQuery")
 def _sql(t, a, ex):
     _handler_ok(t)
+    a.get("sql"), [a.get(k) for k in P.SQL_CONN_ARGS]       # carried: the text (inline or from its template file) and the connection, below
     sql = P.sql_text(t)
     texts = [sql] if isinstance(sql, str) else list(sql)
     split = bool(a.get("split_statements"))
@@ -468,18 +469,65 @@ def _sql(t, a, ex):
         stmts = _named_params(stmts, params)
     elif any(re.search(r"(?<![:\w]):[A-Za-z_]", s.replace("::", "")) for s in stmts):
         raise NoPlan("the SQL contains `:name` text that sql_url_resource would read as a bind parameter")
-    return _sql_plan(stmts, params, P.sql_conn(t), bool(a.get("autocommit")))
+    return _sql_plan(stmts, params, P.sql_conn(t), bool(a.get("autocommit")), ex=ex)
 
 
-def _sql_plan(stmts: list[str], params: Any, conn: str, autocommit: bool, extra_caveats: list[str] | None = None, requirements: list[str] | None = None) -> Plan:
+def _sql_plan(stmts: list[str], params: Any, conn: str, autocommit: bool, extra_caveats: list[str] | None = None, requirements: list[str] | None = None,
+              ex: Callable[[Any], str] = repr) -> Plan:
     """One statement per `sql_url_resource.execute` call, the connection by name only (`<CONN>_URL` holds the SQLAlchemy URL, read from the environment at run time)."""
     e = P.envname(conn)
     key = f"{conn}__sql"
-    call = f"for _stmt in {stmts!r}:\n    context.log.info(f'Running statement: {{_stmt[:500]}}')\n    {_res(key)}.execute(_stmt{', ' + repr(params) if isinstance(params, dict) and params else ''})"
+    call = f"for _stmt in {ex(stmts)}:\n    context.log.info(f'Running statement: {{_stmt[:500]}}')\n    {_res(key)}.execute(_stmt{', ' + repr(params) if isinstance(params, dict) and params else ''})"
     cav = [f"sql_url_resource reads the SQLAlchemy URL from `{e}_URL` (name only; the driver for its dialect must be installed in the code location)"]
     if len(stmts) > 1 and not autocommit:
         cav.append("each statement is committed on its own (sql_url_resource.execute has one statement per call and no shared transaction); Airflow runs them in one transaction")
     return Plan("SQLUrlResourceComponent", key, {"connection_url_env_var": f"{e}_URL"}, call, requirements or ["sqlalchemy"], conn_env=[f"{e}_URL"], caveats=cav + (extra_caveats or []))
+
+
+@_plan("HiveOperator")
+def _hive(t, a, ex):
+    """HiveOperator's HQL through HiveServer2 (PyHive's SQLAlchemy dialect, `hive://` in `<CONN>_URL`) on sql_url_resource, one statement per call, as the Hive CLI runs a script."""
+    hql = (t.get("template_files") or {}).get("hql") or a.get("hql")
+    if not isinstance(hql, str):
+        raise NoPlan("hql is not a string")
+    for k in ("hiveconfs", "mapred_queue", "mapred_queue_priority", "mapred_job_name", "proxy_user"):
+        if a.get(k):
+            raise NoPlan(f"`{k}` is a Hive CLI setting that a HiveServer2 connection does not take from the operator")
+    if a.get("hiveconf_jinja_translate"):
+        raise NoPlan("hiveconf_jinja_translate rewrites ${hiveconf:x} into Jinja, which is not reproduced")
+    if re.search(r"\$\{(hiveconf|hivevar):", hql):
+        raise NoPlan("the HQL reads ${hiveconf:...} / ${hivevar:...} variables, which the Hive CLI substituted")
+    a.get("schema"), a.get("run_as_owner"), a.get("auth")
+    parts = split_sql(hql)
+    if parts is None:
+        raise NoPlan("the HQL cannot be split into statements exactly here")
+    if any(re.search(r"(?<![:\w]):[A-Za-z_]", s_.replace("::", "")) for s_ in parts):
+        raise NoPlan("the HQL contains `:name` text that sql_url_resource would read as a bind parameter")
+    conn = a.get("hive_cli_conn_id") or "hive_cli_default"
+    cav = ["HiveOperator ran the Hive CLI (or beeline) on the Airflow worker; the converted step connects to HiveServer2 with PyHive: `<CONN>_URL` must be a `hive://user@host:10000/<schema>` URL",
+           "Hive CLI session settings (queue, job name, `SET` defaults from hive-site.xml on the worker) are not applied unless the HQL sets them"]
+    if a.get("schema") not in (None, "default"):
+        cav.append(f"schema={a['schema']!r}: put it in the URL's database part")
+    return _sql_plan(parts, None, conn, True, extra_caveats=cav, requirements=["sqlalchemy", "pyhive[hive_pure_sasl]"], ex=ex)
+
+
+@_plan("SqlSensor")
+def _sql_sensor(t, a, ex):
+    """SqlSensor inside Airflow's poke loop: sql_url_resource.get_first, then the first cell's truth value (no row: not yet, or a failure with fail_on_empty)."""
+    _handler_ok(t)
+    if a.get("parameters"):
+        raise NoPlan("SqlSensor parameters are driver-style (`%s`, `?`) and sql_url_resource.get_first binds named parameters: the plain-Python shim runs it on the driver")
+    sql = a.get("sql")
+    a.get("fail_on_empty"), a.get("conn_id")
+    if isinstance(sql, str) and re.search(r"(?<![:\w]):[A-Za-z_]", sql.replace("::", "")):
+        raise NoPlan("the SQL contains `:name` text that sql_url_resource would read as a bind parameter")
+    conn = P.sql_conn(t)
+    e, key, sn = P.envname(conn), f"{conn}__sql", t.get("sensor") or {}
+    call = (f"return af_poke(context, lambda: sql_sensor_result({_res(key)}.get_first({ex(sql)}), {bool(a.get('fail_on_empty'))!r}), "
+            f"{sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, {bool(sn.get('soft_fail'))!r})")
+    cav = [f"sql_url_resource reads the SQLAlchemy URL from `{e}_URL` (name only; the driver for its dialect must be installed in the code location)",
+           "SqlSensor: each poke opens a connection and commits after the query (sql_url_resource.get_first); keep the sensor's SQL read-only"]
+    return Plan("SQLUrlResourceComponent", key, {"connection_url_env_var": f"{e}_URL"}, call, ["sqlalchemy"], conn_env=[f"{e}_URL"], caveats=cav)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -507,7 +555,7 @@ def _td_sql(t, a, ex):
         stmts += parts
     if any(re.search(r"(?<![:\w]):[A-Za-z_]", s_.replace("::", "")) for s_ in stmts):
         raise NoPlan("the SQL contains `:name` text that sql_url_resource would read as a bind parameter")
-    return _sql_plan(stmts, None, conn, bool(a.get("autocommit")), requirements=TERADATA_REQS,
+    return _sql_plan(stmts, None, conn, bool(a.get("autocommit")), requirements=TERADATA_REQS, ex=ex,
                      extra_caveats=["the Teradata dialect for SQLAlchemy (`teradatasqlalchemy`) must be installed and `<CONN>_URL` must be a `teradatasql://` URL; no Teradata system was available, the call ran against SQLite and a recording fake only"])
 
 
@@ -542,7 +590,7 @@ def _bteq(t, a, ex):
     if remote:
         cav.append(f"{', '.join(remote)} made BTEQ run on a remote host; the converted step connects from the Dagster code location instead (the password field, if any, is not copied)")
     stmts = [x for x in parsed.statements]
-    return _sql_plan(stmts, None, conn, False, requirements=TERADATA_REQS, extra_caveats=cav + ["no Teradata system was available: the call ran against SQLite and a recording fake only"])
+    return _sql_plan(stmts, None, conn, False, requirements=TERADATA_REQS, ex=ex, extra_caveats=cav + ["no Teradata system was available: the call ran against SQLite and a recording fake only"])
 
 
 # ---------------------------------------------------------------------------------------------------------------------

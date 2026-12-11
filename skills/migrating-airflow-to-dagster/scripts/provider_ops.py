@@ -187,7 +187,8 @@ def sql_conn(t: dict[str, Any]) -> str:
 
 
 def sql_text(t: dict[str, Any]) -> Any:
-    return (t.get("template_files") or {}).get("sql") or _a(t).get("sql")
+    raw = _a(t).get("sql")                      # read even when a template file holds the text, so the consumed / ignored table counts `sql` as carried
+    return (t.get("template_files") or {}).get("sql") or raw
 
 
 def _sql_check(t: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -559,6 +560,27 @@ class Handler:
     fields: Callable[[dict[str, Any]], Any]
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# SqlSensor (common.sql): poke = the first cell of the first row is truthy
+# ---------------------------------------------------------------------------------------------------------------------
+def _sqlsensor_check(t: dict[str, Any]) -> tuple[list[str], list[str]]:
+    a, ca = _a(t), t.get("callable_args") or {}
+    stubs: list[str] = []
+    if not isinstance(a.get("sql"), str):
+        stubs.append("sql is not a string")
+    for k in ("success", "failure", "selector"):
+        if k in ca or a.get(k) not in (None, "<callable>") and k in a:
+            stubs.append(f"SqlSensor `{k}` callable is not carried (the converted poke is Airflow's default: the first cell is truthy)")
+    if a.get("hook_params"):
+        stubs.append("SqlSensor hook_params are not carried")
+    return stubs, []
+
+
+def _sqlsensor_build(t: dict[str, Any], ex: Callable[[Any], str]) -> Prov:
+    a, conn = _a(t), sql_conn(t)
+    return Prov(f"sql_sensor_poke({conn!r}, {ex(a.get('sql'))}, {ex(a.get('parameters'))}, {bool(a.get('fail_on_empty'))!r})", "sql", conn, kinds_tag="sql")
+
+
 def _tf(*names: str) -> Callable[[dict[str, Any]], Any]:
     return lambda t: {n: _a(t).get(n) for n in names}
 
@@ -566,6 +588,7 @@ def _tf(*names: str) -> Callable[[dict[str, Any]], Any]:
 HANDLERS: dict[str, Handler] = {
     "http": Handler({"HttpOperator", "SimpleHttpOperator", "HttpSensor"}, _http_check, _http_build, _tf("endpoint", "data", "headers", "request_params")),
     "sql": Handler(SQL_OPS - {"SQLExecuteQueryOperator"} | {"SqlQuery"}, _sql_check, _sql_build, lambda t: [sql_text(t), _a(t).get("parameters")]),
+    "sql_sensor": Handler({"SqlSensor"}, _sqlsensor_check, _sqlsensor_build, _tf("sql", "parameters")),
     "k8s": Handler({"KubernetesPodOperator"}, _k8s_check, _k8s_build, lambda t: _k8s_fields(t)),
     "email": Handler(EMAIL_OPS, _email_check, _email_build, _tf("to", "subject", "html_content", "files", "cc", "bcc", "from_email", "custom_headers")),
     "slack": Handler(SLACK_OPS, _slack_check, _slack_build, _tf("message", "channel", "username", "blocks", "attachments")),
@@ -590,7 +613,7 @@ def _k8s_fields(t: dict[str, Any]) -> dict[str, Any]:
 
 TYPES: set[str] = set().union(*(h.types for h in HANDLERS.values()))
 ALIASES = {"SimpleHttpOperator": "HttpOperator"}
-SENSOR_TYPES = {"HttpSensor"}
+SENSOR_TYPES = {"HttpSensor", "SqlSensor"}
 
 
 def handler_for(t: dict[str, Any]) -> Handler | None:
@@ -782,6 +805,28 @@ def _airflow_conn_parts(conn_id):
     from urllib.parse import unquote, urlsplit
     u = urlsplit(raw)
     return {"scheme": u.scheme.replace("-", "_"), "host": unquote(u.hostname or ""), "port": u.port, "database": unquote(u.path[1:]) if u.path else "", "user": unquote(u.username or ""), "password": unquote(u.password or "")}
+
+
+def sql_sensor_result(row, fail_on_empty=False):
+    """SqlSensor.poke on the first row: no row is 'not yet' (or a failure with fail_on_empty); otherwise the first cell's truth value (Airflow's default when no success callable is given)."""
+    if not row:
+        if fail_on_empty:
+            raise dg.Failure(description="No rows returned, raising as per fail_on_empty flag")
+        return False
+    return bool(row[0])
+
+
+def sql_sensor_poke(conn_id, sql, parameters=None, fail_on_empty=False):
+    """SqlSensor.poke through the SQLAlchemy URL of the connection (`<CONN>_URL`): one query, read-only use, the first row only."""
+    from sqlalchemy import create_engine
+    engine = create_engine(_sql_url(conn_id))
+    try:
+        with engine.connect() as conn:
+            cur = conn.exec_driver_sql(sql, parameters) if parameters else conn.exec_driver_sql(sql)
+            row = cur.fetchone() if cur.returns_rows else None
+    finally:
+        engine.dispose()
+    return sql_sensor_result(row, fail_on_empty)
 
 
 def _sql_url(conn_id):
