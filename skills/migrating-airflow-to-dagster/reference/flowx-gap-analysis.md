@@ -76,6 +76,32 @@ flowx was not run on the same corpus: installing it in this environment was not 
 - **Incremental tiers:** observe and bridge with Airlift before a native rewrite, so Airflow stays authoritative until parity is shown.
 - **Measured claims:** corpus measurements (static-vs-runtime agreement, converter pass rates with denominators) in `converter-triage.md`.
 
+## Head-to-head run on `examples/general_dags/`
+
+flowx 0.1.0 (source at 9115388, 2026-11-19) was installed in a scratch environment, and its offline phases were run on the same ten DAGs:
+- `python -m flowx.adapter discover --source airflow` and `convert --source airflow`;
+- nothing deployed, no workspace contacted.
+
+This corpus is mostly non-Databricks operators. That is where a Databricks-only target has the least to offer, so it measures breadth, not flowx's Databricks path.
+
+| DAG | flowx: converted tasks / placeholders | this skill (default Python output) |
+|---|---|---|
+| warehouse_daily (SQL, Postgres, Bash) | 0 / 4 | converted, no stubs |
+| clickstream_hourly (Hive, Spark submit, MySQL) | 0 / 3 | converted, no stubs |
+| dataproc_etl (create, submit, delete) | 0 / 3 | converted; lifecycle folded into one step |
+| landing_zone (S3, GCS, file, SQL, date-time sensors) | 0 / 7 | converted, no stubs |
+| dbt_nightly (Bash dbt, TriggerDagRun, Email) | 0 / 5 | converted, no stubs |
+| crm_sync (virtualenv, external Python, @task) | 2 notebooks / 3 | converted, no stubs |
+| ml_features (short-circuit, branch, KubernetesPod, SSH) | 0 / 5 | converted, no stubs |
+| ingest_hubspot / _stripe / _zendesk (one generator) | not produced (`unsupported_dag_generator`) | converted, three DAGs |
+
+So flowx produced 2 runnable tasks out of 37; this skill converted all ten DAGs. Its schedules are emitted paused while placeholders remain.
+
+What flowx reports that is worth keeping as a check here:
+- **Unconsumed operator arguments.** Example: `conn_id` on `load_daily_orders`, an argument the generated task does not use.
+- **Unresolved templates.**
+- **Deployment-dependent defaults it names explicitly.** No timezone means Airflow's `[core] default_timezone` applies; no `max_active_runs` means the deployment's `max_active_runs_per_dag`.
+
 ## Open gaps (follow-ups)
 
 1. Sensors after other tasks (the DAG would become two runs), and sensors that wait on an upstream asset as `AutomationCondition`s. Root sensors, scheduled or not, are done.
