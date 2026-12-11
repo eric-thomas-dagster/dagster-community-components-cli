@@ -1,0 +1,135 @@
+name: airflow-execution-eval
+
+# Measures the migration skill's guarded execution path (airflow_ir.py --execute) on public DAG files listed in a manifest
+# (repo, commit, path). DAG files are executed ONLY here, on a throwaway runner, inside an Airflow container started with
+# --network none and no credentials; the runner keeps nothing. Only counts and the IR (no secrets) are uploaded.
+on:
+  workflow_dispatch:
+    inputs:
+      manifest:
+        description: "manifest of public DAG files (repo, sha, path), relative to the repo root"
+        default: "skills/migrating-airflow-to-dagster/evals/github_sample.json"
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  SKILL: skills/migrating-airflow-to-dagster/scripts
+
+jobs:
+  execute:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the converter's own dependencies (no Airflow on the runner itself)
+        run: pip install pyyaml jinja2 croniter
+
+      - name: Fetch the DAG files named in the manifest (raw content at the pinned commit)
+        env:
+          MANIFEST: ${{ inputs.manifest }}
+        run: |
+          python - <<'EOF'
+          import json, os, time, urllib.request
+          m = json.load(open(os.environ["MANIFEST"]))
+          ok = 0
+          for f in m["files"]:
+              d = os.path.join("work", "files", f["repo"].replace("/", "__"))
+              os.makedirs(d, exist_ok=True)
+              url = f"https://raw.githubusercontent.com/{f['repo']}/{f['sha']}/{f['path']}"
+              for attempt in range(3):
+                  try:
+                      open(os.path.join(d, os.path.basename(f["path"])), "wb").write(urllib.request.urlopen(url, timeout=30).read())
+                      ok += 1
+                      break
+                  except Exception:
+                      time.sleep(2)
+          print(ok, "of", len(m["files"]), "files fetched")
+          EOF
+
+      - name: Static reading; copy the files it leaves to the execution path
+        run: |
+          python $SKILL/static_ir.py work/files --out work/static_ir.json
+          python - <<'EOF'
+          import json, os, shutil
+          ir = json.load(open("work/static_ir.json"))
+          files = sorted({n["file"] for n in ir.get("needs_execution", []) if n.get("file")})
+          for f in files:
+              dst = os.path.join("work", "exec", f)
+              os.makedirs(os.path.dirname(dst), exist_ok=True)
+              shutil.copy(os.path.join("work", "files", f), dst)
+          print(len(files), "files for the execution path")
+          EOF
+          mkdir -p work/out && chmod -R a+rwX work/exec work/out
+
+      - name: Execute them in Airflow 2 (container, no network, no credentials)
+        run: |
+          docker run --rm --network none --user "$(id -u):0" \
+            -v "$PWD/$SKILL:/skill:ro" -v "$PWD/work/exec:/dags:ro" -v "$PWD/work/out:/out" \
+            --entrypoint python apache/airflow:2.10.5 /skill/airflow_ir.py /dags --out /out/runtime_af2.json --execute || true
+
+      - name: Execute what Airflow 2 could not import in Airflow 3 (same isolation)
+        run: |
+          python - <<'EOF'
+          import json, os, shutil
+          r = json.load(open("work/out/runtime_af2.json")) if os.path.exists("work/out/runtime_af2.json") else {"dags": [], "import_errors": {}}
+          got = {d["file"] for d in r["dags"]}
+          redo = [f for f in r.get("import_errors", {}) if f not in got]
+          for f in redo:
+              dst = os.path.join("work", "exec3", f)
+              os.makedirs(os.path.dirname(dst), exist_ok=True)
+              shutil.copy(os.path.join("work", "exec", f), dst)
+          print(len(redo), "files retried on Airflow 3")
+          EOF
+          mkdir -p work/exec3 && chmod -R a+rwX work/exec3
+          docker run --rm --network none --user "$(id -u):0" \
+            -v "$PWD/$SKILL:/skill:ro" -v "$PWD/work/exec3:/dags:ro" -v "$PWD/work/out:/out" \
+            --entrypoint python apache/airflow:3.0.6 /skill/airflow_ir.py /dags --out /out/runtime_af3.json --execute || true
+
+      - name: Combine the two runs
+        run: |
+          python - <<'EOF'
+          import json, os
+          def load(p):
+              return json.load(open(p)) if os.path.exists(p) else {"dags": [], "import_errors": {}}
+          a, b = load("work/out/runtime_af2.json"), load("work/out/runtime_af3.json")
+          have = {d["dag_id"] for d in a["dags"]}
+          b_files = {d["file"] for d in b["dags"]}
+          out = dict(a)
+          out["dags"] = [*a["dags"], *[d for d in b["dags"] if d["dag_id"] not in have]]
+          out["import_errors"] = {**{k: v for k, v in a.get("import_errors", {}).items() if k not in b_files}, **{f"[af3] {k}": v for k, v in b.get("import_errors", {}).items()}}
+          json.dump(out, open("work/out/runtime_ir.json", "w"))
+          print("runtime DAGs:", len(a["dags"]), "on Airflow 2 +", len(out["dags"]) - len(a["dags"]), "on Airflow 3;",
+                "files still not importable:", len(b.get("import_errors", {})))
+          EOF
+
+      - name: Counts (static only, and static plus the execution path)
+        run: |
+          python $SKILL/corpus_counts.py work/files --out work/counts_static.json --reasons 20
+          python $SKILL/corpus_counts.py work/files --merge-runtime work/out/runtime_ir.json --out work/counts_with_execution.json --reasons 20
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import collections, json, re
+          s, e = json.load(open("work/counts_static.json"))["total"], json.load(open("work/counts_with_execution.json"))["total"]
+          print("| Measure | Static only | With the execution path |\n|---|---|---|")
+          for k in s:
+              print(f"| {k} | {s[k]} | {e[k]} |")
+          errs = json.load(open("work/out/runtime_ir.json")).get("import_errors", {})
+          c = collections.Counter(re.sub(r"'[^']*'", "'…'", v.split(":")[0])[:80] for v in errs.values())
+          print("\n**Why files did not import in Airflow (top 15):**\n")
+          for k, n in c.most_common(15):
+              print(f"- {n} × {k}")
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: airflow-execution-eval
+          path: |
+            work/counts_static.json
+            work/counts_with_execution.json
+            work/out/runtime_ir.json
