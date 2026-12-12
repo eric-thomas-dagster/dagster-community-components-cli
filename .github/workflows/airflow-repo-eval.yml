@@ -132,7 +132,7 @@ jobs:
           COPY converted_requirements.txt /tmp/req.txt
           RUN pip install --no-cache-dir dagster pyyaml jinja2 croniter requests sqlalchemy sqlparse boto3 "moto[s3]" pandas pendulum \
                 $(grep -E '^dagster' /tmp/req.txt | tr '\n' ' ')
-          RUN pip freeze > /tmp/base.txt && grep -E '==' /tmp/req.txt | grep -v '^#' | while read -r r; do \
+          RUN pip freeze > /tmp/base.txt && grep -vE '^(#|dagster)' /tmp/req.txt | grep . | while read -r r; do \
                 pip install --no-cache-dir -c /tmp/base.txt "$r" >/dev/null 2>&1 || pip install --no-cache-dir -c /tmp/base.txt "$(echo "$r" | sed -E 's/[<>=!~].*//')" >/dev/null 2>&1 \
                 || echo "not installed: $r"; done
           EOF
@@ -181,3 +181,4 @@ jobs:
             work/conv_static/report.json
             work/conv/runs.json
             work/by_repo.json
+            work/conv/src/pkg/converted_requirements.txt

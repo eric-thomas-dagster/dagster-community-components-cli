@@ -150,7 +150,7 @@ jobs:
           # then the other libraries, one at a time, never changing what is already installed (a pin recorded in the Airflow image, such as
           # SQLAlchemy 1.4, would break Dagster's own libraries). Only pinned names (recorded where the DAGs ran): an unpinned name the DAGs
           # import may be the project's own module (utils, src, hooks), and a PyPI package of that name would be unrelated code
-          RUN pip freeze > /tmp/base.txt && grep -E '==' /tmp/req.txt | grep -v '^#' | while read -r r; do \
+          RUN pip freeze > /tmp/base.txt && grep -vE '^(#|dagster)' /tmp/req.txt | grep . | while read -r r; do \
                 pip install --no-cache-dir -c /tmp/base.txt "$r" >/dev/null 2>&1 || pip install --no-cache-dir -c /tmp/base.txt "$(echo "$r" | sed -E 's/[<>=!~].*//')" >/dev/null 2>&1 \
                 || echo "not installed: $r"; done
           EOF
