@@ -37,6 +37,7 @@ HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
 AIRFLOW2, AIRFLOW3 = "apache/airflow:2.10.5", "apache/airflow:3.0.6"
 DAGSTER_DOCKERFILE = """FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libpq5 && rm -rf /var/lib/apt/lists/*   # psycopg 3 without its binary wheel needs libpq
 COPY converted_requirements.txt /tmp/req.txt
 RUN pip install --no-cache-dir dagster pyyaml jinja2 croniter requests sqlalchemy sqlparse boto3 "moto[s3]" pandas pendulum \\
       $(grep -E '^dagster' /tmp/req.txt | tr '\\n' ' ')
