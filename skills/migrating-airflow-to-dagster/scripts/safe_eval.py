@@ -95,25 +95,35 @@ PLACEHOLDER = (("_URL", None), ("_HOST", "eval-host.test"), ("_PORT", "1"), ("_U
                ("_PROJECT", "eval-project"), ("_REGION", "us-east-1"), ("_FROM", "eval@eval-smtp.test"), ("_MASTER", "local"), ("_ACCOUNT", "eval"), ("_DATABASE", "eval"), ("_SCHEMA", "eval"), ("_WAREHOUSE", "eval"))
 
 
-def placeholder_env(connections: dict[str, Any]) -> dict[str, str]:
-    """Placeholder values for the environment variables a converted project's connections read (the conversion report's `connections`), so its resources can be built
-    in the sandbox: a SQL URL points at an unreachable host, a base URL at the fake HTTP endpoint. Credentials get an obvious placeholder, never a real value; optional names are left unset."""
+def yaml_env_names(defs_dir: Path) -> list[tuple[str, str]]:
+    """(variable, component type) for every variable the project's YAML components read: `{{ env.X }}` templates and `*_env_var: "X"` fields."""
+    out: list[tuple[str, str]] = []
+    for f in sorted(Path(defs_dir).rglob("defs.yaml")):
+        for doc in f.read_text(encoding="utf-8", errors="replace").split("\n---"):
+            typ = (re.search(r"^type:\s*(\S+)", doc, re.M) or [None, ""])[1]
+            names = re.findall(r"\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", doc) + re.findall(r"^\s*\w+_env_var:\s*[\"']?([A-Za-z_][A-Za-z0-9_]*)", doc, re.M)
+            out += [(n, typ) for n in names]
+    return out
+
+
+def placeholder_env(connections: dict[str, Any], defs_dir: Path | None = None) -> dict[str, str]:
+    """Placeholder values for the environment variables a converted project's connections read (the conversion report's `connections`, and every variable its YAML
+    components name), so its resources can be built in the sandbox: a SQL URL points at an unreachable host, a base URL at the fake HTTP endpoint. Credentials get an
+    obvious placeholder, never a real value; names the report marks optional are left unset."""
     env: dict[str, str] = {}
-    for c in connections.values():
-        for e in c.get("environment") or []:
-            if "optional" in e:
-                continue
-            name = e.split(" ", 1)[0]
-            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or name == "GOOGLE_APPLICATION_CREDENTIALS":
-                continue
-            if name.endswith("BASE_URL"):
-                env[name] = "http://eval-http.test"
-            elif name.endswith("_URL"):
-                env[name] = "sqlite:///{root}/data/app.db" if "sqlite" in c.get("kind", "") else "postgresql://eval:eval@eval-host.test:1/eval"
-            elif name.startswith("AWS_"):
-                env[name] = "us-east-1" if "REGION" in name else "testing"
-            else:
-                env[name] = next((v for suf, v in PLACEHOLDER if v and name.endswith(suf)), "eval-placeholder")
+    pairs = [(e.split(" ", 1)[0], c.get("kind", "")) for c in connections.values() for e in (c.get("environment") or []) if "optional" not in e]
+    pairs += [(n, "sqlite" if "sqlite" in t.lower() else t) for n, t in (yaml_env_names(defs_dir) if defs_dir else [])]
+    for name, kind in pairs:
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or name == "GOOGLE_APPLICATION_CREDENTIALS":
+            continue
+        if name.endswith("BASE_URL"):
+            env[name] = "http://eval-http.test"
+        elif name.endswith("_URL"):
+            env[name] = "sqlite:///{root}/data/app.db" if "sqlite" in kind else "postgresql://eval:eval@eval-host.test:1/eval"
+        elif name.startswith("AWS_"):
+            env[name] = "us-east-1" if "REGION" in name else "testing"
+        else:
+            env[name] = next((v for suf, v in PLACEHOLDER if v and name.endswith(suf)), "eval-placeholder")
     return env
 
 
