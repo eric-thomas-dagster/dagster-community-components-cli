@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     ir = {d["dag_id"]: d for d in json.loads(a.ir.read_text(encoding="utf-8"))["dags"]}
     report = json.loads(a.report.read_text(encoding="utf-8"))
     reps = report["dags"]
-    env = SE.placeholder_env(report.get("connections") or {})      # the project's resources are shared by every DAG: build them all with placeholders
+    env = SE.placeholder_env(report.get("connections") or {}, a.src / a.pkg / "defs")      # the project's resources are shared by every DAG: build them all with placeholders
     ids = sorted(k for k, r in reps.items() if r.get("status") == "converted" and k in ir and (not a.only or k in a.only))
     runs: dict[str, dict] = {}
     deadline = time.time() + a.budget_minutes * 60 if a.budget_minutes else None
