@@ -1,0 +1,85 @@
+"""An Airflow class a project's code uses only as a type (annotations, `cast(TaskInstance, ...)`) is not a dependency, so the task converts; one it calls is still
+one. Callables using PostgresHook / MySqlHook run on the runtime's hook shims over the connection's SQLAlchemy URL."""
+import sqlite3
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+dg = pytest.importorskip("dagster")
+HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE))
+from test_converter_stage2a_v6 import build, finfo, graph_assets, load, values  # noqa: E402
+from test_convert_ir import task  # noqa: E402
+
+OPS = '''
+from typing import cast, Callable
+from airflow.models import BaseOperator, TaskInstance
+
+
+class TypedOp(BaseOperator):
+    def __init__(self, *, n: int = 1, **kwargs):
+        super().__init__(**kwargs)
+        self.n = n
+
+    def execute(self, context):
+        ti: TaskInstance = cast(TaskInstance, context["ti"])
+        return self.n * 7
+
+
+class UsesOp(BaseOperator):
+    def execute(self, context):
+        return isinstance(context["ti"], TaskInstance)
+'''
+
+
+def _op(tmp_path, name):
+    f = tmp_path / "ops.py"
+    f.write_text(OPS)
+    src = OPS[OPS.index(f"class {name}"):]
+    src = src[:src.index("\n\n\nclass ")] if "\n\n\nclass " in src else src
+    return {"name": name, "module": "ops", "file": str(f), "source": textwrap.dedent(src), "template_fields": []}
+
+
+def test_an_airflow_class_used_only_as_a_type_is_not_a_dependency(tmp_path):
+    rep, pkg = build(tmp_path, [task("o", "TypedOp", operator_class=_op(tmp_path, "TypedOp"), args={"n": 2})], "ty1")
+    assert not [c for c in rep["caveats"] if c["kind"] == "stub"], rep["caveats"]
+    mod = load(pkg)
+    res = dg.materialize(graph_assets(mod))
+    assert res.success and values(res, mod)["d1/o"] == 14
+    assert "TaskInstance = object" in (pkg / "defs" / "d1.py").read_text()
+
+
+def test_an_airflow_class_the_code_calls_is_still_a_dependency(tmp_path):
+    rep, _ = build(tmp_path, [task("o", "UsesOp", operator_class=_op(tmp_path, "UsesOp"))], "ty2")
+    assert any("depends on an Airflow import (airflow.models.TaskInstance)" in c["reason"] for c in rep["caveats"]), rep["caveats"]
+
+
+HOOK_SRC = '''
+from {mod} import {hook}
+
+
+def load():
+    h = {hook}({arg}="wh")
+    h.run("create table if not exists t(n int)")
+    h.insert_rows("t", [(1,), (2,)])
+    return h.get_first("select sum(n) from t")[0]
+'''
+
+
+@pytest.mark.parametrize("mod,hook,arg", [
+    ("airflow.providers.postgres.hooks.postgres", "PostgresHook", "postgres_conn_id"),
+    ("airflow.hooks.mysql_hook", "MySqlHook", "mysql_conn_id"),
+])
+def test_db_hooks_in_a_callable_run_on_the_connection_url(tmp_path, monkeypatch, mod, hook, arg):
+    pytest.importorskip("dagster_community_components.resources.sql_url_resource.component")
+    db = tmp_path / "w.db"
+    sqlite3.connect(db).close()
+    monkeypatch.setenv("WH_URL", f"sqlite:///{db}")
+    t = task("l", "PythonOperator", callable=finfo(tmp_path, HOOK_SRC.format(mod=mod, hook=hook, arg=arg), "load"), op_args=[], op_kwargs={})
+    rep, pkg = build(tmp_path, [t], f"hk_{hook.lower()}")
+    assert not [c for c in rep["caveats"] if c["kind"] == "stub"], rep["caveats"]
+    mod_ = load(pkg)
+    res = dg.materialize(graph_assets(mod_))
+    assert res.success and values(res, mod_)["d1/l"] == 3
