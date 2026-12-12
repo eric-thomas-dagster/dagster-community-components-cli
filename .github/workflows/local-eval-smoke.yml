@@ -1,0 +1,51 @@
+name: local-eval-smoke
+
+# Runs scripts/local_eval.py end to end (--execute --run, Docker) on public repos from the whole-repo sample, the way someone
+# runs it on a laptop, so the laptop runbook's Docker steps are exercised. Only the counts-only summary is uploaded.
+on:
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: "repos from github_repos_sample.json to run on (comma-separated owner/name)"
+        default: "02JanDal/osm-bjk,foospidy/cryptoflow"
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml jinja2 croniter
+      - name: Fetch the repos and run local_eval.py on each
+        env:
+          REPOS: ${{ inputs.repos }}
+        run: |
+          python - <<'PY'
+          import json, os
+          want = [r.strip() for r in os.environ["REPOS"].split(",") if r.strip()]
+          m = json.load(open("skills/migrating-airflow-to-dagster/evals/github_repos_sample.json"))
+          m["repos"] = [r for r in m["repos"] if r["repo"] in want]
+          json.dump(m, open("work_manifest.json", "w"))
+          PY
+          python skills/migrating-airflow-to-dagster/evals/repo_eval_tools.py fetch work_manifest.json "$PWD/work/repos"
+          python skills/migrating-airflow-to-dagster/evals/repo_eval_tools.py list work_manifest.json "$PWD/work/repos" > work/list.txt
+          mkdir -p summaries
+          while read -r d f; do
+            python skills/migrating-airflow-to-dagster/scripts/local_eval.py "$PWD/work/repos/$d/$f" --project-root "$PWD/work/repos/$d" \
+              --out "$PWD/work/out/$d" --execute --run --budget-minutes 30 | tail -40
+            cp "work/out/$d/share/summary.md" "summaries/$d.md" && cat "summaries/$d.md" >> "$GITHUB_STEP_SUMMARY"
+          done < work/list.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: local-eval-smoke
+          path: summaries/
