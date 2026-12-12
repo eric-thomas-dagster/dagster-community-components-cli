@@ -112,6 +112,44 @@ def counts(ir_p: Path, report_p: Path, out: Path) -> int:
     return 0
 
 
+def by_repo(ir_p: Path, report_p: Path, out: Path, runs_p: Path | None = None) -> int:
+    """Per-repo view of a merged whole-repo eval (DAG files are `<repo dir>/<path>`): how many repos convert at all, convert with no stub, and, with
+    run_converted.py's runs.json, have at least one converted DAG whose fake run succeeded. One large repo cannot carry the totals here."""
+    raw = json.loads(ir_p.read_text())
+    rep = json.loads(report_p.read_text())["dags"]
+    runs = json.loads(runs_p.read_text())["dags"] if runs_p and runs_p.exists() else None
+    repo_of = {d["dag_id"]: str(d.get("file") or "").replace("\\", "/").split("/")[0] for d in raw["dags"]}
+    rows: dict[str, dict] = {}
+    for dag_id, rp in repo_of.items():
+        r = rows.setdefault(rp, {"dags": 0, "converted": 0, "converted_no_stub": 0, "ran_clean": 0, "ran": 0})
+        r["dags"] += 1
+        v = rep.get(dag_id) or {}
+        if v.get("status") == "converted":
+            r["converted"] += 1
+            r["converted_no_stub"] += not any(c.get("kind") == "stub" for c in v.get("caveats", []))
+        if runs is not None and dag_id in runs:
+            r["ran"] += 1
+            r["ran_clean"] += runs[dag_id].get("run_state") == "success" and not any(t.get("verdict") == "failed" for t in runs[dag_id].get("tasks", []))
+    for n in raw.get("needs_execution", []):
+        rows.setdefault(str(n.get("file") or "").replace("\\", "/").split("/")[0], {"dags": 0, "converted": 0, "converted_no_stub": 0, "ran_clean": 0, "ran": 0})
+    vals = list(rows.values())
+    summary = {"repos": len(vals), "repos_with_a_dag_read": sum(1 for r in vals if r["dags"]), "repos_with_a_converted_dag": sum(1 for r in vals if r["converted"]),
+               "repos_all_read_dags_converted": sum(1 for r in vals if r["dags"] and r["converted"] == r["dags"]),
+               "repos_with_a_dag_converted_no_stub": sum(1 for r in vals if r["converted_no_stub"]),
+               "median_share_converted": _median([r["converted"] / r["dags"] for r in vals if r["dags"]]),
+               "largest_repo_share_of_dags": round(max((r["dags"] for r in vals), default=0) / max(1, sum(r["dags"] for r in vals)), 3)}
+    if runs is not None:
+        summary |= {"repos_with_a_dag_run_clean": sum(1 for r in vals if r["ran_clean"]), "repos_run": sum(1 for r in vals if r["ran"])}
+    out.write_text(json.dumps({"summary": summary, "repos": dict(sorted(rows.items()))}, indent=1) + "\n")
+    print(json.dumps(summary))
+    return 0
+
+
+def _median(xs: list[float]) -> float | None:
+    xs = sorted(xs)
+    return round((xs[len(xs) // 2] + xs[(len(xs) - 1) // 2]) / 2, 3) if xs else None
+
+
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:]
-    raise SystemExit({"fetch": fetch, "list": listing, "merge": merge, "counts": counts}[cmd](*map(Path, args)))
+    raise SystemExit({"fetch": fetch, "list": listing, "merge": merge, "counts": counts, "by-repo": by_repo}[cmd](*map(Path, args)))

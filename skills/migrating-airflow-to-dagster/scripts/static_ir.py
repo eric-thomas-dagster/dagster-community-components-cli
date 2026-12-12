@@ -2281,6 +2281,53 @@ def source_files(roots: list[Path], cap: tuple[int, int] = (3000, 8_000_000)) ->
     return out
 
 
+def passthrough_base(name: str, module: str, roots: list[Path], depth: int = 0) -> tuple[str, str] | None:
+    """(stock class, its Airflow module) for an operator class defined in the project's own code (`from include.ops import MyPythonOperator`) that adds nothing
+    to an Airflow operator it subclasses: no body, or only an `__init__` that hands every argument to `super().__init__`. Such a task is the stock operator, whose
+    arguments the reader already has. None for anything else: a class with methods, attributes or an `__init__` that does more is the project's own behaviour."""
+    if depth > 3 or not module or module.split(".")[0] == "airflow":
+        return None
+    rel = Path(*module.split("."))
+    f = next((c for r in roots for c in (r / rel.with_suffix(".py"), r / rel / "__init__.py") if c.is_file()), None)
+    if f is None:
+        return None
+    try:
+        tree = ast.parse(f.read_text(encoding="utf-8", errors="replace"))
+    except SyntaxError:
+        return None
+    cls = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name), None)
+    if cls is None or len(cls.bases) != 1 or cls.keywords or cls.decorator_list:
+        return None
+    body = [st for st in cls.body if not (isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant))]
+    for st in body:
+        if isinstance(st, ast.Pass):
+            continue
+        if not (isinstance(st, ast.FunctionDef) and st.name == "__init__" and not st.decorator_list):
+            return None
+        a = st.args
+        inner = [x for x in st.body if not (isinstance(x, ast.Expr) and isinstance(x.value, ast.Constant)) and not isinstance(x, ast.Pass)]
+        if a.args[1:] or a.kwonlyargs or a.posonlyargs or len(inner) != 1:
+            return None
+        c = inner[0].value if isinstance(inner[0], ast.Expr) else None
+        ok_func = isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "__init__" and isinstance(c.func.value, ast.Call) and getattr(c.func.value.func, "id", None) == "super" and not c.func.value.args
+        star = {x.value.id for x in (c.args if ok_func else []) if isinstance(x, ast.Starred) and isinstance(x.value, ast.Name)}
+        kws = {k.value.id for k in (c.keywords if ok_func else []) if k.arg is None and isinstance(k.value, ast.Name)}
+        if not ok_func or len(c.args) != len(star) or len(c.keywords) != len(kws) or star != ({a.vararg.arg} if a.vararg else set()) or kws != ({a.kwarg.arg} if a.kwarg else set()) or not a.kwarg:
+            return None
+    base = dotted(cls.bases[0]) or ""
+    imports: dict[str, str] = {}
+    for n in tree.body:
+        if isinstance(n, ast.ImportFrom) and n.module and n.level == 0:
+            for al in n.names:
+                imports[al.asname or al.name] = f"{n.module}.{al.name}"
+    head, _, rest = base.partition(".")
+    full = imports.get(head, f"{module}.{head}") + (f".{rest}" if rest else "")
+    bmod, _, bname = full.rpartition(".")
+    if bmod.split(".")[0] == "airflow":
+        return bname, bmod
+    return passthrough_base(bname, bmod, roots, depth + 1)
+
+
 def extract(folders: list[Path], major: int = 2, extra_roots: list[Path] | None = None) -> dict[str, Any]:
     folders = [f.resolve() for f in folders]
     _READERS.clear()
@@ -2331,7 +2378,13 @@ def extract(folders: list[Path], major: int = 2, extra_roots: list[Path] | None 
                         reasons.append(f"task {t.tid}: {k}: {why}")
                 if not reasons:
                     try:
-                        dags.append(build_dag_ir(d, rd, major))
+                        dir_ = build_dag_ir(d, rd, major)
+                        cls_roots = [*roots, *[a.parent for a in [folder, *folder.parents][:5] if a.name == "dags"]]
+                        for t_ in dir_["tasks"]:                              # `class MyPythonOperator(PythonOperator)` with nothing of its own: the stock operator
+                            b_ = passthrough_base(t_["type"], t_.get("module") or "", cls_roots) if (t_.get("module") or "airflow").split(".")[0] != "airflow" else None
+                            if b_:
+                                t_.update({"orig_type": t_["type"], "type": b_[0], "module": b_[1]})
+                        dags.append(dir_)
                         continue
                     except Unresolved as e:
                         reasons.append(str(e))

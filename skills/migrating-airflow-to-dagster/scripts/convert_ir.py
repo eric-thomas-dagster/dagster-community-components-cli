@@ -6955,7 +6955,7 @@ def af_guard(context, run, retries, delay):
     except Exception as e:                                         # noqa: BLE001
         if context.retry_number < retries and not af_no_retry(e):
             raise dg.RetryRequested(max_retries=retries, seconds_to_wait=delay) from e
-        context.add_output_metadata({"airflow/state": "failed", "error": str(e)[:1000]})
+        context.add_output_metadata({"airflow/state": "failed", "error": f"{type(e).__name__}: {str(e)[:1000]}"})
         return Failed(f"{type(e).__name__}: {str(e)[:300]}")
 
 
