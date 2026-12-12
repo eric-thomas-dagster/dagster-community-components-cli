@@ -2281,10 +2281,10 @@ def source_files(roots: list[Path], cap: tuple[int, int] = (3000, 8_000_000)) ->
     return out
 
 
-def extract(folders: list[Path], major: int = 2) -> dict[str, Any]:
+def extract(folders: list[Path], major: int = 2, extra_roots: list[Path] | None = None) -> dict[str, Any]:
     folders = [f.resolve() for f in folders]
     _READERS.clear()
-    roots = import_roots(folders)
+    roots = [*[r.resolve() for r in (extra_roots or []) if r.is_dir()], *import_roots(folders)]
     dags: list[dict[str, Any]] = []
     needs: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
@@ -2365,12 +2365,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=Path("ir.json"))
     ap.add_argument("--airflow-major", type=int, choices=[2, 3], default=2, help="the Airflow major version the project runs: catchup's default and a cron string's timetable class differ")
     ap.add_argument("--merge-runtime", type=Path, help="an IR written by `airflow_ir.py --execute` for the needs_execution DAGs: its DAGs are added to the static IR")
-    ap.add_argument("--pythonpath", type=Path, action="append", default=[], help="accepted for symmetry with airflow_ir.py; the reader only looks for a callable's module under the DAG folder and its parents")
+    ap.add_argument("--pythonpath", type=Path, action="append", default=[], help="extra root to look for same-repo modules under (e.g. the repo root when the DAG folder is nested deeper), repeatable; the DAG folder, its parent and plugins/ are always searched. Nothing is imported")
     ap.add_argument("--no-expand", action="store_true", help="do not expand loops, comprehensions, factories or dag-factory YAML (they are reported as needs_execution)")
     a = ap.parse_args(argv)
     global EXPAND
     EXPAND = not a.no_expand
-    ir = extract(a.folders, a.airflow_major)
+    ir = extract(a.folders, a.airflow_major, a.pythonpath)
     if a.merge_runtime:
         ir = merge_runtime(ir, json.loads(a.merge_runtime.read_text()))
     a.out.write_text(json.dumps(ir, indent=1, default=str) + "\n")
