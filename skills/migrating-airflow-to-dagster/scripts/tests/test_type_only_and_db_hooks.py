@@ -1,5 +1,5 @@
-"""An Airflow class a project's code uses only as a type (annotations, `cast(TaskInstance, ...)`) is not a dependency, so the task converts; one it calls is still
-one. Callables using PostgresHook / MySqlHook run on the runtime's hook shims over the connection's SQLAlchemy URL."""
+"""An Airflow class a project's code uses only as a type (annotations, `cast(TaskInstance, ...)`) is not a dependency, so the task converts; the class itself maps to the
+runtime's TaskInstance. Callables using PostgresHook / MySqlHook run on the runtime's hook shims over the connection's SQLAlchemy URL."""
 import sqlite3
 import sys
 import textwrap
@@ -48,12 +48,30 @@ def test_an_airflow_class_used_only_as_a_type_is_not_a_dependency(tmp_path):
     mod = load(pkg)
     res = dg.materialize(graph_assets(mod))
     assert res.success and values(res, mod)["d1/o"] == 14
-    assert "TaskInstance = object" in (pkg / "defs" / "d1.py").read_text()
 
 
-def test_an_airflow_class_the_code_calls_is_still_a_dependency(tmp_path):
-    rep, _ = build(tmp_path, [task("o", "UsesOp", operator_class=_op(tmp_path, "UsesOp"))], "ty2")
-    assert any("depends on an Airflow import (airflow.models.TaskInstance)" in c["reason"] for c in rep["caveats"]), rep["caveats"]
+def test_isinstance_on_task_instance_runs_on_the_runtimes_task_instance(tmp_path):
+    """`TaskInstance` itself is the runtime's class (what context["ti"] is), so a real use of it, not only a type, converts and keeps its meaning."""
+    rep, pkg = build(tmp_path, [task("o", "UsesOp", operator_class=_op(tmp_path, "UsesOp"))], "ty2")
+    assert not [c for c in rep["caveats"] if c["kind"] == "stub"], rep["caveats"]
+    mod = load(pkg)
+    res = dg.materialize(graph_assets(mod))
+    assert res.success and values(res, mod)["d1/o"] is True
+
+
+def test_a_repo_helper_that_checks_isinstance_task_instance_converts(tmp_path):
+    """osm-bjk's pg_cursor.py: a helper in another project file imports TaskInstance and tests isinstance(name, TaskInstance)."""
+    (tmp_path / "pg_cursor_ty.py").write_text("from airflow.models import TaskInstance\n\n\n"
+                                             "def label(name: str | TaskInstance | None = None):\n"
+                                             "    return f'{name.dag_id} / {name.task_id}' if isinstance(name, TaskInstance) else name\n")
+    src = "from airflow.models import BaseOperator\nfrom pg_cursor_ty import label\n\n\nclass HelperOp(BaseOperator):\n    def execute(self, context):\n        return [label(context['ti']), label('x')]\n"
+    (tmp_path / "ops_h.py").write_text(src)
+    cls = {"name": "HelperOp", "module": "ops_h", "file": str(tmp_path / "ops_h.py"), "source": src[src.index("class "):], "template_fields": []}
+    rep, pkg = build(tmp_path, [task("o", "HelperOp", operator_class=cls)], "ty3")
+    assert not [c for c in rep["caveats"] if c["kind"] == "stub"], rep["caveats"]
+    mod = load(pkg)
+    res = dg.materialize(graph_assets(mod))
+    assert res.success and values(res, mod)["d1/o"] == ["d1 / o", "x"]
 
 
 HOOK_SRC = '''

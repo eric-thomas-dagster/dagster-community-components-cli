@@ -326,7 +326,7 @@ def _annotation_names(node: ast.AST) -> set[str]:
     return out
 
 
-def _type_only_names(node: ast.AST) -> set[str]:
+def _type_only_names(node: ast.AST, isinstance_too: bool = False) -> set[str]:
     """Names a definition uses only as types: in annotations, or as the first argument of `cast(...)` / `typing.cast(...)`, which returns its second argument unchanged.
     An Airflow class used only so (`cast(TaskInstance, context["ti"])`) is not a dependency: the copy binds the name to `object`."""
     typed: list[ast.Name] = []
@@ -340,11 +340,22 @@ def _type_only_names(node: ast.AST) -> set[str]:
             anns.append(a.annotation)
         elif isinstance(a, ast.Call) and a.args and ((isinstance(a.func, ast.Name) and a.func.id == "cast") or (isinstance(a.func, ast.Attribute) and a.func.attr == "cast")):
             anns.append(a.args[0])
+        elif isinstance_too and isinstance(a, ast.Call) and isinstance(a.func, ast.Name) and a.func.id in ("isinstance", "issubclass") and len(a.args) == 2:
+            anns.append(a.args[1])
         for ann in anns:
             typed += [n for n in ast.walk(ann) if isinstance(n, ast.Name)]
     ids = {id(n) for n in typed}
     other = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and id(n) not in ids}
     return {n.id for n in typed} - other
+
+
+TI_IMPORTS = {("airflow.models", "TaskInstance"), ("airflow.models.taskinstance", "TaskInstance")}
+
+
+def _runtime_task_instance(node: ast.AST, mod: str, al: Any, name: str) -> bool:
+    """`from airflow.models import TaskInstance` used only in annotations, `cast(...)` or `isinstance` / `issubclass`: the runtime's TaskInstance (the class context["ti"] is)
+    keeps that meaning, so the import is provided by the runtime. Any other use (a metadata query) stays a loud stub."""
+    return al is not None and (mod, al.name) in TI_IMPORTS and name in _type_only_names(node, isinstance_too=True)
 
 
 def _deps_of(node: ast.AST) -> set[str]:
@@ -633,6 +644,11 @@ def inline_local_helper(modfile: Path, name: str, out: dict[int, str], counter: 
                 counter[0] += 1
                 out[counter[0]] = f"{al_.asname} = {al_.name}"
             return
+        if _runtime_task_instance(idx2.tree, mod, al_, name):
+            if al_.asname and al_.asname != al_.name:
+                counter[0] += 1
+                out[counter[0]] = f"{al_.asname} = {al_.name}"
+            return
         if mod.split(".")[0] == "airflow" or mentions_airflow(seg):
             raise Defer(f"{name!r} (from {modfile.name}) depends on Airflow")
         tainted = airflow_tainted_import(str(modfile), node, name)
@@ -716,6 +732,11 @@ def resolve_operator_class(info: dict[str, Any] | None, shims: set[str] | None =
                 mod = getattr(node, "module", None) or (node.names[0].name if isinstance(node, ast.Import) else "")
                 al = next((a for a in node.names if (a.asname or a.name) == name), None) if isinstance(node, ast.ImportFrom) else None
                 if al is not None and (mod, al.name) in SHIM_IMPORTS:
+                    shims.add(al.name)
+                    if al.asname and al.asname != al.name:
+                        needed[node.lineno] = f"{al.asname} = {al.name}"
+                    continue
+                if _runtime_task_instance(cls, mod, al, name):
                     shims.add(al.name)
                     if al.asname and al.asname != al.name:
                         needed[node.lineno] = f"{al.asname} = {al.name}"
@@ -886,6 +907,11 @@ def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None,
                 mod = getattr(node, "module", None) or (node.names[0].name if isinstance(node, ast.Import) else "")
                 al = next((a for a in node.names if (a.asname or a.name) == name), None) if isinstance(node, ast.ImportFrom) else None
                 if al is not None and (mod, al.name) in SHIM_IMPORTS:       # this name is provided by the generated runtime module (star-imported)
+                    shims.add(al.name)
+                    if al.asname and al.asname != al.name:
+                        needed[node.lineno] = f"{al.asname} = {al.name}"
+                    continue
+                if _runtime_task_instance(fn, mod, al, name):
                     shims.add(al.name)
                     if al.asname and al.asname != al.name:
                         needed[node.lineno] = f"{al.asname} = {al.name}"
@@ -5164,6 +5190,9 @@ class _TaskInstance:
         if _has_dict(value):                                 # Dagster stores a JSON metadata value with its keys sorted: the pushed order is kept in a text copy that a pull reads back
             out[key + _ORDER_SUFFIX] = dg.MetadataValue.text(json.dumps(value))
         self._ctx.add_output_metadata(out)
+
+
+TaskInstance = _TaskInstance   # `from airflow.models import TaskInstance`: the class context["ti"] is, so isinstance(x, TaskInstance) and annotations hold; an ORM query on it still needs the metadata DB
 
 
 NEVER_EXPIRE = _dt.timedelta.max      # Airflow 3.4's retention sentinel for the task / asset state stores: the shim keeps state until it is deleted whatever the retention
