@@ -79,16 +79,42 @@ def classify(plan: dict[str, Any], state: str | None) -> str:
     return "ran-on-stand-in" if plan["stand_ins"] else "ran-local"
 
 
-def run(src: Path, pkg: str, dag_id: str, conns: dict[str, str], seed: dict[str, str], timeout: int) -> tuple[Path, dict[str, Any]]:
+def run(src: Path, pkg: str, dag_id: str, conns: dict[str, str], seed: dict[str, str], timeout: int, env: dict[str, str] | None = None) -> tuple[Path, dict[str, Any]]:
     root = Path(tempfile.mkdtemp(prefix="safe_eval_"))
     conns = {k: v.replace("{root}", str(root)) for k, v in conns.items()}
-    sb = {"root": str(root), "connections": conns, "variables": {}, "seed": seed}
+    sb = {"root": str(root), "connections": conns, "variables": {}, "seed": seed, "env": env or {}}
     cfg = {"kind": "converter", "dag_id": dag_id, "repo_root": None, "out": str(root / "result.json"), "timeout_s": timeout, "sandbox": sb, "converter": {"src": str(src.resolve()), "pkg": pkg}}
     (root / "config.json").write_text(json.dumps(cfg))
     subprocess.run([sys.executable, "-W", "ignore", str(HERE / "parity" / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True, env=EG.child_env(), timeout=timeout + 60)
     if not (root / "result.json").exists():
         return root, {"error": "the run left no result", "state": None, "assets": {}}
     return root, json.loads((root / "result.json").read_text())
+
+
+PLACEHOLDER = (("_URL", None), ("_HOST", "eval-host.test"), ("_PORT", "1"), ("_USER", "eval"), ("_LOGIN", "eval"), ("_PASSWORD", "eval-placeholder"), ("_TOKEN", "eval-placeholder"),
+               ("_PROJECT", "eval-project"), ("_REGION", "us-east-1"), ("_FROM", "eval@eval-smtp.test"), ("_MASTER", "local"), ("_ACCOUNT", "eval"), ("_DATABASE", "eval"), ("_SCHEMA", "eval"), ("_WAREHOUSE", "eval"))
+
+
+def placeholder_env(connections: dict[str, Any]) -> dict[str, str]:
+    """Placeholder values for the environment variables a converted project's connections read (the conversion report's `connections`), so its resources can be built
+    in the sandbox: a SQL URL points at an unreachable host, a base URL at the fake HTTP endpoint. Credentials get an obvious placeholder, never a real value; optional names are left unset."""
+    env: dict[str, str] = {}
+    for c in connections.values():
+        for e in c.get("environment") or []:
+            if "optional" in e:
+                continue
+            name = e.split(" ", 1)[0]
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or name == "GOOGLE_APPLICATION_CREDENTIALS":
+                continue
+            if name.endswith("BASE_URL"):
+                env[name] = "http://eval-http.test"
+            elif name.endswith("_URL"):
+                env[name] = "sqlite:///{root}/data/app.db" if "sqlite" in c.get("kind", "") else "postgresql://eval:eval@eval-host.test:1/eval"
+            elif name.startswith("AWS_"):
+                env[name] = "us-east-1" if "REGION" in name else "testing"
+            else:
+                env[name] = next((v for suf, v in PLACEHOLDER if v and name.endswith(suf)), "eval-placeholder")
+    return env
 
 
 def evaluate(ir_dag: dict[str, Any], conv_report: dict[str, Any], res: dict[str, Any]) -> dict[str, Any]:
