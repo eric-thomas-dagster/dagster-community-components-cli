@@ -4066,6 +4066,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 if u in cons:
                     cons[u].append(t["task_id"])
         foldable = PY_TASKS - ISOLATED
+        pulled_by_id = {u for us in ti_inputs.values() for u in us}      # tasks some task's xcom_pull(task_ids=...) may name: folded away, they would have no asset to read
         for t in dag["tasks"]:
             if t["task_id"] in elided_ids and t["task_id"] not in cons:
                 gran_decisions[t["task_id"]] = {"role": "glue", "reason": f"{t['type']} only joins dependencies (or has no effect once schedules do not backfill): not an asset, its edges are rewired"}
@@ -4090,6 +4091,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 why = "it has its own retries, timeout, pool, callback, SLA or trigger rule: kept as its own restart point"
             elif tid in ctx_tasks or ti_inputs.get(tid) or resolved.get(tid, ("", [], {}))[2].get("async") or resolved.get(tid, ("", [], {}))[2].get("skips"):
                 why = "it uses the Airflow context, XCom pulls by task id, async code or skip logic"
+            elif tid in pulled_by_id:
+                why = "a later task pulls XComs by task id and may read its value, so it keeps its own asset"
             else:
                 c_ = cons[tid][0]
                 ct = tasks[c_]
