@@ -322,10 +322,14 @@ try:
             ev = r.all_events
             mat = {e.asset_key.to_user_string() for e in r.get_asset_materialization_events()}
             meta_state = {}
+            meta_err = {}
             for e in r.get_asset_materialization_events():
                 v = e.materialization.metadata.get("airflow/state")
                 if v is not None:
                     meta_state[e.asset_key.to_user_string()] = getattr(v, "value", None)
+                er_ = e.materialization.metadata.get("error")                  # a failure the converted step caught (af_guard) so later steps could react: its message
+                if er_ is not None and getattr(v, "value", None) == "failed":
+                    meta_err[e.asset_key.to_user_string()] = str(getattr(er_, "value", er_))
             fails = {}
             for e in ev:
                 if e.event_type_value == "STEP_FAILURE":
@@ -386,7 +390,7 @@ try:
                     res["assets"][k] = {"state": "failed", "errors": [fails[s] for s in own]}
                 elif k in mat:
                     ms = meta_state.get(k)
-                    res["assets"][k] = {"state": ms if ms in ("skipped", "failed", "upstream_failed") else "success", "errors": []}
+                    res["assets"][k] = {"state": ms if ms in ("skipped", "failed", "upstream_failed") else "success", "errors": [meta_err[k]] if ms == "failed" and meta_err.get(k) else []}
                 elif up_failed:
                     res["assets"][k] = {"state": "upstream_failed", "errors": []}
                 elif done or any(s in skipped_steps for s in ([nm] if not node else [x for x in skipped_steps if in_node(x, nm, node)])):

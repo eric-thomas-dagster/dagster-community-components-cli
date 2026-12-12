@@ -159,6 +159,14 @@ jobs:
               for e, n in r["top_failures"][:15]:
                   print(f"- {n} × `{e}`")
           EOF
+          python $TOOLS by-repo work/ir.json work/conv/report.json work/by_repo.json work/conv/runs.json > /dev/null
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          s = json.load(open("work/by_repo.json"))["summary"]
+          print("\n**Per repo (so one big repo cannot carry the totals)**\n\n| Measure | Count |\n|---|---|")
+          for k, v in s.items():
+              print(f"| {k} | {v} |")
+          EOF
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -172,3 +180,4 @@ jobs:
             work/conv/report.json
             work/conv_static/report.json
             work/conv/runs.json
+            work/by_repo.json

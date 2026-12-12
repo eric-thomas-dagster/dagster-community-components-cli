@@ -80,16 +80,27 @@ CATEGORIES = [   # (category, pattern over an error message): the share summary 
     ("stub, failing on purpose (code the converter could not carry)", r"AIRFLOW-CAVEAT"),
     ("a file, folder or command the sandbox does not have", r"FileNotFoundError|No such file|PermissionError|command exited 12[67]|command exited 2\b"),
     ("a shell command failed", r"command exited \d+"),
-    ("a project module the converted project does not have", r"ModuleNotFoundError: No module named '(?!dagster)[^']*'"),
-    ("a library not installed in the image", r"ModuleNotFoundError|ImportError"),
+    ("a library not installed in the image (or published under another name)", r"ModuleNotFoundError|ImportError"),
     ("a resource or setting the run could not build", r"resource with key|environment variable|DagsterInvalidConfig|CheckError"),
     ("the run timed out", r"TimeoutExpired|timed out"),
     ("a Python error in the converted code or the DAG's own code", r"\w+Error|\w+Exception"),
 ]
 
 
-def categorize(msg: str) -> str:
+def categorize(msg: str, own: set[str] = frozenset()) -> str:
+    m = re.search(r"No module named '([^'.]+)", msg or "")
+    if m and m.group(1) in own and "AIRFLOW-CAVEAT" not in (msg or ""):
+        return "a project module the converted project does not have"      # a name the repo itself defines, not a library
     return next((c for c, p in CATEGORIES if re.search(p, msg or "")), "other")
+
+
+def own_modules(root: Path, src: Path) -> set[str]:
+    """Top-level module names the project defines: folders and .py files in the repo (two levels down, for dags/ and src/ layouts) and the copied helpers."""
+    names: set[str] = set()
+    for base in [root, *[d for d in root.iterdir() if d.is_dir() and not d.name.startswith(".")], src / "pkg" / "project_modules"]:
+        if base.is_dir():
+            names |= {q.stem for q in base.iterdir() if (q.is_dir() and not q.name.startswith(".")) or q.suffix == ".py"}
+    return names
 
 
 def airflow_pass(image: str, root: Path, rel_dags: str, out: Path, name: str, stand_ins: bool, timeout_s: int) -> None:
@@ -189,12 +200,13 @@ def main(argv: list[str] | None = None) -> int:
         if rp.exists():
             r = json.loads(rp.read_text())
             cat: collections.Counter = collections.Counter()
+            own = own_modules(root, out / "conv" / "src")
             for d in r["dags"].values():
                 for t in d["tasks"]:
                     if t["verdict"] == "failed":
-                        cat["task: " + categorize(t.get("error", ""))] += 1
+                        cat["task: " + categorize(t.get("error", ""), own)] += 1
                 if d["run_state"] != "success" and d.get("error"):
-                    cat["whole run: " + categorize(d["error"])] += 1
+                    cat["whole run: " + categorize(d["error"], own)] += 1
             summary["run"] = {"complete": r.get("complete", True), **r["total"], "failure_categories": dict(cat.most_common())}
 
     step("5. share")
