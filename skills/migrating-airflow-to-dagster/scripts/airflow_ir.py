@@ -906,7 +906,7 @@ def main(argv: list[str] | None = None) -> int:
     import airflow
     if a.stand_in_missing:
         import stand_ins as SI
-        SI.install([str(f.resolve()) for f in a.folders])
+        SI.install([str(f.resolve()) for f in a.folders] + [str(p.resolve()) for p in a.pythonpath])   # the project's own code too (a src/ package the DAGs import): its imports of uninstalled modules get stand-ins as the DAG files' do
     if airflow.__version__.startswith("2."):
         from airflow.utils.db import initdb
         initdb()

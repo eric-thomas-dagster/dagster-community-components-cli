@@ -42,7 +42,7 @@ RUN pip install --no-cache-dir dagster pyyaml jinja2 croniter requests sqlalchem
       $(grep -E '^dagster' /tmp/req.txt | tr '\\n' ' ')
 RUN pip freeze > /tmp/base.txt && grep -vE '^(#|dagster)' /tmp/req.txt | grep . | while read -r r; do \\
       pip install --no-cache-dir -c /tmp/base.txt "$r" >/dev/null 2>&1 || pip install --no-cache-dir -c /tmp/base.txt "$(echo "$r" | sed -E 's/[<>=!~].*//')" >/dev/null 2>&1 \\
-      || { pip install --no-cache-dir --no-deps "$(echo "$r" | sed -E 's/[<>=!~].*//')" >/dev/null 2>&1 && echo "installed without its own pinned dependencies (they do not resolve here): $r"; } \\
+      || { pip install --no-cache-dir --no-deps "$(echo "$r" | sed -E 's/[<>=!~].*//')" >/dev/null 2>&1 && echo "installed with its dependencies unpinned (its pins do not resolve here): $r" && for d in $(python -c 'import importlib.metadata as m, re, sys; print(" ".join(re.split("[][ ;<>=!~(]", x)[0] for x in (m.requires(sys.argv[1]) or []) if "extra ==" not in x))' "$(echo "$r" | sed -E 's/[<>=!~].*//')"); do pip install --no-cache-dir -c /tmp/base.txt "$d" >/dev/null 2>&1 || pip install --no-cache-dir "$d" >/dev/null 2>&1 || echo "  a dependency of $r not installed: $d"; done; } \\
       || echo "not installed: $r"; done
 """
 

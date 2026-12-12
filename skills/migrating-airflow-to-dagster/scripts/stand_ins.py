@@ -169,13 +169,14 @@ def _imported_from_dag_folder(fullname: str) -> bool:
         fn = f.f_code.co_filename
         if not (fn.startswith("<") or "importlib" in fn or fn == __file__):
             import os
-            return any(os.path.realpath(fn).startswith(r) for r in _roots)
+            rp = os.path.realpath(fn)
+            return any(rp.startswith(r) for r in _roots) and "site-packages" not in rp.split(os.sep)   # a virtualenv committed to the repo is installed code
         f = f.f_back
     return False
 
 
 def install(roots: list[str]) -> None:
-    """`roots`: the DAG folders; only imports written in files below them get stand-ins."""
+    """`roots`: the DAG folders and the project's own import roots; only imports written in files below them get stand-ins."""
     import os
     global _roots
     _roots = tuple(os.path.join(os.path.realpath(r), "") for r in roots)

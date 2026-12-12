@@ -51,3 +51,22 @@ def test_the_converter_marks_a_dag_read_with_stand_ins_degraded(tmp_path):
     dd = json.loads(rep.read_text())["dags"]["d"]
     assert dd["status"] == "converted"
     assert any(c["kind"] == "degraded" and "include.helpers" in c["reason"] for c in dd.get("caveats", [])), dd
+
+
+def test_the_projects_own_src_package_gets_stand_ins_for_its_imports_but_a_committed_virtualenv_does_not(tmp_path):
+    """airflow_ir.py passes the project's import roots too: a src/ package the DAGs import may import a library the stock Airflow image lacks
+    (kafka, psycopg), which would otherwise stop the DAG file importing at all."""
+    (tmp_path / "dags").mkdir()
+    (tmp_path / "src" / "projpkg_si").mkdir(parents=True)
+    (tmp_path / "src" / "projpkg_si" / "__init__.py").write_text("import kafka_si_test\nPRODUCER = kafka_si_test.KafkaProducer\n")
+    venv = tmp_path / ".venv" / "lib" / "site-packages" / "venvlib_si"
+    venv.mkdir(parents=True)
+    (venv / "__init__.py").write_text("import other_missing_si_test\n")
+    (tmp_path / "dags" / "d_si.py").write_text("from projpkg_si import PRODUCER\n")
+    code = ("import sys, importlib; sys.path[:0] = [*sys.argv[1:4], sys.argv[6]]; import stand_ins as SI; SI.install([sys.argv[4], sys.argv[5]])\n"
+            "m = importlib.import_module('d_si'); print(repr(m.PRODUCER))\n"
+            "try:\n    import venvlib_si\n    print('venv-stand-in')\nexcept ImportError:\n    print('venv-fails')\n")
+    r = subprocess.run([sys.executable, "-c", code, str(SCRIPTS), str(tmp_path / "dags"), str(tmp_path / "src"), str(tmp_path / "dags"), str(tmp_path), str(venv.parent)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["AF_STAND_IN(kafka_si_test.KafkaProducer)", "venv-fails"], (r.stdout, r.stderr)
