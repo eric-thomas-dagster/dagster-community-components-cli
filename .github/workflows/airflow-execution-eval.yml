@@ -152,9 +152,10 @@ jobs:
           # import may be the project's own module (utils, src, hooks), and a PyPI package of that name would be unrelated code
           RUN pip freeze > /tmp/base.txt && grep -vE '^(#|dagster)' /tmp/req.txt | grep . | while read -r r; do \
                 pip install --no-cache-dir -c /tmp/base.txt "$r" >/dev/null 2>&1 || pip install --no-cache-dir -c /tmp/base.txt "$(echo "$r" | sed -E 's/[<>=!~].*//')" >/dev/null 2>&1 \
+                || { pip install --no-cache-dir --no-deps "$(echo "$r" | sed -E 's/[<>=!~].*//')" >/dev/null 2>&1 && echo "installed without its own pinned dependencies (they do not resolve here): $r"; } \
                 || echo "not installed: $r"; done
           EOF
-          docker build --progress=plain -t af-run-converted work/img 2>&1 | grep -E "not installed:|ERROR|Successfully installed.*dagster" | cut -c1-300 || true
+          docker build --progress=plain -t af-run-converted work/img 2>&1 | grep -E "not installed:|installed without|ERROR|Successfully installed.*dagster" | cut -c1-300 || true
 
       - name: Run every converted DAG against stand-ins (container, no network, no credentials)
         continue-on-error: true

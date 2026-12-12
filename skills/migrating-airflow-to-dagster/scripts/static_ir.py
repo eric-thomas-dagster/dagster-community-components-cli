@@ -2412,6 +2412,17 @@ def merge_runtime(static_ir: dict[str, Any], runtime_ir: dict[str, Any]) -> dict
     return out
 
 
+def src_layout_roots(roots: list[Path]) -> list[Path]:
+    """`<root>/src` for each import root laid out as an installable package (a `src/` folder beside pyproject.toml, setup.py or setup.cfg): the project's
+    own image installs it, so its packages import from there; adding the folder stands in for that install."""
+    out: list[Path] = []
+    for r in roots:
+        s = r / "src"
+        if s.is_dir() and any((r / f).is_file() for f in ("pyproject.toml", "setup.py", "setup.cfg")) and s not in roots and s not in out:
+            out.append(s)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+", type=Path)
@@ -2421,6 +2432,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pythonpath", type=Path, action="append", default=[], help="extra root to look for same-repo modules under (e.g. the repo root when the DAG folder is nested deeper), repeatable; the DAG folder, its parent and plugins/ are always searched. Nothing is imported")
     ap.add_argument("--no-expand", action="store_true", help="do not expand loops, comprehensions, factories or dag-factory YAML (they are reported as needs_execution)")
     a = ap.parse_args(argv)
+    a.pythonpath = [*a.pythonpath, *src_layout_roots([p_.resolve() for p_ in a.pythonpath])]
     global EXPAND
     EXPAND = not a.no_expand
     ir = extract(a.folders, a.airflow_major, a.pythonpath)
