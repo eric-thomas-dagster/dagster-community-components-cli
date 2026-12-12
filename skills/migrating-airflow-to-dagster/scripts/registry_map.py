@@ -28,6 +28,12 @@ import provider_ops as P
 import bteq as BQ
 import soda_shell as SODA
 
+
+def rkey(conn: str) -> str:
+    """The connection id as the stem of a Dagster resource key, which must be a Python identifier: `databricks-connection` -> `databricks_connection`."""
+    k = re.sub(r"\W", "_", str(conn))
+    return f"_{k}" if k[:1].isdigit() or not k else k
+
 VERIFIED_IN = "0.10.222"
 DCC_REQUIREMENT = f"dagster-community-components>={VERIFIED_IN}"
 ANNOUNCED_NOT_VERIFIED: list[str] = []
@@ -112,6 +118,9 @@ class Plan:
     needs_os: bool = False
     check: str | None = None                             # sensors: the poke expression alone (the body wraps it in af_poke), so a trigger sensor can evaluate it outside a run
 
+    def __post_init__(self) -> None:
+        self.resource_key = rkey(self.resource_key)      # a Dagster resource key must be a Python identifier (an HTTP connection may be named `api.example.com`)
+
 
 IGNORED_ARGS = ("operator argument(s) {names} are set but this resource plan does not read them, so they have no effect in the converted step (check each against the Airflow operator; the idea of a per-argument "
                 "consumed / ignored table is from Databricks flowx, Apache-2.0)")
@@ -153,7 +162,7 @@ def _plan(*types: str):
 
 
 def _res(key: str) -> str:
-    return f"getattr(context.resources, {key!r})"
+    return f"getattr(context.resources, {rkey(key)!r})"
 
 
 def _empty(v: Any) -> bool:
@@ -268,7 +277,7 @@ def _email(t, a, ex):
         raise NoPlan("no recipient or html_content is not text")
     conn = a.get("conn_id") or "smtp_default"
     e = P.envname(conn)
-    key = f"{conn}__smtp"
+    key = f"{rkey(conn)}__smtp"
     lines, needs_os = [], False
     kw = [f"to={', '.join(to)!r}", f"subject={ex(a.get('subject'))}", "body=''", f"html_body={ex(html)}"]
     if a.get("from_email"):
@@ -304,7 +313,7 @@ def _slack_webhook(t, a, ex):
     _refuse(a, ("webhook_token", "proxy"))
     conn = a.get("slack_webhook_conn_id") or "slack_default"
     e = P.envname(conn)
-    key = f"{conn}__slack"
+    key = f"{rkey(conn)}__slack"
     kw = [f"text={ex(a.get('message'))}"] if a.get("message") is not None else []
     if a.get("blocks") is not None:
         kw.append(f"blocks={ex(a['blocks'])}")
@@ -325,7 +334,7 @@ def _slack_api(t, a, ex):
     _handler_ok(t)
     conn = a.get("slack_conn_id") or "slack_api_default"
     e = P.envname(conn)
-    key = f"{conn}__slack"
+    key = f"{rkey(conn)}__slack"
     kw = [f"channel={ex(a.get('channel') or '#general')}", f"text={ex(a.get('text') or 'No message has been set.')}", f"username={ex(a.get('username') or 'Airflow')}"]
     for k in ("icon_url", "attachments", "blocks"):
         if a.get(k) is not None:
@@ -346,7 +355,7 @@ def _ssh(t, a, ex):
         raise NoPlan("command is not a string")
     conn = a.get("ssh_conn_id") or "ssh_default"
     e = P.envname(conn)
-    key = f"{conn}__ssh"
+    key = f"{rkey(conn)}__ssh"
     env = a.get("environment")
     if env and not (isinstance(env, dict) and _plain_json(env)):
         raise NoPlan("environment is not a plain dict")
@@ -385,7 +394,7 @@ def _lambda(t, a, ex):
     if a.get("invocation_type") not in (None, "RequestResponse", "Event"):
         raise NoPlan(f"invocation_type {a.get('invocation_type')!r}")
     conn = a.get("aws_conn_id") or "aws_default"
-    key = f"{conn}__lambda"
+    key = f"{rkey(conn)}__lambda"
     kw = [ex(a["function_name"]), f"payload={ex(pl or None)}", f"invocation_type={(a.get('invocation_type') or 'RequestResponse')!r}"]
     if a.get("qualifier"):
         kw.append(f"qualifier={ex(a['qualifier'])}")
@@ -481,7 +490,7 @@ def _sql_plan(stmts: list[str], params: Any, conn: str, autocommit: bool, extra_
               ex: Callable[[Any], str] = repr) -> Plan:
     """One statement per `sql_url_resource.execute` call, the connection by name only (`<CONN>_URL` holds the SQLAlchemy URL, read from the environment at run time)."""
     e = P.envname(conn)
-    key = f"{conn}__sql"
+    key = f"{rkey(conn)}__sql"
     call = f"for _stmt in {ex(stmts)}:\n    context.log.info(f'Running statement: {{_stmt[:500]}}')\n    {_res(key)}.execute(_stmt{', ' + repr(params) if isinstance(params, dict) and params else ''})"
     cav = [f"sql_url_resource reads the SQLAlchemy URL from `{e}_URL` (name only; the driver for its dialect must be installed in the code location)"]
     if len(stmts) > 1 and not autocommit:
@@ -527,7 +536,7 @@ def _sql_sensor(t, a, ex):
     if isinstance(sql, str) and re.search(r"(?<![:\w]):[A-Za-z_]", sql.replace("::", "")):
         raise NoPlan("the SQL contains `:name` text that sql_url_resource would read as a bind parameter")
     conn = P.sql_conn(t)
-    e, key, sn = P.envname(conn), f"{conn}__sql", t.get("sensor") or {}
+    e, key, sn = P.envname(conn), f"{rkey(conn)}__sql", t.get("sensor") or {}
     chk = f"sql_sensor_result({_res(key)}.get_first({ex(sql)}), {bool(a.get('fail_on_empty'))!r})"
     call = f"return af_poke(context, lambda: {chk}, {sn.get('poke_interval', 60.0)!r}, {sn.get('timeout', 604800.0)!r}, {bool(sn.get('soft_fail'))!r})"
     cav = [f"sql_url_resource reads the SQLAlchemy URL from `{e}_URL` (name only; the driver for its dialect must be installed in the code location)",
@@ -623,7 +632,7 @@ def _dbx(t, a, ex):
         raise NoPlan("cancel_previous_runs=True (databricks_jobs_resource does not cancel earlier runs)")
     conn = a.get("databricks_conn_id") or "databricks_default"
     e = P.envname(conn)
-    key = f"{conn}__jobs"
+    key = f"{rkey(conn)}__jobs"
     try:
         poll = float(a.get("polling_period_seconds") or 30)          # Airflow's default is 30 s; 0.10.206's `poll_interval_seconds` makes it carry (0.10.194 had no poll interval)
     except (TypeError, ValueError):
@@ -683,7 +692,7 @@ def _dbx_notebook(t, a, ex):
         a.get(k)                                                  # read: dbx_body carries them (job_cluster_key is refused by the shim's check)
     conn = a.get("databricks_conn_id") or "databricks_default"
     e = P.envname(conn)
-    key = f"{conn}__jobs"
+    key = f"{rkey(conn)}__jobs"
     try:
         poll = float(a.get("polling_period_seconds") or 5)        # the notebook operator polls every 5 s by default
     except (TypeError, ValueError):
@@ -704,7 +713,7 @@ def _dbx_sql(t, a, ex):
     stmts = sql if isinstance(sql, list) else [sql]
     conn = a.get("databricks_conn_id") or "databricks_default"
     e = P.envname(conn)
-    key = f"{conn}__sql"
+    key = f"{rkey(conn)}__sql"
     for k in ("catalog", "schema", "http_path", "sql_endpoint_name", "return_last"):
         a.get(k)
     attrs = {"server_hostname": "{{ env." + e + "_HOST }}", "http_path": a.get("http_path") or "{{ env." + e + "_HTTP_PATH }}", "access_token_env_var": f"{e}_TOKEN"}
@@ -774,7 +783,7 @@ def _spark(t, a, ex):
 @_plan("S3CreateBucketOperator", "S3DeleteBucketOperator")
 def _s3_bucket(t, a, ex):
     conn = a.get("aws_conn_id") or "aws_default"
-    key = f"{conn}__bucket"
+    key = f"{rkey(conn)}__bucket"
     if t["type"] == "S3CreateBucketOperator":
         call = f"{_res(key)}.ensure_bucket({ex(a.get('bucket_name'))}, {ex(a.get('region_name'))})"
     else:
@@ -790,7 +799,7 @@ def _gcs_bucket(t, a, ex):
     else:
         _refuse(a, ("impersonation_chain",))
     conn = a.get("gcp_conn_id") or "google_cloud_default"
-    key = f"{conn}__bucket"
+    key = f"{rkey(conn)}__bucket"
     if t["type"] == "GCSCreateBucketOperator":
         kw = [ex(a.get("bucket_name")), ex(a.get("location") or "US")]
         if a.get("storage_class"):
@@ -819,7 +828,7 @@ def _emr_steps(t, a, ex):
     if not a.get("job_flow_id") and not a.get("job_flow_name"):
         raise NoPlan("neither job_flow_id nor job_flow_name")
     conn = a.get("aws_conn_id") or "aws_default"
-    key = f"{conn}__emr"
+    key = f"{rkey(conn)}__emr"
     wait = bool(a.get("wait_for_completion"))
     where = f"cluster_id={ex(a['job_flow_id'])}" if a.get("job_flow_id") else f"cluster_name={ex(a['job_flow_name'])}"
     calls = []
@@ -860,7 +869,7 @@ def _emr_create(t, a, ex):
         raise NoPlan("job_flow_overrides is not a plain dict with Name and Instances (the operator would take the rest from the emr_conn_id connection, which the IR does not carry)")
     _refuse(a, ("emr_conn_id",), {"emr_conn_id": "emr_default"})
     conn = a.get("aws_conn_id") or "aws_default"
-    key = f"{conn}__emr"
+    key = f"{rkey(conn)}__emr"
     apps = ov.get("Applications")
     extra = {k: v for k, v in ov.items() if k not in EMR_TOP}
     kw = [f"name={ex(ov['Name'])}", f"instances={ex(ov['Instances'])}"]
@@ -891,7 +900,7 @@ def _emr_terminate(t, a, ex):
     if not a.get("job_flow_id"):
         raise NoPlan("no job_flow_id")
     conn = a.get("aws_conn_id") or "aws_default"
-    key = f"{conn}__emr"
+    key = f"{rkey(conn)}__emr"
     wait = bool(a.get("wait_for_completion"))
     kw = [f"cluster_id={ex(a['job_flow_id'])}", f"wait_for_termination={wait!r}"]
     if wait:
@@ -909,7 +918,7 @@ def _athena(t, a, ex):
     if not isinstance(q, str):
         raise NoPlan("query is not text")
     conn = a.get("aws_conn_id") or "aws_default"
-    key = f"{conn}__athena"
+    key = f"{rkey(conn)}__athena"
     env: list[str] = []
     region = _region(a, env)
     kw = [ex(q)]
@@ -936,7 +945,7 @@ def _redshift(t, a, ex):
     if not a.get("database") or bool(a.get("cluster_identifier")) == bool(a.get("workgroup_name")):
         raise NoPlan("needs a database and exactly one of cluster_identifier or workgroup_name")
     conn = a.get("aws_conn_id") or "aws_default"
-    key = f"{conn}__redshift"
+    key = f"{rkey(conn)}__redshift"
     env: list[str] = []
     region = _region(a, env)
     kw = [ex(sql), f"database={ex(a['database'])}"]
