@@ -233,8 +233,8 @@ try:
     class TO(Exception):
         pass
 
-    def alarm(*_):
-        raise TO()
+    def alarm(*_):   # it can fire inside a step, where the step's guard records it as the step's error: say what it is
+        raise TO(f"the harness's {cfg.get('timeout_s', 300)} s limit for the whole run ran out (a sensor still waiting, or a long sleep)")
     signal.signal(signal.SIGALRM, alarm)
     signal.alarm(int(cfg.get("timeout_s", 300)))
     kwargs = {"raise_on_error": False}
