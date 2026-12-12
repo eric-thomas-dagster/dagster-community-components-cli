@@ -308,7 +308,8 @@ def _free_names(fn: ast.FunctionDef) -> set[str]:
         for n in ast.walk(d):
             if isinstance(n, ast.Name):
                 used.add(n.id)
-    return used - local - set(dir(builtins))
+    glob = {g for n in ast.walk(probe) if isinstance(n, ast.Global) for g in n.names}   # `global x`: x is the module's, read or assigned here, so its module-level definition is needed
+    return (used | glob) - (local - glob) - set(dir(builtins))
 
 
 def _annotation_names(node: ast.AST) -> set[str]:
