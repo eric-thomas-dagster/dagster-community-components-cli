@@ -586,6 +586,82 @@ def _sqlsensor_build(t: dict[str, Any], ex: Callable[[Any], str]) -> Prov:
     return Prov(f"sql_sensor_poke({conn!r}, {ex(a.get('sql'))}, {ex(a.get('parameters'))}, {bool(a.get('fail_on_empty'))!r})", "sql", conn, kinds_tag="sql")
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# SQL check operators (common.sql): SQLCheckOperator, SQLValueCheckOperator, SQLThresholdCheckOperator, SQLIntervalCheckOperator.
+# The step runs the provider's own `execute` logic (apache-airflow-providers-common-sql 1.21.0) over the connection's SQLAlchemy URL and fails
+# the run as the task fails. The registry's `sql_check` component (an asset check, the same contract as SQLCheckOperator) is the idiomatic
+# Dagster form once the check is attached to the asset it guards; the converter keeps it a step so the DAG's order is unchanged.
+# ---------------------------------------------------------------------------------------------------------------------
+SQL_CHECK_OPS = {"SQLCheckOperator", "SQLValueCheckOperator", "SQLThresholdCheckOperator", "SQLIntervalCheckOperator"}
+RATIO_FORMULAS = ("max_over_min", "relative_diff")
+
+
+def interval_sqls(t: dict[str, Any]) -> tuple[Any, Any]:
+    """sql1 and sql2 of SQLIntervalCheckOperator: the recorded template fields, or built from the arguments as its constructor builds them."""
+    a = _a(t)
+    if a.get("sql1") and a.get("sql2"):
+        return a["sql1"], a["sql2"]
+    mt = a.get("metrics_thresholds")
+    if not isinstance(mt, dict):
+        return None, None
+    days_back = -abs(int(a.get("days_back", -7)))
+    col = a.get("date_filter_column", "ds")
+    sqlt = f"SELECT {', '.join(sorted(mt))} FROM {a.get('table')} WHERE {col}="
+    return f"{sqlt}'{{{{ ds }}}}'", f"{sqlt}'{{{{ macros.ds_add(ds, {days_back}) }}}}'"
+
+
+def _sqlcheck_check(t: dict[str, Any]) -> tuple[list[str], list[str]]:
+    a, ty = _a(t), t["type"]
+    stubs: list[str] = []
+    if not _empty(a.get("database")):
+        stubs.append(f"database={a['database']!r} overrides the connection's database (put it in the connection URL instead)")
+    if not _empty(a.get("hook_params")):
+        stubs.append("hook_params is set")
+    if ty == "SQLIntervalCheckOperator":
+        mt = a.get("metrics_thresholds")
+        if not isinstance(mt, dict) or not all(isinstance(v, (int, float)) for v in mt.values()):
+            stubs.append("metrics_thresholds is not a dict of numbers")
+        if a.get("ratio_formula", "max_over_min") not in RATIO_FORMULAS:
+            stubs.append(f"ratio_formula {a.get('ratio_formula')!r} is not one of {RATIO_FORMULAS}")
+        s1, s2 = interval_sqls(t)
+        if not (isinstance(s1, str) and isinstance(s2, str)):
+            stubs.append("the two queries could not be built")
+    else:
+        sql = sql_text(t)
+        if not isinstance(sql, str):
+            stubs.append("sql is not a string")
+    if ty == "SQLCheckOperator" and not isinstance(a.get("parameters"), (dict, list, type(None))):
+        stubs.append("parameters is not a dict or a list")
+    return stubs, []
+
+
+def _sqlcheck_build(t: dict[str, Any], ex: Callable[[Any], str]) -> Prov:
+    a, conn, ty = _a(t), sql_conn(t), t["type"]
+    retry = a.get("retry_on_failure", True) is not False
+    if ty == "SQLCheckOperator":
+        call = f"sql_check_first(context, {conn!r}, {ex(sql_text(t))}, {ex(a.get('parameters'))}, retry={retry!r})"
+    elif ty == "SQLValueCheckOperator":
+        call = f"sql_value_check(context, {conn!r}, {ex(sql_text(t))}, {ex(a.get('pass_value'))}, {ex(a.get('tolerance'))}, retry={retry!r})"
+    elif ty == "SQLThresholdCheckOperator":
+        call = f"sql_threshold_check(context, {conn!r}, {ex(sql_text(t))}, {ex(a.get('min_threshold'))}, {ex(a.get('max_threshold'))}, retry={retry!r})"
+    else:
+        s1, s2 = interval_sqls(t)
+        call = (f"sql_interval_check(context, {conn!r}, {ex(s1)}, {ex(s2)}, {dict(a.get('metrics_thresholds'))!r}, {a.get('ratio_formula', 'max_over_min')!r}, "
+                f"{bool(a.get('ignore_zero', True))!r}, retry={retry!r})")
+    return Prov(call, "sql", conn, kinds_tag="sql")
+
+
+def _sqlcheck_fields(t: dict[str, Any]) -> list[Any]:
+    """What each check operator renders as templates (its template_fields)."""
+    a, ty = _a(t), t["type"]
+    if ty == "SQLIntervalCheckOperator":
+        return list(interval_sqls(t))
+    if ty == "SQLValueCheckOperator":
+        return [sql_text(t), a.get("pass_value")]
+    if ty == "SQLThresholdCheckOperator":
+        return [sql_text(t), a.get("min_threshold"), a.get("max_threshold")]
+    return [sql_text(t), a.get("parameters")]
+
 def _tf(*names: str) -> Callable[[dict[str, Any]], Any]:
     return lambda t: {n: _a(t).get(n) for n in names}
 
@@ -594,6 +670,7 @@ HANDLERS: dict[str, Handler] = {
     "http": Handler({"HttpOperator", "SimpleHttpOperator", "HttpSensor"}, _http_check, _http_build, _tf("endpoint", "data", "headers", "request_params")),
     "sql": Handler(SQL_OPS - {"SQLExecuteQueryOperator"} | {"SqlQuery"}, _sql_check, _sql_build, lambda t: [sql_text(t), _a(t).get("parameters")]),
     "sql_sensor": Handler({"SqlSensor"}, _sqlsensor_check, _sqlsensor_build, _tf("sql", "parameters")),
+    "sql_checks": Handler(SQL_CHECK_OPS, _sqlcheck_check, _sqlcheck_build, lambda t: _sqlcheck_fields(t)),
     "k8s": Handler({"KubernetesPodOperator"}, _k8s_check, _k8s_build, lambda t: _k8s_fields(t)),
     "email": Handler(EMAIL_OPS, _email_check, _email_build, _tf("to", "subject", "html_content", "files", "cc", "bcc", "from_email", "custom_headers")),
     "slack": Handler(SLACK_OPS, _slack_check, _slack_build, _tf("message", "channel", "username", "blocks", "attachments")),
@@ -869,6 +946,109 @@ def _sql_url(conn_id):
             return URL.create("sqlite", database=parts["host"] or parts["database"] or None).render_as_string(hide_password=False)
         return URL.create(dialect, username=parts["user"] or None, password=parts["password"] or None, host=parts["host"] or None, port=parts["port"], database=parts["database"] or None).render_as_string(hide_password=False)
     return _need_env(e + "_URL", f"SQL connection {conn_id} (or AIRFLOW_CONN_{e})")
+
+
+def _sql_first(conn_id, sql, parameters=None):
+    """DbApiHook.get_first: the first row of one query (a tuple), or None when it returns none."""
+    from sqlalchemy import create_engine
+    engine = create_engine(_sql_url(conn_id))
+    try:
+        with engine.connect() as conn:
+            cur = conn.exec_driver_sql(sql, parameters) if parameters else conn.exec_driver_sql(sql)
+            row = cur.fetchone() if cur.returns_rows else None
+    finally:
+        engine.dispose()
+    return tuple(row) if row is not None else None
+
+
+def _check_failed(message, retry):
+    """BaseSQLOperator._raise_exception: an ordinary task failure (retried), or with retry_on_failure=False one that is not retried."""
+    raise dg.Failure(description=message, allow_retries=retry)
+
+
+def _float_if_possible(s):
+    try:
+        return float(s)
+    except (ValueError, TypeError):
+        return s
+
+
+def sql_check_first(context, conn_id, sql, parameters=None, retry=True):
+    """SQLCheckOperator.execute: every value of the first row must be truthy; no row fails."""
+    context.log.info(f"Executing SQL check: {sql}")
+    records = _sql_first(conn_id, sql, parameters)
+    context.log.info(f"Record: {records}")
+    if not records:
+        _check_failed(f"The following query returned zero rows: {sql}", retry)
+    if not all(records):
+        _check_failed(f"Test failed.\\nQuery:\\n{sql}\\nResults:\\n{records!s}", retry)
+    context.log.info("Success.")
+
+
+def sql_value_check(context, conn_id, sql, pass_value, tolerance=None, retry=True):
+    """SQLValueCheckOperator.execute: every value of the first row equals pass_value (as text, or as a number within the tolerance when pass_value is numeric)."""
+    context.log.info(f"Executing SQL check: {sql}")
+    records = _sql_first(conn_id, sql)
+    if not records:
+        _check_failed(f"The following query returned zero rows: {sql}", retry)
+    tol = _float_if_possible(tolerance)
+    tol = tol if isinstance(tol, float) else None
+    pv = _float_if_possible(str(pass_value))
+    msg = f"Test failed.\\nPass value:{pv}\\nTolerance:{f'{tol:.1%}' if tol is not None else None}\\nQuery:\\n{sql}\\nResults:\\n{records!s}"
+    if not isinstance(pv, float):
+        tests = [str(r) == pv for r in records]
+    else:
+        try:
+            nums = [float(r) for r in records]
+        except (ValueError, TypeError):
+            raise dg.Failure(description=f"Converting a result to float failed.\\n{msg}")
+        tests = [pv * (1 - tol) <= r <= pv * (1 + tol) for r in nums] if tol is not None else [r == pv for r in nums]
+    if not all(tests):
+        _check_failed(msg, retry)
+
+
+def sql_threshold_check(context, conn_id, sql, min_threshold, max_threshold, retry=True):
+    """SQLThresholdCheckOperator.execute: the first cell is between the two thresholds, each a number or a query whose first cell is the bound."""
+    row = _sql_first(conn_id, sql)
+    if not row:
+        _check_failed(f"The following query returned zero rows: {sql}", retry)
+    result = row[0]
+    lo, hi = _float_if_possible(min_threshold), _float_if_possible(max_threshold)
+    lower = lo if isinstance(lo, float) else _sql_first(conn_id, lo)[0]
+    upper = hi if isinstance(hi, float) else _sql_first(conn_id, hi)[0]
+    within = lower <= result <= upper
+    context.log.info(f"result: {result}\\nmin_threshold: {lower}\\nmax_threshold: {upper}\\nwithin_threshold: {within}")
+    if not within:
+        shown = round(result, 2) if result is not None else "<None>"
+        _check_failed(f"Threshold Check failed.\\nSQL: {sql}\\nResult: {shown} is not within thresholds {lower} and {upper}", retry)
+
+
+def sql_interval_check(context, conn_id, sql1, sql2, metrics_thresholds, ratio_formula="max_over_min", ignore_zero=True, retry=True):
+    """SQLIntervalCheckOperator.execute: each metric today (sql1) against days_back ago (sql2); the ratio must be under its threshold (a zero passes when ignore_zero)."""
+    formulas = {"max_over_min": lambda cur, ref: max(cur, ref) / min(cur, ref), "relative_diff": lambda cur, ref: abs(cur - ref) / ref}
+    metrics = sorted(metrics_thresholds)
+    context.log.info(f"Executing SQL check: {sql2}")
+    row2 = _sql_first(conn_id, sql2)
+    context.log.info(f"Executing SQL check: {sql1}")
+    row1 = _sql_first(conn_id, sql1)
+    if not row2:
+        _check_failed(f"The following query returned zero rows: {sql2}", retry)
+    if not row1:
+        _check_failed(f"The following query returned zero rows: {sql1}", retry)
+    current, reference = dict(zip(metrics, row1)), dict(zip(metrics, row2))
+    failed = []
+    for m in metrics:
+        cur, ref = current[m], reference[m]
+        if cur == 0 or ref == 0:
+            ok, ratio = ignore_zero, None
+        else:
+            ratio = formulas[ratio_formula](cur, ref)
+            ok = ratio < metrics_thresholds[m]
+        context.log.info(f"Current metric for {m}: {cur}\\nPast metric for {m}: {ref}\\nRatio for {m}: {ratio}\\nThreshold: {metrics_thresholds[m]}")
+        if not ok:
+            failed.append(m)
+    if failed:
+        _check_failed(f"The following tests have failed:\\n {', '.join(sorted(failed))}", retry)
 
 
 def sql_run(context, conn_id, statements, parameters=None, autocommit=False, split=False):

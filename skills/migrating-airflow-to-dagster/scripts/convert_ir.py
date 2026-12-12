@@ -98,6 +98,8 @@ SHIM_IMPORTS = {(m, "WeekDay") for m in ("airflow.providers.standard.utils.weekd
                 ("airflow.exceptions", "AirflowTaskTimeout"), ("airflow.sdk.exceptions", "AirflowTaskTimeout"),
                 ("airflow.providers.amazon.aws.secrets.secrets_manager", "SecretsManagerBackend")} | \
     {(m, n) for m in ("airflow.providers.common.sql.operators.sql", "airflow.operators.sql") for n in ("BaseSQLOperator", "SQLExecuteQueryOperator")} | \
+    {(m, "PostgresHook") for m in ("airflow.providers.postgres.hooks.postgres", "airflow.hooks.postgres_hook")} | \
+    {(m, "MySqlHook") for m in ("airflow.providers.mysql.hooks.mysql", "airflow.hooks.mysql_hook")} | \
     {(m, "Connection") for m in ("airflow.models", "airflow.models.connection", "airflow.sdk", "airflow.sdk.definitions.connection")} | \
     {(m, "ObjectStoragePath") for m in ("airflow.io.path", "airflow.sdk", "airflow.sdk.io", "airflow.sdk.io.path")} | \
     {(m, "BashOperator") for m in ("airflow.operators.bash", "airflow.providers.standard.operators.bash")} | \
@@ -322,6 +324,27 @@ def _annotation_names(node: ast.AST) -> set[str]:
         for ann in anns:
             out |= {n.id for n in ast.walk(ann) if isinstance(n, ast.Name)}
     return out
+
+
+def _type_only_names(node: ast.AST) -> set[str]:
+    """Names a definition uses only as types: in annotations, or as the first argument of `cast(...)` / `typing.cast(...)`, which returns its second argument unchanged.
+    An Airflow class used only so (`cast(TaskInstance, context["ti"])`) is not a dependency: the copy binds the name to `object`."""
+    typed: list[ast.Name] = []
+    for a in ast.walk(node):
+        anns = []
+        if isinstance(a, ast.arg) and a.annotation is not None:
+            anns.append(a.annotation)
+        elif isinstance(a, (ast.FunctionDef, ast.AsyncFunctionDef)) and a.returns is not None:
+            anns.append(a.returns)
+        elif isinstance(a, ast.AnnAssign):
+            anns.append(a.annotation)
+        elif isinstance(a, ast.Call) and a.args and ((isinstance(a.func, ast.Name) and a.func.id == "cast") or (isinstance(a.func, ast.Attribute) and a.func.attr == "cast")):
+            anns.append(a.args[0])
+        for ann in anns:
+            typed += [n for n in ast.walk(ann) if isinstance(n, ast.Name)]
+    ids = {id(n) for n in typed}
+    other = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and id(n) not in ids}
+    return {n.id for n in typed} - other
 
 
 def _deps_of(node: ast.AST) -> set[str]:
@@ -672,6 +695,7 @@ def resolve_operator_class(info: dict[str, Any] | None, shims: set[str] | None =
     meta["skips"] = "AirflowSkipException" in info["source"]
     meta["orm"] = orm_residue(cls)
     idx = ModuleIndex(info["file"])
+    type_only = _type_only_names(cls)
     local_counter = [0]
     class_level = {t.id for st in cls.body if isinstance(st, ast.Assign) for t in st.targets if isinstance(t, ast.Name)} | set(methods)
     needed: dict[int, str] = {}
@@ -695,6 +719,9 @@ def resolve_operator_class(info: dict[str, Any] | None, shims: set[str] | None =
                     shims.add(al.name)
                     if al.asname and al.asname != al.name:
                         needed[node.lineno] = f"{al.asname} = {al.name}"
+                    continue
+                if mod.split(".")[0] == "airflow" and name in type_only:
+                    needed[-20_000_000 + len(needed)] = f"{name} = object   # {mod}.{al.name if al is not None else name}: used only as a type here"
                     continue
                 if mod.split(".")[0] == "airflow":
                     raise Defer(f"operator class depends on an Airflow import ({mod}.{al.name if al is not None else ''})" + airflow_api_hint(al.name if al is not None else mod, al.name if al is not None else mod))
@@ -836,6 +863,7 @@ def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None,
     seen: set[str] = set()
     local_counter = [0]
     file_used = [False]
+    type_only = _type_only_names(fn)
 
     def need(names: set[str], where: str) -> None:
         for name in sorted(names):
@@ -861,6 +889,9 @@ def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None,
                     shims.add(al.name)
                     if al.asname and al.asname != al.name:
                         needed[node.lineno] = f"{al.asname} = {al.name}"
+                    continue
+                if mod.split(".")[0] == "airflow" and name in type_only:
+                    needed[-20_000_000 + len(needed)] = f"{name} = object   # {mod}.{al.name if al is not None else name}: used only as a type here"
                     continue
                 if mod.split(".")[0] == "airflow":
                     lf = repo_local_module_file(info["file"], mod) if al is not None else None
@@ -6654,13 +6685,31 @@ Session = _AfScopedSession()
 
 
 class _AfSettings:
-    """`from airflow import settings`: only `settings.Session` is mirrored."""
+    """`from airflow import settings`: `settings.Session` (a stand-in session over the environment's Variables and Connections), and `settings.engine` /
+    `settings.SQL_ALCHEMY_CONN`, which Airflow builds from its own metadata database setting: here too, from AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+    (or the older AIRFLOW__CORE__SQL_ALCHEMY_CONN), so code that reads or writes Airflow's tables directly reaches the same database while both run."""
     Session = Session
+    _engine = None
+
+    @staticmethod
+    def _metadata_url():
+        url = os.environ.get("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN") or os.environ.get("AIRFLOW__CORE__SQL_ALCHEMY_CONN")
+        if not url:
+            raise _AfNotMirrored("airflow.settings.engine is Airflow's metadata database: set AIRFLOW__DATABASE__SQL_ALCHEMY_CONN to its SQLAlchemy URL "
+                                 "(the value Airflow uses) for this code to reach it; Dagster itself has no Airflow metadata database")
+        return url
 
     def __getattr__(self, name):
         if name.startswith("_"):                  # introspection (`inspect.getmembers` over the module, a component loader scan) asks for dunder and private names: they are plain misses
             raise AttributeError(name)
-        raise _AfNotMirrored(f"airflow.settings.{name} is not mirrored (only settings.Session is, as a stand-in session over the environment's Variables and Connections)")
+        if name == "SQL_ALCHEMY_CONN":
+            return self._metadata_url()
+        if name == "engine":
+            if _AfSettings._engine is None:
+                from sqlalchemy import create_engine
+                _AfSettings._engine = create_engine(self._metadata_url())
+            return _AfSettings._engine
+        raise _AfNotMirrored(f"airflow.settings.{name} is not mirrored (only settings.Session, and settings.engine over AIRFLOW__DATABASE__SQL_ALCHEMY_CONN, are)")
 
 
 settings = _AfSettings()
@@ -7781,6 +7830,65 @@ class _SqlHook:
             self.descriptions = [last_description]
             return last_result
         return results
+
+
+class PostgresHook(_SqlHook):
+    """Airflow's PostgresHook on `_SqlHook` (see there): `postgres_conn_id` (or `conn_id`) names the connection (`<ID>_URL` or `AIRFLOW_CONN_<ID>`, as the SQL steps read it), and
+    `database` (or the older `schema`) overrides its database. Beyond the DbApiHook methods: get_uri, get_sqlalchemy_engine, get_cursor, and copy_expert / bulk_load / bulk_dump
+    on the DBAPI cursor (psycopg2's `copy_expert`), as the provider does them."""
+    conn_name_attr = "postgres_conn_id"
+    default_conn_name = "postgres_default"
+
+    def __init__(self, *args, **kwargs):
+        cid = kwargs.pop(self.conn_name_attr, None) or kwargs.pop("conn_id", None) or (args[0] if args else None) or self.default_conn_name
+        db = kwargs.pop("database", None) or kwargs.pop("schema", None)
+        super().__init__(cid, kwargs.pop("hook_params", None), db)
+        setattr(self, self.conn_name_attr, cid)
+
+    def get_uri(self):
+        return self.resource.connection_url
+
+    def get_sqlalchemy_engine(self, engine_kwargs=None):
+        return self.resource.get_engine()
+
+    def get_cursor(self):
+        return self.get_conn().cursor()
+
+    def copy_expert(self, sql, filename):
+        if not os.path.isfile(filename):
+            with open(filename, "w"):
+                pass
+        conn = self.get_conn()
+        try:
+            with open(filename, "r+") as f:
+                cur = conn.cursor()
+                cur.copy_expert(sql, f)
+                f.truncate(f.tell())
+                conn.commit()
+        finally:
+            conn.close()
+
+    def bulk_load(self, table, tmp_file):
+        self.copy_expert(f"COPY {table} FROM STDIN", tmp_file)
+
+    def bulk_dump(self, table, tmp_file):
+        self.copy_expert(f"COPY {table} TO STDOUT", tmp_file)
+
+
+class MySqlHook(PostgresHook):
+    """Airflow's MySqlHook on `_SqlHook`: `mysql_conn_id` (or `conn_id`) names the connection, `database` (or `schema`) overrides its database; get_uri, get_sqlalchemy_engine,
+    get_cursor as for PostgresHook. COPY is PostgreSQL's: copy_expert / bulk_load / bulk_dump are not mirrored here."""
+    conn_name_attr = "mysql_conn_id"
+    default_conn_name = "mysql_default"
+
+    def copy_expert(self, sql, filename):
+        raise _AfNotMirrored("MySqlHook has no copy_expert")
+
+    def bulk_load(self, table, tmp_file):
+        raise _AfNotMirrored("MySqlHook.bulk_load (LOAD DATA LOCAL INFILE) is not mirrored: load the file with insert_rows or the database's own client")
+
+    def bulk_dump(self, table, tmp_file):
+        raise _AfNotMirrored("MySqlHook.bulk_dump (SELECT ... INTO OUTFILE) is not mirrored")
 
 
 class BaseSQLOperator(BaseOperator):
