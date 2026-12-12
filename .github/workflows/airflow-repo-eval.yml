@@ -136,7 +136,7 @@ jobs:
                 pip install --no-cache-dir -c /tmp/base.txt "$r" >/dev/null 2>&1 || pip install --no-cache-dir -c /tmp/base.txt "$(echo "$r" | sed -E 's/[<>=!~].*//')" >/dev/null 2>&1 \
                 || echo "not installed: $r"; done
           EOF
-          docker build --progress=plain -t af-run-converted work/img 2>&1 | grep -E "not installed:|ERROR|Successfully installed dagster" | cut -c1-300 || true
+          docker build --progress=plain -t af-run-converted work/img 2>&1 | grep -E "not installed:|ERROR|Successfully installed.*dagster" | cut -c1-300 || true
 
       - name: Run every converted DAG against stand-ins (container, no network, no credentials)
         continue-on-error: true

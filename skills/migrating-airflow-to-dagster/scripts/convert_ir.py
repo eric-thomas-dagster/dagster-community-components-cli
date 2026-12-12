@@ -8415,7 +8415,12 @@ def main(argv: list[str] | None = None) -> int:
                 for m in cross:
                     if k + "." in m and not any(m.split(":")[0] in c.get("reason", "") for c in v["caveats"]):
                         v["caveats"].append({"task": "", "kind": "degraded", "reason": f"{m} (across the converted DAGs: one project environment holds every requirement): move one of them to a separate Dagster code location, or run it on a pre-built interpreter with Dagster Pipes"})
-    reqs = sorted({r for v in report["dags"].values() if v["status"] == "converted" for r in v["requirements"]})
+    reqs = {r for v in report["dags"].values() if v["status"] == "converted" for r in v["requirements"]}
+    if resources or sf_resources or lib_res:          # defs/resources.py is shared by every DAG: the libraries it imports belong to the project, not to one DAG's list
+        reqs |= {"dagster-aws"} if resources else set()
+        reqs |= {"dagster-snowflake"} if sf_resources else set()
+        reqs |= {P.RESOURCE_KINDS[k]["import"].split()[1].split(".")[0].replace("_", "-") for k in lib_res.values()}
+    reqs = sorted(reqs)
     req_file = None
     if reqs:
         lines, pinned, loose = pin_requirements(reqs, ir)
