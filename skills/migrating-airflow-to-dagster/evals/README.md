@@ -15,3 +15,7 @@ python3 scripts/run_evals.py          # nonzero exit if any criterion fails
 ```
 
 Limits: fixtures only (no Airflow), three cases, no operator beyond Python tasks: this guards the pipeline's structure and its refusal to leak, not its coverage (see `reference/conversion.md`).
+
+## Your own DAGs
+
+To measure the skill on DAGs you cannot share (read, execute, convert, run against stand-ins, counts-only summary), see [local_eval.md](local_eval.md).
