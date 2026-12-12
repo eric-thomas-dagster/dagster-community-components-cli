@@ -1020,7 +1020,8 @@ def ctor_expr(v: Any, params: dict[str, str]) -> str:
 
 
 def _local_roots(files: Any) -> list[Path]:
-    """The folders Airflow keeps on sys.path for a DAG file: its own folder and the folders above it (the dags folder), and a `plugins/` folder beside any of them."""
+    """The folders Airflow keeps on sys.path for a DAG file: its own folder and the folders above it (the dags folder), and a `plugins/` folder beside any of them;
+    also a `src/` folder beside a pyproject.toml, setup.py or setup.cfg (a package the project's image installs: its modules are the project's own, not pip packages)."""
     roots: list[Path] = []
     for f in ([files] if isinstance(files, str) else files):
         if f and Path(f).is_absolute():
@@ -1029,7 +1030,44 @@ def _local_roots(files: Any) -> list[Path]:
                 roots.append(r)
                 if (r / "plugins").is_dir():
                     roots.append(r / "plugins")
+                if (r / "src").is_dir() and any((r / n).is_file() for n in ("pyproject.toml", "setup.py", "setup.cfg")):
+                    roots.append(r / "src")
     return roots
+
+
+PROJECT_MARKERS = (".git", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "README.md", "README.rst", "README", "Dockerfile", "docker-compose.yml", ".gitignore")
+
+
+def project_root_of(files: Any) -> Path | None:
+    """The project folder of a DAG's source files: the nearest folder above them holding a project marker (.git, pyproject.toml, requirements.txt, README, Dockerfile, ...)."""
+    for f in ([files] if isinstance(files, str) else files):
+        if f and Path(f).is_absolute() and Path(f).exists():
+            for r in Path(f).resolve().parents:
+                if any((r / m).exists() for m in PROJECT_MARKERS):
+                    return r
+    return None
+
+
+def repo_module_hits(mods: set[str], files: Any, cap: int = 5000) -> dict[str, Path]:
+    """Imported names that are modules somewhere in the project (`<name>.py`, or a `<name>/` folder of .py files), though not where Airflow's import path finds them
+    (the DAG appends a folder to sys.path itself, or the module is missing from the path Airflow sets up). They are the project's own code, never a pip requirement:
+    a PyPI package of the same name would be unrelated."""
+    root = project_root_of(files)
+    if root is None or not mods:
+        return {}
+    out: dict[str, Path] = {}
+    n = 0
+    for q in root.rglob("*.py"):
+        n += 1
+        if n > cap:
+            break
+        if any(part in ("__pycache__", ".venv", "venv", "node_modules", ".git", "site-packages") for part in q.parts):
+            continue
+        if q.stem in mods and q.stem not in out:
+            out[q.stem] = q
+        if q.parent.name in mods and q.parent.name not in out:
+            out[q.parent.name] = q.parent
+    return out
 
 
 def local_modules(mods: set[str], files: Any) -> set[str]:
@@ -4866,6 +4904,12 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     json_var_names = sorted({m_ for t_ in tasks.values() for txt_ in [json.dumps([t_.get("template_fields"), t_.get("op_args"), t_.get("op_kwargs"), (t_.get("callable") or {}).get("source"), (t_.get("operator_class") or {}).get("source")], default=str)]
                              for rx_ in (r"var\.json\.([A-Za-z0-9_\-]+)", r"Variable\.get\(\s*\\?['\"]([^'\"\\]+)\\?['\"][^)]*deserialize_json\s*=\s*True")
                              for m_ in re.findall(rx_, txt_)})
+    _cfiles = {t["callable"].get("file") for t in real if t.get("callable")} | {(t.get("operator_class") or {}).get("file") for t in real}
+    _tp = third_party(support)
+    off_path = repo_module_hits(_tp - local_modules(_tp, _cfiles), _cfiles - {None})
+    for m_, path_ in sorted(off_path.items()):
+        caveats.append({"task": "", "kind": "degraded", "reason": f"`{m_}` is the project's own module ({path_.name} in {path_.parent.name}/), not a pip package, but not on the import path Airflow sets up "
+                        "(the DAG may add its folder to sys.path itself): put it in the converted project or install it as a package; it is left out of converted_requirements.txt"})
     test_info = {"dag_id": dag_id, "job": safe(dag_id), "json_variables": json_var_names, "schedule": sched_info, "materialize_skip": mat_skip, "variables": var_names,
                  "needs_shell": any(t["type"] in BASH | BASH_DEC for t in real),
                  "assets": {"/".join(keyparts[t["task_id"]]): task_info.get(t["task_id"], {}) for t in real},
@@ -4873,7 +4917,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"), "schedule_kind": tt.get("kind"), "dag_params": {k_: v_ for k_, v_ in dag_params.items() if k_ != "__macros__"},
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
                  "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "registry_connections": dict(sorted(reg_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
-                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params or (gates and tt["kind"] != "manual") else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if (not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_)) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
+                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")}) - set(off_path)) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params or (gates and tt["kind"] != "manual") else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if (not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_)) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
                  "cosmos": cosmos_out, "cosmos_steps": cosmos_steps, "cosmos_files": cosmos_files,
                  "isolated": {k_: {"kind": v_["kind"], "requirements": v_["requirements"], **({"python_env": v_["spec"].get("python_env"), "python": v_["spec"].get("python")} if v_["spec"] and v_["spec"]["kind"] == "external" else {}),
                                    **({"script": v_["script"][0]} if v_["script"] else {})} for k_, v_ in isolation.items()},

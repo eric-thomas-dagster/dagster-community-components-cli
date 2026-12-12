@@ -820,6 +820,17 @@ def _package_versions() -> dict[str, Any]:
         return {}
 
 
+def src_layout_roots(roots: list[Path]) -> list[Path]:
+    """`<root>/src` for each import root laid out as an installable package (a `src/` folder beside pyproject.toml, setup.py or setup.cfg): the project's
+    own image installs it, so its packages import from there; adding the folder stands in for that install."""
+    out: list[Path] = []
+    for r in roots:
+        s = r / "src"
+        if s.is_dir() and any((r / f).is_file() for f in ("pyproject.toml", "setup.py", "setup.cfg")) and s not in roots and s not in out:
+            out.append(s)
+    return out
+
+
 def default_import_roots(folders: list[Path]) -> list[Path]:
     """The import roots Airflow itself provides: each DAG folder, and the `plugins/` folder next to the `dags/` folder (the DAG folder, or the nearest ancestor named `dags`). Only folders that exist."""
     roots: list[Path] = []
@@ -870,6 +881,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pythonpath", type=Path, action="append", default=[], help="extra import root, repeatable (e.g. the project root for `include.x` imports); the DAG folder and the plugins/ folder next to dags/ are always added after these")
     EG.add_args(ap)
     a = ap.parse_args(argv)
+    a.pythonpath = [*a.pythonpath, *src_layout_roots([p_.resolve() for p_ in a.pythonpath])]
     rc = EG.activate(a, "airflow_ir.py", "imports and executes the DAG files (top-level code, Variable.get, hooks)")
     if rc is not None:
         return rc
