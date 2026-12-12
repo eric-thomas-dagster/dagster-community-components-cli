@@ -295,5 +295,8 @@ def test_a_plugins_folder_beside_the_dags_folder_is_a_local_module_folder(tmp_pa
     f = str(tmp_path / "dags" / "sub" / "d.py")
     assert C.local_modules({"dual_load", "pandas"}, {f}) == {"dual_load"}
     assert C.vendorable_local_modules(C.local_module_paths({"dual_load"}, {f})) == {"dual_load": tmp_path / "plugins" / "dual_load.py"}
+    (tmp_path / "plugins" / "dual_load.py").write_text("def merge():\n    from airflow.sdk import DAG\n")
+    assert C.vendorable_local_modules(C.local_module_paths({"dual_load"}, {f})) == {}                      # a helper that uses Airflow beyond what the runtime provides is not copied (the note says so)
     (tmp_path / "plugins" / "dual_load.py").write_text("def merge():\n    from airflow.sdk import Connection\n")
-    assert C.vendorable_local_modules(C.local_module_paths({"dual_load"}, {f})) == {}                      # a helper that imports Airflow is not copied (the note says so)
+    assert C.vendorable_local_modules(C.local_module_paths({"dual_load"}, {f})) == {"dual_load": tmp_path / "plugins" / "dual_load.py"}   # only runtime-provided names: copied, imports rewritten
+    assert "from pkg.runtime import Connection" in C.LOCAL_REWRITTEN[str(tmp_path / "plugins" / "dual_load.py")]
