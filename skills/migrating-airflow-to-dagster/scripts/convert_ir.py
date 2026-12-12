@@ -155,6 +155,8 @@ TASK_KEYS: dict[tuple[str, str], list[str]] = {}    # (dag id, task id) -> the a
 DAG_LEAVES: dict[str, list[list[str]]] = {}          # dag id -> the asset keys of its last tasks
 ASSET_NAMES: dict[str, str] = {}      # an Airflow asset name -> its URI, so a reference by name (Asset.ref(name=...)) gets the same key as the producer's outlet
 COPY_LOCAL_PARTIAL = [False]   # --copy-local-modules: a package that has files importing Airflow is still copied, without those files
+LOCAL_REWRITTEN: dict[str, str] = {}   # helper files copied with their Airflow imports pointed at the generated runtime (every name they import from Airflow is one the runtime provides): path -> new text
+RUNTIME_MODULE = ["pkg.runtime"]   # the generated runtime as an absolute import (the package is the output folder's parent)
 LOCAL_EXCLUDED: set[str] = set()   # the files of such a package that were left out (they import Airflow)
 VENDORED = [False]      # the project's own helper modules were copied into project_modules/ (runtime.py then puts it on sys.path)
 USES_KEYMAP = [False]   # a converted DAG uses a partition mapper over producer-chosen keys: partition_keymap.RUNTIME is written into runtime.py
@@ -420,6 +422,30 @@ class ModuleIndex:
         if getattr(node, "col_offset", 0):                     # a nested definition: restore the first line's indent so the block dedents
             text = textwrap.dedent(" " * node.col_offset + text)
         return text
+
+
+def shim_rewrite(text: str) -> str | None:
+    """A project helper file whose only uses of Airflow are imports of names the generated runtime provides (`from airflow.models import Variable`, `BaseHook`, ...):
+    the same text with those imports taken from the runtime instead, so the file can be copied into project_modules/. None when the file uses Airflow in any other way."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    lines = text.splitlines(keepends=True)
+    edits: list[tuple[int, int, str]] = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.level == 0 and (n.module or "").split(".")[0] == "airflow":
+            if not all((n.module, a.name) in SHIM_IMPORTS and not re.search(r"(Operator|Sensor|Trigger|Notifier|TriggerArgs|TriggerEvent)$", a.name) for a in n.names):
+                return None                                  # operators, triggers and notifiers are shims for converting a DAG's own classes, not for helper code that builds tasks
+            names = ", ".join(a.name + (f" as {a.asname}" if a.asname and a.asname != a.name else "") for a in n.names)
+            indent = re.match(r"\s*", lines[n.lineno - 1]).group(0)
+            edits.append((n.lineno, n.end_lineno or n.lineno, f"{indent}from {RUNTIME_MODULE[0]} import {names}   # was: from {n.module} import ...\n"))
+    if not edits:
+        return None
+    for start, end, new in sorted(edits, reverse=True):
+        lines[start - 1:end] = [new]
+    out = "".join(lines)
+    return out if not mentions_airflow(out) else None
 
 
 def mentions_airflow(text: str) -> bool:
@@ -1030,6 +1056,12 @@ def vendorable_local_modules(paths: dict[str, Path]) -> dict[str, Path]:
                 texts.append(q.read_text())
             except OSError:
                 return {}
+        for i_, (q, t) in enumerate(zip(pyfiles, texts)):           # a file that only imports runtime-provided names from Airflow is copied with those imports rewritten
+            if mentions_airflow(t):
+                new_ = shim_rewrite(t)
+                if new_ is not None:
+                    LOCAL_REWRITTEN[str(q)] = new_
+                    texts[i_] = new_
         if COPY_LOCAL_PARTIAL[0] and p.is_dir():
             keep = [(q, t) for q, t in zip(pyfiles, texts) if not mentions_airflow(t)]
             LOCAL_EXCLUDED.update(str(q) for q, t in zip(pyfiles, texts) if mentions_airflow(t))
@@ -8227,6 +8259,8 @@ def main(argv: list[str] | None = None) -> int:
     VENDORED[0] = False
     COPY_LOCAL_PARTIAL[0] = a.copy_local_modules
     LOCAL_EXCLUDED.clear()
+    LOCAL_REWRITTEN.clear()
+    RUNTIME_MODULE[0] = f"{a.out_dir.parent.name}.runtime"
     PARTITION_START_SET = a.partition_start
     globals()["PARTITION_START"] = PARTITION_START_SET
     build_partition_catalog(ir)
@@ -8276,8 +8310,13 @@ def main(argv: list[str] | None = None) -> int:
                 vend.mkdir(exist_ok=True)
                 if Path(src_).is_dir():
                     shutil.copytree(src_, vend / mod_, dirs_exist_ok=True, ignore=lambda d, names: [n for n in names if n in ("__pycache__",) or n.endswith(".pyc") or str(Path(d) / n) in LOCAL_EXCLUDED])
+                    for f_, t_ in LOCAL_REWRITTEN.items():
+                        if Path(f_).is_relative_to(Path(src_)):
+                            (vend / mod_ / Path(f_).relative_to(Path(src_))).write_text(t_)
                 else:
                     shutil.copy2(src_, vend / f"{mod_}.py")
+                    if str(src_) in LOCAL_REWRITTEN:
+                        (vend / f"{mod_}.py").write_text(LOCAL_REWRITTEN[str(src_)])
                 VENDORED[0] = True
             for rel, text in (summary.get("external_files") or {}).items():          # wrapper scripts of tasks run through Pipes (external_python/<dag>__<task>.py), next to runtime.py
                 compile(text, rel, "exec")
@@ -8420,6 +8459,10 @@ def main(argv: list[str] | None = None) -> int:
         reqs |= {"dagster-aws"} if resources else set()
         reqs |= {"dagster-snowflake"} if sf_resources else set()
         reqs |= {P.RESOURCE_KINDS[k]["import"].split()[1].split(".")[0].replace("_", "-") for k in lib_res.values()}
+    vend_ = a.out_dir.parent / "project_modules"
+    if vend_.is_dir():                                # the copied helper modules' own third-party imports (`import cbpro` in a helper the DAG calls)
+        own_ = {q.stem if q.is_file() else q.name for q in vend_.iterdir()} | {a.out_dir.parent.name, "dagster"} | {m for v in report["dags"].values() for m in v.get("local_modules") or []}
+        reqs |= third_party({q.read_text(errors="replace"): 0 for q in vend_.rglob("*.py")}) - own_
     reqs = sorted(reqs)
     req_file = None
     if reqs:
@@ -8472,6 +8515,10 @@ def main(argv: list[str] | None = None) -> int:
         todo = [m for m in loc if m not in vend]
         print(f"next: the converted code imports the project's own module(s) {loc}: " + (f"{vend} were copied into {a.out_dir.parent / 'project_modules'}" if vend else "none were copied") +
               (f"; COPY these into the Dagster project (they are not pip packages): {todo}" if todo else ""))
+    if LOCAL_REWRITTEN:
+        report["local_modules_rewritten"] = sorted(LOCAL_REWRITTEN)
+        a.report.write_text(json.dumps(report, indent=1) + "\n")
+        print(f"next: {len(LOCAL_REWRITTEN)} copied helper file(s) imported Airflow only for names the generated runtime provides (Variable, BaseHook, ...): they now import them from {RUNTIME_MODULE[0]}: {sorted(Path(x).name for x in LOCAL_REWRITTEN)}")
     if LOCAL_EXCLUDED:
         report["local_modules_left_out"] = sorted(LOCAL_EXCLUDED)
         a.report.write_text(json.dumps(report, indent=1) + "\n")
