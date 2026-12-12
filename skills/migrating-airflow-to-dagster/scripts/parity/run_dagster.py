@@ -30,6 +30,9 @@ except _EG.GuardError as _e:
     raise SystemExit(4)
 from sandbox import Sandbox  # noqa: E402
 
+for _k, _v in (cfg["sandbox"].get("env") or {}).items():          # placeholder values for the variables the converted code reads (safe_eval / run_converted): never a real credential
+    os.environ.setdefault(_k, str(_v).replace("{root}", cfg["sandbox"]["root"]))
+
 sb = Sandbox(Path(cfg["sandbox"]["root"]), cfg["sandbox"].get("connections"), cfg["sandbox"].get("variables"), cfg["sandbox"].get("sleep_cap", 0.05), seed=cfg["sandbox"].get("seed"), http_shapes=cfg["sandbox"].get("http_shapes"), plugins=cfg["sandbox"].get("plugins"), moto_server=cfg["sandbox"].get("moto_server"), s3_buckets=cfg["sandbox"].get("s3_buckets"), trace=cfg["sandbox"].get("trace"), environment=cfg["sandbox"].get("environment")).install()          # the project files the DAG reads (`include/...`) are in the route's working directory too, as in Airflow's
 for p in cfg.get("pythonpath", []) + cfg["sandbox"].get("pythonpath", []):
     sys.path.insert(0, p)
@@ -161,6 +164,15 @@ try:
                 d = v if isinstance(v, dg.Definitions) else (v() if type(v).__name__ == "LazyDefinitions" else None)
                 if isinstance(d, dg.Definitions):
                     resources.update(dict(d.resources or {}))
+        reg = Path(mod.__file__).parent / "registry_resources"
+        if (reg / "defs.yaml").exists():                                 # registry resources (YAML components): `dg` loads them with the rest of defs/, so the run gets them too
+            try:
+                from dagster.components import load_defs
+                d = load_defs(importlib.import_module(f"{pkgname}.defs.registry_resources"), project_root=Path(cfg["converter"]["src"]).resolve())
+            except BaseException as e:  # noqa: BLE001
+                raise RuntimeError(f"the project's defs/registry_resources/defs.yaml failed to load: {type(e).__name__}: {str(e)[:300]}") from e
+            resources.update(dict(d.resources or {}))
+            loaded_mods.append("registry_resources")
         if len(loaded_mods) > 1:
             res["load"] += " + definitions modules " + ", ".join(s for s in loaded_mods if s != own_stem)
     else:

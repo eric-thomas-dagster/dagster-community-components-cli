@@ -32,14 +32,14 @@ import safe_eval as SE  # noqa: E402
 from harness_cfg import conn_uri  # noqa: E402
 
 
-def run_one(dag: dict, rep: dict, src: Path, pkg: str, timeout: int) -> dict:
+def run_one(dag: dict, rep: dict, src: Path, pkg: str, timeout: int, env: dict[str, str]) -> dict:
     conns: dict[str, str] = {}
     for p in (SE.plan_task(t) for t in dag["tasks"]):
         for c in p["connections"]:
             conns[c] = conn_uri(c, Path("{root}"))
     t0 = time.time()
     try:
-        _, res = SE.run(src, pkg, dag["dag_id"], conns, {}, timeout)
+        _, res = SE.run(src, pkg, dag["dag_id"], conns, {}, timeout, env)
     except Exception as e:                                   # noqa: BLE001  a hung run (subprocess timeout) or a crash of the runner itself
         res = {"error": f"{type(e).__name__}: {e}"[:300], "state": None, "assets": {}}
     ev = SE.evaluate(dag, rep, res)
@@ -87,7 +87,9 @@ def main(argv: list[str] | None = None) -> int:
     if rc is not None:
         return rc
     ir = {d["dag_id"]: d for d in json.loads(a.ir.read_text(encoding="utf-8"))["dags"]}
-    reps = json.loads(a.report.read_text(encoding="utf-8"))["dags"]
+    report = json.loads(a.report.read_text(encoding="utf-8"))
+    reps = report["dags"]
+    env = SE.placeholder_env(report.get("connections") or {})      # the project's resources are shared by every DAG: build them all with placeholders
     ids = sorted(k for k, r in reps.items() if r.get("status") == "converted" and k in ir and (not a.only or k in a.only))
     runs: dict[str, dict] = {}
     deadline = time.time() + a.budget_minutes * 60 if a.budget_minutes else None
@@ -101,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
     def job(k: str) -> tuple[str, dict | None]:
         if deadline and time.time() > deadline:              # out of time: leave it unrun, counted in dags_skipped
             return k, None
-        return k, run_one(ir[k], reps[k], a.src, a.pkg, a.timeout)
+        return k, run_one(ir[k], reps[k], a.src, a.pkg, a.timeout, env)
 
     total: dict = {}
     with CF.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:      # each DAG runs in its own subprocess, so threads are enough
