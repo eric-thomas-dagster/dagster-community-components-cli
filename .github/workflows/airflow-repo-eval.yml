@@ -1,0 +1,174 @@
+name: airflow-repo-eval
+
+# Measures the migration skill on WHOLE public Airflow repos (helper modules, plugins and include/ present), listed in a manifest
+# (repo, commit, dag_folder). Each repo is read on its own: static reading on the runner (ast only, nothing imported); DAG code
+# is executed ONLY inside Airflow containers started with --network none and no credentials, one repo per process so that two
+# repos' `utils` modules never meet; the converted DAGs then run against stand-ins in a Dagster container, also with no network.
+# Only counts, the IR and the reports (no secrets) are uploaded.
+on:
+  workflow_dispatch:
+    inputs:
+      manifest:
+        description: "manifest of public repos (repo, sha, dag_folder), relative to the repo root"
+        default: "skills/migrating-airflow-to-dagster/evals/github_repos_sample.json"
+      stand_ins:
+        description: "give modules that are not installed and not in the repo a stand-in (airflow_ir.py --stand-in-missing)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  SKILL: skills/migrating-airflow-to-dagster/scripts
+  TOOLS: skills/migrating-airflow-to-dagster/evals/repo_eval_tools.py
+
+jobs:
+  repos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the converter's own dependencies (no Airflow on the runner itself)
+        run: pip install pyyaml jinja2 croniter
+
+      - name: Fetch the repos at their pinned commits
+        run: |
+          python $TOOLS fetch "${{ inputs.manifest }}" "$PWD/work/repos"
+          python $TOOLS list "${{ inputs.manifest }}" "$PWD/work/repos" > work/repos.txt
+          wc -l < work/repos.txt
+          mkdir -p work/static work/out work/ir && chmod -R a+rwX work
+
+      - name: Static reading, one repo at a time
+        run: |
+          while read -r d f; do
+            timeout 300 python $SKILL/static_ir.py "$PWD/work/repos/$d/$f" --pythonpath "$PWD/work/repos/$d" --out "work/static/$d.json" > /dev/null 2>&1 || echo "static reading failed: $d"
+          done < work/repos.txt
+          python $TOOLS merge "${{ inputs.manifest }}" work/static work/static_ir.json
+
+      # The repos are mounted at the same absolute path inside the containers, so the callable file paths the IR records are valid on the runner too
+      - name: Execute the repos that need it in Airflow 2, then Airflow 3 (containers, no network, no credentials, one repo per process)
+        run: |
+          python - <<'EOF' > work/exec_repos.txt
+          import json, os
+          for line in open("work/repos.txt"):
+              d, f = line.split()
+              p = f"work/static/{d}.json"
+              if os.path.exists(p) and json.load(open(p)).get("needs_execution"):
+                  print(d, f)
+          EOF
+          echo "$(wc -l < work/exec_repos.txt) repos need the execution path"
+          for img in apache/airflow:2.10.5 apache/airflow:3.0.6; do
+            tag=$( [ "$img" = "apache/airflow:2.10.5" ] && echo af2 || echo af3 )
+            mkdir -p "work/out/$tag" && chmod a+rwX "work/out/$tag"
+            while read -r d f; do
+              if [ "$tag" = af3 ] && [ -f "work/out/af2/$d.json" ] && python -c "import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if not r.get('import_errors') else 1)" "work/out/af2/$d.json"; then
+                continue                                                  # Airflow 2 imported every file of this repo
+              fi
+              timeout 600 docker run --rm --network none --user "$(id -u):0" \
+                -v "$PWD/$SKILL:/skill:ro" -v "$PWD/work/repos:$PWD/work/repos:ro" -v "$PWD/work/out:/out" \
+                --entrypoint python "$img" /skill/airflow_ir.py "$PWD/work/repos/$d/$f" --pythonpath "$PWD/work/repos/$d" \
+                --out "/out/$tag/$d.json" --execute ${{ inputs.stand_ins && '--stand-in-missing' || '' }} > /dev/null 2>&1 || echo "$tag: $d did not finish"
+            done < work/exec_repos.txt
+          done
+
+      - name: Combine per repo (static first, then Airflow 2, then Airflow 3) and merge all repos
+        run: |
+          while read -r d f; do
+            python - "$d" <<'EOF'
+          import json, os, sys
+          d = sys.argv[1]
+          def load(p):
+              return json.load(open(p)) if os.path.exists(p) else {"dags": [], "import_errors": {}}
+          a, b = load(f"work/out/af2/{d}.json"), load(f"work/out/af3/{d}.json")
+          have = {x["dag_id"] for x in a["dags"]}
+          b_files = {x["file"] for x in b["dags"]}
+          out = dict(a)
+          out["dags"] = [*a["dags"], *[x for x in b["dags"] if x["dag_id"] not in have]]
+          out["import_errors"] = {**{k: v for k, v in a.get("import_errors", {}).items() if k not in b_files}, **{f"[af3] {k}": v for k, v in b.get("import_errors", {}).items()}}
+          json.dump(out, open(f"work/out/{d}.json", "w"))
+          EOF
+            if [ -f "work/out/af2/$d.json" ] || [ -f "work/out/af3/$d.json" ]; then
+              python $SKILL/static_ir.py "$PWD/work/repos/$d/$f" --pythonpath "$PWD/work/repos/$d" --merge-runtime "work/out/$d.json" --out "work/ir/$d.json" > /dev/null 2>&1 || cp "work/static/$d.json" "work/ir/$d.json"
+            elif [ -f "work/static/$d.json" ]; then
+              cp "work/static/$d.json" "work/ir/$d.json"
+            fi
+          done < work/repos.txt
+          python $TOOLS merge "${{ inputs.manifest }}" work/ir work/ir.json
+
+      - name: Convert and count (static only, and with the execution path)
+        run: |
+          python $SKILL/convert_ir.py work/static_ir.json --out-dir work/conv_static/src/pkg/defs --report work/conv_static/report.json --copy-local-modules --no-smoke-import | tail -1
+          python $SKILL/convert_ir.py work/ir.json --out-dir work/conv/src/pkg/defs --report work/conv/report.json --copy-local-modules --no-smoke-import | tail -1
+          python $TOOLS counts work/static_ir.json work/conv_static/report.json work/counts_static.json
+          python $TOOLS counts work/ir.json work/conv/report.json work/counts_with_execution.json
+          chmod -R a+rwX work/conv
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import collections, json, re
+          s, e = json.load(open("work/counts_static.json"))["total"], json.load(open("work/counts_with_execution.json"))["total"]
+          print("Whole repos. Stand-ins for missing modules: ${{ inputs.stand_ins }}\n")
+          print("| Measure | Static only | With the execution path |\n|---|---|---|")
+          for k in s:
+              print(f"| {k} | {s[k]} | {e[k]} |")
+          errs = json.load(open("work/ir.json")).get("import_errors", {})
+          c = collections.Counter(re.sub(r"'[^']*'", "'…'", str(v).split(":")[0])[:80] for v in errs.values())
+          print("\n**Why files did not import (top 15):**\n")
+          for k, n in c.most_common(15):
+              print(f"- {n} × {k}")
+          EOF
+
+      - name: Build a Dagster image (network only while building)
+        run: |
+          mkdir -p work/img
+          cp work/conv/src/pkg/converted_requirements.txt work/img/ 2>/dev/null || touch work/img/converted_requirements.txt
+          cat > work/img/Dockerfile <<'EOF'
+          FROM python:3.12-slim
+          COPY converted_requirements.txt /tmp/req.txt
+          RUN pip install --no-cache-dir dagster pyyaml jinja2 croniter requests sqlalchemy sqlparse boto3 "moto[s3]" pandas pendulum \
+                $(grep -E '^dagster' /tmp/req.txt | tr '\n' ' ')
+          RUN pip freeze > /tmp/base.txt && grep -E '==' /tmp/req.txt | grep -v '^#' | while read -r r; do \
+                pip install --no-cache-dir -c /tmp/base.txt "$r" >/dev/null 2>&1 || pip install --no-cache-dir -c /tmp/base.txt "$(echo "$r" | sed -E 's/[<>=!~].*//')" >/dev/null 2>&1 \
+                || echo "not installed: $r"; done
+          EOF
+          docker build --progress=plain -t af-run-converted work/img 2>&1 | grep -E "not installed:|ERROR|Successfully installed dagster" | cut -c1-300 || true
+
+      - name: Run every converted DAG against stand-ins (container, no network, no credentials)
+        continue-on-error: true
+        timeout-minutes: 70
+        run: |
+          docker run --rm --network none --user "$(id -u):0" \
+            -v "$PWD/$SKILL:/skill:ro" -v "$PWD/work/conv:/conv" -v "$PWD/work/ir.json:/ir.json:ro" -v "$PWD/work/repos:$PWD/work/repos:ro" \
+            af-run-converted python /skill/run_converted.py --ir /ir.json --report /conv/report.json --src /conv/src --out /conv/runs.json --execute --timeout 90 --jobs 4 --budget-minutes 55 | tail -40 || true
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          if not os.path.exists("work/conv/runs.json"):
+              print("\n**Running the converted DAGs left no result.**")
+          else:
+              r = json.load(open("work/conv/runs.json"))
+              print("\n**Running the converted DAGs (a FAKE RUN: stand-ins answer instead of real systems)**\n")
+              print("| Measure | Count |\n|---|---|")
+              for k, v in r["total"].items():
+                  print(f"| {k} | {v} |")
+              print("\n**Most common task failures:**\n")
+              for e, n in r["top_failures"][:15]:
+                  print(f"- {n} × `{e}`")
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: airflow-repo-eval
+          path: |
+            work/counts_static.json
+            work/counts_with_execution.json
+            work/ir.json
+            work/static_ir.json
+            work/conv/report.json
+            work/conv_static/report.json
+            work/conv/runs.json

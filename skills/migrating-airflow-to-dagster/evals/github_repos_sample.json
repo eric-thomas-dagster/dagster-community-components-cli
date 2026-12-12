@@ -1,0 +1,606 @@
+{
+ "description": "100 public Airflow repos, whole (the repo at a pinned commit; DAGs are read from dag_folder with the repo root importable). Drawn at random (seed 20261211) from the repos of github_sample.json, skipping repos over 30 MB. Only names are listed; repos are fetched at run time. Used by .github/workflows/airflow-execution-eval.yml (manifest input).",
+ "source": "github_sample.json repos, whole",
+ "repos": [
+  {
+   "repo": "02JanDal/osm-bjk",
+   "sha": "5bebe72b7db9ce0c54ff8a7683a772e3d848c4aa",
+   "dag_folder": "dags",
+   "size_kb": 398
+  },
+  {
+   "repo": "23deg/Airflow_prometheus_grafana",
+   "sha": "cb59fc7f28202e30a61c09a055fa8205097c4294",
+   "dag_folder": "dags",
+   "size_kb": 21
+  },
+  {
+   "repo": "adhammad/airflow-data-pipelines",
+   "sha": "0d154e026b86ce23877fe0d325a2116e707f15ee",
+   "dag_folder": "dags",
+   "size_kb": 5
+  },
+  {
+   "repo": "ahmadMuhammadGd/BigQuery-NLP-Mongodb-ELT",
+   "sha": "288903a54f22e2586f0be55b6e0c2c5dcb19c841",
+   "dag_folder": "dags",
+   "size_kb": 985
+  },
+  {
+   "repo": "ahmadMuhammadGd/Fraud-Detection-Data-LakeHouse",
+   "sha": "9fac9f563b2179e5cc81e4d60c5c0fb42f48bbeb",
+   "dag_folder": "dags",
+   "size_kb": 391
+  },
+  {
+   "repo": "AjinkyaAwachar01/retail-airflow-platform",
+   "sha": "47efa90e14bfe2a7ecf8027f10433b829858d6a2",
+   "dag_folder": "dags",
+   "size_kb": 8
+  },
+  {
+   "repo": "alevasanth/Apache-Airflow",
+   "sha": "5df4ae359438cb962ca034b47825f1789f9fef7d",
+   "dag_folder": "dags",
+   "size_kb": 208
+  },
+  {
+   "repo": "amaamoun99/airflow-composer",
+   "sha": "905eafe985c1f6f729da0098839b03c8487f88b3",
+   "dag_folder": "dags",
+   "size_kb": 65
+  },
+  {
+   "repo": "amirer21/airflow-data-pipeline",
+   "sha": "d8a9fb1d4b1590d0e5763392467235e9f31b46fc",
+   "dag_folder": "dags",
+   "size_kb": 209
+  },
+  {
+   "repo": "Anisse-Imer/airflow-easy-deploy",
+   "sha": "bffeef0b31a2a01046d81db87706f95f8d9bc694",
+   "dag_folder": "dags",
+   "size_kb": 19
+  },
+  {
+   "repo": "ArkanNibrastama/ecommerce_data_pipeline",
+   "sha": "2b6344c9c4c3b2a14ca2961a0de1bf6e89580f76",
+   "dag_folder": "dags",
+   "size_kb": 1138
+  },
+  {
+   "repo": "astronomer/airflow-data-quality-demo",
+   "sha": "8847b1c9e749966a762ed5b9fa8d2075d4772352",
+   "dag_folder": "dags",
+   "size_kb": 1353
+  },
+  {
+   "repo": "astronomer/pass-data-between-tasks-webinar",
+   "sha": "be64096b5e51a2caa6e9ecd5a4b93c572c009779",
+   "dag_folder": "dags",
+   "size_kb": 33
+  },
+  {
+   "repo": "astronomer/webinar-task-groups",
+   "sha": "b0a9b9f05ad9ff08afc1490d5a85dbbbecf3c469",
+   "dag_folder": "dags",
+   "size_kb": 27
+  },
+  {
+   "repo": "atuls4441/dag_version_test",
+   "sha": "b32f966eb8396f8bd6fceacc7608202b1f778870",
+   "dag_folder": "dags",
+   "size_kb": 306
+  },
+  {
+   "repo": "AVAInformationSystems/docker-airflow-2.0",
+   "sha": "8d206bd8b49149c467df99af1858e6404f02e4e3",
+   "dag_folder": "dags",
+   "size_kb": 9
+  },
+  {
+   "repo": "Ayushvadalia/RedditDataPipeline_UsingAWS",
+   "sha": "b4e4ca3290ac32de0c78a13fd350d2d9c6c027ac",
+   "dag_folder": "dags",
+   "size_kb": 55
+  },
+  {
+   "repo": "BishoyOsama/LogisticsLakehouse",
+   "sha": "08031d23be6251f9b2f5d8c44c46e727ec646f27",
+   "dag_folder": "dags",
+   "size_kb": 2298
+  },
+  {
+   "repo": "bodastage/bts-ce-mediation",
+   "sha": "b78ae064e8d460624ffe7aae58ddaa9d66f7a706",
+   "dag_folder": "dags",
+   "size_kb": 64
+  },
+  {
+   "repo": "brianlan/airflow_docker",
+   "sha": "32dbf1ae66bbc2f60e26d5fda0f037ae5682af9d",
+   "dag_folder": "dags",
+   "size_kb": 17
+  },
+  {
+   "repo": "chiglo-k/DB_Checker",
+   "sha": "6121ea4a61e1b66935aeee0e6d6154b8419e87ed",
+   "dag_folder": "dags",
+   "size_kb": 976
+  },
+  {
+   "repo": "cloud-dev-user/gcp-composer-training",
+   "sha": "fc05f182e9900c62b0a1c90eef218ffe1a525631",
+   "dag_folder": "dags",
+   "size_kb": 49
+  },
+  {
+   "repo": "Dagitali/demo-airflow-dbt",
+   "sha": "4b915c927463c87bb824b7bf5a5d4a2ee05a5488",
+   "dag_folder": "dags",
+   "size_kb": 679
+  },
+  {
+   "repo": "dbt-labs/airflow-dbt-cloud",
+   "sha": "9d5b40ac89719221ae7634a8be265bdba56b187b",
+   "dag_folder": "dags",
+   "size_kb": 24
+  },
+  {
+   "repo": "dieissonmartins/airflow-s3",
+   "sha": "dd69144d64c4a24450d66a59b349cb544f315934",
+   "dag_folder": "dags",
+   "size_kb": 28
+  },
+  {
+   "repo": "dlt-hub/airflow_example",
+   "sha": "d378b3dd9e7f021e8660961507cb782196d789b5",
+   "dag_folder": "dags",
+   "size_kb": 110
+  },
+  {
+   "repo": "Dr-Vphuc/production-ready-lakehouse",
+   "sha": "0d03903e8fdff47dea96df07ea366b591311d73d",
+   "dag_folder": "dags",
+   "size_kb": 205
+  },
+  {
+   "repo": "dunghv12/Airflow-Spark",
+   "sha": "d573effc501da26fa47cee8dca071047e7d5952d",
+   "dag_folder": "dags",
+   "size_kb": 144
+  },
+  {
+   "repo": "dydwnsekd/airflow_example",
+   "sha": "628861054ebdb4ac748bd287ea5e13f41fc3dfaf",
+   "dag_folder": "dags",
+   "size_kb": 19
+  },
+  {
+   "repo": "EmmanuelQuintero/WorkShop2",
+   "sha": "c456a05986d7472ca01e69a80326e075cf2deba6",
+   "dag_folder": "dags",
+   "size_kb": 11114
+  },
+  {
+   "repo": "es3442/ETL_Airflow_Flower",
+   "sha": "7a5dbd2285bb85c3d17b80763d57b1864bf19c5e",
+   "dag_folder": "dags",
+   "size_kb": 51
+  },
+  {
+   "repo": "etalab/notebooks",
+   "sha": "32f25f4970048762e23d63d139e0e7d9ee084404",
+   "dag_folder": "dags",
+   "size_kb": 5257
+  },
+  {
+   "repo": "fbnschneider/airflow-dq",
+   "sha": "ccac08f93f9436ddc30055429b417ca977bed66d",
+   "dag_folder": "dags",
+   "size_kb": 1586
+  },
+  {
+   "repo": "felipelaptrin/airflow-on-k8s",
+   "sha": "8292bbec2c7094e28d9ddb1dd2d9fe8092ef11d6",
+   "dag_folder": "dags",
+   "size_kb": 13
+  },
+  {
+   "repo": "FelipeMMMendes/Desafio-CBLAB",
+   "sha": "12ab474f1a058ff7841fe4470011adb773ada7bb",
+   "dag_folder": "dags",
+   "size_kb": 292
+  },
+  {
+   "repo": "foospidy/cryptoflow",
+   "sha": "b18947956c964b6e3e1a9cd595944a28f53c89bf",
+   "dag_folder": "dags",
+   "size_kb": 120
+  },
+  {
+   "repo": "gaurav-619/E2E_Data_Engineering-",
+   "sha": "b5cd47a3df7141d7ccbefb3d71e38d97314e0062",
+   "dag_folder": "dags",
+   "size_kb": 33
+  },
+  {
+   "repo": "gersonrs/implementation-airflow-with-helm",
+   "sha": "d8ada818c70b26df4ffbdf165a65a1cb865f19df",
+   "dag_folder": "dags",
+   "size_kb": 612
+  },
+  {
+   "repo": "giuliannocappellari/airflow",
+   "sha": "e14356692a4254ef44d5f716c41ead310b135515",
+   "dag_folder": "dags",
+   "size_kb": 187
+  },
+  {
+   "repo": "google-marketing-solutions/Tightlock",
+   "sha": "69925d7b47970bd6174a0677570954c5e7965ff2",
+   "dag_folder": "dags",
+   "size_kb": 648
+  },
+  {
+   "repo": "gowrishankarin/airflow-quick-start",
+   "sha": "02f3586e97c316b320e106a1bb52120fe9979a58",
+   "dag_folder": "dags",
+   "size_kb": 22
+  },
+  {
+   "repo": "graduatecollege/apache-airflow-providers-box",
+   "sha": "347ee6e2527f36ed8552f6eb7f996b365137b6dc",
+   "dag_folder": "dags",
+   "size_kb": 437
+  },
+  {
+   "repo": "H1406/lakehouse_for_financial_data",
+   "sha": "8d44e7dc0cb5db2f04d2b8b175b90c1c826e41e9",
+   "dag_folder": "dags",
+   "size_kb": 940
+  },
+  {
+   "repo": "hdsme/data-lake-house-delta-arch",
+   "sha": "022ea05fbbde3da82161b579304fa1882870d8e2",
+   "dag_folder": "dags",
+   "size_kb": 37
+  },
+  {
+   "repo": "hjkim-sun/airflow",
+   "sha": "1c1e35d03fa536d666fa6da0dc2fab0a52414130",
+   "dag_folder": "dags",
+   "size_kb": 251
+  },
+  {
+   "repo": "hjkim-sun/yeardream_airflow",
+   "sha": "99b020c60a5b3d1bc9d2dfb9e44da7d23e1d8df4",
+   "dag_folder": "dags",
+   "size_kb": 63
+  },
+  {
+   "repo": "hotrice37/openlineage-airflow",
+   "sha": "41947440f9896f1e02628d340ca367fb46db6c57",
+   "dag_folder": "dags",
+   "size_kb": 17092
+  },
+  {
+   "repo": "IBQ-SUP/betting-analyze-engine",
+   "sha": "cbe9ff61b51f752f4f05e0d3b1f0dcc8363ce404",
+   "dag_folder": "dags",
+   "size_kb": 2799
+  },
+  {
+   "repo": "ing-analytics/ing-airflow-workshop",
+   "sha": "c457e0525d9be3c0515a3d7e27c42ace182d61db",
+   "dag_folder": "dags",
+   "size_kb": 160
+  },
+  {
+   "repo": "isaaclucky/data-warehousing",
+   "sha": "8f5dae366fc0be6b5f5a8449ebdc8529d4f68ac3",
+   "dag_folder": "dags",
+   "size_kb": 7315
+  },
+  {
+   "repo": "ismaelfranklin/daily-weather-airflow",
+   "sha": "e444caa8f306f99be837a6add95594a8ea78a9df",
+   "dag_folder": "dags",
+   "size_kb": 7
+  },
+  {
+   "repo": "jabbarhuseynzada/AirflowTutorial",
+   "sha": "18c49e76028e7c69c4b71425c01055b6da59cd43",
+   "dag_folder": "dags",
+   "size_kb": 95
+  },
+  {
+   "repo": "jasonwashburn/airflow-intro",
+   "sha": "0ab603c4e9b167d737219ab9bf0784703e82202c",
+   "dag_folder": "dags",
+   "size_kb": 6
+  },
+  {
+   "repo": "jayeshb2002/PayStream",
+   "sha": "7bcc349f2c4c5f154bf8365dfbdc89ab96fe7bd3",
+   "dag_folder": "dags",
+   "size_kb": 258
+  },
+  {
+   "repo": "JhaAyushCanCode/AutoAIM_Bank-marketer",
+   "sha": "75aa2b0aa987fa40095cf0efaa73e355ca2a852e",
+   "dag_folder": "dags",
+   "size_kb": 67
+  },
+  {
+   "repo": "joaopblume/airflow-spark-etl-showcase",
+   "sha": "52615b2971b037c3a2d35d637baddcd68b136da6",
+   "dag_folder": "dags",
+   "size_kb": 207
+  },
+  {
+   "repo": "John09902/Airflow_Project",
+   "sha": "b698b15f79c0ec2fdb3081f59706fb96a61e83b1",
+   "dag_folder": "dags",
+   "size_kb": 12601
+  },
+  {
+   "repo": "julioszeferino/banco_dados_dimensional",
+   "sha": "37f25288010ee6adef8d7ed1bdba22b14af3a05d",
+   "dag_folder": "dags",
+   "size_kb": 2073
+  },
+  {
+   "repo": "jumpingchu/Airflow-Course",
+   "sha": "ecf9e38b476c63ca6eb14863fb14ff96fb6b42ba",
+   "dag_folder": "dags",
+   "size_kb": 375
+  },
+  {
+   "repo": "jun7507/yeardream_airflow",
+   "sha": "1af180b2113d66af8af6cf5da1d6759ea5438241",
+   "dag_folder": "dags",
+   "size_kb": 44
+  },
+  {
+   "repo": "jyablonski/nba_elt_airflow",
+   "sha": "eff8b2dc472388d3782c5cc76c2f978a17c0beee",
+   "dag_folder": "dags",
+   "size_kb": 4876
+  },
+  {
+   "repo": "karelrduran/immo-airflow-pipeline",
+   "sha": "78b6279ee35c1f0b68cfb127cdaf8249c998f341",
+   "dag_folder": "dags",
+   "size_kb": 93
+  },
+  {
+   "repo": "kaushik0911/turbo-octo-guide",
+   "sha": "0ea5c209225c2f374772997e6b458cad90809732",
+   "dag_folder": "dags",
+   "size_kb": 655
+  },
+  {
+   "repo": "kaustav202/E2E-Data-Engineering-Pipeline",
+   "sha": "ce2d6159c8db86a99381b629a53d1fd3e41252e3",
+   "dag_folder": "dags",
+   "size_kb": 296
+  },
+  {
+   "repo": "keeyong/airflow-setup",
+   "sha": "2ebfc35d5d218f0995f5ea284bbf2ecd7ef30eb1",
+   "dag_folder": "dags",
+   "size_kb": 1404
+  },
+  {
+   "repo": "korelin/airflow_demo",
+   "sha": "7659dd2ff863ba64ab938d872fc4e3b70f07f175",
+   "dag_folder": "dags",
+   "size_kb": 139
+  },
+  {
+   "repo": "livebungalow/takehome-data-eng",
+   "sha": "7e325f4d9f2a5a7ce8d9a3d6781d8758a3d9097c",
+   "dag_folder": "dags",
+   "size_kb": 12
+  },
+  {
+   "repo": "MaastrichtU-CDS/image-processing-pipeline",
+   "sha": "6b2bbd938a53f706fc1b7d5ee78b51ffe258b3d3",
+   "dag_folder": "dags",
+   "size_kb": 15
+  },
+  {
+   "repo": "made-ml-in-prod-2021/airflow-examples",
+   "sha": "96aaf7b55a119439de4c2c0d9933a37129222c64",
+   "dag_folder": "dags",
+   "size_kb": 13
+  },
+  {
+   "repo": "Mairondc21/dbt_az_usuarios",
+   "sha": "2e532ffcbd1a50cf52e841a122c741f710529e35",
+   "dag_folder": "dags",
+   "size_kb": 504
+  },
+  {
+   "repo": "MarioPG21/TFM_Frailty_prediction",
+   "sha": "39fc1e5e2f5bcb17aa7ff074ef407979c7a784a1",
+   "dag_folder": "dags",
+   "size_kb": 220
+  },
+  {
+   "repo": "Mbaka11/Apache_Airflow",
+   "sha": "d90f2271372b48332071ae7509290ad161a73617",
+   "dag_folder": "dags",
+   "size_kb": 7
+  },
+  {
+   "repo": "mbarndouka/amalitechairflowdbtlab",
+   "sha": "7700bce0429e6f5026736aa327eb2a42176fab60",
+   "dag_folder": "dags",
+   "size_kb": 4314
+  },
+  {
+   "repo": "mikeghen/airflow-tutorial",
+   "sha": "35bc997a969fe55dac7f329a79f05ceffc240b43",
+   "dag_folder": "dags",
+   "size_kb": 900
+  },
+  {
+   "repo": "Mimoun-py/DataEngineeringProj",
+   "sha": "e9eae090b061e1e86e3eb86ae8e5e47ab0ce5de2",
+   "dag_folder": "dags",
+   "size_kb": 68
+  },
+  {
+   "repo": "nagpaulo/airflow-docker-astro-cli",
+   "sha": "73d71b7de22ce3c4d2ddeee3ffc20e47d2520a41",
+   "dag_folder": "dags",
+   "size_kb": 78
+  },
+  {
+   "repo": "OlehVahurak/BetInsight_Engine",
+   "sha": "525ea06fa4e85957043e41b64a8c189e60d15c40",
+   "dag_folder": "dags",
+   "size_kb": 2458
+  },
+  {
+   "repo": "orai-ailab/airflow_llm_layer",
+   "sha": "240fd7cda73c1eae024a99cabe51e2516e1b0f32",
+   "dag_folder": "dags",
+   "size_kb": 3542
+  },
+  {
+   "repo": "ourresearch/openalex-dags",
+   "sha": "a9692211b2ee158bb6c266495e5b4a17987cddb8",
+   "dag_folder": "dags",
+   "size_kb": 105
+  },
+  {
+   "repo": "Pablo-Davila/apache-airflow-course",
+   "sha": "7ffa8642036968669f680f2060b9777307e189dd",
+   "dag_folder": "dags",
+   "size_kb": 48
+  },
+  {
+   "repo": "Park-Chanyeong/airflow-3.x.x",
+   "sha": "72d82d40faf292e652c33fc0aa6976aaaef0f611",
+   "dag_folder": "dags",
+   "size_kb": 142
+  },
+  {
+   "repo": "paulf-999/airflow_templates",
+   "sha": "c33bd6bc752c676c1a356862f17b49ae95ce3aa2",
+   "dag_folder": "dags",
+   "size_kb": 284
+  },
+  {
+   "repo": "popoaq/airflow-dags",
+   "sha": "dd929644e35afe07f2633daf98c7b1026da1390a",
+   "dag_folder": "dags",
+   "size_kb": 9
+  },
+  {
+   "repo": "Rae-Zou/Airflow_Lineage",
+   "sha": "c9ebc26ad42808a5ce73d4c54749192b47287615",
+   "dag_folder": "dags",
+   "size_kb": 12
+  },
+  {
+   "repo": "Rodriggo-Marcelino/Airflow_Estudos",
+   "sha": "3f09dec4a5d9eecc4f3245a331cabcede6c004e6",
+   "dag_folder": "dags",
+   "size_kb": 3385
+  },
+  {
+   "repo": "rphpacheco/omie_api_integration",
+   "sha": "24036cf0a4d0a3290c7ac3c45d2f967c4483ddbe",
+   "dag_folder": "dags",
+   "size_kb": 13035
+  },
+  {
+   "repo": "saitzaw/enterprise-data-lakehouse",
+   "sha": "f40e6c2090e38ffa063554155ba82b5d5d178452",
+   "dag_folder": "dags",
+   "size_kb": 2466
+  },
+  {
+   "repo": "Sebinate/Football-Data-E2E",
+   "sha": "8854bea88a8aee7b06b599dfaeb1ba3c3dc5d9e4",
+   "dag_folder": "dags",
+   "size_kb": 276
+  },
+  {
+   "repo": "shadab-bigdel/airflow",
+   "sha": "c6f6893ec26ce3f2c13eac83b1792bbaaf890462",
+   "dag_folder": "dags",
+   "size_kb": 262
+  },
+  {
+   "repo": "Sonu-Sukralia/airflowpy",
+   "sha": "320aabadfeb49a284b321a6680805cf65cda0367",
+   "dag_folder": "dags",
+   "size_kb": 6218
+  },
+  {
+   "repo": "tristanretali/airflow-intro",
+   "sha": "0102434778d86c854113bf91099ba60462d9cb8a",
+   "dag_folder": "dags",
+   "size_kb": 45
+  },
+  {
+   "repo": "uncoated-engineering/airflow-data-fetching",
+   "sha": "c7fe6facae18eae44ee7a23fb7f75d4e36065021",
+   "dag_folder": "dags",
+   "size_kb": 4
+  },
+  {
+   "repo": "Varun5526/-Multi-modal-Retrieval-Augmented-Generation-RAG-system",
+   "sha": "30812afbda8a0f70d77aa4c4cf1449cdb43d61b5",
+   "dag_folder": "dags",
+   "size_kb": 1242
+  },
+  {
+   "repo": "Velten1/labdata",
+   "sha": "cbc75ff7032f44af72e9273741bcba3254335fc1",
+   "dag_folder": "dags",
+   "size_kb": 1537
+  },
+  {
+   "repo": "vitordarcidasilva/databricks-airflow-k8s",
+   "sha": "13ed121be4aa69ee8d639767f3434b0f35e0a4a0",
+   "dag_folder": "dags",
+   "size_kb": 36
+  },
+  {
+   "repo": "vzucher/spacex",
+   "sha": "27ad0340708d246d252a614923e8b7ec80727b4c",
+   "dag_folder": "dags",
+   "size_kb": 495
+  },
+  {
+   "repo": "wixot/productz",
+   "sha": "0ed0986acf3579793babc7b2dbcde95057155589",
+   "dag_folder": "dags",
+   "size_kb": 6798
+  },
+  {
+   "repo": "xuwenyihust/PawMark",
+   "sha": "3d346d0497ba7aff70a94349bacaf2c2ac6b6139",
+   "dag_folder": "dags",
+   "size_kb": 4262
+  },
+  {
+   "repo": "Yoshimaru4/data_eng_exam",
+   "sha": "b619594ffa5dd9bd67b2d71faa065f8640fd9994",
+   "dag_folder": "dags",
+   "size_kb": 22
+  },
+  {
+   "repo": "yusifsaeed/Airflow_Project",
+   "sha": "d867e4cffb2ceaa797db619a315bcd939c975df6",
+   "dag_folder": "dags",
+   "size_kb": 86
+  }
+ ]
+}
