@@ -2219,7 +2219,7 @@ requires-python = ">=3.10,<3.15"
 version = "0.1.0"
 dependencies = [
     "dagster",
-    "dagster-community-components>=0.10.227",
+    "dagster-community-components>=0.10.228",
 ]
 
 [dependency-groups]
@@ -2596,22 +2596,24 @@ def step_reason(t: dict[str, Any], kind: str, dbt: bool, templated: bool) -> str
     """Why a service-calling task is a Python step in the components output (said per task in the report): no 0.10.227 asset component carries this call exactly."""
     names = TV.names_in([t.get("template_fields"), t.get("template_files")]) if templated else []
     tmpl = (f"the Airflow template(s) {', '.join(f'`{x}`' for x in names[:4])} have no exact template_vars token here (a token exists only for a plain `{{{{ name }}}}` of "
-            "ds, ds_nodash, ts, ts_nodash, data_interval_start/end, prev_ds/next_ds; an expression, a filter or another name is rendered in the step with the run's Airflow context)")
+            "ds, ds_nodash, ts, ts_nodash, logical_date, data_interval_start/end, prev_ds/next_ds, and for `logical_date` / `data_interval_*` a `.strftime(\"...\")` (0.10.228); "
+            "another expression, a filter, a macro or another name is rendered in the step with the run's Airflow context)")
     ty = t["type"]
     if dbt:
-        why = ("a dbt CLI command on dbt_command_resource: dbt_command_asset (0.10.227) takes plain values only and runs in the project directory; "
-               + ("this command line has " + tmpl if templated else "this one runs from another directory, has text `--vars`, or a command it does not build (it puts --project-dir after the command word)"))
+        why = ("a dbt CLI command on dbt_command_resource: dbt_command_asset runs in the project directory, and its template_vars (0.10.228) renders select, exclude, vars, extra_args and env only; "
+               + ("this command line has " + tmpl + ", or a template in --target / --project-dir / --profiles-dir" if templated else "this one runs from another directory, has text `--vars`, or a command it does not build (it puts --project-dir after the command word)"))
     elif "dataproc" in kind:
         why = ("a Dataproc call on dataproc_resource: dataproc_job_asset (0.10.227) is not adopted while the decision to keep it is open, so Dataproc jobs stay steps"
                + ("; its arguments are Airflow templates rendered with the run context" if templated else ""))
     elif ty == "HiveOperator" and templated:
-        why = "HQL on the SQL resource: hive_query_asset (0.10.227) has no template_vars, and this HQL holds Airflow templates (" + ", ".join(f"`{x}`" for x in names[:4]) + ") rendered in the step"
+        why = "HQL on the SQL resource: hive_query_asset's template_vars (0.10.228) cannot carry it: " + tmpl
     elif kind in ("sql_url", "sql"):
         why = (("SQL on the registry SQL resource: sql_asset's template_vars (0.10.227) cannot carry it: " + tmpl) if templated else
                f"{ty}: sql_asset routes only the generic SQL operators (this one runs on sql_url_resource; Hive, Teradata and sensors keep their own plans)" if ty != "SqlQuery" else
                "SQL on the registry SQL resource: the plan has a form sql_asset does not take (a sensor, or templated parameters)")
     elif ty == "SparkSubmitOperator" and templated:
-        why = "spark-submit on spark_submit_resource: spark_submit_asset (0.10.227) has no template_vars, and this task's arguments hold Airflow templates (" + ", ".join(f"`{x}`" for x in names[:4]) + ") rendered in the step"
+        why = ("spark-submit on spark_submit_resource: spark_submit_asset's template_vars (0.10.228) renders application, application_args, conf, env and name only, and cannot carry it: " + tmpl
+               + "; or a template is in another argument")
     elif ty == "EmailOperator" and templated:
         why = "an email on smtp_resource: email_send_asset's template_vars (0.10.227) cannot carry it: " + tmpl
     else:
@@ -2633,12 +2635,25 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
     if dbt_plan is not None:                                       # `dbt <command>` in a BashOperator: dbt_command_asset (templates PR #150)
         call, _ = RM.dbt_shell_call(t)
         env = tf.get("env")
+        if call is not None and isinstance(call.vars, str):         # `--vars '{"day": "{{ ds }}"}'`: a JSON object is the mapping dbt_command_asset takes (dbt passes it on as JSON)
+            try:
+                parsed_ = json.loads(call.vars)
+            except ValueError:
+                parsed_ = None
+            if isinstance(parsed_, dict):
+                call = type(call)(**{**call.__dict__, "vars": parsed_})
         if call is None or call.command not in DBT_ASSET_COMMANDS or call.cwd or not (call.vars is None or isinstance(call.vars, dict)) \
-                or TV.has_template([call.select, call.exclude, call.target, call.vars, call.extra_args, env, call.project_dir, call.profiles_dir]):
+                or TV.has_template([call.target, call.project_dir, call.profiles_dir]):
             return None
-        attrs = {"command": call.command, "project_dir": call.project_dir, "profiles_dir": call.profiles_dir, "target": call.target, "select": call.select, "exclude": call.exclude,
-                 "vars": call.vars or None, "full_refresh": True if call.full_refresh else None, "extra_args": list(call.extra_args) or None,
-                 "env": {str(k): str(v) for k, v in env.items()} if env else None, "timeout_seconds": timeout}
+        vals = [call.select, call.exclude, call.vars or None, list(call.extra_args) or None, {str(k): str(v) for k, v in env.items()} if env else None]
+        templated = TV.has_template(vals)                          # 0.10.228 (templates PR #157): template_vars renders select / exclude / vars / extra_args / env
+        if templated:
+            vals = tvf(tid, vals)
+            if vals is None:
+                return None
+        attrs = {"command": call.command, "project_dir": call.project_dir, "profiles_dir": call.profiles_dir, "target": call.target, "select": vals[0], "exclude": vals[1],
+                 "vars": vals[2], "full_refresh": True if call.full_refresh else None, "extra_args": vals[3], "env": vals[4], "timeout_seconds": timeout,
+                 "template_vars": True if templated else None, **(dsp["attrs"] if dsp is not None else {})}
         return ("DbtCommandAssetComponent", attrs, None, [],
                 [f"registry component dbt_command_asset runs `dbt {call.command}` with --project-dir {call.project_dir} as one asset (`dbt` must be on PATH in the code location, with the adapter of your warehouse); "
                  "a non-zero exit fails the asset as it failed the shell task, and run_results.json is summarised into the asset's metadata",
@@ -2677,23 +2692,20 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
             return None
         text = [a.get("subject"), html]
         templated = TV.has_template(text)
-        if templated and dsp is not None:                          # no partition fields: the step keeps the DAG's daily partition
-            return None
         if templated:
             text = tvf(tid, text)
             if text is None:
                 return None
         e = P.envname(a.get("conn_id") or "smtp_default")
         attrs = {"provider": "smtp", "resource_key": plan.resource_key, "to": to, "cc": cc or None, "bcc": bcc or None, "subject": text[0], "body": " ", "html_body": text[1],
-                 "from_addr": a.get("from_email") or "{{ env." + e + "_FROM }}", "attachment_paths": list(a.get("files") or []) or None, "template_vars": True if templated else None}
+                 "from_addr": a.get("from_email") or "{{ env." + e + "_FROM }}", "attachment_paths": list(a.get("files") or []) or None, "template_vars": True if templated else None,
+                 **(dsp["attrs"] if dsp is not None else {})}           # 0.10.228 (templates PR #157): partition fields, so in a ds-partitioned DAG `{ds}` is the partition's day
         return ("EmailSendAssetComponent", attrs, (plan.resource_key, plan.resource_type, plan.attrs, list(plan.conn_env)), list(plan.requirements),
                 [f"registry resource smtp_resource: {c}" for c in plan.caveats] + ["registry component email_send_asset sends through that smtp_resource" + ("" if a.get("from_email") else f"; the sender is `{e}_FROM`, read when the YAML loads")
                                                                                    + "; it was run against a local SMTP stand-in, not your mail server",
                                                                                    "email_send_asset requires a plain-text `body` (it fails on an empty one), and Airflow's EmailOperator sends html_content only: the converter sets `body: \" \"`, so the "
                                                                                    "message carries a blank text/plain part beside the HTML, as the registry resource route did (`body=''`)"])
     if plan.resource_type == "SparkSubmitResourceComponent" and ty == "SparkSubmitOperator":   # spark_submit_asset (templates PR #150); it has no template_vars
-        if TV.has_template(a) or TV.has_template(tf):
-            return None
         if a.get("proxy_user") and (a.get("principal") or a.get("keytab")):    # the component refuses this pair when it loads (spark-submit rejects it); the step passes them as Airflow did
             return None
         e = P.envname(a.get("conn_id") or "spark_default")
@@ -2707,16 +2719,32 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
                  "application_args": [str(x) for x in a["application_args"]] if a.get("application_args") else None,
                  "env": {str(k): str(v) for k, v in a["env_vars"].items()} if a.get("env_vars") else None,
                  "spark_submit_binary": a.get("spark_binary") or None, "timeout_seconds": timeout}
+        tv_keys = ("application", "application_args", "conf", "env", "name")    # 0.10.228 (templates PR #157): the fields spark_submit_asset's template_vars renders
+        if TV.has_template({k: v for k, v in attrs.items() if k not in tv_keys}):
+            return None
+        templated = TV.has_template([attrs[k] for k in tv_keys])
+        if templated:
+            done = tvf(tid, {k: attrs[k] for k in tv_keys})
+            if done is None:
+                return None
+            attrs.update(done)
+        attrs.update(template_vars=True if templated else None, **(dsp["attrs"] if dsp is not None else {}))
         return ("SparkSubmitAssetComponent", attrs, None, [],
                 [f"registry component spark_submit_asset runs spark-submit with the master from `{e}_MASTER` (it fails when that variable is unset; Airflow took the master from the connection) "
                  "and decides by the exit code (no polling of a cluster driver)",
                  "registry component spark_submit_asset was run against a fake spark-submit (the command line it builds was checked), not a cluster: check it against yours"])
     if plan.resource_type == "SQLUrlResourceComponent" and ty == "HiveOperator":           # hive_query_asset (templates PR #150): HiveServer2; it has no template_vars
         hql = (t.get("template_files") or {}).get("hql") or a.get("hql")
-        if not isinstance(hql, str) or TV.has_template(hql) or a.get("schema") not in (None, "", "default") and not isinstance(a.get("schema"), str):
+        if not isinstance(hql, str) or TV.has_template(a.get("schema")) or a.get("schema") not in (None, "", "default") and not isinstance(a.get("schema"), str):
             return None
+        templated = TV.has_template(hql)                           # 0.10.228 (templates PR #157): hive_query_asset's template_vars renders the HQL before Hive's own ${...}
+        if templated:
+            hql = tvf(tid, hql)
+            if hql is None:
+                return None
         e = P.envname(a.get("hive_cli_conn_id") or "hive_cli_default")
-        attrs = {"host": "{{ env." + e + "_HOST }}", "database": a.get("schema") or "default", "hql": hql, "timeout_seconds": timeout}
+        attrs = {"host": "{{ env." + e + "_HOST }}", "database": a.get("schema") or "default", "hql": hql, "timeout_seconds": timeout, "template_vars": True if templated else None,
+                 **(dsp["attrs"] if dsp is not None else {})}
         return ("HiveQueryAssetComponent", attrs, None, ["pyhive[hive_pure_sasl]"],
                 [f"registry component hive_query_asset runs the HQL on HiveServer2 at `{e}_HOST` (read when the YAML loads; port 10000, auth NONE: set `port`, `auth`, `username` and "
                  "`password_env_var` in the component for a secured server), one statement at a time; HiveOperator ran the Hive CLI on the worker, so hive-site.xml defaults and CLI queue settings are not applied",
@@ -3092,9 +3120,6 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
                 return refuse(f"{tid}: the {ty} arguments could not be converted", {tid})
             stmt = stmt[len("return "):] if stmt.startswith("return ") else stmt
             py_tasks[tid] = step_reason(t, kind_, dbt_plan is not None, templated_)
-            if dsp is not None and templated_ and ty == "EmailOperator":
-                py_tasks[tid] = ("an email on smtp_resource: email_send_asset (0.10.227) has no partition fields, and this DAG is ds-partitioned: the step keeps the daily partition, so its "
-                                 "`{{ ds }}` is the partition's day (Airflow's ds) whatever the other assets are")
             if t.get("_dp_fold"):
                 folded = dp_fold_body(t, stmt, ex_)
                 if folded is None:
@@ -3116,7 +3141,7 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
             tgt = a.get("trigger_dag_id")
             extra_ = sorted(k for k in a if k not in ("trigger_dag_id", "wait_for_completion", "poke_interval", "conf", "task_id") and a.get(k) not in (None, False, [], {}))
             conf_ = a.get("conf")
-            conf_tv = tv(tid, conf_) if dsp is None and isinstance(conf_, dict) and not _plain(conf_) and not ({"xcom_from", "repr", "seconds", "datetime", "object_storage_path", "group_arg"} & set(conf_)) else None
+            conf_tv = tv(tid, conf_) if isinstance(conf_, dict) and not _plain(conf_) and not ({"xcom_from", "repr", "seconds", "datetime", "object_storage_path", "group_arg"} & set(conf_)) else None
             if conf_tv is not None:                                 # 0.10.227 template_vars: the conf's `{{ ds }}` written `{ds}`, rendered into the run tags when the step runs
                 conf_ = conf_tv
             why_ = (f"the target {tgt!r} is not a DAG of this conversion" if not isinstance(tgt, str) or not _plain(tgt) or tgt not in ALL_DAG_IDS else
@@ -3129,7 +3154,8 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
                 return refuse(f"{tid}: TriggerDagRunOperator as trigger_job_asset: {why_}", {tid})
             attrs.pop("asset_name")
             attrs.update(asset_key=aname[tid], definitions_module=f"{pkg}.definitions:defs", job_name=safe(tgt), wait=bool(a.get("wait_for_completion")),
-                         tags={"airflow/conf": json.dumps(conf_)} if conf_ else None, template_vars=True if conf_tv is not None else None)
+                         tags={"airflow/conf": json.dumps(conf_)} if conf_ else None, template_vars=True if conf_tv is not None else None,
+                         **(dsp["attrs"] if dsp is not None else {}))     # 0.10.228 (templates PR #157): partition fields, so the conf's `{ds}` is the partition's day
             doc("TriggerJobAssetComponent", attrs, t)
             step_caveats.append({"task": tid, "kind": "degraded", "reason": f"registry component trigger_job_asset starts the job `{safe(tgt)}` of the converted DAG `{tgt}` from `{pkg}.definitions:defs` (the step loads the code location's definitions)"
                                  + ("; it waits for that run and fails if it fails, as wait_for_completion=True" if a.get("wait_for_completion") else "; it creates the run and returns, as wait_for_completion=False")
@@ -8828,7 +8854,7 @@ def main(argv: list[str] | None = None) -> int:
                          "and <dag>_steps.py for the tasks that do not (a DAG with no component form at all is defs/<dag>/<dag>.py); the report says per task which it is and why. "
                          "python: generated Python only, one defs/<dag>.py per DAG (also AIRFLOW_MIGRATION_OUTPUT=python)")
     ap.add_argument("--scaffold", action="store_true",
-                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.227, dagster-dg-cli), "
+                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.228, dagster-dg-cli), "
                          "<package>/__init__.py, <package>/definitions.py (load_from_defs_folder) and tests/__init__.py, in the shape `create-dagster project` writes; existing files are never overwritten. "
                          "Use with --out-dir <project>/src/<package>/defs")
     ap.add_argument("--dbt-dir", default="dbt", help="where the dbt projects of converted Cosmos DAGs are expected, relative to the package (default dbt): the converter "

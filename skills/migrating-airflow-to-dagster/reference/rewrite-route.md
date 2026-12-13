@@ -130,3 +130,13 @@ Gaps that remain: the spec extractor does not record that a task group is mapped
   - `definitions_load` failed on the stale 0.10.227 snapshot. It now falls back to `--no-check-yaml` when the only errors are those fields.
   - The prompt's list of stale fields missed `sql_asset`'s `partition_*` and `task_chain_asset`'s `template_vars`.
   - Component `owners` must be an email or `team:<name>`.
+
+## Registry 0.10.228 in the rewrite route (templates main, unreleased)
+
+The template rule now tells the worker what 0.10.228 adds, and to check `dagster-component schema <id>` first, because the installed release may be 0.10.227:
+- `template_vars` on `spark_submit_asset`, `hive_query_asset` and `dbt_command_asset`.
+- `{logical_date}`, and `{name:FORMAT}` for Airflow's `.strftime(...)`.
+- The partition fields on `email_send_asset`, `dbt_command_asset`, `trigger_job_asset`, `spark_submit_asset` and `hive_query_asset`.
+- `teradata_resource.session()` (the resource table's Teradata row).
+
+The `no_airflow_or_jinja` gate accepts a `{name:FORMAT}` token when `template_vars: true` is in the same component. No worker run on these yet.

@@ -34,7 +34,7 @@ def rkey(conn: str) -> str:
     k = re.sub(r"\W", "_", str(conn))
     return f"_{k}" if k[:1].isdigit() or not k else k
 
-VERIFIED_IN = "0.10.227"
+VERIFIED_IN = "0.10.228"
 DCC_REQUIREMENT = f"dagster-community-components>={VERIFIED_IN}"
 ANNOUNCED_NOT_VERIFIED: list[str] = []
 
@@ -618,12 +618,13 @@ def _teradata_program(prog: dict[str, Any], conn: str, remote: list[str], text: 
     by the runtime's bteq_run (the loop of bteq.run_program). The connection is `<CONN>_HOST` / `<CONN>_USER` / `<CONN>_PASSWORD`, names only."""
     e = P.envname(conn)
     key = f"{rkey(conn)}__teradata"
-    body = (f"_rc = bteq_run({_res(key)}.execute, {prog['ops']!r}, {prog['severity0']!r}, context.log)\n"
+    body = (f"with {_res(key)}.session() as _td:\n    _rc = bteq_run(_td.execute, {prog['ops']!r}, {prog['severity0']!r}, context.log)\n"
             "if _rc:\n    raise Exception(f'BTEQ script ended with return code {_rc} (BteqOperator fails on a non-zero return code)')")
     cav = ["the BTEQ script runs on teradata_resource (0.10.227): each statement through `execute`, which returns BTEQ's (ERRORCODE, ACTIVITYCOUNT), so `.IF ERRORCODE` / `.IF ACTIVITYCOUNT` with "
            "`.GOTO` / `.QUIT` take the same branches as in BTEQ; the step fails on a non-zero return code: an explicit `.QUIT n`, else 8 when a statement failed with a code not set to "
            "`.SET ERRORLEVEL ... SEVERITY 0` (BTEQ's own severity numbers are not reproduced)",
-           "each statement opens its own Teradata session (teradata_resource.execute); scripts that need one session (volatile tables, BT/ET, SET SESSION, DATABASE) keep the script attached",
+           "the whole script runs on one Teradata session (teradata_resource.session(), 0.10.228), as BTEQ runs it" + ("; the script relies on that (volatile tables, BT/ET, SET SESSION, DATABASE or a query band)" if prog.get("session") else "")
+           + "; the session is opened with autocommit on, BTEQ's default (in Teradata mode BT / ET still group statements into one transaction)",
            f"teradata_resource is configured with `{e}_HOST`, `{e}_USER` and `password_env_var: {e}_PASSWORD` (names only; a password in the script's `.LOGON` is never copied)"]
     if remote:
         cav.append(f"{', '.join(remote)} made BTEQ run on a remote host; the converted step connects from the Dagster code location instead")
