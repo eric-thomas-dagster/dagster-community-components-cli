@@ -1945,7 +1945,28 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 asset_args.append("check_specs=[" + ", ".join(
                     f"dg.AssetCheckSpec({c!r}, asset={nm!r}, description={('Copy activity ' + a + ': warns when it ran and moved no rows (or no files)')!r})"
                     for c, a in copy_checks.items()) + "]")
-            ret = f"    return dg.MaterializeResult(metadata=adf_run_metadata(ctx)" + (f", check_results=adf_copy_checks(ctx, {nm!r}, {copy_checks!r})" if copy_checks else "") + ")\n"
+            act_checks = {}
+            for a in dsets._walk(u["acts"]):
+                if a.inactive:
+                    continue
+                if a.type == "ExecuteDataFlow":
+                    d_ = factory.data_flow_defs.get(((a.props if isinstance(a.props, dict) else {}).get("dataflow") or {}).get("referenceName")) or {}
+                    from . import dflow as _dflow
+                    ids = _dflow.assert_ids(d_.get("script") or "\n".join(d_.get("scriptLines") or []))
+                    if ids:
+                        act_checks.setdefault(f"dataflow_{slug(a.name)}_asserts", ("assert", a.name, [f"{n}: {i}" for n, xs in ids.items() for i in xs]))
+                elif a.type == "Validation":
+                    act_checks.setdefault(f"validation_{slug(a.name)}_found", ("validation", a.name, []))
+            if act_checks:
+                desc = {"assert": "Data flow {a}: every row met the Assert expectations (a failing row fails the run, as in ADF)",
+                        "validation": "Validation {a}: what it waited for was there (it fails the run when it times out, as in ADF)"}
+                spec = ", ".join(f"dg.AssetCheckSpec({c!r}, asset={nm!r}, description={desc[k].format(a=a)!r})" for c, (k, a, _) in act_checks.items())
+                if copy_checks:
+                    asset_args[-1] = asset_args[-1][:-1] + ", " + spec + "]"
+                else:
+                    asset_args.append("check_specs=[" + spec + "]")
+            results = ([f"adf_copy_checks(ctx, {nm!r}, {copy_checks!r})"] if copy_checks else []) + ([f"adf_activity_checks(ctx, {nm!r}, {act_checks!r})"] if act_checks else [])
+            ret = f"    return dg.MaterializeResult(metadata=adf_run_metadata(ctx)" + (f", check_results={' + '.join(results)}" if results else "") + ")\n"
             code.append(
                 f"@dg.asset({', '.join(asset_args)})\n"
                 f"def {nm}(context: dg.AssetExecutionContext, config: {cls}) -> dg.MaterializeResult:\n"
@@ -2383,7 +2404,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                                adf_copy_convert, adf_copy_frames_to_sql, adf_copy_sql_to_parquet, adf_copy_sql_to_sql, adf_copy_to_dynamics, adf_databricks, adf_dataflow, adf_delete, adf_fabric_run, df_param, adf_fail, adf_filter, adf_foreach, adf_function, adf_get_metadata,
                                adf_lookup_file, adf_mail, adf_script, adf_sql, adf_until, adf_validate, adf_wait, adf_web, fx, run_activities, schedule_trigger, window_trigger,
                                AdfSqlConnection, AdfStorageConnection, adf_copy_checks, adf_resource, adf_run_metadata, adf_table_check, adf_written_metadata,
-                               adf_window_deps, adf_wrote, use_connections)
+                               adf_activity_checks, adf_window_deps, adf_wrote, use_connections)
 
         ''')
     if factory.global_parameters:

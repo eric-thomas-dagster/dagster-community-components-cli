@@ -178,3 +178,45 @@ def test_a_window_dependency_that_is_not_whole_windows_is_reported(tmp_path):
     result, _ = _two_pipelines(tmp_path, {"dependsOn": [{"type": "SelfDependencyTumblingWindowTriggerReference", "offset": "-00:30:00"}]})
     assert "is not enforced" in " ".join(next(i for i in result.items if i.source == "T").notes)
     assert "AssetDep" not in result.code
+
+
+# ---- data flow Assert and Validation as asset checks ----------------------------------------------------------------------------------------------------
+
+ASSERTING = """parameters{ minimum as integer (0), label as string ('') }
+source(output(id as integer, region as string), allowSchemaDrift: true) ~> sales
+sales assert(expectTrue(id > 0, false, 'positive'), expectUnique(id, false, 'unique')) ~> chk
+chk sink(allowSchemaDrift: true, insertable: true, truncate: true) ~> toTable"""
+
+
+def test_a_data_flow_with_asserts_gets_a_check_that_records_the_rows_checked(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, text
+    import adf_to_dagster.runtime as rt
+    from test_dataflow_script import _factory as flow_factory
+    result = flow_factory(tmp_path, ASSERTING)
+    assert "dg.AssetCheckSpec('dataflow_run_asserts', asset='p'" in result.code
+    assert "adf_activity_checks(ctx, 'p', {'dataflow_run_asserts': ('assert', 'Run', ['chk: positive', 'chk: unique'])})" in result.code
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "sales.csv").write_text("id,region\n1,east\n2,west\n3,east\n")
+    db = tmp_path / "t.db"
+    with create_engine(f"sqlite:///{db}").begin() as c:
+        c.execute(text("create table totals (id integer, region text)"))
+    monkeypatch.setenv("ADF_CONN_DB", f"sqlite:///{db}")
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    spec_in = {"kind": "file", "url": str(tmp_path / "in"), "env": "", "fmt": "DelimitedText", "opts": {"header": True, "delimiter": ",", "quote": '"', "null_value": ""}, "file": "sales.csv"}
+    ctx = _ctx()
+    run_activities(ctx, None, [("Run", [], lambda c, i: rt.adf_dataflow(c, "Run", "Flow", ASSERTING, {"sales": spec_in}, {"toTable": {"kind": "sql", "env": "ADF_CONN_DB", "table": "totals"}}), {})])
+    [res] = rt.adf_activity_checks(ctx, "p", {"dataflow_run_asserts": ("assert", "Run", ["chk: positive", "chk: unique"])})
+    assert res.passed and res.metadata["rows_checked"].value == {"chk": 3} and res.metadata["expectations"].value == ["chk: positive", "chk: unique"]
+    (tmp_path / "in" / "sales.csv").write_text("id,region\n1,east\n1,west\n")
+    with pytest.raises(Exception, match="unique failed on row 2"):                 # a failing row still fails the run, as in ADF
+        run_activities(_ctx(), None, [("Run", [], lambda c, i: rt.adf_dataflow(c, "Run", "Flow", ASSERTING, {"sales": spec_in}, {"toTable": {"kind": "sql", "env": "ADF_CONN_DB", "table": "totals"}}), {})])
+
+
+def test_a_validation_activity_gets_a_check_that_records_how_long_it_waited(tmp_path):
+    import adf_to_dagster.runtime as rt
+    ctx = _ctx()
+    ctx.statuses["Wait"], ctx.seconds["Wait"] = "Succeeded", 12.5
+    [res] = rt.adf_activity_checks(ctx, "p", {"validation_wait_found": ("validation", "Wait", [])})
+    assert res.passed and res.metadata["seconds_waited"].value == 12.5
+    [skipped] = rt.adf_activity_checks(_ctx(), "p", {"validation_wait_found": ("validation", "Wait", [])})
+    assert skipped.passed and "did not run" in skipped.metadata["note"].value

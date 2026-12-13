@@ -854,6 +854,25 @@ def _bool_opt(n: Node, key: str) -> bool:
     return n.opts.get(key, "false").strip().lower() == "true"
 
 
+def assert_ids(script: str) -> dict[str, list[str]]:
+    """The Assert transformations of a data flow script and the assert ids of their expectations, or {} when the script cannot be read."""
+    try:
+        _, nodes = parse_script(script)
+    except Exception:                                   # noqa: BLE001 - the converter reports an unreadable flow elsewhere
+        return {}
+    out = {}
+    for n in nodes:
+        if n.kind == "assert":
+            ids = []
+            for p in n.pos:
+                m = re.match(r"^(?:expectTrue|expectUnique|expectExists)\((.*)\)$", p.strip(), re.S)
+                args = _split_top(m.group(1)) if m else []
+                if len(args) >= 3:
+                    ids.append(args[2].strip().strip("'"))
+            out[n.name] = ids
+    return out
+
+
 def check_flow(nodes: list[Node]) -> list[str]:
     """Reasons this flow cannot be translated (empty when it can). Nothing is guessed: any transformation or option outside the supported set is a reason."""
     why: list[str] = []
@@ -1261,9 +1280,9 @@ def _sort_key(v, desc: bool, nulls_first: bool, ci: bool):
     return (1, v)
 
 
-def run_flow(script: str, io, params: dict | None = None) -> dict[str, int]:
+def run_flow(script: str, io, params: dict | None = None, stats: dict | None = None) -> dict[str, int]:
     """Run a data flow script. `io.read(source_name, schema)` returns a list of dicts and `io.write(sink_name, rows, opts)` stores one; the result is the rows each
-    sink wrote. Parameters not passed take their declared default."""
+    sink wrote. Parameters not passed take their declared default. `stats`, when given, gets the rows each Assert transformation checked."""
     declared, nodes = parse_script(script)
     why = check_flow(nodes)
     if why:
@@ -1301,6 +1320,8 @@ def run_flow(script: str, io, params: dict | None = None) -> dict[str, int]:
                     streams[f"{n.name}@{out}"] = rows_out
             else:
                 streams[n.name] = _apply(n, plan, ins, P)
+                if n.kind == "assert" and stats is not None:
+                    stats[n.name] = len(ins[0])
         if not progressed:
             raise Unsupported("the data flow has a cycle or an unknown input stream")
     return written

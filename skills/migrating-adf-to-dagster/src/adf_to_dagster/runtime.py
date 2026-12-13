@@ -996,6 +996,26 @@ def adf_copy_checks(ctx: "Ctx", asset_key: str, checks: dict) -> list:
     return out
 
 
+def adf_activity_checks(ctx: "Ctx", asset_key: str, checks: dict) -> list:
+    """The pipeline asset's checks for data flow Asserts and Validation activities (check name -> (kind, activity, expectations)). Both fail the run when they
+    fail, as in ADF, so a check that reports at all has passed: it records what was checked (the rows each Assert checked, how long a Validation waited)."""
+    import dagster as dg
+    out = []
+    for check, (kind, act, expect) in checks.items():
+        status = ctx.statuses.get(act) if ctx is not None else None
+        o = ctx.outputs.get(act) if ctx is not None else None
+        md: dict = {"activity": act, "status": status or "not run"}
+        if status != "Succeeded":
+            md["note"] = "nothing to check: the activity did not run"
+        elif kind == "assert":
+            rows = (o.get("asserts") or {}) if isinstance(o, dict) else {}
+            md.update({"expectations": dg.MetadataValue.json(expect), "rows_checked": dg.MetadataValue.json(rows)})
+        else:
+            md["seconds_waited"] = ctx.seconds.get(act, 0.0)
+        out.append(dg.AssetCheckResult(asset_key=asset_key, check_name=check, passed=True, metadata=md))
+    return out
+
+
 def adf_window_deps(context, deps: list) -> None:
     """A tumbling window trigger's dependsOn: before a window runs, the windows it depends on (asset, first and last offset in windows, window seconds, the
     asset's first partition key) must have been materialized. ADF holds the run until they succeed; this fails it, naming the missing windows, so it can be run
@@ -2266,7 +2286,8 @@ def adf_dataflow(ctx: Ctx, name: str, flow: str, script: str, sources: dict, sin
             _write_frame(pd.DataFrame(rows), fs, posixpath.join(path, target), spec["fmt"], spec["opts"])
             return len(rows)
 
-    written = dflow.run_flow(script, IO(), {k: v for k, v in (params or {}).items()})
+    stats: dict = {}
+    written = dflow.run_flow(script, IO(), {k: v for k, v in (params or {}).items()}, stats)
     for k, v in written.items():
         ctx.log(f"[{ctx.pipeline}] {name}: sink {k} wrote {v} row(s)")
-    return Out({"runStatus": {"status": "Succeeded", "metrics": {k: {"rowsWritten": v} for k, v in written.items()}}})
+    return Out({"runStatus": {"status": "Succeeded", "metrics": {k: {"rowsWritten": v} for k, v in written.items()}}, **({"asserts": stats} if stats else {})})
