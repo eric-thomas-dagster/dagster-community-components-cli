@@ -16,6 +16,7 @@ class Activity:
     linked_service: str = ""                       # activity-level linkedServiceName reference
     inputs: list[dict] = field(default_factory=list)
     outputs: list[dict] = field(default_factory=list)
+    inactive: str = ""                             # "state": "Inactive" in ADF: not run, its status is this (onInactiveMarkAs: Succeeded, Failed, Skipped)
 
 
 @dataclass
@@ -78,6 +79,9 @@ _ACTIVITY_TYPES = {t.lower(): t for t in (
     "WebActivity", "WebHook")}
 
 
+_INACTIVE_MARKS = {"succeeded": "Succeeded", "failed": "Failed", "skipped": "Skipped"}
+
+
 def parse_activity(d: dict) -> Activity:
     deps = []
     for dep in d.get("dependsOn") or []:
@@ -90,6 +94,8 @@ def parse_activity(d: dict) -> Activity:
         linked_service=ls.get("referenceName", "") if isinstance(ls, dict) else "",
         inputs=[x for x in d.get("inputs") or [] if isinstance(x, dict)],
         outputs=[x for x in d.get("outputs") or [] if isinstance(x, dict)],
+        inactive=(_INACTIVE_MARKS.get(str(d.get("onInactiveMarkAs") or "Succeeded").lower(), "Succeeded")
+                  if str(d.get("state") or "").lower() == "inactive" else ""),
     )
 
 

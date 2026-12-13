@@ -1187,6 +1187,8 @@ def _rest(f: Factory, a: Activity) -> Comp:
 
 
 def candidate(a: Activity) -> bool:
+    if a.inactive:
+        return False                                                               # deactivated in ADF: run_activities skips it
     if a.type in ("ExecuteSSISPackage", "SynapseNotebook", "SparkJob", "TridentNotebook", "ExecuteDataFlow", "PBISemanticModelRefresh", "SqlServerStoredProcedure",
                   "Delete", "Validation", "Script", "HDInsightSpark"):
         return True
