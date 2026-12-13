@@ -37,6 +37,10 @@ class Pipeline:
     source: str = ""
     notes: list[str] = field(default_factory=list)
     schedule_hint: dict = field(default_factory=dict)
+    labels: list[str] = field(default_factory=list)              # metadata.labels: asset tags
+    creator: str = ""                                            # info.creator: an asset owner when it is an email address
+    should_retry: bool = False                                   # Retry Pipeline on Error (shouldRetry)
+    retry_attempts: int = -1                                     # retryAttempts (-1: retry forever)
 
     def stage(self, instance: str) -> Stage | None:
         return next((s for s in self.stages if s.instance == instance), None)

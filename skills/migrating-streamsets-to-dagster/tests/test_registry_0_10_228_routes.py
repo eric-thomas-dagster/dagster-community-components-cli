@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from streamsets_to_dagster import convert as cv
 
 from test_registry_0_10_227_routes import _Snow, _est, _raw, _stage, _with_op_header, _yaml
+from _gen import executable, pipeline_code, pipelines  # noqa: F401
 
 PFX = "ss_p228_"
 
@@ -32,7 +33,7 @@ def project(tmp_path):
 
 def _run(pkg):
     defs = importlib.import_module(f"{pkg}.definitions").defs()
-    return dg.materialize(list(defs.assets), raise_on_error=False)
+    return dg.materialize(executable(defs), resources=defs.resources, raise_on_error=False)
 
 
 def _ok(pkg):
@@ -89,7 +90,7 @@ def test_jdbc_producer_applies_each_records_operation_header(project, monkeypatc
             {"id": 4, "name": "di", "op": 4}]
     pkg = PFX + "jdbc_hdr"
     out = project(_est("JDBC CDC", _with_op_header({**_jdbc_dest("UPDATE"), "inputLanes": []}, rows)), pkg)
-    code = (out / "src" / pkg / "defs" / "streamsets.py").read_text(encoding="utf-8")
+    code = pipeline_code(out / "src" / pkg / "defs")
     assert "get('sdc.operation.type', '3')" in code                     # a record without the header gets the stage's default (UPDATE = 3)
     url = f"sqlite:///{tmp_path / 'hdr.db'}"
     _people(url)
@@ -240,7 +241,7 @@ def test_xml_flattener_before_a_registry_sink_runs_as_xml_parser(project, monkey
         "asset_name": f"ss_xml_flat_xmlflattener_01", "upstream_asset_key": "ss_xml_flat", "xml_column": "xml", "flatten_style": "xml_flattener",
         "flatten_record_delimiter": "item"}
     assert _yaml(out, pkg, "DataframeToTableComponent")["attributes"]["upstream_asset_key"] == "ss_xml_flat_xmlflattener_01"
-    code = (out / "src" / pkg / "defs" / "streamsets.py").read_text(encoding="utf-8")
+    code = pipeline_code(out / "src" / pkg / "defs")
     assert "rt.xml_flatten(" not in code and "rt.frame_sink(run, 'XMLFlattener_01', inputs=['l1'])" in code
     assert "ss_xml_flat_xmlflattener_01" in json.loads((out / "sink_components.json").read_text(encoding="utf-8"))   # not run in dry mode
     _pins(out)

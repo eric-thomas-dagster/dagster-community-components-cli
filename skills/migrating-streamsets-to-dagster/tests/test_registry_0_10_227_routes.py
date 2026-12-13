@@ -18,6 +18,7 @@ from streamsets_to_dagster.loader import parse_pipeline
 from streamsets_to_dagster.model import Estate
 
 from test_registry_pr135_routes import JDBC, _Dbx
+from _gen import executable, pipeline_code, pipelines  # noqa: F401
 
 PFX = "ss_p227_"
 
@@ -77,7 +78,7 @@ def _set_yaml(out, pkg, cls, **attrs):
 
 def _materialize(pkg, inst=None):
     defs = importlib.import_module(f"{pkg}.definitions").defs()
-    r = dg.materialize(list(defs.assets), instance=inst or dg.DagsterInstance.ephemeral(), raise_on_error=False)
+    r = dg.materialize(executable(defs), resources=defs.resources, instance=inst or dg.DagsterInstance.ephemeral(), raise_on_error=False)
     assert r.success, [str(e.event_specific_data)[:2000] for e in r.all_events if e.is_failure]
     return r
 
@@ -105,7 +106,7 @@ def test_delta_lake_cdc_runs_as_dataframe_to_databricks_with_the_op_code_column(
     a = _yaml(out, PFX + "dbx")["attributes"]
     assert {k: a[k] for k in ("mode", "upsert_key_columns", "operation_column", "strip_delete_column", "merge_schema")} == {
         "mode": "upsert", "upsert_key_columns": ["id"], "operation_column": "__sdc_operation_type", "strip_delete_column": True, "merge_schema": True}
-    code = (out / "src" / (PFX + "dbx") / "defs" / "streamsets.py").read_text(encoding="utf-8")
+    code = pipeline_code(out / "src" / (PFX + "dbx") / "defs")
     assert "cols={'__sdc_operation_type': lambda rec=None, f=None: rec.attrs.get('sdc.operation.type', '1')}" in code and "rt.delta_target(" not in code
     _pins(out)
     dbx = _Dbx({"main.sales.orders": ["id", "name"]})
@@ -278,7 +279,7 @@ def test_jdbc_query_consumer_reads_only_new_rows_on_the_second_run(project, monk
     out = project(_jdbc_consumer(out_dir), PFX + "jq")
     a = _yaml(out, PFX + "jq")["attributes"]
     assert (a["offset_column"], a["initial_offset"], a["database_url_env_var"]) == ("id", "0", "SDC_SQLALCHEMY_URL_JDBCQUERY_01")
-    assert "rt.frame_origin(" in (out / "src" / (PFX + "jq") / "defs" / "streamsets.py").read_text(encoding="utf-8")
+    assert "rt.frame_origin(" in pipeline_code(out / "src" / (PFX + "jq") / "defs")
     _pins(out)
     url = f"sqlite:///{tmp_path / 's.db'}"
     eng = sa.create_engine(url)

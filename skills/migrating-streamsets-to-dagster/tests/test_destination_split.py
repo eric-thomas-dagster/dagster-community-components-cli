@@ -12,6 +12,7 @@ import yaml
 from streamsets_to_dagster.convert import convert, write_project
 from streamsets_to_dagster.loader import parse_pipeline
 from streamsets_to_dagster.model import Estate
+from _gen import executable, pipeline_code, pipelines  # noqa: F401
 
 RAW = '{"id": 1, "name": "a"}\n{"id": 2}\n'
 
@@ -66,7 +67,7 @@ def test_http_destination_becomes_a_second_asset_that_posts_the_rows(project, mo
     keys = {k.to_user_string(): set(a.asset_deps[k] and [d.to_user_string() for d in a.asset_deps[k]]) for a in defs.assets for k in a.keys}
     sink = next(k for k in keys if k != "ss_split_demo")
     assert keys[sink] == {"ss_split_demo"}
-    r = dg.materialize(list(defs.assets), raise_on_error=False)
+    r = dg.materialize(executable(defs), resources=defs.resources, raise_on_error=False)
     assert r.success, [e for e in r.all_events if e.is_failure]
     assert got == [{"id": 1, "name": "a"}, {"id": 2, "name": None}]            # a key the record lacks is null, never NaN
     srv.shutdown()
@@ -76,7 +77,7 @@ def test_dynamic_or_unsupported_destinations_stay_in_the_record_graph(project):
     name, conf = HTTP
     for bad in ({"conf.resourceUrl": "http://x/${record:value('/u')}"}, {"conf.httpMethod": "GET"}, {"conf.client.authType": "OAUTH"}):
         out = project(_pipe(name, {**conf, "conf.resourceUrl": "http://x/in", **bad}), "ss_split_stay")
-        text = (out / "src" / "ss_split_stay" / "defs" / "streamsets.py").read_text()
+        text = pipeline_code(out / "src" / "ss_split_stay" / "defs")
         assert "rt.frame_sink" not in text
         assert not list((out / "src" / "ss_split_stay" / "defs").rglob("defs.yaml"))
         for m in [m for m in sys.modules if m.startswith("ss_split")]:

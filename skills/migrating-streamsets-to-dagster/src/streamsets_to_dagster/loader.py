@@ -87,7 +87,17 @@ def parse_pipeline(cfg: dict, source: str, product_hint: str = "") -> Pipeline:
         id=str(cfg.get("pipelineId") or title), title=title, description=cfg.get("description") or "", product=product,
         execution_mode=mode, constants=consts, secret_constants=secrets, stages=stages,
         error_stage=short("badRecordsHandling"), start_event_stage=short("startEventStage"), stop_event_stage=short("stopEventStage"),
-        source=source, notes=[])
+        source=source, notes=[],
+        labels=[str(x) for x in ((cfg.get("metadata") or {}).get("labels") or ((cfg.get("info") or {}).get("metadata") or {}).get("labels") or []) if x],
+        creator=str((cfg.get("info") or {}).get("creator") or ""),
+        should_retry=str(top.get("shouldRetry")).lower() == "true", retry_attempts=_int(top.get("retryAttempts"), -1))
+
+
+def _int(v, default: int) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
 
 
 def _walk(o, source: str, est: Estate) -> None:

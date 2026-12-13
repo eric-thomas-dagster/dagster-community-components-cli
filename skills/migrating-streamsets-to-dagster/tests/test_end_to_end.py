@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from streamsets_to_dagster.convert import convert, write_project
 from streamsets_to_dagster.loader import load
 from fake_s3 import FakeS3
+from _gen import executable, pipeline_code, pipelines  # noqa: F401
 
 
 @pytest.fixture
@@ -18,7 +19,7 @@ def project(tmp_path, fix):
     out = tmp_path / "proj"
     write_project(convert(est, "ss_e2e"), out, "ss_e2e")
     sys.path.insert(0, str(out / "src"))
-    yield importlib.import_module("ss_e2e.defs.streamsets")
+    yield pipelines("ss_e2e")
     sys.path.remove(str(out / "src"))
     for m in [m for m in sys.modules if m.startswith("ss_e2e")]:
         del sys.modules[m]
@@ -37,7 +38,7 @@ def test_disbursed_pipeline_moves_the_data_and_retires_older_rows(project, tmp_p
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCPRODUCER_01", url)
 
     inst = dg.DagsterInstance.ephemeral()
-    res = dg.materialize([project.ss_aws_marketplace_data_disbursed], instance=inst)
+    res = dg.materialize([project.ss_aws_marketplace_data_disbursed], resources=project.resources, instance=inst)
     assert res.success
     with eng.connect() as c:
         rows = c.execute(sa.text("SELECT line_item_number, amount, effective_date, current FROM aws_sales ORDER BY line_item_number")).fetchall()
@@ -46,7 +47,7 @@ def test_disbursed_pipeline_moves_the_data_and_retires_older_rows(project, tmp_p
     assert stats["records_in"]["JDBCProducer_01"] == 2
 
     # a second run starts after the last object read: nothing is inserted twice
-    res2 = dg.materialize([project.ss_aws_marketplace_data_disbursed], instance=inst)
+    res2 = dg.materialize([project.ss_aws_marketplace_data_disbursed], resources=project.resources, instance=inst)
     assert res2.success
     with eng.connect() as c:
         assert c.execute(sa.text("SELECT count(*) FROM aws_sales")).scalar() == 3
@@ -59,10 +60,10 @@ def test_a_pipeline_with_an_untranslated_stage_fails_loudly_before_reading(tmp_p
     write_project(convert(est, "ss_stub"), out, "ss_stub")
     sys.path.insert(0, str(out / "src"))
     try:
-        mod = importlib.import_module("ss_stub.defs.streamsets")
+        mod = pipelines("ss_stub")
         import sqlalchemy
         monkeypatch.setattr(sqlalchemy, "create_engine", lambda *a, **k: pytest.fail("must not read any data"))
-        res = dg.materialize([mod.ss_drift_synchronization_for_hive], raise_on_error=False)
+        res = dg.materialize([mod.ss_drift_synchronization_for_hive], resources=mod.resources, raise_on_error=False)
         assert not res.success
         err = [e for e in res.all_events if e.is_failure][0].event_specific_data.error
         while err.cause:

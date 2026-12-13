@@ -16,6 +16,7 @@ from streamsets_to_dagster.el import translate  # noqa: E402
 from streamsets_to_dagster.loader import load  # noqa: E402
 from streamsets_to_dagster.model import Stage  # noqa: E402
 from streamsets_to_dagster.runtime import Record, fx  # noqa: E402
+from _gen import executable, pipeline_code, pipelines  # noqa: F401
 
 CONSTS = {"TABLE_PREFIX": "aws_", "AWS_PREFIX": "mk/in"}
 
@@ -247,7 +248,7 @@ def test_dataframe_route_runs_an_expression_evaluator_with_a_header_attribute_an
     sys.path.insert(0, str(proj / "src"))
     try:
         defs = importlib.import_module("ss_wire_e2e.definitions").defs()
-        assert dg.materialize(list(defs.assets), raise_on_error=False).success
+        assert dg.materialize(executable(defs), resources=defs.resources, raise_on_error=False).success
     finally:
         sys.path.remove(str(proj / "src"))
         for m in [m for m in sys.modules if m.startswith("ss_wire_e2e")]:

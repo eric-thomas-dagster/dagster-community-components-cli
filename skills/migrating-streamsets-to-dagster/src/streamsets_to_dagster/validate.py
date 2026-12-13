@@ -113,6 +113,8 @@ class _DryIO(dg.IOManager):
 
 for spec in defs.resolve_all_asset_specs():
     key = spec.key
+    if not defs.resolve_asset_graph().get(key).is_executable:
+        continue                                          # a lineage asset (defs/streamsets_lineage.py): nothing to run
     if "/".join(key.path) in skip:
         out["/".join(key.path)] = {"ok": True, "error": "", "cls": "", "skipped": "registry component that sends data: not run in dry mode"}
         continue
@@ -121,7 +123,7 @@ for spec in defs.resolve_all_asset_specs():
         continue
     if "/".join(key.path) in readers.values():
         src = next(dg.AssetKey(k.split("/")) for k, v in readers.items() if v == "/".join(key.path))
-        r = dg.materialize([defs.get_assets_def(key), defs.get_assets_def(src)], selection=[key], resources={"io_manager": _DryIO()}, raise_on_error=False)
+        r = dg.materialize([defs.get_assets_def(key), defs.get_assets_def(src)], selection=[key], resources={**(defs.resources or {}), "io_manager": _DryIO()}, raise_on_error=False)
         err = ""
         if not r.success:
             ev = next((e for e in r.all_events if e.is_failure and getattr(e.event_specific_data, "error", None)), None)
