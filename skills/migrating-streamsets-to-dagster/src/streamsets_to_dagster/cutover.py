@@ -134,11 +134,11 @@ def write_all(manifest: dict, out_dir: Path, env_path: Path | None = None) -> li
     titles = sorted(set(u["source"] for u in manifest["units"] if u["kind"] == "pipeline"))
     for t in titles:
         p = out_dir / f"cutover-{slug(t)}.md"
-        p.write_text(checklist(t, manifest))
+        p.write_text(checklist(t, manifest), encoding="utf-8")
         written.append(p)
     idx = out_dir / "cutover-index.md"
     idx.write_text("# Cutover index\n\nOne checklist per pipeline; do them one at a time.\n\n" + "\n".join(f"- [{t}](cutover-{slug(t)}.md)" for t in titles)
-                   + "\n\n## Connection to resource table\n\n" + connections_table(manifest))
+                   + "\n\n## Connection to resource table\n\n" + connections_table(manifest), encoding="utf-8")
     env = env_path or out_dir.parent / ".env.example"
-    env.write_text(env_example(manifest))
+    env.write_text(env_example(manifest), encoding="utf-8")
     return written + [idx, env]

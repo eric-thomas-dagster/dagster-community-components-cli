@@ -114,5 +114,5 @@ def fetch_dbt_jobs(account_id: str, token: str, out_file: Path, host: str = "clo
         offset += len(page)
         if not page or (total is not None and offset >= total) or (total is None and len(page) < 100):
             break
-    out_file.write_text(json.dumps(jobs, indent=2) + "\n")
+    out_file.write_text(json.dumps(jobs, indent=2) + "\n", encoding="utf-8")
     return len(jobs)

@@ -42,7 +42,7 @@ def convert_cmd(export_dir: str, out_dir: str | None, pkg: str, overrides: tuple
         title, _, inst = target.rpartition("/")
         if not (title and inst and path):
             raise click.ClickException(f"--override expects 'PIPELINE/STAGE=file.py', got {spec!r}")
-        ov[(title, inst)] = Path(path).read_text()
+        ov[(title, inst)] = Path(path).read_text(encoding="utf-8-sig")
     try:
         result = convert(_load(export_dir), pkg=pkg, overrides=ov, engine_action=engine_action, dataframe_route=dataframe_route)
     except ValueError as e:
@@ -201,7 +201,7 @@ def snapshot_check(export_dir: str, snap_file: str) -> None:
 @click.option("--out", "out_file", default="MIGRATION.md")
 def report_cmd(manifest_file: str, out_file: str) -> None:
     """Regenerate MIGRATION.md (dispositions and the Needs-your-input list) from the manifest."""
-    Path(out_file).write_text(mf.render_report(mf.load(Path(manifest_file))))
+    Path(out_file).write_text(mf.render_report(mf.load(Path(manifest_file))), encoding="utf-8")
     click.echo(f"wrote {out_file}")
 
 

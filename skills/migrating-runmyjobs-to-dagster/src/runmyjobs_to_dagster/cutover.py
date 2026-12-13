@@ -39,7 +39,7 @@ def env_names(project: str | Path, model: Model | None = None) -> list[str]:
         if p.is_file() and p.suffix in (".yaml", ".yml", ".py") and ".venv" not in p.parts and "__pycache__" not in p.parts:
             if p.name == "runtime.py":
                 continue                                    # a fixed helper library: it names every variable it could read, used or not
-            text = p.read_text(errors="ignore")
+            text = p.read_text(errors="ignore", encoding="utf-8-sig")
             for rx in _ENV_PATTERNS:
                 found.update(rx.findall(text))
             for call, vars_ in _HELPER_ENV.items():          # a generated step that calls a helper reads that helper's variables

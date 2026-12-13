@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-text = Path(sys.argv[1] if len(sys.argv) > 1 else "tests/data/adf-expression-functions.md").read_text()
+text = Path(sys.argv[1] if len(sys.argv) > 1 else "tests/data/adf-expression-functions.md").read_text(encoding="utf-8-sig")
 pairs = []
 for m in re.finditer(r"```\n(?P<expr>[^`\n]+)\n```\s*\n\s*(?:And returns this result:|Returns this result:|And returns:)\s*`(?P<res>[^`]+)`", text):
     pairs.append({"expr": m.group("expr").strip(), "result": m.group("res").strip()})

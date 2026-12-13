@@ -71,7 +71,7 @@ if __name__ == "__main__":
     out.mkdir(parents=True, exist_ok=True)
     py = sys.argv[sys.argv.index("--python") + 1] if "--python" in sys.argv else sys.executable
     rows = main(out, str(Path(py).absolute()))
-    (out / "converter_gates.json").write_text(json.dumps(rows, indent=1))
+    (out / "converter_gates.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
     print("| model | unit | kind | calls | converter disposition | assets | stubbed | degraded | load | structure |")
     print("|---|---|---|---|---|---|---|---|---|---|")
     for r in rows:

@@ -88,7 +88,7 @@ def _process(jd: dict) -> ProcessDef:
 def _objects(path: Path):
     files = sorted(path.glob("*.json")) if path.is_dir() else [path]
     for f in files:
-        data = json.loads(f.read_text())
+        data = json.loads(f.read_text(encoding="utf-8-sig"))
         if isinstance(data, dict) and isinstance(data.get("results"), list):
             yield f.stem.split("__")[0], data["results"]
         else:

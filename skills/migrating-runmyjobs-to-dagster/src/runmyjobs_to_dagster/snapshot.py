@@ -32,7 +32,7 @@ def measure(fixture_dir: Path) -> dict[str, dict]:
 
 def save(fixture_dir: Path, path: Path) -> int:
     snap = measure(fixture_dir)
-    path.write_text(json.dumps({"note": "structural converter result per unit; not a behavior verdict", "units": snap}, indent=1, sort_keys=True) + "\n")
+    path.write_text(json.dumps({"note": "structural converter result per unit; not a behavior verdict", "units": snap}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     return len(snap)
 
 
@@ -56,7 +56,7 @@ def compare(old: dict[str, dict], new: dict[str, dict]) -> dict[str, list[str]]:
 
 
 def check(fixture_dir: Path, path: Path) -> tuple[str, bool]:
-    res = compare(json.loads(path.read_text())["units"], measure(fixture_dir))
+    res = compare(json.loads(path.read_text(encoding="utf-8-sig"))["units"], measure(fixture_dir))
     lines = [f"{k}: {len(v)}" for k, v in res.items()]
     for k in ("regressions", "improvements", "changed", "not measured"):
         lines += [f"  {k.upper()} {x}" for x in res[k]]

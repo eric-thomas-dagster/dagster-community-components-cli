@@ -41,11 +41,11 @@ def build_manifest(result: Result) -> dict:
 
 
 def save(manifest: dict, path: Path) -> None:
-    Path(path).write_text(json.dumps(manifest, indent=2) + "\n")
+    Path(path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
 def load(path: Path) -> dict:
-    return json.loads(Path(path).read_text())
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
 def _unit(manifest: dict, unit_id: str) -> dict:

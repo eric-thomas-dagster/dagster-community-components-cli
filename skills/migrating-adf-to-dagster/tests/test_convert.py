@@ -535,7 +535,7 @@ def test_wildcard_folder_path_selects_folders(tmp_path):
         (tmp_path / "s" / d / "f.txt").write_text(d)
     ctx = rt.Ctx("P", {}, {}, {}, log=lambda m: None)
     rt.adf_copy_files(ctx, "c", str(tmp_path / "s"), "", str(tmp_path / "o"), "", recursive=True, wildcard="*.txt", wildcard_folder="2025/*")
-    assert sorted(str(p.relative_to(tmp_path / "o")) for p in (tmp_path / "o").rglob("*.txt")) == ["2025/01/f.txt", "2025/02/f.txt"]
+    assert sorted(p.relative_to(tmp_path / "o").as_posix() for p in (tmp_path / "o").rglob("*.txt")) == ["2025/01/f.txt", "2025/02/f.txt"]
 
 
 def test_rest_pagination_follows_the_absolute_url_rule(tmp_path):

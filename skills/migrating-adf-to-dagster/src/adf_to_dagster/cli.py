@@ -151,7 +151,7 @@ def status_reopen(manifest_file: str, unit_id: str, reason: str) -> None:
 @click.option("--out", "out_file", default="MIGRATION.md")
 def report_cmd(manifest_file: str, out_file: str) -> None:
     """Regenerate MIGRATION.md (dispositions and the Needs-your-input list) from the manifest."""
-    Path(out_file).write_text(mf.render_report(mf.load(Path(manifest_file))))
+    Path(out_file).write_text(mf.render_report(mf.load(Path(manifest_file))), encoding="utf-8")
     click.echo(f"wrote {out_file}")
 
 

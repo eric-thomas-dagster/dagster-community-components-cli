@@ -168,7 +168,7 @@ def status_reopen(manifest_file: str, unit_id: str, reason: str) -> None:
 @click.option("--out", "out_file", default="MIGRATION.md")
 def report_cmd(manifest_file: str, out_file: str) -> None:
     """Render MIGRATION.md (with dispositions) from the manifest."""
-    Path(out_file).write_text(mf.render_report(mf.load(Path(manifest_file))))
+    Path(out_file).write_text(mf.render_report(mf.load(Path(manifest_file))), encoding="utf-8")
     click.echo(f"wrote {out_file}")
 
 
@@ -198,7 +198,7 @@ def _dump_model(model: Model) -> str:
 def extract_cmd(car: str, out_file: str) -> None:
     """Read a RunMyJobs CAR export (directory or .car zip) into the intermediate model YAML."""
     model, warnings = load_car(car)
-    Path(out_file).write_text(_dump_model(model))
+    Path(out_file).write_text(_dump_model(model), encoding="utf-8")
     click.echo(f"wrote {out_file}: {len(model.processes)} process definition(s), {len(model.queues)} queue(s)")
     for w in warnings:
         click.echo(f"warning: {w}")
@@ -211,7 +211,7 @@ def inventory_cmd(report: str, csv_out: str) -> None:
     """Size and triage a RunMyJobs job listing (an HTML report of job definitions)."""
     import csv
     from .inventory import parse_listing, summarize
-    rows = parse_listing(Path(report).read_text(errors="replace"))
+    rows = parse_listing(Path(report).read_text(errors="replace", encoding="utf-8-sig"))
     if not rows:
         raise click.ClickException("no table found in the report")
     s = summarize(rows)
@@ -220,7 +220,7 @@ def inventory_cmd(report: str, csv_out: str) -> None:
         click.echo(f"  {n:4d}  {k}")
     click.echo(f"  {s['retired_or_copy']} look retired or are copies (names/descriptions only; confirm against run history)")
     if csv_out:
-        with open(csv_out, "w", newline="") as f:
+        with open(csv_out, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=list(s["items"][0]))
             w.writeheader()
             w.writerows(s["items"])
@@ -234,7 +234,7 @@ def extract_json_cmd(path: str, out_file: str) -> None:
     """Read JSON saved from the Inbound REST Extension (see fetch-ext) into the model YAML."""
     from .extract_rest import load_rest
     model, warnings = load_rest(path)
-    Path(out_file).write_text(_dump_model(model))
+    Path(out_file).write_text(_dump_model(model), encoding="utf-8")
     click.echo(f"wrote {out_file}: {len(model.processes)} process(es), {len(model.chains)} chain(s), {len(model.queues)} queue(s)")
     for w in warnings:
         click.echo(f"warning: {w}")
@@ -337,10 +337,10 @@ def analyze_cmd(model_file: str, out_dir: str, units: tuple[str, ...], manifest_
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     for name, s in specs.items():
-        (out / f"{s['unit_id']}.spec.json").write_text(json.dumps(s, indent=1, sort_keys=True) + "\n")
-        (out / f"{s['unit_id']}.spec.md").write_text(render_spec_md(s))
-    (out / "estate.json").write_text(json.dumps(estate, indent=1, sort_keys=True) + "\n")
-    (out / "ESTATE.md").write_text(render_estate_md(estate, specs))
+        (out / f"{s['unit_id']}.spec.json").write_text(json.dumps(s, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        (out / f"{s['unit_id']}.spec.md").write_text(render_spec_md(s), encoding="utf-8")
+    (out / "estate.json").write_text(json.dumps(estate, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    (out / "ESTATE.md").write_text(render_estate_md(estate, specs), encoding="utf-8")
     click.echo(f"wrote {len(specs)} spec(s), ESTATE.md and estate.json to {out}/")
     for name, s in sorted(specs.items()):
         click.echo(f"  {s['unit_id']}: {s['kind']}, {len(s['calls'])} call(s), converter {s['converter']['disposition']}")
@@ -364,13 +364,13 @@ def prompt_cmd(rewrite_dir: str, project: str, package: str, converter_dir: str 
     d = Path(rewrite_dir)
     specs = {}
     for p in sorted(d.glob("*.spec.json")):
-        s = json.loads(p.read_text())
+        s = json.loads(p.read_text(encoding="utf-8-sig"))
         specs[s["unit"]] = s
-        (d / f"{s['unit_id']}.prompt.md").write_text(render_unit(s, p.with_suffix("").with_suffix(".spec.md").read_text(), project, package, converter_dir))
+        (d / f"{s['unit_id']}.prompt.md").write_text(render_unit(s, p.with_suffix("").with_suffix(".spec.md").read_text(encoding="utf-8-sig"), project, package, converter_dir), encoding="utf-8")
         click.echo(f"wrote {d / (s['unit_id'] + '.prompt.md')}")
     if (d / "estate.json").exists():
-        e = json.loads((d / "estate.json").read_text())
-        (d / "ESTATE.prompt.md").write_text(render_estate(e, (d / "ESTATE.md").read_text(), {u: specs[u] for u in e["units"] if u in specs}, project, package))
+        e = json.loads((d / "estate.json").read_text(encoding="utf-8-sig"))
+        (d / "ESTATE.prompt.md").write_text(render_estate(e, (d / "ESTATE.md").read_text(encoding="utf-8-sig"), {u: specs[u] for u in e["units"] if u in specs}, project, package), encoding="utf-8")
         click.echo(f"wrote {d / 'ESTATE.prompt.md'}")
 
 
@@ -391,11 +391,11 @@ def accept_cmd(spec_file: str, project: str, pkg: str | None, manifest_file: str
     import sys as _sys
 
     from .rewrite.accept import record, run_gates
-    spec = json.loads(Path(spec_file).read_text())
+    spec = json.loads(Path(spec_file).read_text(encoding="utf-8-sig"))
     results = run_gates(spec, Path(project), str(Path(python or _sys.executable).absolute()), pkg, run_commands, not no_sql_materialize, Path(unit_dir) if unit_dir else None)
     ok = all(r["passed"] for r in results)
     out = Path(out_file) if out_file else Path(spec_file).with_name(f"{spec['unit_id']}.gates.json")
-    out.write_text(json.dumps({"unit": spec["unit"], "route": "rewrite", "passed": ok, "gates": results}, indent=1) + "\n")
+    out.write_text(json.dumps({"unit": spec["unit"], "route": "rewrite", "passed": ok, "gates": results}, indent=1) + "\n", encoding="utf-8")
     for r in results:
         click.echo(f"{'PASS' if r['passed'] and r['ran'] else 'NOT RUN' if r['passed'] else 'FAIL'}  {r['gate']}: {r['detail']}")
     if manifest_file:
@@ -422,7 +422,7 @@ def equivalence_cmd(spec_files: tuple[str, ...], converter_project: str, rewrite
     py = str(Path(python or _sys.executable).absolute())
     results = []
     for sf in spec_files:
-        spec = json.loads(Path(sf).read_text())
+        spec = json.loads(Path(sf).read_text(encoding="utf-8-sig"))
         conv = converter_side(spec, Path(converter_project), py)
         rew = rewrite_side(spec, Path(rewrite_project), py)
         for side, m in (("converter", conv), ("rewrite", rew)):
@@ -432,8 +432,8 @@ def equivalence_cmd(spec_files: tuple[str, ...], converter_project: str, rewrite
         results.append(r)
         click.echo(f"{spec['unit']}: " + ("equivalent on every machine-checked dimension" if r["equivalent_on_all_machine_checked_dimensions"] else
                                          "; ".join(f"{d['dimension']}: {d['verdict']}" for d in r["dimensions"] if not d["verdict"].startswith("equivalent"))))
-    Path(out_file).write_text(render_md(results))
-    Path(out_file).with_suffix(".json").write_text(json.dumps(results, indent=1, default=str) + "\n")
+    Path(out_file).write_text(render_md(results), encoding="utf-8")
+    Path(out_file).with_suffix(".json").write_text(json.dumps(results, indent=1, default=str) + "\n", encoding="utf-8")
     click.echo(f"wrote {out_file} and {Path(out_file).with_suffix('.json')}")
 
 
@@ -446,8 +446,8 @@ def env_example_cmd(project: str, model_file: str | None, out_file: str | None) 
     from .cutover import env_names, render_env_example, render_resource_table
     names = env_names(project, load_model(model_file) if model_file else None)
     out = Path(out_file or Path(project) / ".env.example")
-    out.write_text(render_env_example(names))
-    (out.parent / "env-resources.md").write_text(render_resource_table(names))
+    out.write_text(render_env_example(names), encoding="utf-8")
+    (out.parent / "env-resources.md").write_text(render_resource_table(names), encoding="utf-8")
     click.echo(f"wrote {out} and {out.parent / 'env-resources.md'}: {len(names)} variable name(s), no values")
 
 
@@ -464,7 +464,7 @@ def cutover_cmd(model_file: str, manifest_file: str, project: str | None, out_di
     files = render_cutover(model, mf.load(Path(manifest_file)), names)
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     for name, text in files.items():
-        (Path(out_dir) / name).write_text(text)
+        (Path(out_dir) / name).write_text(text, encoding="utf-8")
     click.echo(f"wrote {len(files)} file(s) to {out_dir}/ (nothing was paused, enabled or changed)")
 
 

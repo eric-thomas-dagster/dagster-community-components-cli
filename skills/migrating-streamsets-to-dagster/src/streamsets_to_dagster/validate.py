@@ -43,7 +43,7 @@ def validate(project: Path, manifest: dict) -> GateResult:
 
     for py in sorted((project / "src").rglob("*.py")):
         try:
-            compile(py.read_text(), str(py), "exec")
+            compile(py.read_text(encoding="utf-8-sig"), str(py), "exec")
         except SyntaxError as e:
             res.gate1 = False
             res.errors.append(f"gate 1: {py}: {e}")

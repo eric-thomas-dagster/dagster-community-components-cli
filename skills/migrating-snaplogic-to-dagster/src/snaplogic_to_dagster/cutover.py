@@ -86,5 +86,5 @@ def write_all(proj, manifest: dict, out_dir) -> list[str]:
     files = {".env.example": render_env(proj), "CONNECTIONS.md": render_connections(proj), "CUTOVER.md": render_cutover(proj, manifest),
              "DEFERRED.md": render_deferred(proj)}
     for n, t in files.items():
-        (out / n).write_text(t)
+        (out / n).write_text(t, encoding="utf-8")
     return list(files)

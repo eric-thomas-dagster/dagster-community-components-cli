@@ -194,7 +194,7 @@ def _copied(tmp_path, tree, **kw):
     src, dst = tmp_path / "container", tmp_path / "out"
     _tree(src, tree)
     rt.adf_copy_files(ctx(), "c", str(src), "", str(dst), "", **kw)
-    return sorted(str(p.relative_to(dst)) for p in dst.rglob("*") if p.is_file())
+    return sorted(p.relative_to(dst).as_posix() for p in dst.rglob("*") if p.is_file())
 
 
 @pytest.mark.parametrize("wild,recursive,want", [
@@ -230,7 +230,7 @@ def test_documented_recursive_and_copy_behavior_examples(tmp_path, recursive, fl
     src, dst = tmp_path / "s", tmp_path / "out"
     _tree(src, COPY_TREE)
     rt.adf_copy_files(ctx(), "c", str(src / "Folder1"), "", str(dst), "", recursive=recursive, flatten=flatten)
-    assert sorted(str(p.relative_to(dst)) for p in dst.rglob("*") if p.is_file()) == want
+    assert sorted(p.relative_to(dst).as_posix() for p in dst.rglob("*") if p.is_file()) == want
 
 
 def test_delete_refuses_wildcard_folder_paths_as_the_documentation_says(tmp_path):
@@ -401,7 +401,7 @@ def test_a_file_list_names_the_files_relative_to_the_dataset_path(tmp_path):
     (tmp_path / "container" / "Metadata").mkdir()
     (tmp_path / "container" / "Metadata" / "FileListToCopy.txt").write_text("File1.csv\nSubfolder1/File3.csv\nSubfolder1/File5.csv\n")
     rt.adf_copy_files(ctx(), "c", str(tmp_path / "container" / "FolderA"), "", str(tmp_path / "o"), "", filters={"file_list": str(tmp_path / "container" / "Metadata" / "FileListToCopy.txt")})
-    assert sorted(str(p.relative_to(tmp_path / "o")) for p in (tmp_path / "o").rglob("*") if p.is_file()) == ["File1.csv", "Subfolder1/File3.csv", "Subfolder1/File5.csv"]
+    assert sorted(p.relative_to(tmp_path / "o").as_posix() for p in (tmp_path / "o").rglob("*") if p.is_file()) == ["File1.csv", "Subfolder1/File3.csv", "Subfolder1/File5.csv"]
     (tmp_path / "container" / "Metadata" / "bad.txt").write_text("nope.csv\n")
     with pytest.raises(rt.AdfExprError, match="do not exist"):
         rt.adf_copy_files(ctx(), "c", str(tmp_path / "container" / "FolderA"), "", str(tmp_path / "o2"), "", filters={"file_list": str(tmp_path / "container" / "Metadata" / "bad.txt")})
@@ -410,7 +410,7 @@ def test_a_file_list_names_the_files_relative_to_the_dataset_path(tmp_path):
 def test_a_prefix_selects_keys_under_the_store_root(tmp_path):
     _tree(tmp_path / "bucket", ["logs/a.csv", "logs/sub/b.csv", "data/c.csv", "logs2/d.csv"])
     rt.adf_copy_files(ctx(), "c", str(tmp_path / "bucket"), "", str(tmp_path / "o"), "", filters={"prefix": "logs/"})
-    assert sorted(str(p.relative_to(tmp_path / "o")) for p in (tmp_path / "o").rglob("*") if p.is_file()) == ["logs/a.csv", "logs/sub/b.csv"]
+    assert sorted(p.relative_to(tmp_path / "o").as_posix() for p in (tmp_path / "o").rglob("*") if p.is_file()) == ["logs/a.csv", "logs/sub/b.csv"]
 
 
 def test_delete_after_completion_removes_each_file_once_it_was_copied_and_a_failure_leaves_the_rest(tmp_path, monkeypatch):

@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -735,6 +736,7 @@ def test_dry_run_switch_is_the_registry_field_and_toggles_with_the_environment(t
     assert _run_in_project(proj, script) == "OUT False"                               # unset: the SQL really runs and fails on the missing RMJ_CONN_NOPE
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the steps run POSIX touch")
 def test_excluded_dates_skip_instead_of_failing_and_other_dates_run(tmp_path):
     import datetime
     today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")

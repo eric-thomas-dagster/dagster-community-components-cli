@@ -25,8 +25,8 @@ from .split import plan as plan_split
 
 CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
 
-RUNTIME_SOURCE = (resources.files("adf_to_dagster") / "runtime.py").read_text()
-DFLOW_SOURCE = (resources.files("adf_to_dagster") / "dflow.py").read_text()
+RUNTIME_SOURCE = (resources.files("adf_to_dagster") / "runtime.py").read_text(encoding="utf-8-sig")
+DFLOW_SOURCE = (resources.files("adf_to_dagster") / "dflow.py").read_text(encoding="utf-8-sig")
 
 _ADF_TYPES = {"int": "int_", "integer": "int_", "float": "float_", "double": "float_", "bool": "bool_", "boolean": "bool_"}
 FILE_FAMILY = {"Binary": "Binary", "DelimitedText": "DelimitedText", "Json": "Json", "Parquet": "Parquet", "Avro": "Avro", "Orc": "Orc", "Xml": "Xml"}
@@ -1834,11 +1834,11 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
 
         [tool.dg.project]
         root_module = "{pkg}"
-        '''))
-    (root / "__init__.py").write_text("")
-    (root / "defs" / "__init__.py").write_text("")
-    (root / "runtime.py").write_text(RUNTIME_SOURCE)
-    (root / "dflow.py").write_text(DFLOW_SOURCE)
+        '''), encoding="utf-8")
+    (root / "__init__.py").write_text("", encoding="utf-8")
+    (root / "defs" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "runtime.py").write_text(RUNTIME_SOURCE, encoding="utf-8")
+    (root / "dflow.py").write_text(DFLOW_SOURCE, encoding="utf-8")
     (root / "definitions.py").write_text(textwrap.dedent('''\
         from pathlib import Path
 
@@ -1848,14 +1848,14 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
         @definitions
         def defs():
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
-        '''))
-    (root / "defs" / "adf.py").write_text(result.code)
+        '''), encoding="utf-8")
+    (root / "defs" / "adf.py").write_text(result.code, encoding="utf-8")
     if comp:
         for rel, content in result.files.items():
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content)
-    (out_dir / "MIGRATION.md").write_text(render_report(result))
+            path.write_text(content, encoding="utf-8")
+    (out_dir / "MIGRATION.md").write_text(render_report(result), encoding="utf-8")
 
 
 def render_report(result: Result) -> str:

@@ -1009,14 +1009,14 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
 
         [tool.dg.project]
         root_module = "{pkg}"
-        '''))
-    (root / "__init__.py").write_text("")
-    (root / "defs" / "__init__.py").write_text("")
-    (root / "runtime.py").write_text(Path(_rt.__file__).read_text())
-    (root / "jsrt.py").write_text((Path(_rt.__file__).parent / "jsrt.py").read_text())
+        '''), encoding="utf-8")
+    (root / "__init__.py").write_text("", encoding="utf-8")
+    (root / "defs" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "runtime.py").write_text(Path(_rt.__file__).read_text(encoding="utf-8-sig"), encoding="utf-8")
+    (root / "jsrt.py").write_text((Path(_rt.__file__).parent / "jsrt.py").read_text(encoding="utf-8-sig"), encoding="utf-8")
     (root / "scripts").mkdir(exist_ok=True)
     smods = sorted(Path(rel).stem for rel in result.files if rel.startswith("scripts/"))
-    (root / "scripts" / "__init__.py").write_text("".join(f"from . import {m}  # noqa: F401\n" for m in smods))
+    (root / "scripts" / "__init__.py").write_text("".join(f"from . import {m}  # noqa: F401\n" for m in smods), encoding="utf-8")
     (root / "definitions.py").write_text(textwrap.dedent('''\
         from pathlib import Path
 
@@ -1026,16 +1026,16 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
         @definitions
         def defs():
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
-        '''))
-    (root / "defs" / "streamsets.py").write_text(result.code)
+        '''), encoding="utf-8")
+    (root / "defs" / "streamsets.py").write_text(result.code, encoding="utf-8")
     (root / "overrides").mkdir(exist_ok=True)
     for rel, text in result.files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text(text)
+        (root / rel).write_text(text, encoding="utf-8")
     mods = sorted(Path(rel).stem for rel in result.files if rel.startswith("overrides/"))
-    (root / "overrides" / "__init__.py").write_text("".join(f"from . import {m}  # noqa: F401\n" for m in mods))
+    (root / "overrides" / "__init__.py").write_text("".join(f"from . import {m}  # noqa: F401\n" for m in mods), encoding="utf-8")
     from .manifest import build_manifest
     if sinks:
         import json as _json
-        (out_dir / "sink_components.json").write_text(_json.dumps(sinks))
-    (out_dir / "MIGRATION.md").write_text(render_report(build_manifest(result)))
+        (out_dir / "sink_components.json").write_text(_json.dumps(sinks), encoding="utf-8")
+    (out_dir / "MIGRATION.md").write_text(render_report(build_manifest(result)), encoding="utf-8")

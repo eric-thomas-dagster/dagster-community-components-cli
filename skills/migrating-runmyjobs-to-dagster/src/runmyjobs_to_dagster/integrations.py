@@ -51,7 +51,7 @@ def mirrored_asset_key(job_name: str) -> str:
 def load_dbt_jobs(path) -> dict[int, str]:
     """{job id: job name} from fetch-dbt-jobs output (a list of {id, name}) or a plain {id: name} mapping."""
     import json
-    data = json.loads(open(path).read())
+    data = json.loads(open(path, encoding="utf-8-sig").read())
     if isinstance(data, dict):
         data = data.get("data", [{"id": k, "name": v} for k, v in data.items()])
     return {int(j["id"]): str(j.get("name") or f"job_{j['id']}") for j in data if j.get("id") is not None}
@@ -60,7 +60,7 @@ def load_dbt_jobs(path) -> dict[int, str]:
 def load_dbt_model_jobs(path) -> set[int]:
     """Job ids marked `"models": true` in the job list: those jobs also get per-model assets (the rest are one asset per job)."""
     import json
-    data = json.loads(open(path).read())
+    data = json.loads(open(path, encoding="utf-8-sig").read())
     if isinstance(data, dict):
         data = data.get("data", [])
     return {int(j["id"]) for j in data if isinstance(j, dict) and j.get("models") and j.get("id") is not None}
