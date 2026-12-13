@@ -178,17 +178,35 @@ def test_schedule_follows_the_polling_interval():
     assert idioms.schedule(p, "unbounded", True) is None and idioms.schedule(p, "batch", False) is None
 
 
+def _graph(lineage, deps):
+    ns = {}
+    exec(_lineage_module(lineage), ns)
+    shown = [v for v in ns.values() if isinstance(v, dg.AssetSpec)]
+    names = sorted({n for e in lineage.values() for n in e["writers"] | e["readers"]})
+    pipes = [dg.AssetSpec(n, deps=[dg.AssetKey(list(k)) for k in deps.get(n, [])]) for n in names]
+    return {s.key.to_user_string() for s in shown}, dg.Definitions(assets=shown + pipes).resolve_asset_graph()
+
+
+def test_a_pipeline_reading_another_pipelines_output_depends_on_that_pipeline():
+    lineage = {("s3", "raw"): {"kind": "s3", "writers": set(), "readers": {"a"}},                  # input nothing converted writes
+               ("pg", "staging"): {"kind": "postgres", "writers": {"a"}, "readers": {"b"}},       # a writes, b reads: intermediate
+               ("pg", "mart"): {"kind": "postgres", "writers": {"b"}, "readers": set()}}          # terminal output
+    deps = _lineage_deps(lineage)
+    assert deps == {"a": [("s3", "raw")], "b": [("a",)]}
+    shown, graph = _graph(lineage, deps)
+    assert shown == {"s3/raw", "pg/mart"}                                                          # the intermediate table is not an asset
+    assert graph.get(dg.AssetKey("b")).parent_keys == {dg.AssetKey("a")}
+    assert graph.get(dg.AssetKey(["pg", "mart"])).parent_keys == {dg.AssetKey("b")}
+
+
 def test_lineage_never_makes_the_asset_graph_cyclic():
     lineage = {("t",): {"kind": "x", "writers": {"a"}, "readers": {"b"}}, ("u",): {"kind": "x", "writers": {"b"}, "readers": {"a"}},
                ("v",): {"kind": "x", "writers": {"c"}, "readers": {"c"}}}
     deps = _lineage_deps(lineage)
-    assert deps.get("c") is None                                                            # read and written by the same pipeline
-    assert (("t",) in deps.get("b", [])) != (("u",) in deps.get("a", []))                   # one of the two reads closing a -> t -> b -> u -> a is dropped
-    ns = {}
-    exec(_lineage_module(lineage), ns)
-    assets = [v for v in ns.values() if isinstance(v, dg.AssetSpec)]
-    pipes = [dg.AssetSpec(n, deps=[dg.AssetKey(list(k)) for k in deps.get(n, [])]) for n in ("a", "b", "c")]
-    dg.Definitions(assets=assets + pipes).resolve_asset_graph()                             # loads: no cycle
+    assert ("c",) not in deps.get("c", [])                                                         # read and written by the same pipeline
+    assert (("a",) in deps.get("b", [])) != (("b",) in deps.get("a", []))                         # one of a -> b -> a is dropped
+    shown, _ = _graph(lineage, deps)                                                               # resolves: no cycle
+    assert shown == {"v"}                                                                          # c's own table is its terminal output
 
 
 def test_connection_urls_lose_credentials_in_generated_files():

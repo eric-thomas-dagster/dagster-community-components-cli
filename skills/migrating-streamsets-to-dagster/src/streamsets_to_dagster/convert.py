@@ -1514,12 +1514,13 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
     sig = ["context: dg.AssetExecutionContext", f"config: {cfg_cls}"] + [f"{r}: rt.SqlConnection" for r in dict.fromkeys(conns.values())] + (["sdc_origin"] if origin_asset else [])
     conn_arg = (", conns={" + ", ".join(f"{i!r}: {r}" for i, r in conns.items()) + "}") if conns else ""
     dmap = {inst: tuple(key) for inst, key, _ in dsts}
+    project.setdefault("dests", {})[name] = dmap
     code = (head + "\n\n@dg.asset(" + ",\n          ".join(x for x in dec) + ")\n"
             + f"def {name}({', '.join(sig)}):\n"
             + f"    C = rt.constants(*C_{name}, overrides=config.model_dump())\n"
             + f"    run = rt.Run(context, {p.title!r}, C, rt.load_offsets(context, dg.AssetKey({name!r})), pid={p.id!r}{conn_arg})\n"
             + body + "\n    stats = run.execute()\n"
-            + (f"    for m in rt.report_destinations(run, {dmap!r}):\n        context.log_event(m)\n" if dmap else "")
+            + (f"    for m in rt.report_destinations(run, __SDC_DESTS_{name}__):\n        context.log_event(m)\n" if dmap else "")
             + ("    yield dg.Output(rt.frame(run" + (", typed=True" if split and split[1] == "DataframeToDatabricksComponent" else "") + '), metadata={"stats": dg.MetadataValue.json(stats), "sdc_offsets": dg.MetadataValue.json(run.offsets_out)})\n'
                "    yield rt.error_check(stats)\n"
                if sink_asset else
@@ -1636,9 +1637,12 @@ def convert(est: Estate, pkg: str = "streamsets_migrated", overrides: dict | Non
     for title, name, code in chunks:
         ks = deps.get(name, [])
         code = code.replace(f"__SDC_DEPS_{name}__", "deps=[" + ", ".join(f"dg.AssetKey({list(k)!r})" for k in ks) + "]") if ks else code.replace(f"__SDC_DEPS_{name}__,\n          ", "")
+        shown = {i: k for i, k in project.get("dests", {}).get(name, {}).items() if not _intermediate(project["lineage"][k])}
+        code = (code.replace(f"__SDC_DESTS_{name}__", repr(shown)) if shown else
+                code.replace(f"    for m in rt.report_destinations(run, __SDC_DESTS_{name}__):\n        context.log_event(m)\n", ""))
         res.files[f"defs/{slug(title)}/pipeline.py"] = header.format(title=title, up="...") + code
         metas[title]["module"] = f"defs/{slug(title)}/pipeline.py"
-        metas[title]["lineage"]["sources"] = ["/".join(k) for k in ks]
+        metas[title]["lineage"]["sources"] = ["/".join(k) for k in ks]       # external inputs, or the upstream pipeline asset for an intermediate table
         res.code += header.format(title=title, up="..") + code + "\n\n"
     if project.get("resources"):
         res.files["defs/resources.py"] = _resources_module(project["resources"])
@@ -1662,13 +1666,16 @@ def _redact_url(url: str) -> str:
     return re.sub(r"//([^/@:]+):[^/@]*@", r"//\1:<removed>@", url)
 
 
+def _intermediate(e: dict) -> bool:
+    """A location a converted pipeline writes and another converted pipeline reads: not shown, the reader depends on the writer directly."""
+    return bool(e["writers"]) and bool(e["readers"] - e["writers"])
+
+
 def _lineage_deps(lineage: dict) -> dict[str, list[tuple]]:
-    """pipeline asset -> lineage keys it reads. A read that would close a cycle (a pipeline reading a table it, or a pipeline downstream of it, writes) is
-    left out, since Dagster's asset graph must stay acyclic; the pipeline still reads it at run time."""
+    """pipeline asset -> its deps: an external input's key, or (writer asset,) when it reads what another converted pipeline writes. Depending on the
+    writing pipeline rather than on the table keeps automation conditions working (a reader sees its upstream pipeline materialize). A read that would
+    close a cycle (pipelines reading each other's output) is left out, since Dagster's asset graph must stay acyclic; the pipeline still reads it."""
     edges: dict = {}
-    for key, e in lineage.items():
-        for w in e["writers"]:
-            edges.setdefault(w, set()).add(key)
 
     def reaches(a, b) -> bool:
         seen, todo = set(), [a]
@@ -1682,21 +1689,29 @@ def _lineage_deps(lineage: dict) -> dict[str, list[tuple]]:
         return False
     out: dict = {}
     for key in sorted(lineage, key=str):
-        for r in sorted(lineage[key]["readers"]):
-            if not reaches(r, key):
-                edges.setdefault(key, set()).add(r)
-                out.setdefault(r, []).append(key)
+        e = lineage[key]
+        for r in sorted(e["readers"]):
+            if not e["writers"]:
+                out.setdefault(r, []).append(key)                       # an input nothing converted writes: an external asset
+            elif _intermediate(e):
+                for w in sorted(e["writers"] - {r}):
+                    if not reaches(r, w) and (w,) not in out.get(r, []):
+                        edges.setdefault(w, set()).add(r)
+                        out.setdefault(r, []).append((w,))
     return out
 
 
 def _lineage_module(lineage: dict) -> str:
-    out = ['"""Sources and destinations the StreamSets pipelines name with a fixed location (bucket and prefix, table, topic, index, collection, directory).',
+    out = ['"""External inputs and terminal outputs the StreamSets pipelines name with a fixed location (bucket and prefix, table, topic, index, collection, directory).',
            '',
-           'External assets: Dagster does not materialize them. A pipeline reads them (its deps) or writes them; after a run that wrote records to one, the',
-           'pipeline reports a materialization for it, so the asset shows when it last changed. Locations built from a record or a function are not listed.',
-           'Runtime parameters resolve to their exported defaults: if you override a parameter that names a location, edit the key here too."""',
+           'Dagster does not materialize these. An input no converted pipeline writes is a dep of the pipelines that read it. An output no other converted',
+           'pipeline reads depends on its pipeline, which reports a materialization for it after a run that wrote records to it. A location one pipeline',
+           'writes and another reads is not listed: the reader depends on the writing pipeline directly, so automation conditions see the real upstream.',
+           'Locations built from a record or a function are not listed. Runtime parameters resolve to their exported defaults: if you override a',
+           'parameter that names a location, edit the key here too."""',
            'import dagster as dg', '', '']
-    for i, (key, e) in enumerate(sorted(lineage.items(), key=lambda kv: str(kv[0])), 1):
+    shown = [(k, e) for k, e in sorted(lineage.items(), key=lambda kv: str(kv[0])) if not _intermediate(e)]
+    for i, (key, e) in enumerate(shown, 1):
         by = ", ".join(sorted(e["writers"])) or "no converted pipeline"
         desc = f"Named in the StreamSets export. Written by: {by}. Read by: {', '.join(sorted(e['readers'])) or 'no converted pipeline'}."
         deps = f", deps={sorted(e['writers'])!r}" if e["writers"] else ""
