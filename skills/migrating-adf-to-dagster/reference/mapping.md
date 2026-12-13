@@ -160,7 +160,7 @@ Not yet: data flow Assert and the Validation activity as asset checks (both stil
 
 ## Known differences that apply to every pipeline
 
-Independent activities run sequentially; activity timeouts are not enforced; schedules start stopped; global parameters come from `ADF_GLOBAL_<NAME>` environment variables; the output of a Web activity follows JSON-object responses, with `Response` for anything else.
+Independent activities run sequentially; an activity policy timeout under 12 hours fails the activity (and its retries apply) but cannot stop the work it started, and longer ones are not enforced; schedules start stopped; global parameters come from `ADF_GLOBAL_<NAME>` environment variables; the output of a Web activity follows JSON-object responses, with `Response` for anything else.
 
 ## Verified against Microsoft's documentation
 

@@ -90,6 +90,11 @@ def _dur_seconds(v, default: int = 0) -> int:
     return d * 86400 + h * 3600 + mi * 60 + s
 
 
+# activities that pass their policy timeout to the service they wait on (a Databricks or Fabric run), so the runner does not time them out itself;
+# a policy timeout of 12 hours (ADF's default) or more is not enforced either: it would put every activity in a worker thread for a limit runs rarely reach
+_OWN_TIMEOUT = {"DatabricksNotebook", "DatabricksSparkJar", "DatabricksSparkPython", "TridentNotebook", "ExecutePipeline"}
+
+
 def _pyid(s: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", s))
 
@@ -454,6 +459,9 @@ class PipeGen:
         for a in self._order(acts):
             fn = self._activity(a)
             pol = {k: a.policy[k] for k in ("retry", "retryIntervalInSeconds") if isinstance(a.policy.get(k), int)}
+            secs = _dur_seconds((a.policy or {}).get("timeout"), 0)
+            if 0 < secs < 43200 and a.type not in _OWN_TIMEOUT:
+                pol["timeout"] = secs                                         # policy timeout: the attempt fails after this many seconds
             if a.inactive:
                 pol["inactive"] = a.inactive                                  # deactivated in ADF: not run, marked with this status
                 self.notes.append(f"{a.name}: deactivated in ADF (state Inactive), so it is not run and is marked {a.inactive}, as ADF does")
@@ -2513,7 +2521,7 @@ def render_report(result: Result) -> str:
         f"**{degraded} converted with a known difference** (see Notes). Nothing is silently dropped.", "",
         "Converted means the generated code loads and encodes the same structure. It does not mean behavior was verified against ADF; run both in "
         "parallel before cutover. Differences that apply to every pipeline: independent activities run one after another (ADF runs them in parallel), "
-        "activity timeouts are not enforced, and every schedule starts stopped.", "",
+        "an activity policy timeout under 12 hours fails the activity but cannot stop work it started, and every schedule starts stopped.", "",
         "| Kind | Source | Dagster artifact | Status | Notes |", "|---|---|---|---|---|",
     ]
     order = {UNMAPPED: 0, REVIEW: 1, CONVERTED: 2}

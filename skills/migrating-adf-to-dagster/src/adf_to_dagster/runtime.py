@@ -650,6 +650,33 @@ def _scope_failure(entries, statuses) -> str | None:
     return None
 
 
+class AdfTimeout(Exception):
+    """An activity ran past its policy timeout. ADF fails the activity (and retries it, when its policy says so)."""
+
+
+def _call(name: str, fn: Callable, ctx: Ctx, item, timeout_s: int | None):
+    """Run one activity attempt, failing it after timeout_s seconds (the activity's policy timeout). The attempt runs in a worker thread that is left behind
+    when it times out: Python cannot stop it, so work it started (a query, an HTTP call) may still finish; the activity is Failed either way, as in ADF."""
+    if not timeout_s or dry_run():
+        return fn(ctx, item)
+    box: dict = {}
+
+    def work():
+        try:
+            box["r"] = fn(ctx, item)
+        except BaseException as e:      # noqa: BLE001 - re-raised in the caller's thread
+            box["e"] = e
+
+    th = threading.Thread(target=work, daemon=True, name=f"adf-{name}"[:60])
+    th.start()
+    th.join(timeout_s)
+    if th.is_alive():
+        raise AdfTimeout(f"{name}: did not finish within its timeout of {timeout_s} seconds")
+    if "e" in box:
+        raise box["e"]
+    return box.get("r")
+
+
 def run_activities(ctx: Ctx, item, entries) -> None:
     """Run (name, depends_on, fn, policy) entries in order, honoring dependency conditions (Succeeded, Failed, Skipped, Completed) and retry policy, then
     decide whether the scope failed by ADF's leaf rule (see _scope_failure); the failure raised is that of the activity that decides it."""
@@ -674,7 +701,7 @@ def run_activities(ctx: Ctx, item, entries) -> None:
                 ctx.log(f"[{ctx.pipeline}] {name}: start")
                 t0 = time.monotonic()
                 try:
-                    res = fn(ctx, item)
+                    res = _call(name, fn, ctx, item, policy.get("timeout"))
                 finally:
                     with ctx.lock:
                         ctx.seconds[name] = round(time.monotonic() - t0, 3)
