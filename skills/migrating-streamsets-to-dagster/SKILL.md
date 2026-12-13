@@ -21,7 +21,7 @@ uv sync --extra dev          # the converter CLI `streamsets-to-dagster`, plus w
 |---|---|
 | any generated project | `dagster`, `sqlalchemy`; `uv sync` in the output directory |
 | registry components (tier 1b, HTTP/Kafka sink assets, `--dataframe-route`, Transformer route) | `dagster-community-components>=0.10.206` (the converter's `--dataframe-route` output was run against 0.10.206), plus `polars`, `pandas`, `pyarrow` |
-| Routes that need registry **0.10.227 / 0.10.228** (generated projects using any of them pin `dagster-community-components>=0.10.228`) | the S3 origin (`aws_s3_resource`, plus `dagster-aws` and `boto3`), a Delta Lake destination on `dataframe_to_databricks` (plus `databricks-sql-connector`), the MongoDB origin on `mongodb_reader` and destination on `mongodb_writer` (plus `pymongo`), the Elasticsearch origin and destination (plus `elasticsearch`), the JDBC Query Consumer on `database_query`, JDBC Producer UPDATE/DELETE/UPSERT, Snowflake destination (plus `snowflake-connector-python[pandas]`), S3 destination (plus `boto3`, `s3fs`), the Salesforce origin (`salesforce_resource`, SOAP login) |
+| Routes that need registry **0.10.227 to 0.10.229** (generated projects using any of them pin `dagster-community-components>=0.10.229`) | the S3 origin (`aws_s3_resource`, plus `dagster-aws` and `boto3`), a Delta Lake destination on `dataframe_to_databricks` (plus `databricks-sql-connector`), the MongoDB origin on `mongodb_reader` and destination on `mongodb_writer` (plus `pymongo`), the Elasticsearch origin and destination (plus `elasticsearch`), the JDBC Query Consumer on `database_query`, JDBC Producer UPDATE/DELETE/UPSERT, Snowflake destination (plus `snowflake-connector-python[pandas]`), S3 destination (plus `boto3`, `s3fs`), the Salesforce origin (`salesforce_resource`, SOAP login) |
 | S3, JDBC, Salesforce, Delta Lake origins and destinations | the database driver (`pymysql`, `psycopg2-binary`, ...), `databricks-sqlalchemy`; JDBC, Delta Lake and Snowflake stages also need `dagster-community-components` (their engine comes from its `SQLUrlResource`) |
 | JavaScript evaluators | `quickjs` (only to compare against the transpiled Python) |
 | Kafka, Elasticsearch, MongoDB | `confluent-kafka` / `kafka-python`, `elasticsearch`, `pymongo` |
@@ -141,6 +141,6 @@ At the end, call it with `--state done`, or with `--state failed --message "<why
 - `reference/mapping.md`: stage and EL catalog, verified versus assumed.
 - `reference/corpus-results.md`: what the converter does to the public sample pipelines.
 - `reference/component-wishlist.md`: registry components that would remove generated code.
-- `reference/component-wishlist-open.md`: open asks only, checked against registry 0.10.228, with what this skill adopted from 0.10.227 and 0.10.228 (`component-wishlist.md` is the evidence).
+- `reference/component-wishlist-open.md`: open asks only (none open at 0.10.229), with what this skill adopted from 0.10.227, 0.10.228 and 0.10.229 (`component-wishlist.md` is the evidence).
 - `docs/PARITY.md`: how to run the real-engine tests, and the five verdicts for reporting them.
 - `docs/migration-intake.md`: what to ask the customer for.
