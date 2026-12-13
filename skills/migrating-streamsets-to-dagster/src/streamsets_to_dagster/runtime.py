@@ -45,10 +45,14 @@ def dry_run() -> bool:
     return os.environ.get("SDC_DRY_RUN") == "1"
 
 
-def constants(defaults: dict, secrets: list[str]) -> dict:
+def constants(defaults: dict, secrets: list[str], overrides: dict | None = None) -> dict:
+    """Runtime parameters: launchpad config (overrides) first, then SDC_PARAM_<NAME>, then the exported default; credentials from SDC_SECRET_<NAME>."""
     out = dict(defaults)
     for k in list(out):
         out[k] = os.environ.get(f"SDC_PARAM_{k}", out[k])
+    for k, v in (overrides or {}).items():
+        if v is not None and k in out:
+            out[k] = v
     for k in secrets:
         v = os.environ.get(f"SDC_SECRET_{k}")
         if v is None and not dry_run():
@@ -454,8 +458,10 @@ class Stage:
 
 
 class Run:
-    def __init__(self, context, name: str, C: dict, offsets: dict | None = None, pid: str = ""):
+    def __init__(self, context, name: str, C: dict, offsets: dict | None = None, pid: str = "", conns: dict | None = None):
         self.ctx, self.name, self.C = context, name, C
+        _CONNS.clear()
+        _CONNS.update(conns or {})                       # stage instance -> SqlConnection resource (read by sa_url)
         fx.PIPELINE = {"id": pid or name, "title": name}
         self.offsets_in, self.offsets_out = dict(offsets or {}), dict(offsets or {})
         self.stages: list[Stage] = []
@@ -723,10 +729,55 @@ def stub(run: Run, inst: str, why: str, *, inputs, outputs=(), events=(), is_ori
 _JDBC = {"mysql": "mysql+pymysql", "mariadb": "mysql+pymysql", "postgresql": "postgresql+psycopg2", "redshift": "redshift+psycopg2"}
 
 
+_CONNS: dict = {}
+
+
+try:
+    import dagster as _dg
+except ImportError:                                      # the converter itself runs without Dagster; generated projects always have it
+    _dg = None
+
+if _dg is not None:
+    class SqlConnection(_dg.ConfigurableResource):
+        """One database connection shared by every stage and pipeline that uses it (a Dagster resource, set once in defs/resources.py).
+
+        url_env_var names an environment variable holding a full SQLAlchemy URL. Unset (or empty), each stage builds the URL from the pipeline's
+        JDBC connection string, user and password parameters, as StreamSets does. SDC_SQLALCHEMY_URL_<STAGE> still overrides a single stage."""
+        url_env_var: str = ""
+        jdbc_url: str = ""
+
+        def override(self) -> str:
+            return os.environ.get(self.url_env_var, "") if self.url_env_var else ""
+
+
+def error_check(stats: dict, check_name: str = "no_error_records"):
+    """An asset check result for the run's error records (StreamSets' error lane): warns with the per-stage counts."""
+    import dagster as dg
+    errs = {k: v for k, v in (stats.get("error_records") or {}).items() if v}
+    return dg.AssetCheckResult(check_name=check_name, passed=not errs, severity=dg.AssetCheckSeverity.WARN,
+                               metadata={"error_records": sum(errs.values()), "by_stage": dg.MetadataValue.json(errs)})
+
+
+def report_destinations(run: "Run", dests: dict) -> list:
+    """Materializations for the destinations the pipeline wrote (stage instance -> asset key), so their lineage assets show when they last changed."""
+    import dagster as dg
+    if run.dry:
+        return []
+    out = []
+    for inst, key in dests.items():
+        n = run.counts["records_in"].get(inst, 0)
+        if n:
+            out.append(dg.AssetMaterialization(asset_key=dg.AssetKey(list(key)), metadata={"records": n, "stage": inst, "pipeline": run.name}))
+    return out
+
+
 def sa_url(inst: str, jdbc_url: str, user: str = "", password: str = "") -> str:
     env = os.environ.get(f"SDC_SQLALCHEMY_URL_{re.sub(r'[^A-Za-z0-9]', '_', inst).upper()}")
     if env:
         return env
+    conn = _CONNS.get(inst)
+    if conn is not None and conn.override():
+        return conn.override()
     m = re.match(r"^jdbc:([a-z0-9]+)://(.*)$", jdbc_url or "")
     if not m or m.group(1) not in _JDBC:
         raise SdcCaveat(f"SDC-CAVEAT: {inst}: cannot derive a SQLAlchemy URL from {jdbc_url!r}; set SDC_SQLALCHEMY_URL_{re.sub(r'[^A-Za-z0-9]', '_', inst).upper()}")

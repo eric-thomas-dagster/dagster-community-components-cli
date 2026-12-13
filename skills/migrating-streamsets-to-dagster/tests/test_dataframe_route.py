@@ -10,6 +10,7 @@ import yaml
 from streamsets_to_dagster.convert import convert, write_project
 from streamsets_to_dagster.loader import parse_pipeline
 from streamsets_to_dagster.model import Estate
+from _gen import executable, pipeline_code, pipelines  # noqa: F401
 
 RAW = '{"id": 1, "name": "a", "tmp": "x"}\n{"id": 2, "name": "b", "tmp": "y"}\n{"id": 2, "name": "b", "tmp": "y"}\n'
 LIB = "streamsets-datacollector-basic-lib"
@@ -60,7 +61,7 @@ def test_linear_pipeline_runs_as_a_polars_pipeline(build, tmp_path):
     assert doc["type"].endswith("PolarsPipelineComponent")
     assert [o["op"] for o in doc["attributes"]["steps"][0]["operations"]] == ["drop", "unique"]
     defs = importlib.import_module("ss_frame_on.definitions").defs()
-    r = dg.materialize(list(defs.assets), raise_on_error=False)
+    r = dg.materialize(executable(defs), resources=defs.resources, raise_on_error=False)
     assert r.success, [e for e in r.all_events if e.is_failure]
     rows = [json.loads(x) for x in (dest / "out.jsonl").read_text().splitlines()]
     assert rows == [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}]
@@ -71,7 +72,7 @@ def test_unsupported_stage_falls_back_to_the_record_graph(build, tmp_path):
     est = _est(tmp_path / "o", mid=[("ExpressionDProcessor", {})])
     out = build(est, "ss_frame_fb", dataframe_route=True)
     assert not list((out / "src").rglob("defs.yaml"))
-    assert "rt.expression" in (out / "src" / "ss_frame_fb" / "defs" / "streamsets.py").read_text() or "def ss_frame_demo" in (out / "src" / "ss_frame_fb" / "defs" / "streamsets.py").read_text()
+    assert "rt.expression" in pipeline_code(out / "src" / "ss_frame_fb" / "defs") or "def ss_frame_demo" in pipeline_code(out / "src" / "ss_frame_fb" / "defs")
 
 
 def _jdbc_est(table="people_out", **conf):
@@ -98,7 +99,7 @@ def test_jdbc_producer_becomes_dataframe_to_table_with_match_table_columns_and_r
     assert tbl["match_table_columns"] is True and tbl["table"] == "people_out" and tbl["database_url_env_var"] == "SDC_JDBC_URL_OUT_01"
     monkeypatch.setenv("SDC_JDBC_URL_OUT_01", f"sqlite:///{db}")
     defs = importlib.import_module("ss_frame_jdbc.definitions").defs()
-    r = dg.materialize(list(defs.assets), raise_on_error=False)
+    r = dg.materialize(executable(defs), resources=defs.resources, raise_on_error=False)
     assert r.success, [e for e in r.all_events if e.is_failure]
     with sqlite3.connect(db) as c:
         assert c.execute("select id, name from people_out order by id").fetchall() == [(1, "a"), (2, "b"), (2, "b")]

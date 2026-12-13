@@ -1356,8 +1356,44 @@ def _xml_split(p: Pipeline, order: list, split: tuple | None):
     return f, attrs, notes
 
 
-def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = None, files: dict | None = None) -> tuple[str, str, dict]:
-    """(asset source, asset name, meta)"""
+_SA_URL = re.compile(r"rt\.sa_url\('((?:[^'\\\\]|\\\\.)*)', \((.*?)\), \((.*?)\), ")
+
+
+def _const_value(expr: str, consts: dict) -> str | None:
+    """The exported value of a generated argument: a C['NAME'] parameter or a string literal; None for anything computed."""
+    import ast
+    m = re.fullmatch(r"C\[('[^']*')\]", expr.strip())
+    if m:
+        v = consts.get(ast.literal_eval(m.group(1)))
+        return None if v is None else str(v)
+    try:
+        v = ast.literal_eval(expr.strip())
+    except (ValueError, SyntaxError):
+        return None
+    return v if isinstance(v, str) else None
+
+
+def _sql_connections(lines: list[str], consts: dict, registry: dict) -> dict[str, str]:
+    """stage instance -> resource key, for each rt.sa_url stage whose JDBC URL and user are fixed by the export. Stages of any pipeline that share a URL
+    and user share one SqlConnection resource (defs/resources.py); registry: (url, user) -> key, kept across pipelines."""
+    from . import idioms
+    out = {}
+    for ln in lines:
+        for m in _SA_URL.finditer(ln):
+            url, user = _const_value(m.group(2), consts), _const_value(m.group(3), consts)
+            mm = re.match(r"^jdbc:([a-z0-9]+):", url or "")
+            if not mm or user is None:
+                continue
+            if (url, user) not in registry:
+                registry[(url, user)] = idioms.resource_key(mm.group(1), url, set(registry.values()))
+            out[m.group(1)] = registry[(url, user)]
+    return out
+
+
+def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = None, files: dict | None = None, project: dict | None = None) -> tuple[str, str, dict]:
+    """(asset source, asset name, meta). project: state shared across pipelines (SQL connection resources, lineage specs); convert() reads it back."""
+    from . import idioms
+    project = project if project is not None else {}
     name = "ss_" + slug(p.title)
     lines, stubs, caveats, translated, replaced = [], [], [], 0, 0
     order = p.topo()
@@ -1440,24 +1476,58 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
         caveats.append(f"pipeline stop event handler ({p.stop_event_stage}) is not run")
     consts = {k: v for k, v in p.constants.items() if k not in p.secret_constants}
     secrets = list(p.secret_constants)
+    stage_count = len(order)
+    shape = workload_shape(p)[0]
+    # Dagster idioms (idioms.py): launchpad config, shared SQL connection resources, lineage, kinds, checks, schedule, pool, retry, tags, owners
+    fields = idioms.config_fields(consts)
+    cfg_src, cfg_cls = idioms.config_class(name, fields, consts)
+    conns = _sql_connections(lines, consts, project.setdefault("resources", {}))
+    skip = {s.instance for s in (split[0] if split else None, osplit[0] if osplit else None, xsplit[0] if xsplit else None) if s is not None}
+    srcs, dsts = idioms.lineage(p, skip)
+    for inst, key, kind in srcs + dsts:
+        e = project.setdefault("lineage", {}).setdefault(tuple(key), {"kind": kind, "writers": set(), "readers": set()})
+        (e["writers"] if (inst, key, kind) in dsts else e["readers"]).add(name)
+    dst_conn = next((conns[s.instance] for s in order if s.role == "destination" and s.instance in conns), None)
+    pool = dst_conn or next(iter(dict.fromkeys(conns.values())), None)
+    origin_ok = any(s.role == "origin" for s in order) and not any(s.role == "origin" for s, _ in stubs)
+    sched = idioms.schedule(p, shape, origin_ok)
+    retry = idioms.retry(p)
+    tags, owners = idioms.tags(p), idioms.owners(p)
     head = textwrap.dedent(f'''\
         # StreamSets pipeline: {p.title!r} (id {p.id}, {p.execution_mode or "no execution mode"}); source: {p.source}
-        # Runtime parameters (the pipeline's constants). Override any with SDC_PARAM_<NAME>; credential parameters come from SDC_SECRET_<NAME>.
+        # Runtime parameters (the pipeline's constants): set them in the launchpad ({cfg_cls}), or with SDC_PARAM_<NAME>; credential parameters come from SDC_SECRET_<NAME>.
         C_{name} = ({consts!r}, {secrets!r})
-        ''')
-    stage_count = len(order)
+        ''') + "\n\n" + cfg_src
     body = "\n".join(lines) or "    pass"
-    desc = f"Converted from StreamSets pipeline {p.title!r}: {translated} of {stage_count} stage(s) translated" + (f", {len(stubs)} loud stub(s)" if stubs else "")
-    code = (head + f"""
-@dg.asset(name={name!r}, group_name="streamsets", kinds={{"python"}}, description={desc!r}""" + (f", ins={{'sdc_origin': dg.AssetIn(key=dg.AssetKey({origin_asset!r}))}}" if origin_asset else "") + f""")
-def {name}(context: dg.AssetExecutionContext""" + (", sdc_origin" if origin_asset else "") + f"""):
-    C = rt.constants(*C_{name})
-    run = rt.Run(context, {p.title!r}, C, rt.load_offsets(context, dg.AssetKey({name!r})), pid={p.id!r})
-""" + body + """
-    stats = run.execute()
-""" + ("""    return dg.Output(rt.frame(run""" + (", typed=True" if split and split[1] == "DataframeToDatabricksComponent" else "") + """), metadata={"stats": dg.MetadataValue.json(stats), "sdc_offsets": dg.MetadataValue.json(run.offsets_out)})
-""" if sink_asset else """    return dg.MaterializeResult(metadata={"stats": dg.MetadataValue.json(stats), "sdc_offsets": dg.MetadataValue.json(run.offsets_out)})
-"""))
+    desc = ((p.description.strip() + "\n\n") if p.description.strip() else "") + f"Converted from StreamSets pipeline {p.title!r}: {translated} of {stage_count} stage(s) translated" + (f", {len(stubs)} loud stub(s)" if stubs else "")
+    dec = [f"name={name!r}", 'group_name="streamsets"', "kinds={" + ", ".join(repr(k) for k in idioms.kinds(p)) + "}", f"description={desc!r}", f"tags={tags!r}"]
+    if owners:
+        dec.append(f"owners={owners!r}")
+    if pool:
+        dec.append(f"pool={pool!r}")
+    if retry:
+        dec.append(f"retry_policy={retry}")
+    dec.append(f"__SDC_DEPS_{name}__")
+    dec.append(f"check_specs=[dg.AssetCheckSpec('no_error_records', asset={name!r}, description='Warns when the run sent records to the error lane (counts per stage in the check metadata)')]")
+    if origin_asset:
+        dec.append(f"ins={{'sdc_origin': dg.AssetIn(key=dg.AssetKey({origin_asset!r}))}}")
+    sig = ["context: dg.AssetExecutionContext", f"config: {cfg_cls}"] + [f"{r}: rt.SqlConnection" for r in dict.fromkeys(conns.values())] + (["sdc_origin"] if origin_asset else [])
+    conn_arg = (", conns={" + ", ".join(f"{i!r}: {r}" for i, r in conns.items()) + "}") if conns else ""
+    dmap = {inst: tuple(key) for inst, key, _ in dsts}
+    project.setdefault("dests", {})[name] = dmap
+    code = (head + "\n\n@dg.asset(" + ",\n          ".join(x for x in dec) + ")\n"
+            + f"def {name}({', '.join(sig)}):\n"
+            + f"    C = rt.constants(*C_{name}, overrides=config.model_dump())\n"
+            + f"    run = rt.Run(context, {p.title!r}, C, rt.load_offsets(context, dg.AssetKey({name!r})), pid={p.id!r}{conn_arg})\n"
+            + body + "\n    stats = run.execute()\n"
+            + (f"    for m in rt.report_destinations(run, __SDC_DESTS_{name}__):\n        context.log_event(m)\n" if dmap else "")
+            + ("    yield dg.Output(rt.frame(run" + (", typed=True" if split and split[1] == "DataframeToDatabricksComponent" else "") + '), metadata={"stats": dg.MetadataValue.json(stats), "sdc_offsets": dg.MetadataValue.json(run.offsets_out)})\n'
+               "    yield rt.error_check(stats)\n"
+               if sink_asset else
+               '    yield dg.MaterializeResult(metadata={"stats": dg.MetadataValue.json(stats), "sdc_offsets": dg.MetadataValue.json(run.offsets_out)}, check_results=[rt.error_check(stats)])\n'))
+    if sched:
+        code += (f"\n\n# Control Hub's job schedule is not in the export. {sched[1][:1].upper() + sched[1][1:]}. Stopped until you set the cron and turn it on.\n"
+                 f"{name}_schedule = dg.ScheduleDefinition(name={name + '_schedule'!r}, target=dg.AssetSelection.assets({', '.join(repr(a) for a in (origin_asset, name, xml_asset, sink_asset) if a)}), cron_schedule={sched[0]!r}, default_status=dg.DefaultScheduleStatus.STOPPED)\n")
     status = CONVERTED
     if stubs or caveats or streaming:
         status = REVIEW
@@ -1480,7 +1550,9 @@ def {name}(context: dg.AssetExecutionContext""" + (", sdc_origin" if origin_asse
                        **({"assets": [{"asset": name, "deps": [origin_asset] if origin_asset else []}] + ([{"asset": xml_asset, "deps": [name]}] if xml_asset else [])
                            + ([{"asset": sink_asset, "deps": [xml_asset or name]}] if sink_asset else [])
                            + ([{"asset": origin_asset, "deps": []}] if origin_asset else [])} if (sink_asset or origin_asset) else {})}))
-    return code, name, {"sink_component": sink_asset, "origin_component": origin_asset, "transform_component": xml_asset, "component_plan": cp, "shape": shape, "translated": translated, "stages": stage_count, "stubs": [(s.instance, w) for s, w in stubs], "caveats": caveats,
+    return code, name, {"resources": sorted(set(conns.values())), "pool": pool or "", "schedule": list(sched) if sched else [], "retry": bool(retry), "kinds": idioms.kinds(p),
+                        "lineage": {"sources": ["/".join(k) for _, k, _ in srcs], "destinations": ["/".join(k) for _, k, _ in dsts]}, "config_fields": list(fields),
+                        "sink_component": sink_asset, "origin_component": origin_asset, "transform_component": xml_asset, "component_plan": cp, "shape": shape, "translated": translated, "stages": stage_count, "stubs": [(s.instance, w) for s, w in stubs], "caveats": caveats,
                         "coverage": coverage(stage_count, (1 if sink_asset else 0) + (1 if origin_asset else 0) + (1 if xml_asset else 0), len(stubs)),
                         "streaming": streaming, "secrets": secrets, "constants": list(consts), "status": status}
 
@@ -1505,7 +1577,7 @@ def convert(est: Estate, pkg: str = "streamsets_migrated", overrides: dict | Non
     for (t, i) in overrides or {}:
         if t not in est.pipelines or est.pipelines[t].stage(i) is None:
             raise ValueError(f"override target {t!r} / {i!r} does not exist in the export")
-    chunks, metas = [], {}
+    chunks, metas, project = [], {}, {}
     for title, p in est.pipelines.items():
         try:
             p.topo()
@@ -1555,10 +1627,28 @@ def convert(est: Estate, pkg: str = "streamsets_migrated", overrides: dict | Non
                                 "constants": list(p.constants), "status": REVIEW, "asset": b["name"], "components": True, "shape": workload_shape(p)[0],
                                 "component_plan": {"ready": True, "gaps": [], "ops": [], "origin": "", "destinations": []}, "coverage": coverage(len(p.stages), len(p.stages), 0)}
                 continue
-        code, name, meta = convert_pipeline(p, res.items, overrides, res.files)
-        chunks.append(code)
+        code, name, meta = convert_pipeline(p, res.items, overrides, res.files, project)
+        chunks.append((title, name, code))
         metas[title] = {**meta, "asset": name}
-    res.code = '"""Generated by streamsets-to-dagster. One asset per StreamSets pipeline."""\nimport dagster as dg\n\nfrom .. import overrides as ovr  # noqa: F401  (hand-written stage replacements)\nfrom .. import runtime as rt\nfrom .. import scripts as scr  # noqa: F401  (JavaScript evaluators transpiled to Python)\nfrom ..runtime import fx  # noqa: F401  (used by translated expressions)\n\n\n' + "\n\n".join(chunks)
+    deps = _lineage_deps(project.get("lineage", {}))
+    header = ('"""Generated by streamsets-to-dagster from StreamSets pipeline {title!r}."""\nimport dagster as dg\nfrom pydantic import Field  # noqa: F401  (launchpad config fields)\n\n'
+              'from {up} import overrides as ovr  # noqa: F401  (hand-written stage replacements)\nfrom {up} import runtime as rt\n'
+              'from {up} import scripts as scr  # noqa: F401  (JavaScript evaluators transpiled to Python)\nfrom {up}runtime import fx  # noqa: F401  (used by translated expressions)\n\n\n')
+    for title, name, code in chunks:
+        ks = deps.get(name, [])
+        code = code.replace(f"__SDC_DEPS_{name}__", "deps=[" + ", ".join(f"dg.AssetKey({list(k)!r})" for k in ks) + "]") if ks else code.replace(f"__SDC_DEPS_{name}__,\n          ", "")
+        shown = {i: k for i, k in project.get("dests", {}).get(name, {}).items() if not _intermediate(project["lineage"][k])}
+        code = (code.replace(f"__SDC_DESTS_{name}__", repr(shown)) if shown else
+                code.replace(f"    for m in rt.report_destinations(run, __SDC_DESTS_{name}__):\n        context.log_event(m)\n", ""))
+        res.files[f"defs/{slug(title)}/pipeline.py"] = header.format(title=title, up="...") + code
+        metas[title]["module"] = f"defs/{slug(title)}/pipeline.py"
+        metas[title]["lineage"]["sources"] = ["/".join(k) for k in ks]       # external inputs, or the upstream pipeline asset for an intermediate table
+        res.code += header.format(title=title, up="..") + code + "\n\n"
+    if project.get("resources"):
+        res.files["defs/resources.py"] = _resources_module(project["resources"])
+    if project.get("lineage"):
+        res.files["defs/streamsets_lineage.py"] = _lineage_module(project["lineage"])
+    res.meta["resources"] = {k: _redact_url(u) for (u, _), k in project.get("resources", {}).items()}
     res.meta = {**res.meta, "pipelines": {**res.meta.get("pipelines", {}), **metas}}
     if engine_action:
         y = engine_tier1(est, engine_action)
@@ -1569,6 +1659,77 @@ def convert(est: Estate, pkg: str = "streamsets_migrated", overrides: dict | Non
     from .cutover import collect
     res.meta["connections"] = collect(est)
     return res
+
+
+def _redact_url(url: str) -> str:
+    url = re.sub(r"(?i)((?:password|pwd)=)[^&;]*", r"\1<removed>", url)
+    return re.sub(r"//([^/@:]+):[^/@]*@", r"//\1:<removed>@", url)
+
+
+def _intermediate(e: dict) -> bool:
+    """A location a converted pipeline writes and another converted pipeline reads: not shown, the reader depends on the writer directly."""
+    return bool(e["writers"]) and bool(e["readers"] - e["writers"])
+
+
+def _lineage_deps(lineage: dict) -> dict[str, list[tuple]]:
+    """pipeline asset -> its deps: an external input's key, or (writer asset,) when it reads what another converted pipeline writes. Depending on the
+    writing pipeline rather than on the table keeps automation conditions working (a reader sees its upstream pipeline materialize). A read that would
+    close a cycle (pipelines reading each other's output) is left out, since Dagster's asset graph must stay acyclic; the pipeline still reads it."""
+    edges: dict = {}
+
+    def reaches(a, b) -> bool:
+        seen, todo = set(), [a]
+        while todo:
+            n = todo.pop()
+            if n == b:
+                return True
+            if n not in seen:
+                seen.add(n)
+                todo.extend(edges.get(n, ()))
+        return False
+    out: dict = {}
+    for key in sorted(lineage, key=str):
+        e = lineage[key]
+        for r in sorted(e["readers"]):
+            if not e["writers"]:
+                out.setdefault(r, []).append(key)                       # an input nothing converted writes: an external asset
+            elif _intermediate(e):
+                for w in sorted(e["writers"] - {r}):
+                    if not reaches(r, w) and (w,) not in out.get(r, []):
+                        edges.setdefault(w, set()).add(r)
+                        out.setdefault(r, []).append((w,))
+    return out
+
+
+def _lineage_module(lineage: dict) -> str:
+    out = ['"""External inputs and terminal outputs the StreamSets pipelines name with a fixed location (bucket and prefix, table, topic, index, collection, directory).',
+           '',
+           'Dagster does not materialize these. An input no converted pipeline writes is a dep of the pipelines that read it. An output no other converted',
+           'pipeline reads depends on its pipeline, which reports a materialization for it after a run that wrote records to it. A location one pipeline',
+           'writes and another reads is not listed: the reader depends on the writing pipeline directly, so automation conditions see the real upstream.',
+           'Locations built from a record or a function are not listed. Runtime parameters resolve to their exported defaults: if you override a',
+           'parameter that names a location, edit the key here too."""',
+           'import dagster as dg', '', '']
+    shown = [(k, e) for k, e in sorted(lineage.items(), key=lambda kv: str(kv[0])) if not _intermediate(e)]
+    for i, (key, e) in enumerate(shown, 1):
+        by = ", ".join(sorted(e["writers"])) or "no converted pipeline"
+        desc = f"Named in the StreamSets export. Written by: {by}. Read by: {', '.join(sorted(e['readers'])) or 'no converted pipeline'}."
+        deps = f", deps={sorted(e['writers'])!r}" if e["writers"] else ""
+        out.append(f"sdc_location_{i} = dg.AssetSpec(key={list(key)!r}, kinds={{{e['kind']!r}}}, group_name='streamsets_lineage', description={desc!r}{deps})")
+    return "\n".join(out) + "\n"
+
+
+def _resources_module(registry: dict) -> str:
+    rows = []
+    for (url, _user), key in sorted(registry.items(), key=lambda kv: kv[1]):
+        env = f"SDC_CONN_{key.upper()}_URL"
+        rows.append(f"            {key!r}: rt.SqlConnection(url_env_var={env!r}, jdbc_url={_redact_url(url)!r}),")
+    return ('"""Database connections: one Dagster resource per JDBC URL and user in the export, shared by every stage and pipeline that uses it.\n\n'
+            'Set SDC_CONN_<KEY>_URL to a full SQLAlchemy URL to point every stage on that connection somewhere else (and to keep the password out of the\n'
+            'pipeline parameters). Unset, each stage builds its URL from the pipeline\'s parameters, as StreamSets does. The pipeline asset whose destination\n'
+            'uses a connection runs in a pool of the same name: set a limit with `dagster instance concurrency set <key> <n>` to cap concurrent writers."""\n'
+            'import dagster as dg\n\nfrom .. import runtime as rt\n\n\n@dg.definitions\ndef resources():\n    return dg.Definitions(\n        resources={\n'
+            + "\n".join(rows) + "\n        }\n    )\n")
 
 
 def write_project(result: Result, out_dir: Path, pkg: str) -> None:
@@ -1675,7 +1836,6 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
         def defs():
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
         '''), encoding="utf-8")
-    (root / "defs" / "streamsets.py").write_text(result.code, encoding="utf-8")
     (root / "overrides").mkdir(exist_ok=True)
     for rel, text in result.files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)

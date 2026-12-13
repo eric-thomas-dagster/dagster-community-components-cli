@@ -18,6 +18,7 @@ from fake_s3 import FakeS3
 from streamsets_to_dagster import convert as cv
 from streamsets_to_dagster.loader import parse_pipeline
 from streamsets_to_dagster.model import Estate
+from _gen import executable, pipeline_code, pipelines  # noqa: F401
 
 JDBC = "jdbc:databricks://adb-123.azuredatabricks.net:443/default;transportMode=http;ssl=1;httpPath=/sql/1.0/warehouses/abc123;AuthMech=3;UID=token"
 RAW = '{"id": 1, "name": "a", "amount": 2.5}\n{"id": 2, "name": "b", "amount": 4.0}\n'
@@ -71,7 +72,7 @@ def test_delta_lake_with_a_literal_table_and_drift_is_written_by_dataframe_to_da
         "catalog": "main", "schema": "sales", "table": "orders",
         "cluster_id": "{{ env.SDC_DATABRICKS_WAREHOUSE_DATABRICKSDELTALAKE_01 or 'SET_SDC_DATABRICKS_WAREHOUSE_DATABRICKSDELTALAKE_01' }}", "mode": "append", "merge_schema": True,
         "host_env_var": "SDC_DATABRICKS_HOST_DATABRICKSDELTALAKE_01", "token_env_var": "SDC_SECRET_DATABRICKSDELTALAKE_01_TOKEN", "upstream_asset_key": "ss_delta_sink"}
-    code = (out / "src" / "ss_p135_dbx" / "defs" / "streamsets.py").read_text()
+    code = pipeline_code(out / "src" / "ss_p135_dbx" / "defs")
     assert "rt.frame_sink(" in code and "rt.delta_target(" not in code and "rt.frame(run, typed=True)" in code
     pyproject = (out / "pyproject.toml").read_text()
     assert '"dagster-community-components>=0.10.229"' in pyproject and '"databricks-sql-connector"' in pyproject
@@ -167,7 +168,7 @@ def _run_dbx(project, monkeypatch, pkg, dbx):
     monkeypatch.setenv("SDC_DATABRICKS_WAREHOUSE_DATABRICKSDELTALAKE_01", "abc123")
     project(_delta(), pkg)
     defs = importlib.import_module(f"{pkg}.definitions").defs()
-    r = dg.materialize(list(defs.assets), raise_on_error=False)
+    r = dg.materialize(executable(defs), resources=defs.resources, raise_on_error=False)
     assert r.success, [e for e in r.all_events if e.is_failure]
     return dbx
 
@@ -236,7 +237,7 @@ def _run_mongo(project, monkeypatch, tmp_path, pkg, otype, field, init, docs):
     out_dir = tmp_path / f"w_{pkg}"
     out = project(_mongo(out_dir, otype, field, init), pkg)
     assert '"pymongo"' in (out / "pyproject.toml").read_text() and '"dagster-community-components>=0.10.229"' in (out / "pyproject.toml").read_text()
-    code = (out / "src" / pkg / "defs" / "streamsets.py").read_text()
+    code = pipeline_code(out / "src" / pkg / "defs")
     assert "rt.frame_origin(" in code and "rt.mongo_origin(" not in code and "drop=[]" in code
     defs = importlib.import_module(f"{pkg}.definitions").defs()
     inst = dg.DagsterInstance.ephemeral()
@@ -244,7 +245,7 @@ def _run_mongo(project, monkeypatch, tmp_path, pkg, otype, field, init, docs):
     def run():
         for f in out_dir.glob("*"):
             f.unlink()
-        r = dg.materialize(list(defs.assets), instance=inst, raise_on_error=False)
+        r = dg.materialize(executable(defs), resources=defs.resources, instance=inst, raise_on_error=False)
         assert r.success, [e for e in r.all_events if e.is_failure]
         return sorted((json.loads(x) for f in out_dir.glob("*") for x in f.read_text().splitlines()), key=lambda d: d["n"])
     return run, inst

@@ -91,7 +91,7 @@ streamsets-to-dagster convert path/to/export --out-dir out --pkg my_migrated
 cd out && uv sync
 ```
 
-Add `--override "PIPELINE/STAGE=file.py"` (repeatable) for stages you rewrote by hand (`reference/mapping.md`). Generated: `src/<pkg>/defs/streamsets.py` (one asset per pipeline), `runtime.py`, `MIGRATION.md`, `migration_manifest.json`. Nothing is scheduled: StreamSets pipelines carry no schedule.
+Add `--override "PIPELINE/STAGE=file.py"` (repeatable) for stages you rewrote by hand (`reference/mapping.md`). Generated: `src/<pkg>/defs/<pipeline>/pipeline.py` (one asset per pipeline, with a launchpad `dg.Config` for its runtime parameters, an asset check `no_error_records`, kinds, tags, pool and retry policy, and a **stopped** schedule), `defs/resources.py` (one shared `SqlConnection` resource per JDBC URL and user), `defs/streamsets_lineage.py` (external assets for the fixed sources and destinations the pipelines name), `runtime.py`, `MIGRATION.md`, `migration_manifest.json`. No schedule is turned on: Control Hub job schedules are not in the export, so set each cron and enable it after the owner confirms the trigger. See `reference/mapping.md` (The model) for each mapping.
 
 ### Phase 3: Validate
 

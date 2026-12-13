@@ -32,7 +32,7 @@ def build_manifest(result: Result) -> dict:
             "notes": item.notes,
             "expected": item.expected,
         })
-    pipelines = {t: {k: m.get(k) for k in ("asset", "shape", "streaming", "stubs", "secrets", "coverage")} for t, m in result.meta.get("pipelines", {}).items()}
+    pipelines = {t: {k: m.get(k) for k in ("asset", "shape", "streaming", "stubs", "secrets", "coverage", "module", "resources", "pool", "schedule", "retry", "kinds", "lineage", "config_fields")} for t, m in result.meta.get("pipelines", {}).items()}
     return {"version": 1, "units": units, "questions": result.questions, "pipelines": pipelines, "connections": result.meta.get("connections", {})}
 
 

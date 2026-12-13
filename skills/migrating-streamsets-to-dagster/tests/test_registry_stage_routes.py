@@ -16,6 +16,7 @@ from streamsets_to_dagster import convert as cv
 from streamsets_to_dagster import snapshot
 from streamsets_to_dagster.loader import load, parse_pipeline
 from streamsets_to_dagster.model import Estate
+from _gen import executable, pipeline_code, pipelines  # noqa: F401
 
 
 HERE = Path(__file__).parent
@@ -150,15 +151,15 @@ def test_elasticsearch_origin_runs_as_the_registry_reader_and_the_graph_reads_it
     a = doc["attributes"]
     assert (a["index_name"], a["host"], a["offset_field"], a["initial_offset"], a["page_size"]) == ("events", "http://es.example:9200", "ts", "1", 2)          # as written (registry 0.10.227), no " 1" workaround
     assert a["query"] == {"query": {"bool": {"must": [{"term": {"kind": "a"}}]}}}
-    code = (root / "defs" / "streamsets.py").read_text()
+    code = pipeline_code(root / "defs")
     assert "rt.frame_origin(" in code and "rt.es_origin(" not in code and "dg.AssetIn" in code
     assert json.loads((out / "origin_components.json").read_text()) == {"ss_es_reader_elasticsearch_01": "ss_es_reader"}
     assert '"elasticsearch"' in (out / "pyproject.toml").read_text() and '"dagster-community-components>=0.10.229"' in (out / "pyproject.toml").read_text()
     defs = importlib.import_module("ss_rr_es.definitions").defs()
-    deps = {k.to_user_string(): {d.to_user_string() for d in a.asset_deps[k]} for a in defs.assets for k in a.keys}
+    deps = {k.to_user_string(): {d.to_user_string() for d in a.asset_deps[k]} for a in executable(defs) for k in a.keys}
     assert deps["ss_es_reader"] == {"ss_es_reader_elasticsearch_01"}
     inst = dg.DagsterInstance.ephemeral()
-    r = dg.materialize(list(defs.assets), instance=inst, raise_on_error=False)
+    r = dg.materialize(executable(defs), resources=defs.resources, instance=inst, raise_on_error=False)
     assert r.success, [e for e in r.all_events if e.is_failure]
     rows = [json.loads(x) for f in out_dir.iterdir() for x in f.read_text().splitlines()]
     assert sorted(x["ts"] for x in rows) == [2, 3, 4, 5]                    # after the initial offset 1, across pages of 2
@@ -167,7 +168,7 @@ def test_elasticsearch_origin_runs_as_the_registry_reader_and_the_graph_reads_it
     for f in out_dir.iterdir():
         f.unlink()
     _FakeES.calls = []
-    r2 = dg.materialize(list(defs.assets), instance=inst, raise_on_error=False)
+    r2 = dg.materialize(executable(defs), resources=defs.resources, instance=inst, raise_on_error=False)
     assert r2.success
     assert [c[2]["query"]["bool"]["filter"][0]["range"]["ts"]["gt"] for c in _FakeES.calls if c[0] == "search"] == [5]
 
@@ -237,7 +238,7 @@ def test_jdbc_stages_get_their_engine_from_the_registry_sql_url_resource(tmp_pat
 def test_generated_project_depends_on_the_registry_for_jdbc(project):
     est = load(HERE / "fixtures" / "sdc" / "AWS Marketplace Data - Disbursed.json")
     out = project(est, "ss_rr_jdbc")
-    text = (out / "src" / "ss_rr_jdbc" / "defs" / "streamsets.py").read_text()
+    text = pipeline_code(out / "src" / "ss_rr_jdbc" / "defs")
     assert "rt.sa_url(" in text and "dagster-community-components" in (out / "pyproject.toml").read_text()
 
 
@@ -264,9 +265,9 @@ def test_jdbc_producer_with_a_literal_table_runs_as_dataframe_to_table(project, 
     assert doc["type"] == "dagster_community_components.DataframeToTableComponent"
     assert {k: doc["attributes"][k] for k in ("table", "database_url_env_var", "if_exists", "match_table_columns", "upstream_asset_key")} == {
         "table": "people", "database_url_env_var": "SDC_SQLALCHEMY_URL_JDBCPRODUCER_01", "if_exists": "append", "match_table_columns": True, "upstream_asset_key": "ss_jdbc_sink"}
-    assert "rt.frame_sink(" in (root / "defs" / "streamsets.py").read_text()
+    assert "rt.frame_sink(" in pipeline_code(root / "defs")
     defs = importlib.import_module("ss_rr_tbl.definitions").defs()
-    r = dg.materialize(list(defs.assets), raise_on_error=False)
+    r = dg.materialize(executable(defs), resources=defs.resources, raise_on_error=False)
     assert r.success, [e for e in r.all_events if e.is_failure]
     with sa.create_engine(url).connect() as c:
         assert c.execute(sa.text("SELECT id, name FROM people ORDER BY id")).all() == [(1, "a"), (2, "b")]       # `tmp` has no column: dropped

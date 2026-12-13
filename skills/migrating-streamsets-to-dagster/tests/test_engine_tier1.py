@@ -7,6 +7,7 @@ import yaml
 
 from streamsets_to_dagster.convert import convert, engine_tier1, write_project
 from streamsets_to_dagster.loader import load
+from _gen import executable
 
 
 def test_engine_tier1_yaml_lists_every_pipeline_with_its_engine_id(fix):
@@ -34,7 +35,7 @@ def test_project_with_tier1_loads_and_declares_one_asset_per_pipeline(tmp_path, 
     sys.path.insert(0, str(out / "src"))
     try:
         defs = importlib.import_module("ss_t1.definitions").defs()
-        keys = {k.to_user_string() for a in defs.assets for k in a.keys}
+        keys = {k.to_user_string() for a in executable(defs) for k in a.keys}
         for p in est.pipelines.values():
             from streamsets_to_dagster.model import slug
             assert f"streamsets_engine/{slug(p.title)}" in keys

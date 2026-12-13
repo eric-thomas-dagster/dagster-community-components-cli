@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from streamsets_to_dagster.convert import convert, write_project
 from streamsets_to_dagster.loader import load
 from fake_s3 import FakeS3
+from _gen import executable, pipeline_code, pipelines  # noqa: F401
 
 OV = Path(__file__).parent / "overrides"
 
@@ -25,7 +26,7 @@ def build(tmp_path, fix, title, pkg, overrides=None, mutate=None):
     res = convert(est, pkg, overrides=ov)
     write_project(res, tmp_path / pkg, pkg)
     sys.path.insert(0, str(tmp_path / pkg / "src"))
-    return importlib.import_module(f"{pkg}.defs.streamsets"), res
+    return pipelines(pkg), res
 
 
 @pytest.fixture(autouse=True)
@@ -68,7 +69,7 @@ def test_aws_marketplace_data_runs_with_the_groovy_stage_rewritten_by_hand(tmp_p
     s3.put("aws-marketplace-cas-bucket", f"{base}/other_2020-01-02.csv", b"A,B\nx,3.50\n")
     for stage in ("JDBCQUERY_01", "JDBCPRODUCER_01"):
         monkeypatch.setenv(f"SDC_SQLALCHEMY_URL_{stage}", db)
-    r = dg.materialize([asset_of(mod)], instance=dg.DagsterInstance.ephemeral())
+    r = dg.materialize([asset_of(mod)], resources=mod.resources, instance=dg.DagsterInstance.ephemeral())
     assert r.success
     got = rows(db, "SELECT settlement_id, deposit_date, amount, effective_date, current FROM aws_disbursed_amount_by_customer_geo ORDER BY amount")
     assert got == [("OLD", "2019-12-31T00:00:00", 1.0, "2019-12-31", 0),
@@ -89,7 +90,7 @@ def test_mysql_schema_replication_copies_every_table_and_finishes(tmp_path, fix,
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCMULTITABLECONSUMER_01", src)
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_DATABRICKSDELTALAKE_01", dst)
     monkeypatch.setenv("SDC_PARAM_databricks_database_name", "main")
-    r = dg.materialize([asset_of(mod)], instance=dg.DagsterInstance.ephemeral())
+    r = dg.materialize([asset_of(mod)], resources=mod.resources, instance=dg.DagsterInstance.ephemeral())
     assert r.success
     assert rows(dst, "SELECT id, name FROM customers ORDER BY id") == [(1, "ann"), (2, "bo")]
     assert rows(dst, "SELECT id, total FROM orders") == [(10, 9.5)]
@@ -117,10 +118,10 @@ def test_salesforce_accounts_load_incrementally(tmp_path, fix, monkeypatch):
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_DATABRICKSDELTALAKE_02", dst)
     monkeypatch.setenv("SDC_PARAM_databricks_database_name", "main")
     inst = dg.DagsterInstance.ephemeral()
-    assert dg.materialize([asset_of(mod)], instance=inst).success
+    assert dg.materialize([asset_of(mod)], resources=mod.resources, instance=inst).success
     assert rows(dst, "SELECT Id, Name FROM Account ORDER BY Id") == [("001A", "Acme"), ("001B", "Bolt")]
     accounts.append({"Id": "001C", "Name": "Cog"})
-    assert dg.materialize([asset_of(mod)], instance=inst).success                    # the stored offset (last Id) means only the new account is read
+    assert dg.materialize([asset_of(mod)], resources=mod.resources, instance=inst).success                    # the stored offset (last Id) means only the new account is read
     assert rows(dst, "SELECT count(*), max(Id) FROM Account") == [(3, "001C")]
 
 
@@ -133,7 +134,7 @@ def test_mysql_cdc_pipeline_applies_inserts_updates_and_deletes(tmp_path, fix, m
     dst = f"sqlite:///{tmp_path / 'd.db'}"
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_DATABRICKSDELTALAKE_01", dst)
     monkeypatch.setenv("SDC_PARAM_databricks_database_name", "main")
-    assert dg.materialize([asset_of(mod)], instance=dg.DagsterInstance.ephemeral()).success
+    assert dg.materialize([asset_of(mod)], resources=mod.resources, instance=dg.DagsterInstance.ephemeral()).success
     assert rows(dst, "SELECT id, status FROM orders ORDER BY id") == [(1, "paid")]
 
 
@@ -161,7 +162,7 @@ def test_hive_drift_pipeline_runs_once_hadoop_is_retired_by_hand(tmp_path, fix, 
         c.execute(sa.text("INSERT INTO shipping VALUES (1,'Oslo'),(2,'Lima')"))
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCMULTITABLECONSUMER_01", src)
     monkeypatch.setenv("SDC_TEST_OUT", str(out))
-    assert dg.materialize([asset_of(mod)], instance=dg.DagsterInstance.ephemeral()).success
+    assert dg.materialize([asset_of(mod)], resources=mod.resources, instance=dg.DagsterInstance.ephemeral()).success
     assert [json.loads(x) for x in out.read_text().splitlines()] == [{"id": 1, "city": "Oslo"}, {"id": 2, "city": "Lima"}]
 
 
@@ -191,13 +192,13 @@ def test_jython_scripts_run_with_the_scripting_objects(tmp_path, monkeypatch, mo
     assert any("not Jython" in n for i in res.items for n in i.notes)               # the CPython caveat is in the report
     write_project(res, tmp_path / "e2e_jy", "e2e_jy")
     sys.path.insert(0, str(tmp_path / "e2e_jy" / "src"))
-    mod = importlib.import_module("e2e_jy.defs.streamsets")
+    mod = pipelines("e2e_jy")
     src = f"sqlite:///{tmp_path / 's.db'}"
     with sa.create_engine(src).begin() as c:
         c.execute(sa.text("CREATE TABLE t (a INTEGER)"))
         c.execute(sa.text("INSERT INTO t VALUES (1),(5)"))
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_SRC_01", src)
-    assert dg.materialize([asset_of(mod)], instance=dg.DagsterInstance.ephemeral()).success
+    assert dg.materialize([asset_of(mod)], resources=mod.resources, instance=dg.DagsterInstance.ephemeral()).success
     out = next((tmp_path / "out").iterdir())
     assert [json.loads(x) for x in out.read_text().splitlines()] == [{"a": 1, "total": 2}, {"a": 5, "total": 10}]
 
@@ -238,14 +239,14 @@ def test_js_then_vendor_http_destination_through_a_generated_project(tmp_path, m
     assert not [i for i in res.items if i.kind == "stage"]
     write_project(res, tmp_path / "e2e_vendor", "e2e_vendor")
     sys.path.insert(0, str(tmp_path / "e2e_vendor" / "src"))
-    mod = importlib.import_module("e2e_vendor.defs.streamsets")
+    mod = pipelines("e2e_vendor")
     src = f"sqlite:///{tmp_path / 's.db'}"
     with sa.create_engine(src).begin() as c:
         c.execute(sa.text("CREATE TABLE t (a INTEGER)"))
         c.execute(sa.text("INSERT INTO t VALUES (1),(2)"))
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_SRC_01", src)
     try:
-        assert dg.materialize([asset_of(mod)], instance=dg.DagsterInstance.ephemeral()).success
+        assert dg.materialize([asset_of(mod)], resources=mod.resources, instance=dg.DagsterInstance.ephemeral()).success
     finally:
         srv.shutdown()
     assert posts == [("/api/v1/metrics?protocol=anodot20", [{"what": "cpu", "value": 10}, {"what": "cpu", "value": 20}])]
