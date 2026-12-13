@@ -228,17 +228,17 @@ def test_components_output_says_why_each_dag_stays_python_and_carries_context_an
     assert "def py_dbt_nightly__trigger_reports(" in dn and "deps=[dg.AssetKey('dbt_nightly__dbt_test')]" in dn
     assert any("`trigger_reports` is a plain Python step" in c["reason"] for c in rep["dbt_nightly"]["caveats"])
     # run context, max_active_runs and dagrun_timeout no longer keep a DAG as Python: the job and schedule go into <dag>_steps.py (Airflow's dates as run tags, limits as job tags)
-    # converted_with_component is true only where a component was written: warehouse_daily and clickstream_hourly are Python steps only (templated SQL, service calls)
+    # converted_with_component is true where a component was written: since 0.10.227 warehouse_daily (sql_asset, shell with template_vars) and clickstream_hourly (sql_asset) have components too
     comp = {d for d, v in rep.items() if v.get("converted_with_component")}
-    assert comp == {"dataproc_etl", "dbt_nightly"}
+    assert comp == {"dataproc_etl", "dbt_nightly", "warehouse_daily", "clickstream_hourly"}
     assert {d for d, v in rep.items() if v.get("output") == "components"} >= {"warehouse_daily", "clickstream_hourly", "dataproc_etl", "dbt_nightly"}
     defs = tmp_path / "p" / "defs"
     for f in defs.glob("*/*_steps.py"):
         compile(f.read_text(), f.name, "exec")
     ch = (defs / "clickstream_hourly" / "clickstream_hourly_steps.py").read_text()
     assert "airflow_schedule('clickstream_hourly_schedule', clickstream_hourly_job, '0 * * * *', 'UTC', 'data_interval')" in ch
-    assert "render(ctx, 'ALTER TABLE web.clicks" in ch and ch.count("ctx = af_context(context, 'clickstream_hourly'") == 3
+    assert "render(ctx, 'ALTER TABLE web.clicks" in ch and ch.count("ctx = af_context(context, 'clickstream_hourly'") == 2      # publish_counts is sql_asset (0.10.227)
     wd = (defs / "warehouse_daily" / "warehouse_daily_steps.py").read_text()
     assert "'airflow/dag_id': 'warehouse_daily'" in wd and "'dagster/max_runtime'" in wd
     dp = (defs / "dataproc_etl" / "dataproc_etl_steps.py").read_text()
-    assert dp.index("ctx = af_context(") < dp.index(".ensure_cluster(")           # the context comes before the folded cluster lifecycle that renders the cluster name
+    assert dp.index("ctx = af_context(") < dp.index(".ephemeral_cluster(")           # the context comes before the folded cluster lifecycle that renders the cluster name

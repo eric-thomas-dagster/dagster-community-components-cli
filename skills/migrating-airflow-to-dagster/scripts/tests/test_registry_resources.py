@@ -188,7 +188,7 @@ def test_spark_submit_is_spark_submit_resource_run_with_a_stand_in_binary(tmp_pa
     a = {"conn_id": "spark_x", "application": "/jobs/etl.py", "application_args": ["--d", "1"], "conf": {"spark.a": "b"}, "executor_memory": "2g", "num_executors": 3, "name": "etl",
          "spark_binary": str(binary), "packages": "p:q:1,r:s:2"}
     rep = _convert(tmp_path, ir_of(op("sp", "SparkSubmitOperator", args=a, tf={k: v for k, v in a.items()})), "pkg_rr_spark")["dags"]["d1"]
-    assert rep["resource_types"] == ["SparkSubmitResourceComponent"]
+    assert "SparkSubmitAssetComponent" in rep["component_types"] and rep["resource_types"] == []       # 0.10.227: spark_submit_asset (same flags, master from SPARK_X_MASTER)
     monkeypatch.setenv("SPARK_X_MASTER", "local[2]")
     _run(_load(tmp_path, "pkg_rr_spark"), "d1__sp")
     argv = out.read_text()
@@ -273,8 +273,9 @@ def test_operators_without_a_registry_resource_use_plain_python_steps_with_the_e
 
 
 def test_a_resource_key_with_different_settings_in_another_dag_keeps_that_dag_python(tmp_path, reg207):
-    a = {"conn_id": "spark_x", "application": "/a.py", "spark_binary": "spark-submit"}
-    b = {"conn_id": "spark_x", "application": "/b.py", "spark_binary": "/opt/spark/bin/spark-submit"}
+    # templated arguments: spark_submit_asset (0.10.227) has no template_vars, so these stay steps on the shared spark_submit_resource, whose settings differ between the DAGs
+    a = {"conn_id": "spark_x", "application": "/a.py", "spark_binary": "spark-submit", "application_args": ["{{ ds }}"]}
+    b = {"conn_id": "spark_x", "application": "/b.py", "spark_binary": "/opt/spark/bin/spark-submit", "application_args": ["{{ ds }}"]}
     d1 = dag([op("sp", "SparkSubmitOperator", args=a, tf=dict(a))])
     d2 = {**dag([op("sp", "SparkSubmitOperator", args=b, tf=dict(b))]), "dag_id": "d2"}
     rep = _convert(tmp_path, {"airflow_version": "2.10.5", "dags": [d1, d2]}, "pkg_rr_conf")["dags"]

@@ -6,7 +6,8 @@
     checklist(spec)       -> [(stage label, candidate ids seen in earlier registry searches)] : one line per stage the worker must search and record
     RESOURCE_RULE         -> the short resource-first rule (always in the prompt)
 
-Source of the rows: `reference/registry-resources-0.10.194.md` (signatures printed from the 0.10.194 classes; behaviours run offline, see `component-wishlist.md`). The rows here are abbreviated;
+Source of the rows: `reference/registry-resources-0.10.194.md` (signatures printed from the 0.10.194 classes; behaviours run offline, see `component-wishlist.md`; its last section lists what
+0.10.227 added: `teradata_resource`, `dataproc_resource.ephemeral_cluster`, and the asset components in the `component` field below, read from the 0.10.227 classes and run by the converter's tests). The rows here are abbreviated;
 the full signature is `dagster-component info <id>` / `schema`. `tests/test_rewrite_resource_first.py` checks that every id here appears in that document. A resource id that is absent from the
 worker's installed registry is a fall-back-to-plain-Python case, said in the decision record.
 
@@ -18,7 +19,21 @@ from __future__ import annotations
 import re
 from typing import Any
 
-REGISTRY_VERSION = "0.10.194"
+REGISTRY_VERSION = "0.10.194; 0.10.227 additions marked"
+COMPONENT_VERSION = "0.10.227"
+
+# Airflow templates in a component's YAML (0.10.227 `template_vars`): in every prompt whose spec has templates, so a component-style rewrite never writes `{{ ds }}` into a defs.yaml.
+TEMPLATE_VARS_RULE = """**Airflow templates in a component's `defs.yaml` (registry 0.10.227 `template_vars`).** Dagster renders every string of a `defs.yaml` through Jinja when the YAML LOADS: an Airflow `{{ ds }}`
+left in it becomes `''` silently (the gate `no_airflow_or_jinja` fails it). With `template_vars: true`, `sql_asset`, `shell_command_asset`, `task_chain_asset`, `email_send_asset` and `trigger_job_asset`
+replace single-brace tokens when the step runs: write `{{ ds }}` as `{ds}`, and likewise `{ds_nodash}`, `{ts}`, `{ts_nodash}`, `{data_interval_start}`, `{data_interval_end}`, `{prev_ds}`, `{next_ds}`
+(calendar days around ds), `{run_id}`, `{partition_key}`. A single-brace token WITHOUT `template_vars: true` stays literal text (the gate fails that too). For a value in SQL prefer a bound parameter:
+`sql_asset` with `named_parameters: true` and `:ds`. What the values are: on a time-partitioned asset ds is the partition window's start (Airflow's ds; give the component its `partition_type` fields);
+on an unpartitioned asset ds is the schedule tick (`dagster/scheduled_execution_time`), else now, and data_interval_start == data_interval_end: that is NOT Airflow 2's previous data interval, so say
+`not preserved: ds is the tick` in the decision record or partition the asset. An expression (`{{ logical_date.strftime(...) }}`, `{{ macros.ds_add(ds, 1) }}`, a filter, `{% if %}`) has no token:
+compute it in Python (an asset or op, `templating_config.py`), not in YAML. `spark_submit_asset`, `hive_query_asset` and `dbt_command_asset` have no `template_vars`; `email_send_asset`,
+`dbt_command_asset` and `trigger_job_asset` have no partition fields (a partitioned schedule over only those assets fails: `There is no PartitionsDefinition shared by all the provided assets`).
+`dg check defs` of 0.10.227 reads a stale `library_snapshot.json` and rejects `template_vars`, `autocommit`, `named_parameters`, `fail_on_warn` as additional properties: run
+`dg check defs --no-check-yaml` with that version (fixed in the release after 0.10.227)."""
 
 RESOURCE_RULE = """**Service calls are resources, not assets (resource-first).** An asset is a data product; a service-calling operator (HTTP, email, Slack, SSH, Lambda, SQL by URL, Databricks, Spark, EMR, Dataproc, Pub/Sub, Athena, Redshift, BigQuery DDL, bucket
 lifecycle, dbt command, dbt Cloud, Airbyte) becomes a REGISTRY RESOURCE configured once (`dagster-component add <resource id>`, fields from its schema, env var NAMES only) and CALLED INSIDE the asset or op that
@@ -35,7 +50,8 @@ FAMILIES: dict[str, dict[str, Any]] = {
     "smtp": dict(label="SMTP / Email", ops=r"^EmailOperator$|^SmtpOperator$", hook=r"\bSmtpHook\b|\bsend_email\b", resource="smtp_resource",
                  call="`send_email(to: str, subject, body, from_addr='', cc, bcc, html_body, reply_to, attachments=[(name, bytes, mime)], timeout_seconds=30)`",
                  config="`host` (required); `port` 587; `use_tls` true; `username` + `password_env_var` (both or neither)",
-                 gap="`to` is ONE string; `from_addr` defaults to the username (empty without a login)"),
+                 gap="`to` is ONE string; `from_addr` defaults to the username (empty without a login)",
+                 component="`email_send_asset` (`provider: smtp`, `resource_key`, `to` list, `subject`, `html_body`, `template_vars`; NO partition fields)"),
     "slack": dict(label="Slack", ops=r"^Slack\w*Operator$", hook=r"\bSlack\w*Hook\b", resource="slack_resource",
                   call="`post_message(channel=None, text=None, blocks=None, webhook_url=None, **kw) -> dict`; `get_client()` (token only)",
                   config="`token_env_var` (bot token) or `webhook_url_env_var`; at least one",
@@ -51,7 +67,8 @@ FAMILIES: dict[str, dict[str, Any]] = {
     "sql": dict(label="SQL by URL", ops=r"^SQLExecuteQueryOperator$|^(Postgres|MySql|MsSql|Sqlite|Oracle|Vertica)Operator$", hook=r"\b(Postgres|MySql|MsSql|Sqlite|Oracle|Vertica)Hook\b|\bDbApiHook\b", resource="sql_url_resource",
                 call="`execute(query: str, params: dict=None) -> list[dict]` (DDL/DML commits, returns `[]`); `get_engine()`",
                 config="`connection_url_env_var` (name of a var holding a SQLAlchemy URL) XOR `connection_url`; the dialect's driver installed",
-                gap="ONE statement per call; named params only; `split_statements`, positional params or last-statement rows: use `sql_asset` instead"),
+                gap="ONE statement per call; named params only; `split_statements`, positional params or last-statement rows: use `sql_asset` instead",
+                component="`sql_asset` (`connection_string_env_var`, `sql_statements`, `autocommit`, `named_parameters` + `parameters`, `template_vars`, `partition_*`): several statements on one connection, one commit (or autocommit)"),
     "databricks": dict(label="Databricks", ops=r"^Databricks\w*Operator$", hook=r"\bDatabricks\w*Hook\b", resource="databricks_jobs_resource",
                        call="`run_now_and_wait(job_id | job_name, job_parameters, notebook_params, ..., poll_timeout_seconds=3600, fail_on_non_success=True)`; `submit_run_and_wait(run_json, ...)`; `repair_run_and_wait(run_id, ...)` -> dict (`run_id`, `result_state`, ...)",
                        config="`workspace_host` (literal), `workspace_token_env_var` (required); needs `databricks-sdk`",
@@ -59,14 +76,16 @@ FAMILIES: dict[str, dict[str, Any]] = {
     "spark": dict(label="Spark submit", ops=r"^SparkSubmitOperator$", hook=r"\bSparkSubmitHook\b", resource="spark_submit_resource",
                   call="`submit(application, master, deploy_mode, class_name, name, conf, packages, jars, py_files, application_args, env_vars, timeout_seconds, ...) -> {exit_code, command, ...}`",
                   config="`spark_submit_binary` (default `spark-submit`)",
-                  gap="no `keytab`/`principal`/`proxy_user` (use `extra_args`); master comes from the Airflow connection; runs a subprocess on the code location host"),
+                  gap="no `keytab`/`principal`/`proxy_user` (use `extra_args`); master comes from the Airflow connection; runs a subprocess on the code location host",
+                  component="`spark_submit_asset` (`application`, `master_env_var`, every spark-submit flag incl. `keytab`/`principal`/`proxy_user`; fails when the master variable is unset; NO `template_vars`)"),
     "emr": dict(label="EMR", ops=r"^Emr\w*Operator$", hook=r"\bEmr\w*Hook\b", resource="emr_resource",
                 call="`submit_step_and_wait(cluster_id | cluster_name, step_name, jar, main_class, args, ...)`; `create_cluster_and_wait(name, instances, release_label, applications, ..., extra_job_flow_args)`; `terminate_cluster(cluster_id | cluster_name)`",
                 config="all optional: `region_name`, `profile_name`, `aws_*_env_var`",
                 gap="the Airflow `job_flow_overrides` dict maps onto `instances` + `extra_job_flow_args`; no mapping written yet"),
     "dataproc": dict(label="Dataproc", ops=r"^Dataproc\w*Operator$", hook=r"\bDataproc\w*Hook\b", resource="dataproc_resource",
                      call="`ensure_cluster(project_id, region, cluster_name, cluster_config)`; `delete_cluster(...)`; `submit_job_and_wait(project_id, region, cluster_name, job_type, job_config)`; `create_batch_and_wait(project_id, region, batch_id, batch_config)`",
-                     config="`gcp_credentials_env_var` (optional; default ADC); needs `google-cloud-dataproc`", gap="none known; no mapping written yet"),
+                     config="`gcp_credentials_env_var` (optional; default ADC); needs `google-cloud-dataproc`",
+                     gap="0.10.227: `with dataproc.ephemeral_cluster(project_id, region, cluster_name, cluster_config=..., keep_preexisting=False, log=context.log):` creates the cluster and deletes it after the block on success, failure, and a create that failed part-way (Airflow's create + job + all_done delete, for ONE job)"),
     "pubsub": dict(label="Pub/Sub", ops=r"^PubSub\w*Operator$", hook=r"\bPubSubHook\b", resource="pubsub_resource",
                    call="`publish(project_id, topic_id, data, attributes, ordering_key) -> message id`; `ensure_topic`; `ensure_subscription`; `delete_topic`; `delete_subscription`",
                    config="`credentials_env_var` (optional)", gap="none known; no mapping written yet"),
@@ -87,7 +106,15 @@ FAMILIES: dict[str, dict[str, Any]] = {
     "dbt_command": dict(label="dbt command (per-task operators)", ops=r"^Dbt(Run|Build|Test|Seed|Snapshot|Source|Ls)\w*Operator$", hook=r"$^", resource="dbt_command_resource",
                         call="`run(command='run'|'build'|'test'|'snapshot'|'seed'|'source'|'deps'|'ls'|'parse'|'compile'|'run-operation'|'docs generate', select, exclude, full_refresh, target, vars, extra_args, cwd, env_vars, timeout_seconds, dry_run) -> dict` (counts from `run_results.json` for run, build, test, snapshot and seed only: the other commands return none, not a stale count; raises `dg.Failure` on non-zero exit)",
                         config="`project_dir` (required), `profiles_dir`; `dbt` on PATH",
-                        gap="not a dbt asset graph (use `DbtProjectComponent` for models as assets); a Cosmos `profile_mapping` has no registry counterpart"),
+                        gap="not a dbt asset graph (use `DbtProjectComponent` for models as assets); a Cosmos `profile_mapping` has no registry counterpart",
+                        component="`dbt_command_asset` (`command`, `project_dir`, `profiles_dir`, `target`, `select`, `exclude`, `vars`, `full_refresh`, `extra_args`, `env`): one dbt command as one asset, also for a `dbt ...` BashOperator; plain values only (no `template_vars`, no partition fields)"),
+    "hive": dict(label="Hive", ops=r"^HiveOperator$", hook=r"\bHive(Server2|Cli)Hook\b", resource="hive_query_asset",
+                 call="no method: a component in asset form (`host`, `port` 10000, `database`, `auth`, `hql` statements run one by one over HiveServer2 with `pyhive`)",
+                 config="`host` (literal or `{{ env.X }}`), `database`", gap="0.10.227; NO `template_vars`: templated HQL stays Python (render it in an asset)"),
+    "teradata": dict(label="Teradata / BTEQ", ops=r"^(Teradata|Bteq)Operator$", hook=r"\bTeradataHook\b", resource="teradata_resource",
+                     call="`execute(sql) -> (error_code, rowcount)` (no raise on a SQL error: BTEQ's `.IF ERRORCODE` / `ACTIVITYCOUNT` branch on it); `get_connection()` (teradatasql, one session)",
+                     config="`host_env_var`, `user_env_var`, `password_env_var`; needs `teradatasql`",
+                     gap="0.10.227; a BTEQ script is control flow (`.IF`, `.GOTO`, `.QUIT n`): run it as a program of `execute` calls in one session, not as one SQL string; bulk utilities (`.IMPORT`, FastLoad) have no counterpart"),
     "dbt_cloud": dict(label="dbt Cloud", ops=r"^DbtCloud\w*Operator$", hook=r"\bDbtCloudHook\b", resource="dbt_cloud_resource` + `dbt_cloud_trigger_job",
                       call="resource wraps `dagster_dbt.DbtCloudResource` (`run_job_and_poll(job_id, poll_interval, poll_timeout)`); the job component (asset form) takes `dbt_cloud_job_id`, `dbt_cloud_resource_key`, `wait_for_completion` true",
                       config="resource: `auth_token_env_var`, `account_id` (both required)",
@@ -122,6 +149,11 @@ def _text(t: dict[str, Any]) -> str:
     return (c.get("source") or "") + " " + " ".join(str(v) for v in (t.get("callable_arg_sources") or {}).values())
 
 
+def has_airflow_templates(spec: dict[str, Any]) -> bool:
+    """True when a task's arguments, template files or callable hold an Airflow template (`{{`, `{%`): the prompt then carries TEMPLATE_VARS_RULE."""
+    return any(re.search(r"\{\{|\{%", str(t.get("arguments")) + " " + str(t.get("template_files") or "") + " " + _text(t)) for t in spec.get("tasks") or [])
+
+
 def families(spec: dict[str, Any]) -> list[str]:
     """Ordered family ids the spec uses: by operator class, or a hook named in a callable's source."""
     found = []
@@ -142,6 +174,10 @@ def resource_table(fams: list[str]) -> str:
     for fid in fams:
         f = FAMILIES[fid]
         L.append(f"| {f['label']} | `{f['resource']}` | {f['call']} | {f['config']} | {f['gap']} |")
+    comps = [(FAMILIES[fid]["label"], FAMILIES[fid]["component"]) for fid in fams if FAMILIES[fid].get("component")]
+    if comps:
+        L += ["", f"Asset components ({COMPONENT_VERSION}) for these families, for a **component-style** project where the task is one data product of its own (otherwise call the resource inside the asset):"]
+        L += [f"- {lab}: {c}" for lab, c in comps]
     L += ["", "A gap is a fall-back-to-plain-Python case: write it in the registry-search lines. Map each operator task to the asset that calls the resource (several service tasks that feed one product share that asset as ops), keep the task's own state and retries."]
     return "\n".join(L)
 

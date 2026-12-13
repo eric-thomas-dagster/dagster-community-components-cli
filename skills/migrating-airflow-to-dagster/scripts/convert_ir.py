@@ -2684,13 +2684,17 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
             if text is None:
                 return None
         e = P.envname(a.get("conn_id") or "smtp_default")
-        attrs = {"provider": "smtp", "resource_key": plan.resource_key, "to": to, "cc": cc or None, "bcc": bcc or None, "subject": text[0], "body": "", "html_body": text[1],
+        attrs = {"provider": "smtp", "resource_key": plan.resource_key, "to": to, "cc": cc or None, "bcc": bcc or None, "subject": text[0], "body": " ", "html_body": text[1],
                  "from_addr": a.get("from_email") or "{{ env." + e + "_FROM }}", "attachment_paths": list(a.get("files") or []) or None, "template_vars": True if templated else None}
         return ("EmailSendAssetComponent", attrs, (plan.resource_key, plan.resource_type, plan.attrs, list(plan.conn_env)), list(plan.requirements),
                 [f"registry resource smtp_resource: {c}" for c in plan.caveats] + ["registry component email_send_asset sends through that smtp_resource" + ("" if a.get("from_email") else f"; the sender is `{e}_FROM`, read when the YAML loads")
-                                                                                   + "; it was run against a local SMTP stand-in, not your mail server"])
+                                                                                   + "; it was run against a local SMTP stand-in, not your mail server",
+                                                                                   "email_send_asset requires a plain-text `body` (it fails on an empty one), and Airflow's EmailOperator sends html_content only: the converter sets `body: \" \"`, so the "
+                                                                                   "message carries a blank text/plain part beside the HTML, as the registry resource route did (`body=''`)"])
     if plan.resource_type == "SparkSubmitResourceComponent" and ty == "SparkSubmitOperator":   # spark_submit_asset (templates PR #150); it has no template_vars
         if TV.has_template(a) or TV.has_template(tf):
+            return None
+        if a.get("proxy_user") and (a.get("principal") or a.get("keytab")):    # the component refuses this pair when it loads (spark-submit rejects it); the step passes them as Airflow did
             return None
         e = P.envname(a.get("conn_id") or "spark_default")
         lst = lambda v: [x.strip() for x in v.split(",") if x.strip()] if isinstance(v, str) else (list(v) if v else None)

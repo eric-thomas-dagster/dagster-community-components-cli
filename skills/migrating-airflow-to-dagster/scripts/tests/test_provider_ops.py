@@ -555,11 +555,14 @@ def test_sql_options_the_old_component_could_not_carry_are_carried_by_the_step(t
     mut(t)
     rep = _components_output(tmp_path, ir_of(t), "pkg_comp4")
     assert rep["dags"]["d1"]["output"] == "components", why
-    steps = (tmp_path / "pkg_comp4" / "defs" / "d1" / "d1_steps.py").read_text()
     if why == "positional parameters":                    # sql_url_resource binds named parameters only: the shim carries it, and the report says why
+        steps = (tmp_path / "pkg_comp4" / "defs" / "d1" / "d1_steps.py").read_text()
         assert "sql_run(" in steps and any("registry resource not used for this task: positional parameters" in c["reason"] for c in rep["dags"]["d1"]["caveats"])
-    else:
-        assert ".execute(" in steps and "sql_run(" not in steps
+    else:                                                 # 0.10.227: sql_asset carries the statements (split by the converter) on one connection, with autocommit when the operator set it
+        yml = (tmp_path / "pkg_comp4" / "defs" / "d1" / "components" / "defs.yaml").read_text()
+        assert "type: dagster_community_components.SqlAssetComponent" in yml and not (tmp_path / "pkg_comp4" / "defs" / "d1" / "d1_steps.py").exists()
+        assert ("autocommit: true" in yml) == (why == "autocommit with several statements")
+        assert rep["dags"]["d1"]["component_tasks"] == ["q"]
 
 
 def test_a_bash_sensor_without_retry_exit_code_stays_python(tmp_path):

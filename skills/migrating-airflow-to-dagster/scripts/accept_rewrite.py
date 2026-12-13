@@ -186,6 +186,8 @@ def g_literal_scan(texts: dict[str, str]) -> dict[str, Any]:
 AIRFLOW_NAMES = (r"ds|ds_nodash|ts|ts_nodash|ts_nodash_with_tz|logical_date|execution_date|data_interval_start|data_interval_end|prev_ds|next_ds|prev_execution_date|next_execution_date|"
                  r"params|var|conn|macros|dag_run|task_instance|ti|run_id|dag|task|test_mode|prev_data_interval_start_success|prev_data_interval_end_success")
 AIRFLOW_JINJA = re.compile(r"\{\{-?\s*(?:" + AIRFLOW_NAMES + r")\b[^}]*\}\}|\{%-?\s*(?:if|for|set|macro|include|extends)\b")
+TV_TOKEN = re.compile(r"(?<![$\w{])\{(ds|ds_nodash|ts|ts_nodash|data_interval_start|data_interval_end|prev_ds|next_ds|prev_ds_nodash|next_ds_nodash|run_id)\}(?!\})")   # 0.10.227 template_vars tokens
+TV_ON = re.compile(r"^\s*template_vars:\s*true\s*$", re.M)
 AIRFLOW_IMPORT = re.compile(r"^\s*(?:from|import)\s+airflow(?:[.\s]|$)", re.M)
 
 
@@ -199,7 +201,8 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
 
 def lint_worker_output(texts: dict[str, str]) -> list[str]:
     """What a rewrite must not contain: an import of Airflow (the Dagster project does not depend on it) and an Airflow Jinja template that nothing renders (`{{ ds }}`, `{{ params.x }}`, `{% if %}`):
-    in a string literal of a Python module (docstrings and comments are the header, which may quote the original) or anywhere in a defs.yaml outside comments. Dagster's own `{{ env.X }}` / `{{ context... }}`
+    in a string literal of a Python module (docstrings and comments are the header, which may quote the original) or anywhere in a defs.yaml outside comments; and, in a defs.yaml, a 0.10.227
+    `template_vars` token (`{ds}`, `{ts_nodash}`, ...) in a component that does not set `template_vars: true` (it would stay literal text). Dagster's own `{{ env.X }}` / `{{ context... }}`
     template syntax in a defs.yaml is not Airflow Jinja and passes. The idea (a lint on the worker's returned code) is from Databricks flowx's gap-resolution contract (Apache-2.0); this implementation is our own."""
     hits: list[str] = []
     for name, text in texts.items():
@@ -207,7 +210,12 @@ def lint_worker_output(texts: dict[str, str]) -> list[str]:
         if name.endswith((".yaml", ".yml")):
             body = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
             for m in AIRFLOW_JINJA.finditer(body):
-                hits.append(f"{fn}: unrendered Airflow Jinja `{m.group(0)[:40]}` (nothing renders it in Dagster: resolve it into config, an env var or code)")
+                hits.append(f"{fn}: unrendered Airflow Jinja `{m.group(0)[:40]}` (Dagster renders a defs.yaml when it loads, so it becomes '': write a `template_vars: true` token such as `{{ds}}`, "
+                            "or resolve it into config, an env var or code)")
+            for doc in re.split(r"^---\s*$", body, flags=re.M):                 # one component per YAML document
+                m = TV_TOKEN.search(doc)
+                if m and not TV_ON.search(doc):
+                    hits.append(f"{fn}: `{m.group(0)}` without `template_vars: true` in the same component (the token stays literal text: add `template_vars: true`, registry 0.10.227)")
             continue
         try:
             tree = ast.parse(text)
