@@ -2393,6 +2393,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     read_keys = {k for pu in py_units for k in pu["reads"]}
     sources: set[str] = set()
     eager: list[str] = []                              # assets that run when an upstream pipeline's asset updates
+    eager_allow: dict[str, list[str]] = {}             # each one's upstream pipeline assets (the eager rule's allow_selection)
     for pu in py_units:
         added = []
         for k in pu["reads"]:
@@ -2432,9 +2433,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         # a pipeline nothing triggers and nothing calls, that reads what another pipeline writes, runs when that pipeline's asset updates
         ups = [w for w in added if w not in ds_info]
         auto = bool(ups) and not pu["split"] and pu["pipeline"] not in by_pipe and pu["pipeline"] not in called
-        code[:] = [c.replace(f"__ADF_AUTO_{pu['nm']}__", "dg.AutomationCondition.eager()" if auto else "None") for c in code]
+        code[:] = [c.replace(f"__ADF_AUTO_{pu['nm']}__", "None") for c in code]       # the condition comes from the applicator rule (defs/adf_automation)
         if auto:
             eager.append(pu["nm"])
+            eager_allow[pu["nm"]] = list(dict.fromkeys(ups))
         keyparts = {**{w: w.split("/") for w in added if w not in ds_info}, **{k: ds_info[k][0] for k in added if k in ds_info}, **pu["dep_keys"]}
         rendered = ("[" + ", ".join(tw_render.get(k) or f"dg.AssetKey({keyparts.get(k, [k])!r})" for k in final) + "]") if final else ""
         tok = f"__ADF_DEPS_{pu['nm']}__"
@@ -2495,6 +2497,15 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                    "default_status=dg.DefaultSensorStatus.STOPPED, description='Runs a converted pipeline when a pipeline whose output it reads updates. "
                    "Starts stopped, like the schedules, so ADF and Dagster can run side by side.')\n") if eager else ""
     meta["automation"] = eager
+    if eager:
+        # registry 0.10.230: a preset rule takes allow_selection, so eager() reacts to the upstream pipelines only; a bare eager() would wait for every
+        # dependency, and an external dataset (never materialized in Dagster) would hold it forever
+        sel = lambda keys: " or ".join(f'key:"{k}"' for k in keys)          # noqa: E731
+        files["defs/adf_automation/defs.yaml"] = yaml.safe_dump({"type": "dagster_community_components.AutomationConditionApplicatorComponent", "attributes": {"rules": [
+            {"name": f"adf_after_{nm.replace('/', '_')}", "selection": sel([nm]), "preset": "eager", "allow_selection": sel(eager_allow[nm])} for nm in eager]}},
+            sort_keys=False, default_flow_style=False)
+        meta["component_files"] = sorted(files)
+        meta["uses"]["automation"] = True                                  # the project depends on the registry (defs_with_automation_rules)
     meta["datasets"] = {"outputs": terminal, "sources": sorted(sources), "resources": sorted(resources), "notes": ds_notes}
 
     header = textwrap.dedent('''\
@@ -2700,7 +2711,17 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
     (root / "defs" / "__init__.py").write_text("", encoding="utf-8")
     (root / "runtime.py").write_text(RUNTIME_SOURCE, encoding="utf-8")
     (root / "dflow.py").write_text(DFLOW_SOURCE, encoding="utf-8")
+    rules = any("AutomationConditionApplicatorComponent" in v for v in result.files.values())
     (root / "definitions.py").write_text(textwrap.dedent('''\
+        from dagster import definitions
+        from dagster_community_components import defs_with_automation_rules
+
+
+        @definitions
+        def defs():
+            # loads defs/ and applies the AutomationConditionApplicatorComponent rules (defs/adf_automation: run after an upstream pipeline)
+            return defs_with_automation_rules(__file__)
+        ''' if rules else '''\
         from pathlib import Path
 
         from dagster import definitions, load_from_defs_folder

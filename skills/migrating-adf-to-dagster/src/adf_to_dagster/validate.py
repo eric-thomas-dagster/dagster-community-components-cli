@@ -100,8 +100,11 @@ job = defs.get_implicit_global_asset_job_def()
 import os
 skip = json.loads(os.environ.get("ADF_EXEC_SKIP") or "[]")
 out = {}
+graph = defs.resolve_asset_graph()
 for spec in defs.resolve_all_asset_specs():
     key = spec.key
+    if not graph.get(key).is_materializable:
+        continue                        # an external dataset (a source, or an output a pipeline writes): nothing to run
     if "/".join(key.path) in skip:
         out["/".join(key.path)] = {"ok": True, "error": "", "cls": "", "skipped": True}
         continue
@@ -161,7 +164,7 @@ def execute(project: Path) -> ExecResult:
     res = ExecResult()
     import re
     plain = [str(f.relative_to(project)) for f in (project / "src").rglob("defs.yaml")
-             if (re.search(r"type:\s*dagster_community_components\.(SsisWorkspaceComponent|AzureSynapseComponent|FabricWorkspaceComponent|SQLToDatabaseAssetComponent|WarehousePipelineComponent|SqlServerStoredProcedureWorkspaceComponent|ADLSToDatabaseAssetComponent|CloudStorageCopyAssetComponent|SqlToFileAssetComponent|SparkLivyBatchAssetComponent|RestApiIngestionComponent)\b", f.read_text(encoding="utf-8-sig"))
+             if (re.search(r"type:\s*dagster_community_components\.(SsisWorkspaceComponent|AzureSynapseComponent|FabricWorkspaceComponent|SQLToDatabaseAssetComponent|WarehousePipelineComponent|SqlServerStoredProcedureWorkspaceComponent|ADLSToDatabaseAssetComponent|CloudStorageCopyAssetComponent|SqlToFileAssetComponent|SparkLivyBatchAssetComponent|RestApiIngestionComponent|DynamicsCrmRecordUpsertComponent)\b", f.read_text(encoding="utf-8-sig"))
                  and "dry_run:" not in f.read_text(encoding="utf-8-sig"))]
     if plain:
         res.problem = (f"gate 4 refused: {', '.join(plain)} use a registry component without `dry_run`, which would connect to the real service. "

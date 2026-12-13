@@ -1075,7 +1075,8 @@ def _dynamics(f: Factory, a: Activity) -> Comp:
     org = uri if isinstance(uri, str) and uri.startswith("https://") else "{{ env." + base + "_URL or 'SET_" + base + "_URL' }}"
     rk = "adf_dynamics_" + _slug(dls.name)
     ignore = snk.get("ignoreNullValues") is True or str(snk.get("ignoreNullValues")).lower() == "true"
-    attrs: dict = {"source": {"kind": "sql", "database_url_env_var": "ADF_CONN_" + re.sub(r"\W", "_", sls.name).upper(), "query": q},
+    # the component's dry run writes nothing but still reads the source (0.10.230), so a dry run reads an empty inline source instead: nothing connects
+    attrs: dict = {"source": {"kind": "{{ 'inline' if env.ADF_DRY_RUN == '1' else 'sql' }}", "database_url_env_var": "ADF_CONN_" + re.sub(r"\W", "_", sls.name).upper(), "query": q},
                    "resource_key": rk, "entity_logical_name": dso.props["entityName"], "alternate_key_name": snk["alternateKeyName"],
                    "send_nulls": not ignore, "fail_on_row_error": True, "page_batches": True}
     if mapping:
@@ -1208,11 +1209,11 @@ _REST_RULE = re.compile(r"AbsoluteUrl(\.\{\w+\})?|QueryParameters\.(\{\w+\}|[\w-
 
 
 def _rest(f: Factory, a: Activity) -> Comp:
-    """Copy, REST (anonymous, literal url) -> a JSON file on a file server -> RestApiIngestionComponent (registry 0.10.229: dry_run, request_interval_seconds and
-    ADF's `<target>.{variable}` rule keys). The records (the items at the collection reference, else each page) are written one object per line as the API
-    returned them (`as_received: records`), as the inline copy writes them. Blob, ADLS and S3 sinks stay inline: the component's file sink takes no storage
-    options, so a linked service's own credentials cannot reach it. Authentication, path mappings, a response written as received (no pagination and no
-    collection reference) and header rules stay inline."""
+    """Copy, REST (anonymous, literal url) -> a JSON file on a file server, blob, ADLS Gen2 or S3 -> RestApiIngestionComponent (registry 0.10.229: dry_run,
+    request_interval_seconds and ADF's `<target>.{variable}` rule keys; 0.10.230: the file sink's `azure_*_env_var` / `s3_*_env_var` keys, so the sink
+    linked service's own credentials reach it). The records (the items at the collection reference, else each page) are written one object per line as the
+    API returned them (`as_received: records`), as the inline copy writes them. Only the keys of the path's scheme are emitted (a wrong-scheme key fails the
+    run). Authentication, path mappings, a response written as received (no pagination and no collection reference) and header rules stay inline."""
     from .convert import _dur_seconds
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source") or {}, tp.get("sink") or {}
@@ -1248,8 +1249,16 @@ def _rest(f: Factory, a: Activity) -> Comp:
         raise NotEligible("the sink is not an uncompressed UTF-8 JSON dataset")
     loc = dso.props.get("location") or {}
     lso = f.linked_services.get(dso.linked_service)
-    if loc.get("type") != "FileServerLocation" or lso is None or lso.type != "FileServer":
-        raise NotEligible("only a file-server sink: the component's file sink takes no storage options, so a blob, ADLS or S3 linked service's credentials cannot reach it")
+    cred: dict = {}
+    cred_note = ""
+    if loc.get("type") == "FileServerLocation" and lso is not None and lso.type == "FileServer":
+        path = "/".join(x for x in (str(loc.get("folderPath") or "").rstrip("/\\"), str(loc.get("fileName") or "")) if x)
+    elif loc.get("type") == "FileServerLocation":
+        raise NotEligible("the sink's linked service is not a file server in the export")
+    else:
+        dls, cont, fold, fname, scheme = _blob_location(f, dso, "sink", s3_ok=True)
+        cred, cred_note = _store_credentials(dls, scheme)
+        path = f"{scheme}://" + "/".join(x for x in (cont, fold, fname) if x)
     if not loc.get("fileName"):
         raise NotEligible("the sink names no file (the inline copy generates data_<guid>.json)")
     if any(k not in ("type",) for k in (snk.get("formatSettings") or {})) or any(k not in _COPY_SNK_STORE_OK for k in (snk.get("storeSettings") or {})):
@@ -1257,8 +1266,7 @@ def _rest(f: Factory, a: Activity) -> Comp:
     method = str(src.get("requestMethod", "GET")).upper()
     url = ls.props["url"] + str(dsi.props.get("relativeUrl") or "")
     attrs: dict = {"api_url": url, "method": method,
-                   "sinks": [{"kind": "file", "path": "/".join(x for x in (str(loc.get("folderPath") or "").rstrip("/\\"), loc["fileName"]) if x),
-                              "format": "jsonl", "as_received": "records"}]}
+                   "sinks": [{"kind": "file", "path": path, "format": "jsonl", "as_received": "records", **cred}]}
     hdrs = src.get("additionalHeaders")
     if hdrs:
         if not isinstance(hdrs, dict) or not all(isinstance(v, str) for v in hdrs.values()):
@@ -1279,7 +1287,9 @@ def _rest(f: Factory, a: Activity) -> Comp:
         attrs["timeout"] = int(_dur_seconds(src["httpRequestTimeout"], 100))
     notes = [f"run by the registry component: {method} {url}" + (", following the pagination rules" if rules else "")
              + (f", the items at {coll}" if coll else ", each page") + " written one JSON object per line as received; with ADF_DRY_RUN=1 nothing is sent"]
-    return Comp("rest", a.name, [], {"attrs": attrs}, notes, [dsi.linked_service])
+    if cred_note:
+        notes.append(f"sink credentials: set {cred_note}")
+    return Comp("rest", a.name, [], {"attrs": attrs}, notes, [dsi.linked_service] + ([dso.linked_service] if cred_note else []))
 
 
 def candidate(a: Activity) -> bool:

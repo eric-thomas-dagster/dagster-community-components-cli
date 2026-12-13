@@ -1,5 +1,7 @@
 """ADF datasets as Dagster assets, and linked services as Dagster resources."""
 import json
+
+import yaml
 import types
 
 import dagster as dg
@@ -185,17 +187,40 @@ def test_a_scheduled_pipeline_gets_a_freshness_policy_from_its_trigger(tmp_path)
     assert g.get(dg.AssetKey("adhoc")).freshness_policy is None        # no trigger, no expectation
 
 
-def test_an_untriggered_reader_runs_when_its_upstream_pipeline_updates(tmp_path):
-    result, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")],
-                                      "Report": [_lookup("ReadStage", "StageOrders")]},
-                           [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "StageOrders")])
-    d = mod.defs()
-    g = d.resolve_asset_graph()
-    assert g.get(dg.AssetKey("report")).automation_condition is not None     # reads what Load writes, and nothing triggers it
-    assert g.get(dg.AssetKey("load")).automation_condition is None           # reads only an external source
-    (sensor,) = [s for s in d.sensors if s.name == "adf_automation"]
+def test_an_untriggered_reader_runs_when_its_upstream_pipeline_updates(tmp_path, monkeypatch):
+    """The reader's condition is an AutomationConditionApplicatorComponent rule (registry 0.10.230: `preset: eager` with `allow_selection`), applied by
+    definitions.py's defs_with_automation_rules. It also reads an external source that is never materialized in Dagster; the rule allows only the upstream
+    pipeline, so the reader is requested once Load updates (a bare eager() waits for every dependency: run in the registry's own proof)."""
+    import importlib
+    import sys
+    from adf_to_dagster.convert import write_project
+    result, _ = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")],
+                                    "Report": [_lookup("ReadStage", "StageOrders"), _lookup("ReadSrc", "SrcOrders")]},
+                         [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "StageOrders")])
+    assert result.meta["automation"] == ["report"] and "AutomationCondition.eager()" not in result.code
+    rule = yaml.safe_load(result.files["defs/adf_automation/defs.yaml"])
+    assert rule["type"] == "dagster_community_components.AutomationConditionApplicatorComponent"
+    assert rule["attributes"]["rules"] == [{"name": "adf_after_report", "selection": 'key:"report"', "preset": "eager", "allow_selection": 'key:"load"'}]
+    out = tmp_path / "proj"
+    write_project(result, out, "autopkg")
+    assert "defs_with_automation_rules(__file__)" in (out / "src" / "autopkg" / "definitions.py").read_text()
+    monkeypatch.syspath_prepend(str(out / "src"))
+    monkeypatch.chdir(out)
+    defs = importlib.import_module("autopkg.definitions").defs()
+    g = defs.resolve_asset_graph()
+    assert g.get(dg.AssetKey("report")).automation_condition is not None
+    assert g.get(dg.AssetKey("load")).automation_condition is None           # a pipeline that reads only an external source
+    assert dg.AssetKey(["sqldb", "srcorders"]) in g.get(dg.AssetKey("report")).parent_keys
+    (sensor,) = [s for s in defs.sensors if s.name == "adf_automation"]
     assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
-    assert result.meta["automation"] == ["report"]
+    instance = dg.DagsterInstance.ephemeral()
+    first = dg.evaluate_automation_conditions(defs=defs, instance=instance)
+    assert first.total_requested == 0
+    instance.report_runless_asset_event(dg.AssetMaterialization(asset_key="load"))
+    second = dg.evaluate_automation_conditions(defs=defs, instance=instance, cursor=first.cursor)
+    assert second.total_requested == 1 and {k for r in second.results if r.true_subset.size for k in [r.key]} == {dg.AssetKey("report")}
+    for m in [m for m in sys.modules if m.startswith("autopkg")]:
+        sys.modules.pop(m)
 
 
 def test_annotations_become_tags_and_the_pipeline_shows_the_stores_it_touches(tmp_path):

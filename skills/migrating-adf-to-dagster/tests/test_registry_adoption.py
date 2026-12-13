@@ -1840,9 +1840,51 @@ def test_rest_to_a_json_file_runs_on_rest_api_ingestion_and_writes_the_inline_co
     assert comp == inline and len(comp) >= 2
 
 
+def test_rest_to_blob_and_s3_runs_on_rest_api_ingestion_with_the_sink_linked_service_s_own_credentials(tmp_path, monkeypatch):
+    """Registry adoption (0.10.230, templates #168): the `kind: file` sink takes the azure_*_env_var / s3_*_env_var keys, so a REST copy to blob, ADLS or
+    S3 leaves adf_copy_rest. Only the path's scheme's keys are emitted; the credentials reach fsspec; the records are the inline copy's."""
+    from adf_to_dagster import runtime as rt
+    srv = _rest_server()
+    rules, coll, rel = {"AbsoluteUrl": "$.next"}, "$.items", "x?page=1"
+    try:
+        for proto, ls, loc, env, want in (
+            ("abfs", {"type": "AzureBlobStorage", "typeProperties": {"accountName": "acct", "accountKey": {"type": "SecureString", "value": "x"}}},
+             {"type": "AzureBlobStorageLocation", "container": "out", "folderPath": "landing", "fileName": "out.json"},
+             {"ADF_ADLS_SHARE_ACCOUNT_NAME": "acct", "ADF_ADLS_SHARE_ACCOUNT_KEY": "k"}, {"account_name": "acct", "account_key": "k"}),
+            ("s3", {"type": "AmazonS3", "typeProperties": {"accessKeyId": "AK", "secretAccessKey": {"type": "SecureString", "value": "x"}}},
+             {"type": "AmazonS3Location", "bucketName": "out", "folderPath": "landing", "fileName": "out.json"},
+             {"ADF_S3_SHARE_ACCESS_KEY_ID": "AK", "ADF_S3_SHARE_SECRET_ACCESS_KEY": "SK"}, {"key": "AK", "secret": "SK"})):
+            root = tmp_path / proto
+            _rest_factory(root / "f", srv.server_port, "unused", rules=rules, coll=coll, rel=rel)
+            (root / "f" / "linkedService" / "Share.json").write_text(json.dumps({"name": "Share", "properties": ls}))
+            ds = json.loads((root / "f" / "dataset" / "OutDs.json").read_text())
+            ds["properties"]["typeProperties"]["location"] = loc
+            (root / "f" / "dataset" / "OutDs.json").write_text(json.dumps(ds))
+            _n[0] += 1
+            pkg = f"restcloud{_n[0]}"
+            result = convert(load(root / "f"), pkg=pkg)
+            assert "adf_copy_rest(" not in result.code
+            store, seen = root / "store", {}
+            _fake_abfs(monkeypatch, store, seen, proto=proto)
+            monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+            text, _ = _materialize(root, monkeypatch, pkg, result, env, "adf_rest_*/defs.yaml", suffix="pull")
+            assert f"path: {proto}://out/landing/out.json" in text
+            other = "s3_" if proto == "abfs" else "azure_"
+            assert other not in text, text                                         # only the path's scheme's keys
+            assert any(all(o.get(k) == v for k, v in want.items()) for o in seen["opts"]), seen
+            comp = [json.loads(x) for x in (store / "out/landing/out.json").read_text(encoding="utf-8").splitlines() if x.strip()]
+            monkeypatch.setenv("ADF_FS_SHARE", "{}")
+            rt.adf_copy_rest(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "r", f"http://127.0.0.1:{srv.server_port}/{rel}", "GET", {}, None, f"{proto}://out/inline",
+                             "ADF_FS_SHARE", "inline.json", pagination=rules, collection=coll)
+            inline = [json.loads(x) for x in (store / "out/inline/inline.json").read_text(encoding="utf-8").splitlines() if x.strip()]
+            assert comp == inline and len(comp) >= 2
+    finally:
+        srv.shutdown()
+
+
 @pytest.mark.parametrize("why,kw", [
     ("authentication", dict(auth="Basic")),
-    ("blob sink", dict(sink_loc="AzureBlobStorageLocation")),
+    ("file server", dict(sink_loc="AzureBlobStorageLocation")),          # a blob location on a file-server linked service
     ("header rule", dict(rules={"Headers.{page}": "RANGE:1::1"})),
     ("no pagination or collection", dict(rules=None, coll=None)),
 ], ids=lambda x: x if isinstance(x, str) else "")

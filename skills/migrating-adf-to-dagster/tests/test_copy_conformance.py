@@ -636,7 +636,7 @@ def test_dynamics_ignore_null_values_and_a_failed_row_fails_the_copy(tmp_path, m
     assert patches[0][3] == {"firstname": "Ann"} and not any("'C3'" in p[1] for p in patches)
 
 
-def test_dynamics_dry_run_reads_nothing_from_dataverse(tmp_path, monkeypatch):
+def test_dynamics_dry_run_reads_nothing_from_dataverse_nor_the_database(tmp_path, monkeypatch):
     import sqlite3
     _dyn_factory(tmp_path / "f", translator=_DYN_MAP)
     db = tmp_path / "s.db"
@@ -644,7 +644,8 @@ def test_dynamics_dry_run_reads_nothing_from_dataverse(tmp_path, monkeypatch):
         c.execute("create table people (ext text, first text, born text)")
         c.execute("insert into people values ('A1', 'Ann', null)")
     calls = _fake_dataverse(monkeypatch)
-    result, out, defs = _dyn_defs(tmp_path, monkeypatch, "dynpkg3", tmp_path / "f", {"ADF_CONN_SQL": f"sqlite:///{db}", "ADF_DRY_RUN": "1"})
+    monkeypatch.delenv("ADF_CONN_SQL", raising=False)
+    result, out, defs = _dyn_defs(tmp_path, monkeypatch, "dynpkg3", tmp_path / "f", {"ADF_DRY_RUN": "1"})     # no database url, no credentials
     assert defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=True).success and calls == []
 
 
