@@ -84,7 +84,7 @@ def _materialize(pkg, inst=None):
 
 def _pins(out):
     text = (out / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"dagster-community-components>=0.10.227"' in text and text.count("dagster-community-components") == 1
+    assert '"dagster-community-components>=0.10.228"' in text and text.count("dagster-community-components") == 1
     return text
 
 
@@ -208,31 +208,7 @@ def _jdbc(op, rows):
                                                  "changeLogFormat": "NONE", "defaultOperation": op})])
 
 
-@pytest.mark.parametrize("op, rows, want", [
-    ("UPSERT", [{"id": 1, "name": "ANN"}, {"id": 3, "name": "cy"}], [(1, "ANN"), (2, "bo"), (3, "cy")]),
-    ("DELETE", [{"id": 2, "name": "bo"}], [(1, "ann")]),
-    ("UPDATE", [{"id": 2, "name": "BO"}, {"id": 9, "name": "zz"}], [(1, "ann"), (2, "BO")]),
-])
-def test_jdbc_producer_operations_run_on_dataframe_to_table_once_the_key_is_set(project, monkeypatch, tmp_path, op, rows, want):
-    pkg = f"{PFX}jdbc_{op.lower()}"
-    out = project(_jdbc(op, rows), pkg)
-    a = _yaml(out, pkg)["attributes"]
-    assert (a["operation"], a["key_columns"]) == (op.lower(), ["SET_PRIMARY_KEY"])          # StreamSets reads the primary key from the table: not in the export
-    _pins(out)
-    url = f"sqlite:///{tmp_path / (op + '.db')}"
-    with sa.create_engine(url).begin() as c:
-        c.execute(sa.text("CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)"))
-        c.execute(sa.text("INSERT INTO people VALUES (1, 'ann'), (2, 'bo')"))
-    monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCPRODUCER_01", url)
-    defs = importlib.import_module(f"{pkg}.definitions").defs()
-    r = dg.materialize(list(defs.assets), raise_on_error=False)
-    assert not r.success                                                                       # the placeholder fails loudly
-    _set_yaml(out, pkg, "DataframeToTableComponent", key_columns=["id"])
-    for m in [m for m in sys.modules if m.startswith(pkg)]:
-        del sys.modules[m]
-    _materialize(pkg)
-    with sa.create_engine(url).connect() as c:
-        assert [tuple(x) for x in c.execute(sa.text("SELECT id, name FROM people ORDER BY id"))] == want
+# The JDBC Producer UPDATE / DELETE / UPSERT run (key_columns: auto + the per-record header, registry 0.10.228) is in tests/test_registry_0_10_228_routes.py.
 
 
 # ---- row 5: JDBC Query executor / Lookup through sql_url_resource execute() with no_parameters ------------------------------------------------
@@ -390,11 +366,7 @@ def test_snowflake_cdc_runs_as_dataframe_to_snowflake_with_op_codes(project, mon
     assert "__SDC_OPERATION_TYPE" not in merge and "__DAGSTER" not in merge
 
 
-def test_snowflake_with_data_drift_stays_on_the_record_graph():
-    dest = _stage("Snowflake_01", "x_destination_SnowflakeDTarget", ["l1"], [],
-                  {"config.snowflake.snowflakeConnection.account": "a", "config.snowflake.table": "orders", "config.data.dataDriftEnabled": True})
-    p = _est("Snow", [_raw(ROWS), dest]).pipelines["Snow"]
-    assert cv._split_sink(p, p.topo()) is None
+# Snowflake with data drift (merge_schema, registry 0.10.228): tests/test_registry_0_10_228_routes.py.
 
 
 def test_mongodb_destination_applies_op_codes_with_mongodb_writer(project, monkeypatch):
@@ -474,7 +446,7 @@ def test_s3_destination_writes_one_object_per_partition_value(project, monkeypat
 
 
 @pytest.mark.parametrize("over", [{"s3TargetConfigBean.s3Config.bucketTemplate": "${BUCKET}"}, {"s3TargetConfigBean.partitionTemplate": "${YYYY()}"},
-                                  {"s3TargetConfigBean.dataFormat": "AVRO"}, {"s3TargetConfigBean.compress": True}])
+                                  {"s3TargetConfigBean.dataFormat": "AVRO"}, {"s3TargetConfigBean.s3Config.endpoint": "${ENDPOINT}"}])
 def test_s3_destination_shapes_the_component_cannot_take_stay_a_stub(over):
     conf = {"s3TargetConfigBean.s3Config.bucketTemplate": "b", "s3TargetConfigBean.dataFormat": "JSON", **over}
     p = _est("S3", [_raw(ROWS), _stage("AmazonS3_02", "x_destination_AmazonS3DTarget", ["l1"], [], conf)]).pipelines["S3"]
@@ -483,27 +455,7 @@ def test_s3_destination_shapes_the_component_cannot_take_stay_a_stub(over):
         cv.emit(p, p.stages[1], {})
 
 
-# ---- row 11: XML Flattener stays generated code: xml_parser names its columns differently ------------------------------------------------
-def test_xml_parser_streamsets_flatten_names_differ_from_the_record_runtime():
-    """Not adopted: kept as evidence. The record runtime follows IBM's documented XML Flattener examples (root element in every name, (n) only on repeated
-    siblings); xml_parser `streamsets_flatten` leaves the root out and indexes every element. Neither was checked against a Data Collector."""
-    import streamsets_to_dagster.runtime as rt
-    xml = "<order id='7'><item sku='a'>x</item><item>y</item><note>n</note></order>"
-    run, got = rt.Run(None, "t", {}), []
-    run.add(rt.Stage("src", gen=lambda: iter([{"o": [rt.Record({"xml": xml})]}]), outputs=["o"]))
-    rt.xml_flatten(run, "XMLFlattener_01", "/xml", None, ".", "#", False, False, False, None, inputs=["o"], outputs=["l"])
-    run.add(rt.Stage("sink", lambda recs: got.extend(recs) or {}, inputs=["l"]))
-    run.execute()
-    assert sorted(got[0].value) == ["order#id", "order.item(0)", "order.item(0)#sku", "order.item(1)", "order.note"]
-    from dagster_community_components.assets.transforms.xml_parser.component import XmlParser
-
-    @dg.asset(name="u")
-    def u():
-        return pd.DataFrame([{"xml": xml}])
-    comp = XmlParser(asset_name="x", upstream_asset_key="u", xml_column="xml", streamsets_flatten=True)
-    r = dg.materialize([u, *comp.build_defs(None).assets])
-    df = r.asset_value("x")
-    assert sorted(c for c in df.columns if c != "xml") == ["#id", "item(0)", "item(0)#sku", "item(1)", "note(0)"]
+# ---- row 11: XML Flattener on xml_parser (flatten_style: xml_flattener, registry 0.10.228): tests/test_registry_0_10_228_routes.py ----------
 
 
 # ---- row 12: Salesforce origin logs in with SOAP (salesforce_resource auth_mode: soap) -------------------------------------------------------

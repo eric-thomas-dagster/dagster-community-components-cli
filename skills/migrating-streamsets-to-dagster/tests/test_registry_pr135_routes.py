@@ -74,7 +74,7 @@ def test_delta_lake_with_a_literal_table_and_drift_is_written_by_dataframe_to_da
     code = (out / "src" / "ss_p135_dbx" / "defs" / "streamsets.py").read_text()
     assert "rt.frame_sink(" in code and "rt.delta_target(" not in code and "rt.frame(run, typed=True)" in code
     pyproject = (out / "pyproject.toml").read_text()
-    assert '"dagster-community-components>=0.10.227"' in pyproject and '"databricks-sql-connector"' in pyproject
+    assert '"dagster-community-components>=0.10.228"' in pyproject and '"databricks-sql-connector"' in pyproject
     assert pyproject.count("dagster-community-components") == 1                     # one requirement, at the highest pin
     meta = json.loads((out / "sink_components.json").read_text())
     assert meta == ["ss_delta_sink_databricksdeltalake_01"]
@@ -235,7 +235,7 @@ def _run_mongo(project, monkeypatch, tmp_path, pkg, otype, field, init, docs):
     monkeypatch.setenv("SDC_SECRET_MONGODB_01_CONNECTION_STRING", "mongodb://test")
     out_dir = tmp_path / f"w_{pkg}"
     out = project(_mongo(out_dir, otype, field, init), pkg)
-    assert '"pymongo"' in (out / "pyproject.toml").read_text() and '"dagster-community-components>=0.10.227"' in (out / "pyproject.toml").read_text()
+    assert '"pymongo"' in (out / "pyproject.toml").read_text() and '"dagster-community-components>=0.10.228"' in (out / "pyproject.toml").read_text()
     code = (out / "src" / pkg / "defs" / "streamsets.py").read_text()
     assert "rt.frame_origin(" in code and "rt.mongo_origin(" not in code and "drop=[]" in code
     defs = importlib.import_module(f"{pkg}.definitions").defs()
@@ -328,4 +328,4 @@ def test_s3_project_depends_on_dagster_aws_and_the_next_registry(project, fix):
     est = load(fix / "AWS Marketplace Data - Disbursed.json")
     out = project(est, "ss_p135_s3")
     text = (out / "pyproject.toml").read_text()
-    assert '"dagster-aws"' in text and '"dagster-community-components>=0.10.227"' in text and '"s3fs"' not in text
+    assert '"dagster-aws"' in text and '"dagster-community-components>=0.10.228"' in text and '"s3fs"' not in text
