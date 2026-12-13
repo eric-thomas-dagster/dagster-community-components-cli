@@ -548,14 +548,14 @@ def _fake_dataverse(monkeypatch, fail_on=None):
 
 def _load(tmp_path, pkg, root):
     import importlib
-    from adf_to_dagster.convert import write_project
+    from adf_to_dagster.convert import import_generated, write_project
     result = convert(load(root), pkg=pkg)
     out = tmp_path / "o"
     write_project(result, out, pkg)
     import sys
     sys.path.insert(0, str(out / "src"))
     try:
-        return importlib.import_module(f"{pkg}.defs.adf"), result
+        return import_generated(pkg, result), result
     finally:
         sys.path.remove(str(out / "src"))
 

@@ -1,5 +1,6 @@
 import importlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import dagster as dg
 import pytest
 
 from adf_to_dagster import manifest as mf
-from adf_to_dagster.convert import convert, recurrence_to_cron, render_report, window_cron, write_project
+from adf_to_dagster.convert import convert, import_generated, recurrence_to_cron, render_report, window_cron, write_project
 from adf_to_dagster.loader import load
 from adf_to_dagster.runtime import Out
 
@@ -23,7 +24,7 @@ def syn(tmp_path_factory):
     result = convert(load(FIX / "synthetic"), pkg=pkg)
     write_project(result, out, pkg)
     sys.path.insert(0, str(out / "src"))
-    mod = importlib.import_module(f"{pkg}.defs.adf")
+    mod = import_generated(pkg, result)
     yield mod, result, out
     sys.path.remove(str(out / "src"))
 
@@ -179,7 +180,7 @@ def test_copy_and_other_unsupported_activities_are_loud_stubs(tmp_path, monkeypa
     write_project(result, tmp_path, "stubs")
     sys.path.insert(0, str(tmp_path / "src"))
     try:
-        mod = importlib.import_module("stubs.defs.adf")
+        mod = import_generated("stubs", result)
         with pytest.raises(Exception, match="ADF-CAVEAT: ") as e:
             mod.run_adf_first_pipeline({}, log=lambda m: None)
         assert type(e.value).__name__ == "AdfCaveat"
@@ -417,7 +418,7 @@ def test_rest_to_json_file(tmp_path, quiet):
     write_project(result, tmp_path / "proj", pkg)
     sys.path.insert(0, str(tmp_path / "proj" / "src"))
     try:
-        mod = importlib.import_module(f"{pkg}.defs.adf")
+        mod = import_generated(pkg, result)
         mod.run_pull({"dst": str(tmp_path / "got")}, log=quiet)
     finally:
         sys.path.remove(str(tmp_path / "proj" / "src"))
@@ -1265,3 +1266,20 @@ def test_semantic_model_refresh_options_are_carried_and_expressions_are_refused(
         split._pbi(act(commitMode={"value": "@pipeline().parameters.m", "type": "Expression"}), "p")
     with pytest.raises(split.NotEligible):
         split._pbi(act(operationType="Other"), "p")
+
+
+def test_each_pipeline_is_its_own_module_and_its_components_live_in_its_folder(syn):
+    _, result, out = syn
+    defs = next((out / "src").iterdir()) / "defs"
+    assert not (defs / "adf.py").exists()
+    folders = {p.parent.name for p in defs.glob("*/pipeline.py")}
+    # every pipeline that has generated Python has its own module
+    assert {m["asset"] for m in result.meta["pipelines"].values() if not m["split"]} <= folders
+    assert all((defs / f / "__init__.py").exists() for f in folders)
+    assert "ADF_RESOURCES" in (defs / "adf_project.py").read_text(encoding="utf-8")
+    # a component that belongs to one pipeline sits in that pipeline's folder; one shared across pipelines stays at the top
+    homes = {p.parent.parent.name for p in defs.glob("*/adf_*/defs.yaml")}
+    assert homes and homes <= {m["asset"] for m in result.meta["pipelines"].values()}
+    assert {p.parent.name for p in defs.glob("adf_*/defs.yaml")} & {"adf_ssis"} or any(p.parent.name.startswith("adf_sproc_") for p in defs.glob("adf_*/defs.yaml"))
+    # a pipeline that runs another imports the other's run function when the activity runs
+    assert any(re.search(r"from \.\.\w+\.pipeline import run_\w+ as run", p.read_text(encoding="utf-8")) for p in defs.glob("*/pipeline.py"))
