@@ -512,18 +512,18 @@ def test_sql_and_wait_steps_become_registry_components_that_validate_and_run(tmp
     assert d["output"] == "components" and d["task_keys"] == {"wait": "d1__wait", "clock": "d1__clock", "ins": "d1__ins"}
     assert d["registry_resources"] == ["warehouse_pg__sql"] and d["registry_resource_env"] == {"warehouse_pg__sql": ["WAREHOUSE_PG_URL"]}      # a SQL call is sql_url_resource (0.10.206), URL from the variable
     assert 'connection_url_env_var: "WAREHOUSE_PG_URL"' in (tmp_path / "pkg_comp1" / "defs" / "registry_resources" / "defs.yaml").read_text()
-    text = (tmp_path / "pkg_comp1" / "defs" / "d1" / "defs.yaml").read_text()
+    text = (tmp_path / "pkg_comp1" / "defs" / "d1" / "components" / "defs.yaml").read_text()
     for needle in ("WaitUntilAssetComponent", 'condition: "shell_exit_zero"', "retry_exit_code: 3", 'condition: "time_of_day"', 'time_of_day: "00:00"', 'timezone: "America/Chicago"',   # 06:00 UTC is midnight in the DAG's zone
                    ):
         assert needle in text, needle
     assert "SqlAssetComponent" not in text                      # a SQL call is a resource used in a step in plain Python, not an asset component
-    steps = (tmp_path / "pkg_comp1" / "defs" / "d1_steps.py").read_text()
+    steps = (tmp_path / "pkg_comp1" / "defs" / "d1" / "d1_steps.py").read_text()
     assert "getattr(context.resources, 'warehouse_pg__sql').execute(" in steps and "dg.RetryPolicy(max_retries=2" in steps and "deps=[dg.AssetKey('d1__clock')]" in steps
     built = _component_defs(text)
     sys.path.insert(0, str(tmp_path))
     try:
         import importlib
-        step_mod = importlib.import_module("pkg_comp1.defs.d1_steps")
+        step_mod = importlib.import_module("pkg_comp1.defs.d1.d1_steps")
         assets = [a for typ, defs in built if not typ.endswith("CronScheduleComponent") for a in defs.assets] + [step_mod.d1__ins]
         assert len(assets) == 3
         assert dg.materialize(assets, resources={"warehouse_pg__sql": _SqlStandIn(connection_url=f"sqlite:///{db}")}).success
@@ -541,7 +541,7 @@ def test_a_sql_task_the_step_cannot_carry_keeps_the_dag_as_python(tmp_path, mut,
     mut(t)
     rep = _components_output(tmp_path, ir_of(t), "pkg_comp2")
     assert rep["dags"]["d1"]["status"] == "converted" and rep["dags"]["d1"]["output"] == "python", why
-    assert not (tmp_path / "pkg_comp2" / "defs" / "d1" / "defs.yaml").exists()
+    assert not (tmp_path / "pkg_comp2" / "defs" / "d1" / "components" / "defs.yaml").exists()
 
 
 @pytest.mark.parametrize("mut,why", [
@@ -555,7 +555,7 @@ def test_sql_options_the_old_component_could_not_carry_are_carried_by_the_step(t
     mut(t)
     rep = _components_output(tmp_path, ir_of(t), "pkg_comp4")
     assert rep["dags"]["d1"]["output"] == "components", why
-    steps = (tmp_path / "pkg_comp4" / "defs" / "d1_steps.py").read_text()
+    steps = (tmp_path / "pkg_comp4" / "defs" / "d1" / "d1_steps.py").read_text()
     if why == "positional parameters":                    # sql_url_resource binds named parameters only: the shim carries it, and the report says why
         assert "sql_run(" in steps and any("registry resource not used for this task: positional parameters" in c["reason"] for c in rep["dags"]["d1"]["caveats"])
     else:

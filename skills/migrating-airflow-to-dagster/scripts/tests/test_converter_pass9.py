@@ -878,7 +878,7 @@ def _lit(v):
 
 def _docs(tmp_path, pkg, dag="d1"):
     import yaml
-    docs = list(yaml.safe_load_all((tmp_path / pkg / "defs" / dag / "defs.yaml").read_text()))
+    docs = list(yaml.safe_load_all((tmp_path / pkg / "defs" / dag / "components" / "defs.yaml").read_text()))
     return [{**d, "attributes": _lit(d["attributes"])} for d in docs]
 
 
@@ -961,7 +961,7 @@ def test_kubernetes_pod_operator_keeps_the_shim_when_the_component_cannot_carry_
     rep = _convert(tmp_path, ir_of(op("crunch", "KubernetesPodOperator", args=_kpo_args(**extra), tf=tf)), "pkg9_kpofb")["dags"]["d1"]
     reason = [c["reason"] for c in rep["caveats"] if "k8s_job_asset not used for this task" in c["reason"]]
     assert reason and why in reason[0], rep["caveats"]
-    assert "k8s_pod_run(" in (tmp_path / "pkg9_kpofb" / "defs" / "d1_steps.py").read_text() and rep["output"] == "components"
+    assert "k8s_pod_run(" in (tmp_path / "pkg9_kpofb" / "defs" / "d1" / "d1_steps.py").read_text() and rep["output"] == "components"
 
 
 # ---- DockerOperator -> docker_container_asset: entrypoint, container_kwargs and KEY=value env, run by the real execute_docker_container against the fake daemon ---------------------------

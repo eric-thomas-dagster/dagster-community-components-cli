@@ -32,7 +32,7 @@ def _reason(rep, needle):
 
 
 def _steps(tmp_path, pkg, dag="d1"):
-    return (tmp_path / pkg / "defs" / f"{dag}_steps.py").read_text()
+    return (tmp_path / pkg / "defs" / dag / f"{dag}_steps.py").read_text()
 
 
 def _fake_module(mp, name, **attrs):

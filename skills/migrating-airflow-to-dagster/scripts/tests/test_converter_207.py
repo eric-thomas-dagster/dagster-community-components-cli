@@ -312,11 +312,11 @@ def test_components_route_writes_the_component_a_gate_asset_the_requirements_the
     put(tmp_path, "c.yml", GOOD)
     put(tmp_path, "configuration.yml", "data_source wh:\n  type: duckdb\n  path: wh.duckdb\n")
     rep, defs = _components_files(tmp_path, [bash("pre", "echo pre"), scan_task(tmp_path, up=["pre"]), bash("post", "echo post", up=["scan"])])
-    yml = (defs / "d1" / "defs.yaml").read_text()
+    yml = (defs / "d1" / "components" / "defs.yaml").read_text()
     assert "type: dagster_community_components.SodaCheckComponent" in yml and 'asset_key: "d1__scan"' in yml and "blocking: true" in yml and 'data_source_name: "wh"' in yml
     assert f'working_directory: "{tmp_path}"' in yml and "MIN_ROWS" in yml
     assert 'deps: ["d1__scan"]' in yml                                                                    # the task after the scan depends on the gate asset
-    steps = (defs / "d1_steps.py").read_text()
+    steps = (defs / "d1" / "d1_steps.py").read_text()
     assert "key=dg.AssetKey('d1__scan')" in steps and "deps=[dg.AssetKey('d1__pre')]" in steps and "kinds={'soda'}" in steps and "run_shell" not in steps
     assert {"dagster-community-components>=0.10.222", "soda-core", "soda-core-duckdb"} <= set(rep["requirements"])
     notes = [n for n in rep["notes"] if n.startswith("scan:")]
@@ -328,29 +328,29 @@ def test_components_route_writes_the_component_a_gate_asset_the_requirements_the
 def test_components_route_writes_the_component_with_the_error_override_for_a_scan_with_a_warn_threshold(tmp_path):
     put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0:\n      warn: when < 5\n")
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_warn")
-    yml = (defs / "d1" / "defs.yaml").read_text()
+    yml = (defs / "d1" / "components" / "defs.yaml").read_text()
     assert "SodaCheckComponent" in yml and 'severity_override: "ERROR"' in yml and "ShellCommandAssetComponent" not in yml
 
 
 def test_components_route_writes_the_component_for_a_filter_block_since_0_10_210_and_writes_it_for_one_without_its_filter_and_for_warn_beside_scoped_or_wildcard_since_0_10_216(tmp_path):
     put(tmp_path, "c.yml", "filter orders [x]:\n  where: a = 1\nchecks for orders:\n  - row_count > 0\nchecks for orders [x]:\n  - row_count > 0\n")
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_filter")
-    yml = (defs / "d1" / "defs.yaml").read_text()
+    yml = (defs / "d1" / "components" / "defs.yaml").read_text()
     assert "SodaCheckComponent" in yml and "ShellCommandAssetComponent" not in yml
     assert "_unenumerated_soda_results" in next(n for n in rep["notes"] if n.startswith("scan:"))
     put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0\nchecks for orders [x]:\n  - row_count > 0\n")           # no filter defined: 0.10.216 fails the run through the catch-all, so it is a component too
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_nofilter")
-    yml = (defs / "d1" / "defs.yaml").read_text()
+    yml = (defs / "d1" / "components" / "defs.yaml").read_text()
     assert "SodaCheckComponent" in yml and "ShellCommandAssetComponent" not in yml
     put(tmp_path, "c.yml", "filter orders [x]:\n  where: a = 1\nchecks for orders [x]:\n  - row_count:\n      warn: when < 5\nfor each dataset T:\n  datasets:\n    - include c%\n  checks:\n    - row_count > 1\n")
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_scopedwildwarn")      # warn in a scoped block beside a wildcard block: component with the ERROR override (0.10.216)
-    yml = (defs / "d1" / "defs.yaml").read_text()
+    yml = (defs / "d1" / "components" / "defs.yaml").read_text()
     assert "SodaCheckComponent" in yml and 'severity_override: "ERROR"' in yml and "ShellCommandAssetComponent" not in yml
 
 
 def test_components_route_keeps_the_shell_component_when_the_checks_file_cannot_be_found(tmp_path):
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_nofile")
-    assert "ShellCommandAssetComponent" in (defs / "d1" / "defs.yaml").read_text()
+    assert "ShellCommandAssetComponent" in (defs / "d1" / "components" / "defs.yaml").read_text()
     assert "was not found on this machine" in next(n for n in rep["notes"] if n.startswith("scan:"))
 
 
@@ -517,7 +517,7 @@ def test_converted_soda_scan_on_dagster_and_the_same_dag_on_real_airflow_end_the
     states, dags_dir = airflow_run(tmp_path, soda_env, case, dag_text(case, wh, cmd, cwd))
     assert states == af_expected, states                                                                    # real Airflow: a failed or errored scan fails the task, and `post` never runs
     pkg, rep = convert_real_dag(tmp_path, dags_dir, case, soda_env)
-    assert "SodaCheckComponent" in (tmp_path / pkg / "defs" / f"soda_{case}" / "defs.yaml").read_text(), rep["notes"]
+    assert "SodaCheckComponent" in (tmp_path / pkg / "defs" / f"soda_{case}" / "components" / "defs.yaml").read_text(), rep["notes"]
     out = run_runner(soda_env, tmp_path, mode="project", proj=str(tmp_path), pkg=pkg, job=f"soda_{case}")
     assert out["success"] is dg_success, out
     bad = sorted(k for k, (passed, _) in out["checks"].items() if not passed)

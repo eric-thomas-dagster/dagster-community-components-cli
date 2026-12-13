@@ -321,9 +321,9 @@ def test_components_route_runs_dbt_through_the_registered_resource_for_real(dbt_
     assert "dagster-community-components>=0.10.222" in rep["requirements"]
     yml = (tmp_path / "pkg_dbt_comp" / "defs" / "registry_resources" / "defs.yaml").read_text()
     assert f'project_dir: "{P}"' in yml and "DbtCommandResourceComponent" in yml
-    steps = (tmp_path / "pkg_dbt_comp" / "defs" / "d1_steps.py").read_text()
+    steps = (tmp_path / "pkg_dbt_comp" / "defs" / "d1" / "d1_steps.py").read_text()
     assert ".run(command='build', select='tag:x', vars={'a': 3})" in steps and ".run(command='run', select='tag:y')" in steps
-    assert "ShellCommandAssetComponent" in (tmp_path / "pkg_dbt_comp" / "defs" / "d1" / "defs.yaml").read_text()          # the piped line stays the shell component
+    assert "ShellCommandAssetComponent" in (tmp_path / "pkg_dbt_comp" / "defs" / "d1" / "components" / "defs.yaml").read_text()          # the piped line stays the shell component
     assert any("DbtProjectComponent" in c["reason"] for c in rep["caveats"])
     defs = _load(tmp_path, "pkg_dbt_comp")
     _run(defs)
@@ -343,7 +343,7 @@ def test_components_route_runs_dbt_deps_ls_and_parse_through_the_resource_for_re
                bash("build", f"cd {P} && dbt run --select tag:y", up=["ls"]), kind="once")
     rep = _convert(tmp_path, ir, "pkg_dbt_206")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == ["DbtCommandResourceComponent"] and len(rep["registry_resources"]) == 1
-    steps = (tmp_path / "pkg_dbt_206" / "defs" / "d1_steps.py").read_text()
+    steps = (tmp_path / "pkg_dbt_206" / "defs" / "d1" / "d1_steps.py").read_text()
     assert ".run(command='deps')" in steps and ".run(command='parse')" in steps and ".run(command='ls', select='tag:x', extra_args=['--output', 'name'])" in steps and "run_shell(" not in steps
     _run(_load(tmp_path, "pkg_dbt_206"))
     assert _rows(tmp_path / "dev.duckdb", "select b from main.m2") == [(2,)]                  # the run after them ran

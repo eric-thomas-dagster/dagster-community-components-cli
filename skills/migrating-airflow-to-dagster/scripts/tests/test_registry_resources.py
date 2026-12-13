@@ -1,5 +1,5 @@
 """Resource-first `--output components` (registry_map.py): a service-calling operator becomes a resource (a registry `*_resource` component in
-defs/registry_resources/defs.yaml, or resources.py) plus an asset in defs/<dag>_steps.py that calls it in plain Python. Each generated project is
+defs/registry_resources/defs.yaml, or resources.py) plus an asset in defs/<dag>/<dag>_steps.py that calls it in plain Python. Each generated project is
 LOADED with dagster's own component loader against the registry release the converter targets (0.10.207) and the asset is RUN against a local
 stand-in (an HTTP server) or a recording fake of the client library. The registry 0.10.207 package is read from EVAL_REGISTRY_207
 (default: ../reg207 next to the interpreter's venv); the tests skip when it is absent."""
@@ -253,9 +253,9 @@ def test_operators_without_a_registry_resource_use_plain_python_steps_with_the_e
            op("fv", "FivetranOperator", up=["bq"], args={"fivetran_conn_id": "fivetran_default", "connector_id": "c1"}, tf={"connector_id": "c1"})]
     rep = _convert(tmp_path, ir_of(*ops), "pkg_rr_plain")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == []
-    yml = (tmp_path / "pkg_rr_plain" / "defs" / "d1" / "defs.yaml").read_text()
+    yml = (tmp_path / "pkg_rr_plain" / "defs" / "d1" / "components" / "defs.yaml").read_text()
     assert "DockerContainerAssetComponent" in yml and "BigQueryQueryAssetComponent" not in yml and "FivetranSyncTriggerJob" not in yml and "DbtCloud" not in yml
-    steps = (tmp_path / "pkg_rr_plain" / "defs" / "d1_steps.py").read_text()
+    steps = (tmp_path / "pkg_rr_plain" / "defs" / "d1" / "d1_steps.py").read_text()
     assert "bigquery_query(" in steps and "dbt_cloud_run(" in steps and "fivetran_sync(" in steps
     assert "dagster-gcp" in rep["requirements"] and "dagster-dbt" in rep["requirements"] and "dagster-fivetran" in rep["requirements"]
     res = (tmp_path / "pkg_rr_plain" / "defs" / "resources.py").read_text()
