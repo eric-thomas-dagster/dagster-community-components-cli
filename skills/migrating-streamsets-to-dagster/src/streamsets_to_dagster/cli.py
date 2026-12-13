@@ -11,6 +11,42 @@ from .validate import execute as run_execute
 from .validate import validate as run_validate
 
 
+
+import functools
+
+from .migration_status import Status, from_manifest
+
+SKILL = "streamsets"
+_ST: list[Status] = []          # the status of the command running now (MIGRATION_STATUS lines on stderr; status.json when MIGRATION_STATUS_FILE is set)
+
+
+def _reported(phase: str, fresh: bool = True):
+    """Report the command as a phase: started, then done (or failed on an error or a nonzero exit). `fresh` starts the counts at zero;
+    otherwise they carry on from the previous command that wrote the same status file (validate keeps convert's stub count)."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            with Status(SKILL) as st:
+                _ST.append(st)
+                st.phase(phase, **({"done": 0, "units_total": None, "stubbed": 0, "deferred": 0} if fresh else {"done": 0}))
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    _ST.pop()
+        return wrapper
+    return deco
+
+
+def _report_units(path, all_done: bool = False, **fields) -> None:
+    """Report a manifest's unit counts on the running command's status."""
+    if not _ST:
+        return
+    units = mf.load(Path(path))["units"]
+    _ST[-1].update(total=len(units), done=len(units) if all_done else sum(u.get("status") in ("complete", "deferred") for u in units),
+                   stubbed=sum(1 for u in units if u.get("caveat") == "stub" or u.get("classification") == "NONE"),
+                   deferred=sum(1 for u in units if u.get("status") == "deferred"), **fields)
+
+
 @click.group()
 def main() -> None:
     """Convert StreamSets Data Collector pipelines into a Dagster project."""
@@ -34,6 +70,7 @@ def _load(path: str):
 @click.option("--engine-tier1", "engine_action", type=click.Choice(["noop", "start"]), default=None,
               help="Also emit a StreamSetsEngineComponent that keeps every Data Collector pipeline on its engine: noop = observe only, start = materializing starts the pipeline.")
 @click.option("--dataframe-route", is_flag=True, help="Emit a polars_pipeline instead of the record graph for linear pipelines whose stages it can express (not compared with a real Data Collector).")
+@_reported("convert")
 def convert_cmd(export_dir: str, out_dir: str | None, pkg: str, overrides: tuple[str, ...], engine_action: str | None, dataframe_route: bool) -> None:
     """Convert the pipeline JSON under EXPORT_DIR into a Dagster project plus MIGRATION.md."""
     ov = {}
@@ -51,6 +88,7 @@ def convert_cmd(export_dir: str, out_dir: str | None, pkg: str, overrides: tuple
     write_project(result, out, pkg)
     manifest = mf.build_manifest(result)
     mf.save(manifest, out / "migration_manifest.json")
+    _report_units(out / "migration_manifest.json", all_done=True)
     counts: dict[str, int] = {}
     for i in result.items:
         counts[i.status] = counts.get(i.status, 0) + 1
@@ -64,10 +102,12 @@ def convert_cmd(export_dir: str, out_dir: str | None, pkg: str, overrides: tuple
 @main.command("inventory")
 @click.argument("export_dir", type=click.Path(exists=True))
 @click.option("--out", "out_file", default="migration_manifest.json")
+@_reported("inventory")
 def inventory_cmd(export_dir: str, out_file: str) -> None:
     """Read-only: enumerate every pipeline and every stage that needs attention into a manifest (nothing is generated)."""
     manifest = mf.build_manifest(convert(_load(export_dir)))
     mf.save(manifest, Path(out_file))
+    _report_units(out_file, all_done=True)
     by: dict[str, int] = {}
     for u in manifest["units"]:
         by[u["classification"]] = by.get(u["classification"], 0) + 1
@@ -79,11 +119,14 @@ def inventory_cmd(export_dir: str, out_file: str) -> None:
 @click.option("--manifest", "manifest_file", default=None)
 @click.option("--advance", is_flag=True, help="Mark passing MECH units complete")
 @click.option("--execute", "do_execute", is_flag=True, help="Gate 4: run every asset once in dry-run mode (reads and writes logged, not performed)")
+@_reported("validate", fresh=False)
 def validate_cmd(project: str, manifest_file: str | None, advance: bool, do_execute: bool) -> None:
     """Run gates 1-3 (and with --execute gate 4) on a generated project and compare against the manifest."""
     mpath = Path(manifest_file or Path(project) / "migration_manifest.json")
     manifest = mf.load(mpath)
     res = run_validate(Path(project), manifest)
+    if _ST:
+        _ST[-1].update(total=len(manifest["units"]), done=len(res.passed_units), current="gates 1-3")
     for e in res.errors:
         click.echo(e)
     for uid, problems in res.failed_units.items():
@@ -92,6 +135,8 @@ def validate_cmd(project: str, manifest_file: str | None, advance: bool, do_exec
                f"gate3: {len(res.passed_units)} units match, {len(res.failed_units)} mismatch")
     ex = None
     if do_execute and res.ok:
+        if _ST:
+            _ST[-1].update(current="gate 4: a dry run of every asset")
         ex = run_execute(Path(project))
         if ex.problem:
             click.echo(ex.problem)
@@ -112,6 +157,7 @@ def validate_cmd(project: str, manifest_file: str | None, advance: bool, do_exec
                 mf.advance(manifest, uid, "gates 1-3 passed (structure matches manifest)" + ("; gate 4 dry run passed" if ex is not None else ""))
                 n += 1
         mf.save(manifest, mpath)
+        _report_units(mpath)
         click.echo(f"advanced {n} MECH unit(s) to complete")
     raise SystemExit(0 if res.ok and gate4_ok else 1)
 
@@ -126,6 +172,7 @@ def status_grp() -> None:
 def status_summary(manifest_file: str) -> None:
     """Print the unit counts; exit nonzero while any unit is pending."""
     text, ok = mf.summary(mf.load(Path(manifest_file)))
+    from_manifest(SKILL, mf.load(Path(manifest_file))["units"])
     click.echo(text)
     raise SystemExit(0 if ok else 1)
 
@@ -138,6 +185,7 @@ def status_advance(manifest_file: str, unit_id: str, evidence: str) -> None:
     m = mf.load(Path(manifest_file))
     mf.advance(m, unit_id, evidence)
     mf.save(m, Path(manifest_file))
+    from_manifest(SKILL, m["units"])
 
 
 @status_grp.command("defer")
@@ -148,6 +196,7 @@ def status_defer(manifest_file: str, unit_id: str, reason: str) -> None:
     m = mf.load(Path(manifest_file))
     mf.defer(m, unit_id, reason)
     mf.save(m, Path(manifest_file))
+    from_manifest(SKILL, m["units"])
 
 
 @status_grp.command("reopen")
@@ -158,6 +207,7 @@ def status_reopen(manifest_file: str, unit_id: str, reason: str) -> None:
     m = mf.load(Path(manifest_file))
     mf.reopen(m, unit_id, reason)
     mf.save(m, Path(manifest_file))
+    from_manifest(SKILL, m["units"])
 
 
 @main.command("cutover")

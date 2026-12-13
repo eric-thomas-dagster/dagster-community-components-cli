@@ -136,6 +136,20 @@ Run `python3 scripts/cutover.py manifest.json report.json --ir ir.json [--parity
 ### Phase 7: Report
 `scripts/status.py summary` must pass. The report states the go/no-go outcome, every disposition, every equivalence row, the losses plainly, the secrets map, and the deferred list with reasons. Spot-check ten `complete` claims before delivering it.
 
+## Progress reporting
+
+Every step reports progress two ways, so whatever runs the skill (a Dagster job, CI, a person) sees it in either place:
+- **stderr**: one line per update, `MIGRATION_STATUS {"skill": "airflow", "state": "running", "phase": "convert", "units_done": 5, "units_total": 10, "percent": 50.0, "message": "convert: 5/10 complete", ...}`. This line always appears, even when no file is set.
+- **a file**: set `MIGRATION_STATUS_FILE=/path/status.json`. The same JSON is rewritten atomically on each update.
+
+`static_ir.py` (inventory), `convert_ir.py` (convert, one unit per DAG) and `run_converted.py` (run, one unit per DAG) report on their own. A long step is re-sent every 30 s (`MIGRATION_STATUS_INTERVAL`). The last line says `state` `done`, or `failed` with the error. Fields: `skill`, `state` (running/done/failed), `phase` (inventory/convert/validate/run/report), `phase_index`/`phase_total`, `units_total`, `units_done`, `units_deferred`, `units_stubbed`, `percent`, `current`, `message`, `started_at`, `updated_at`. `MIGRATION_STATUS=off` turns off the stderr lines; the file is still written.
+
+**Report your own steps too.** Between the commands, when you are working through units by hand (writing judgment code, reviewing stubs, running a unit's tests), call:
+
+    python scripts/migration_status.py set --skill airflow --phase <phase> --done <n> --total <m> [--current "<unit>"] [--message "<text>"]
+
+At the end, call it with `--state done`, or with `--state failed --message "<why>"`. The command merges into the current file and prints the stderr line. Use the same unit count as the manifest (`status summary` reports it) so the numbers stay consistent.
+
 ## Reference
 Safe validation and the production guard: `reference/safe-validation.md`. Databricks: `reference/databricks.md`. How this skill compares with Databricks flowx: `reference/flowx-gap-analysis.md`. Worked samples (Databricks, TaskGroup and branching, mapping and datasets, sensors and SubDAG) with the validation evidence: `examples/sample_dags/`. The non-Databricks families (SQL and `.sql` files, Hive, Spark, Dataproc, dbt in shell, file/SQL/time sensors, virtualenvs, factories, Kubernetes, SSH): `examples/general_dags/`.
 Mapping and construct detail: `reference/mapping.md`, `factories.md`, `dynamic-mapping.md`, `partitions.md`. The converter: `reference/conversion.md` (what it writes, options, caveats, idiom options) and `converter-triage.md` (pass-by-pass history, what it cannot do). Parity and the call and command trace: `reference/parity.md`; Airflow 2.2 to 3.4: `compatibility.md`. Tiers, Airlift, MWAA / Composer / Astro, cutover: `tiers.md`, `airlift.md`, `hosted-airflow.md`, `cutover-checklist.md`. The rewrite route and measuring both routes: `rewrite-route.md`, `rewrite-route-evaluation-runbook.md`. Gaps in the registry: `component-wishlist.md`, `component-wishlist-open.md`. Worked examples: `examples/three_dags/`, `s3_to_snowflake_factories/`, `dagfactory_family/`, `runtime_conversion/`, `migration_plan/`, `rewrite/`.

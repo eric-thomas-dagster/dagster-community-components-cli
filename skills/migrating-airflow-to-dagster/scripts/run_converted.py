@@ -105,12 +105,16 @@ def main(argv: list[str] | None = None) -> int:
             return k, None
         return k, run_one(ir[k], reps[k], a.src, a.pkg, a.timeout, env)
 
+    import migration_status as MS
+    _st = MS.current().phase("run", total=len(ids), done=0, deferred=0)
     total: dict = {}
     with CF.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:      # each DAG runs in its own subprocess, so threads are enough
         for i, fut in enumerate(CF.as_completed([ex.submit(job, k) for k in ids]), 1):
             k, ev = fut.result()
             if ev is None:
+                _st.advance(current=k, deferred=1)          # out of time: not run
                 continue
+            _st.advance(current=k)
             runs[k] = row(k, ev)
             print(f"[{i}/{len(ids)}] {k}: {ev['run_state']} {ev['counts']} ({ev['seconds']} s)", flush=True)
             total = write(a.out, ids, runs, complete=False)
@@ -120,4 +124,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    import migration_status as MS                            # MIGRATION_STATUS lines on stderr; status.json when MIGRATION_STATUS_FILE is set
+    raise SystemExit(MS.run_main("airflow", main))

@@ -7,6 +7,9 @@ import click
 
 from .inventory import render, scan
 from .loader import SlpError, load
+from .migration_status import Status
+
+SKILL = "snaplogic"
 
 
 @click.group()
@@ -58,7 +61,8 @@ def convert(sources, out, pkg):
     for s in sources:
         p = Path(s)
         paths += sorted(p.rglob("*.slp")) if p.is_dir() else [p]
-    proj = convert_files(paths, Path(out), pkg)
+    with Status(SKILL) as st:                 # MIGRATION_STATUS lines on stderr; status.json when MIGRATION_STATUS_FILE is set
+        proj = convert_files(paths, Path(out), pkg, status=st)
     for r in proj.pipelines:
         c = r.coverage()
         click.echo(f"{r.slug}: {c['snaps']} snaps: {c['native']} native, {c['native-with-todo']} native-with-todo, {c['stub']} stub, {c['unsupported']} unsupported "

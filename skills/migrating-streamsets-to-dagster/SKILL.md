@@ -121,6 +121,20 @@ Regression guard: `streamsets-to-dagster snapshot check tests/fixtures/sdc` comp
 - Do not assume encrypted data cannot be read after the move: Encrypt and Decrypt Fields ciphertext is compatible in both directions (user-supplied keys checked against Data Collector 6.4.1; AWS KMS not exercised). Get the key (the export drops it) and say which date or time fields are encrypted: those are not supported yet.
 - Do not run a continuous pipeline as a scheduled batch without the customer's decision on lag and ordering.
 
+## Progress reporting
+
+Every step reports progress two ways, so whatever runs the skill (a Dagster job, CI, a person) sees it in either place:
+- **stderr**: one line per update, `MIGRATION_STATUS {"skill": "streamsets", "state": "running", "phase": "convert", "units_done": 5, "units_total": 10, "percent": 50.0, "message": "convert: 5/10 complete", ...}`. This line always appears, even when no file is set.
+- **a file**: set `MIGRATION_STATUS_FILE=/path/status.json`. The same JSON is rewritten atomically on each update.
+
+`convert`, `inventory`, `validate` and every `status` command report on their own. A long step is re-sent every 30 s (`MIGRATION_STATUS_INTERVAL`). The last line says `state` `done`, or `failed` with the error. Fields: `skill`, `state` (running/done/failed), `phase` (inventory/convert/validate/run/report), `phase_index`/`phase_total`, `units_total`, `units_done`, `units_deferred`, `units_stubbed`, `percent`, `current`, `message`, `started_at`, `updated_at`. `MIGRATION_STATUS=off` turns off the stderr lines; the file is still written.
+
+**Report your own steps too.** Between the commands, when you are working through units by hand (writing judgment code, reviewing stubs, running a unit's tests), call:
+
+    python src/streamsets_to_dagster/migration_status.py set --skill streamsets --phase <phase> --done <n> --total <m> [--current "<unit>"] [--message "<text>"]
+
+At the end, call it with `--state done`, or with `--state failed --message "<why>"`. The command merges into the current file and prints the stderr line. Use the same unit count as the manifest (`status summary` reports it) so the numbers stay consistent.
+
 ## Reference
 
 - `reference/mapping.md`: stage and EL catalog, verified versus assumed.

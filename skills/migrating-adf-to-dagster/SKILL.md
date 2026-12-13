@@ -108,6 +108,20 @@ For each pending JUDG or NONE unit: read its notes, port or fix it, re-run `vali
 
 Start the Dagster schedules (they begin stopped) while ADF's triggers are still on, compare outputs and run times for a full cycle (include a month end if any pipeline is monthly), then stop the ADF trigger, one pipeline at a time. Keep the ADF trigger, do not delete it, until the Dagster schedule has run cleanly. Nothing in this tool does the comparison.
 
+## Progress reporting
+
+Every step reports progress two ways, so whatever runs the skill (a Dagster job, CI, a person) sees it in either place:
+- **stderr**: one line per update, `MIGRATION_STATUS {"skill": "adf", "state": "running", "phase": "convert", "units_done": 5, "units_total": 10, "percent": 50.0, "message": "convert: 5/10 complete", ...}`. This line always appears, even when no file is set.
+- **a file**: set `MIGRATION_STATUS_FILE=/path/status.json`. The same JSON is rewritten atomically on each update.
+
+`convert`, `inventory`, `validate` and every `status` command report on their own. A long step is re-sent every 30 s (`MIGRATION_STATUS_INTERVAL`). The last line says `state` `done`, or `failed` with the error. Fields: `skill`, `state` (running/done/failed), `phase` (inventory/convert/validate/run/report), `phase_index`/`phase_total`, `units_total`, `units_done`, `units_deferred`, `units_stubbed`, `percent`, `current`, `message`, `started_at`, `updated_at`. `MIGRATION_STATUS=off` turns off the stderr lines; the file is still written.
+
+**Report your own steps too.** Between the commands, when you are working through units by hand (writing judgment code, reviewing stubs, running a unit's tests), call:
+
+    python src/adf_to_dagster/migration_status.py set --skill adf --phase <phase> --done <n> --total <m> [--current "<unit>"] [--message "<text>"]
+
+At the end, call it with `--state done`, or with `--state failed --message "<why>"`. The command merges into the current file and prints the stderr line. Use the same unit count as the manifest (`status summary` reports it) so the numbers stay consistent.
+
 ## What is verified, and what is not
 
 The converter has been run over 584 pipelines from 10 public repos (`reference/corpus-results.md`): no crashes, no unexpected dry-run failures, 433 clean dry runs. That finds converter bugs; it does not show behavior matches ADF, and the corpus is training data (no held-out set; see `reference/corpus-results.md`, which also defines what each outcome does not observe). `tools/verdict_snapshot.py check` guards against a worse result over `tests/fixtures`. Behavior is checked a second way: every expression example, all 26 schedule recurrences, the pipeline-outcome rule, the Copy format and mapping defaults, the storage-filter and REST-pagination examples and tumbling-window anchoring in Microsoft's own documentation run as tests (`reference/mapping.md`), which is the only ground truth available without an Azure subscription.
