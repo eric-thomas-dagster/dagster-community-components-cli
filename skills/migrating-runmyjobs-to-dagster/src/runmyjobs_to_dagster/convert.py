@@ -28,8 +28,11 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "needs review", "unmapped"
 # per-step `timeout_seconds` / `retries` / `continue_on_failure` and the `email` / `sap_job` step types on task_chain_asset, `continue_on_failure` and
 # `fail_on_output_pattern` on shell_command_asset, `dry_run` / `pool` on wait_until_asset, and `description` / `owners` / `asset_tags` / `run_window*` on
 # dbt_cloud_trigger_job. A generated project uses them, so it pins 0.10.227.
-VERIFIED_REGISTRY = "0.10.227"
-MIN_REGISTRY = "0.10.227"
+# 0.10.230 (templates PRs #167, #169): `on_window_closed: continue` on every windowed component (a closed window materializes marked skipped, so the
+# steps after it run, as in RunMyJobs), `freshness_max_lag_minutes` on the SQL, email, SAP, wait and dbt Cloud components, `failure_check: warn` on
+# the shell and task chain components, and the automation applicator read from a multi-document defs.yaml. Run: tests/test_registry_0_10_230.py.
+VERIFIED_REGISTRY = "0.10.230"
+MIN_REGISTRY = "0.10.230"
 
 # Every generated registry component takes its dry-run switch from the environment when the definitions load: gate 4 sets RMJ_DRY_RUN=1,
 # production leaves it unset (the expression is then false). Verified on 0.10.206 and 0.10.207: loads with the variable unset, set, and runs for real when unset.
@@ -104,7 +107,9 @@ def _ignores_failure(step: Step) -> bool:
 
 _REVIEW_MARKERS = ("not enforced", "no automatic", "mandatory", "not set here", "is ignored", "not applied")
 _MARK_COMPLETED_NOTE = ("on Error RunMyJobs marks this step completed: here the step's failure is recorded on the materialization (continue_on_failure: "
-                        "metadata failed, exit_code, failure_reason; python output: logged by the runtime) and the chain continues")
+                        "metadata failed, exit_code, failure_reason; python output: logged by the runtime) and the chain continues; the asset check "
+                        "tolerated_failure (WARN) fails when the latest materialization recorded a failure, so it stays visible (failure_check: warn, "
+                        "0.10.230; generated Python: the runtime's rmj_tolerated_failure_check)")
 
 
 def _apply_mark_completed(step: Step, plan: "Plan", notes: list[str]) -> None:
@@ -192,8 +197,9 @@ def _precondition_window(pre: dict | None, what: str) -> tuple[Window | None, st
     return Window(window), (said + f": enforced as run_window {window!r} (on other days the asset skips instead of running; RunMyJobs marks the call Skipped)" + _SKIP_DOWNSTREAM + renamed)
 
 
-_SKIP_DOWNSTREAM = ("; a skipped asset is not materialized, so in the same run Dagster also skips the assets that depend on it, where RunMyJobs "
-                    "goes on to the next step: if later steps must still run on those days, drop their deps on this asset")
+_SKIP_DOWNSTREAM = ("; on those days the asset does no work and is materialized marked skipped (on_window_closed: continue, 0.10.230: metadata "
+                    "skipped: true, skip_reason: window_closed), so the steps after it still run, as RunMyJobs goes on to the next step "
+                    "(python output does not enforce the window unless the call is a registry component)")
 
 
 def _parse_rw(rw: str) -> tuple[str, str, frozenset]:
@@ -275,10 +281,12 @@ def _apply_window(plan: "Plan", w: Window) -> None:
 
 
 def _window_attrs(plan: "Plan") -> dict:
-    """The run-window fields of a registry component (0.10.227 vocabulary). Holidays only matter with a window, so they are written only with one."""
+    """The run-window fields of a registry component (0.10.227 vocabulary). Holidays only matter with a window, so they are written only with one.
+    A closed window does no work but still materializes (on_window_closed: continue, 0.10.230), so the steps after it run as in RunMyJobs; the
+    hand-written model can ask for skip_downstream on a process or chain instead."""
     if not plan.run_window:
         return {}
-    return {"run_window": plan.run_window, "run_window_exclude_dates": plan.exclude_dates or None, "run_window_only_on": plan.only_on or None,
+    return {"run_window": plan.run_window, "on_window_closed": plan.on_window_closed or "continue", "run_window_exclude_dates": plan.exclude_dates or None, "run_window_only_on": plan.only_on or None,
             "run_window_holidays": plan.holidays or None, "run_window_holiday_calendar": plan.holiday_calendar or None}
 
 
@@ -310,6 +318,7 @@ class Plan:
     only_on: list = field(default_factory=list)          # the window opens only on these: run_window_only_on (0.10.227)
     holidays: list = field(default_factory=list)         # run_window_holidays
     holiday_calendar: str = ""                           # run_window_holiday_calendar (needs the `holidays` package on the code location)
+    on_window_closed: str = ""                           # hand-written override skip_downstream (default continue: RunMyJobs goes on past a closed window)
     interpreter: str = ""                                # kind "script": the interpreter (perl, csh, ksh, pwsh, cmd) that runs `command` as a script file
     script_kind: str = ""                                # kind "script": the definition type (perl, csh, ksh, powershell, cmd)
     fail_pattern: str = ""                               # fail_on_output_pattern (a JobFileSearch that sets Error)
@@ -454,6 +463,7 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
     plan.only_on = list(proc.run_window_only_on)
     plan.holidays = list(proc.run_window_holidays)
     plan.holiday_calendar = proc.run_window_holiday_calendar
+    plan.on_window_closed = proc.on_window_closed
     if proc.fail_on_output_pattern:
         if plan.kind in ("os", "python", "script", "hvr_refresh"):
             plan.fail_pattern = proc.fail_on_output_pattern
@@ -678,6 +688,7 @@ def _emit_component_attrs(plan: Plan, pkg: str, files: dict[str, str]) -> str | 
             "poll_timeout_seconds": plan.timeout, "step_timeout_seconds": plan.timeout,
             "pool": plan.pool or None, **_window_attrs(plan), **retry, **common})
     shell_common = {"success_exit_codes": plan.exit_codes or None, "continue_on_failure": True if plan.ignore_failure else None,
+                    "failure_check": "warn" if plan.ignore_failure else None,      # a WARN check named tolerated_failure (0.10.230)
                     "fail_on_output_pattern": plan.fail_pattern or None, **_window_attrs(plan), **retry, **common, **_part_attrs(plan.partitions),
                     # the run-date parameter is also the RMJ_PARAM_* env var: template_vars substitutes {partition_key} into env_vars too
                     "template_vars": True if "{partition_key}" in plan.params.values() else None}
@@ -900,11 +911,13 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
     holidays = list(dict.fromkeys([h for _, p, _ in plans for h in p.holidays] + list(chain.run_window_holidays)))
     tag = _tag_value(f"chain:{chain.name}")
     window = {"run_window": win[0], "run_window_only_on": list(win[1]) or None, "run_window_exclude_dates": list(excl.pop()) if excl else None,
-              "run_window_holidays": holidays or None, "run_window_holiday_calendar": cals.pop() if cals else None} if win[0] else {}
+              "run_window_holidays": holidays or None, "run_window_holiday_calendar": cals.pop() if cals else None,
+              "on_window_closed": "skip_downstream" if "skip_downstream" in {chain.on_window_closed} | {p.on_window_closed for _, p, _ in plans} else "continue"} if win[0] else {}
     doc = _component_doc("TaskChainAssetComponent", {
         "asset_key": c_slug, "steps": steps_doc, "group_name": c_slug, "deps": list(deps or []) or None,
         "description": ((chain.description + " ") if chain.description else "") + f"[RunMyJobs source: chain:{chain.name}]",
         **window, "pool": first.pool or None, **_part_attrs(chain.partitions),
+        "failure_check": "warn" if any(sd.get("continue_on_failure") for sd in steps_doc) else None,   # a WARN check named tolerated_failure (0.10.230)
         "template_vars": True if any("{partition_key}" in p.params.values() for _, p, _ in plans) else None,
         "asset_tags": {"runmyjobs_source": tag, **({"runmyjobs_application": _tag_value(chain.application)} if chain.application else {})}})
     doc = _with_source_metadata(doc, c_slug, {"runmyjobs_source": f"chain:{chain.name}", "runmyjobs_application": chain.application}, chain.owners)
@@ -948,6 +961,9 @@ def _with_builtins(model: Model) -> Model:
 
 EVENT_PREFIX = "rmj_event"
 EVENT_PRESET = "all_of_updated_since_last_run"
+# The asset components that take freshness_max_lag_minutes (shell and task chain since 0.10.227; the rest since 0.10.230).
+_FRESHNESS_TYPES = ("ShellCommandAssetComponent", "TaskChainAssetComponent", "SqlAssetComponent", "EmailSendAssetComponent",
+                    "SapJobTriggerAssetComponent", "WaitUntilAssetComponent", "DbtCloudTriggerJobComponent")
 
 
 def _event_key(event: str) -> str:
@@ -1132,8 +1148,6 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         """Emit one plan in the chosen form; returns a note when a component form was not available."""
         if not plan.owners:
             plan.owners = list(owners_ctx["v"])
-        if plan.ignore_failure and plan.kind != "stub":
-            tolerant.setdefault(group_dir, []).append(plan.asset)
         if comp and plan.kind == "dbt_cloud":
             dbt_steps.setdefault(plan.integ["job_id"], plan.source)
             if plan.integ.get("mirrored"):                # the component's own executable asset runs the job; the step is only its upstream deps
@@ -1166,7 +1180,9 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                 if plan.kind == "script":
                     return (f"python output: written as a registry component in defs/{group_dir}/components/ (the interpreter runs the script)"
                             + (f"; run config is not available on it: {', '.join(plan.config_params)} come from RMJ_PARAM_<NAME> in the environment, if set" if plan.config_params else ""))
-                return "" if plan.kind == "sap" else f"python output: written as a registry component in defs/{group_dir}/components/ so its run_window is enforced"
+                return "" if plan.kind == "sap" else (f"python output: written as a registry component in defs/{group_dir}/components/ so its run_window is enforced"
+                                                      + ("; on a closed day it does no work but materializes, so the steps after it run (on_window_closed: continue)"
+                                                         if (plan.on_window_closed or "continue") == "continue" else ""))
         if comp:
             doc = _emit_component(plan, pkg, files)
             if doc is not None:
@@ -1179,13 +1195,17 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                     return ("DbtCloudTriggerJobComponent asset (job id not in --dbt-jobs, so the mirrored asset's key is unknown; run fetch-dbt-jobs and convert with --dbt-jobs to use the mirrored asset instead); "
                             "set DBT_CLOUD_TOKEN and DBT_CLOUD_ACCOUNT_ID (read when the project loads); the timeout is `poll_timeout_seconds` (enforced by the component's own polling) and "
                             "`step_timeout_seconds` (the dagster/max_runtime tag: visible on the asset, enforced only if the launching job carries the tag and run monitoring is on)"
-                            + ("; its run_window is enforced by the component (0.10.227): outside it nothing is called and the asset is not materialized" if plan.run_window else ""))
+                            + ("; its run_window is enforced by the component: outside it nothing is called" + ("; the asset is not materialized and the steps after it skip (on_window_closed: skip_downstream, from the model)" if plan.on_window_closed == "skip_downstream" else "; the asset is materialized marked skipped, so the steps after it run (on_window_closed: continue)") if plan.run_window else ""))
                 return ""
             tally("stub" if plan.kind == "stub" else "python")
             module(group_dir, _emit_python(plan), fb=True)
+            if plan.ignore_failure and plan.kind != "stub":
+                tolerant.setdefault(group_dir, []).append(plan.asset)
             return "" if plan.kind == "stub" else "no component form: generated Python"
         tally("stub" if plan.kind == "stub" else "python")
         module(group_dir, _emit_python(plan))
+        if plan.ignore_failure and plan.kind != "stub":
+            tolerant.setdefault(group_dir, []).append(plan.asset)
         if plan.run_window:
             why = "its run config parameters" if plan.config_params else "its body holds a run-time placeholder" if plan.kind == "mail" else f"a {plan.kind} step has no registry form here"
             return f"run_window {plan.run_window!r} is not enforced in python output ({why}; use --output components)"
@@ -1221,8 +1241,6 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                 doc, names, status, caveat, rows = collapsed
                 cur["n"]["component"] = len(rows)
                 docs.setdefault(c_slug, []).append(doc)
-                if '"continue_on_failure": true' in doc:
-                    tolerant.setdefault(c_slug, []).append(c_slug)
                 items.extend(rows)
                 jobs[chain.name], job_assets[chain.name], target_dir[chain.name] = c_slug + "_job", names, c_slug      # the job needs a name other than the chain asset's op
                 for n_ in {p for p in model.processes if p in {c_.process for st_ in chain.steps for c_ in st_.calls}}:
@@ -1498,8 +1516,8 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
 
     # A scheduled pipeline's terminal assets get a freshness policy: no materialization within the longest gap between its schedule's ticks plus
     # a margin (a quarter of it, at least an hour) means a run was missed or failed. A time window, not a cron deadline, so time zones and run
-    # length do not matter. The registry's shell and task chain components take it (freshness_max_lag_minutes); generated Python takes
-    # dg.FreshnessPolicy.time_window; other components have no freshness field (reported).
+    # length do not matter. The registry's asset components take it (freshness_max_lag_minutes; shell and task chain since 0.10.227, SQL, email,
+    # SAP, wait and dbt Cloud since 0.10.230); generated Python takes dg.FreshnessPolicy.time_window.
     import json as _json
     for target, scheds in sorted(sched_crons.items()):
         gaps = [max_gap_minutes([(c, cond) for c, cond in crons], hol) for crons, hol in scheds]
@@ -1514,7 +1532,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             for ds in docs.values():
                 for i, d in enumerate(ds):
                     if f"\n  asset_name: {_json.dumps(a)}" in d or f"\n  asset_key: {_json.dumps(a)}" in d:
-                        if d.startswith(("type: dagster_community_components.ShellCommandAssetComponent", "type: dagster_community_components.TaskChainAssetComponent")):
+                        if d.startswith(tuple(f"type: dagster_community_components.{t}" for t in _FRESHNESS_TYPES)):
                             ds[i] = d.replace("\nattributes:\n", f"\nattributes:\n  freshness_max_lag_minutes: {lag}\n", 1)
                             done = "component"
                         else:
@@ -1531,7 +1549,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                 row.notes.append(f"freshness policy: overdue when not materialized for {lag} minutes (its schedule's longest gap, {gap} min, plus a margin): "
                                  "a missed or failed scheduled run shows on the asset and can alert (Dagster+ freshness alerts)")
             elif row is not None and done == "none":
-                row.notes.append("no freshness policy: this component has no freshness field (only the shell and task chain components take one)")
+                row.notes.append("no freshness policy: this component has no freshness field")
 
     # file events -> a filesystem sensor that starts the target's job (components output). Components output defines jobs only through schedule
     # components, so each event gets its own job in defs/jobs.py (named <target job>_on_<event>), which cannot clash with a schedule's job.
@@ -1608,7 +1626,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                           [f"the file this event watches is written by {', '.join(prods)} (its outputs): no sensor; the target depends on that pipeline instead"],
                           {}, ""))
     if auto_assets and not waits:
-        docs[comp_dir(EVENT_PREFIX + "_automation")] = [_component_doc("AutomationConditionApplicatorComponent", {"rules": [
+        docs[comp_dir(EVENT_PREFIX)] = [_component_doc("AutomationConditionApplicatorComponent", {"rules": [
             {"name": "runmyjobs_event_waits", "selection": " or ".join(f'key:"{a}"' for a in dict.fromkeys(auto_assets)), "preset": EVENT_PRESET}]})]
     if waits:
         # RunMyJobs events -> external assets (raising an event = reporting a materialization) + one automation rule for every asset that waits
@@ -1616,9 +1634,8 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         ev_assets = [{"key": k, "group_name": EVENT_PREFIX, "kinds": ["runmyjobs"], "tags": {"runmyjobs_event": _tag_value(n)},
                       "description": (model.events.get(n) or f"RunMyJobs event {n}") + f" (RunMyJobs event {n}: raise it with POST /report_asset_materialization/{k})"}
                      for k, n in sorted(waits.items())]
-        docs[comp_dir(EVENT_PREFIX)] = [_component_doc("ExternalAssetCatalogComponent", {"assets": ev_assets})]
-        # its own defs.yaml: defs_with_automation_rules reads each defs.yaml as ONE YAML document (0.10.229), so it misses an applicator in a multi-document file
-        docs[comp_dir(EVENT_PREFIX + "_automation")] = [_component_doc("AutomationConditionApplicatorComponent", {"rules": [
+        # the applicator is the second document of the same defs.yaml: defs_with_automation_rules reads every document since 0.10.230
+        docs[comp_dir(EVENT_PREFIX)] = [_component_doc("ExternalAssetCatalogComponent", {"assets": ev_assets}), _component_doc("AutomationConditionApplicatorComponent", {"rules": [
             {"name": "runmyjobs_event_waits", "selection": " or ".join(f'key:"{a}"' for a in dict.fromkeys(auto_assets)), "preset": EVENT_PRESET}]})]
         for k, n in sorted(waits.items()):
             items.append(Item("event", n, f"external asset {k}", REVIEW,
@@ -1712,13 +1729,9 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                           ["SMTPResourceComponent reads SMTP_HOST, SMTP_USER and the password from SMTP_PASSWORD; attachments (JobFile) are not sent"], {}, "degraded"))
     if res_docs:
         docs[comp_dir("integrations")] = res_docs
-    for group_dir, assets in sorted(tolerant.items()):
+    for group_dir, assets in sorted(tolerant.items()):      # generated Python only: a registry component declares its own check (failure_check: warn)
         for a in dict.fromkeys(assets):
             module(group_dir, f"rmj_check_{_py_name(a)} = rmj_tolerated_failure_check({_literal(a)})\n", fb=comp)
-            for it in items:
-                if it.expected.get("asset") == a:
-                    it.notes.append("RunMyJobs marks this step completed on error: the run carries on, and the asset check rmj_step_succeeded "
-                                    "(WARN) fails when the latest materialization recorded a failure, so the failure stays visible")
     with_py = set(fb_mods if comp else mods)
     for group_dir, ds in docs.items():
         files[_yaml_path(group_dir, group_dir in with_py or not comp)] = "\n---\n".join(ds) + "\n"

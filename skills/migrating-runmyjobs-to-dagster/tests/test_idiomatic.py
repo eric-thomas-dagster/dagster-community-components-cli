@@ -104,7 +104,9 @@ def test_an_event_wait_is_an_external_asset_with_an_automation_rule(output):
     assert [a["key"] for a in cat] == ["rmj_event/truck_arrived"]
     rule = _docs(r, "AutomationConditionApplicatorComponent")[0]["attributes"]["rules"][0]
     assert rule["preset"] == "all_of_updated_since_last_run" and rule["selection"] == 'key:"c__b"'
-    assert "defs/rmj_event_automation/defs.yaml" in r.files                 # its own file: the applicator helper reads single-document defs.yaml only
+    assert "defs/rmj_event_automation/defs.yaml" not in r.files             # beside the catalog: the applicator helper reads multi-document defs.yaml (0.10.230)
+    ev_yaml = next(v for k, v in r.files.items() if k.startswith("defs/rmj_event/") and k.endswith("defs.yaml"))
+    assert "ExternalAssetCatalogComponent" in ev_yaml and "AutomationConditionApplicatorComponent" in ev_yaml
     rows = {i.artifact: i for i in r.items if i.kind == "process_definition"}
     assert rows["c__b"].expected["deps"] == ["c__a", "rmj_event/truck_arrived"] and rows["c__b"].status == REVIEW
     if output == "components":                                                # the chain's job (and its schedule) runs up to the wait; automation does the rest

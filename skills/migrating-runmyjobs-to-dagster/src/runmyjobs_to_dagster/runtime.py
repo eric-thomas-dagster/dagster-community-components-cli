@@ -52,10 +52,11 @@ def _run_metadata(context: dg.AssetExecutionContext, command: str, started: floa
 
 def rmj_tolerated_failure_check(asset: str) -> dg.AssetChecksDefinition:
     """A WARN asset check for a step RunMyJobs marks completed on error: the run carries on, and the check fails when the asset's latest
-    materialization recorded a failure (`failed` from the shell component or run_shell/run_python, `failed_steps` from a task chain)."""
+    materialization recorded a failure (`failed` from run_shell/run_python). Generated Python only: the registry shell and task chain components
+    declare the same check themselves (failure_check: warn, 0.10.230)."""
     key = dg.AssetKey.from_user_string(asset)
 
-    @dg.asset_check(asset=key, name="rmj_step_succeeded",
+    @dg.asset_check(asset=key, name="tolerated_failure",   # the name the registry's failure_check: warn uses
                     description="RunMyJobs marked this step completed on error, so a failure does not stop the run: this check shows it (WARN)")
     def _check(context: dg.AssetCheckExecutionContext) -> dg.AssetCheckResult:
         ev = context.instance.get_latest_materialization_event(key)
