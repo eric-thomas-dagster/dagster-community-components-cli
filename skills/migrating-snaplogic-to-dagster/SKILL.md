@@ -13,7 +13,7 @@ Migrate honestly and incrementally: SnapLogic stays authoritative until parity i
 
 ```
 uv sync --extra dev                 # loader, inventory, tests (click, pytest)
-uv sync --extra registry            # dagster, dg and dagster-community-components>=0.10.206: needed to load the tier 1 component and to validate generated projects (a Redshift account builds without dagster-aws since 0.10.206, but a real call needs dagster-aws and psycopg2; SQL Server needs pymssql)
+uv sync --extra registry            # dagster, dg and dagster-community-components>=0.10.206: needed to load the tier 1 component and to validate generated projects. The generated project's own pyproject lists what its code needs (dagster-aws + psycopg2 for Redshift, sqlalchemy + pymssql for SQL Server, dagster-aws + boto3 for an S3 account, paramiko for SFTP, boto3 for s3:// without an account)
 ```
 
 Check component names and fields against the installed package (`python -c "import dagster_community_components"`), never from memory.
@@ -24,7 +24,7 @@ Check component names and fields against the installed package (`python -c "impo
 |---|---|---|
 | 1. Observe | Registry `SnapLogicProjectComponent` with `polling_sensor: true`: Dagster observes completed runs through the runtime API; SnapLogic still runs everything | You want SnapLogic runs in Dagster's lineage and alerting now |
 | 2. Bridge | Same component, `tasks:` declared with `invoke_url`: Dagster invokes triggered tasks (sync, or poll to a terminal state) | Dagster should own the schedule and dependencies while SnapLogic still does the work |
-| 3. Native | `snaplogic-to-dagster convert`: each pipeline becomes a graph asset (snap = op, link = dependency), Accounts become registry `*ResourceComponent` defs, unconverted snaps stay as loud stubs | You want to retire the SnapLogic pipeline and every snap has a verdict. Coverage on the public corpus (training set) is 20% native, 55% native or native-with-todo |
+| 3. Native | `snaplogic-to-dagster convert`: each pipeline becomes a graph asset (snap = op, link = dependency), Accounts become registry `*ResourceComponent` defs called from the op (HTTP Client and REST Get through `HTTPResource.request()`/`paginate()`, Salesforce Read/SOQL/Create through `SalesforceResourceComponent`, Redshift and SQL Server selects through the database resources, File Reader/Writer through the HTTP, S3 and SFTP resources), a Pipeline Execute whose child is not in the export becomes a `SnapLogicProjectComponent` task, unconverted snaps stay as loud stubs | You want to retire the SnapLogic pipeline and every snap has a verdict. Coverage on the public corpus (training set) was 20% native, 55% native or native-with-todo before the resource handlers above (not re-run: the corpus is local-only) |
 
 Tiers 1 and 2 need no `.slp`: they need the task list and invocation URLs (`docs/migration-intake.md`). The component README says the URL cannot be derived and the runtime API shape should be checked against the customer's own tenant; this skill ran only that the component imports and a one-task config validates.
 
@@ -59,7 +59,7 @@ Choose the tier per pipeline. Tier 1 or 2 for everything is the safe start; tier
 ```
 snaplogic-to-dagster convert path/to/exports --out build/project --pkg my_project
 ```
-Prints each pipeline's coverage and writes the project, `coverage.json`, `CUTOVER.md`, `CONNECTIONS.md`, `.env.example` and `DEFERRED.md`. Statuses: native, native-with-todo (an unverified assumption, or an expression that raises `SNAPLOGIC-CAVEAT` when evaluated), stub (known class, not converted), unsupported (unknown class). Expressions are translated only for a small strict subset (`reference/mapping.md`); the rest is a loud TODO carrying the original text. Never loosen the translator by guessing SnapLogic semantics: read the documentation or a real export, add the case with a test, record it in `reference/mapping.md`.
+Prints each pipeline's coverage and writes the project, `coverage.json`, `CUTOVER.md`, `CONNECTIONS.md`, `.env.example` and `DEFERRED.md`. Statuses: native, native-with-todo (an unverified assumption, or an expression that raises `SNAPLOGIC-CAVEAT` when evaluated), stub (known class, not converted), unsupported (unknown class). Expressions are translated only for a small strict subset (`reference/mapping.md`); the rest is a loud TODO carrying the original text. A setting whose `.slp` key is not confirmed from SnapLogic's docs or a public export (for example Salesforce Read's WHERE clause, Redshift Delete's condition) is never guessed: if it holds a value, the op is a stub that names it. Pipeline Execute bridges need each child task's `invoke_url` in `SL_TASK_<CHILD>_INVOKE_URL` (`.env.example` lists them), plus `SNAPLOGIC_ORG`, `SNAPLOGIC_EMAIL`, `SNAPLOGIC_PASSWORD`. Never loosen the translator by guessing SnapLogic semantics: read the documentation or a real export, add the case with a test, record it in `reference/mapping.md`.
 
 ### Phase 3: Validate
 `dg list defs` (or loading `definitions.defs()`) in an environment with dagster and the registry package. Then run the assets in a non-production environment. Load success shows the structure is valid, not that behavior matches SnapLogic. Regression guard over a corpus: `python tools/verdict_snapshot.py check DIR`.

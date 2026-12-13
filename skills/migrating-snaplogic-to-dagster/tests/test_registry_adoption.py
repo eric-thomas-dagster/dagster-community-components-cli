@@ -1,5 +1,5 @@
 """Registry 0.10.206 features the converter now emits, RUN on Dagster with the real components in the registry venv (SNAPLOGIC_TEST_PY, default reg206):
-HTTP resource without `base_url`, `oauth2_refresh_token` and `paginate()` (a local HTTP server stands in for the API and the token endpoint), and the Redshift resource's
+HTTP resource without `base_url`, `oauth2_refresh_token` and `paginate()` (Has next and Next URL both `$entity.<path>`) (a local HTTP server stands in for the API and the token endpoint), and the Redshift resource's
 parameterized `execute_query` (dagster-aws and psycopg2 are faked, so the SQL and parameters are checked, not a cluster)."""
 import json
 import os
@@ -63,7 +63,7 @@ class _Api(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != "Bearer AT1":
             return self._send({"error": "auth"}, 401)
         base = f"http://127.0.0.1:{self.server.server_port}"
-        pages = {"/items": {"data": [1, 2], "paging": {"next": base + "/items2"}}, "/items2": {"data": [3], "paging": {"next": None}}}
+        pages = {"/items": {"data": [1, 2], "paging": {"next": base + "/items2", "more": True}}, "/items2": {"data": [3], "paging": {"next": None, "more": False}}}
         self._send(pages[self.path.split("?")[0]])
 
 
@@ -75,12 +75,13 @@ def test_oauth2_refresh_token_and_paginate_run_end_to_end(tmp_path):
     try:
         snaps = {"a": _with_account(_snap("a", "apisuite-httpclient", "Call", {"httpMethod": _lit("GET"), "uri": _lit(base + "/items"),
                                                                                 "pagination": {"value": {"nextUrl": {"value": "$entity.paging.next", "expression": True},
-                                                                                                         "hasNext": {"value": ""}}}}), "Api", "com-snaplogic-snaps-apisuite-httpoauth2account"),
+                                                                                                         "hasNext": {"value": "$entity.paging.more", "expression": True}}},
+                                                                                "clientProperties": {"value": {"outputProps": {"value": {"errorRespToErrorview": {"value": True}}}}}}), "Api", "com-snaplogic-snaps-apisuite-httpoauth2account"),
                  "d": _snap("d", "transform-jsonformatter", "Fmt", {"formatSingleDocument": _lit(False), "jsonLines": _lit(False), "prettyPrint": _lit(False), "contentPath": _lit("$")}, ins=("input0",)),
                  "e": _snap("e", "binary-write", "Write", {"filename": _lit("pages.json"), "fileAction": _lit("OVERWRITE"), "createDir": _lit(True)}, ins=("input0",), outs=())}
         out = _convert(tmp_path, snaps, [("a", "output0", "d", "input0"), ("d", "output0", "e", "input0")])
         src = (out / "src/snaplogic_project/defs/adopt.py").read_text()
-        assert ".paginate(" in src and "next_url_field='paging.next'" in src and "pagination is not converted" not in src
+        assert ".paginate(" in src and "next_url_field='paging.next'" in src and "has_next_field='paging.more'" in src
         root = tmp_path / "files"
         script = ("import dagster as dg\n"
                   "from snaplogic_project import snaplogic_rt as sl\n"

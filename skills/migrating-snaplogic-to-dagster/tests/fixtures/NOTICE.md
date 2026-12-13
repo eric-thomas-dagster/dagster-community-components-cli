@@ -7,3 +7,5 @@
 The rest of the corpus (other public repositories, most with no license declared) is not redistributed here. It lives outside the skill directory (`~/snaplogic-corpus`, see `docs/corpus.md`), and tests that read it skip when it is absent.
 
 The `author` field of both exports was replaced with `redacted@example.com` (a personal email address of a vendor employee); nothing else was edited.
+
+`../synthetic/salesforce_synthetic.slp` and `../synthetic/sql_synthetic.slp` are hand-written (not SnapLogic exports). Their snap setting KEYS and value shapes are copied from public exports so the converter is tested on the real keys: Salesforce Read and Create from `cward-snaplogic/git-workflow-demo` (`First_Pipeline.slp`), Redshift Select/Execute and SQL Server Select from `JohnSamuels/CICD_Demo` (`3. Search Employee Data.slp`, `1. Load Employee Data.slp`). Labels, account names, object, table and SQL values are made up. They live outside this folder so the fixture coverage, inventory and snapshot tests over `fixtures/` are unchanged.
