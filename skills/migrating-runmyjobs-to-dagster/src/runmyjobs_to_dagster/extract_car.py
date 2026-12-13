@@ -94,11 +94,8 @@ def _process(root, source: str) -> ProcessDef:
                     codes = parsed
                     continue
             notes.append(f"{label} {value!r} is set but not converted")
-    for w in root.findall("JobDefinitionWaitEvent"):
-        ev = _path_name(w, "EventDefinition")
-        if ev:
-            notes.append(f"waits for event {ev!r} before it starts (AutoSubmit={_text(w, 'AutoSubmit') or 'Never'}"
-                         + (", clears it" if _is_true(_text(w, "ClearsEvent")) else "") + "); not converted: model it as a sensor, an upstream asset or the EventAutomationComponent")
+    waits = [{"event": ev, "clears": _is_true(_text(w, "ClearsEvent")), "auto_submit": _text(w, "AutoSubmit") or "Never"}
+             for w in root.findall("JobDefinitionWaitEvent") if (ev := _path_name(w, "EventDefinition"))]
     if _is_true(_text(root, "HoldOnSubmit")):
         notes.append("held on submit; not converted")
     if _is_true(_text(root, "CriticalProcess")):
@@ -120,7 +117,7 @@ def _process(root, source: str) -> ProcessDef:
         parameters=[_param(p) for p in root.findall("JobDefinitionParameter")],
         queue=_path_name(root, "DefaultQueue"),
         run_as=run_as,
-        extraction_notes=notes + [f"source: {source}"], success_exit_codes=codes, fail_on_output_pattern=fail_pattern,
+        extraction_notes=notes + [f"source: {source}"], success_exit_codes=codes, fail_on_output_pattern=fail_pattern, wait_events=waits,
     )
 
 
@@ -288,6 +285,7 @@ def load_car(path: str | Path) -> tuple[Model, list[str]]:
             if proc.type == "chain":
                 chain, _n = _chain(root, name, model)
                 chain.notes += [n for n in proc.extraction_notes if not n.startswith("source: ")]      # TimeWindow, restart count, return codes on the chain itself
+                chain.wait_events = proc.wait_events
                 model.chains[chain.name] = chain
                 continue
             key = proc.name if proc.name not in model.processes else f"{_path_name(root, 'Partition') or 'X'}.{proc.name}"

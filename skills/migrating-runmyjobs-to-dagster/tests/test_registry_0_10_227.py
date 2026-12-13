@@ -77,8 +77,9 @@ MATERIALIZED = ("r = job.execute_in_process(raise_on_error=False)\n"
 # ---- row 1: System_Month_End / System_Month_LastWorkDay preconditions ----------------------------------------------------------------------------------
 
 def test_the_three_month_preconditions_in_the_fixture_are_enforced_with_only_on():
+    from test_convert import real_steps          # the fixture's month-gated calls are System_DoNothing (no-ops, removed): give them a real step
     for output in ("components", "python"):
-        r = convert(load_car(CAR_P2P)[0], output=output)
+        r = convert(real_steps(load_car(CAR_P2P)[0], lambda st, c: bool(c.precondition)), output=output)
         month = [i for i in r.items if any("System_Month_" in n for n in i.notes)]
         assert len(month) == 3 and all(i.status == CONVERTED and i.caveat == "" for i in month), [(i.source, i.status) for i in month]
         docs = [d["attributes"] for d in _docs(r, "ShellCommandAssetComponent") if d["attributes"].get("run_window_only_on")]
@@ -433,7 +434,8 @@ def test_the_dbt_cloud_step_carries_description_tags_and_its_run_window_without_
     m.chains["C"] = Chain(name="C", steps=[Step(name="s", calls=[Call(name="dbt", process="JD_dbt_Cloud_Job_Trigger", params={"job_id": "7"})])])
     r = convert(m, output="components")
     text = "".join(v for k, v in r.files.items() if k.endswith("defs.yaml"))
-    assert "post_processing" not in text
+    pp = [d.split("post_processing:", 1)[1] for d in text.split("\n---\n") if "post_processing:" in d]
+    assert pp and all("metadata" in x and "description" not in x and "tags" not in x for x in pp)    # only the full-source metadata, no description or tags
     attrs = _docs(r, "DbtCloudTriggerJobComponent")[0]["attributes"]
     assert attrs["run_window"] == "22:00-23:59 America/New_York mon,tue" and attrs["description"].startswith("Nightly models")
     row = next(i for i in r.items if i.source.startswith("C/dbt"))

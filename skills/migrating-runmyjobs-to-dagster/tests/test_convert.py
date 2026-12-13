@@ -9,6 +9,19 @@ from runmyjobs_to_dagster.cron import element_to_cron
 from runmyjobs_to_dagster.loader import ModelError, load_model
 from runmyjobs_to_dagster.model import Call, Chain, Model, Param, ProcessDef, Step
 
+
+def real_steps(model, where):
+    """The CAR fixtures' calls are mostly System_DoNothing placeholders, which the converter now removes as no-ops: give the calls a test is about
+    (where(step, call) is true) a real shell process, keeping everything else the export says about them (preconditions, handlers, waits)."""
+    model.processes.setdefault("RMJ_TEST_STEP", ProcessDef(name="RMJ_TEST_STEP", type="os", command="echo step"))
+    for ch in model.chains.values():
+        for st in ch.steps:
+            for c in st.calls:
+                if c.process == "System_DoNothing" and where(st, c):
+                    c.process = "RMJ_TEST_STEP"
+    return model
+
+
 SAMPLE = Path(__file__).parent.parent / "src/runmyjobs_to_dagster/samples/sample_model.yaml"
 
 
@@ -450,7 +463,7 @@ def test_file_events_in_python_output_are_sensors_on_the_generated_job():
     r = convert(load_model(LINEAR), output="python")
     ev = {i.source: i for i in r.items if i.kind == "file_event"}
     assert ev["FIN_FILE_ARRIVED"].status == CONVERTED and ev["FIN_FILE_ARRIVED"].expected == {"sensor": "fin_file_arrived", "job": "fin_nightly"}
-    doc = r.files["defs/components/fin_nightly/defs.yaml"]
+    doc = r.files["defs/fin_nightly/components/defs.yaml"]
     assert "FilesystemMonitorSensorComponent" in doc and 'job_name: "fin_nightly"' in doc and "defs/jobs.py" not in r.files
     assert "fin_nightly_job = dg.define_asset_job('fin_nightly'" in r.code
 
@@ -509,17 +522,21 @@ def test_real_chain_export_converts_with_nested_chains_inlined_and_builtins_as_n
     r = convert(model, output="components")
     assert not any(i.caveat == "stub" for i in r.items) and all(i.status != UNMAPPED for i in r.items)
     top = next(i for i in r.items if i.kind == "chain" and i.source == "Forecast_Replenishment_Template")
-    assert top.status == REVIEW and any("WaitForShop1" in n and "not enforced" in n for n in top.notes)   # the event waits are reported, not dropped
+    assert top.status == REVIEW and any("WaitForShop1" in n and "rmj_event/waitforshop1" in n for n in top.notes)   # the event wait is an external asset
     pre = "forecast_replenishment_template__full_forecast_and_replenishment_run__"
     rows = {i.artifact: i for i in r.items if i.kind == "process_definition"}
-    assert rows[pre + "replenish_shop_1__wait_for_truck"].expected["deps"] == [pre + "promotion_forecast"]
-    assert rows[pre + "replenish_shop_1__wait_for_truck"].expected["deps"] == rows[pre + "replenish_shop_2__wait_for_truck"].expected["deps"]   # the two shops run in parallel
-    # both calls of the "Nightly Processing" step run in parallel after "Post PIDs": neither waits for the other
-    assert rows["forecast_replenishment_template__process_negative_stock__count_negative_stock"].expected["deps"] == ["forecast_replenishment_template__post_pids"]
-    assert rows[pre + "preparation_run"].expected["deps"] == ["forecast_replenishment_template__post_pids"]
+    # the steps before the shops are all System_DoNothing (removed): each shop waits only for its own event, and the two run in parallel
+    assert rows[pre + "replenish_shop_1__wait_for_truck"].expected["deps"] == ["rmj_event/waitforshop1"]
+    assert rows[pre + "replenish_shop_2__wait_for_truck"].expected["deps"] == ["rmj_event/waitforshop2"]
+    assert rows["forecast_replenishment_template__process_negative_stock__count_negative_stock"].expected["deps"] == []
     assert rows["forecast_replenishment_template__process_negative_stock__create_pids"].expected["deps"] == ["forecast_replenishment_template__process_negative_stock__count_negative_stock"]
-    leaf = next(i for i in r.items if i.artifact == "forecast_replenishment_template__initialize")
-    assert leaf.status == CONVERTED and "System_DoNothing" in leaf.source
+    leaf = next(i for i in r.items if i.source == "Forecast_Replenishment_Template/initialize (System_DoNothing)")
+    assert leaf.status == CONVERTED and leaf.artifact == "(none: no-op removed)"
+    assert "forecast_replenishment_template__initialize" not in rows and "forecast_replenishment_template__post_pids" not in rows
+    # with real steps in place of the placeholders, the order through the chain is kept: both "Nightly Processing" calls follow "Post PIDs"
+    full = {i.artifact: i for i in convert(real_steps(load_car(CAR_CHAINS)[0], lambda st, c: True), output="components").items if i.kind == "process_definition"}
+    assert full["forecast_replenishment_template__process_negative_stock__count_negative_stock"].expected["deps"] == ["forecast_replenishment_template__post_pids"]
+    assert full[pre + "replenish_shop_1__wait_for_truck"].expected["deps"] == [pre + "promotion_forecast", "rmj_event/waitforshop1"]
     standalone = next(i for i in r.items if i.kind == "chain" and i.source == "ReplenishShop")
     assert "TaskChainAssetComponent" in standalone.artifact                                        # the plain linear chain still collapses
 
@@ -543,7 +560,7 @@ def test_inline_chain_definitions_are_their_own_chains_not_flattened_into_the_pa
 
 def test_inline_chains_run_inlined_and_are_not_converted_on_their_own():
     from runmyjobs_to_dagster.extract_car import load_car
-    r = convert(load_car(CAR_P2P)[0], output="components")
+    r = convert(real_steps(load_car(CAR_P2P)[0], lambda st, c: True), output="components")
     assert not any(i.kind == "chain" and i.source.startswith("System_Internal_Chain") for i in r.items)
     rows = {i.artifact: i for i in r.items if i.kind == "process_definition"}
     pre = "plan_to_produce_template__forecast_review__"
@@ -565,7 +582,7 @@ def test_sap_is_a_loud_stub_mail_is_a_real_step_and_sleep_is_a_real_wait():
     assert "SapRFCResourceComponent" in r.files["defs/integrations/defs.yaml"]
     py = convert(load_car(CAR_P2P)[0], output="python")
     assert not any(i.caveat == "stub" and "SAP" in i.source for i in py.items)                        # python output writes the same component (no Python form)
-    assert "RSUSR000" in "".join(v for k, v in py.files.items() if k.startswith("defs/components/")) and "SapRFCResourceComponent" in py.files["defs/components/integrations/defs.yaml"]
+    assert "RSUSR000" in "".join(v for k, v in py.files.items() if k.endswith("/components/defs.yaml")) and "SapRFCResourceComponent" in py.files["defs/integrations/defs.yaml"]
     mail_yaml = next(d for v in r.files.values() for d in v.split("\n---\n") if "EmailSendAssetComponent" in d and "F&R Data Incomplete" in d)
     assert 'to_env_var: "RMJ_MAIL_' in mail_yaml and "\n  to:" not in mail_yaml                 # the caller supplied the recipient: env var or run config, no run_mail step
     assert "run_mail(" not in r.code and "SMTP_HOST" in " ".join(n for i in r.items for n in i.notes)
@@ -573,7 +590,8 @@ def test_sap_is_a_loud_stub_mail_is_a_real_step_and_sleep_is_a_real_wait():
     assert not any("System_Mail_Send" in i.source and i.caveat == "stub" for i in r.items)
     assert "run_mail(context" in py.code and "F&R Data Incomplete" in py.code                      # python output keeps the generated step
     waits = [d for v in r.files.values() for d in v.split("\n---\n") if d.startswith("type: dagster_community_components.WaitUntilAssetComponent")]
-    assert waits and all('condition: "delay"' in d and "delay_seconds: " in d for d in waits)          # System_Sleep: wait_until_asset (0.10.227 dry_run)
+    assert not waits                                                                                 # the export's System_Sleep calls sleep 0 ms: no-ops, removed
+    assert all(i.artifact == "(none: no-op removed)" for i in r.items if i.source.endswith("(System_Sleep)"))
 
 
 def test_run_mail_sends_html_over_smtp_and_fails_loudly_without_recipient_or_host(monkeypatch):
@@ -621,7 +639,7 @@ def test_call_preconditions_are_reported_not_dropped():
     model, _ = load_car(CAR_P2P)
     calls = [c for ch in model.chains.values() for st in ch.steps for c in st.calls if c.precondition]
     assert calls and calls[0].precondition["time_window"] and calls[0].precondition["status"] == "IsOpen"
-    r = convert(model, output="components")
+    r = convert(real_steps(model, lambda st, c: bool(c.precondition or st.precondition)), output="components")
     said = [n for i in r.items for n in i.notes if "time window System_" in n]
     assert len(said) == 4 and all("enforced as run_window" in n and "not enforced" not in n for n in said)     # month windows too, since 0.10.227
 
@@ -646,12 +664,13 @@ def test_status_handlers_from_a_real_export():
     assert h("IS_2_Meter_Template", "Load Files from External Readers") == [{"status": "Error", "action": "mark_completed"}]
     assert h("IS_3_DailyBilling_Template", "Mass Activity Update")[0] == {"status": "Error", "action": "raise_error", "message": "Mass Activity Update failed", "return_code": "10"}
     assert h("IS_4_BankInclearing_Template", "FICA Clearing Locks") == [{"status": "Error", "action": "restart_step", "max": 1}]
-    assert any("Start_ISU_Processing" in n for n in model.chains["IS_1A_Read_Bill_Template"].notes)      # the chain waits for an event before it starts
+    assert model.chains["IS_1A_Read_Bill_Template"].wait_events == [{"event": "Start_ISU_Processing", "clears": False, "auto_submit": "Never"}]   # the chain waits for an event before it starts
 
 
 def test_status_handlers_are_applied_in_both_outputs():
     from runmyjobs_to_dagster.extract_car import load_car
     model, _ = load_car(CAR_ISU)
+    real_steps(model, lambda st, c: bool(st.status_handlers))
     comp = convert(model, output="components", chains="assets")
     docs = "\n".join(comp.files[k] for k in comp.files if k.endswith("defs.yaml"))
     assert "continue_on_failure: true" in docs and "RunMyJobs marks this step completed on error" not in docs      # mark completed: 0.10.227 field, no bash wrapper

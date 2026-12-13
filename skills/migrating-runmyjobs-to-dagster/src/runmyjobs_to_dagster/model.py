@@ -41,6 +41,8 @@ class ProcessDef:
     run_window_holidays: list[str] = field(default_factory=list)  # ISO dates that are not business days (business_day / first_business_day / last_business_day skip them)
     run_window_holiday_calendar: str = ""                          # a holiday calendar by code ("US", "DE-BY", "NYSE"): the `holidays` package on the code location
     fail_on_output_pattern: str = ""                               # regex: a match in the output fails the step even on exit 0 (a RunMyJobs JobFileSearch that sets Error)
+    wait_events: list[dict[str, Any]] = field(default_factory=list)   # [{"event", "clears", "auto_submit"}]: the definition waits for the event before it starts
+    raise_events: list[dict[str, Any]] = field(default_factory=list)  # hand-written [{"event", "on": "Completed"}]: the definition raises the event when it ends so
 
 
 @dataclass
@@ -76,6 +78,12 @@ class Chain:
     run_window_only_on: list[str] = field(default_factory=list)
     run_window_holidays: list[str] = field(default_factory=list)
     run_window_holiday_calendar: str = ""
+    wait_events: list[dict[str, Any]] = field(default_factory=list)   # [{"event", "clears", "auto_submit"}]: the chain waits for the event before it starts
+    raise_events: list[dict[str, Any]] = field(default_factory=list)  # hand-written [{"event", "on": "Completed"}]: the chain raises the event when it ends so
+    # Hand-written, opt-in: run-date partitions for the chain's assets, {"type": daily|hourly|weekly|monthly, "start": "2024-01-01",
+    # "timezone": "Europe/Paris", "end_offset": 0, "param": "P_RUN_DATE"}. "param" names the chain parameter that carried the run date in
+    # RunMyJobs: it becomes the run's partition key. No export carries this (RunMyJobs has no partitions); see reference/mapping.md.
+    partitions: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -160,6 +168,8 @@ def check_holiday_calendar(name: str) -> str | None:
     if sub and sub not in [str(x).upper() for x in countries[code]]:
         return f"{name!r}: unknown subdivision {sub!r} for {code}"
     return None
+PARTITION_TYPES = ("daily", "hourly", "weekly", "monthly")     # Chain.partitions "type": the registry components' time-based partition_type values
+
 RUN_WINDOW_RE = r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}( [A-Za-z_]+/[A-Za-z_]+| UTC)?( (mon|tue|wed|thu|fri|sat|sun)(,(mon|tue|wed|thu|fri|sat|sun))*)?$"
 
 

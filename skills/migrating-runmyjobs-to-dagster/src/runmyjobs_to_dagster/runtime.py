@@ -5,8 +5,6 @@ the project installs it and the connection env var is set.
 """
 RUNTIME_SOURCE = '''\
 """Helpers used by the generated RunMyJobs assets."""
-from __future__ import annotations
-
 import os
 import string
 import subprocess
@@ -27,6 +25,14 @@ def _dry() -> bool:
     return os.environ.get("RMJ_DRY_RUN") == "1"
 
 
+def _with_partition(context: dg.AssetExecutionContext, params: dict[str, Any]) -> dict[str, Any]:
+    """A run-date parameter written as {partition_key} (a partitioned chain) takes the run's partition key."""
+    if not any(v == "{partition_key}" for v in params.values()):
+        return params
+    key = context.partition_key if context.has_partition_key else ""
+    return {k: (key if v == "{partition_key}" else v) for k, v in params.items()}
+
+
 def _render(text: str, params: dict[str, Any]) -> str:
     return string.Template(text).safe_substitute({k: v for k, v in params.items()})
 
@@ -34,6 +40,7 @@ def _render(text: str, params: dict[str, Any]) -> str:
 def run_shell(context: dg.AssetExecutionContext, command: str, params: dict[str, Any],
               timeout: int | None = None, run_as: str = "", ok_codes: tuple[int, ...] = (), ignore_failure: bool = False) -> None:
     """Run an OS process definition. Parameters become $name substitutions and RMJ_PARAM_* env vars."""
+    params = _with_partition(context, params)
     env = {**os.environ, **{f"RMJ_PARAM_{k.upper()}": str(v) for k, v in params.items()}}
     rendered = _render(command, params)
     if run_as:
@@ -56,39 +63,55 @@ def run_shell(context: dg.AssetExecutionContext, command: str, params: dict[str,
 
 
 def run_python(context: dg.AssetExecutionContext, source: str, params: dict[str, Any],
-               timeout: int | None = None, ignore_failure: bool = False) -> None:
-    """Run a Python process definition's source as a script. Parameters become RMJ_PARAM_* env vars."""
+               timeout: int | None = None, ignore_failure: bool = False) -> "dg.MaterializeResult | None":
+    """Run a Python process definition's source as a script, in a Dagster Pipes session. Parameters become RMJ_PARAM_* env vars.
+    The script runs as it did in RunMyJobs; it MAY also report back to Dagster: `from dagster_pipes import open_dagster_pipes`, then
+    `with open_dagster_pipes() as pipes: pipes.log.info(...); pipes.report_asset_materialization(metadata={"rows": n})` (the metadata lands on this asset).
+    Returns what the script reported (the generated asset returns it), or None."""
+    params = _with_partition(context, params)
     env = {**os.environ, **{f"RMJ_PARAM_{k.upper()}": str(v) for k, v in params.items()}}
     source = _render(source, params)
     compile(source, "<process>", "exec")                            # a syntax error fails here, in a dry run too
     if _dry():
         context.log.info("DRY RUN: script compiled, not executed")
-        return
+        return None
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
         f.write(source)
         path = f.name
     try:
-        proc = subprocess.run([sys.executable, path], capture_output=True, text=True, env=env, timeout=timeout)
+        with dg.open_pipes_session(context=context, context_injector=dg.PipesEnvContextInjector(),
+                                   message_reader=dg.PipesTempFileMessageReader()) as session:
+            proc = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                                  env={**env, **session.get_bootstrap_env_vars()}, timeout=timeout)
     finally:
         os.unlink(path)
     if proc.stdout:
         context.log.info(proc.stdout)
+    reported = [r for r in session.get_results() if isinstance(r, dg.MaterializeResult)]   # what the script reported through Pipes, if it opened it
     if proc.returncode != 0 and ignore_failure:
         context.log.warning(f"script exited {proc.returncode}; ignored (RunMyJobs marks this step completed on error)\\n{proc.stderr[-2000:]}")
-        return
+        return reported[-1] if reported else None
     if proc.returncode != 0:
         raise dg.Failure(description=f"script exited {proc.returncode}", metadata={"stderr": proc.stderr[-4000:]})
+    return reported[-1] if reported else None
 
 
-def run_sql(context: dg.AssetExecutionContext, sql: str, params: dict[str, Any], connection_env: str) -> None:
-    """Run a SQL process definition against the database named by env var `connection_env` (a SQLAlchemy URL)."""
+class RmjSqlConnection(dg.ConfigurableResource):
+    """A database a SQL step runs against: a SQLAlchemy URL, given as dg.EnvVar("RMJ_CONN_<NAME>") in defs/rmj_connections.py (read at run time,
+    never written to the run's config)."""
+    url: str = ""
+
+
+def run_sql(context: dg.AssetExecutionContext, sql: str, params: dict[str, Any], connection: "RmjSqlConnection | str") -> None:
+    """Run a SQL process definition against `connection`: an RmjSqlConnection resource, or the name of an env var holding a SQLAlchemy URL."""
+    params = _with_partition(context, params)
     if _dry():
         context.log.info(_render(sql, params))
         context.log.info("DRY RUN: SQL not executed")
         return
-    url = os.environ.get(connection_env)
+    url = os.environ.get(connection) if isinstance(connection, str) else connection.url
     if not url:
-        raise dg.Failure(description=f"set {connection_env} to a SQLAlchemy URL to run this SQL step")
+        raise dg.Failure(description=f"set the SQLAlchemy URL for this SQL step ({connection if isinstance(connection, str) else 'the env var named in defs/rmj_connections.py'})")
     from sqlalchemy import create_engine, text  # imported lazily: only SQL steps need it
 
     rendered = _render(sql, params)

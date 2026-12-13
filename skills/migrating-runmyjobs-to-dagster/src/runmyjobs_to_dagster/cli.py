@@ -67,8 +67,11 @@ def main() -> None:
 @click.option("--dbt-jobs", "dbt_jobs_file", default=None, type=click.Path(exists=True, dir_okay=False),
               help="JSON from fetch-dbt-jobs (components output): a dbt Cloud step whose job id is in it becomes the mirrored, executable job asset instead of a generated Python step")
 @click.option("--dbt-model-jobs", default="", help="dbt Cloud job ids (comma separated) that also get per-model assets; default is one asset per job (or set \"models\": true in the --dbt-jobs file)")
+@click.option("--asset-keys", type=click.Choice(["flat", "path"]), default="flat",
+              help="flat (default): a chain step's asset is chain__step. path: chain/step, so the catalog folds each chain into a folder "
+                   "(renames every chain step's asset: choose it before the first run)")
 @_reported("convert")
-def convert_cmd(model_file: str, out_dir: str | None, pkg: str, output: str, chains: str, dbt_jobs_file: str | None, dbt_model_jobs: str) -> None:
+def convert_cmd(model_file: str, out_dir: str | None, pkg: str, output: str, chains: str, dbt_jobs_file: str | None, dbt_model_jobs: str, asset_keys: str) -> None:
     """Convert MODEL_FILE (intermediate YAML model) into a Dagster project plus MIGRATION.md."""
     try:
         model = load_model(model_file)
@@ -80,7 +83,7 @@ def convert_cmd(model_file: str, out_dir: str | None, pkg: str, output: str, cha
         from .integrations import load_dbt_jobs, load_dbt_model_jobs
         dbt_jobs = load_dbt_jobs(dbt_jobs_file)
         model_jobs |= load_dbt_model_jobs(dbt_jobs_file)
-    result = convert(model, output=output, pkg=pkg, chains=chains, dbt_jobs=dbt_jobs, dbt_model_jobs=model_jobs)
+    result = convert(model, output=output, pkg=pkg, chains=chains, dbt_jobs=dbt_jobs, dbt_model_jobs=model_jobs, asset_keys=asset_keys)
     out = Path(out_dir or pkg)
     write_project(result, out, pkg)
     mf.save(mf.build_manifest(result), out / "migration_manifest.json")

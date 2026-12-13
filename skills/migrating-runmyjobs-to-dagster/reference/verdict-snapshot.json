@@ -13,12 +13,12 @@
   },
   "car_chains/chain/Forecast_Replenishment_Template": {
    "artifact": "job forecast_replenishment_template",
-   "caveat": "degraded",
+   "caveat": "",
    "classification": "JUDG"
   },
   "car_chains/chain/Full_FR_Run": {
    "artifact": "job full_fr_run",
-   "caveat": "degraded",
+   "caveat": "",
    "classification": "JUDG"
   },
   "car_chains/chain/Process_Negative_Stock_Template": {
@@ -30,6 +30,16 @@
    "artifact": "asset replenishshop (TaskChainAssetComponent)",
    "caveat": "",
    "classification": "MECH"
+  },
+  "car_chains/event/WaitForShop1": {
+   "artifact": "external asset rmj_event/waitforshop1",
+   "caveat": "",
+   "classification": "JUDG"
+  },
+  "car_chains/event/WaitForShop2": {
+   "artifact": "external asset rmj_event/waitforshop2",
+   "caveat": "",
+   "classification": "JUDG"
   },
   "car_chains/process_definition/Forecast_Replenishment_Template/calculate replenishment (System_DoNothing)": {
    "artifact": "forecast_replenishment_template__full_forecast_and_replenishment_run__replenish_shop_2__calculate_replenishment",
@@ -52,7 +62,7 @@
    "classification": "MECH"
   },
   "car_chains/process_definition/Forecast_Replenishment_Template/initialize (System_DoNothing)": {
-   "artifact": "forecast_replenishment_template__initialize",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
@@ -62,27 +72,27 @@
    "classification": "MECH"
   },
   "car_chains/process_definition/Forecast_Replenishment_Template/post pids (System_DoNothing)": {
-   "artifact": "forecast_replenishment_template__post_pids",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_chains/process_definition/Forecast_Replenishment_Template/post posdm idocs (System_DoNothing)": {
-   "artifact": "forecast_replenishment_template__post_posdm_idocs",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_chains/process_definition/Forecast_Replenishment_Template/preparation run (System_DoNothing)": {
-   "artifact": "forecast_replenishment_template__full_forecast_and_replenishment_run__preparation_run",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_chains/process_definition/Forecast_Replenishment_Template/promotion forecast (System_DoNothing)": {
-   "artifact": "forecast_replenishment_template__full_forecast_and_replenishment_run__promotion_forecast",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_chains/process_definition/Forecast_Replenishment_Template/reprocess idocs in error (System_DoNothing)": {
-   "artifact": "forecast_replenishment_template__reprocess_idocs_in_error",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
@@ -107,12 +117,12 @@
    "classification": "MECH"
   },
   "car_chains/process_definition/Full_FR_Run/preparation run (System_DoNothing)": {
-   "artifact": "full_fr_run__preparation_run",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_chains/process_definition/Full_FR_Run/promotion forecast (System_DoNothing)": {
-   "artifact": "full_fr_run__promotion_forecast",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
@@ -183,7 +193,7 @@
   },
   "car_isu/chain/IS_1A_Read_Bill_Template": {
    "artifact": "job is_1a_read_bill_template",
-   "caveat": "degraded",
+   "caveat": "",
    "classification": "JUDG"
   },
   "car_isu/chain/IS_2_Meter_Template": {
@@ -211,6 +221,11 @@
    "caveat": "",
    "classification": "MECH"
   },
+  "car_isu/event/Start_ISU_Processing": {
+   "artifact": "external asset rmj_event/start_isu_processing",
+   "caveat": "",
+   "classification": "JUDG"
+  },
   "car_isu/process_definition/ISU_Core_Processing_Template/arrears to prepaid (System_DoNothing)": {
    "artifact": "isu_core_processing_template__dept_management_1__arrears_to_prepaid",
    "caveat": "",
@@ -222,12 +237,12 @@
    "classification": "MECH"
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/division convertor (System_DoNothing)": {
-   "artifact": "isu_core_processing_template__pre_processing_2__division_convertor",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/fica clearing locks (System_DoNothing)": {
-   "artifact": "isu_core_processing_template__pre_processing_2__fica_clearing_locks",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
@@ -237,22 +252,22 @@
    "classification": "MECH"
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/is billing (System_DoNothing)": {
-   "artifact": "isu_core_processing_template__pre_processing_1__is_billing",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/load cash receipts north (System_DoNothing)": {
-   "artifact": "isu_core_processing_template__pre_processing_2__load_cash_receipts_north",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/load cash receipts other (System_DoNothing)": {
-   "artifact": "isu_core_processing_template__pre_processing_2__load_cash_receipts_other",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/load cash receipts south (System_DoNothing)": {
-   "artifact": "isu_core_processing_template__pre_processing_2__load_cash_receipts_south",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
@@ -267,7 +282,7 @@
    "classification": "MECH"
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/prepaid invoices (System_DoNothing)": {
-   "artifact": "isu_core_processing_template__pre_processing_2__prepaid_invoices",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
@@ -297,7 +312,7 @@
    "classification": "MECH"
   },
   "car_isu/process_definition/IS_1A_Read_Bill_Template/is billing (System_DoNothing)": {
-   "artifact": "is_1a_read_bill_template__is_billing",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
@@ -347,32 +362,32 @@
    "classification": "MECH"
   },
   "car_isu/process_definition/IS_4_BankInclearing_Template/division convertor (System_DoNothing)": {
-   "artifact": "is_4_bankinclearing_template__division_convertor",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_isu/process_definition/IS_4_BankInclearing_Template/fica clearing locks (System_DoNothing)": {
-   "artifact": "is_4_bankinclearing_template__fica_clearing_locks",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_isu/process_definition/IS_4_BankInclearing_Template/load cash receipts north (System_DoNothing)": {
-   "artifact": "is_4_bankinclearing_template__load_cash_receipts_north",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_isu/process_definition/IS_4_BankInclearing_Template/load cash receipts other (System_DoNothing)": {
-   "artifact": "is_4_bankinclearing_template__load_cash_receipts_other",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_isu/process_definition/IS_4_BankInclearing_Template/load cash receipts south (System_DoNothing)": {
-   "artifact": "is_4_bankinclearing_template__load_cash_receipts_south",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_isu/process_definition/IS_4_BankInclearing_Template/prepaid invoices (System_DoNothing)": {
-   "artifact": "is_4_bankinclearing_template__prepaid_invoices",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
@@ -417,17 +432,17 @@
    "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/assign resources (System_DoNothing)": {
-   "artifact": "plan_to_produce_template__assign_resources",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/capacity calculation (System_DoNothing)": {
-   "artifact": "plan_to_produce_template__capacity_calculation",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/data collection & analysis (System_DoNothing)": {
-   "artifact": "plan_to_produce_template__data_collection_analysis",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
@@ -437,9 +452,9 @@
    "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/email warehouse (System_Sleep)": {
-   "artifact": "plan_to_produce_template__email_warehouse",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "artifact": "(none: no-op removed)",
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/export erp data (SAP_AbapRun)": {
    "artifact": "plan_to_produce_template__forecast_review__export_erp_data_2",
@@ -447,14 +462,14 @@
    "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/generate work orders (System_Sleep)": {
-   "artifact": "plan_to_produce_template__generate_work_orders",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "artifact": "(none: no-op removed)",
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/labour cost calculation (System_Sleep)": {
-   "artifact": "plan_to_produce_template__cost_estimation_budgeting__labour_cost_calculation",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "artifact": "(none: no-op removed)",
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/mail notification (System_Mail_Send)": {
    "artifact": "plan_to_produce_template__forecast_review__mail_notification",
@@ -462,37 +477,37 @@
    "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/material cost calculation (System_Sleep)": {
-   "artifact": "plan_to_produce_template__cost_estimation_budgeting__material_cost_calculation",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "artifact": "(none: no-op removed)",
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/optimize schedules (System_DoNothing)": {
-   "artifact": "plan_to_produce_template__material_requirement_planning__optimize_schedules",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/pick lists daily (System_DoNothing)": {
-   "artifact": "plan_to_produce_template__forecast_review__pick_lists_daily",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/pick lists month end (System_DoNothing)": {
-   "artifact": "plan_to_produce_template__forecast_review__pick_lists_month_end",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/progress tracking (System_Sleep)": {
-   "artifact": "plan_to_produce_template__progress_tracking",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "artifact": "(none: no-op removed)",
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/quality control (System_DoNothing)": {
-   "artifact": "plan_to_produce_template__quality_control",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/reset month to date counters (System_DoNothing)": {
-   "artifact": "plan_to_produce_template__forecast_review__reset_month_to_date_counters",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
@@ -512,12 +527,12 @@
    "classification": "JUDG"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/run data consildation in datasphere (System_DoNothing)": {
-   "artifact": "plan_to_produce_template__material_requirement_planning__run_data_consildation_in_datasphere",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/run ssis package (System_DoNothing)": {
-   "artifact": "plan_to_produce_template__forecast_review__run_ssis_package",
+   "artifact": "(none: no-op removed)",
    "caveat": "",
    "classification": "MECH"
   },
