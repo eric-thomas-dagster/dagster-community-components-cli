@@ -463,7 +463,12 @@ class PipeGen:
                 if at == "MSI" and (tp["authentication"] or {}).get("resource"):
                     auth = f", auth={{'type': 'MSI', 'resource': {self._tr(tp['authentication']['resource'])}}}"
                     self.uses_identity = True
-                    self.notes.append(f"{a.name}: managed-identity authentication becomes azure-identity's DefaultAzureCredential (the managed identity on Azure, else AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_CLIENT_SECRET, else the Azure CLI login)")
+                    self.notes.append(f"{a.name}: managed-identity authentication is the registry HTTPResource's azure_managed_identity auth: azure-identity's DefaultAzureCredential (the managed identity on Azure, else AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_CLIENT_SECRET, else the Azure CLI login)")
+                elif at == "ClientCertificate":
+                    base = self._web_env(a)
+                    auth = f", auth={{'type': 'ClientCertificate', 'pfx_env': {base + '_PFX'!r}, 'password_env': {base + '_PFX_PASSWORD'!r}}}"
+                    self.notes.append(f"{a.name}: client certificate authentication is the registry HTTPResource's mutual TLS: set {base}_PFX to the .pfx path or its base64 "
+                                      f"PKCS#12 content and {base}_PFX_PASSWORD to its password (never copied from ADF)")
                 elif at == "Basic":
                     base = self._web_env(a)
                     auth = f", auth={{'type': 'Basic', 'user_env': {base + '_USERNAME'!r}, 'password_env': {base + '_PASSWORD'!r}}}"
@@ -482,7 +487,7 @@ class PipeGen:
                                       f"token endpoint (scope <resource>/.default); the client id and secret are read from {base}_CLIENT_ID and {base}_CLIENT_SECRET")
                 else:
                     self.web_auth.append(a.name)
-                    raise _Stub(f"authentication type {at} is not carried over (credentials are never copied; the registry HTTPResource has no client-certificate or user-assigned identity auth)")
+                    raise _Stub(f"authentication type {at} is not carried over (credentials are never copied; a user-assigned identity is a credential reference whose client id the export does not carry)")
             if not isinstance(tp.get("url"), (str, dict)):
                 raise _Stub("no url")
             extra = ""

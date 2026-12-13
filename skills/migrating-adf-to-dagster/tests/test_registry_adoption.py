@@ -1069,3 +1069,123 @@ def test_blob_events_triggers_the_sensor_cannot_reproduce_stay_unmapped_with_the
     result = convert(load(root), pkg="p")
     item = next(i for i in result.items if i.source == "OnFile")
     assert item.status == "unmapped" and why in " ".join(item.notes) and not any("blobtrigger" in k for k in result.files)
+
+
+# ---- Web and Azure Function activities on http_resource (registry 0.10.227: poll_async_location, azure_managed_identity, client certificate, auth_header_name)
+
+def _transport(monkeypatch, answer):
+    import requests
+    from requests.structures import CaseInsensitiveDict
+    sent = []
+
+    def request(self, method, url, **kw):
+        sent.append({"method": method, "url": url, "headers": dict(kw.get("headers") or {}), "cert": self.cert})
+        status, body, headers = answer(method, url, kw)
+        r = requests.Response()
+        r.status_code, r._content, r.url = status, body, url
+        r.headers = CaseInsensitiveDict({"content-type": "application/json", **(headers or {})})
+        return r
+    monkeypatch.setattr(requests.Session, "request", request)
+    return sent
+
+
+def _ctx():
+    from adf_to_dagster import runtime as rt
+    return rt.Ctx("P", {}, {}, {}, log=lambda m: None)
+
+
+def test_a_202_with_location_is_polled_by_http_resource_until_200_and_the_body_is_the_activity_output(monkeypatch):
+    from adf_to_dagster import runtime as rt
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setenv("ADF_WEB_POLL", "0")
+    answers = [(202, b"", {"Location": "https://x.invalid/op/1", "Retry-After": "0"}), (202, b"", {"Location": "/op/2"}), (200, b'{"state": "done"}', {})]
+    sent = _transport(monkeypatch, lambda m, u, kw: answers[len(sent) - 1])
+    out = rt.adf_web(_ctx(), "w", "https://x.invalid/start", "POST", {"X-Api-Key": "abc"}, {"go": 1})
+    assert out["state"] == "done" and out["statusCode"] == 200
+    assert [(c["method"], c["url"]) for c in sent] == [("POST", "https://x.invalid/start"), ("GET", "https://x.invalid/op/1"), ("GET", "https://x.invalid/op/2")]
+    assert all(c["headers"].get("X-Api-Key") == "abc" for c in sent)              # the activity's headers go with every poll
+    monkeypatch.setenv("ADF_WEB_ASYNC_MAX", "0")
+    answers[:] = [(202, b"", {"Location": "https://x.invalid/op/1"})] * 3
+    sent.clear()
+    with pytest.raises(rt.AdfFail, match="did not complete in time"):
+        rt.adf_web(_ctx(), "w", "https://x.invalid/start", "POST", {}, None)
+
+
+def test_function_key_msi_token_and_client_certificate_reach_the_request(monkeypatch):
+    from adf_to_dagster import runtime as rt
+    import azure.identity
+    from dagster_community_components.resources.http_resource import component as hr
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    sent = _transport(monkeypatch, lambda m, u, kw: (200, b"{}", {}))
+    monkeypatch.setenv("ADF_FUNCTIONKEY_FN", "fk1")
+    rt.adf_function(_ctx(), "f", "https://app.invalid", "Do", "POST", {"a": "b"}, "{}", "ADF_FUNCTIONKEY_FN")
+    assert sent[-1]["url"] == "https://app.invalid/api/Do" and sent[-1]["headers"]["x-functions-key"] == "fk1" and sent[-1]["headers"]["a"] == "b"
+    scopes = []
+
+    class Cred:
+        def __init__(self, *a, **k):
+            pass
+
+        def get_token(self, scope):
+            scopes.append(scope)
+            return type("T", (), {"token": "msi-token", "expires_on": 4102444800})()
+    monkeypatch.setattr(azure.identity, "DefaultAzureCredential", Cred)
+    monkeypatch.setattr(hr, "_AZURE_CREDENTIALS", {})                              # the resource caches credentials and tokens per process
+    monkeypatch.setattr(hr, "_OAUTH2_TOKEN_CACHE", {})
+    monkeypatch.setattr(azure.identity, "ManagedIdentityCredential", Cred, raising=False)
+    rt.adf_web(_ctx(), "w", "https://vault.invalid/x", "GET", {}, None, auth={"type": "MSI", "resource": "https://vault.azure.net"})
+    assert sent[-1]["headers"]["Authorization"] == "Bearer msi-token" and scopes == ["https://vault.azure.net/.default"]
+    certs = []
+    monkeypatch.setattr(hr, "_client_cert_pem_files", lambda pfx, pwd: certs.append((pfx, pwd)) or ("c.pem", "k.pem"))
+    monkeypatch.setenv("ADF_WEB_P_W_PFX", "QkFTRTY0")
+    monkeypatch.setenv("ADF_WEB_P_W_PFX_PASSWORD", "pw")
+    rt.adf_web(_ctx(), "w", "https://mtls.invalid/x", "GET", {}, None, auth={"type": "ClientCertificate", "pfx_env": "ADF_WEB_P_W_PFX", "password_env": "ADF_WEB_P_W_PFX_PASSWORD"})
+    assert certs == [("QkFTRTY0", "pw")] and sent[-1]["cert"] == ("c.pem", "k.pem")
+
+
+def test_a_client_certificate_web_activity_converts_instead_of_a_stub(tmp_path):
+    root = tmp_path / "f"
+    _storage_pipeline(root, {"name": "Call", "type": "WebActivity", "typeProperties": {"url": "https://mtls.invalid/x", "method": "GET",
+                                                                                         "authentication": {"type": "ClientCertificate", "pfx": {"type": "SecureString", "value": "x"}}}})
+    result = convert(load(root), pkg="p")
+    assert "'type': 'ClientCertificate'" in result.code and "adf_caveat" not in result.code.split("def defs")[0].split("adf_web(ctx, 'Call'")[0][-300:]
+    item = next(i for i in result.items if i.source == "Land")
+    assert not any("authentication type" in n for n in item.notes) and any("_PFX" in n for n in item.notes)
+
+
+# ---- Databricks on databricks_jobs_resource (registry 0.10.227: unified auth without a token, notebook_output) ---------------------------------------
+
+def test_databricks_runoutput_is_the_resources_notebook_output_and_a_managed_identity_needs_no_token(monkeypatch):
+    from databricks.sdk.service import jobs
+    from adf_to_dagster import runtime as rt
+    seen = {"clients": [], "outputs": []}
+
+    class W:
+        def __init__(self, **kw):
+            seen["clients"].append(kw)
+            self.jobs = self
+
+        def submit(self, **kw):
+            from types import SimpleNamespace
+            return SimpleNamespace(response=SimpleNamespace(run_id=7))
+
+        def get_run(self, run_id=None, **kw):
+            return jobs.Run(run_id=run_id, run_page_url="https://x/run/7", tasks=[jobs.RunTask(task_key="t", run_id=9)],
+                            state=jobs.RunState(life_cycle_state=jobs.RunLifeCycleState.TERMINATED, result_state=jobs.RunResultState.SUCCESS))
+
+        def get_run_output(self, run_id=None, **kw):
+            seen["outputs"].append(run_id)
+            return jobs.RunOutput(notebook_output=jobs.NotebookOutput(result='{"rows": 3}'))
+
+    monkeypatch.setattr("databricks.sdk.WorkspaceClient", W)
+    monkeypatch.delenv("DATABRICKS_TOKEN", raising=False)
+    monkeypatch.delenv("DATABRICKS_HOST", raising=False)
+    monkeypatch.setenv("ADF_DATABRICKS_POLL", "0")
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    out = rt.adf_databricks(_ctx(), "Nb", "notebook", {"notebook_path": "/n"}, existing_cluster_id="c1", host="https://adb-1.azuredatabricks.net", token_auth=False)
+    assert out["runOutput"] == '{"rows": 3}' and out["runId"] == 7
+    assert seen["clients"] == [{"host": "https://adb-1.azuredatabricks.net"}]       # one client, no token: databricks-sdk unified auth
+    assert seen["outputs"] == [9]                                                  # the output is read once, by the resource
+    seen["clients"].clear(); seen["outputs"].clear()
+    rt.adf_databricks(_ctx(), "Jar", "jar", {"main_class_name": "a.B"}, existing_cluster_id="c1", host="https://adb-1.azuredatabricks.net", token_auth=False)
+    assert seen["outputs"] == []                                                   # a jar task has no runOutput to read
