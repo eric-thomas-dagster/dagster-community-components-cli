@@ -73,7 +73,7 @@ def test_no_secret_or_connection_value_in_generated_code(syn):
 def test_unsupported_trigger_is_unmapped_and_loud(syn):
     _, result, _ = syn
     t = next(i for i in result.items if i.source == "OnBlob")
-    assert t.status == "unmapped" and "no translation" in " ".join(t.notes)
+    assert t.status == "unmapped" and "storage account" in " ".join(t.notes)          # a BlobEventsTrigger without a scope cannot become the sensor
 
 
 def test_every_native_activity_runs_in_a_dry_run(syn, monkeypatch, quiet):
@@ -646,8 +646,10 @@ def test_managed_identity_web_call_gets_a_bearer_token_without_any_secret(syn, m
     class Cred:
         def get_token(self, scope):
             asked.append(scope)
-            return types.SimpleNamespace(token="tok123")
+            return types.SimpleNamespace(token="tok123", expires_on=4102444800)
     ident.DefaultAzureCredential = Cred
+    from dagster_community_components.resources.http_resource import component as hr          # MSI goes through http_resource's azure_managed_identity (0.10.227)
+    monkeypatch.setattr(hr, "_AZURE_CREDENTIALS", {}); monkeypatch.setattr(hr, "_OAUTH2_TOKEN_CACHE", {})
     monkeypatch.setitem(sys.modules, "azure", az); monkeypatch.setitem(sys.modules, "azure.identity", ident); az.identity = ident
     calls = _http(monkeypatch, lambda m, u, kw: (200, b'{"ok": true}', {}))
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
@@ -703,7 +705,8 @@ def test_azure_function_sends_the_key_from_the_environment(monkeypatch):
     monkeypatch.setattr(rt, "adf_web", lambda ctx, name, url, method, headers, body, **kw: seen.update(url=url, headers=headers, body=body, **kw) or rt.Out())
     monkeypatch.setenv("ADF_FUNCTIONKEY_FUNCLS", "k1")
     rt.adf_function(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "f", "https://app.example.invalid/", "Do", "POST", {"a": "b"}, "{}", "ADF_FUNCTIONKEY_FUNCLS")
-    assert seen["url"] == "https://app.example.invalid/api/Do" and seen["headers"] == {"a": "b", "x-functions-key": "k1"} and seen["timeout_s"] == 230
+    assert seen["url"] == "https://app.example.invalid/api/Do" and seen["headers"] == {"a": "b"} and seen["timeout_s"] == 230
+    assert seen["auth"] == {"type": "FunctionKey", "key_env": "ADF_FUNCTIONKEY_FUNCLS"}       # sent by http_resource's auth_header_name (registry 0.10.227)
     monkeypatch.setenv("ADF_FUNCTIONAPP_X", "https://late.example.invalid")
     rt.adf_function(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "f", "", "Do", "GET", None, None, "", "ADF_FUNCTIONAPP_X")
     assert seen["url"] == "https://late.example.invalid/api/Do"
@@ -1095,7 +1098,7 @@ def test_web_activity_service_principal_is_oauth2_client_credentials_on_the_http
     assert sent[-1]["headers"]["Authorization"] == "Bearer sp-token" and sent[-1]["headers"]["a"] == "b" and sent[-1]["data"] == b'{"k": 1}'
 
 
-def test_web_activity_basic_and_service_principal_convert_and_certificate_stays_a_stub(tmp_path):
+def test_web_activity_basic_service_principal_and_client_certificate_convert(tmp_path):
     fx = tmp_path / "w"
     (fx / "pipeline").mkdir(parents=True)
     acts = [{"name": "B", "type": "WebActivity", "typeProperties": {"url": "https://x.invalid/b", "method": "GET",
@@ -1110,9 +1113,9 @@ def test_web_activity_basic_and_service_principal_convert_and_certificate_stays_
     assert "'type': 'Basic', 'user_env': 'ADF_WEB_CALLS_B_USERNAME', 'password_env': 'ADF_WEB_CALLS_B_PASSWORD'" in result.code
     assert "'type': 'ServicePrincipal', 'tenant': 'tid', 'resource': 'https://management.azure.com/'" in result.code
     stubs = result.meta["pipelines"]["Calls"]["stubs"]
-    assert [n for _, n, _ in stubs] == ["C"] and "ClientCertificate" in stubs[0][2]
+    assert stubs == [] and "'type': 'ClientCertificate', 'pfx_env': 'ADF_WEB_CALLS_C_PFX', 'password_env': 'ADF_WEB_CALLS_C_PFX_PASSWORD'" in result.code   # http_resource mTLS (0.10.227)
     env = result.meta["cutover"]["extra_env"]
-    assert {"ADF_WEB_CALLS_B_USERNAME", "ADF_WEB_CALLS_B_PASSWORD", "ADF_WEB_CALLS_S_CLIENT_ID", "ADF_WEB_CALLS_S_CLIENT_SECRET"} <= set(env)
+    assert {"ADF_WEB_CALLS_B_USERNAME", "ADF_WEB_CALLS_B_PASSWORD", "ADF_WEB_CALLS_S_CLIENT_ID", "ADF_WEB_CALLS_S_CLIENT_SECRET", "ADF_WEB_CALLS_C_PFX"} <= set(env)
     assert result.meta["pipelines"]["Calls"]["uses_http"]
 
 

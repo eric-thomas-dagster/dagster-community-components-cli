@@ -155,3 +155,29 @@ def test_triggered_by_pipeline_is_the_caller_and_null_otherwise():
     run = lambda e, c: eval(translate({"value": e, "type": "Expression"}), {"fx": rt.fx, "ctx": c})
     assert run("@pipeline()?.TriggeredByPipelineName", ctx) == "Parent" and run("@pipeline()?.TriggeredByPipelineRunId", ctx) == "run-1"
     assert run("@pipeline()?.TriggeredByPipelineName", rt.Ctx("Top", {}, {}, {})) is None
+
+
+def test_a_parameterized_schedule_trigger_puts_its_parameters_in_the_run_request(tmp_path, monkeypatch):
+    """Registry adoption row 9 (cron_schedule run_config) is left: the generated dg.ScheduleDefinition already carries the trigger's parameters as run config."""
+    import json
+    import dagster as dg
+    from adf_to_dagster.convert import convert, write_project
+    from adf_to_dagster.loader import load
+    fx = tmp_path / "f"
+    for d in ("pipeline", "trigger"):
+        (fx / d).mkdir(parents=True)
+    (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"parameters": {"region": {"type": "String", "defaultValue": "us"}, "n": {"type": "Int"}},
+                                                                                    "activities": [{"name": "A", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 0}}]}}))
+    (fx / "trigger" / "Daily.json").write_text(json.dumps({"name": "Daily", "properties": {"type": "ScheduleTrigger", "typeProperties": {
+        "recurrence": {"frequency": "Day", "interval": 1, "startTime": "2025-01-01T06:00:00Z", "timeZone": "UTC"}},
+        "pipelines": [{"pipelineReference": {"referenceName": "P", "type": "PipelineReference"}, "parameters": {"region": "eu", "n": 3}}]}}))
+    result = convert(load(fx), pkg="schedpkg")
+    write_project(result, tmp_path / "o", "schedpkg")
+    monkeypatch.syspath_prepend(str(tmp_path / "o" / "src"))
+    monkeypatch.chdir(tmp_path / "o")
+    defs = dg.load_from_defs_folder(path_within_project=tmp_path / "o" / "src" / "schedpkg")
+    sched = defs.get_schedule_def("daily")
+    with dg.build_schedule_context(scheduled_execution_time=__import__("datetime").datetime(2025, 3, 4, 6, 0)) as ctx:
+        req = sched.evaluate_tick(ctx).run_requests[0]
+    cfg = next(iter(req.run_config["ops"].values()))["config"]
+    assert cfg["region"] == "eu" and cfg["n"] == 3

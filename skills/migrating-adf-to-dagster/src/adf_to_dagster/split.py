@@ -9,8 +9,11 @@ Component-backed activities (top level of the pipeline only):
   SynapseNotebook, SparkJob -> AzureSynapseComponent (declared notebook or Spark job definition)
   Copy, SQL to SQL          -> SQLToDatabaseAssetComponent
   Copy, delimited text in blob or ADLS Gen2 to SQL -> ADLSToDatabaseAssetComponent (one literal file, header row, credentials the component takes)
-  Copy, same-format files in blob or ADLS Gen2   -> CloudStorageCopyAssetComponent (binary; literal file, folder or `*` wildcard, account key or connection string)
+  Copy, same-format files in blob, ADLS Gen2 or S3 -> CloudStorageCopyAssetComponent (binary; file, folder, `*` file / folder wildcards, flatten, merge, modified window, delete after copy)
   Copy, SQL table or query to one Parquet file   -> SqlToFileAssetComponent
+  Delete (blob or ADLS Gen2)                     -> FsspecDeleteAssetComponent
+  Validation (blob or ADLS Gen2)                 -> WaitUntilAssetComponent (adls_path_exists)
+  Script whose output nothing reads              -> SqlAssetComponent (sql_statements, named_parameters)
   SqlServerStoredProcedure  -> SqlServerStoredProcedureWorkspaceComponent (declared procedures, no discovery)
 """
 from __future__ import annotations
@@ -339,34 +342,75 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
 
 
 _FILE_FAMILY = {"Binary", "DelimitedText", "Json", "Parquet", "Avro", "Orc"}
-_COPY_SRC_STORE_OK = {"type", "recursive", "maxConcurrentConnections", "disableMetricsCollection", "wildcardFileName", "enablePartitionDiscovery"}
+_COPY_SRC_STORE_OK = {"type", "recursive", "maxConcurrentConnections", "disableMetricsCollection", "wildcardFileName", "enablePartitionDiscovery",
+                      "wildcardFolderPath", "modifiedDatetimeStart", "modifiedDatetimeEnd", "deleteFilesAfterCompletion"}
 _COPY_SNK_STORE_OK = {"type", "copyBehavior", "maxConcurrentConnections", "disableMetricsCollection", "blockSizeInMB"}
+_S3_LOCATION = "AmazonS3Location"
 
 
 def _blob_credentials(ls) -> tuple[dict, str]:
-    """cloud_storage_copy_asset / sql_to_file_asset credential fields for a blob or ADLS Gen2 linked service: an account key or a connection string. Those
-    components have no SAS or service-principal field, so those linked services stay on the inline copy."""
+    """cloud_storage_copy_asset / sql_to_file_asset / fsspec_delete_asset credential fields for a blob or ADLS Gen2 linked service (registry 0.10.227): an
+    account key, a connection string, a SAS token or a service principal with a secret. A managed identity or a certificate has no field, so those stay inline."""
+    keys = {k.lower() for k in ls.props}
+    base = "ADF_ADLS_" + re.sub(r"\W", "_", ls.name).upper()
+    auth = str(ls.props.get("authenticationType", "")).lower()
+    if keys & {"serviceprincipalid", "tenant"} or auth == "serviceprincipal":
+        if "serviceprincipalcert" in str(ls.props.get("servicePrincipalCredentialType", "")).lower() or keys & {"serviceprincipalembeddedcert", "serviceprincipalcredential"}:
+            raise NotEligible(f"linked service {ls.name!r} authenticates with a service principal certificate, which the components have no field for")
+        return ({"azure_account_name_env_var": base + "_ACCOUNT_NAME", "azure_tenant_id_env_var": base + "_TENANT_ID",
+                 "azure_client_id_env_var": base + "_CLIENT_ID", "azure_client_secret_env_var": base + "_CLIENT_SECRET"},
+                f"{base}_ACCOUNT_NAME, {base}_TENANT_ID, {base}_CLIENT_ID and {base}_CLIENT_SECRET (the linked service uses a service principal with a secret)")
+    if auth not in ("", "accountkey", "sas", "sasuri", "connectionstring", "anonymous"):
+        raise NotEligible(f"linked service {ls.name!r} authenticates with {ls.props.get('authenticationType')}, which the components have no field for")
     cred, note = _adls_credentials(ls)
-    if "azure_sas_token_env_var" in cred:
-        raise NotEligible(f"linked service {ls.name!r} uses a SAS, which cloud_storage_copy_asset and sql_to_file_asset have no field for")
     if "connection_string_env_var" in cred:
         cred = {"azure_connection_string_env_var": cred["connection_string_env_var"]}
     return cred, note
 
 
-def _blob_location(f: Factory, ds, side: str):
-    """(linked service, container, folder, file name or '') of a dataset in blob or ADLS Gen2, every part literal."""
+def _s3_credentials(ls) -> tuple[dict, str]:
+    """cloud_storage_copy_asset S3 credential fields (registry 0.10.227) for an AmazonS3 linked service: an access key and secret, plus a session token for
+    temporary security credentials. With no access key in the export, ambient AWS credentials apply."""
+    keys = {k.lower() for k in ls.props}
+    base = "ADF_S3_" + re.sub(r"\W", "_", ls.name).upper()
+    if "accesskeyid" not in keys:
+        return {}, "AWS credentials in the environment (the linked service names no access key in the export, so ambient AWS credentials apply)"
+    cred = {"s3_access_key_id_env_var": base + "_ACCESS_KEY_ID", "s3_secret_access_key_env_var": base + "_SECRET_ACCESS_KEY"}
+    note = f"{base}_ACCESS_KEY_ID and {base}_SECRET_ACCESS_KEY"
+    if "sessiontoken" in keys or str(ls.props.get("authenticationType", "")).lower() == "temporarysecuritycredentials":
+        cred["s3_session_token_env_var"] = base + "_SESSION_TOKEN"
+        note += f" and {base}_SESSION_TOKEN (temporary security credentials)"
+    if ls.props.get("serviceUrl") and "amazonaws.com" not in str(ls.props.get("serviceUrl")):
+        raise NotEligible(f"linked service {ls.name!r} points at a custom S3 endpoint ({ls.props.get('serviceUrl')}), which the component has no field for")
+    return cred, note
+
+
+def _blob_location(f: Factory, ds, side: str, *, s3_ok: bool = False):
+    """(linked service, container, folder, file name or '', scheme) of a dataset in blob or ADLS Gen2 (or S3 when s3_ok), every part literal."""
     loc = ds.props.get("location")
-    top = _ADLS_LOCATION.get(loc.get("type")) if isinstance(loc, dict) else None
+    ltype = loc.get("type") if isinstance(loc, dict) else None
+    if s3_ok and ltype == _S3_LOCATION:
+        ls = f.linked_services.get(ds.linked_service)
+        if ls is None or ls.type != "AmazonS3":
+            raise NotEligible(f"linked service {ds.linked_service!r} is not an AmazonS3 linked service in the export")
+        bucket, folder, fname = loc.get("bucketName"), loc.get("folderPath") or "", loc.get("fileName") or ""
+        if not all(isinstance(x, str) and _literal(x) for x in (bucket, folder, fname)) or not bucket:
+            raise NotEligible(f"the {side} dataset does not name a literal bucket, folder and file")
+        return ls, bucket, folder.strip("/"), fname, "s3"
+    top = _ADLS_LOCATION.get(ltype)
     if top is None:
-        raise NotEligible(f"the {side} is not an Azure Blob Storage or ADLS Gen2 location (S3 and file-server copies stay inline: the component reads ambient AWS credentials only)")
+        raise NotEligible(f"the {side} is not an Azure Blob Storage or ADLS Gen2 location" + ("" if s3_ok else " (S3 and file-server copies stay inline)"))
     ls = f.linked_services.get(ds.linked_service)
     if ls is None or ls.type not in ("AzureBlobStorage", "AzureBlobFS"):
         raise NotEligible(f"linked service {ds.linked_service!r} is not a blob or ADLS Gen2 linked service in the export")
     container, folder, fname = loc.get(top), loc.get("folderPath") or "", loc.get("fileName") or ""
     if not all(isinstance(x, str) and _literal(x) for x in (container, folder, fname)) or not container:
         raise NotEligible(f"the {side} dataset does not name a literal container, folder and file")
-    return ls, container, folder.strip("/"), fname
+    return ls, container, folder.strip("/"), fname, "abfs"
+
+
+def _store_credentials(ls, scheme: str) -> tuple[dict, str]:
+    return _s3_credentials(ls) if scheme == "s3" else _blob_credentials(ls)
 
 
 def _fmt_sig(ds) -> tuple:
@@ -376,11 +420,26 @@ def _fmt_sig(ds) -> tuple:
     return ds.type, ds.props.get("compressionCodec")
 
 
+_GLOB_UNSAFE = re.compile(r"[?\^\[\]{}]")
+
+
+def _iso_literal(v, what: str) -> str:
+    from datetime import datetime
+    if not isinstance(v, str) or not _literal(v):
+        raise NotEligible(f"{what} is an expression, which a component's configuration cannot take")
+    try:
+        datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise NotEligible(f"{what} {v!r} is not an ISO 8601 date-time")
+    return v.strip()
+
+
 def _file_copy(f: Factory, a: Activity) -> Comp:
-    """Copy, same-format files from blob or ADLS Gen2 to blob or ADLS Gen2 on one linked service -> CloudStorageCopyAssetComponent (copy_mode binary). Only
-    what the component reproduces: one literal file, a literal folder (every file), or a file-name wildcard using only `*` (fsspec's glob, which preserves
-    the folder hierarchy below the source folder, as PreserveHierarchy does), with or without recursion, and an account key or connection string. SAS,
-    service principal, FlattenHierarchy, MergeFiles, wildcardFolderPath, prefix, file lists, modified-time filters and deleteFilesAfterCompletion stay inline."""
+    """Copy, same-format files between blob, ADLS Gen2 and S3 -> CloudStorageCopyAssetComponent (copy_mode binary, registry 0.10.227). Covered: one literal
+    file, a literal folder (every file), a file-name wildcard and a folder wildcard using only `*` (fsspec's glob), with or without recursion; PreserveHierarchy,
+    FlattenHierarchy and MergeFiles (delimited text and JSON, into a named sink file; a header row is kept once with `merge_skip_header_rows`); a modified-time
+    window; deleteFilesAfterCompletion; account key, connection string, SAS or service-principal (secret) credentials on Azure and access-key credentials on S3.
+    Prefixes, file lists, managed identity, wildcards with ? or ^ and merges of other formats stay inline."""
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source") or {}, tp.get("sink") or {}
     if not a.inputs or not a.outputs:
@@ -402,38 +461,372 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
     ss, ks = src.get("storeSettings") or {}, snk.get("storeSettings") or {}
     extra = sorted(k for k in ss if k not in _COPY_SRC_STORE_OK) + sorted(k for k in ks if k not in _COPY_SNK_STORE_OK)
     if extra:
-        raise NotEligible(f"store settings {', '.join(extra)} (folder wildcards, prefixes, file lists, modified-time filters, deleteFilesAfterCompletion, metadata) "
-                          "are not covered by cloud_storage_copy_asset")
-    if str(ks.get("copyBehavior", "PreserveHierarchy")) != "PreserveHierarchy":
-        raise NotEligible(f"copyBehavior {ks.get('copyBehavior')} is not covered by cloud_storage_copy_asset (it always preserves the hierarchy)")
+        raise NotEligible(f"store settings {', '.join(extra)} (prefixes, file lists, metadata) are not covered by cloud_storage_copy_asset")
+    behavior = str(ks.get("copyBehavior", "PreserveHierarchy"))
+    if behavior not in ("PreserveHierarchy", "FlattenHierarchy", "MergeFiles"):
+        raise NotEligible(f"copyBehavior {behavior} is not covered by cloud_storage_copy_asset")
     if any(k != "type" for k in (snk.get("formatSettings") or {})):
         raise NotEligible("sink format settings (file name prefix, rows per file) change the output files")
-    sls, scont, sfold, sfile = _blob_location(f, dsi, "source")
-    dls, dcont, dfold, dfile = _blob_location(f, dso, "sink")
-    if sls.name != dls.name:
-        raise NotEligible("source and sink use different linked services, and cloud_storage_copy_asset takes one set of credentials for both")
-    cred, cred_note = _blob_credentials(sls)
+    sls, scont, sfold, sfile, sscheme = _blob_location(f, dsi, "source", s3_ok=True)
+    dls, dcont, dfold, dfile, dscheme = _blob_location(f, dso, "sink", s3_ok=True)
+    if sls.name != dls.name and sscheme == dscheme:
+        raise NotEligible("source and sink use different linked services on the same kind of store, and cloud_storage_copy_asset takes one set of credentials per store")
+    cred, cred_note = _store_credentials(sls, sscheme)
+    notes_cred = [f"credentials: set {cred_note}"]
+    if dls.name != sls.name:
+        c2, n2 = _store_credentials(dls, dscheme)
+        cred.update(c2)
+        notes_cred.append(f"sink credentials: set {n2}")
     wild = ss.get("wildcardFileName")
-    if wild is not None and (not isinstance(wild, str) or not wild or re.search(r"[?\^\[\]{}]", wild)):
+    if wild is not None and (not isinstance(wild, str) or not wild or _GLOB_UNSAFE.search(wild)):
         raise NotEligible("the file-name wildcard uses ? or ^ (ADF's ? matches zero or one character, glob's exactly one) or brackets")
+    wfold = ss.get("wildcardFolderPath")
+    if wfold is not None and (not isinstance(wfold, str) or not wfold.strip("/") or _GLOB_UNSAFE.search(wfold)):
+        raise NotEligible("the folder wildcard uses ? or ^ (ADF's ? matches zero or one character, glob's exactly one) or brackets")
     if "*" in sfile or "?" in sfile:
         raise NotEligible("the dataset's file name is a wildcard")
 
-    def url(cont, fold, name=""):
-        return "abfs://" + "/".join(x for x in (cont, fold, name) if x)
+    def url(scheme, cont, fold, name=""):
+        return f"{scheme}://" + "/".join(x for x in (cont, fold, name) if x)
 
     attrs: dict = {**cred, "copy_mode": "binary"}
-    if wild or not sfile:
-        if dfile:
-            raise NotEligible("several files are copied to one named sink file")
-        attrs.update({"source_path": url(scont, sfold), "wildcard": wild or "*", "recursive": bool(ss.get("recursive", True)), "sink_path": url(dcont, dfold)})
-        what = f"every file matching {wild or '*'} under the source folder" + (" and its subfolders" if attrs["recursive"] else "") + ", to the same relative path"
+    many = bool(wild or wfold or not sfile)
+    if behavior != "PreserveHierarchy" and not many:
+        behavior = "PreserveHierarchy"                                         # one file: flatten and merge change nothing
+    if many:
+        # wildcardFolderPath replaces the dataset's folder: the pattern is matched under the container (as the inline copy does)
+        attrs.update({"source_path": url(sscheme, scont, "" if wfold else sfold), "wildcard": wild or "*", "recursive": bool(ss.get("recursive", True))})
+        if wfold:
+            attrs["wildcard_folder"] = wfold.strip("/")
+        what = (f"every file matching {wild or '*'}" + (f" in folders matching {wfold.strip('/')}" if wfold else " under the source folder")
+                + (" and their subfolders" if attrs["recursive"] else ""))
+        if behavior == "MergeFiles":
+            if fam not in ("DelimitedText", "Json"):
+                raise NotEligible(f"MergeFiles of {fam} files is not a byte concatenation, so it stays inline")
+            if not dfile:
+                raise NotEligible("MergeFiles into a sink that names no file (ADF generates the name) stays inline")
+            attrs.update({"sink_path": url(dscheme, dcont, dfold, dfile), "copy_behavior": "merge"})
+            if fam == "DelimitedText" and dsi.props.get("firstRowAsHeader") is True:
+                attrs["merge_skip_header_rows"] = True
+                what += f", merged in path order into {dfile} with the first file's header row only (merge_skip_header_rows)"
+            else:
+                what += f", their bytes merged in path order into {dfile}"
+        else:
+            if dfile:
+                raise NotEligible("several files are copied to one named sink file")
+            attrs["sink_path"] = url(dscheme, dcont, dfold)
+            if behavior == "FlattenHierarchy":
+                attrs["copy_behavior"] = "flatten"
+                what += ", each written at the sink folder's root under its own name (two files with the same name fail the run; ADF generates names instead)"
+            else:
+                what += ", to the same relative path"
     else:
-        attrs.update({"source_path": url(scont, sfold, sfile), "sink_path": url(dcont, dfold, dfile or sfile)})
+        attrs.update({"source_path": url(sscheme, scont, sfold, sfile), "sink_path": url(dscheme, dcont, dfold, dfile or sfile)})
         what = "one file"
-    notes = [f"runs as cloud_storage_copy_asset (copy_mode binary): {what}, byte for byte through fsspec/adlfs; ADF's file-level checks, logging and the activity output (filesWritten) are not reproduced",
+    notes = [f"runs as cloud_storage_copy_asset (copy_mode binary): {what}, byte for byte through fsspec; ADF's file-level checks, logging and the activity output (filesWritten) are not reproduced"]
+    for k, fld in (("modifiedDatetimeStart", "modified_after"), ("modifiedDatetimeEnd", "modified_before")):
+        if ss.get(k):
+            if not many:
+                raise NotEligible("a modified-time filter on one named file stays inline")
+            attrs[fld] = _iso_literal(ss[k], k)
+    if attrs.get("modified_after") or attrs.get("modified_before"):
+        notes.append("only files last modified in [modifiedDatetimeStart, modifiedDatetimeEnd) are copied (UTC; a naive time is UTC)")
+    if ss.get("deleteFilesAfterCompletion") is True:
+        attrs["delete_source_after_copy"] = True
+        notes.append("deleteFilesAfterCompletion: the source files are deleted once every file was copied (ADF deletes each file after it is copied, so a failed run "
+                     "here deletes nothing, where ADF may already have deleted some)")
+    elif ss.get("deleteFilesAfterCompletion") not in (None, False):
+        raise NotEligible("deleteFilesAfterCompletion is an expression")
+    return Comp("file_copy", a.name, [], {"attrs": attrs}, notes + notes_cred, sorted({sls.name, dls.name}))
+
+
+_DELETE_STORE_OK = {"type", "recursive", "wildcardFileName", "modifiedDatetimeStart", "modifiedDatetimeEnd", "maxConcurrentConnections", "disableMetricsCollection"}
+
+
+def _storage_dataset(f: Factory, a: Activity):
+    tp = a.props if isinstance(a.props, dict) else {}
+    ref = tp.get("dataset")
+    ds = f.datasets.get(_ref_name(ref))
+    if ds is None:
+        raise NotEligible("the dataset is not in the export")
+    if is_dynamic(ref.get("parameters") if isinstance(ref, dict) else None) or is_dynamic(ds.props) or is_dynamic(tp):
+        raise NotEligible("the path or settings come from expressions, which a component's configuration cannot take")
+    return tp, ds
+
+
+def _delete(f: Factory, a: Activity) -> Comp:
+    """Delete over a blob or ADLS Gen2 dataset -> FsspecDeleteAssetComponent (registry 0.10.227). One literal file, or the files of a literal folder matching a
+    `*` wildcard, with or without recursion and a modified-time window. The component never removes folders, so a recursive delete of a whole ADLS Gen2
+    folder (where folders are real) stays inline; on blob storage a folder disappears with its last file, as in ADF."""
+    tp, ds = _storage_dataset(f, a)
+    st = tp.get("storeSettings") if isinstance(tp.get("storeSettings"), dict) else {}
+    extra = sorted(k for k in st if k not in _DELETE_STORE_OK)
+    if extra:
+        raise NotEligible(f"store settings {', '.join(extra)} (prefixes, file lists, folder wildcards) are not covered by fsspec_delete_asset")
+    ls, cont, fold, fname, _ = _blob_location(f, ds, "dataset")
+    cred, cred_note = _blob_credentials(ls)
+    wild = st.get("wildcardFileName")
+    if wild is None and fname and ("*" in fname or "?" in fname):
+        wild, fname = fname, ""
+    if wild is not None and (not isinstance(wild, str) or not wild or _GLOB_UNSAFE.search(wild)):
+        raise NotEligible("the file-name wildcard uses ? or ^ (ADF's ? matches zero or one character, glob's exactly one) or brackets")
+    recursive = st.get("recursive", False)
+    if not isinstance(recursive, bool):
+        raise NotEligible("recursive is an expression")
+    attrs: dict = {**cred}
+    if fname and not wild:
+        attrs.update({"path": "abfs://" + "/".join(x for x in (cont, fold, fname) if x), "fail_if_missing": True})
+        what = "the one file the dataset names (a missing file fails the run, as on the inline copy)"
+    else:
+        if recursive and not wild and ls.type == "AzureBlobFS":
+            raise NotEligible("a recursive delete of a whole ADLS Gen2 folder also removes the folders, which fsspec_delete_asset never does")
+        attrs.update({"path": "abfs://" + "/".join(x for x in (cont, fold) if x), "recursive": recursive})
+        if wild:
+            attrs["wildcard"] = wild
+        what = (f"the files matching {wild or '*'} in the folder" + (" and its subfolders" if recursive else "")
+                + "; a folder that does not exist deletes nothing and succeeds (the inline copy fails; check ADF's behaviour for a missing path)")
+    for k, fld in (("modifiedDatetimeStart", "modified_after"), ("modifiedDatetimeEnd", "modified_before")):
+        if st.get(k):
+            attrs[fld] = _iso_literal(st[k], k)
+    notes = [f"runs as fsspec_delete_asset: deletes {what}", f"credentials: set {cred_note}"]
+    if tp.get("enableLogging"):
+        notes.append("Delete logging (enableLogging) is not reproduced; the asset's metadata lists the deleted files")
+    return Comp("delete", a.name, [], {"attrs": attrs}, notes, [ls.name])
+
+
+def _account_name(ls) -> str | None:
+    """The storage account name, when the linked service's export names its endpoint."""
+    for k in ("url", "serviceEndpoint", "accountName"):
+        v = ls.props.get(k)
+        if isinstance(v, str) and _literal(v) and v:
+            m = re.match(r"https?://([a-z0-9]+)\.(?:blob|dfs)\.", v)
+            if m:
+                return m.group(1)
+            if k == "accountName" and re.fullmatch(r"[a-z0-9]{3,24}", v):
+                return v
+    return None
+
+
+def _validation(f: Factory, a: Activity) -> Comp:
+    """Validation over a blob or ADLS Gen2 dataset -> WaitUntilAssetComponent condition adls_path_exists (registry 0.10.227): `minimum_size` (minimumSize),
+    `child_items` (childItems), `timeout_seconds` (timeout, ADF's default 12 hours) and `poll_seconds` (sleep, default 10). A wildcard dataset stays inline."""
+    from .convert import _dur_seconds
+    tp, ds = _storage_dataset(f, a)
+    ls, cont, fold, fname, _ = _blob_location(f, ds, "dataset")
+    if "*" in fname or "?" in fname:
+        raise NotEligible("the dataset's file name is a wildcard")
+    cred, cred_note = _blob_credentials(ls)
+    attrs: dict = {"condition": "adls_path_exists", "azure_container": cont, "azure_path": "/".join(x for x in (fold, fname) if x) or "", "azure_match_mode": "exact"}
+    acct_env = cred.pop("azure_account_name_env_var", None)
+    attrs.update(cred)
+    if "azure_connection_string_env_var" not in cred:
+        name = _account_name(ls)
+        attrs["azure_account_name"] = name or ("{{ env." + acct_env + " or 'SET_" + acct_env + "' }}")
+        if not name:
+            cred_note += f" and {acct_env} (the storage account name; the export does not name the endpoint)"
+    for k, fld, typ in (("minimumSize", "minimum_size", int), ("childItems", "child_items", bool)):
+        v = tp.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, typ) or (typ is int and isinstance(v, bool)):
+            raise NotEligible(f"{k} is not a literal {typ.__name__}")
+        attrs[fld] = v
+    timeout = tp.get("timeout")
+    if timeout is not None and (not isinstance(timeout, str) or _dur_seconds(timeout, -1) < 0):
+        raise NotEligible("timeout is not a plain timespan")
+    sleep = tp.get("sleep", 10)
+    if not isinstance(sleep, int) or isinstance(sleep, bool):
+        raise NotEligible("sleep is not a literal number of seconds")
+    attrs.update({"timeout_seconds": _dur_seconds(timeout, 12 * 3600), "poll_seconds": sleep, "on_timeout": "fail"})
+    what = "the file" if fname else "the folder" + ({True: " to have at least one item", False: " to be empty"}.get(attrs.get("child_items"), " to exist"))
+    notes = [f"runs as wait_until_asset (adls_path_exists): waits for {what} through the Azure Blob client, polling every {sleep}s for up to {attrs['timeout_seconds']}s, then fails",
              f"credentials: set {cred_note}"]
-    return Comp("file_copy", a.name, [], {"attrs": attrs}, notes, [sls.name])
+    return Comp("validate", a.name, [], {"attrs": attrs}, notes, [ls.name])
+
+
+_SCRIPT_KEYS_OK = {"scripts", "scriptBlockExecutionTimeout", "logSettings"}
+
+
+def _script(f: Factory, a: Activity) -> Comp:
+    """A top-level Script activity whose output nothing reads -> SqlAssetComponent (registry 0.10.227): one statement per script block (`sql_statements`), run in
+    one transaction committed at the end like the inline script, with the blocks' input parameters bound as `:name` (`named_parameters`; ADF writes @name).
+    Expressions, output parameters and a parameter name bound to two different values stay inline."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    if is_dynamic(tp):
+        raise NotEligible("the script text or a parameter is an expression, which a component's configuration cannot take")
+    ls = f.linked_services.get(a.linked_service)
+    if ls is None or ls.type not in SQL_LS:
+        raise NotEligible(f"linked service {a.linked_service!r} is not a SQL linked service in the export")
+    extra = sorted(k for k in tp if k not in _SCRIPT_KEYS_OK)
+    if extra:
+        raise NotEligible(f"settings {', '.join(extra)} are not covered by sql_asset")
+    stmts, params = [], {}
+    for sc in tp.get("scripts") or []:
+        text = sc.get("text") if isinstance(sc, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise NotEligible("a script block has no literal text")
+        for prm in sc.get("parameters") or []:
+            if str(prm.get("direction", "Input")).lower() != "input":
+                raise NotEligible(f"script parameter {prm.get('name')!r} is an output parameter")
+            nm = str(prm.get("name", "")).lstrip("@")
+            if not re.fullmatch(r"[A-Za-z_]\w*", nm):
+                raise NotEligible(f"script parameter name {prm.get('name')!r} is not a plain identifier")
+            v = prm.get("value")
+            if isinstance(v, (dict, list)):
+                raise NotEligible(f"script parameter {nm!r} has no literal value")
+            if nm in params and params[nm] != v:
+                raise NotEligible(f"script parameter {nm!r} has two values in different blocks, and sql_asset binds one set of parameters for every statement")
+            params[nm] = v
+            text = re.sub(r"(?<![@\w])@" + re.escape(nm) + r"\b", ":" + nm, text)
+        stmts.append(text)
+    if not stmts:
+        raise NotEligible("the Script has no blocks")
+    attrs: dict = {"connection_string_env_var": "ADF_CONN_" + re.sub(r"\W", "_", ls.name).upper(), "sql_statements": stmts}
+    if params:
+        attrs.update({"named_parameters": True, "parameters": params})
+    notes = ["runs as sql_asset: each script block is one statement, run in order in one transaction committed at the end"
+             + (", with the parameters bound as :name (named_parameters; ADF's @name)" if params else ""),
+             "nothing reads the activity's output (result sets, recordsAffected), which the asset does not return"]
+    if tp.get("scriptBlockExecutionTimeout"):
+        notes.append("scriptBlockExecutionTimeout is not enforced")
+    if tp.get("logSettings"):
+        notes.append("script logging (logSettings) is not reproduced")
+    return Comp("script", a.name, [], {"attrs": attrs}, notes, [ls.name])
+
+
+_HDI_KEYS_OK = {"rootPath", "entryFilePath", "arguments", "sparkJobLinkedService", "className", "sparkConfig", "getDebugInfo"}
+
+
+def _hdi_spark(f: Factory, a: Activity) -> Comp:
+    """HDInsightSpark on an existing HDInsight cluster -> SparkLivyBatchAssetComponent (registry 0.10.227): the batch goes to the cluster's Livy endpoint
+    (clusterUri + /livy) with HTTP basic auth (`auth_username_env_var` / `auth_password_env_var`, the cluster login) and the `X-Requested-By` header HDInsight's
+    Livy asks for. The entry file is rootPath/entryFilePath in the Spark job's storage account (wasbs:// for blob, abfss:// for ADLS Gen2). An on-demand cluster,
+    a proxy user and expressions stay a stub."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    if is_dynamic(tp):
+        raise NotEligible("a Spark setting is an expression, which the component's configuration cannot take")
+    ls = f.linked_services.get(a.linked_service)
+    if ls is None or ls.type != "HDInsight":
+        raise NotEligible(f"linked service {a.linked_service!r} is not an existing HDInsight cluster in the export (an on-demand cluster has no Livy endpoint to call)")
+    uri = ls.props.get("clusterUri")
+    if not isinstance(uri, str) or not re.match(r"https://[^/]+", uri):
+        raise NotEligible("the HDInsight linked service has no literal clusterUri")
+    extra = sorted(k for k in tp if k not in _HDI_KEYS_OK)
+    if extra:
+        raise NotEligible(f"settings {', '.join(extra)} are not covered by spark_livy_batch_asset")
+    root, entry = tp.get("rootPath"), tp.get("entryFilePath")
+    if not isinstance(root, str) or not isinstance(entry, str) or not root.strip("/") or not entry.strip("/"):
+        raise NotEligible("rootPath or entryFilePath is missing")
+    sref = _ref_name(tp.get("sparkJobLinkedService")) or _ref_name(ls.props.get("linkedServiceName"))
+    sls = f.linked_services.get(sref) if sref else None
+    if sls is None or sls.type not in ("AzureBlobStorage", "AzureStorage", "AzureBlobFS"):
+        raise NotEligible("the Spark job's storage linked service is not a blob or ADLS Gen2 linked service in the export")
+    acct = _account_name(sls)
+    if not acct:
+        raise NotEligible(f"storage linked service {sls.name!r} does not name its account in the export, so the entry file's URL is not known")
+    cont, _, folder = root.strip("/").partition("/")
+    path = "/".join(x.strip("/") for x in (folder, entry) if x.strip("/"))
+    file = (f"abfss://{cont}@{acct}.dfs.core.windows.net/{path}" if sls.type == "AzureBlobFS" else f"wasbs://{cont}@{acct}.blob.core.windows.net/{path}")
+    base = "ADF_HDI_" + re.sub(r"\W", "_", ls.name).upper()
+    attrs: dict = {"livy_url": uri.rstrip("/") + "/livy", "file": file, "request_headers": {"X-Requested-By": "admin"},
+                   "auth_username_env_var": base + "_USERNAME", "auth_password_env_var": base + "_PASSWORD", "kinds": ["spark", "hdinsight"]}
+    args = tp.get("arguments")
+    if args:
+        if not isinstance(args, list) or not all(isinstance(x, (str, int, float)) and not isinstance(x, bool) for x in args):
+            raise NotEligible("an argument is not a literal")
+        attrs["args"] = [str(x) for x in args]
+    if tp.get("className"):
+        attrs["class_name"] = str(tp["className"])
+    conf = tp.get("sparkConfig")
+    if conf:
+        if not isinstance(conf, dict):
+            raise NotEligible("sparkConfig is not a map")
+        attrs["spark_conf"] = {str(k): str(v) for k, v in conf.items()}
+    user = ls.props.get("userName")
+    notes = [f"runs as spark_livy_batch_asset: submits {file} to {attrs['livy_url']} and polls the batch until it ends; a dead or killed batch fails the asset",
+             f"credentials: set {base}_USERNAME" + (f" (the export names {user!r})" if isinstance(user, str) and user else "") + f" and {base}_PASSWORD to the cluster login",
+             f"files in rootPath's jars/, pyFiles/, files/ and archives/ folders, which ADF passes along, are not listed: add them to jars / py_files / files / archives",
+             "spark_livy_batch_asset has no dry run: ADF_DRY_RUN does not stop it, and validate --execute skips this asset"]
+    if tp.get("getDebugInfo") and str(tp["getDebugInfo"]) != "None":
+        notes.append("getDebugInfo is not reproduced; the asset's metadata carries the end of the Livy log")
+    return Comp("livy", a.name, [], {"attrs": attrs}, notes, [ls.name, sls.name])
+
+
+_CONVERT_SRC_STORE_OK = {"type", "recursive", "maxConcurrentConnections", "disableMetricsCollection"}
+
+
+def _csv_to_parquet(f: Factory, a: Activity) -> Comp:
+    """Copy, one delimited text file with a header row -> one Parquet file, between blob, ADLS Gen2 and S3 -> CloudStorageCopyAssetComponent copy_mode
+    dataframe (registry 0.10.227): read as text with the dataset's null value as NULL (`read_as_text`, `null_value`), its delimiter, quote and encoding, as
+    `adf_copy_convert` reads it. Folders, wildcards, files without a header, compressed sources, mappings and other format pairs stay inline: the component reads
+    one file into one frame, writes CSV and JSON with pandas' defaults, and reads JSON numbers as text once read_as_text is set."""
+    import codecs
+    tp = a.props if isinstance(a.props, dict) else {}
+    src, snk = tp.get("source") or {}, tp.get("sink") or {}
+    if not a.inputs or not a.outputs:
+        raise NotEligible("no input or output dataset")
+    dsi, dso = f.datasets.get(_ref_name(a.inputs[0])), f.datasets.get(_ref_name(a.outputs[0]))
+    if dsi is None or dso is None:
+        raise NotEligible("an input or output dataset is not in the export")
+    if is_dynamic(a.inputs[0].get("parameters")) or is_dynamic(a.outputs[0].get("parameters")) or is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src) or is_dynamic(snk):
+        raise NotEligible("paths or settings come from expressions, which a component's configuration cannot take")
+    if dsi.type != "DelimitedText" or dso.type != "Parquet":
+        raise NotEligible("only delimited text to Parquet is covered")
+    if tp.get("translator") or (src.get("formatSettings") or {}).get("skipLineCount") or src.get("additionalColumns"):
+        raise NotEligible("a column mapping, skipLineCount or additional columns change the data")
+    ss, ks = src.get("storeSettings") or {}, snk.get("storeSettings") or {}
+    extra = sorted(k for k in ss if k not in _CONVERT_SRC_STORE_OK) + sorted(k for k in ks if k not in _COPY_SNK_STORE_OK)
+    if extra:
+        raise NotEligible(f"store settings {', '.join(extra)} (wildcards, filters, file lists) are not covered: the component converts one file")
+    if any(k != "type" for k in (snk.get("formatSettings") or {})):
+        raise NotEligible("sink format settings (file name prefix, rows per file) change the output files")
+    sls, scont, sfold, sfile, sscheme = _blob_location(f, dsi, "source", s3_ok=True)
+    dls, dcont, dfold, dfile, dscheme = _blob_location(f, dso, "sink", s3_ok=True)
+    if not sfile or "*" in sfile or "?" in sfile:
+        raise NotEligible("the source dataset names a folder or a wildcard, and the component converts one file")
+    if sls.name != dls.name and sscheme == dscheme:
+        raise NotEligible("source and sink use different linked services on the same kind of store, and cloud_storage_copy_asset takes one set of credentials per store")
+    pr = dsi.props
+    if pr.get("firstRowAsHeader") is not True:
+        raise NotEligible("a file without a header row: the component names the columns 0, 1, ... where ADF names them Prop_0, Prop_1, ...")
+    if str(pr.get("compressionCodec") or "none").lower() != "none":
+        raise NotEligible("a compressed source is not covered")
+    delim, quote, esc = pr.get("columnDelimiter", ","), pr.get("quoteChar", '"'), pr.get("escapeChar", "\\")
+    if not isinstance(delim, str) or len(delim) != 1:
+        raise NotEligible("the column delimiter is not one character")
+    if not isinstance(quote, str) or len(quote) != 1:
+        raise NotEligible("a dataset without a quote character is not covered")
+    if esc not in ("\\", "", quote):
+        raise NotEligible("an escape character other than the default is not covered")
+    if pr.get("rowDelimiter") not in (None, "", "\n", "\r\n"):
+        raise NotEligible(f"row delimiter {pr.get('rowDelimiter')!r} is not covered")
+    try:
+        enc = codecs.lookup(str(pr.get("encodingName") or "UTF-8").strip().lower().replace(" without bom", "")).name
+    except LookupError:
+        raise NotEligible(f"encoding {pr.get('encodingName')!r} is not known to Python")
+    pcodec = str(dso.props.get("compressionCodec") or "snappy").lower()
+    if pcodec not in ("snappy", "gzip"):
+        raise NotEligible(f"Parquet compression {dso.props.get('compressionCodec')!r} is not covered (snappy and gzip are)")
+    cred, cred_note = _store_credentials(sls, sscheme)
+    notes = [f"credentials: set {cred_note}"]
+    if dls.name != sls.name:
+        c2, n2 = _store_credentials(dls, dscheme)
+        cred.update(c2)
+        notes.append(f"sink credentials: set {n2}")
+    out = dfile or (sfile.rsplit(".", 1)[0] + ".parquet")
+    attrs: dict = {**cred, "copy_mode": "dataframe", "source_path": f"{sscheme}://" + "/".join(x for x in (scont, sfold, sfile) if x), "source_format": "csv",
+                   "sink_path": f"{dscheme}://" + "/".join(x for x in (dcont, dfold, out) if x), "sink_format": "parquet", "sink_compression": pcodec,
+                   "read_as_text": True, "null_value": pr.get("nullValue", "")}
+    if delim != ",":
+        attrs["csv_delimiter"] = delim
+    if quote != '"':
+        attrs["csv_quotechar"] = quote
+    if enc != "utf-8":
+        attrs["encoding"] = enc
+    if tp.get("deleteFilesAfterCompletion") or ss.get("deleteFilesAfterCompletion"):
+        raise NotEligible("deleteFilesAfterCompletion on a conversion is not covered")
+    notes.insert(0, f"runs as cloud_storage_copy_asset (copy_mode dataframe): {sfile} is read as text (the null value as NULL) and written as {out}, every column a string, as the inline conversion writes it")
+    return Comp("file_copy", a.name, [], {"attrs": attrs}, notes, [sls.name, dls.name])
 
 
 _PARQUET_CODEC = {None: "snappy", "": "snappy", "snappy": "snappy", "gzip": "gzip", "none": None}
@@ -477,7 +870,7 @@ def _sql_file(f: Factory, a: Activity) -> Comp:
         q = f"SELECT * FROM {sch + '.' if sch else ''}{tab}"
     if not isinstance(q, str):
         raise NotEligible("the query is not literal text")
-    dls, cont, fold, fname = _blob_location(f, dso, "sink")
+    dls, cont, fold, fname, _ = _blob_location(f, dso, "sink")
     if not fname:
         raise NotEligible("the sink names no file (ADF generates a name)")
     cred, cred_note = _blob_credentials(dls)
@@ -545,7 +938,7 @@ def _sproc_value(val, typ: str):
 
 _GUID = re.compile(r"^[0-9a-fA-F-]{32,40}$")
 _TYPE_COERCE = {"int": int, "integer": int, "float": float, "double": float, "bool": lambda v: str(v).lower() == "true", "boolean": lambda v: str(v).lower() == "true"}
-OPTIONAL = {"TridentNotebook", "Copy", "ExecuteDataFlow", "SqlServerStoredProcedure"}          # have an inline translation too, so a failed or blocked split is not a stub
+OPTIONAL = {"TridentNotebook", "Copy", "ExecuteDataFlow", "SqlServerStoredProcedure", "Delete", "Validation", "Script"}          # have an inline translation too, so a failed or blocked split is not a stub
 
 
 def _fabric_notebook(a: Activity, pipe_slug: str) -> Comp:
@@ -605,7 +998,8 @@ def _pbi(a: Activity, pipe_slug: str) -> Comp:
 
 
 def candidate(a: Activity) -> bool:
-    if a.type in ("ExecuteSSISPackage", "SynapseNotebook", "SparkJob", "TridentNotebook", "ExecuteDataFlow", "PBISemanticModelRefresh", "SqlServerStoredProcedure"):
+    if a.type in ("ExecuteSSISPackage", "SynapseNotebook", "SparkJob", "TridentNotebook", "ExecuteDataFlow", "PBISemanticModelRefresh", "SqlServerStoredProcedure",
+                  "Delete", "Validation", "Script", "HDInsightSpark"):
         return True
     if a.type == "Copy" and isinstance(a.props, dict):
         s, k = a.props.get("source"), a.props.get("sink")
@@ -616,6 +1010,8 @@ def candidate(a: Activity) -> bool:
             return True                                                            # same-format file copy
         if st in SQL_SOURCES and kt == "ParquetSink":
             return True
+        if st == "DelimitedTextSource" and kt == "ParquetSink":
+            return True                                                            # text to Parquet conversion
         return (st in SQL_SOURCES or st == "DelimitedTextSource") and kt in SQL_SINKS
     return False
 
@@ -633,9 +1029,16 @@ def component_for(f: Factory, a: Activity, pipe_slug: str, shared: dict) -> Comp
         return _sproc(f, a, shared)
     if a.type == "ExecuteDataFlow":
         return _dataflow(f, a, pipe_slug)
+    if a.type in ("Delete", "Validation", "Script", "HDInsightSpark"):
+        c = {"Delete": _delete, "Validation": _validation, "Script": _script, "HDInsightSpark": _hdi_spark}[a.type](f, a)
+        c.key = [f"{pipe_slug}_{_slug(a.name)}"]
+        c.spec["attrs"]["asset_key" if a.type == "Script" else "asset_name"] = c.key[0]
+        return c
     st, kt = str((a.props.get("source") or {}).get("type")), str((a.props.get("sink") or {}).get("type"))
     if kt == "ParquetSink" and st in SQL_SOURCES:
         c = _sql_file(f, a)
+    elif kt == "ParquetSink" and st == "DelimitedTextSource":
+        c = _csv_to_parquet(f, a)
     elif kt not in SQL_SINKS:
         c = _file_copy(f, a)
     else:
@@ -679,6 +1082,8 @@ def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, call
     for a in p.activities:
         if candidate(a):
             try:
+                if a.type == "Script" and any(f"activity('{a.name}')" in _text(x) for x in p.activities if x.name != a.name):
+                    raise NotEligible("another activity reads the Script's output, which sql_asset does not return")
                 comps[a.name] = component_for(f, a, pipe_slug, shared)
                 mine = comps[a.name]
                 if mine.kind == "sproc" and any(x.kind == "sproc" and x.key == mine.key for n, x in comps.items() if n != a.name):
@@ -695,7 +1100,7 @@ def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, call
 
     def blocked(why: str):
         for n, c in comps.items():
-            if not (c.kind.startswith("fabric_") or c.kind in ("sqlcopy", "adls_copy", "file_copy", "sql_file", "warehouse_flow", "sproc")):
+            if not (c.kind.startswith("fabric_") or c.kind in ("sqlcopy", "adls_copy", "file_copy", "sql_file", "warehouse_flow", "sproc", "delete", "validate", "script")):
                 hints[n] = f"the pipeline is not split into assets because {why}"
         return None, hints, {}
 

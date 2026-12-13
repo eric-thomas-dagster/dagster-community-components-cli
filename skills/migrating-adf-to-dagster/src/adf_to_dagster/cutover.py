@@ -76,7 +76,7 @@ def build(factory: Factory, result) -> dict:
         for t in m["triggers"]:
             tr = factory.triggers.get(t)
             info = meta["triggers"].get(t, {})
-            trig.append({"name": t, "type": tr.type if tr else "", "state": tr.state if tr else "", "dagster": info.get("name") or "" if info.get("cron") else ""})
+            trig.append({"name": t, "type": tr.type if tr else "", "state": tr.state if tr else "", "dagster": (info.get("name") or "") if info.get("cron") else (info.get("sensor") or "")})
         pipelines[p] = {"asset": m["asset"], "folder": factory.pipelines[p].folder, "triggers": trig, "called": m["called"],
                         "linked_services": sorted(c["name"] for c in conns if p in c["used_by"])}
     return {"connections": conns, "extra_env": [e for e in extra if e not in known], "pipelines": pipelines}

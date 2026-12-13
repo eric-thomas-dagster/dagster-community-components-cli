@@ -44,7 +44,7 @@ STUB_HINT = {
     "RefreshDataflow": "a Fabric dataflow refresh: the export's typeProperties are empty here, so the dataflow is not known (fabric_workspace can run Dataflow items)",
     "TridentNotebook": "a Fabric notebook needs its notebookId and workspace in the export",
     "SparkJob": "a Synapse Spark job definition run has no component yet",
-    "HDInsightSpark": "an HDInsight Spark step has no component yet",
+    "HDInsightSpark": "SparkLivyBatchAssetComponent (registry) submits it to an existing HDInsight cluster's Livy endpoint; it needs the cluster URI, the entry file's storage account and literal settings in the export, and a pipeline that can be split",
     "DatabricksNotebook": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
     "DatabricksSparkJar": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
     "DatabricksSparkPython": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
@@ -210,6 +210,69 @@ def window_cron(props: dict) -> tuple[str | None, list[str]]:
 # ----------------------------------------------------------------------------------------------------------------------------------------------
 # pipeline code generation
 # ----------------------------------------------------------------------------------------------------------------------------------------------
+
+_TRIGGER_BODY = {"@triggerbody().filename": "{file_name}", "@triggerbody().folderpath": "{container}/{directory}"}
+
+
+def blob_trigger_sensor(t: Trigger, ref: dict, params: dict, types: dict, ops_configs: dict) -> tuple[dict | None, list[str]]:
+    """A BlobEventsTrigger as ADLSMonitorSensorComponent attributes (registry 0.10.227: run_config_template, ignore_empty_files, event_mode), or (None, why).
+    @triggerBody().fileName and @triggerBody().folderPath become the {file_name} and {container}/{directory} placeholders of the run config; literal trigger
+    parameters are passed as they are."""
+    tp = t.props or {}
+    if is_dynamic(tp):
+        return None, ["the trigger's settings use expressions"]
+    m = re.search(r"/storageAccounts/([^/]+)/?$", str(tp.get("scope") or ""))
+    if not m:
+        return None, ["the trigger names no storage account (scope), which the sensor needs"]
+    begins, ends = str(tp.get("blobPathBeginsWith") or ""), str(tp.get("blobPathEndsWith") or "")
+    bm = re.fullmatch(r"/([^/]+)/blobs/(.*)", begins)
+    if not bm:
+        return None, ["blobPathBeginsWith does not name a container (/<container>/blobs/...), and the sensor watches one container"]
+    if "/" in ends:
+        return None, [f"blobPathEndsWith {ends!r} matches a path, not a file-name ending; the sensor matches file names only"]
+    events = {str(e).rsplit(".", 1)[-1] for e in (tp.get("events") or ["Microsoft.Storage.BlobCreated"])}
+    if not events or not events <= {"BlobCreated", "BlobDeleted"}:
+        return None, [f"events {sorted(events)} are not blob created / deleted events"]
+    container, rest = bm.group(1), bm.group(2)
+    notes = []
+    if not rest or rest.endswith("/"):
+        directory, name_prefix, recursive = rest.rstrip("/"), "", True
+    else:
+        directory, _, name_prefix = rest.rpartition("/")
+        recursive = False
+        notes.append(f"blobPathBeginsWith ends in a name prefix ({name_prefix!r}): files in {directory or 'the container root'} whose name starts with it are watched, "
+                     "not subfolders whose name starts with it (ADF matches the whole blob path)")
+    attrs: dict = {"sensor_name": "", "storage_account_name": m.group(1), "container_name": container, "directory_path": directory,
+                   "file_pattern": "^" + re.escape(name_prefix) + ".*" + re.escape(ends) + "$", "recursive": recursive, "job_name": "",
+                   "default_status": "stopped", "ignore_empty_files": tp.get("ignoreEmptyBlobs", True) is not False,
+                   "event_mode": "both" if events == {"BlobCreated", "BlobDeleted"} else ("deleted" if events == {"BlobDeleted"} else "created")}
+    pvals = {}
+    for k, v in (ref.get("parameters") or {}).items():
+        raw = v.get("value") if isinstance(v, dict) and "value" in v else v
+        if k not in params:
+            continue
+        if isinstance(raw, str) and raw.strip().lower() in _TRIGGER_BODY:
+            pvals[k] = _TRIGGER_BODY[raw.strip().lower()]
+        elif not is_dynamic(raw):
+            pvals[k] = _coerce(types.get(k), raw)
+        else:
+            notes.append(f"trigger parameter {k} ({raw!r}) is an expression other than @triggerBody().fileName / folderPath, so the run takes the pipeline default")
+    if any(v == "{container}/{directory}" for v in pvals.values()):
+        notes.append("folderPath is <container>/<folder>; for a file at the container root it reads '<container>/' (ADF: '<container>')")
+    ops = {}
+    for nm, mapping in ops_configs.items():
+        cfg_ = {mapping[k]: v for k, v in pvals.items() if k in mapping}
+        if cfg_:
+            ops[nm] = {"config": cfg_}
+    if ops:
+        attrs["run_config_template"] = {"ops": ops}
+    notes += ["runs as adls_monitor: a polling sensor (every 30s) listing the folder through the ADLS Gen2 (dfs) endpoint, where ADF reacts to Event Grid events; "
+              "event_grid_sensor (an Event Grid subscription delivering to a Storage Queue or Service Bus) is the push alternative",
+              "the sensor authenticates with DefaultAzureCredential (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, or a managed identity) and starts stopped",
+              "its cursor starts empty, so the first tick after it is started launches a run for every matching file already there: set the cursor first "
+              "(dagster sensor cursor --set) or start it on an empty folder"]
+    return attrs, notes
+
 
 def coverage(total: int, components: int, stubs: int) -> dict:
     """Per-pipeline emission mix over its activities: registry-component assets, generated Python (runtime helpers, control flow) and loud stubs.
@@ -400,7 +463,12 @@ class PipeGen:
                 if at == "MSI" and (tp["authentication"] or {}).get("resource"):
                     auth = f", auth={{'type': 'MSI', 'resource': {self._tr(tp['authentication']['resource'])}}}"
                     self.uses_identity = True
-                    self.notes.append(f"{a.name}: managed-identity authentication becomes azure-identity's DefaultAzureCredential (the managed identity on Azure, else AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_CLIENT_SECRET, else the Azure CLI login)")
+                    self.notes.append(f"{a.name}: managed-identity authentication is the registry HTTPResource's azure_managed_identity auth: azure-identity's DefaultAzureCredential (the managed identity on Azure, else AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_CLIENT_SECRET, else the Azure CLI login)")
+                elif at == "ClientCertificate":
+                    base = self._web_env(a)
+                    auth = f", auth={{'type': 'ClientCertificate', 'pfx_env': {base + '_PFX'!r}, 'password_env': {base + '_PFX_PASSWORD'!r}}}"
+                    self.notes.append(f"{a.name}: client certificate authentication is the registry HTTPResource's mutual TLS: set {base}_PFX to the .pfx path or its base64 "
+                                      f"PKCS#12 content and {base}_PFX_PASSWORD to its password (never copied from ADF)")
                 elif at == "Basic":
                     base = self._web_env(a)
                     auth = f", auth={{'type': 'Basic', 'user_env': {base + '_USERNAME'!r}, 'password_env': {base + '_PASSWORD'!r}}}"
@@ -419,7 +487,7 @@ class PipeGen:
                                       f"token endpoint (scope <resource>/.default); the client id and secret are read from {base}_CLIENT_ID and {base}_CLIENT_SECRET")
                 else:
                     self.web_auth.append(a.name)
-                    raise _Stub(f"authentication type {at} is not carried over (credentials are never copied; the registry HTTPResource has no client-certificate or user-assigned identity auth)")
+                    raise _Stub(f"authentication type {at} is not carried over (credentials are never copied; a user-assigned identity is a credential reference whose client id the export does not carry)")
             if not isinstance(tp.get("url"), (str, dict)):
                 raise _Stub("no url")
             extra = ""
@@ -1004,7 +1072,7 @@ class PipeGen:
                 kw, _ = self._store_kwargs(ss, binary_copy=fam_src == "Binary")
                 self.notes.append(f"{a.name}: files are copied byte for byte; ADF's own file-level checks and logging are not reproduced")
                 if behavior == "MergeFiles":
-                    kw += ", merge=True"
+                    kw += ", merge=True" + (", merge_header=True" if fam_src == "DelimitedText" and dsi.props.get("firstRowAsHeader") is True else "")
                     self.notes.append(f"{a.name}: MergeFiles joins the files' bytes in name order into one file (the sink's file name, else data_<guid>)")
                 return lines + [f"return adf_copy_files(ctx, {a.name!r}, {surl}, {senv!r}, {durl}, {denv!r}, {dfile or chr(39)*2}, "
                                 f"{bool(ss.get('recursive', True))}, {wild}, {behavior == 'FlattenHierarchy'}, {wf}{kw})"]
@@ -1436,6 +1504,11 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     adls_copies: list[dict] = []                       # delimited text in blob or ADLS to SQL, as ADLSToDatabaseAssetComponent
     file_copies: list[dict] = []                       # same-format blob or ADLS file copies, as CloudStorageCopyAssetComponent
     sql_files: list[dict] = []                         # SQL to one Parquet file, as SqlToFileAssetComponent
+    deletes: list[dict] = []                           # Delete over blob or ADLS Gen2, as FsspecDeleteAssetComponent
+    validations: list[dict] = []                       # Validation over blob or ADLS Gen2, as WaitUntilAssetComponent
+    blob_sensors: list[dict] = []                      # BlobEventsTrigger, as ADLSMonitorSensorComponent
+    livy_batches: list[dict] = []                      # HDInsightSpark on an existing cluster, as SparkLivyBatchAssetComponent
+    scripts: list[dict] = []                           # Script activities whose output nothing reads, as SqlAssetComponent
     flow_comps: list[dict] = []
     sprocs: dict[str, dict] = {}                       # linked service name -> {env, procs: {'schema.procedure': the declared procedure}} (one component instance per linked service)
     split_shared: dict = {}                            # what the split's eligibility checks share across pipelines (see split._sproc)
@@ -1572,6 +1645,18 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     if dep_strs:
                         attrs["deps"] = dep_strs
                     adls_copies.append(attrs)
+                elif c.kind in ("delete", "validate", "livy"):
+                    attrs = dict(c.spec["attrs"])
+                    attrs.update({"asset_name": keystr(c.key), "group_name": "adf"})
+                    if dep_strs:
+                        attrs["deps"] = dep_strs
+                    {"delete": deletes, "validate": validations, "livy": livy_batches}[c.kind].append(attrs)
+                elif c.kind == "script":
+                    attrs = dict(c.spec["attrs"])
+                    attrs.update({"asset_key": keystr(c.key), "group_name": "adf"})
+                    if dep_strs:
+                        attrs["deps"] = dep_strs
+                    scripts.append(attrs)
                 elif c.kind in ("file_copy", "sql_file"):
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_key": keystr(c.key), "group_name": "adf"})
@@ -1660,6 +1745,22 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     sched_names.append(f"{slug(t.name)}_schedule")
                     job_names.append(job)
                     sched_for_asset.append({"name": slug(t.name) if len(t.pipelines) == 1 else slug(t.name) + "__" + asset, "cron": meta["triggers"][t.name]["cron"]})
+            elif t.type == "BlobEventsTrigger":
+                nmx = slug(t.name) if len(t.pipelines) == 1 else f"{slug(t.name)}__{asset}"
+                if has_part:
+                    meta["triggers"].setdefault(t.name, {})["why"] = ["the pipeline is partitioned by a tumbling window trigger, which a file sensor cannot also start"]
+                    continue
+                attrs_, sn = blob_trigger_sensor(t, ref, p.parameters, types, ops_configs)
+                if attrs_ is None:
+                    meta["triggers"].setdefault(t.name, {})["why"] = sn
+                    continue
+                job = f"{nmx}_job"
+                attrs_.update({"sensor_name": nmx, "job_name": job})
+                sched_code.append(f"{job} = dg.define_asset_job({job!r}, selection={select})\n")
+                job_names.append(job)
+                blob_sensors.append(attrs_)
+                meta["triggers"][t.name] = {"sensor": nmx, "notes": sn}
+                trig_notes += [f"trigger {t.name}: {x}" for x in sn]
             elif t.type == "ScheduleTrigger":
                 cron, sn = recurrence_to_cron(t.props.get("recurrence") or {})
                 if cron is None or has_part:
@@ -1720,9 +1821,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     # component YAML for the split pipelines
     files: dict[str, str] = {}
 
-    def registry_doc(typ: str, attrs: dict) -> str:
-        """A registry component used as is. `dry_run` follows ADF_DRY_RUN so the migration gate's run sends nothing."""
-        attrs = {**attrs, "dry_run": "{{ env.ADF_DRY_RUN == '1' }}"}
+    def registry_doc(typ: str, attrs: dict, dry: bool = True) -> str:
+        """A registry component used as is. `dry_run` follows ADF_DRY_RUN so the migration gate's run sends nothing (spark_livy_batch_asset has no dry_run:
+        gate 4 skips its assets instead)."""
+        attrs = {**attrs, "dry_run": "{{ env.ADF_DRY_RUN == '1' }}"} if dry else dict(attrs)
         return yaml.safe_dump({"type": f"dagster_community_components.{typ}", "attributes": attrs}, sort_keys=False, default_flow_style=False)
 
     if ssis_pkgs:
@@ -1771,6 +1873,17 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[f"defs/adf_adlscopy_{attrs['asset_name']}/defs.yaml"] = registry_doc("ADLSToDatabaseAssetComponent", attrs)
     for attrs in file_copies:
         files[f"defs/adf_filecopy_{attrs['asset_key']}/defs.yaml"] = registry_doc("CloudStorageCopyAssetComponent", attrs)
+    for attrs in scripts:
+        files[f"defs/adf_script_{attrs['asset_key']}/defs.yaml"] = registry_doc("SqlAssetComponent", attrs)
+    for attrs in livy_batches:
+        files[f"defs/adf_spark_{attrs['asset_name']}/defs.yaml"] = registry_doc("SparkLivyBatchAssetComponent", attrs, dry=False)
+    for attrs in deletes:
+        files[f"defs/adf_delete_{attrs['asset_name']}/defs.yaml"] = registry_doc("FsspecDeleteAssetComponent", attrs)
+    for attrs in validations:
+        files[f"defs/adf_validate_{attrs['asset_name']}/defs.yaml"] = registry_doc("WaitUntilAssetComponent", attrs)
+    for attrs in blob_sensors:
+        files[f"defs/adf_blobtrigger_{attrs['sensor_name']}/defs.yaml"] = yaml.safe_dump(
+            {"type": "dagster_community_components.ADLSMonitorSensorComponent", "attributes": attrs}, sort_keys=False, default_flow_style=False)
     for attrs in sql_files:
         files[f"defs/adf_sqlfile_{attrs['asset_key']}/defs.yaml"] = registry_doc("SqlToFileAssetComponent", attrs)
     for ls_name, inst in sorted(sprocs.items()):
@@ -1785,7 +1898,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     for attrs in flow_comps:
         files[f"defs/adf_flow_{attrs['asset_name']}/defs.yaml"] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
-    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
+                    "delete": bool(deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -1799,6 +1913,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             items.append(Item("trigger", t.name, f"partitions + schedule on {m['partitioned']} ({m['cron']})", REVIEW,
                               ["tumbling window as a time-partitioned asset; windows are aligned to the cadence, not to the trigger's start time",
                                "window dependencies, delay, retries and max concurrency are not enforced"], "degraded"))
+        elif t.type == "BlobEventsTrigger" and m.get("sensor"):
+            items.append(Item("trigger", t.name, f"sensor {m['sensor']} (adls_monitor, polling)", REVIEW, list(m.get("notes") or []), "degraded"))
+        elif t.type == "BlobEventsTrigger":
+            items.append(Item("trigger", t.name, "none", UNMAPPED, [f"for {refs}: " + w for w in (m.get("why") or ["the pipeline was not translated"])], "stub"))
         else:
             why = (m.get("why") or ["no translation for this trigger type"]) if t.type in ("ScheduleTrigger", "TumblingWindowTrigger") else \
                 [f"{t.type} has no translation yet: nothing was generated, the pipeline must be started another way"]
@@ -1933,7 +2051,17 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
         if uses.get("adlscopy"):
             deps += ', "pandas", "azure-storage-blob"'
         if uses.get("filecopy"):
+            deps += ', "fsspec", "adlfs"' + (', "s3fs"' if uses.get("filecopy_s3") else "")
+            if uses.get("filecopy_df"):
+                deps += ', "pandas", "pyarrow"'
+        if uses.get("delete"):
             deps += ', "fsspec", "adlfs"'
+        if uses.get("validate"):
+            deps += ', "azure-storage-blob", "azure-identity"'
+        if uses.get("livy"):
+            deps += ', "requests"'
+        if uses.get("blobsensor"):
+            deps += ', "azure-storage-file-datalake", "azure-identity"'
         if uses.get("sqlfile"):
             deps += ', "pandas", "pyarrow", "fsspec", "adlfs"'
         if uses.get("fabric") or uses.get("pbi"):
