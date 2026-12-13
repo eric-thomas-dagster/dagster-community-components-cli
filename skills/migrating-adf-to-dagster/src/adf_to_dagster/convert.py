@@ -1702,6 +1702,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     sql_files: list[dict] = []                         # SQL to one Parquet file, as SqlToFileAssetComponent
     deletes: list[dict] = []                           # Delete over blob or ADLS Gen2, as FsspecDeleteAssetComponent
     rest_calls: list[dict] = []                        # REST to a JSON file on a file server, as RestApiIngestionComponent (0.10.229)
+    dyn_upserts: list[dict] = []                       # SQL to Dynamics / Dataverse, as DynamicsCrmRecordUpsertComponent (0.10.230)
+    dyn_resources: dict[str, dict] = {}                # its DynamicsCrmResourceComponent, one per Dynamics linked service
     validations: list[dict] = []                       # Validation over blob or ADLS Gen2, as WaitUntilAssetComponent
     blob_sensors: list[dict] = []                      # BlobEventsTrigger, as ADLSMonitorSensorComponent
     event_sensors: list[dict] = []                     # CustomEventsTrigger, as EventGridSensorComponent
@@ -1862,12 +1864,14 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     if dep_strs:
                         attrs["deps"] = dep_strs
                     adls_copies.append(attrs)
-                elif c.kind in ("delete", "validate", "livy", "rest"):
+                elif c.kind in ("delete", "validate", "livy", "rest", "dynamics"):
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_name": keystr(c.key), "group_name": "adf"})
                     if dep_strs:
                         attrs["deps"] = dep_strs
-                    {"delete": deletes, "validate": validations, "livy": livy_batches, "rest": rest_calls}[c.kind].append(attrs)
+                    {"delete": deletes, "validate": validations, "livy": livy_batches, "rest": rest_calls, "dynamics": dyn_upserts}[c.kind].append(attrs)
+                    if c.kind == "dynamics":
+                        dyn_resources[c.spec["resource"]["resource_key"]] = c.spec["resource"]
                 elif c.kind == "script":
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_key": keystr(c.key), "group_name": "adf"})
@@ -2252,6 +2256,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[_home(attrs['asset_name'], f"adf_spark_{attrs['asset_name']}")] = registry_doc("SparkLivyBatchAssetComponent", attrs)
     for attrs in rest_calls:
         files[_home(attrs['asset_name'], f"adf_rest_{attrs['asset_name']}")] = registry_doc("RestApiIngestionComponent", attrs)
+    for attrs in dyn_upserts:
+        files[_home(attrs['asset_name'], f"adf_dynamics_{attrs['asset_name']}")] = registry_doc("DynamicsCrmRecordUpsertComponent", attrs)
+    for rk, attrs in sorted(dyn_resources.items()):
+        files[f"defs/{rk}_resource/defs.yaml"] = registry_doc("DynamicsCrmResourceComponent", attrs, dry=False)
     for attrs in deletes:
         files[_home(attrs['asset_name'], f"adf_delete_{attrs['asset_name']}")] = registry_doc("FsspecDeleteAssetComponent", attrs)
     for attrs in validations:
@@ -2277,7 +2285,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[_home(attrs['asset_name'], f"adf_flow_{attrs['asset_name']}")] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
     meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "adlscopy_excel": any(a.get("file_format") == "excel" for a in adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
-                    "delete": bool(deletes), "rest": bool(rest_calls), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+                    "delete": bool(deletes), "rest": bool(rest_calls), "dynamics": bool(dyn_upserts), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -2652,8 +2660,8 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             deps += ', "fsspec", "adlfs"' + (', "s3fs"' if uses.get("delete_s3") else "")
         if uses.get("validate"):
             deps += ', "azure-storage-blob", "azure-identity"'
-        if uses.get("livy") or uses.get("rest"):
-            deps += ', "requests"' + (', "pandas"' if uses.get("rest") else "")
+        if uses.get("livy") or uses.get("rest") or uses.get("dynamics"):
+            deps += ', "requests"' + (', "pandas"' if uses.get("rest") or uses.get("dynamics") else "")
         if uses.get("blobsensor"):
             deps += ', "azure-storage-file-datalake", "azure-identity"'
         if uses.get("eventsensor"):

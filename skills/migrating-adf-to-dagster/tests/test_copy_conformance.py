@@ -560,48 +560,111 @@ def _load(tmp_path, pkg, root):
         sys.path.remove(str(out / "src"))
 
 
-def test_copy_sql_to_dynamics_upserts_by_the_alternate_key_through_the_registry_resource(tmp_path, monkeypatch):
+def _dyn_defs(tmp_path, monkeypatch, pkg, root, env):
+    """Convert, write the project and load its definitions the way `dg` does (YAML components included)."""
+    import dagster as dg
+    from adf_to_dagster.convert import write_project
+    result = convert(load(root), pkg=pkg)
+    out = tmp_path / "o"
+    write_project(result, out, pkg)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.syspath_prepend(str(out / "src"))
+    monkeypatch.chdir(out)
+    return result, out, dg.load_from_defs_folder(path_within_project=out / "src" / pkg)
+
+
+_DYN_ENV = {"ADF_DYNAMICS_CRM_TENANT_ID": "tid", "ADF_DYNAMICS_CRM_CLIENT_ID": "cid", "ADF_DYNAMICS_CRM_CLIENT_SECRET": "sec"}
+
+
+def test_copy_sql_to_dynamics_runs_on_dynamics_crm_record_upsert_and_sends_what_the_inline_copy_sends(tmp_path, monkeypatch):
+    """Registry adoption row 5, adopted on 0.10.230 (templates #168): the component converts each value as the Web API takes it (a datetime to ISO 8601,
+    a Decimal to a number, a GUID to text, bytes to base64), as adf_copy_to_dynamics's _dyn_value does, so the copy leaves the inline path. The table's
+    entity set and the key's columns come from the Dataverse metadata, the PATCH URLs and bodies are the inline copy's, and null values clear fields."""
+    import datetime as _dt
     import sqlite3
+    import sys
+    from adf_to_dagster import runtime as rt
     _dyn_factory(tmp_path / "f", translator=_DYN_MAP)
-    mod, result = _load(tmp_path, "dynpkg1", tmp_path / "f")
-    assert "adf_copy_to_dynamics(" in result.code and "ADF-CAVEAT" not in result.code
-    assert {"ADF_DYNAMICS_CRM_TENANT_ID", "ADF_DYNAMICS_CRM_CLIENT_ID", "ADF_DYNAMICS_CRM_CLIENT_SECRET"} <= set(result.meta["cutover"]["extra_env"])
     db = tmp_path / "s.db"
     with sqlite3.connect(db) as c:
         c.execute("create table people (ext text, first text, born text, extra text)")
         c.executemany("insert into people values (?,?,?,?)", [("A1", "Ann", "1990-01-02", "x"), ("B'2", None, None, "y")])
     calls = _fake_dataverse(monkeypatch)
-    for k, v in {"ADF_CONN_SQL": f"sqlite:///{db}", "ADF_DYNAMICS_CRM_TENANT_ID": "tid", "ADF_DYNAMICS_CRM_CLIENT_ID": "cid", "ADF_DYNAMICS_CRM_CLIENT_SECRET": "sec"}.items():
-        monkeypatch.setenv(k, v)
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
-    ctx = mod.run_crm({}, log=lambda m: None)
-    assert ctx.outputs["ToCrm"]["rowsCopied"] == 2
+    result, out, defs = _dyn_defs(tmp_path, monkeypatch, "dynpkg1", tmp_path / "f", {"ADF_CONN_SQL": f"sqlite:///{db}", **_DYN_ENV})
+    assert "adf_copy_to_dynamics(" not in result.code
+    text = next(t for t in (x.read_text() for x in (out / "src").rglob("adf_dynamics_*/defs.yaml")) if "RecordUpsert" in t)
+    for want in ("DynamicsCrmRecordUpsertComponent", "entity_logical_name: contact", "alternate_key_name: contact_extid_key", "page_batches: true",
+                 "send_nulls: true", "fail_on_row_error: true", "resource_key: adf_dynamics_crm"):
+        assert want in text, want
+    res = next((out / "src").rglob("adf_dynamics_crm_resource/defs.yaml")).read_text()
+    assert "DynamicsCrmResourceComponent" in res and "org_url: https://org.crm.dynamics.com" in res and "client_secret_env_var: ADF_DYNAMICS_CRM_CLIENT_SECRET" in res
+    assert defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=True).success
     tok = [c for c in calls if c[0] == "TOKEN"][0]
     assert tok[1] == "https://login.microsoftonline.com/tid/oauth2/v2.0/token" and tok[2]["scope"] == "https://org.crm.dynamics.com/.default"
     patches = [c for c in calls if c[0] == "PATCH"]
     assert [p[1] for p in patches] == ["https://org.crm.dynamics.com/api/data/v9.2/contacts(new_extid='A1')", "https://org.crm.dynamics.com/api/data/v9.2/contacts(new_extid='B''2')"]
     assert patches[0][3] == {"firstname": "Ann", "birthdate": "1990-01-02"}
     assert patches[1][3] == {"firstname": None, "birthdate": None}                  # ignoreNullValues false (default): nulls clear the fields; `extra` is unmapped
+    # a DATETIME column, as pyodbc returns it (sqlite gives text): 0.10.229 failed the run ("not JSON serializable"); 0.10.230 sends the inline copy's ISO text
+    import dagster_community_components as dcc
+    mod = sys.modules[dcc._load_real_class("DynamicsCrmRecordUpsertComponent").__module__]
+    read = mod._read_sql_nullable_ints
+    monkeypatch.setattr(mod, "_read_sql_nullable_ints", lambda *a, **k: read(*a, **k).head(1).assign(born=[_dt.datetime(1990, 1, 2, 3, 4, 5)]))
+    calls.clear()
+    assert defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=True).success
+    sent = [c for c in calls if c[0] == "PATCH"][0][3]
+    assert sent == {"firstname": "Ann", "birthdate": rt._dyn_value(_dt.datetime(1990, 1, 2, 3, 4, 5))} == {"firstname": "Ann", "birthdate": "1990-01-02T03:04:05"}
 
 
 def test_dynamics_ignore_null_values_and_a_failed_row_fails_the_copy(tmp_path, monkeypatch):
     import sqlite3
     _dyn_factory(tmp_path / "f", translator=_DYN_MAP, sink={"ignoreNullValues": True})
-    mod, result = _load(tmp_path, "dynpkg2", tmp_path / "f")
     db = tmp_path / "s.db"
     with sqlite3.connect(db) as c:
         c.execute("create table people (ext text, first text, born text)")
         c.executemany("insert into people values (?,?,?)", [("A1", "Ann", None), ("B2", "Bo", None), ("C3", "Cy", None)])
     calls = _fake_dataverse(monkeypatch, fail_on="'B2'")
-    for k, v in {"ADF_CONN_SQL": f"sqlite:///{db}", "ADF_DYNAMICS_CRM_TENANT_ID": "tid", "ADF_DYNAMICS_CRM_CLIENT_ID": "cid", "ADF_DYNAMICS_CRM_CLIENT_SECRET": "sec"}.items():
-        monkeypatch.setenv(k, v)
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     monkeypatch.setattr("time.sleep", lambda s: None)
-    with pytest.raises(Exception, match=r"row 2 .*after 1 row") as ei:
-        mod.run_crm({}, log=lambda m: None)
-    assert type(ei.value).__name__ == "AdfFail"                                    # the generated project's own runtime class
+    result, out, defs = _dyn_defs(tmp_path, monkeypatch, "dynpkg2", tmp_path / "f", {"ADF_CONN_SQL": f"sqlite:///{db}", **_DYN_ENV})
+    assert "send_nulls: false" in next(t for t in (x.read_text() for x in (out / "src").rglob("adf_dynamics_*/defs.yaml")) if "RecordUpsert" in t)
+    run = defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=False)
+    assert run.success is False and "1 rows written before it" in str(run.all_events)
     patches = [c for c in calls if c[0] == "PATCH"]
     assert patches[0][3] == {"firstname": "Ann"} and not any("'C3'" in p[1] for p in patches)
+
+
+def test_dynamics_dry_run_reads_nothing_from_dataverse(tmp_path, monkeypatch):
+    import sqlite3
+    _dyn_factory(tmp_path / "f", translator=_DYN_MAP)
+    db = tmp_path / "s.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table people (ext text, first text, born text)")
+        c.execute("insert into people values ('A1', 'Ann', null)")
+    calls = _fake_dataverse(monkeypatch)
+    result, out, defs = _dyn_defs(tmp_path, monkeypatch, "dynpkg3", tmp_path / "f", {"ADF_CONN_SQL": f"sqlite:///{db}", "ADF_DRY_RUN": "1"})
+    assert defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=True).success and calls == []
+
+
+def test_dynamics_with_an_isolation_level_stays_on_the_inline_copy_which_sends_the_same(tmp_path, monkeypatch):
+    import sqlite3
+    _dyn_factory(tmp_path / "f", translator=_DYN_MAP, src={"isolationLevel": "ReadUncommitted"})
+    mod, result = _load(tmp_path, "dynpkg4", tmp_path / "f")
+    assert "adf_copy_to_dynamics(" in result.code and not any("DynamicsCrmRecordUpsertComponent" in v for v in result.files.values())
+    assert {"ADF_DYNAMICS_CRM_TENANT_ID", "ADF_DYNAMICS_CRM_CLIENT_ID", "ADF_DYNAMICS_CRM_CLIENT_SECRET"} <= set(result.meta["cutover"]["extra_env"])
+    db = tmp_path / "s.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table people (ext text, first text, born text)")
+        c.execute("insert into people values ('A1', 'Ann', '1990-01-02')")
+    calls = _fake_dataverse(monkeypatch)
+    for k, v in {"ADF_CONN_SQL": f"sqlite:///{db}", **_DYN_ENV}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    ctx = mod.run_crm({}, log=lambda m: None)
+    assert ctx.outputs["ToCrm"]["rowsCopied"] == 1
+    assert [c for c in calls if c[0] == "PATCH"][0][3] == {"firstname": "Ann", "birthdate": "1990-01-02"}
 
 
 @pytest.mark.parametrize("kw,why", [
@@ -618,10 +681,3 @@ def test_dynamics_copies_outside_the_registry_resource_stay_stubs_that_name_the_
     assert len(stubs) == 1 and re.search(why, stubs[0][2], re.I), stubs
 
 
-def test_a_dynamics_copy_dry_runs_without_credentials(tmp_path, monkeypatch):
-    _dyn_factory(tmp_path / "f")
-    mod, _ = _load(tmp_path, "dynpkg3", tmp_path / "f")
-    import requests
-    monkeypatch.setattr(requests, "request", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network in dry run")))
-    monkeypatch.setenv("ADF_DRY_RUN", "1")
-    mod.run_crm({}, log=lambda m: None)
