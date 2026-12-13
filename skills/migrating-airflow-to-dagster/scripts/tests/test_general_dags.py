@@ -223,19 +223,21 @@ def test_components_output_says_why_each_dag_stays_python_and_carries_context_an
     assert "mapped tasks" in kept["ml_features"]
     # a task with no component form keeps only itself as Python (was: the whole DAG): dbt_nightly's TriggerDagRunOperator is a Python step, the dbt and mail tasks stay components
     assert "dbt_nightly" not in kept
-    dn = (tmp_path / "p" / "defs" / "dbt_nightly_steps.py").read_text()
+    dn = (tmp_path / "p" / "defs" / "dbt_nightly" / "dbt_nightly_steps.py").read_text()       # no definitions.py here (no --scaffold): the trigger stays a step
     assert "def py_dbt_nightly__trigger_reports(" in dn and "deps=[dg.AssetKey('dbt_nightly__dbt_test')]" in dn
     assert any("`trigger_reports` is a plain Python step" in c["reason"] for c in rep["dbt_nightly"]["caveats"])
     # run context, max_active_runs and dagrun_timeout no longer keep a DAG as Python: the job and schedule go into <dag>_steps.py (Airflow's dates as run tags, limits as job tags)
+    # converted_with_component is true only where a component was written: warehouse_daily and clickstream_hourly are Python steps only (templated SQL, service calls)
     comp = {d for d, v in rep.items() if v.get("converted_with_component")}
-    assert {"warehouse_daily", "clickstream_hourly", "dataproc_etl", "dbt_nightly"} <= comp
+    assert comp == {"dataproc_etl", "dbt_nightly"}
+    assert {d for d, v in rep.items() if v.get("output") == "components"} >= {"warehouse_daily", "clickstream_hourly", "dataproc_etl", "dbt_nightly"}
     defs = tmp_path / "p" / "defs"
-    for f in defs.glob("*_steps.py"):
+    for f in defs.glob("*/*_steps.py"):
         compile(f.read_text(), f.name, "exec")
-    ch = (defs / "clickstream_hourly_steps.py").read_text()
+    ch = (defs / "clickstream_hourly" / "clickstream_hourly_steps.py").read_text()
     assert "airflow_schedule('clickstream_hourly_schedule', clickstream_hourly_job, '0 * * * *', 'UTC', 'data_interval')" in ch
     assert "render(ctx, 'ALTER TABLE web.clicks" in ch and ch.count("ctx = af_context(context, 'clickstream_hourly'") == 3
-    wd = (defs / "warehouse_daily_steps.py").read_text()
+    wd = (defs / "warehouse_daily" / "warehouse_daily_steps.py").read_text()
     assert "'airflow/dag_id': 'warehouse_daily'" in wd and "'dagster/max_runtime'" in wd
-    dp = (defs / "dataproc_etl_steps.py").read_text()
+    dp = (defs / "dataproc_etl" / "dataproc_etl_steps.py").read_text()
     assert dp.index("ctx = af_context(") < dp.index(".ensure_cluster(")           # the context comes before the folded cluster lifecycle that renders the cluster name

@@ -1,7 +1,7 @@
 """Script files a BashOperator command runs by path, copied into the converted project under refusal rules, and the template files Airflow read from `template_searchpath`.
 
 Airflow finds a script named by a relative path next to the DAG file or under the DAG's `template_searchpath`. The converted step runs in the Dagster code location, where those folders do not
-exist, so a command that runs `./load.sh` fails there. This module finds the files the command names, copies them under `<package>/scripts/` and says so in a `degraded` caveat (the command is not
+exist, so a command that runs `./load.sh` fails there. This module finds the files the command names, copies them under `<package>/scripts/` (a path that already starts with `scripts/` keeps it, so `scripts/x.sh` lands at `<package>/scripts/x.sh`) and says so in a `degraded` caveat (the command is not
 rewritten: the step must run from that folder, or the command must name the new path).
 
 Refusal rules (a file is never copied when): its name has a `..` segment or is absolute; its real path (symlinks resolved) leaves the folder it was found under; it is larger than 1 MB; it is not
@@ -86,14 +86,15 @@ def copy_scripts(dag: dict[str, Any], source_roots: list[str], package_dir: Path
                 if why != "not found under the DAG's template_searchpath or the DAG folder" or ref.endswith((".sh", ".bash")):
                     caveats.append({"task": t["task_id"], "kind": "degraded", "reason": f"the command runs the script `{ref}`, which was not copied into the project ({why}): put it where the step can run it"})
                 continue
-            dest = package_dir / "scripts" / Path(*[p for p in Path(ref).parts if p != "."])
+            parts_ = [p for p in Path(ref).parts if p != "."]
+            dest = package_dir / Path(*parts_) if parts_[0] == "scripts" else package_dir / "scripts" / Path(*parts_)      # `scripts/x.sh` keeps its own path (not scripts/scripts/x.sh)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(found, dest)
             rel = dest.relative_to(package_dir).as_posix()
             copied[t["task_id"]] = (copied.get(t["task_id"], "") + ", " if t["task_id"] in copied else "") + rel
             jinja = " Its text has Jinja that nothing renders (Airflow does not render a script run by path either)." if ("{{" in found.read_text(errors="replace") or "{%" in found.read_text(errors="replace")) else ""
             caveats.append({"task": t["task_id"], "kind": "degraded", "reason": f"the command runs the script `{ref}`, a file Airflow found at {found}: it was copied unchanged to `{rel}` in the package. The command still names `{ref}`: "
-                                                                                 f"run the step from that folder (the Dagster code location's working directory is not the DAG folder) or change the path.{jinja}"})
+                                                                                 f"run the step from " + ("the package folder" if parts_[0] == "scripts" else "that folder") + f" (the Dagster code location's working directory is not the DAG folder) or change the path.{jinja}"})
     return caveats, copied
 
 

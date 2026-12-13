@@ -18,7 +18,8 @@ from test_registry_resources import _convert, _load, _reg207_pkg  # noqa: E402,F
 from test_converter_pass9 import _docs, _reg_env  # noqa: E402
 
 COMPONENT_DIRS = {"ShellCommandAssetComponent": "shell_command_asset", "PythonCallableAssetComponent": "python_callable_asset", "WaitUntilAssetComponent": "wait_until_asset",
-                  "K8sJobAssetComponent": "k8s_job_asset", "DockerContainerAssetComponent": "docker_container_asset", "SodaCheckComponent": "soda_check", "CronScheduleComponent": "cron_schedule"}
+                  "K8sJobAssetComponent": "k8s_job_asset", "DockerContainerAssetComponent": "docker_container_asset", "SodaCheckComponent": "soda_check", "CronScheduleComponent": "cron_schedule",
+                  "TriggerJobAssetComponent": "trigger_job_asset"}
 
 
 def _schema_attrs(comp):

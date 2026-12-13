@@ -47,7 +47,7 @@ python3 scripts/parity_incremental.py parity_config.json --all
 python3 scripts/cutover.py manifest.json report.json --ir ir.json --out-dir cutover
 ```
 
-Create the target project first with `uvx create-dagster project <name> --uv-sync`. `convert_ir.py --help` lists the options. Hybrid and spec-rewrite commands are in `SKILL.md` (Phase 4).
+Create the target project first with `uvx create-dagster project <name> --uv-sync`, or let `convert_ir.py --scaffold --out-dir <project>/src/<pkg>/defs` write the same files. The default output is a components project (`defs/<dag>/components/defs.yaml` plus a small `<dag>_steps.py` for what no registry component expresses); `--output python` writes one module per DAG. `convert_ir.py --help` lists the options. Hybrid and spec-rewrite commands are in `SKILL.md` (Phase 4).
 
 ## What to expect
 

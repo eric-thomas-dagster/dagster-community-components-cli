@@ -701,7 +701,7 @@ def test_components_output_writes_yaml_for_dags_whose_tasks_all_have_components(
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pkg" / "defs"),
                     "--report", str(tmp_path / "r.json"), "--output", "components"], check=True, capture_output=True)
     rep = json.loads((tmp_path / "r.json").read_text())["dags"]["d1"]
-    text = (tmp_path / "pkg" / "defs" / "d1" / "defs.yaml").read_text()
+    text = (tmp_path / "pkg" / "defs" / "d1" / "components" / "defs.yaml").read_text()
     assert rep["output"] == "components" and rep["task_keys"] == {"a": "d1__a", "b": "d1__b"}
     assert text.count("ShellCommandAssetComponent") == 2 and '"deps": ["d1__a"]' not in text and 'deps: ["d1__a"]' in text and "retry_policy_max_retries: 2" in text
 

@@ -63,9 +63,9 @@ def test_only_the_blocking_task_is_python(conv):
     _out, pkg, rep = conv
     d = rep["dags"]["nightly"]
     assert d["output"] == "components", d.get("output_reason")
-    steps = (pkg / "defs" / "nightly_steps.py").read_text()
+    steps = (pkg / "defs" / "nightly" / "nightly_steps.py").read_text()
     assert "def py_nightly__kick(" in steps and "dg.AssetKey('nightly__kick')" in steps and "deps=[dg.AssetKey('nightly__first')]" in steps
-    yaml_ = (pkg / "defs" / "nightly" / "defs.yaml").read_text()
+    yaml_ = (pkg / "defs" / "nightly" / "components" / "defs.yaml").read_text()
     assert yaml_.count("PythonCallableAssetComponent") == 2 and 'nightly__kick"\n' not in yaml_.split("CronScheduleComponent")[0]
     assert any("`kick` is a plain Python step" in c["reason"] and "TriggerDagRunOperator" in c["reason"] for c in d["caveats"])
 
