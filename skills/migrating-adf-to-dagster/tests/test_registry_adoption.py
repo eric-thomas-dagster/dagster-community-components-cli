@@ -820,66 +820,60 @@ def test_sql_to_parquet_cases_the_component_does_not_cover_stay_inline(tmp_path,
     assert "SqlToFileAssetComponent" not in "".join(convert(f, pkg="p").files.values())
 
 
-def test_sql_to_csv_and_json_stay_inline_because_the_component_writes_them_with_pandas_defaults(tmp_path):
-    for fmt in ("DelimitedText", "Json"):
+def test_sql_to_json_stays_inline_because_the_records_differ_but_csv_goes_to_the_component(tmp_path):
+    for fmt, inline in (("DelimitedText", False), ("Json", True)):
         root = tmp_path / fmt
         _blob_factory(root, fmt=fmt, in_ds_type="sql", dst_loc={"fileName": "p.out"})
         result = convert(load(root), pkg="p")
-        assert not result.files and ("adf_copy_sql_to_csv(" in result.code or "adf_copy_sql_to_json(" in result.code)
+        assert ("adf_copy_sql_to_json(" in result.code) is inline and ("adf_copy_sql_to_csv(" in result.code) is False
+        assert any("SqlToFileAssetComponent" in v for v in result.files.values()) is (not inline)
 
 
-def test_sql_to_csv_and_json_on_sql_to_file_asset_now_keep_decimals_but_datetimes_still_differ_so_they_stay_inline(tmp_path, monkeypatch):
-    """Registry adoption row 2 is still left on 0.10.229, for a narrower reason again. `nullable_integers` (5, not 5.0), `csv_line_terminator: crlf` and,
-    since 0.10.229, `preserve_decimals` (10.50 stays 10.50) give the inline copy's CSV bytes. But pandas formats a datetime column as a whole: when one
-    value has fractional seconds every value gets them (03:04:05.000, 03:04:06.500), where adf_copy_sql_to_csv writes each value's str() (03:04:05,
-    03:04:06.500000). JSON differs in the records themselves: the inline copy writes a decimal as text ("10.50") and a datetime as str(), the component a
-    number (10.50) and epoch milliseconds or ISO with a T. The converter cannot see the query's column types, so both stay inline."""
-    from adf_to_dagster import runtime as rt
-    db = tmp_path / "src.db"
-    with sqlite3.connect(db) as c:
-        c.execute("create table people (id integer, qty integer, name text)")
-        c.executemany("insert into people values (?,?,?)", [(1, 5, "Ann"), (2, None, "Bob")])
-    monkeypatch.setenv("ADF_CONN_SQLLS", f"sqlite:///{db}")
-    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
-    import yaml
-    _n[0] += 1
-    pkg = f"sqlcsvpkg{_n[0]}"
-    d = tmp_path / "proj" / pkg / "defs" / "people_csv"
-    d.mkdir(parents=True)
-    (tmp_path / "proj" / pkg / "__init__.py").write_text("")
-    (tmp_path / "proj" / pkg / "defs" / "__init__.py").write_text("")
-    (tmp_path / "proj" / "pyproject.toml").write_text(f'[project]\nname = "{pkg}"\nversion = "0"\n\n[tool.dg]\ndirectory_type = "project"\n\n[tool.dg.project]\nroot_module = "{pkg}"\n')
-    monkeypatch.chdir(tmp_path / "proj")
-    (d / "defs.yaml").write_text(yaml.safe_dump({"type": "dagster_community_components.SqlToFileAssetComponent", "attributes": {
-        "asset_key": "people_csv", "database_url_env_var": "ADF_CONN_SQLLS", "query": "SELECT * FROM people", "sink_path": (tmp_path / "comp.csv").as_posix(),
-        "sink_format": "csv", "csv_line_terminator": "crlf", "csv_null_value": "", "nullable_integers": True}}))
-    monkeypatch.syspath_prepend(str(tmp_path / "proj"))
-    defs = dg.load_from_defs_folder(path_within_project=tmp_path / "proj" / pkg)
-    assert defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=True).success
-    monkeypatch.setenv("ADF_FS_LOCAL", "{}")
-    rt.adf_copy_sql_to_csv(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "Move", "ADF_CONN_SQLLS", "SELECT * FROM people", f"file://{tmp_path.as_posix()}", "ADF_FS_LOCAL", "inline.csv")
-    assert (tmp_path / "inline.csv").read_bytes() == b"id,qty,name\r\n1,5,Ann\r\n2,,Bob\r\n"
-    assert (tmp_path / "comp.csv").read_bytes() == (tmp_path / "inline.csv").read_bytes()      # 0.10.228: the same bytes, on any OS
+def test_sql_to_csv_runs_on_sql_to_file_asset_and_writes_the_inline_copy_s_bytes_datetimes_and_decimals_included(tmp_path, monkeypatch):
+    """Registry adoption row 2, adopted on 0.10.230 (templates #168): `csv_datetime_format: str` writes each datetime as its str(), so a DATETIME2 column
+    with one fractional value no longer pads the others (03:04:05, not 03:04:05.000). With nullable_integers, preserve_decimals and the dataset's
+    delimiter, quote, header, row delimiter and null value, the file is byte for byte what adf_copy_sql_to_csv's csv.writer writes."""
     import csv as _csv
     import datetime as _dt
     import io as _io
     from decimal import Decimal
+    from adf_to_dagster import runtime as rt
     from dagster_community_components.assets.ingestion.sql_to_file_asset import component as sf
-    rows = [(1, Decimal("10.50"), _dt.datetime(2024, 1, 2, 3, 4, 5)), (2, Decimal("3.00"), _dt.datetime(2024, 1, 2, 3, 4, 6, 500000))]   # DECIMAL(10,2), DATETIME2
-    comp = sf._frame_with_nullable_ints([r[:2] for r in rows], ["id", "amt"], coerce_float=False).to_csv(index=False, lineterminator="\r\n")
+    _n[0] += 1
+    pkg = f"sqlcsvpkg{_n[0]}"
+    ds = {"columnDelimiter": ";", "firstRowAsHeader": True, "nullValue": "\\N"}
+    _blob_factory(tmp_path / "f", fmt="DelimitedText", in_ds_type="sql", dst_loc={"fileName": "people.csv"}, ds_out=ds)
+    result = convert(load(tmp_path / "f"), pkg=pkg)
+    assert "adf_copy_sql_to_csv(" not in result.code
+    db = tmp_path / "src.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table people (id integer, qty integer, name text)")
+        c.executemany("insert into people values (?,?,?)", [(1, 5, 'Ann; "A"'), (2, None, None)])
+    store, seen = tmp_path / "store", {}
+    _fake_abfs(monkeypatch, store, seen)
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    env = {"ADF_CONN_SQLLS": f"sqlite:///{db}", "ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}
+    text, _ = _materialize(tmp_path, monkeypatch, pkg, result, env, "adf_sqlfile_*/defs.yaml")
+    for want in ("sink_format: csv", "csv_datetime_format: str", "csv_line_terminator: crlf", "csv_delimiter: ;", "nullable_integers: true", "preserve_decimals: true"):
+        assert want in text, want
+    monkeypatch.setenv("ADF_FS_LAKE", "{}")
+    rt.adf_copy_sql_to_csv(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "Move", "ADF_CONN_SQLLS", "SELECT * FROM people", "abfs://out/inline", "ADF_FS_LAKE", "people.csv",
+                           delimiter=";", null_value="\\N")
+    inline = (store / "out/inline/people.csv").read_bytes()
+    assert inline == b'id;qty;name\r\n1;5;"Ann; ""A"""\r\n2;\\N;\\N\r\n'
+    assert (store / "out/landing/people.csv").read_bytes() == inline
+    # SQL Server returns datetime and Decimal objects (sqlite gives text): the same frame the component reads, through the generated defs.yaml
+    rows = [(1, Decimal("10.50"), _dt.datetime(2024, 1, 2, 3, 4, 5)), (2, Decimal("3.00"), _dt.datetime(2024, 1, 2, 3, 4, 6, 500000)), (3, None, None)]
+    monkeypatch.setattr(sf, "_run_query", lambda *a, **k: sf._frame_with_nullable_ints(rows, ["id", "amt", "ts"], coerce_float=False))
+    _n[0] += 1
+    pkg2 = f"sqlcsvpkg{_n[0]}"
+    result = convert(load(tmp_path / "f"), pkg=pkg2)
+    _materialize(tmp_path / "dt", monkeypatch, pkg2, result, env, "adf_sqlfile_*/defs.yaml")
     buf = _io.StringIO()
-    _csv.writer(buf, lineterminator="\r\n").writerows([("id", "amt"), *[r[:2] for r in rows]])         # adf_copy_sql_to_csv's writer
-    assert comp == buf.getvalue() == "id,amt\r\n1,10.50\r\n2,3.00\r\n"                                 # 0.10.229 preserve_decimals: the same
-    comp = sf._frame_with_nullable_ints([(r[2],) for r in rows], ["ts"], coerce_float=False).to_csv(index=False, lineterminator="\r\n")
-    buf = _io.StringIO()
-    _csv.writer(buf, lineterminator="\r\n").writerows([("ts",), *[(r[2],) for r in rows]])
-    assert comp == "ts\r\n2024-01-02 03:04:05.000\r\n2024-01-02 03:04:06.500\r\n"
-    assert buf.getvalue() == "ts\r\n2024-01-02 03:04:05\r\n2024-01-02 03:04:06.500000\r\n"                # still differs
-    df = sf._frame_with_nullable_ints(rows, ["id", "amt", "ts"], coerce_float=False)
-    out = tmp_path / "comp.json"
-    sf._write_json_records(df, out.as_posix(), lines=True, date_format="iso", force_ascii=True, escape_slashes=False)
-    assert out.read_text().splitlines()[0] == '{"id":1,"amt":10.50,"ts":"2024-01-02T03:04:05.000"}'
-    assert json.dumps(dict(zip(["id", "amt", "ts"], rows[0])), default=str) == '{"id": 1, "amt": "10.50", "ts": "2024-01-02 03:04:05"}'   # adf_copy_sql_to_json
+    _csv.writer(buf, delimiter=";", lineterminator="\r\n").writerows([("id", "amt", "ts"), *[["\\N" if v is None else v for v in r] for r in rows]])   # adf_copy_sql_to_csv
+    assert buf.getvalue() == "id;amt;ts\r\n1;10.50;2024-01-02 03:04:05\r\n2;3.00;2024-01-02 03:04:06.500000\r\n3;\\N;\\N\r\n"
+    assert (store / "out/landing/people.csv").read_bytes() == buf.getvalue().encode()
+
 
 
 def test_json_lines_and_excel_to_sql_run_on_adls_to_database_asset_and_keep_adf_s_values(tmp_path, monkeypatch):
@@ -1035,12 +1029,12 @@ def test_csv_to_parquet_cases_the_component_does_not_cover_stay_inline(tmp_path,
     assert "CloudStorageCopyAssetComponent" not in "".join(convert(f, pkg="p").files.values())
 
 
-def test_dynamics_upsert_dry_run_is_offline_since_0_10_229_but_a_datetime_column_fails_the_real_run_so_it_stays_inline(tmp_path, monkeypatch):
-    """Registry adoption row 5 is still left on 0.10.229, for a third reason. The values match ADF and adf_copy_to_dynamics (5, not 5.0; a NULL alternate key
+def test_dynamics_upsert_is_offline_in_a_dry_run_and_since_0_10_230_sends_a_datetime_as_the_inline_copy_does(tmp_path, monkeypatch):
+    """Registry adoption row 5, adopted on 0.10.230 (the converter now emits the component: test_copy_conformance's Dynamics tests). On 0.10.229 it was left for a third reason. The values match ADF and adf_copy_to_dynamics (5, not 5.0; a NULL alternate key
     fails the run with fail_on_row_error), and since 0.10.229 the dry run is offline: no resource, nothing looked up, the unresolved entity set and key
     reported in `dry_run_unresolved`. But the row body goes to the resource as the frame holds it, and the resource posts it with requests' json=, which
     cannot encode a datetime (nor a Decimal, a GUID or bytes): a datetime column fails the real run. adf_copy_to_dynamics sends ISO 8601 text, a number,
-    the GUID's text and base64. The converter cannot see the query's column types, so the copy stays inline."""
+    the GUID's text and base64. 0.10.230 converts the values the same way (component and resource), so a datetime column now succeeds."""
     import datetime as _dt
     import requests
     import dagster_community_components as dcc
@@ -1076,12 +1070,12 @@ def test_dynamics_upsert_dry_run_is_offline_since_0_10_229_but_a_datetime_column
             path = sb.scaffold_component(component_cls=cls, defs_yaml_contents={"type": f"{cls.__module__}.{cls.__name__}", "attributes": attrs})
             with sb.load_component_and_build_defs(defs_path=path) as (_, defs):
                 runs[n] = dg.materialize(list(defs.assets), resources=res, raise_on_error=False)
-    assert runs["live"].success is False and sent[:2] == [("A1", {"qty": 5}), ("A2", {"qty": None})] and len(sent) == 2 and isinstance(sent[0][1]["qty"], int)
+    assert runs["live"].success is False and sent[:2] == [("A1", {"qty": 5}), ("A2", {"qty": None})] and len(sent) == 3 and isinstance(sent[0][1]["qty"], int)
     assert runs["dry"].success is True                                                               # 0.10.229: no resource, nothing looked up
     meta = runs["dry"].asset_materializations_for_node("dry")[0].metadata
     assert set(meta["dry_run_unresolved"].value) == {"entity_set", "alternate_key_name"}                    # reported, not looked up
-    assert runs["dated"].success is False and "not JSON serializable" in str(runs["dated"].all_events)
-    assert rt._dyn_value(_dt.datetime(2024, 1, 2, 3, 4, 5)) == "2024-01-02T03:04:05"                   # what the inline copy sends
+    assert runs["dated"].success is True                                                             # 0.10.229: "not JSON serializable"
+    assert sent[-1] == ("A1", {"qty": 5, "when": rt._dyn_value(_dt.datetime(2024, 1, 2, 3, 4, 5))}) and sent[-1][1]["when"] == "2024-01-02T03:04:05"   # the inline copy's text
 
 
 # ---- Delete on fsspec_delete_asset, Validation on wait_until_asset, BlobEventsTrigger on adls_monitor (registry 0.10.227) ------------------------------
@@ -1846,9 +1840,51 @@ def test_rest_to_a_json_file_runs_on_rest_api_ingestion_and_writes_the_inline_co
     assert comp == inline and len(comp) >= 2
 
 
+def test_rest_to_blob_and_s3_runs_on_rest_api_ingestion_with_the_sink_linked_service_s_own_credentials(tmp_path, monkeypatch):
+    """Registry adoption (0.10.230, templates #168): the `kind: file` sink takes the azure_*_env_var / s3_*_env_var keys, so a REST copy to blob, ADLS or
+    S3 leaves adf_copy_rest. Only the path's scheme's keys are emitted; the credentials reach fsspec; the records are the inline copy's."""
+    from adf_to_dagster import runtime as rt
+    srv = _rest_server()
+    rules, coll, rel = {"AbsoluteUrl": "$.next"}, "$.items", "x?page=1"
+    try:
+        for proto, ls, loc, env, want in (
+            ("abfs", {"type": "AzureBlobStorage", "typeProperties": {"accountName": "acct", "accountKey": {"type": "SecureString", "value": "x"}}},
+             {"type": "AzureBlobStorageLocation", "container": "out", "folderPath": "landing", "fileName": "out.json"},
+             {"ADF_ADLS_SHARE_ACCOUNT_NAME": "acct", "ADF_ADLS_SHARE_ACCOUNT_KEY": "k"}, {"account_name": "acct", "account_key": "k"}),
+            ("s3", {"type": "AmazonS3", "typeProperties": {"accessKeyId": "AK", "secretAccessKey": {"type": "SecureString", "value": "x"}}},
+             {"type": "AmazonS3Location", "bucketName": "out", "folderPath": "landing", "fileName": "out.json"},
+             {"ADF_S3_SHARE_ACCESS_KEY_ID": "AK", "ADF_S3_SHARE_SECRET_ACCESS_KEY": "SK"}, {"key": "AK", "secret": "SK"})):
+            root = tmp_path / proto
+            _rest_factory(root / "f", srv.server_port, "unused", rules=rules, coll=coll, rel=rel)
+            (root / "f" / "linkedService" / "Share.json").write_text(json.dumps({"name": "Share", "properties": ls}))
+            ds = json.loads((root / "f" / "dataset" / "OutDs.json").read_text())
+            ds["properties"]["typeProperties"]["location"] = loc
+            (root / "f" / "dataset" / "OutDs.json").write_text(json.dumps(ds))
+            _n[0] += 1
+            pkg = f"restcloud{_n[0]}"
+            result = convert(load(root / "f"), pkg=pkg)
+            assert "adf_copy_rest(" not in result.code
+            store, seen = root / "store", {}
+            _fake_abfs(monkeypatch, store, seen, proto=proto)
+            monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+            text, _ = _materialize(root, monkeypatch, pkg, result, env, "adf_rest_*/defs.yaml", suffix="pull")
+            assert f"path: {proto}://out/landing/out.json" in text
+            other = "s3_" if proto == "abfs" else "azure_"
+            assert other not in text, text                                         # only the path's scheme's keys
+            assert any(all(o.get(k) == v for k, v in want.items()) for o in seen["opts"]), seen
+            comp = [json.loads(x) for x in (store / "out/landing/out.json").read_text(encoding="utf-8").splitlines() if x.strip()]
+            monkeypatch.setenv("ADF_FS_SHARE", "{}")
+            rt.adf_copy_rest(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "r", f"http://127.0.0.1:{srv.server_port}/{rel}", "GET", {}, None, f"{proto}://out/inline",
+                             "ADF_FS_SHARE", "inline.json", pagination=rules, collection=coll)
+            inline = [json.loads(x) for x in (store / "out/inline/inline.json").read_text(encoding="utf-8").splitlines() if x.strip()]
+            assert comp == inline and len(comp) >= 2
+    finally:
+        srv.shutdown()
+
+
 @pytest.mark.parametrize("why,kw", [
     ("authentication", dict(auth="Basic")),
-    ("blob sink", dict(sink_loc="AzureBlobStorageLocation")),
+    ("file server", dict(sink_loc="AzureBlobStorageLocation")),          # a blob location on a file-server linked service
     ("header rule", dict(rules={"Headers.{page}": "RANGE:1::1"})),
     ("no pagination or collection", dict(rules=None, coll=None)),
 ], ids=lambda x: x if isinstance(x, str) else "")

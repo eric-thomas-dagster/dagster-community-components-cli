@@ -18,6 +18,7 @@ Component-backed activities (top level of the pipeline only):
 """
 from __future__ import annotations
 
+import codecs
 import json
 import re
 from dataclasses import dataclass, field
@@ -945,9 +946,11 @@ _SQLFILE_SRC_OK = {"type", "sqlReaderQuery", "query", "queryTimeout", "partition
 
 
 def _sql_file(f: Factory, a: Activity) -> Comp:
-    """Copy, SQL table or query -> one Parquet file in blob or ADLS Gen2 -> SqlToFileAssetComponent. Parquet only: CSV and JSON stay inline because
-    pandas formats a datetime column as a whole (03:04:05.000 when another value has fractional seconds, where the inline copy writes 03:04:05) and the JSON
-    records differ (the inline copy writes decimals as text and datetimes with str()); integers, CRLF and decimals match since 0.10.229. Query parameters, stored procedures, isolation levels, mappings, SAS and service principals stay inline."""
+    """Copy, SQL table or query -> one Parquet or delimited text file in blob or ADLS Gen2 -> SqlToFileAssetComponent. CSV since 0.10.230:
+    `csv_datetime_format: str` writes each datetime as its str() (pandas would pad a column to its finest precision), and with `nullable_integers`,
+    `preserve_decimals`, the dataset's delimiter, quote, header, encoding, row delimiter and null value the bytes are the inline copy's (csv.writer).
+    JSON stays inline: the records differ (the inline copy writes decimals as text and datetimes with str()). Query parameters, stored procedures,
+    isolation levels, mappings, SAS and service principals stay inline."""
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source") or {}, tp.get("sink") or {}
     if not a.inputs or not a.outputs:
@@ -957,8 +960,8 @@ def _sql_file(f: Factory, a: Activity) -> Comp:
         raise NotEligible("an input or output dataset is not in the export")
     if is_dynamic(a.inputs[0].get("parameters")) or is_dynamic(a.outputs[0].get("parameters")) or is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src) or is_dynamic(snk):
         raise NotEligible("query, table or file come from expressions, which a component's configuration cannot take")
-    if dso.type != "Parquet":
-        raise NotEligible(f"sink dataset type {dso.type} is not Parquet")
+    if dso.type not in ("Parquet", "DelimitedText"):
+        raise NotEligible(f"sink dataset type {dso.type} is not Parquet or delimited text")
     extra = sorted(k for k in src if k not in _SQLFILE_SRC_OK)
     if extra or str(src.get("partitionOption", "None")) != "None":
         raise NotEligible(f"source settings {', '.join(extra or ['partitionOption'])} (stored procedure, isolation level, parameters, partitions) are not covered by sql_to_file_asset")
@@ -968,7 +971,29 @@ def _sql_file(f: Factory, a: Activity) -> Comp:
         raise NotEligible("sink settings (rows per file, file name prefix, metadata) are not covered by sql_to_file_asset")
     codec = dso.props.get("compressionCodec")
     codec = str(codec).lower() if codec is not None else None
-    if codec not in _PARQUET_CODEC:
+    csv_attrs: dict = {}
+    if dso.type == "DelimitedText":
+        po = dso.props
+        if codec not in (None, "", "none"):
+            raise NotEligible("a compressed delimited text sink is not covered (the inline copy writes it uncompressed too)")
+        delim, quote, rd = po.get("columnDelimiter", ","), po.get("quoteChar", '"'), po.get("rowDelimiter") or "\r\n"
+        if not isinstance(delim, str) or len(delim) != 1 or not isinstance(quote, str) or len(quote) != 1 or rd not in _ROW_DELIMS:
+            raise NotEligible("the sink's delimiter, quote or row delimiter is not one the component's writer takes")
+        try:
+            enc = codecs.lookup(str(po.get("encodingName") or "UTF-8").strip().lower().replace(" without bom", "")).name
+        except LookupError:
+            raise NotEligible(f"encoding {po.get('encodingName')!r} is not known to Python")
+        csv_attrs = {"sink_format": "csv", "csv_line_terminator": _ROW_DELIMS[rd], "csv_null_value": po.get("nullValue", ""), "csv_datetime_format": "str",
+                     "nullable_integers": True, "preserve_decimals": True}
+        if po.get("firstRowAsHeader") is not True:
+            csv_attrs["csv_header"] = False
+        if delim != ",":
+            csv_attrs["csv_delimiter"] = delim
+        if quote != '"':
+            csv_attrs["csv_quotechar"] = quote
+        if enc != "utf-8":
+            csv_attrs["csv_encoding"] = enc
+    elif codec not in _PARQUET_CODEC:
         raise NotEligible(f"Parquet compression {dso.props.get('compressionCodec')!r} is not covered (snappy, gzip and none are)")
     ls = f.linked_services.get(dsi.linked_service)
     if ls is None or ls.type not in SQL_LS:
@@ -986,14 +1011,86 @@ def _sql_file(f: Factory, a: Activity) -> Comp:
         raise NotEligible("the sink names no file (ADF generates a name)")
     cred, cred_note = _blob_credentials(dls)
     attrs: dict = {"database_url_env_var": "ADF_CONN_" + re.sub(r"\W", "_", ls.name).upper(), "query": q,
-                   "sink_path": "abfs://" + "/".join(x for x in (cont, fold, fname) if x), "sink_format": "parquet", **cred}
-    if _PARQUET_CODEC[codec]:
+                   "sink_path": "abfs://" + "/".join(x for x in (cont, fold, fname) if x), "sink_format": "parquet", **cred, **csv_attrs}
+    if not csv_attrs and _PARQUET_CODEC[codec]:
         attrs["sink_compression"] = _PARQUET_CODEC[codec]
-    notes = ["runs as sql_to_file_asset: the query is read with pandas and written as one Parquet file; column types follow pandas and pyarrow, as on the inline copy",
+    notes = ["runs as sql_to_file_asset: the query is read with pandas and written as one Parquet file; column types follow pandas and pyarrow, as on the inline copy" if not csv_attrs else
+             "runs as sql_to_file_asset: the query is read with pandas and written as one delimited text file; integers, decimals, NULLs and each datetime's str() are written as the inline copy writes them",
              f"credentials: set {cred_note} and the source's ADF_CONN_* URL"]
     if src.get("queryTimeout"):
         notes.append("queryTimeout is not enforced")
     return Comp("sql_file", a.name, [], {"attrs": attrs}, notes, [dsi.linked_service, dls.name])
+
+
+_DYNAMICS_SINKS = {"DynamicsSink", "DynamicsCrmSink", "CommonDataServiceForAppsSink"}
+
+
+def _dynamics(f: Factory, a: Activity) -> Comp:
+    """Copy, SQL rows -> a Dynamics 365 / Dataverse table upserted by its alternate key -> DynamicsCrmRecordUpsertComponent with a
+    DynamicsCrmResourceComponent per linked service (registry 0.10.230: the component converts datetimes, decimals, GUIDs and bytes as the Web API takes
+    them, as adf_copy_to_dynamics does). ADF names the table's logical name and the key's name, so both are looked up in the Dataverse metadata at run
+    time (`entity_logical_name`, `alternate_key_name`). Every row is sent (`page_batches`), a null key or a failed row fails the copy, and null values clear
+    the field unless ignoreNullValues. Query parameters, isolation levels, bypass settings, lookup (@EntityReference) mappings and authentication other
+    than a service principal with a secret stay inline or stubs, as on the inline path."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    src, snk = tp.get("source") or {}, tp.get("sink") or {}
+    if not a.inputs or not a.outputs:
+        raise NotEligible("no input or output dataset")
+    dsi, dso = f.datasets.get(_ref_name(a.inputs[0])), f.datasets.get(_ref_name(a.outputs[0]))
+    if dsi is None or dso is None:
+        raise NotEligible("an input or output dataset is not in the export")
+    if is_dynamic(a.inputs[0].get("parameters")) or is_dynamic(a.outputs[0].get("parameters")) or is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src) or is_dynamic(snk):
+        raise NotEligible("query, table or key come from expressions, which a component's configuration cannot take")
+    extra = sorted(k for k in src if k not in _SQLFILE_SRC_OK)
+    if extra or str(src.get("partitionOption", "None")) != "None":
+        raise NotEligible(f"source settings {', '.join(extra or ['partitionOption'])} (stored procedure, isolation level, parameters, partitions) are not covered")
+    if str(snk.get("writeBehavior", "")).lower() != "upsert" or not isinstance(snk.get("alternateKeyName"), str) or not snk.get("alternateKeyName"):
+        raise NotEligible("only an upsert by a named alternate key is covered")
+    if any(snk.get(k) for k in ("bypassBusinessLogicExecution", "bypassPowerAutomateFlows")):
+        raise NotEligible("bypass settings stay on the inline path (a stub that names them)")
+    if dso.type not in ("DynamicsEntity", "DynamicsCrmEntity", "CommonDataServiceForAppsEntity") or not isinstance(dso.props.get("entityName"), str):
+        raise NotEligible("the sink dataset is not a Dynamics entity with a literal entityName")
+    sls, dls = f.linked_services.get(dsi.linked_service), f.linked_services.get(dso.linked_service)
+    if sls is None or sls.type not in SQL_LS:
+        raise NotEligible(f"linked service {dsi.linked_service!r} is not a SQL linked service in the export")
+    if dls is None or dls.type not in ("Dynamics", "DynamicsCrm", "CommonDataServiceForApps"):
+        raise NotEligible(f"linked service {dso.linked_service!r} is not a Dynamics linked service in the export")
+    lp = dls.props
+    if str(lp.get("deploymentType", "Online")).lower() != "online" or str(lp.get("authenticationType", "")) != "AADServicePrincipal" \
+            or str(lp.get("servicePrincipalCredentialType", "ServicePrincipalKey")) != "ServicePrincipalKey":
+        raise NotEligible("only Dynamics online with a service principal and a client secret is covered")
+    mapping = _column_mapping(tp.get("translator"))
+    if any("@" in v for v in mapping.values()):
+        raise NotEligible("a mapping to a lookup's @EntityReference column is not covered")
+    q = source_query(src)
+    if not q:
+        sch, tab = _ds_table(dsi)
+        if not tab:
+            raise NotEligible("the source dataset names no table and the Copy has no query")
+        q = f"SELECT * FROM {sch + '.' if sch else ''}{tab}"
+    if not isinstance(q, str):
+        raise NotEligible("the query is not literal text")
+    base = "ADF_DYNAMICS_" + re.sub(r"\W", "_", dls.name).upper()
+    uri = lp.get("serviceUri")
+    org = uri if isinstance(uri, str) and uri.startswith("https://") else "{{ env." + base + "_URL or 'SET_" + base + "_URL' }}"
+    rk = "adf_dynamics_" + _slug(dls.name)
+    ignore = snk.get("ignoreNullValues") is True or str(snk.get("ignoreNullValues")).lower() == "true"
+    # the component's dry run writes nothing but still reads the source (0.10.230), so a dry run reads an empty inline source instead: nothing connects
+    attrs: dict = {"source": {"kind": "{{ 'inline' if env.ADF_DRY_RUN == '1' else 'sql' }}", "database_url_env_var": "ADF_CONN_" + re.sub(r"\W", "_", sls.name).upper(), "query": q},
+                   "resource_key": rk, "entity_logical_name": dso.props["entityName"], "alternate_key_name": snk["alternateKeyName"],
+                   "send_nulls": not ignore, "fail_on_row_error": True, "page_batches": True}
+    if mapping:
+        attrs["fields_map"] = mapping
+    resource = {"resource_key": rk, "org_url": org, "tenant_id": "{{ env." + base + "_TENANT_ID or 'SET_" + base + "_TENANT_ID' }}",
+                "client_id_env_var": base + "_CLIENT_ID", "client_secret_env_var": base + "_CLIENT_SECRET"}
+    notes = [f"runs as dynamics_crm_record_upsert through resource {rk} (dynamics_crm_resource): rows are upserted one by one, every row is sent (page_batches); "
+             "the table's entity set and the alternate key's columns are read from the Dataverse metadata at run time (the key name is matched exactly); "
+             + ("null values are left unchanged (ignoreNullValues)" if ignore else "null values clear the field (ignoreNullValues false, the default)")
+             + "; a null key or a failed row fails the copy",
+             f"credentials: set {base}_TENANT_ID, {base}_CLIENT_ID, {base}_CLIENT_SECRET" + ("" if org.startswith("https://") else f", {base}_URL") + " and the source's ADF_CONN_* URL"]
+    if src.get("queryTimeout"):
+        notes.append("queryTimeout is not enforced")
+    return Comp("dynamics", a.name, [], {"attrs": attrs, "resource": resource}, notes, [sls.name, dls.name])
 
 
 _SPROC_NAME = re.compile(r"^(?:\[?(\w+)\]?\.)?\[?(\w+)\]?$")
@@ -1112,11 +1209,11 @@ _REST_RULE = re.compile(r"AbsoluteUrl(\.\{\w+\})?|QueryParameters\.(\{\w+\}|[\w-
 
 
 def _rest(f: Factory, a: Activity) -> Comp:
-    """Copy, REST (anonymous, literal url) -> a JSON file on a file server -> RestApiIngestionComponent (registry 0.10.229: dry_run, request_interval_seconds and
-    ADF's `<target>.{variable}` rule keys). The records (the items at the collection reference, else each page) are written one object per line as the API
-    returned them (`as_received: records`), as the inline copy writes them. Blob, ADLS and S3 sinks stay inline: the component's file sink takes no storage
-    options, so a linked service's own credentials cannot reach it. Authentication, path mappings, a response written as received (no pagination and no
-    collection reference) and header rules stay inline."""
+    """Copy, REST (anonymous, literal url) -> a JSON file on a file server, blob, ADLS Gen2 or S3 -> RestApiIngestionComponent (registry 0.10.229: dry_run,
+    request_interval_seconds and ADF's `<target>.{variable}` rule keys; 0.10.230: the file sink's `azure_*_env_var` / `s3_*_env_var` keys, so the sink
+    linked service's own credentials reach it). The records (the items at the collection reference, else each page) are written one object per line as the
+    API returned them (`as_received: records`), as the inline copy writes them. Only the keys of the path's scheme are emitted (a wrong-scheme key fails the
+    run). Authentication, path mappings, a response written as received (no pagination and no collection reference) and header rules stay inline."""
     from .convert import _dur_seconds
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source") or {}, tp.get("sink") or {}
@@ -1152,8 +1249,16 @@ def _rest(f: Factory, a: Activity) -> Comp:
         raise NotEligible("the sink is not an uncompressed UTF-8 JSON dataset")
     loc = dso.props.get("location") or {}
     lso = f.linked_services.get(dso.linked_service)
-    if loc.get("type") != "FileServerLocation" or lso is None or lso.type != "FileServer":
-        raise NotEligible("only a file-server sink: the component's file sink takes no storage options, so a blob, ADLS or S3 linked service's credentials cannot reach it")
+    cred: dict = {}
+    cred_note = ""
+    if loc.get("type") == "FileServerLocation" and lso is not None and lso.type == "FileServer":
+        path = "/".join(x for x in (str(loc.get("folderPath") or "").rstrip("/\\"), str(loc.get("fileName") or "")) if x)
+    elif loc.get("type") == "FileServerLocation":
+        raise NotEligible("the sink's linked service is not a file server in the export")
+    else:
+        dls, cont, fold, fname, scheme = _blob_location(f, dso, "sink", s3_ok=True)
+        cred, cred_note = _store_credentials(dls, scheme)
+        path = f"{scheme}://" + "/".join(x for x in (cont, fold, fname) if x)
     if not loc.get("fileName"):
         raise NotEligible("the sink names no file (the inline copy generates data_<guid>.json)")
     if any(k not in ("type",) for k in (snk.get("formatSettings") or {})) or any(k not in _COPY_SNK_STORE_OK for k in (snk.get("storeSettings") or {})):
@@ -1161,8 +1266,7 @@ def _rest(f: Factory, a: Activity) -> Comp:
     method = str(src.get("requestMethod", "GET")).upper()
     url = ls.props["url"] + str(dsi.props.get("relativeUrl") or "")
     attrs: dict = {"api_url": url, "method": method,
-                   "sinks": [{"kind": "file", "path": "/".join(x for x in (str(loc.get("folderPath") or "").rstrip("/\\"), loc["fileName"]) if x),
-                              "format": "jsonl", "as_received": "records"}]}
+                   "sinks": [{"kind": "file", "path": path, "format": "jsonl", "as_received": "records", **cred}]}
     hdrs = src.get("additionalHeaders")
     if hdrs:
         if not isinstance(hdrs, dict) or not all(isinstance(v, str) for v in hdrs.values()):
@@ -1183,7 +1287,9 @@ def _rest(f: Factory, a: Activity) -> Comp:
         attrs["timeout"] = int(_dur_seconds(src["httpRequestTimeout"], 100))
     notes = [f"run by the registry component: {method} {url}" + (", following the pagination rules" if rules else "")
              + (f", the items at {coll}" if coll else ", each page") + " written one JSON object per line as received; with ADF_DRY_RUN=1 nothing is sent"]
-    return Comp("rest", a.name, [], {"attrs": attrs}, notes, [dsi.linked_service])
+    if cred_note:
+        notes.append(f"sink credentials: set {cred_note}")
+    return Comp("rest", a.name, [], {"attrs": attrs}, notes, [dsi.linked_service] + ([dso.linked_service] if cred_note else []))
 
 
 def candidate(a: Activity) -> bool:
@@ -1199,12 +1305,14 @@ def candidate(a: Activity) -> bool:
         st, kt = str(s.get("type")), str(k.get("type"))
         if st.endswith("Source") and kt.endswith("Sink") and st[:-6] in _FILE_FAMILY and st[:-6] == kt[:-4]:
             return True                                                            # same-format file copy
-        if st in SQL_SOURCES and kt == "ParquetSink":
+        if st in SQL_SOURCES and kt in ("ParquetSink", "DelimitedTextSink"):
             return True
         if st in ("DelimitedTextSource", "ParquetSource") and kt in ("ParquetSink", "DelimitedTextSink", "JsonSink") and st[:-6] != kt[:-4]:
             return True                                                            # a format conversion
         if st == "RestSource" and kt == "JsonSink":
             return True                                                            # REST to a JSON file (0.10.229)
+        if st in SQL_SOURCES and kt in _DYNAMICS_SINKS:
+            return True                                                            # SQL to Dynamics / Dataverse (0.10.230)
         return (st in SQL_SOURCES or st in ("DelimitedTextSource", "JsonSource", "ExcelSource")) and kt in SQL_SINKS
     return False
 
@@ -1230,10 +1338,12 @@ def component_for(f: Factory, a: Activity, pipe_slug: str, shared: dict) -> Comp
     st, kt = str((a.props.get("source") or {}).get("type")), str((a.props.get("sink") or {}).get("type"))
     if st == "RestSource":
         c = _rest(f, a)
-    elif kt == "ParquetSink" and st in SQL_SOURCES:
+    elif kt in ("ParquetSink", "DelimitedTextSink") and st in SQL_SOURCES:
         c = _sql_file(f, a)
     elif st in ("DelimitedTextSource", "ParquetSource") and kt in ("ParquetSink", "DelimitedTextSink", "JsonSink") and st[:-6] != kt[:-4]:
         c = _csv_to_parquet(f, a)
+    elif kt in _DYNAMICS_SINKS and st in SQL_SOURCES:
+        c = _dynamics(f, a)
     elif kt not in SQL_SINKS:
         c = _file_copy(f, a)
     else:

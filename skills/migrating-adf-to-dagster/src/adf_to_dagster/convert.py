@@ -1702,6 +1702,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     sql_files: list[dict] = []                         # SQL to one Parquet file, as SqlToFileAssetComponent
     deletes: list[dict] = []                           # Delete over blob or ADLS Gen2, as FsspecDeleteAssetComponent
     rest_calls: list[dict] = []                        # REST to a JSON file on a file server, as RestApiIngestionComponent (0.10.229)
+    dyn_upserts: list[dict] = []                       # SQL to Dynamics / Dataverse, as DynamicsCrmRecordUpsertComponent (0.10.230)
+    dyn_resources: dict[str, dict] = {}                # its DynamicsCrmResourceComponent, one per Dynamics linked service
     validations: list[dict] = []                       # Validation over blob or ADLS Gen2, as WaitUntilAssetComponent
     blob_sensors: list[dict] = []                      # BlobEventsTrigger, as ADLSMonitorSensorComponent
     event_sensors: list[dict] = []                     # CustomEventsTrigger, as EventGridSensorComponent
@@ -1862,12 +1864,14 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     if dep_strs:
                         attrs["deps"] = dep_strs
                     adls_copies.append(attrs)
-                elif c.kind in ("delete", "validate", "livy", "rest"):
+                elif c.kind in ("delete", "validate", "livy", "rest", "dynamics"):
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_name": keystr(c.key), "group_name": "adf"})
                     if dep_strs:
                         attrs["deps"] = dep_strs
-                    {"delete": deletes, "validate": validations, "livy": livy_batches, "rest": rest_calls}[c.kind].append(attrs)
+                    {"delete": deletes, "validate": validations, "livy": livy_batches, "rest": rest_calls, "dynamics": dyn_upserts}[c.kind].append(attrs)
+                    if c.kind == "dynamics":
+                        dyn_resources[c.spec["resource"]["resource_key"]] = c.spec["resource"]
                 elif c.kind == "script":
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_key": keystr(c.key), "group_name": "adf"})
@@ -2252,6 +2256,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[_home(attrs['asset_name'], f"adf_spark_{attrs['asset_name']}")] = registry_doc("SparkLivyBatchAssetComponent", attrs)
     for attrs in rest_calls:
         files[_home(attrs['asset_name'], f"adf_rest_{attrs['asset_name']}")] = registry_doc("RestApiIngestionComponent", attrs)
+    for attrs in dyn_upserts:
+        files[_home(attrs['asset_name'], f"adf_dynamics_{attrs['asset_name']}")] = registry_doc("DynamicsCrmRecordUpsertComponent", attrs)
+    for rk, attrs in sorted(dyn_resources.items()):
+        files[f"defs/{rk}_resource/defs.yaml"] = registry_doc("DynamicsCrmResourceComponent", attrs, dry=False)
     for attrs in deletes:
         files[_home(attrs['asset_name'], f"adf_delete_{attrs['asset_name']}")] = registry_doc("FsspecDeleteAssetComponent", attrs)
     for attrs in validations:
@@ -2277,7 +2285,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[_home(attrs['asset_name'], f"adf_flow_{attrs['asset_name']}")] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
     meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "adlscopy_excel": any(a.get("file_format") == "excel" for a in adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
-                    "delete": bool(deletes), "rest": bool(rest_calls), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+                    "delete": bool(deletes), "rest": bool(rest_calls), "dynamics": bool(dyn_upserts), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -2385,6 +2393,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     read_keys = {k for pu in py_units for k in pu["reads"]}
     sources: set[str] = set()
     eager: list[str] = []                              # assets that run when an upstream pipeline's asset updates
+    eager_allow: dict[str, list[str]] = {}             # each one's upstream pipeline assets (the eager rule's allow_selection)
     for pu in py_units:
         added = []
         for k in pu["reads"]:
@@ -2424,9 +2433,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         # a pipeline nothing triggers and nothing calls, that reads what another pipeline writes, runs when that pipeline's asset updates
         ups = [w for w in added if w not in ds_info]
         auto = bool(ups) and not pu["split"] and pu["pipeline"] not in by_pipe and pu["pipeline"] not in called
-        code[:] = [c.replace(f"__ADF_AUTO_{pu['nm']}__", "dg.AutomationCondition.eager()" if auto else "None") for c in code]
+        code[:] = [c.replace(f"__ADF_AUTO_{pu['nm']}__", "None") for c in code]       # the condition comes from the applicator rule (defs/adf_automation)
         if auto:
             eager.append(pu["nm"])
+            eager_allow[pu["nm"]] = list(dict.fromkeys(ups))
         keyparts = {**{w: w.split("/") for w in added if w not in ds_info}, **{k: ds_info[k][0] for k in added if k in ds_info}, **pu["dep_keys"]}
         rendered = ("[" + ", ".join(tw_render.get(k) or f"dg.AssetKey({keyparts.get(k, [k])!r})" for k in final) + "]") if final else ""
         tok = f"__ADF_DEPS_{pu['nm']}__"
@@ -2487,6 +2497,15 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                    "default_status=dg.DefaultSensorStatus.STOPPED, description='Runs a converted pipeline when a pipeline whose output it reads updates. "
                    "Starts stopped, like the schedules, so ADF and Dagster can run side by side.')\n") if eager else ""
     meta["automation"] = eager
+    if eager:
+        # registry 0.10.230: a preset rule takes allow_selection, so eager() reacts to the upstream pipelines only; a bare eager() would wait for every
+        # dependency, and an external dataset (never materialized in Dagster) would hold it forever
+        sel = lambda keys: " or ".join(f'key:"{k}"' for k in keys)          # noqa: E731
+        files["defs/adf_automation/defs.yaml"] = yaml.safe_dump({"type": "dagster_community_components.AutomationConditionApplicatorComponent", "attributes": {"rules": [
+            {"name": f"adf_after_{nm.replace('/', '_')}", "selection": sel([nm]), "preset": "eager", "allow_selection": sel(eager_allow[nm])} for nm in eager]}},
+            sort_keys=False, default_flow_style=False)
+        meta["component_files"] = sorted(files)
+        meta["uses"]["automation"] = True                                  # the project depends on the registry (defs_with_automation_rules)
     meta["datasets"] = {"outputs": terminal, "sources": sorted(sources), "resources": sorted(resources), "notes": ds_notes}
 
     header = textwrap.dedent('''\
@@ -2652,8 +2671,8 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             deps += ', "fsspec", "adlfs"' + (', "s3fs"' if uses.get("delete_s3") else "")
         if uses.get("validate"):
             deps += ', "azure-storage-blob", "azure-identity"'
-        if uses.get("livy") or uses.get("rest"):
-            deps += ', "requests"' + (', "pandas"' if uses.get("rest") else "")
+        if uses.get("livy") or uses.get("rest") or uses.get("dynamics"):
+            deps += ', "requests"' + (', "pandas"' if uses.get("rest") or uses.get("dynamics") else "")
         if uses.get("blobsensor"):
             deps += ', "azure-storage-file-datalake", "azure-identity"'
         if uses.get("eventsensor"):
@@ -2692,7 +2711,17 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
     (root / "defs" / "__init__.py").write_text("", encoding="utf-8")
     (root / "runtime.py").write_text(RUNTIME_SOURCE, encoding="utf-8")
     (root / "dflow.py").write_text(DFLOW_SOURCE, encoding="utf-8")
+    rules = any("AutomationConditionApplicatorComponent" in v for v in result.files.values())
     (root / "definitions.py").write_text(textwrap.dedent('''\
+        from dagster import definitions
+        from dagster_community_components import defs_with_automation_rules
+
+
+        @definitions
+        def defs():
+            # loads defs/ and applies the AutomationConditionApplicatorComponent rules (defs/adf_automation: run after an upstream pipeline)
+            return defs_with_automation_rules(__file__)
+        ''' if rules else '''\
         from pathlib import Path
 
         from dagster import definitions, load_from_defs_folder
