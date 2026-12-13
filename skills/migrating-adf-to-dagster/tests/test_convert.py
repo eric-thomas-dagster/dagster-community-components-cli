@@ -1149,6 +1149,62 @@ def test_activity_types_are_matched_ignoring_case_as_in_the_filter_page_sample(t
     ctx = mod.run_pipelinename(log=lambda m: None)
     assert rt.fx.get(ctx.out("MyFilterActivity"), "value") == [4, 5, 6] and ctx.vars["test"] == "6"         # batchCount 1: the items run in order
 
+
+def _run_generated(tmp_path, activities, *, concurrency=None, variables=None):
+    import types
+    fx = tmp_path / "f"
+    (fx / "pipeline").mkdir(parents=True, exist_ok=True)
+    props = {"activities": activities, "variables": variables or {"log": {"type": "String"}}}
+    if concurrency:
+        props["concurrency"] = concurrency
+    (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": props}))
+    result = convert(load(fx), pkg="p")
+    mod = types.ModuleType("gen")
+    exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
+    return result, mod
+
+
+def _setvar(name, value, deps=(), **extra):
+    return {"name": name, "type": "SetVariable", "dependsOn": [{"activity": d, "dependencyConditions": [c]} for d, c in deps],
+            "typeProperties": {"variableName": "log", "value": value}, **extra}
+
+
+@pytest.mark.parametrize("mark,ran,fails", [
+    (None, "on_ok", False),                  # onInactiveMarkAs defaults to Succeeded
+    ("Succeeded", "on_ok", False),
+    ("Failed", "on_fail", False),            # the Failed dependent handles it and is the only leaf, so the pipeline succeeds (ADF's leaf rule)
+    ("Skipped", "on_skip", False),
+])
+def test_a_deactivated_activity_is_not_run_and_dependents_see_its_on_inactive_mark(tmp_path, mark, ran, fails):
+    """ADF: an activity with "state": "Inactive" is not run; its status is onInactiveMarkAs (default Succeeded), which its dependents evaluate."""
+    off = _setvar("Off", "ran-off", state="Inactive", **({"onInactiveMarkAs": mark} if mark else {}))
+    acts = [off, _setvar(ran, ran, [("Off", {"on_ok": "Succeeded", "on_fail": "Failed", "on_skip": "Skipped"}[ran])])]   # try-catch shape for Failed
+    result, mod = _run_generated(tmp_path, acts)
+    assert "deactivated in ADF" in result.code or any("deactivated in ADF" in n for i in result.items for n in i.notes)
+    ctx = mod.run_p(log=lambda m: None)
+    assert ctx.statuses["Off"] == (mark or "Succeeded") and ctx.vars["log"] == ran
+
+
+def test_a_deactivated_activity_marked_failed_with_no_failure_path_fails_the_pipeline(tmp_path):
+    from adf_to_dagster import runtime as rt
+    _, mod = _run_generated(tmp_path, [_setvar("Off", "x", state="Inactive", onInactiveMarkAs="Failed")])
+    with pytest.raises(rt.AdfFail, match="marked Failed"):
+        mod.run_p(log=lambda m: None)
+
+
+def test_a_deactivated_top_level_delete_is_not_routed_to_a_registry_component(tmp_path):
+    from adf_to_dagster.model import parse_activity
+    from adf_to_dagster.split import candidate
+    a = parse_activity({"name": "Clean", "type": "Delete", "state": "Inactive", "typeProperties": {}})
+    assert a.inactive == "Succeeded" and candidate(a) is False
+
+
+def test_pipeline_concurrency_puts_the_asset_in_a_pool_with_a_note_on_its_limit(tmp_path):
+    result, _ = _run_generated(tmp_path, [_setvar("A", "a")], concurrency=2)
+    assert "pool='adf_p'" in result.code
+    notes = " ".join(n for i in result.items for n in i.notes)
+    assert "dagster instance concurrency set adf_p 2" in notes
+
 def test_a_web_response_must_be_a_json_object(monkeypatch):
     from adf_to_dagster import runtime as rt
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)

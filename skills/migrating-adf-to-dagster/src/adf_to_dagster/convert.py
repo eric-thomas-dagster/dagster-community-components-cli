@@ -374,6 +374,9 @@ class PipeGen:
         for a in self._order(acts):
             fn = self._activity(a)
             pol = {k: a.policy[k] for k in ("retry", "retryIntervalInSeconds") if isinstance(a.policy.get(k), int)}
+            if a.inactive:
+                pol["inactive"] = a.inactive                                  # deactivated in ADF: not run, marked with this status
+                self.notes.append(f"{a.name}: deactivated in ADF (state Inactive), so it is not run and is marked {a.inactive}, as ADF does")
             entries.append(f"        ({a.name!r}, {[(d, c) for d, c in a.depends_on if d in local]!r}, {fn}, {pol!r}),")
         body = "\n".join(entries) if entries else ""
         self.defs.append(f"def {fname}(ctx, item):\n    run_activities(ctx, item, [\n{body}\n    ])\n")
@@ -1698,6 +1701,15 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 asset_args.append(f"partitions_def=PD_{asset}")
                 if window_retry:
                     asset_args.append(f"retry_policy={window_retry}")
+            if isinstance(p.concurrency, int) and p.concurrency >= 1:
+                if nodes is None:
+                    asset_args.append(f"pool={'adf_' + nm!r}")
+                    trig_notes.append(f"concurrency {p.concurrency}: the asset runs in pool adf_{nm}; set its limit to match "
+                                      f"(`dagster instance concurrency set adf_{nm} {p.concurrency}`, or Deployment > Concurrency in Dagster+). "
+                                      "ADF queues the extra runs; Dagster starts them and holds the step until the pool has a free slot")
+                else:
+                    trig_notes.append(f"concurrency {p.concurrency} is not applied: the pipeline was split into several assets; "
+                                      "limit its runs with a run tag concurrency limit if overlapping runs matter")
             if u["deps"]:
                 asset_args.append("deps=[" + ", ".join(f"dg.AssetKey({k!r})" for k in u["deps"]) + "]")
             code.extend(g.defs)

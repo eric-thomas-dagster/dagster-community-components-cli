@@ -654,6 +654,15 @@ def run_activities(ctx: Ctx, item, entries) -> None:
     decide whether the scope failed by ADF's leaf rule (see _scope_failure); the failure raised is that of the activity that decides it."""
     failures: dict[str, BaseException] = {}
     for name, deps, fn, policy in entries:
+        if policy.get("inactive") and _met(ctx.statuses, deps):
+            mark = policy["inactive"]                          # deactivated in ADF: not run; dependents see this status (onInactiveMarkAs)
+            with ctx.lock:
+                ctx.statuses[name] = mark
+                ctx.outputs[name] = Out()
+            ctx.log(f"[{ctx.pipeline}] {name}: inactive, marked {mark}")
+            if mark == "Failed":
+                failures[name] = AdfFail(f"{name}: deactivated and marked Failed (onInactiveMarkAs)")
+            continue
         if not _met(ctx.statuses, deps):
             ctx.statuses[name] = "Skipped"
             ctx.log(f"[{ctx.pipeline}] {name}: Skipped")

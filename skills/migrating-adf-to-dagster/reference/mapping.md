@@ -50,7 +50,7 @@ Omit the three `*_env_var` fields to use managed identity or the Azure CLI. From
 | HDInsightSpark | at the top level of a splittable pipeline, on an existing cluster: a `spark_livy_batch_asset` that submits `rootPath/entryFilePath` (wasbs:// or abfss:// in the Spark job's storage account) to `<clusterUri>/livy` with `arguments`, `className` and `sparkConfig`, basic auth from `ADF_HDI_<LINKED_SERVICE>_USERNAME` / `_PASSWORD` and the `X-Requested-By` header. Files in rootPath's jars/, pyFiles/, files/ and archives/ are not listed; `proxyUser` is `proxy_user`, and the asset's `dry_run` follows ADF_DRY_RUN, so gate 4 runs it (0.10.228). On-demand clusters, expressions and nested activities are stubs | tested with a faked Livy endpoint; never run against HDInsight |
 | anything else | **stub** (`unknown activity type`) | |
 
-Activity `policy.retry` and `retryIntervalInSeconds` are honored (a stub is never retried). `policy.timeout` is not enforced.
+Activity `policy.retry` and `retryIntervalInSeconds` are honored (a stub is never retried). `policy.timeout` is not enforced. An activity deactivated in ADF (`"state": "Inactive"`) is not run: its status is `onInactiveMarkAs` (Succeeded by default, or Failed or Skipped), which its dependents and the leaf rule then use, and it is never routed to a registry component. Activity type names are matched ignoring case, as ADF does. A pipeline's `concurrency` puts its asset in the pool `adf_<pipeline>`; set that pool's limit to the same number (`dagster instance concurrency set adf_<pipeline> N`, or the deployment's concurrency settings in Dagster+). ADF queues the extra runs, while Dagster starts them and holds the step until a slot is free. A split pipeline's concurrency is noted, not applied.
 
 ## Copy
 
