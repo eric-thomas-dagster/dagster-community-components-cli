@@ -113,3 +113,103 @@ def test_literal_dataset_parameters_name_the_table_and_expressions_keep_the_plai
     assert g["sqldb/out1"] == ["l"] and g["sqldb/out2"] == ["l"]
     spec = mod.defs().resolve_asset_graph().get(dg.AssetKey(["sqldb", "generic"]))
     assert "every table" in spec.metadata["adf_note"]
+
+
+def _fake_copies(mod, monkeypatch, rows):
+    for k in list(vars(mod)):
+        if k.startswith("adf_copy_") and k != "adf_copy_checks":
+            monkeypatch.setitem(mod.__dict__, k, lambda ctx, name, *a, **kw: mod.Out({"rowsRead": rows, "rowsCopied": rows, "filesRead": 0, "filesWritten": 0}))
+
+
+def test_the_run_is_recorded_on_the_materialization_and_copies_are_checked(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    _, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")]}, [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "S")])
+    _fake_copies(mod, monkeypatch, 5)
+    r = dg.materialize([mod.load, *mod.ADF_SOURCES], resources=mod.ADF_RESOURCES, selection=[mod.load])
+    assert r.success
+    mats = {"/".join(e.asset_key.path): e.materialization.metadata for e in r.get_asset_materialization_events()}
+    md = mats["load"]
+    assert md["rows_copied"].value == 5 and md["activities_succeeded"].value == 2 and md["activities_failed"].value == 0
+    assert md["activities"].value["CopyOrders"]["status"] == "Succeeded" and "seconds" in md["activities"].value["CopyOrders"]
+    assert mats["sqldb/stageorders"]["dagster/row_count"].value == 5       # the terminal output carries the rows its copy moved
+    (chk,) = r.get_asset_check_evaluations()
+    assert chk.check_name == "copy_copyorders_moved_data" and chk.passed
+
+
+def test_a_copy_that_moves_no_rows_warns(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    _, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")]}, [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "S")])
+    _fake_copies(mod, monkeypatch, 0)
+    r = dg.materialize([mod.load], resources=mod.ADF_RESOURCES)
+    assert r.success                                                        # a warning, not a failed run
+    (chk,) = r.get_asset_check_evaluations()
+    assert not chk.passed and chk.severity == dg.AssetCheckSeverity.WARN
+
+
+def test_a_terminal_sql_table_gets_a_row_count_check_through_its_resource(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    _, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")]}, [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "S")])
+    checks = list(mod.defs().resolve_asset_graph().asset_check_keys)
+    assert dg.AssetCheckKey(dg.AssetKey(["sqldb", "stageorders"]), "has_rows") in checks
+    assert dg.AssetCheckKey(dg.AssetKey(["sqldb", "srcorders"]), "has_rows") not in checks     # sources are not ours to check
+
+
+def test_the_table_check_counts_rows(tmp_path, monkeypatch):
+    import sqlite3
+    from adf_to_dagster.runtime import adf_table_check
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    db = tmp_path / "t.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table t (x int)")
+    url = f"sqlite:///{db.as_posix()}"
+    assert not adf_table_check(url, "main.t", "postgres").passed
+    with sqlite3.connect(db) as c:
+        c.execute("insert into t values (1)")
+    res = adf_table_check(url, "[main].[t]", "postgres")
+    assert res.passed and res.metadata["dagster/row_count"].value == 1
+
+
+def test_a_scheduled_pipeline_gets_a_freshness_policy_from_its_trigger(tmp_path):
+    import datetime
+    trig = tmp_path / "f" / "trigger"
+    trig.mkdir(parents=True)
+    (trig / "Daily.json").write_text(json.dumps({"name": "Daily", "properties": {
+        "type": "ScheduleTrigger", "pipelines": [{"pipelineReference": {"referenceName": "Load", "type": "PipelineReference"}}],
+        "typeProperties": {"recurrence": {"frequency": "Day", "interval": 1, "startTime": "2024-01-01T06:00:00Z", "timeZone": "UTC"}}}}))
+    result, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")], "Adhoc": [_lookup("L", "SrcOrders")]},
+                           [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "S")])
+    assert "__ADF_" not in result.code
+    g = mod.defs().resolve_asset_graph()
+    fp = g.get(dg.AssetKey("load")).freshness_policy
+    assert fp.fail_window.to_timedelta() == datetime.timedelta(days=2) and fp.warn_window.to_timedelta() == datetime.timedelta(hours=36)
+    assert g.get(dg.AssetKey("adhoc")).freshness_policy is None        # no trigger, no expectation
+
+
+def test_an_untriggered_reader_runs_when_its_upstream_pipeline_updates(tmp_path):
+    result, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")],
+                                      "Report": [_lookup("ReadStage", "StageOrders")]},
+                           [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "StageOrders")])
+    d = mod.defs()
+    g = d.resolve_asset_graph()
+    assert g.get(dg.AssetKey("report")).automation_condition is not None     # reads what Load writes, and nothing triggers it
+    assert g.get(dg.AssetKey("load")).automation_condition is None           # reads only an external source
+    (sensor,) = [s for s in d.sensors if s.name == "adf_automation"]
+    assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
+    assert result.meta["automation"] == ["report"]
+
+
+def test_annotations_become_tags_and_the_pipeline_shows_the_stores_it_touches(tmp_path):
+    result, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")], "Bare": [{"name": "W", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 1}}]},
+                           [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "S")])
+    pj = tmp_path / "f" / "pipeline" / "Load.json"
+    d = json.loads(pj.read_text())
+    d["properties"]["annotations"] = ["Finance", "PII data"]
+    pj.write_text(json.dumps(d))
+    result = convert(load(tmp_path / "f"), pkg="p")
+    mod = types.ModuleType("gen")
+    exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
+    g = mod.defs().resolve_asset_graph()
+    load_ = g.get(dg.AssetKey("load"))
+    assert {"adf/finance", "adf/pii_data"} <= set(load_.tags)
+    assert load_.kinds == {"sqlserver", "python"}
+    assert g.get(dg.AssetKey("bare")).kinds == {"python"}

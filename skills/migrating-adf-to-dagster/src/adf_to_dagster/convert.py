@@ -178,6 +178,25 @@ def recurrence_to_cron(rec: dict) -> tuple[str | None, list[str]]:
     return None, [f"frequency {rec.get('frequency')!r} is not supported"]
 
 
+def _freshness(crons: list[str]) -> str:
+    """A freshness policy for a pipeline that runs on these crons: warn when one and a half of its longest gaps between runs have passed with no
+    materialization, fail at two. Empty when there is no cron."""
+    import time
+    gaps = []
+    for cron in crons:
+        try:
+            from dagster._utils.schedules import cron_string_iterator
+            it = cron_string_iterator(time.time(), cron, "UTC")
+            ticks = [next(it) for _ in range(60)]
+        except Exception:                     # noqa: BLE001 - an unusual cron gets no policy rather than a failed conversion
+            continue
+        gaps.append(max((b - a).total_seconds() for a, b in zip(ticks, ticks[1:])))
+    if not gaps:
+        return ""
+    g = int(min(gaps))
+    return f"dg.FreshnessPolicy.time_window(fail_window=timedelta(seconds={2 * g}), warn_window=timedelta(seconds={g * 3 // 2}))"
+
+
 def window_cron(props: dict) -> tuple[str | None, list[str]]:
     """The partition cadence of a tumbling window trigger. Windows are anchored to startTime (the first one is startTime to startTime + interval), so the cron is
     built from its minute and hour, not from midnight. ADF's frequencies here are Minute, Hour and Month; windows that drift against the calendar (every 5 hours,
@@ -1559,12 +1578,14 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         tw = [(t, r) for t, r in by_pipe.get(p.name, []) if t.type == "TumblingWindowTrigger"]
         trigger_expr_params = {}
         window_retry = ""
+        tw_cron = None
         if tw:
             t, ref = tw[0]
             cron, tn = window_cron(t.props)
             if cron:
                 start = str(t.props.get("startTime", "2024-01-01T00:00:00Z")).replace("Z", "")[:16] + ":00"
                 end = str(t.props.get("endTime", "")).replace("Z", "")[:19]
+                tw_cron = cron
                 part_def = f"PD_{asset} = dg.TimeWindowPartitionsDefinition(cron_schedule={cron!r}, start={start!r}, fmt='%Y-%m-%dT%H:%M:%S'" + (f", end={end!r})" if end else ")")
                 trigger_expr_params = ref.get("parameters") or {}
                 for k in ("delay", "maxConcurrency", "dependsOn"):
@@ -1714,6 +1735,9 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             body_params = ", ".join(f"{k!r}: config.{v}" for k, v in mapping.items())
             kinds = "{'python'}"
             asset_args = [f"name={nm!r}", f"group_name={slug(p.folder) if p.folder else 'adf'!r}", f"description={(p.description or '').strip()[:300]!r}", f"kinds={kinds}"]
+            tags = {("adf/" + slug(a))[:63]: "" for a in p.annotations if slug(a)}
+            if tags:
+                asset_args.append(f"tags={tags!r}")                # ADF annotations, filterable in the asset catalog
             if has_part and nodes is None:
                 asset_args.append(f"partitions_def=PD_{asset}")
                 if window_retry:
@@ -1728,7 +1752,13 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     trig_notes.append(f"concurrency {p.concurrency} is not applied: the pipeline was split into several assets; "
                                       "limit its runs with a run tag concurrency limit if overlapping runs matter")
             asset_args.append(f"deps=__ADF_DEPS_{nm}__")
+            asset_args.append(f"freshness_policy=__ADF_FRESH_{asset}__")
+            asset_args.append(f"automation_condition=__ADF_AUTO_{nm}__")
             use = dsets.usage(factory, u["acts"])
+            # kinds: the stores the asset reads and writes (sqlserver, azure, snowflake, ...), then python; Dagster shows at most three
+            store = list(dict.fromkeys(k for r in use.reads + use.writes for k in dsets.kinds(factory, r.dataset)[:1] if k in set(dsets.LS_KIND.values())))
+            ki = next(i for i, a in enumerate(asset_args) if a.startswith("kinds="))
+            asset_args[ki] = f"kinds={set(store[:2] + ['python'])!r}"
             writes: dict[str, list[str]] = {}           # dataset key -> the activities of this asset that write it
             for r in use.writes:
                 k = keystr(r.key)
@@ -1779,12 +1809,21 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             head = (f"    params = {{{body_params}}}\n"
                     f"    trigger = window_trigger({p.name!r}, context) if context.has_partition_key else schedule_trigger({p.name!r}, context)\n"
                     f"{trig_apply}{use_conns}")
+            copy_checks = {}
+            for a in dsets._walk(u["acts"]):
+                if a.type == "Copy" and not a.inactive:
+                    copy_checks.setdefault(f"copy_{slug(a.name)}_moved_data", a.name)
+            if copy_checks:
+                asset_args.append("check_specs=[" + ", ".join(
+                    f"dg.AssetCheckSpec({c!r}, asset={nm!r}, description={('Copy activity ' + a + ': warns when it ran and moved no rows (or no files)')!r})"
+                    for c, a in copy_checks.items()) + "]")
+            ret = f"    return dg.MaterializeResult(metadata=adf_run_metadata(ctx)" + (f", check_results=adf_copy_checks(ctx, {nm!r}, {copy_checks!r})" if copy_checks else "") + ")\n"
             code.append(
                 f"@dg.asset({', '.join(asset_args)})\n"
-                f"def {nm}(context: dg.AssetExecutionContext, config: {cls}) -> None:\n"
+                f"def {nm}(context: dg.AssetExecutionContext, config: {cls}) -> dg.MaterializeResult:\n"
                 f"{head}"
                 f"    ctx = run_{nm}(params, trigger=trigger, log=context.log.info)\n"
-                f"__ADF_OUT_{nm}__")
+                f"__ADF_OUT_{nm}__" + ret)
             py_units.append({"nm": nm, "pipeline": p.name, "deps": [keystr(k) for k in u["deps"]], "dep_keys": {keystr(k): list(k) for k in u["deps"]},
                              "reads": reads, "writes": writes, "split": nodes is not None})
             defs_names.append(nm)
@@ -1854,6 +1893,12 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 sched_for_asset.append({"name": nmx, "cron": cron})
                 meta["triggers"][t.name] = {"cron": cron, "notes": sn, "name": nmx}
                 trig_notes += [f"trigger {t.name}: {x}" for x in sn]
+
+        # freshness: the pipeline's assets are overdue when a run the schedule (or the tumbling window) should have made has not landed
+        fresh = _freshness([x["cron"] for x in sched_for_asset if x.get("cron")] + ([tw_cron] if tw_cron else []))
+        code[c0:] = [c.replace(f"__ADF_FRESH_{asset}__", fresh or "None") for c in code[c0:]]
+        if fresh:
+            meta.setdefault("freshness", {})[p.name] = fresh
 
         # pipeline item
         stubs = len(g.stubs)
@@ -2072,6 +2117,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         edges.setdefault(pu["nm"], set()).update(pu["deps"])
     read_keys = {k for pu in py_units for k in pu["reads"]}
     sources: set[str] = set()
+    eager: list[str] = []                              # assets that run when an upstream pipeline's asset updates
     for pu in py_units:
         added = []
         for k in pu["reads"]:
@@ -2092,6 +2138,12 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 edges[pu["nm"]].add(w)
                 added.append(w)
         final = pu["deps"] + added
+        # a pipeline nothing triggers and nothing calls, that reads what another pipeline writes, runs when that pipeline's asset updates
+        ups = [w for w in added if w not in ds_info]
+        auto = bool(ups) and not pu["split"] and pu["pipeline"] not in by_pipe and pu["pipeline"] not in called
+        code[:] = [c.replace(f"__ADF_AUTO_{pu['nm']}__", "dg.AutomationCondition.eager()" if auto else "None") for c in code]
+        if auto:
+            eager.append(pu["nm"])
         keyparts = {**{w: w.split("/") for w in added if w not in ds_info}, **{k: ds_info[k][0] for k in added if k in ds_info}, **pu["dep_keys"]}
         rendered = ("[" + ", ".join(f"dg.AssetKey({keyparts.get(k, [k])!r})" for k in final) + "]") if final else ""
         tok = f"__ADF_DEPS_{pu['nm']}__"
@@ -2104,10 +2156,13 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 a["deps"] = sorted(final)
     terminal = sorted(k for k in set(ds_writers) | set(ds_comp_writers) if k not in read_keys)
     for pu in py_units:
-        out = "".join(f"    if adf_wrote(ctx, {acts!r}):\n        context.log_event(dg.AssetMaterialization(asset_key=dg.AssetKey({ds_info[k][0]!r})))\n"
+        out = "".join(f"    if adf_wrote(ctx, {acts!r}):\n        context.log_event(dg.AssetMaterialization(asset_key=dg.AssetKey({ds_info[k][0]!r}), "
+                      f"metadata=adf_written_metadata(ctx, {acts!r})))\n"
                       for k, acts in pu["writes"].items() if k in terminal)
         code[:] = [c.replace(f"__ADF_OUT_{pu['nm']}__", out) for c in code]
     src_specs = []
+    table_checks: list[str] = []                       # code of the has_rows checks on terminal SQL tables
+    table_check_names: list[str] = []
     for k in sorted(sources | set(terminal)):
         kp, dname, dyn = ds_info[k]
         md = dsets.metadata(factory, dname)
@@ -2122,34 +2177,57 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         if writers:
             args.append("deps=[" + ", ".join(f"dg.AssetKey({w!r})" for w in writers) + "]")
         src_specs.append(f"    dg.AssetSpec({', '.join(args)}),\n")
+        ds = factory.datasets.get(dname)
+        ls = factory.linked_services.get(ds.linked_service) if ds else None
+        tbl = dsets.metadata(factory, dname).get("table")
+        if writers and not dyn and ls is not None and ls.type in SQL_LS and tbl and "." in tbl:
+            rk = "adf_" + slug(ls.name)
+            resources.setdefault(rk, f"adf_resource(AdfSqlConnection, {ls_env(ls.name)!r})")
+            fn = "check_" + re.sub(r"\W", "_", k)
+            table_checks.append(f"@dg.asset_check(asset=dg.AssetKey({kp!r}), name='has_rows', required_resource_keys={{{rk!r}}}, blocking=False,\n"
+                                f"                description={('Warns when ' + tbl + ' is empty (runs SELECT COUNT(*) through the ' + rk + ' resource)')!r})\n"
+                                f"def {fn}(context):\n    return adf_table_check(context.resources.{rk}.url, {tbl!r}, {(dsets.kinds(factory, dname) or [''])[0]!r})\n")
+            table_check_names.append(fn)
+    auto_sensor = (f"adf_automation = dg.AutomationConditionSensorDefinition('adf_automation', target=dg.AssetSelection.assets({', '.join(map(repr, eager))}), "
+                   "default_status=dg.DefaultSensorStatus.STOPPED, description='Runs a converted pipeline when a pipeline whose output it reads updates. "
+                   "Starts stopped, like the schedules, so ADF and Dagster can run side by side.')\n") if eager else ""
+    meta["automation"] = eager
     meta["datasets"] = {"outputs": terminal, "sources": sorted(sources), "resources": sorted(resources), "notes": ds_notes}
 
     header = textwrap.dedent('''\
         """Generated by adf-to-dagster. One asset per ADF pipeline; see MIGRATION.md for what was translated and what was not."""
+        from datetime import timedelta
+
         import dagster as dg
 
         from ..runtime import (Ctx, Out, adf_caveat, adf_copy_csv_to_sql, adf_copy_files, adf_copy_rest, adf_copy_sql_to_csv, adf_copy_sql_to_json,
                                adf_copy_convert, adf_copy_frames_to_sql, adf_copy_sql_to_parquet, adf_copy_sql_to_sql, adf_copy_to_dynamics, adf_databricks, adf_dataflow, adf_delete, adf_fabric_run, df_param, adf_fail, adf_filter, adf_foreach, adf_function, adf_get_metadata,
                                adf_lookup_file, adf_mail, adf_script, adf_sql, adf_until, adf_validate, adf_wait, adf_web, fx, run_activities, schedule_trigger, window_trigger,
-                               AdfSqlConnection, AdfStorageConnection, adf_resource, adf_wrote, use_connections)
+                               AdfSqlConnection, AdfStorageConnection, adf_copy_checks, adf_resource, adf_run_metadata, adf_table_check, adf_written_metadata,
+                               adf_wrote, use_connections)
 
         ''')
     tail = (("\nADF_SOURCES = [\n" + "".join(src_specs) + "]\n" if src_specs else "")
+            + ("\n\n" + "\n\n".join(table_checks) + "\n" if table_checks else "")
             + ("\nADF_RESOURCES = {\n" + "".join(f"    {k!r}: {v},\n" for k, v in sorted(resources.items())) + "}\n" if resources else "")
+            + ("\n" + auto_sensor if auto_sensor else "")
             + "\n@dg.definitions\ndef defs() -> dg.Definitions:\n    return dg.Definitions(\n"
             f"        assets=[{', '.join(defs_names + (['*ADF_SOURCES'] if src_specs else []))}],\n"
-            + ("        resources=ADF_RESOURCES,\n" if resources else "") +
+            + ("        resources=ADF_RESOURCES,\n" if resources else "")
+            + (f"        asset_checks=[{', '.join(table_check_names)}],\n" if table_check_names else "")
+            + ("        sensors=[adf_automation],\n" if auto_sensor else "") +
             f"        jobs=[{', '.join(job_names)}],\n"
             f"        schedules=[{', '.join(sched_names)}],\n    )\n")
     full = header + "\n".join(code) + "\n" + "".join(sched_code) + tail
-    res = Result(code=full, items=items, meta=meta, files=files, modules=_modules(header, code, sched_code, pipe_chunks, src_specs, resources))
+    res = Result(code=full, items=items, meta=meta, files=files, modules=_modules(header, code, sched_code, pipe_chunks, src_specs, resources, table_checks, table_check_names, auto_sensor))
     res.questions = pipeline_questions(factory, meta)
     from . import cutover
     meta["cutover"] = cutover.build(factory, res)
     return res
 
 
-def _modules(header: str, code: list[str], sched_code: list[str], chunks: list, src_specs: list[str], resources: dict) -> dict[str, str]:
+def _modules(header: str, code: list[str], sched_code: list[str], chunks: list, src_specs: list[str], resources: dict, table_checks: list[str] = (),
+             table_check_names: list[str] = (), auto_sensor: str = "") -> dict[str, str]:
     """The project as one module per pipeline (defs/<pipeline>/pipeline.py: its config, run function, assets, jobs and schedules) plus defs/adf_project.py
     (the source and terminal datasets, and the linked services as resources). `dg`'s defs folder loads every module, so nothing else wires them together.
     A pipeline that runs another (Execute Pipeline) imports its run function when the activity runs, so two pipelines that call each other still load."""
@@ -2171,13 +2249,17 @@ def _modules(header: str, code: list[str], sched_code: list[str], chunks: list, 
         doc = f'"""ADF pipeline {name}, generated by adf-to-dagster. See MIGRATION.md for what was translated and what was not."""'
         out[f"defs/{folder}/__init__.py"] = ""
         out[f"defs/{folder}/pipeline.py"] = doc + imports + proxies + "\n" + body
-    if src_specs or resources:
+    if src_specs or resources or auto_sensor:
         out["defs/adf_project.py"] = (
             '"""What every converted pipeline shares: the datasets at the edges of the asset graph and the linked services as resources."""\n'
-            "import dagster as dg\n\nfrom ..runtime import AdfSqlConnection, AdfStorageConnection, adf_resource\n"
+            "import dagster as dg\n\nfrom ..runtime import AdfSqlConnection, AdfStorageConnection, adf_resource, adf_table_check\n"
             + ("\nADF_SOURCES = [\n" + "".join(src_specs) + "]\n")
             + ("\nADF_RESOURCES = {\n" + "".join(f"    {k!r}: {v},\n" for k, v in sorted(resources.items())) + "}\n")
-            + "\n\n@dg.definitions\ndef defs() -> dg.Definitions:\n    return dg.Definitions(assets=ADF_SOURCES, resources=ADF_RESOURCES)\n")
+            + ("\n\n" + "\n\n".join(table_checks) if table_checks else "")
+            + ("\n\n" + auto_sensor if auto_sensor else "")
+            + "\n\n@dg.definitions\ndef defs() -> dg.Definitions:\n    return dg.Definitions(assets=ADF_SOURCES, resources=ADF_RESOURCES"
+            + (f", asset_checks=[{', '.join(table_check_names)}]" if table_check_names else "")
+            + (", sensors=[adf_automation]" if auto_sensor else "") + ")\n")
     return out
 
 

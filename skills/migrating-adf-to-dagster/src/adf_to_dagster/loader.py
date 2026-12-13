@@ -95,7 +95,8 @@ def _add_pipeline(f: Factory, name: str, props: dict, source: str) -> None:
     folder = (props.get("folder") or {}).get("name", "") if isinstance(props.get("folder"), dict) else ""
     f.pipelines[name] = Pipeline(
         name=name, parameters=params or {}, variables=variables or {}, activities=parse_activities(acts),
-        folder=folder, description=props.get("description", "") or "", concurrency=props.get("concurrency"), notes=notes)
+        folder=folder, description=props.get("description", "") or "", concurrency=props.get("concurrency"), notes=notes,
+        annotations=[str(a) for a in props.get("annotations") or [] if isinstance(a, (str, int, float))] if isinstance(props.get("annotations"), list) else [])
 
 
 def _add_trigger(f: Factory, name: str, props: dict) -> None:

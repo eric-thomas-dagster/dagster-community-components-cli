@@ -513,6 +513,7 @@ class Ctx:
         self.outputs: dict[str, Any] = {}
         self.errors: dict[str, str] = {}
         self.statuses: dict[str, str] = {}
+        self.seconds: dict[str, float] = {}                   # how long each activity ran (its last attempt; in a ForEach, the last iteration)
         self.return_value: dict = {}
         self._globals = globals_ or {}
         self.lock = threading.Lock()
@@ -671,7 +672,12 @@ def run_activities(ctx: Ctx, item, entries) -> None:
         for attempt in range(retries + 1):
             try:
                 ctx.log(f"[{ctx.pipeline}] {name}: start")
-                res = fn(ctx, item)
+                t0 = time.monotonic()
+                try:
+                    res = fn(ctx, item)
+                finally:
+                    with ctx.lock:
+                        ctx.seconds[name] = round(time.monotonic() - t0, 3)
                 with ctx.lock:
                     ctx.outputs[name] = res if res is not None else Out()
                     ctx.statuses[name] = "Succeeded"
@@ -865,6 +871,92 @@ def _conn_url(env: str) -> str | None:
 def use_connections(values: dict) -> None:
     """Called by a generated asset with its resources: env var name -> value (a SQLAlchemy URL, or JSON fsspec storage options)."""
     _CONN_VALUES.update({k: v for k, v in values.items() if v})
+
+
+def _count(o, key):
+    v = o.get(key) if isinstance(o, dict) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _flow_rows(o) -> int | None:
+    m = ((o.get("runStatus") or {}).get("metrics") or {}) if isinstance(o, dict) else {}
+    vals = [x.get("rowsWritten") for x in m.values() if isinstance(x, dict) and isinstance(x.get("rowsWritten"), int)]
+    return sum(vals) if vals else None
+
+
+def adf_run_metadata(ctx: "Ctx") -> dict:
+    """What a pipeline asset's materialization records: the ADF-style run id, how many activities succeeded, failed and were skipped, each activity's status
+    and seconds, the rows Copy activities moved and data flows wrote, and the pipeline's return value."""
+    import dagster as dg
+    if ctx is None:
+        return {}
+    st = dict(ctx.statuses)
+    md: dict = {"adf_run_id": ctx.run_id}
+    for s in ("Succeeded", "Failed", "Skipped"):
+        md[f"activities_{s.lower()}"] = sum(1 for v in st.values() if v == s)
+    md["activities"] = dg.MetadataValue.json({n: {"status": v, **({"seconds": ctx.seconds[n]} if n in ctx.seconds else {})} for n, v in st.items()})
+    copied = [c for c in (_count(o, "rowsCopied") for o in ctx.outputs.values()) if c is not None]
+    if copied:
+        md["rows_copied"] = sum(copied)
+    flows = [c for c in (_flow_rows(o) for o in ctx.outputs.values()) if c is not None]
+    if flows:
+        md["rows_written_by_data_flows"] = sum(flows)
+    if ctx.return_value:
+        md["pipeline_return_value"] = dg.MetadataValue.json(ctx.return_value)
+    return md
+
+
+def adf_written_metadata(ctx: "Ctx", activities: list) -> dict:
+    """The row count of a dataset the run wrote: the rows its Copy activities copied (or its data flow wrote, for a flow with one sink)."""
+    total = None
+    for a in activities:
+        if ctx.statuses.get(a) != "Succeeded":
+            continue
+        o = ctx.outputs.get(a)
+        n = _count(o, "rowsCopied")
+        if n is None:
+            m = ((o.get("runStatus") or {}).get("metrics") or {}) if isinstance(o, dict) else {}
+            n = _flow_rows(o) if len(m) == 1 else None
+        if n is not None:
+            total = (total or 0) + n
+    return {"dagster/row_count": total} if total is not None else {}
+
+
+def adf_copy_checks(ctx: "Ctx", asset_key: str, checks: dict) -> list:
+    """The pipeline asset's check per Copy activity (check name -> activity): a warning when the copy ran and moved no rows (or, for a file copy, no files)."""
+    import dagster as dg
+    out = []
+    for check, act in checks.items():
+        status = ctx.statuses.get(act) if ctx is not None else None
+        o = ctx.outputs.get(act) if ctx is not None else None
+        n = _count(o, "rowsCopied")
+        unit = "rows"
+        if n is None:
+            n, unit = _count(o, "filesWritten"), "files"
+        if status != "Succeeded" or n is None:
+            out.append(dg.AssetCheckResult(asset_key=asset_key, check_name=check, passed=True,
+                                           metadata={"activity": act, "status": status or "not run", "note": "nothing to check: the copy did not run or reported no count"}))
+        else:
+            out.append(dg.AssetCheckResult(asset_key=asset_key, check_name=check, passed=n > 0, severity=dg.AssetCheckSeverity.WARN,
+                                           metadata={"activity": act, unit: n}))
+    return out
+
+
+def adf_table_check(url: str, table: str, kind: str):
+    """A terminal table's check: a warning when it has no rows. In a dry run nothing connects and the check passes."""
+    import dagster as dg
+    if dry_run() or not url:
+        return dg.AssetCheckResult(passed=True, metadata={"table": table, "note": "dry run or no connection: not queried"})
+    from sqlalchemy import create_engine, text
+    q = '"' if kind not in ("sqlserver", "mysql") else ("`" if kind == "mysql" else "")
+    name = ".".join(f"[{p}]" if kind == "sqlserver" else f"{q}{p}{q}" for p in (x.strip('[]"`') for x in table.split(".")))
+    eng = create_engine(url)
+    try:
+        with eng.connect() as c:
+            n = int(c.execute(text(f"SELECT COUNT(*) FROM {name}")).scalar() or 0)
+    finally:
+        eng.dispose()
+    return dg.AssetCheckResult(passed=n > 0, severity=dg.AssetCheckSeverity.WARN, metadata={"table": table, "dagster/row_count": n})
 
 
 def adf_wrote(ctx: "Ctx", activities: list) -> bool:
