@@ -183,3 +183,16 @@ def test_a_scheduled_pipeline_gets_a_freshness_policy_from_its_trigger(tmp_path)
     fp = g.get(dg.AssetKey("load")).freshness_policy
     assert fp.fail_window.to_timedelta() == datetime.timedelta(days=2) and fp.warn_window.to_timedelta() == datetime.timedelta(hours=36)
     assert g.get(dg.AssetKey("adhoc")).freshness_policy is None        # no trigger, no expectation
+
+
+def test_an_untriggered_reader_runs_when_its_upstream_pipeline_updates(tmp_path):
+    result, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")],
+                                      "Report": [_lookup("ReadStage", "StageOrders")]},
+                           [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "StageOrders")])
+    d = mod.defs()
+    g = d.resolve_asset_graph()
+    assert g.get(dg.AssetKey("report")).automation_condition is not None     # reads what Load writes, and nothing triggers it
+    assert g.get(dg.AssetKey("load")).automation_condition is None           # reads only an external source
+    (sensor,) = [s for s in d.sensors if s.name == "adf_automation"]
+    assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
+    assert result.meta["automation"] == ["report"]

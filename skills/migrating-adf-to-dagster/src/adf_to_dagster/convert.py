@@ -1750,6 +1750,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                                       "limit its runs with a run tag concurrency limit if overlapping runs matter")
             asset_args.append(f"deps=__ADF_DEPS_{nm}__")
             asset_args.append(f"freshness_policy=__ADF_FRESH_{asset}__")
+            asset_args.append(f"automation_condition=__ADF_AUTO_{nm}__")
             use = dsets.usage(factory, u["acts"])
             writes: dict[str, list[str]] = {}           # dataset key -> the activities of this asset that write it
             for r in use.writes:
@@ -2109,6 +2110,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         edges.setdefault(pu["nm"], set()).update(pu["deps"])
     read_keys = {k for pu in py_units for k in pu["reads"]}
     sources: set[str] = set()
+    eager: list[str] = []                              # assets that run when an upstream pipeline's asset updates
     for pu in py_units:
         added = []
         for k in pu["reads"]:
@@ -2129,6 +2131,12 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 edges[pu["nm"]].add(w)
                 added.append(w)
         final = pu["deps"] + added
+        # a pipeline nothing triggers and nothing calls, that reads what another pipeline writes, runs when that pipeline's asset updates
+        ups = [w for w in added if w not in ds_info]
+        auto = bool(ups) and not pu["split"] and pu["pipeline"] not in by_pipe and pu["pipeline"] not in called
+        code[:] = [c.replace(f"__ADF_AUTO_{pu['nm']}__", "dg.AutomationCondition.eager()" if auto else "None") for c in code]
+        if auto:
+            eager.append(pu["nm"])
         keyparts = {**{w: w.split("/") for w in added if w not in ds_info}, **{k: ds_info[k][0] for k in added if k in ds_info}, **pu["dep_keys"]}
         rendered = ("[" + ", ".join(f"dg.AssetKey({keyparts.get(k, [k])!r})" for k in final) + "]") if final else ""
         tok = f"__ADF_DEPS_{pu['nm']}__"
@@ -2173,6 +2181,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                                 f"                description={('Warns when ' + tbl + ' is empty (runs SELECT COUNT(*) through the ' + rk + ' resource)')!r})\n"
                                 f"def {fn}(context):\n    return adf_table_check(context.resources.{rk}.url, {tbl!r}, {(dsets.kinds(factory, dname) or [''])[0]!r})\n")
             table_check_names.append(fn)
+    auto_sensor = (f"adf_automation = dg.AutomationConditionSensorDefinition('adf_automation', target=dg.AssetSelection.assets({', '.join(map(repr, eager))}), "
+                   "default_status=dg.DefaultSensorStatus.STOPPED, description='Runs a converted pipeline when a pipeline whose output it reads updates. "
+                   "Starts stopped, like the schedules, so ADF and Dagster can run side by side.')\n") if eager else ""
+    meta["automation"] = eager
     meta["datasets"] = {"outputs": terminal, "sources": sorted(sources), "resources": sorted(resources), "notes": ds_notes}
 
     header = textwrap.dedent('''\
@@ -2191,14 +2203,16 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     tail = (("\nADF_SOURCES = [\n" + "".join(src_specs) + "]\n" if src_specs else "")
             + ("\n\n" + "\n\n".join(table_checks) + "\n" if table_checks else "")
             + ("\nADF_RESOURCES = {\n" + "".join(f"    {k!r}: {v},\n" for k, v in sorted(resources.items())) + "}\n" if resources else "")
+            + ("\n" + auto_sensor if auto_sensor else "")
             + "\n@dg.definitions\ndef defs() -> dg.Definitions:\n    return dg.Definitions(\n"
             f"        assets=[{', '.join(defs_names + (['*ADF_SOURCES'] if src_specs else []))}],\n"
             + ("        resources=ADF_RESOURCES,\n" if resources else "")
-            + (f"        asset_checks=[{', '.join(table_check_names)}],\n" if table_check_names else "") +
+            + (f"        asset_checks=[{', '.join(table_check_names)}],\n" if table_check_names else "")
+            + ("        sensors=[adf_automation],\n" if auto_sensor else "") +
             f"        jobs=[{', '.join(job_names)}],\n"
             f"        schedules=[{', '.join(sched_names)}],\n    )\n")
     full = header + "\n".join(code) + "\n" + "".join(sched_code) + tail
-    res = Result(code=full, items=items, meta=meta, files=files, modules=_modules(header, code, sched_code, pipe_chunks, src_specs, resources, table_checks, table_check_names))
+    res = Result(code=full, items=items, meta=meta, files=files, modules=_modules(header, code, sched_code, pipe_chunks, src_specs, resources, table_checks, table_check_names, auto_sensor))
     res.questions = pipeline_questions(factory, meta)
     from . import cutover
     meta["cutover"] = cutover.build(factory, res)
@@ -2206,7 +2220,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
 
 
 def _modules(header: str, code: list[str], sched_code: list[str], chunks: list, src_specs: list[str], resources: dict, table_checks: list[str] = (),
-             table_check_names: list[str] = ()) -> dict[str, str]:
+             table_check_names: list[str] = (), auto_sensor: str = "") -> dict[str, str]:
     """The project as one module per pipeline (defs/<pipeline>/pipeline.py: its config, run function, assets, jobs and schedules) plus defs/adf_project.py
     (the source and terminal datasets, and the linked services as resources). `dg`'s defs folder loads every module, so nothing else wires them together.
     A pipeline that runs another (Execute Pipeline) imports its run function when the activity runs, so two pipelines that call each other still load."""
@@ -2228,15 +2242,17 @@ def _modules(header: str, code: list[str], sched_code: list[str], chunks: list, 
         doc = f'"""ADF pipeline {name}, generated by adf-to-dagster. See MIGRATION.md for what was translated and what was not."""'
         out[f"defs/{folder}/__init__.py"] = ""
         out[f"defs/{folder}/pipeline.py"] = doc + imports + proxies + "\n" + body
-    if src_specs or resources:
+    if src_specs or resources or auto_sensor:
         out["defs/adf_project.py"] = (
             '"""What every converted pipeline shares: the datasets at the edges of the asset graph and the linked services as resources."""\n'
             "import dagster as dg\n\nfrom ..runtime import AdfSqlConnection, AdfStorageConnection, adf_resource, adf_table_check\n"
             + ("\nADF_SOURCES = [\n" + "".join(src_specs) + "]\n")
             + ("\nADF_RESOURCES = {\n" + "".join(f"    {k!r}: {v},\n" for k, v in sorted(resources.items())) + "}\n")
             + ("\n\n" + "\n\n".join(table_checks) if table_checks else "")
+            + ("\n\n" + auto_sensor if auto_sensor else "")
             + "\n\n@dg.definitions\ndef defs() -> dg.Definitions:\n    return dg.Definitions(assets=ADF_SOURCES, resources=ADF_RESOURCES"
-            + (f", asset_checks=[{', '.join(table_check_names)}]" if table_check_names else "") + ")\n")
+            + (f", asset_checks=[{', '.join(table_check_names)}]" if table_check_names else "")
+            + (", sensors=[adf_automation]" if auto_sensor else "") + ")\n")
     return out
 
 
