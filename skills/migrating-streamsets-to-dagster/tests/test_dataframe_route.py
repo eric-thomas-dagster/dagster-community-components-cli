@@ -106,7 +106,8 @@ def test_jdbc_producer_becomes_dataframe_to_table_with_match_table_columns_and_r
 
 
 def test_jdbc_producer_with_an_expression_table_or_cdc_stays_a_record_graph(build):
-    for conf in ({"tableNameTemplate": "${record:attribute('t')}"}, {"changeLogFormat": "MYSQL_BINLOG"}, {"defaultOperation": "UPDATE"}):
+    # (an UPDATE / DELETE / UPSERT default operation into a literal table runs as dataframe_to_table operation since 0.10.227: tests/test_registry_0_10_227_routes.py)
+    for conf in ({"tableNameTemplate": "${record:attribute('t')}"}, {"changeLogFormat": "MYSQL_BINLOG"}, {"defaultOperation": "MERGE"}):
         est = _jdbc_est(**conf)
         out = build(est, f"ss_frame_jdbcx{abs(hash(str(conf))) % 1000}", dataframe_route=True)
         assert not list((out / "src").rglob("defs.yaml"))

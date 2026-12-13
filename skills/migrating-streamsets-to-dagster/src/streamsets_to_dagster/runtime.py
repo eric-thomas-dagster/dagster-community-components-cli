@@ -734,16 +734,17 @@ def sa_url(inst: str, jdbc_url: str, user: str = "", password: str = "") -> str:
     return f"{_JDBC[m.group(1)]}://{auth}{m.group(2)}"
 
 
-def sql_resource(url: str):
-    """The registry's SQLUrlResource (resources/sql_url_resource) for a SQLAlchemy URL: every JDBC, Delta Lake and Snowflake stage connects through it."""
+def sql_resource(url: str, no_parameters: bool = False):
+    """The registry's SQLUrlResource (resources/sql_url_resource) for a SQLAlchemy URL: every JDBC, Delta Lake and Snowflake stage connects through it.
+    no_parameters (dagster-community-components 0.10.227, templates PR #144): `execute()` sends a statement with no parameters to the driver as written, so a
+    literal `%` (LIKE 'a%') is not read as a placeholder by a pyformat driver (pymysql, psycopg2), as StreamSets sends the SQL."""
     from dagster_community_components.resources.sql_url_resource.component import SQLUrlResource
-    return SQLUrlResource(connection_url=url)
+    return SQLUrlResource(connection_url=url, no_parameters=no_parameters)
 
 
 def _engine(url: str):
-    """An engine from the registry resource (`get_engine()`). Statements still go through `sqlalchemy.text`, not `SQLUrlResource.execute()`: with no parameters
-    that sends the SQL through `exec_driver_sql` with an empty parameter set, and a pyformat driver (pymysql, psycopg2) then reads a literal `%` in the query
-    as a placeholder, where StreamSets sends the SQL as written."""
+    """An engine from the registry resource (`get_engine()`), for the stages that build statements with SQLAlchemy Core (JDBC Producer, Multitable, Delta Lake).
+    Statements written in the pipeline (JDBC Query executor, JDBC Lookup) go through `sql_resource(url, no_parameters=True).execute()` instead."""
     return sql_resource(url).get_engine()
 
 
@@ -771,8 +772,9 @@ def jdbc_target(run: Run, inst: str, url_fn, table_fn, op: str, *, inputs, on_er
 
 
 def jdbc_query_executor(run: Run, inst: str, url_fn, queries, *, inputs, on_error="TO_ERROR", pre=(), req=()):
-    """JDBC Query executor: runs each query (an EL string evaluated per record) once per record."""
-    import sqlalchemy as sa
+    """JDBC Query executor: runs each query (an EL string evaluated per record) once per record, through the registry resource's `execute()` with
+    no_parameters (the SQL reaches the driver as written, committed per statement)."""
+    res: list = []
 
     def go(recs):
         for r in recs:
@@ -781,8 +783,9 @@ def jdbc_query_executor(run: Run, inst: str, url_fn, queries, *, inputs, on_erro
                 if run.dry:
                     run.log(f"[dry run] {inst}: would run: {sql}")
                     continue
-                with _engine(url_fn()).begin() as conn:
-                    conn.execute(sa.text(sql))
+                if not res:
+                    res.append(sql_resource(url_fn(), no_parameters=True))
+                res[0].execute(sql)
         return {}
     run.add(Stage(inst, go, inputs=inputs, on_error=on_error, pre=pre, req=req))
 
@@ -831,8 +834,6 @@ def s3_client(inst: str, key: str = "", secret: str = "", region: str = "", endp
     if endpoint:
         kw["endpoint_url"] = endpoint
     if endpoint or path_style:
-        if "addressing_style" not in S3ResourceComponent.model_fields:
-            raise SdcCaveat(f"SDC-CAVEAT: {inst}: path-style S3 addressing needs dagster-community-components>=0.10.227 (aws_s3_resource addressing_style)")
         kw["addressing_style"] = "path"
     res = S3ResourceComponent(**kw).build_defs(None).resources["s3"]
     import dagster as dg
@@ -1655,12 +1656,14 @@ def kafka_origin(run: Run, inst: str, brokers: str, group: str, topics: list[str
     run.add(Stage(inst, gen=gen, outputs=outputs, events=events))
 
 
-def frame_sink(run: Run, inst: str, *, inputs, on_error="TO_ERROR", pre=(), req=()):
-    """Stands in for a destination that a registry component now runs: the records that reach it become the asset's DataFrame (`frame(run)`)."""
+def frame_sink(run: Run, inst: str, *, inputs, cols=None, on_error="TO_ERROR", pre=(), req=()):
+    """Stands in for a destination that a registry component now runs: the records that reach it become the asset's DataFrame (`frame(run)`).
+    cols: {column: fn(record)} added to each row, for what the component reads per row but the record keeps outside its fields: the sdc.operation.type header
+    (CDC sinks' operation_column) or an evaluated index template (elasticsearch_asset's index_column)."""
     rows: list = run.__dict__.setdefault("frame_rows", [])
 
     def go(recs):
-        rows.extend(r.value for r in recs)
+        rows.extend({**r.value, **{k: fn(r) for k, fn in (cols or {}).items()}} for r in recs)
         return {}
     run.add(Stage(inst, go, inputs=inputs, on_error=on_error, pre=pre, req=req))
 
@@ -2045,18 +2048,16 @@ def log_parser(run: Run, inst: str, src: str, dst: str, log_mode: str, *, inputs
 def jdbc_lookup(run: Run, inst: str, url_fn, query_fn, mappings, multiple: str, missing: str, *, inputs, outputs, on_error="TO_ERROR", pre=(), req=()):
     """JDBC Lookup: runs `query_fn(record)` (EL substituted into the SQL text, as StreamSets does) and writes columns to fields. mappings = [(column, field)];
     none means every column to a field of the same name. multiple: FIRST_ONLY | SPLIT_INTO_MULTIPLE_RECORDS | ALL_AS_LIST. missing: PASS_RECORD_ON | SEND_TO_ERROR."""
-    import sqlalchemy as sa
     holder: dict = {}
-    eng: list = []
+    res: list = []
 
     def lookup(r: Record):
         if run.dry:
             run.log(f"[dry run] {inst}: would run the lookup query")
             return [r]
-        if not eng:
-            eng.append(_engine(url_fn()))
-        with eng[0].connect() as conn:
-            rows = [dict(x) for x in conn.execute(sa.text(query_fn(r))).mappings().all()]
+        if not res:
+            res.append(sql_resource(url_fn(), no_parameters=True))
+        rows = [dict(x) for x in (res[0].execute(query_fn(r)) or [])]          # the SQL as written (no_parameters), as StreamSets sends it
         if not rows:
             if missing == "SEND_TO_ERROR":
                 raise LookupError("no rows returned by the lookup query")
@@ -2268,22 +2269,30 @@ def spooldir_origin(run: Run, inst: str, directory: str, pattern: str, fmt: str,
     run.add(Stage(inst, gen=gen, outputs=outputs, events=events))
 
 
-def salesforce_origin(run: Run, inst: str, creds_fn, soql_fn, offset_col: str, initial_offset: str, batch: int, *, outputs, events=()):
-    """Salesforce origin (REST query). `${OFFSET}` in the query is replaced by the stored offset; the query repeats until it returns no rows,
-    and the last `offset_col` value is stored for the next run. Records carry `salesforce.sobjectType`."""
+def salesforce_client(user: str, password: str, token: str = "", domain: str = "login", api_version: str = "58.0"):
+    """The registry's SalesforceResource with auth_mode soap (dagster-community-components 0.10.227, templates PR #141): SOAP login() with username, password and
+    security token, as Data Collector logs in, so no Connected App is needed; the session id is the REST Bearer token."""
+    from dagster_community_components.resources.salesforce_resource.component import SalesforceResource
+    return SalesforceResource(username=user, password=password, security_token=token or "", domain=domain or "login", api_version=api_version or "58.0", auth_mode="soap")
+
+
+def salesforce_origin(run: Run, inst: str, creds_fn, soql_fn, offset_col: str, initial_offset: str, batch: int, *, outputs, events=(), api_version: str = "58.0",
+                      query_all: bool = False):
+    """Salesforce origin (REST query through the registry's salesforce_resource, SOAP login). `${OFFSET}` in the query is replaced by the stored offset; the
+    query repeats until it returns no rows, and the last `offset_col` value is stored for the next run. Records carry `salesforce.sobjectType`.
+    query_all reads deleted and archived records too (/queryAll)."""
     def gen():
         if run.dry:
             run.log(f"[dry run] {inst}: would run the SOQL query")
             return
-        import simple_salesforce as ss
         user, pw, token, domain = creds_fn()
-        sf = ss.Salesforce(username=user, password=pw, security_token=token, domain=domain)
+        sf = salesforce_client(user, pw, token, domain, api_version)
         soql = soql_fn()
         offset = run.offsets_in.get(inst, initial_offset)
         while True:
             q = soql.replace("${OFFSET}", str(offset))
             buf, last = [], None
-            for row in sf.query_all_iter(q):
+            for row in sf.soql(q, include_deleted=query_all):
                 attrs = {"salesforce.sobjectType": (row.get("attributes") or {}).get("type", "")}
                 value = {k: v for k, v in row.items() if k != "attributes"}
                 buf.append(Record(value, attrs))

@@ -1,9 +1,8 @@
 """Routes opened by templates PR #135 (dagster-community-components 0.10.227): the Delta Lake destination on dataframe_to_databricks, the MongoDB origin on
 mongodb_reader (offset_type), and the S3 origin's client from aws_s3_resource (addressing_style). Generated projects using them pin >=0.10.227.
 
-Conversion tests always run. Tests that load and run a generated project skip when the installed registry lacks the change (see registry_features), so
-they run locally against the registry's main and in CI once 0.10.227 is released. External services are faked: databricks.sql (a recording connection
-that answers information_schema), MongoDB (mongomock) and S3 (fake_s3, behind boto3's Session)."""
+0.10.227 is released and pinned in the dev extra, so nothing here skips any more (the old registry_features guards are gone). External services are faked:
+databricks.sql (a recording connection that answers information_schema), MongoDB (mongomock) and S3 (fake_s3, behind boto3's Session)."""
 import datetime as dt
 import importlib
 import json
@@ -15,7 +14,6 @@ import dagster as dg
 import pytest
 import yaml
 
-import registry_features
 from fake_s3 import FakeS3
 from streamsets_to_dagster import convert as cv
 from streamsets_to_dagster.loader import parse_pipeline
@@ -92,7 +90,7 @@ def test_catalog_and_schema_come_from_the_table_name():
 
 
 @pytest.mark.parametrize("over, why", [
-    ({"config.data.cdcData": True, "config.data.tableKeyBeans": [{"table": "sales.orders", "keyColumns": ["id"]}]}, "delete_column"),
+    ({"config.data.cdcData": True, "config.data.tableKeyBeans": [{"table": "sales.other", "keyColumns": ["id"]}]}, "key columns"),          # CDC with keys: routed (0.10.227)
     ({"config.destinationConfig.table": "sales.${record:attribute('t')}"}, "expression"),
     ({"config.data.dataDriftEnabled": False}, "merge_schema: false"),
     ({"config.destinationConfig.table": "hive_metastore.db.t"}, "hive_metastore"),
@@ -174,11 +172,6 @@ def _run_dbx(project, monkeypatch, pkg, dbx):
     return dbx
 
 
-needs_dbx = pytest.mark.skipif(not registry_features.databricks_insert_by_name(),
-                               reason="the installed dataframe_to_databricks inserts by position and does not create a table on append (needs 0.10.227, templates PR #135)")
-
-
-@needs_dbx
 def test_dataframe_to_databricks_creates_a_missing_table_from_typed_columns(project, monkeypatch):
     dbx = _run_dbx(project, monkeypatch, "ss_p135_dbx_new", _Dbx())
     assert dbx.connects == [{"server_hostname": "adb-123.azuredatabricks.net", "http_path": "/sql/1.0/warehouses/abc123", "access_token": "test-token"}]
@@ -187,7 +180,6 @@ def test_dataframe_to_databricks_creates_a_missing_table_from_typed_columns(proj
     assert dbx.rows["main.sales.orders"] == [{"id": 1, "name": "a", "amount": 2.5}, {"id": 2, "name": "b", "amount": 4.0}]
 
 
-@needs_dbx
 def test_dataframe_to_databricks_adds_a_drifted_column_and_inserts_by_name(project, monkeypatch):
     dbx = _run_dbx(project, monkeypatch, "ss_p135_dbx_old", _Dbx({"main.sales.orders": ["name", "id"]}))       # an existing table, other column order, no amount
     assert "ALTER TABLE main.sales.orders ADD COLUMNS (`amount` DOUBLE)" in dbx.statements
@@ -218,8 +210,8 @@ def test_mongodb_origin_is_routed_to_the_reader_with_its_offset_type(tmp_path):
     s, cls, attrs, notes = cv._split_origin(p, p.topo())
     assert cls == "MongodbReaderComponent"
     assert attrs == {"connection_string_env_var": "SDC_SECRET_MONGODB_01_CONNECTION_STRING", "database": "shop", "collection": "orders", "offset_field": "_id",
-                     "offset_type": "objectid", "initial_offset": "5e0be1000000000000000000", "page_size": 2}
-    assert attrs["initial_offset"] == str(_oid(dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)))      # the ObjectId StreamSets builds from the date
+                     "offset_type": "objectid", "initial_offset": "2020-01-01T00:00:00Z", "page_size": 2}
+    assert any(str(_oid(dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc))) in n for n in notes)       # the ObjectId StreamSets builds from the date, named in the caveat
     p = _mongo(tmp_path, "DATE", "ts").pipelines["Mongo Reader"]
     assert cv._split_origin(p, p.topo())[2]["initial_offset"] == "2020-01-01T00:00:00Z"
     p = _mongo(tmp_path, "STRING", "code", "B").pipelines["Mongo Reader"]
@@ -232,9 +224,6 @@ def test_mongodb_shapes_the_reader_cannot_take_stay_on_the_record_graph(tmp_path
     p = _mongo(tmp_path).pipelines["Mongo Reader"]
     p.stages[0].conf[key] = value
     assert cv._split_origin(p, p.topo()) is None
-
-
-needs_mongo = pytest.mark.skipif(not registry_features.mongo_offset_type(), reason="the installed mongodb_reader has no offset_type (needs 0.10.227, templates PR #135)")
 
 
 def _run_mongo(project, monkeypatch, tmp_path, pkg, otype, field, init, docs):
@@ -261,7 +250,6 @@ def _run_mongo(project, monkeypatch, tmp_path, pkg, otype, field, init, docs):
     return run, inst
 
 
-@needs_mongo
 def test_mongodb_reader_reads_after_the_objectid_built_from_the_initial_date(project, monkeypatch, tmp_path):
     utc = dt.timezone.utc
     ref = _oid(dt.datetime(2019, 6, 1, tzinfo=utc))
@@ -276,32 +264,25 @@ def test_mongodb_reader_reads_after_the_objectid_built_from_the_initial_date(pro
     assert run() == []                                                            # the second run starts after the stored offset
 
 
-@pytest.mark.parametrize("text, survives", [("1", True), ("2.5", True), ("now-1d/d", True), ("2020-01-01T00:00:00Z", True), ("5e0be1000000000000000000", True),
-                                             ("5e0123450000000000000000", False), ("1e3", False), ("1_000", False), ("True", False), ("'a'", False)])
-def test_which_offsets_reach_the_reader_as_written(text, survives):
-    assert cv._survives_templating(text) is survives          # Dagster's NativeTemplate literal_evals attributes: 5e0123450000000000000000 would be inf
-    assert cv._offset_text(text) == (text if survives else " " + text)
-
-
-@needs_mongo
-def test_an_objectid_hex_that_looks_like_a_float_keeps_a_leading_space_and_still_works(project, monkeypatch, tmp_path):
+def test_an_objectid_start_whose_hex_looks_like_a_float_now_works_as_an_iso_date(project, monkeypatch, tmp_path):
     utc = dt.timezone.utc
     start = dt.datetime(2019, 12, 23, 20, 27, 49, tzinfo=utc)                    # ObjectId 5e0123450000000000000000: a float literal to Python (inf)
     assert str(_oid(start)) == "5e0123450000000000000000"
     p = _mongo(tmp_path, init="2019-12-23 20:27:49").pipelines["Mongo Reader"]
-    assert cv._split_origin(p, p.topo())[2]["initial_offset"] == " 5e0123450000000000000000"
+    assert cv._split_origin(p, p.topo())[2]["initial_offset"] == "2019-12-23T20:27:49Z"          # no leading-space workaround (templates PRs #141, #148)
     docs = [{"_id": _oid(dt.datetime(2019, 12, 1, tzinfo=utc)), "n": 0}, {"_id": _oid(dt.datetime(2019, 12, 24, tzinfo=utc)), "n": 1}]
     run, _ = _run_mongo(project, monkeypatch, tmp_path, "ss_p135_mhex", "OBJECTID", "_id", "2019-12-23 20:27:49", docs)
     assert [r["n"] for r in run()] == [1]
 
 
-def test_a_string_offset_dagster_would_rewrite_stays_on_the_record_graph(tmp_path):
+def test_a_string_offset_python_would_read_as_a_number_is_routed_and_reaches_the_reader_as_written(project, monkeypatch, tmp_path):
     p = _mongo(tmp_path, "STRING", "code", "1e3").pipelines["Mongo Reader"]
-    assert cv._split_origin(p, p.topo()) is None
-    assert "templating" in cv._mongo_blocker(p.stages[0])
+    assert cv._split_origin(p, p.topo())[2]["initial_offset"] == "1e3"                      # stayed on the record graph before templates PR #148
+    docs = [{"code": c, "n": i} for i, c in enumerate(["1e2", "1e3", "1e4", "2"])]
+    run, _ = _run_mongo(project, monkeypatch, tmp_path, "ss_p135_mstr", "STRING", "code", "1e3", docs)
+    assert [r["n"] for r in run()] == [2, 3]                                                 # "1e4" and "2" sort after "1e3" as strings, not as 1000.0
 
 
-@needs_mongo
 def test_mongodb_reader_with_a_date_offset(project, monkeypatch, tmp_path):
     docs = [{"ts": dt.datetime(2019, 12, 31), "n": 0}, {"ts": dt.datetime(2020, 1, 2, 5), "n": 1}, {"ts": dt.datetime(2020, 1, 3), "n": 2}]
     run, inst = _run_mongo(project, monkeypatch, tmp_path, "ss_p135_mdate", "DATE", "ts", "2020-01-01 00:00:00", docs)
@@ -335,19 +316,11 @@ def test_s3_origin_lists_and_reads_through_the_registry_resource(monkeypatch):
     assert s3.sessions[0]["endpoint_url"] is None
 
 
-@pytest.mark.skipif(not registry_features.s3_addressing_style(), reason="the installed aws_s3_resource has no addressing_style (needs 0.10.227, templates PR #135)")
 def test_s3_origin_with_a_custom_endpoint_uses_path_style_addressing(monkeypatch):
     import streamsets_to_dagster.runtime as rt
     s3, got, _ = _s3_run(rt, monkeypatch, endpoint_fn=lambda: "http://minio:9000", path_style=True)
     assert [r.value for r in got] == [{"x": "1", "y": "2"}]
     assert s3.sessions[0]["endpoint_url"] == "http://minio:9000" and s3.addressing_style(0) == "path"
-
-
-@pytest.mark.skipif(registry_features.s3_addressing_style(), reason="only meaningful on a registry without addressing_style")
-def test_s3_origin_with_path_style_on_an_older_registry_fails_loudly(monkeypatch):
-    import streamsets_to_dagster.runtime as rt
-    with pytest.raises(Exception, match="0.10.227"):
-        _s3_run(rt, monkeypatch, path_style=True)
 
 
 def test_s3_project_depends_on_dagster_aws_and_the_next_registry(project, fix):
