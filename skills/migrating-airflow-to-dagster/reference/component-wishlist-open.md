@@ -33,6 +33,15 @@ The converter keeps the shell `soda scan` for row 2 (`attributes:` severity). Fo
 | 10 | Spark, Hive | `spark_submit_resource` only: no `spark_submit` asset; no Hive asset | `clickstream_hourly.sessionize`, the Hive partition task |
 | 11 | `trigger_job_asset` | `partition_key` is static: no key computed at run time for the triggered job | a `TriggerDagRunOperator` whose target is ds-partitioned (the converter then keeps the target unpartitioned) |
 
+**Rows 5 to 11 are done on main, unreleased (templates PRs #150 and #151, merged after 0.10.226; read from the PR descriptions, not run here). The converter does not emit any of this until a release carries it.**
+- **#151, templating (rows 5, 6, 7, 11).** Opt-in `template_vars: true` on `sql_asset`, `shell_command_asset`, `task_chain_asset`, `email_send_asset` and `trigger_job_asset`.
+  - Syntax is single-brace `{name}`, and only known names are replaced: `{ds}` `{ds_nodash}` `{ts}` `{ts_nodash}` `{data_interval_start}` `{data_interval_end}` `{prev_ds}` `{next_ds}` (and their `_nodash` forms, calendar days) and `{run_id}`, plus the existing `{partition_key}` `{partition_date}` `{partition_start}` `{partition_end}` `{partition_<dim>}`.
+  - The converter must rewrite Airflow's `{{ ds }}` to `{ds}`, never pass it through: Dagster renders `{{ }}` when it loads the YAML, so an untouched Airflow template silently becomes `''`.
+  - `sql_asset` also gains `autocommit` and partition fields (`partition_type` and the rest). With `named_parameters: true` every known name is a bind parameter (`:ds`). Bind values; use `{name}` only for identifiers such as a table suffix.
+  - `trigger_job_asset` takes `partition_key: "{prev_ds}"` and the like. There is no arbitrary lag yet.
+  - Caveat to write in the report: an unpartitioned run takes `ds` from the schedule tick, not from Airflow's previous data interval. Partitioned assets avoid this.
+- **#150, new assets (rows 8, 10, and 9 pending a decision).** `dbt_command_asset` (one dbt command), `spark_submit_asset` and `hive_query_asset`. `dataproc_resource` accepts `spark_sql`. `dataproc_job_asset` also exists, but it revisits the earlier decision to give Dataproc a resource only, and the user hasn't decided whether to keep it. Don't adopt it until they have; row 9 stays open on that decision.
+
 Converter follow-up, not a registry gap: plain SQL with no template (`sql_asset` could run it) is still a step on `sql_url_resource`.
 
 ## Closed in 0.10.217, verified (released wheel, converter tests with the real component loader) and ADOPTED
