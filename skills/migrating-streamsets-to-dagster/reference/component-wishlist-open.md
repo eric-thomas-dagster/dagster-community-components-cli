@@ -1,12 +1,16 @@
 # Open asks for the components repo (gaps only)
 
-Re-checked against `dagster-community-components` **0.10.229** for the open items and the adoption sections; the older sections below were checked against **0.10.216** (released wheel, `~/airflow-eval-scratch/venvs/reg216`; the field diff 0.10.210 to 0.10.216 shows no change to any class the converter emits and the suite passes on it (211 passed, 41 skipped); field diff only, the behaviours were not re-run). Every line says **read** (checked in that package's `component.py`) or **run** (executed). Nothing below was run against a real Data Collector with 0.10.207: the engine-verified evidence is in `component-wishlist.md`. Components share no helpers, so each ask is per component.
+Re-checked against `dagster-community-components` **0.10.230** for the open items and the adoption sections; the older sections below were checked against **0.10.216** (released wheel, `~/airflow-eval-scratch/venvs/reg216`; the field diff 0.10.210 to 0.10.216 shows no change to any class the converter emits and the suite passes on it (211 passed, 41 skipped); field diff only, the behaviours were not re-run). Every line says **read** (checked in that package's `component.py`) or **run** (executed). Nothing below was run against a real Data Collector with 0.10.207: the engine-verified evidence is in `component-wishlist.md`. Components share no helpers, so each ask is per component.
 
 ## Re-checked against 0.10.210
 
 Nothing open to re-check. **Run** (field diff of every exported class, 0.10.209 against 0.10.210; the 0.10.207 to 0.10.209 diff was the same): no change to `PolarsPipelineComponent`, `DataframeToTableComponent`, `StreamSetsEngineComponent` or any other class the converter emits for StreamSets, so the closed items below are unaffected (field-level only; the behaviours were not re-run). No converter workaround for StreamSets becomes removable from this release. The diff shows no change to `PolarsPipelineComponent`, `DataframeToTableComponent`, `StreamSetsEngineComponent` or `StreamSetsWorkspaceComponent`.
 
-## Open (checked against 0.10.229, the installed release)
+## Adopted from 0.10.230 (templates PR #167)
+
+- `automation_condition_applicator` `preset` rules with `allow_selection`: ADOPTED. A downstream pipeline (it reads what another converted pipeline writes) was `automation_condition=dg.AutomationCondition.eager()` in the generated Python; it is now a rule `{selection: 'key:"<asset>"', preset: eager, allow_selection: 'key:"<upstream>" or ...'}` in `defs/streamsets_automation/defs.yaml`, and `definitions.py` uses `defs_with_automation_rules`. This fixes a real gap, not only a style point: a downstream pipeline that also reads an external input (a lineage spec nothing materializes) was never requested by bare `eager()`. **Run** (`tests/test_dagster_automation.py`, a generated two-pipeline project where the downstream also reads an external table): one materialization of the upstream requests the downstream once with the rule, and zero times with the old bare `eager()` on the same graph. Generated projects with such a rule pin `dagster-community-components>=0.10.230`; the skill's dev extra pins `>=0.10.230`. The multi-document `defs.yaml` fix (same PR) is not needed here: the converter writes the rules in their own `defs.yaml`.
+
+## Open (checked against 0.10.230, the installed release)
 
 Nothing open. Both asks filed after 0.10.228 were resolved in 0.10.229 (templates #162) and are adopted:
 

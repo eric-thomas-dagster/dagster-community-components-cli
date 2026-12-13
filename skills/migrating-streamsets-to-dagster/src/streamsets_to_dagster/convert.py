@@ -6,6 +6,8 @@ import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import yaml
+
 from . import idioms
 from .components_emit import is_transformer
 from .el import Untranslatable, is_dynamic, translate
@@ -19,6 +21,7 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
 # offset_column; dataframe_to_snowflake / mongodb_writer / elasticsearch_asset / dataframe_to_s3 fields; sql_url_resource no_parameters; salesforce_resource
 # auth_mode soap). Everything else pins REGISTRY_BASE.
 REGISTRY_BASE, REGISTRY_NEXT = "0.10.206", "0.10.229"
+REGISTRY_RULES = "0.10.230"          # automation_condition_applicator: preset rules take allow_selection (templates PR #167)
 
 # The frame column a CDC-capable sink reads the record header `sdc.operation.type` from (rt.frame_sink writes it; the component strips it).
 OP_COLUMN = "__sdc_operation_type"
@@ -1709,13 +1712,20 @@ def convert(est: Estate, pkg: str = "streamsets_migrated", overrides: dict | Non
             v = None if (t["sensor"] or not t["sched"]) else idioms.period_seconds(t["sched"][0])
         period[n] = v
         return v
+    rules = []
     for title, name, code in chunks:
         ks = deps.get(name, [])
         t, fp = project["triggers"][name], idioms.freshness(expected(name))
-        auto = (["automation_condition=dg.AutomationCondition.eager()"] if ups[name] else []) + ([f"freshness_policy={fp}"] if fp else [])
+        auto = [f"freshness_policy={fp}"] if fp else []
+        if ups[name]:
+            # eager().allow(<upstream pipelines>), as an applicator rule: bare eager() never fires when the pipeline also reads an external input
+            # (a never-materialized lineage spec keeps any_deps_missing() true); allow() limits eager to the upstream pipeline assets
+            rules.append({"name": f"{name}_after_upstream", "selection": f'key:"{name}"', "preset": "eager",
+                          "allow_selection": " or ".join(f'key:"{u}"' for u in ups[name])})
         code = code.replace(f"__SDC_AUTO_{name}__", ",\n          ".join(auto)) if auto else code.replace(f"__SDC_AUTO_{name}__,\n          ", "")
         if ups[name]:
-            trig = (f"\n\n# Runs when its upstream pipeline(s) {', '.join(ups[name])} materialize (AutomationCondition.eager), so it has no schedule of its own.\n"
+            trig = (f"\n\n# Runs when its upstream pipeline(s) {', '.join(ups[name])} materialize: AutomationCondition.eager().allow(<those assets>), set by the rule\n"
+                    f"# {name}_after_upstream in defs/streamsets_automation/defs.yaml (definitions.py applies it). No schedule of its own.\n"
                     "# Needs the automation condition sensor turned on (Automation in the Dagster UI).\n")
         elif t["sensor"]:
             trig = t["sensor"]
@@ -1744,6 +1754,12 @@ def convert(est: Estate, pkg: str = "streamsets_migrated", overrides: dict | Non
         res.files["defs/resources.py"] = _resources_module(project.get("resources", {}), project.get("s3", {}))
     if project.get("lineage"):
         res.files["defs/streamsets_lineage.py"] = _lineage_module(project["lineage"])
+    if rules:
+        res.files["defs/streamsets_automation/defs.yaml"] = (
+            "# Downstream pipelines run when an upstream pipeline materializes (eager, limited to those upstream assets).\n"
+            "# Applied by defs_with_automation_rules in definitions.py; needs dagster-community-components>=" + REGISTRY_RULES + ".\n"
+            + yaml.safe_dump({"type": "dagster_community_components.AutomationConditionApplicatorComponent",
+                              "attributes": {"preserve_existing": True, "rules": rules}}, sort_keys=False, width=200))
     res.meta["resources"] = {k: _redact_url(u) for (u, _), k in project.get("resources", {}).items()}
     res.meta = {**res.meta, "pipelines": {**res.meta.get("pipelines", {}), **metas}}
     if engine_action:
@@ -1891,6 +1907,8 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     if any(x in yamls for x in ("DataframeToDatabricksComponent", "MongodbReaderComponent", "ElasticsearchReaderComponent", "DatabaseQueryComponent", "DataframeToSnowflakeComponent",
                                 "MongodbWriterComponent", "ElasticsearchAssetComponent", "DataframeToS3Component", "operation:", "XmlParser")):
         deps += [f'"dagster-community-components>={REGISTRY_NEXT}"']          # templates PR #135 fields and behaviour (see REGISTRY_NEXT)
+    if "AutomationConditionApplicatorComponent" in yamls:
+        deps += [f'"dagster-community-components>={REGISTRY_RULES}"']
     # one dagster-community-components requirement, at the highest version any route needs; no duplicates
     pins = [d for d in deps if d.startswith('"dagster-community-components')]
     deps = list(dict.fromkeys(d for d in deps if d not in pins))
@@ -1930,6 +1948,15 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     smods = sorted(Path(rel).stem for rel in result.files if rel.startswith("scripts/"))
     (root / "scripts" / "__init__.py").write_text("".join(f"from . import {m}  # noqa: F401\n" for m in smods), encoding="utf-8")
     (root / "definitions.py").write_text(textwrap.dedent('''\
+        from dagster import definitions
+        from dagster_community_components import defs_with_automation_rules
+
+
+        @definitions
+        def defs():
+            # loads defs/ and applies the AutomationConditionApplicatorComponent rules (downstream pipelines: eager after their upstream pipelines)
+            return defs_with_automation_rules(__file__)
+        ''' if "defs/streamsets_automation/defs.yaml" in result.files else '''\
         from pathlib import Path
 
         from dagster import definitions, load_from_defs_folder
