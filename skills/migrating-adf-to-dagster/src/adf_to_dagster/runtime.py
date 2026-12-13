@@ -996,6 +996,26 @@ def adf_copy_checks(ctx: "Ctx", asset_key: str, checks: dict) -> list:
     return out
 
 
+def adf_window_deps(context, deps: list) -> None:
+    """A tumbling window trigger's dependsOn: before a window runs, the windows it depends on (asset, first and last offset in windows, window seconds, the
+    asset's first partition key) must have been materialized. ADF holds the run until they succeed; this fails it, naming the missing windows, so it can be run
+    again (a backfill runs the windows in order). Windows before the asset's first partition do not exist and count as done. Nothing is checked in a dry run."""
+    import dagster as dg
+    if dry_run() or not context.has_partition_key:
+        return
+    start = context.partition_time_window.start
+    missing = []
+    for key, first, last, period, first_key in deps:
+        done = context.instance.get_materialized_partitions(dg.AssetKey(key))
+        for k in range(first, last + 1):
+            pk = (start + timedelta(seconds=k * period)).strftime("%Y-%m-%dT%H:%M:%S")
+            if pk >= first_key and pk not in done:
+                missing.append(f"{key} {pk}")
+    if missing:
+        raise AdfFail("tumbling window dependency not met: " + ", ".join(missing[:10]) + (f" and {len(missing) - 10} more" if len(missing) > 10 else "")
+                      + " not materialized yet (ADF would wait for them)")
+
+
 def adf_table_check(url: str, table: str, kind: str):
     """A terminal table's check: a warning when it has no rows. In a dry run nothing connects and the check passes."""
     import dagster as dg

@@ -3,6 +3,7 @@ data flow Assert / Validation as asset checks."""
 import json
 import threading
 
+import dagster as dg
 import pytest
 
 from adf_to_dagster.convert import convert
@@ -107,3 +108,73 @@ def test_global_parameters_are_read_from_an_arm_template(tmp_path):
     f = load(tmp_path)
     assert f.global_parameters == {"env": {"type": "String", "value": "test"}}
     assert any("missing" in w for w in f.warnings)
+
+
+# ---- tumbling window delay, maxConcurrency and dependsOn ------------------------------------------------------------------------------------------------
+
+def _tw(name, pipeline, **tp):
+    return {"name": name, "properties": {"type": "TumblingWindowTrigger", "typeProperties": {"frequency": "Hour", "interval": 1, "startTime": "2025-01-01T00:00:00Z", **tp},
+                                         "pipeline": {"pipelineReference": {"referenceName": pipeline, "type": "PipelineReference"}}}}
+
+
+def _two_pipelines(tmp_path, t_props, t2_props=None):
+    fx = tmp_path / "f"
+    for d in ("pipeline", "trigger"):
+        (fx / d).mkdir(parents=True, exist_ok=True)
+    for p in ("P", "Q"):
+        (fx / "pipeline" / f"{p}.json").write_text(json.dumps({"name": p, "properties": {"activities": [{"name": "A", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 0}}]}}))
+    (fx / "trigger" / "T.json").write_text(json.dumps(_tw("T", "P", **t_props)))
+    if t2_props is not None:
+        (fx / "trigger" / "T2.json").write_text(json.dumps(_tw("T2", "Q", **t2_props)))
+    result = convert(load(fx), pkg="p")
+    import types as _types
+    mod = _types.ModuleType("gen")
+    exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
+    return result, mod
+
+
+def test_delay_shifts_the_schedule_and_max_concurrency_is_the_pool(tmp_path):
+    result, mod = _two_pipelines(tmp_path, {"delay": "00:15:00", "maxConcurrency": 3})
+    sched = mod.defs().get_schedule_def("t")
+    assert sched.cron_schedule == "15 * * * *"                                  # each window runs 15 minutes after it ends
+    import datetime as _dt
+    req = sched(dg.build_schedule_context(scheduled_execution_time=_dt.datetime(2025, 1, 1, 3, 15, tzinfo=_dt.timezone.utc)))
+    assert req.partition_key == "2025-01-01T02:00:00"                           # the window that ended at 03:00
+    assert "pool='adf_p'" in result.code
+    notes = " ".join(next(i for i in result.items if i.source == "P").notes)
+    assert "maxConcurrency 3" in notes and "set its limit to 3" in notes
+    tnotes = " ".join(next(i for i in result.items if i.source == "T").notes)
+    assert "15 * * * *" in tnotes and "not enforced" not in tnotes
+
+
+def test_a_delay_as_long_as_the_window_is_reported_not_applied(tmp_path):
+    result, mod = _two_pipelines(tmp_path, {"delay": "01:00:00"})
+    assert mod.defs().get_schedule_def("t").cron_schedule == "0 * * * *"
+    assert "is not applied" in " ".join(next(i for i in result.items if i.source == "T").notes)
+
+
+def test_window_dependencies_become_partition_mapped_deps_and_a_window_waits_for_them(tmp_path, monkeypatch):
+    self_dep = {"type": "SelfDependencyTumblingWindowTriggerReference", "offset": "-02:00:00", "size": "01:00:00"}
+    on_t = {"type": "TumblingWindowTriggerDependencyReference", "referenceTrigger": {"referenceName": "T", "type": "TriggerReference"}}
+    result, mod = _two_pipelines(tmp_path, {"dependsOn": [self_dep]}, {"dependsOn": [on_t]})
+    assert "dg.AssetDep('p', partition_mapping=dg.TimeWindowPartitionMapping(start_offset=-2, end_offset=-2))" in result.code
+    assert "dg.AssetDep('p', partition_mapping=dg.TimeWindowPartitionMapping(start_offset=0, end_offset=0))" in result.code
+    defs = mod.defs()
+    g = defs.resolve_asset_graph()
+    assert {k.to_user_string() for k in g.get(dg.AssetKey("q")).parent_keys} == {"p"}
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    inst = dg.DagsterInstance.ephemeral()
+
+    def run(asset, key):
+        return dg.materialize([getattr(mod, asset)], partition_key=key, instance=inst, raise_on_error=False, selection=[asset]).success
+
+    assert run("p", "2025-01-01T01:00:00")                                    # two windows back is before the first window: nothing to wait for
+    assert not run("p", "2025-01-01T02:00:00")                                # needs 00:00, not run yet
+    assert not run("q", "2025-01-01T00:00:00")                                # Q's window needs P's same window
+    assert run("p", "2025-01-01T00:00:00") and run("p", "2025-01-01T02:00:00") and run("q", "2025-01-01T00:00:00")
+
+
+def test_a_window_dependency_that_is_not_whole_windows_is_reported(tmp_path):
+    result, _ = _two_pipelines(tmp_path, {"dependsOn": [{"type": "SelfDependencyTumblingWindowTriggerReference", "offset": "-00:30:00"}]})
+    assert "is not enforced" in " ".join(next(i for i in result.items if i.source == "T").notes)
+    assert "AssetDep" not in result.code
