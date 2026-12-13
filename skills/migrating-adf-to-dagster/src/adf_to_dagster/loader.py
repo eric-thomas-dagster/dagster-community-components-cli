@@ -16,6 +16,7 @@ from pathlib import Path
 from .model import Dataset, Factory, LinkedService, Pipeline, Trigger, parse_activities
 
 _SECRET_KEY = re.compile(r"(password|pwd|secret|accountkey|sastoken|sasuri|connectionstring|serviceprincipalkey|apikey|api_key|credential|encryptedcredential)", re.I)
+_CRED_KIND = {"ServicePrincipalKey", "ServicePrincipalCert"}      # values of *CredentialType: the kind of credential, never the credential itself
 _PARAM = re.compile(r"^\[parameters\('([^']+)'\)\]$")
 
 
@@ -31,7 +32,9 @@ def redact(o, counter: list[int]):
             return {"redacted": "AzureKeyVaultSecret", "secretName": o.get("secretName"), "store": (o.get("store") or {}).get("referenceName")}
         out = {}
         for k, v in o.items():
-            if _SECRET_KEY.search(k) and isinstance(v, str) and v:
+            if k.lower().endswith("credentialtype") and v in _CRED_KIND:
+                out[k] = v
+            elif _SECRET_KEY.search(k) and isinstance(v, str) and v:
                 counter[0] += 1
                 out[k] = "<redacted>"
             else:

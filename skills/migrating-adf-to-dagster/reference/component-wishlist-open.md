@@ -6,11 +6,24 @@ Re-checked against `dagster-community-components` **0.10.216** (the released whe
 
 | # | Component | What happens (0.10.210, run) | Ask | Checked |
 |---|---|---|---|---|
-| none | | `adls_to_database_asset` `null_value` without `read_as_text` is **closed in 0.10.216** (see below) | |
+| 1 | `http_resource` | no client certificate auth; no async (202 + `Location`) polling (0.10.226, read) | certificate (PFX from an env var) auth; an option to poll a `Location` header until it stops answering 202 | Web activities with ClientCertificate auth stay stubs; polling is generated code |
+| 2 | `databricks_jobs_resource` | token only (`workspace_token_env_var`); `submit_run_and_wait` returns no notebook output (0.10.226, read and run) | databricks-sdk unified auth (managed identity, Entra ID service principal); return `notebook_output.result` | MSI linked services fall back to databricks-sdk; `runOutput` is read with a second SDK call |
+| 3 | `cloud_storage_copy_asset` | credentials are account key or connection string only; no flatten, merge, folder wildcard, modified-time filter or S3 credentials (0.10.226, read; key and connection string RUN with a local fsspec stand-in) | SAS token and service principal env vars; `copy_behavior` (flatten, merge); folder wildcard; modified-time window; S3 key/secret env vars | Those copies stay inline (`adf_copy_files`) |
+| 4 | `sql_to_file_asset` | CSV and JSON are written with pandas defaults; no query parameters; no SAS or service principal (0.10.226, read; Parquet RUN on sqlite) | CSV delimiter, quote, escape, header, encoding, line terminator; JSON ISO dates and `arrayOfObjects`; bound parameters | SQL to CSV and JSON stay inline |
+| 5 | `dynamics_crm_record_upsert` | row errors are logged and skipped (asset succeeds); `batch_size` caps the rows written; nulls are never sent; one key column; no `dry_run`; needs the entity set name (0.10.226, read) | fail on a row error; no row cap; a `send_nulls` switch; composite keys; look up the entity set and key columns from a logical name and key name; `dry_run` | The converter calls `dynamics_crm_resource` from generated code instead |
+| 6 | `dynamics_crm_resource` | client secret only; no bypass headers (0.10.226, read) | certificate and managed-identity auth; `MSCRM.BypassBusinessLogicExecution` / `BypassPowerAutomateFlows` headers | Those Dynamics sinks stay stubs |
 
 Not an open item (checked, by construction): two instances of `sql_server_stored_procedure_workspace` with the SAME `asset_key_prefix` still raise `DagsterInvalidDefinitionError: Duplicate asset key` (the same asset key twice). The converter writes one instance per linked service and one owner per procedure (`test_two_instances_with_the_same_prefix_still_collide_on_the_asset_key`, run on 0.10.210).
 
 Not verified against a real server: `capture_result_set` walks `nextset()` (closed below) only on a fake DBAPI cursor, not with pyodbc and a SQL Server. The converter does not use `capture_result_set`: the ADF activity returns no result set, and a Lookup over a stored procedure feeds later activities, so it stays inline.
+
+## Closed in 0.10.226, verified by run and ADOPTED by the converter (released wheel; faked transports, local fsspec stand-in, sqlite; never a live service)
+
+| Item | Verdict | How verified |
+|---|---|---|
+| Old ask 6 (`component-wishlist.md`): a configurable same-format file copy | CLOSED for blob copies with literal paths (account key or connection string), ADOPTED (`cloud_storage_copy_asset`); the remaining cases are open item 3 | **run**: wildcard + recursive copy through the generated project equals `adf_copy_files` on the same files; single file to folder; dry run reads no credential. `test_same_format_blob_wildcard_copy_runs_on_cloud_storage_copy_asset_and_matches_the_inline_copy` |
+| No SQL-to-file component | CLOSED for Parquet, ADOPTED (`sql_to_file_asset`); CSV and JSON are open item 4 | **run** on sqlite: same frame as `adf_copy_sql_to_parquet`. `test_sql_to_parquet_runs_on_sql_to_file_asset_and_matches_the_inline_copy` |
+| Web and Databricks calls had no registry resource the converter could fill | ADOPTED (`http_resource`, `databricks_jobs_resource`, `dynamics_crm_resource` from generated code) | **run** with faked transports under each resource (`tests/test_convert.py`, `tests/test_copy_conformance.py`) |
 
 ## Closed in 0.10.216, verified by run (released wheel; faked Azure client, sqlite; never a live service)
 

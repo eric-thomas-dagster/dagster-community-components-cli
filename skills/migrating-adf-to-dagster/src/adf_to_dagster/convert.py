@@ -24,12 +24,14 @@ from .questions import pipeline_questions, render_questions
 from .split import plan as plan_split
 
 CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
+REGISTRY_PIN = "dagster-community-components>=0.10.226"       # the release the converter's emitted fields and resource calls were run against
 
 RUNTIME_SOURCE = (resources.files("adf_to_dagster") / "runtime.py").read_text(encoding="utf-8-sig")
 DFLOW_SOURCE = (resources.files("adf_to_dagster") / "dflow.py").read_text(encoding="utf-8-sig")
 
 _ADF_TYPES = {"int": "int_", "integer": "int_", "float": "float_", "double": "float_", "bool": "bool_", "boolean": "bool_"}
 FILE_FAMILY = {"Binary": "Binary", "DelimitedText": "DelimitedText", "Json": "Json", "Parquet": "Parquet", "Avro": "Avro", "Orc": "Orc", "Xml": "Xml"}
+DYNAMICS_SINKS = {"DynamicsSink", "DynamicsCrmSink", "CommonDataServiceForAppsSink"}
 FS_LS = {"AzureBlobStorage": "abfs", "AzureBlobFS": "abfs", "AzureStorage": "abfs", "AmazonS3": "s3", "FileServer": "file"}
 _FMT_DEFAULTS = {"columnDelimiter": ",", "rowDelimiter": None, "quoteChar": '"', "escapeChar": "\\", "firstRowAsHeader": False, "encodingName": "UTF-8",
                  "compressionCodec": None, "compressionLevel": None, "nullValue": ""}
@@ -44,8 +46,8 @@ STUB_HINT = {
     "SparkJob": "a Synapse Spark job definition run has no component yet",
     "HDInsightSpark": "an HDInsight Spark step has no component yet",
     "DatabricksNotebook": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
-    "DatabricksSparkJar": "databricks_resource (registry) can run a job once the workspace is known",
-    "DatabricksSparkPython": "databricks_resource (registry) can run a job once the workspace is known",
+    "DatabricksSparkJar": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
+    "DatabricksSparkPython": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
     "Copy": "Copy is translated for same-format file copies (blob, ADLS Gen2, S3, file server), REST to file, delimited text to SQL and SQL to delimited text; other pairs have no translation yet",
     "Delete": "a Delete is translated over blob, ADLS Gen2, S3 and file-server datasets",
     "GetMetadata": "GetMetadata is translated over blob, ADLS Gen2, S3 and file-server datasets for exists, itemName, itemType, size, lastModified and childItems",
@@ -237,6 +239,7 @@ class PipeGen:
         self.flow_components: set[str] = set()
         self.uses_identity = False
         self.uses_fabric = False
+        self.uses_http = False                 # web calls go through the registry HTTPResource
         self.uses_pandas = self.uses_parquet = self.uses_excel = False
         self.uses_mail = False
         self.used_fn: dict[str, str] = {}      # AzureFunction linked service -> its Key Vault secret name
@@ -248,6 +251,10 @@ class PipeGen:
     def _n(self, kind: str, name: str) -> str:
         self.counter += 1
         return f"_{self.slug}_{kind}{self.counter}_{slug(name)}"
+
+    def _web_env(self, a: Activity) -> str:
+        """Environment-name prefix for one web activity's credentials (pipeline and activity, so two pipelines never share one by accident)."""
+        return "ADF_WEB_" + re.sub(r"\W", "_", f"{self.p.name}_{a.name}").upper()
 
     def _stub(self, a: Activity, reason: str) -> list[str]:
         hint = STUB_HINT.get(a.type)
@@ -394,9 +401,25 @@ class PipeGen:
                     auth = f", auth={{'type': 'MSI', 'resource': {self._tr(tp['authentication']['resource'])}}}"
                     self.uses_identity = True
                     self.notes.append(f"{a.name}: managed-identity authentication becomes azure-identity's DefaultAzureCredential (the managed identity on Azure, else AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_CLIENT_SECRET, else the Azure CLI login)")
+                elif at == "Basic":
+                    base = self._web_env(a)
+                    auth = f", auth={{'type': 'Basic', 'user_env': {base + '_USERNAME'!r}, 'password_env': {base + '_PASSWORD'!r}}}"
+                    self.notes.append(f"{a.name}: basic authentication goes through the registry HTTPResource; the user name and password are read from {base}_USERNAME and {base}_PASSWORD (never copied from ADF)")
+                elif at == "ServicePrincipal":
+                    au = tp["authentication"] or {}
+                    if au.get("servicePrincipalEmbeddedCert") or str(au.get("servicePrincipalCredentialType", "")).lower() == "serviceprincipalcert" or au.get("credential"):
+                        self.web_auth.append(a.name)
+                        raise _Stub("service principal authentication with a certificate or a credential reference is not carried over: the registry HTTPResource takes a client secret only (registry gap: client certificate)")
+                    if not au.get("tenant") or not au.get("resource"):
+                        raise _Stub("service principal authentication names no tenant or no resource")
+                    base = self._web_env(a)
+                    auth = (f", auth={{'type': 'ServicePrincipal', 'tenant': {self._tr(au['tenant'])}, 'resource': {self._tr(au['resource'])}, "
+                            f"'client_id_env': {base + '_CLIENT_ID'!r}, 'secret_env': {base + '_CLIENT_SECRET'!r}}}")
+                    self.notes.append(f"{a.name}: service principal authentication is the registry HTTPResource's OAuth2 client-credentials auth against the tenant's Entra ID "
+                                      f"token endpoint (scope <resource>/.default); the client id and secret are read from {base}_CLIENT_ID and {base}_CLIENT_SECRET")
                 else:
                     self.web_auth.append(a.name)
-                    raise _Stub(f"authentication type {at} is not carried over (credentials are never copied); add them in generated code or pass headers")
+                    raise _Stub(f"authentication type {at} is not carried over (credentials are never copied; the registry HTTPResource has no client-certificate or user-assigned identity auth)")
             if not isinstance(tp.get("url"), (str, dict)):
                 raise _Stub("no url")
             extra = ""
@@ -406,6 +429,7 @@ class PipeGen:
                     extra += f", timeout_s={min(secs, 600)}"
             if tp.get("turnOffAsync"):
                 extra += ", async_off=True"
+            self.uses_http = True
             return [f"return adf_web(ctx, {a.name!r}, {self._tr(tp['url'])}, {str(tp.get('method', 'GET'))!r}, "
                     f"{self._tr(tp.get('headers') or {})}, {self._tr(tp.get('body')) if tp.get('body') is not None else 'None'}{auth}{extra})"]
         if t == "TridentNotebook":
@@ -455,6 +479,7 @@ class PipeGen:
             keyenv = "ADF_FUNCTIONKEY_" + re.sub(r"\W", "_", ls.name).upper()
             kv = ls.props.get("functionKey")
             self.used_fn[ls.name] = (kv or {}).get("secretName", "") if isinstance(kv, dict) else ""
+            self.uses_http = True
             return [f"return adf_function(ctx, {a.name!r}, {url!r}, {self._tr(tp['functionName'])}, {str(tp.get('method', 'POST'))!r}, "
                     f"{self._tr(tp.get('headers') or {})}, {self._tr(tp.get('body')) if tp.get('body') is not None else 'None'}, {keyenv!r}, {urlenv!r})"]
         if t == "Lookup":
@@ -492,7 +517,7 @@ class PipeGen:
             call = f"EXEC {name} " + ", ".join(f"@{k} = :{k}" for k in ps)
             vals = "{" + ", ".join(f"{k!r}: {self._tr((v or {}).get('value'))}" for k, v in ps.items()) + "}"
             return [f"return adf_sql(ctx, {a.name!r}, {env!r}, {call.strip()!r}, {vals}, 'none')"]
-        if t == "DatabricksNotebook":
+        if t in ("DatabricksNotebook", "DatabricksSparkJar", "DatabricksSparkPython"):
             return self._databricks(a, tp)
         if t == "ExecuteDataFlow":
             return self._dataflow(a, tp)
@@ -1135,6 +1160,10 @@ class PipeGen:
                             f"delimiter={o['delimiter']!r}, quote={o['quote']!r}, header={o['header']}, encoding={o['encoding']!r}, "
                             f"row_delimiter={o['row_delimiter']!r}, null_value={o['null_value']!r}, mapping={self._mapping(tp)}{read_kw})"]
 
+        # SQL rows to a Dynamics 365 / Dataverse table (upsert by alternate key), through the registry's DynamicsCrmResource
+        if ktype in DYNAMICS_SINKS:
+            return lines + self._copy_dynamics(a, tp, src, snk, stype, lines)
+
         # SQL to SQL (any pair of SQL-family databases), inline
         if stype in SQL_SOURCES and ktype in SQL_SINKS:
             dsi, dso = self._ds(a.inputs[0], "ds_in", lines), self._ds(a.outputs[0], "ds_out", lines)
@@ -1152,34 +1181,116 @@ class PipeGen:
 
         raise _Stub(self._stub_reason(a))
 
+    def _copy_dynamics(self, a: Activity, tp: dict, src: dict, snk: dict, stype: str, lines: list[str]) -> list[str]:
+        """Copy into Dynamics 365 / Dataverse: upsert by the sink's alternate key through the registry's dynamics_crm_resource (runtime.adf_copy_to_dynamics).
+        Each gap the resource or the export leaves stays a stub that names it."""
+        if stype not in SQL_SOURCES:
+            raise _Stub(f"a {stype} source is not translated for a Dynamics sink: only SQL sources are (file values are text, and ADF converts them to the table's column "
+                        "types, which this does not; registry gap: dynamics_crm_record_upsert reads csv paths without credentials or typing)")
+        if str(snk.get("writeBehavior", "")).lower() != "upsert":
+            raise _Stub(f"writeBehavior {snk.get('writeBehavior')!r}: the Dynamics sink documents Upsert only")
+        alt = snk.get("alternateKeyName")
+        if not alt:
+            raise _Stub("a Dynamics upsert without alternateKeyName: the connector page does not say how rows are matched then, so it is not translated "
+                        "(the registry upsert takes an alternate key)")
+        if not isinstance(alt, str) or is_dynamic(alt):
+            raise _Stub("alternateKeyName is an expression")
+        bypass = [k for k in ("bypassBusinessLogicExecution", "bypassPowerAutomateFlows") if snk.get(k)]
+        if bypass:
+            raise _Stub(f"{', '.join(bypass)}: the registry dynamics_crm_resource sends no bypass headers (registry gap)")
+        dsi, dso = self._ds(a.inputs[0], "ds_in", lines), self._ds(a.outputs[0], "ds_out", lines)
+        if dso.type not in ("DynamicsEntity", "DynamicsCrmEntity", "CommonDataServiceForAppsEntity") or not dso.props.get("entityName"):
+            raise _Stub("the sink dataset is not a Dynamics entity with an entityName")
+        ls = self.f.linked_services.get(dso.linked_service)
+        if ls is None or ls.type not in ("Dynamics", "DynamicsCrm", "CommonDataServiceForApps"):
+            raise _Stub(f"linked service {dso.linked_service!r} is not a Dynamics linked service in the export")
+        lp = ls.props
+        if str(lp.get("deploymentType", "Online")).lower() != "online":
+            raise _Stub(f"deployment type {lp.get('deploymentType')!r}: only Dynamics online is reached by the registry resource")
+        if str(lp.get("authenticationType", "")) != "AADServicePrincipal" or str(lp.get("servicePrincipalCredentialType", "ServicePrincipalKey")) != "ServicePrincipalKey":
+            raise _Stub(f"authentication {lp.get('authenticationType')!r} ({lp.get('servicePrincipalCredentialType', '')}): the registry dynamics_crm_resource takes a "
+                        "service principal with a client secret only (registry gap: Office365 user, managed identity and certificate auth)")
+        mapping = self._mapping(tp)
+        if mapping.startswith("fx."):
+            raise _Stub("the column mapping is an expression")
+        m = eval(mapping) if mapping != "None" else None
+        if m and any("@" in v for v in m.values()):
+            raise _Stub("a mapping to a lookup's @EntityReference column is not translated")
+        env = self._conn(dsi.linked_service, a)
+        q, qparams, iso = self._sql_source(src, dsi, "ds_in", stype in MSSQL_SOURCES)
+        base = "ADF_DYNAMICS_" + re.sub(r"\W", "_", ls.name).upper()
+        uri = lp.get("serviceUri")
+        org = f"org_url={uri!r}" if isinstance(uri, str) and uri.startswith("https://") else f"url_env={base + '_URL'!r}"
+        ignore = snk.get("ignoreNullValues") is True or str(snk.get("ignoreNullValues")).lower() == "true"
+        self.uses_http = True                     # the registry resource (and requests) are dependencies of the generated project
+        self.notes.append(f"{a.name}: rows are upserted one by one through the registry's dynamics_crm_resource (service principal: {base}_TENANT_ID, {base}_CLIENT_ID, "
+                          f"{base}_CLIENT_SECRET); the alternate key's columns and the table's entity set are read from the Dataverse metadata at run time; "
+                          + ("null values are left unchanged (ignoreNullValues)" if ignore else "null values clear the field (ignoreNullValues false, the default)")
+                          + "; writeBatchSize and parallel batches are not used, and a failed row fails the copy")
+        return [f"return adf_copy_to_dynamics(ctx, {a.name!r}, {env!r}, {q}, {self._tr(dso.props['entityName'], 'ds_out')}, {alt!r}, "
+                f"tenant_env={base + '_TENANT_ID'!r}, client_id_env={base + '_CLIENT_ID'!r}, secret_env={base + '_CLIENT_SECRET'!r}, {org}, mapping={mapping}, "
+                f"ignore_nulls={ignore}" + (f", params={qparams}" if qparams != "None" else "") + iso + ")"]
+
+    _DBX_TASK = {"DatabricksNotebook": ("notebook", "notebookPath", "notebook_path"), "DatabricksSparkJar": ("jar", "mainClassName", "main_class_name"),
+                 "DatabricksSparkPython": ("python", "pythonFile", "python_file")}
+    _DBX_NEW = {"newClusterSparkConf": "spark_conf", "newClusterSparkEnvVars": "spark_env_vars", "newClusterCustomTags": "custom_tags",
+                "newClusterDriverNodeType": "driver_node_type_id", "policyId": "policy_id"}
+
     def _databricks(self, a: Activity, tp: dict) -> list[str]:
+        """DatabricksNotebook, DatabricksSparkJar and DatabricksSparkPython: one task of that kind, submitted as a one-off run through the registry's
+        DatabricksJobsResource (runtime.adf_databricks), on the linked service's existing cluster or new-cluster spec, with the activity's libraries."""
         ls = self.f.linked_services.get(a.linked_service)
         if ls is None or ls.type != "AzureDatabricks":
             raise _Stub(f"linked service {a.linked_service!r} is not an AzureDatabricks linked service in the export")
+        kind, prop, field = self._DBX_TASK[a.type]
+        if not tp.get(prop):
+            raise _Stub(f"the activity names no {prop}")
         lp = ls.props
+        lit = lambda v: isinstance(v, str) and v and not v.startswith("[")       # noqa: E731
         cid, kw = lp.get("existingClusterId"), ""
-        if isinstance(cid, str) and cid and not cid.startswith("["):
-            kw = f"existing_cluster_id={cid!r}"
+        if lit(cid):
+            kw = f", existing_cluster_id={cid!r}"
         elif lp.get("instancePoolId"):
             raise _Stub("the linked service uses an instance pool, which is not translated")
-        elif all(isinstance(lp.get(k), str) and not lp.get(k, "[").startswith("[") for k in ("newClusterVersion", "newClusterNodeType", "newClusterNumOfWorker")):
+        elif all(lit(lp.get(k)) for k in ("newClusterVersion", "newClusterNodeType", "newClusterNumOfWorker")):
             n = str(lp["newClusterNumOfWorker"])
             am = re.fullmatch(r"(\d+):(\d+)", n)
+            spec: dict = {"spark_version": lp["newClusterVersion"], "node_type_id": lp["newClusterNodeType"]}
             if n.isdigit():
-                size = f"'num_workers': {int(n)}"
+                spec["num_workers"] = int(n)
             elif am:
-                size = f"'autoscale': {{'min_workers': {int(am.group(1))}, 'max_workers': {int(am.group(2))}}}"
+                spec["autoscale"] = {"min_workers": int(am.group(1)), "max_workers": int(am.group(2))}
             else:
                 raise _Stub(f"new cluster size {n!r} is not a worker count or a min:max range")
-            kw = ("new_cluster={" + f"'spark_version': {lp['newClusterVersion']!r}, 'node_type_id': {lp['newClusterNodeType']!r}, {size}" + "}")
+            for k, f_ in self._DBX_NEW.items():
+                if lp.get(k) is not None:
+                    if is_dynamic(lp[k]) or (isinstance(lp[k], str) and lp[k].startswith("[")):
+                        raise _Stub(f"the linked service's {k} is an expression or deploy-time value")
+                    spec[f_] = lp[k]
+            left = [k for k in ("newClusterInitScripts", "newClusterLogDestination", "newClusterEnableElasticDisk", "clusterOption") if lp.get(k)]
+            if left:
+                self.notes.append(f"{a.name}: the linked service's {', '.join(left)} are not carried to the new cluster")
+            kw = f", new_cluster={spec!r}"
         else:
             raise _Stub("the linked service names no usable cluster (existing cluster id or version, node type and worker count)")
+        task = f"{{{field!r}: {self._tr(tp[prop])}"
+        if kind == "notebook":
+            task += f", 'base_parameters': {self._tr(tp.get('baseParameters') or {})}}}"
+        else:
+            ps = tp.get("parameters") or []
+            task += f", 'parameters': {self._tr(ps)}}}"
         if tp.get("libraries"):
-            self.notes.append(f"{a.name}: the notebook's libraries are not installed on the run")
+            kw += f", libraries={self._tr(tp['libraries'])}"
+        if lit(lp.get("domain")):
+            kw += f", host={lp['domain']!r}"
+        timeout = _dur_seconds((a.policy or {}).get("timeout"), 43200)            # ADF's default activity timeout is 12 hours
+        kw += f", timeout_s={timeout}"
+        if str(lp.get("authentication", "")).upper() == "MSI" or (lp.get("workspaceResourceId") and "accessToken" not in lp):
+            kw += ", token_auth=False"
+            self.notes.append(f"{a.name}: the linked service authenticates with a managed identity, which the registry DatabricksJobsResource cannot (token only): "
+                              "the run is submitted with the databricks-sdk's unified auth (registry gap: databricks_jobs_resource without a token)")
         self.used_dbx.add(a.linked_service)
-        params = self._tr(tp.get("baseParameters") or {})
-        return [f"return adf_databricks_notebook(ctx, {a.name!r}, {self._tr(tp.get('notebookPath'))}, {params}, "
-                + kw + ")"]
+        return [f"return adf_databricks(ctx, {a.name!r}, {kind!r}, {task}{kw})"]
 
     def _stub_reason(self, a: Activity) -> str:
         t, tp = a.type, a.props if isinstance(a.props, dict) else {}
@@ -1323,6 +1434,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     syn_ws: dict[str, dict] = {}                       # workspace -> {"notebooks": {name: deps}, "jobs": {name: deps}}
     sql_copies: list[dict] = []
     adls_copies: list[dict] = []                       # delimited text in blob or ADLS to SQL, as ADLSToDatabaseAssetComponent
+    file_copies: list[dict] = []                       # same-format blob or ADLS file copies, as CloudStorageCopyAssetComponent
+    sql_files: list[dict] = []                         # SQL to one Parquet file, as SqlToFileAssetComponent
     flow_comps: list[dict] = []
     sprocs: dict[str, dict] = {}                       # linked service name -> {env, procs: {'schema.procedure': the declared procedure}} (one component instance per linked service)
     split_shared: dict = {}                            # what the split's eligibility checks share across pipelines (see split._sproc)
@@ -1459,6 +1572,12 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     if dep_strs:
                         attrs["deps"] = dep_strs
                     adls_copies.append(attrs)
+                elif c.kind in ("file_copy", "sql_file"):
+                    attrs = dict(c.spec["attrs"])
+                    attrs.update({"asset_key": keystr(c.key), "group_name": "adf"})
+                    if dep_strs:
+                        attrs["deps"] = dep_strs
+                    (file_copies if c.kind == "file_copy" else sql_files).append(attrs)
                 else:
                     attrs = dict(c.spec["attrs"])
                     attrs["group_name"] = "adf"
@@ -1592,7 +1711,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         items.append(Item("pipeline", p.name, "assets " + ", ".join(keystr(k) for k in asset_keys) if nodes is not None else f"asset {asset}", status, item_notes, caveat, expected))
         meta["pipelines"][p.name] = {
             "asset": asset, "stubs": g.stubs, "unresolved": unresolved, "params": list(p.parameters), "used_ls": sorted(g.used_ls),
-            "web_auth": g.web_auth, "uses_identity": g.uses_identity, "uses_fabric": g.uses_fabric, "uses_pandas": g.uses_pandas, "uses_parquet": g.uses_parquet, "uses_excel": g.uses_excel, "uses_mail": g.uses_mail, "used_fn": dict(g.used_fn), "used_dbx": sorted(g.used_dbx), "used_flows": sorted(g.used_flows), "flow_components": sorted(g.flow_components), "used_fs": dict(g.used_fs), "called": p.name in called, "triggers": [t.name for t, _ in by_pipe.get(p.name, [])],
+            "web_auth": g.web_auth, "uses_identity": g.uses_identity, "uses_fabric": g.uses_fabric, "uses_http": g.uses_http, "uses_pandas": g.uses_pandas, "uses_parquet": g.uses_parquet, "uses_excel": g.uses_excel, "uses_mail": g.uses_mail, "used_fn": dict(g.used_fn), "used_dbx": sorted(g.used_dbx), "used_flows": sorted(g.used_flows), "flow_components": sorted(g.flow_components), "used_fs": dict(g.used_fs), "called": p.name in called, "triggers": [t.name for t, _ in by_pipe.get(p.name, [])],
             "partitioned": has_part, "types": sorted({t for t, _, _ in g.stubs}), "split": nodes is not None,
             "coverage": coverage(g.total, sum(1 for n in nodes if n.kind == "component") if nodes is not None else 0, len(g.stubs)),
             "components": [{"kind": c.kind, "activity": c.activity, "key": keystr(c.key), "workspace": c.spec.get("workspace", ""), "linked_service": c.spec.get("linked_service", "")} for c in comps.values()] if nodes is not None else [],
@@ -1650,6 +1769,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[f"defs/adf_sqlcopy_{attrs['asset_name']}/defs.yaml"] = registry_doc("SQLToDatabaseAssetComponent", attrs)
     for attrs in adls_copies:
         files[f"defs/adf_adlscopy_{attrs['asset_name']}/defs.yaml"] = registry_doc("ADLSToDatabaseAssetComponent", attrs)
+    for attrs in file_copies:
+        files[f"defs/adf_filecopy_{attrs['asset_key']}/defs.yaml"] = registry_doc("CloudStorageCopyAssetComponent", attrs)
+    for attrs in sql_files:
+        files[f"defs/adf_sqlfile_{attrs['asset_key']}/defs.yaml"] = registry_doc("SqlToFileAssetComponent", attrs)
     for ls_name, inst in sorted(sprocs.items()):
         slug_ = re.sub(r"\W+", "_", ls_name).strip("_").lower() or "x"
         # one instance per linked service: registry 0.10.207 and later name the component's multi-asset (and, since 0.10.209, the defs-state key) after asset_key_prefix, so each instance needs its own prefix
@@ -1662,7 +1785,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     for attrs in flow_comps:
         files[f"defs/adf_flow_{attrs['asset_name']}/defs.yaml"] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
-    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -1752,7 +1875,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         import dagster as dg
 
         from ..runtime import (Ctx, Out, adf_caveat, adf_copy_csv_to_sql, adf_copy_files, adf_copy_rest, adf_copy_sql_to_csv, adf_copy_sql_to_json,
-                               adf_copy_convert, adf_copy_frames_to_sql, adf_copy_sql_to_parquet, adf_copy_sql_to_sql, adf_databricks_notebook, adf_dataflow, adf_delete, adf_fabric_run, df_param, adf_fail, adf_filter, adf_foreach, adf_function, adf_get_metadata,
+                               adf_copy_convert, adf_copy_frames_to_sql, adf_copy_sql_to_parquet, adf_copy_sql_to_sql, adf_copy_to_dynamics, adf_databricks, adf_dataflow, adf_delete, adf_fabric_run, df_param, adf_fail, adf_filter, adf_foreach, adf_function, adf_get_metadata,
                                adf_lookup_file, adf_mail, adf_script, adf_sql, adf_until, adf_validate, adf_wait, adf_web, fx, run_activities, schedule_trigger, window_trigger)
 
         ''')
@@ -1790,16 +1913,17 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
     out_dir.mkdir(parents=True, exist_ok=True)
     pipes = result.meta.get("pipelines", {}).values()
     protos = {pr for m in pipes for pr in m.get("used_fs", {}).values()}
-    deps = ('"dagster>=1.11", "sqlalchemy>=2"' + (', "databricks-sdk"' if any(m.get("used_dbx") for m in pipes) else "")
+    deps = ('"dagster>=1.11", "sqlalchemy>=2"' + (f', "databricks-sdk", "{REGISTRY_PIN}"' if any(m.get("used_dbx") for m in pipes) else "")
             + (', "azure-identity"' if any(m.get("uses_identity") for m in pipes) and not result.meta.get("uses", {}).get("synapse") else "")
-            + (', "dagster-community-components>=0.10.217", "azure-identity", "requests"' if any(m.get("uses_fabric") for m in pipes) else "")
+            + (f', "{REGISTRY_PIN}", "azure-identity", "requests"' if any(m.get("uses_fabric") for m in pipes) else "")
+            + (f', "{REGISTRY_PIN}", "requests"' if any(m.get("uses_http") for m in pipes) else "")
             + (', "pandas"' if any(m.get("uses_pandas") for m in pipes) and not result.meta.get("uses", {}).get("sqlcopy") and not result.meta.get("uses", {}).get("adlscopy") else "")
             + (', "pyarrow"' if any(m.get("uses_parquet") for m in pipes) else "") + (', "openpyxl"' if any(m.get("uses_excel") for m in pipes) else "")
             + (', "fsspec"' if protos else "") + (', "adlfs"' if "abfs" in protos else "") + (', "s3fs"' if "s3" in protos else ""))
     uses = result.meta.get("uses", {})
     comp = any(uses.values())
     if comp:
-        deps += ', "dagster-community-components>=0.10.217"'
+        deps += f', "{REGISTRY_PIN}"'
         if uses.get("synapse"):
             deps += ', "azure-identity", "azure-synapse-artifacts", "azure-mgmt-synapse"'
         if uses.get("flow"):
@@ -1808,8 +1932,13 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             deps += ', "pandas"'
         if uses.get("adlscopy"):
             deps += ', "pandas", "azure-storage-blob"'
+        if uses.get("filecopy"):
+            deps += ', "fsspec", "adlfs"'
+        if uses.get("sqlfile"):
+            deps += ', "pandas", "pyarrow", "fsspec", "adlfs"'
         if uses.get("fabric") or uses.get("pbi"):
             deps += ', "azure-identity", "requests"'
+    deps = ", ".join(dict.fromkeys(x.strip() for x in deps.split(",") if x.strip()))      # one entry per requirement
     root = out_dir / "src" / pkg
     (root / "defs").mkdir(parents=True, exist_ok=True)
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\

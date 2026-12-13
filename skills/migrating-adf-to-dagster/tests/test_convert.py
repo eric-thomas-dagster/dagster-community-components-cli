@@ -28,6 +28,23 @@ def syn(tmp_path_factory):
     sys.path.remove(str(out / "src"))
 
 
+def _http(monkeypatch, answer):
+    """Fake the network under the registry HTTPResource: requests.Session.request returns answer(method, url, kwargs) -> (status, body bytes, headers)."""
+    import requests
+    from requests.structures import CaseInsensitiveDict
+    sent = []
+
+    def request(self, method, url, **kw):
+        sent.append({"method": method, "url": url, "auth": self.auth, **kw})
+        status, body, headers = answer(method, url, kw)
+        r = requests.Response()
+        r.status_code, r._content, r.url = status, body, url
+        r.headers = CaseInsensitiveDict({"content-type": "application/json", **(headers or {})})
+        return r
+    monkeypatch.setattr(requests.Session, "request", request)
+    return sent
+
+
 @pytest.fixture
 def quiet():
     return lambda m: None
@@ -41,7 +58,8 @@ def test_every_source_object_gets_a_unit(syn):
                             ("pipeline", "CsvToParquet"), ("linked_service", "LocalFiles"), ("linked_service", "BlobLS"), ("pipeline", "Etl"), ("pipeline", "Ineligible"), ("pipeline", "CalledSsis"),
                             ("pipeline", "CallsSsis"), ("pipeline", "FailurePath"), ("pipeline", "Coupled"), ("pipeline", "Storage"), ("pipeline", "Producer"), ("pipeline", "Consumer"), ("pipeline", "Msi"), ("pipeline", "01-Numbered"), ("pipeline", "FabricFlow"), ("pipeline", "FabricDyn"), ("pipeline", "FabricPbi"), ("pipeline", "CsvToAvro"), ("pipeline", "Reformat"), ("pipeline", "SqlToParquet"), ("pipeline", "ParquetToSql"), ("pipeline", "SqlSync"), ("linked_service", "FuncLS"), ("linked_service", "SynLS"), ("linked_service", "SqlLS2"),
                             ("trigger", "DailyEast"), ("trigger", "HourlyWindow"), ("trigger", "OnBlob"),
-                            ("linked_service", "SqlLS"), ("linked_service", "DbxLS"), ("linked_service", "DbxJobCluster")])
+                            ("linked_service", "SqlLS"), ("linked_service", "DbxLS"), ("linked_service", "DbxJobCluster"),
+                            ("pipeline", "SparkJobs"), ("linked_service", "DbxSparkConf")])
     assert all(i.status in ("converted", "review", "unmapped") for i in result.items)
 
 
@@ -177,6 +195,7 @@ def test_dry_run_never_calls_out(syn, monkeypatch, quiet):
     monkeypatch.setenv("ADF_DRY_RUN", "1")
     import urllib.request
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network call in dry run")))
+    _http(monkeypatch, lambda *a: (_ for _ in ()).throw(AssertionError("network call in dry run")))
     mod.run_orchestrator({}, log=quiet)
 
 
@@ -224,47 +243,94 @@ def test_window_cron():
 def test_databricks_notebook_is_translated_with_cluster_and_parameters(syn, monkeypatch, quiet):
     mod, result, out = syn
     calls = []
-    monkeypatch.setattr(mod, "adf_databricks_notebook", lambda ctx, name, path, params=None, **kw: (calls.append((name, path, params, kw)), Out())[1])
+    monkeypatch.setattr(mod, "adf_databricks", lambda ctx, name, kind, task, **kw: (calls.append((name, kind, task, kw)), Out())[1])
     mod.run_notebook({"day": "2025-02-03"}, log=quiet)
-    assert calls[0] == ("Transform", "/etl/transform", {"day": "2025-02-03", "mode": "full"}, {"existing_cluster_id": "0101-abc"})
-    assert calls[1][3] == {"new_cluster": {"spark_version": "14.3.x-scala2.12", "node_type_id": "Standard_DS3_v2", "num_workers": 2}}
+    assert calls[0][:3] == ("Transform", "notebook", {"notebook_path": "/etl/transform", "base_parameters": {"day": "2025-02-03", "mode": "full"}})
+    assert calls[0][3]["existing_cluster_id"] == "0101-abc" and calls[0][3]["host"] == "https://adb-123.azuredatabricks.net" and calls[0][3]["timeout_s"] == 43200
+    assert calls[1][3]["new_cluster"] == {"spark_version": "14.3.x-scala2.12", "node_type_id": "Standard_DS3_v2", "num_workers": 2}
+    assert calls[1][3]["libraries"] == [{"pypi": {"package": "scikit-learn"}}]               # carried to the run (was a note before)
     item = next(i for i in result.items if i.source == "Notebook")
-    assert any("libraries are not installed" in n for n in item.notes)
-    assert "databricks-sdk" in (out / "pyproject.toml").read_text()
+    assert not any("libraries" in n for n in item.notes)
+    py = (out / "pyproject.toml").read_text()
+    assert "databricks-sdk" in py and "dagster-community-components>=0.10.226" in py
     ls = next(i for i in result.items if i.source == "DbxLS")
     assert "DATABRICKS_TOKEN" in ls.artifact and "adb-123" in " ".join(ls.notes)
 
 
-def test_databricks_runtime_submits_a_notebook_task(monkeypatch):
+def test_databricks_spark_jar_and_python_are_translated_not_stubs(syn, monkeypatch, quiet):
+    mod, result, _ = syn
+    calls = []
+    monkeypatch.setattr(mod, "adf_databricks", lambda ctx, name, kind, task, **kw: (calls.append((name, kind, task, kw)), Out())[1])
+    mod.run_sparkjobs({"run_date": "2025-03-04"}, log=quiet)
+    assert calls[0][:3] == ("Aggregate", "jar", {"main_class_name": "com.acme.Aggregate", "parameters": ["--date", "2025-03-04"]})
+    assert calls[0][3]["libraries"] == [{"jar": "dbfs:/libs/acme.jar"}]
+    assert calls[1][:3] == ("Score", "python", {"python_file": "dbfs:/jobs/score.py", "parameters": ["2025-03-04"]})
+    assert calls[1][3]["new_cluster"]["spark_conf"] == {"spark.speculation": "true"}
+    item = next(i for i in result.items if i.source == "SparkJobs")
+    assert item.caveat != "stub"
+
+
+class _DbxFake:
+    """A recording stand-in for databricks.sdk.WorkspaceClient, shaped like the SDK objects DatabricksJobsResource and the runtime read."""
+    seen: dict = {}
+
+    def __init__(self, host=None, token=None, **kw):
+        _DbxFake.seen.setdefault("clients", []).append((host, token))
+        self.jobs = self
+
+    def submit(self, **kw):
+        from types import SimpleNamespace
+        _DbxFake.seen["submit"] = kw
+        return SimpleNamespace(response=SimpleNamespace(run_id=7))
+
+    def get_run(self, run_id=None, **kw):
+        from databricks.sdk.service import jobs
+        return jobs.Run(run_id=run_id, run_page_url="https://x/run/7", tasks=[jobs.RunTask(task_key="t", run_id=9)],
+                        state=jobs.RunState(life_cycle_state=jobs.RunLifeCycleState.TERMINATED, result_state=_DbxFake.result, state_message="m"))
+
+    def get_run_output(self, run_id):
+        from databricks.sdk.service import jobs
+        _DbxFake.seen["output_for"] = run_id
+        return jobs.RunOutput(notebook_output=jobs.NotebookOutput(result="done"))
+
+
+def test_databricks_runtime_submits_through_the_registry_jobs_resource(monkeypatch):
     from databricks.sdk.service import jobs
     from adf_to_dagster import runtime as rt
-
-    seen = {}
-
-    class Wait:
-        def __init__(self, run): self.run = run
-        def result(self): return self.run
-
-    class Jobs:
-        def submit(self, run_name, tasks):
-            seen["run_name"], seen["tasks"] = run_name, tasks
-            return Wait(jobs.Run(run_page_url="https://x/run/1", tasks=[jobs.RunTask(task_key='Transform', run_id=9)]))
-
-        def get_run_output(self, run_id):
-            seen["output_for"] = run_id
-            return jobs.RunOutput(notebook_output=jobs.NotebookOutput(result="done"))
-
-    class W:
-        jobs = Jobs()
-
-    monkeypatch.setattr("databricks.sdk.WorkspaceClient", W)
+    _DbxFake.seen, _DbxFake.result = {}, jobs.RunResultState.SUCCESS
+    monkeypatch.setattr("databricks.sdk.WorkspaceClient", _DbxFake)
+    monkeypatch.setenv("DATABRICKS_TOKEN", "t0k")
+    monkeypatch.setenv("ADF_DATABRICKS_POLL", "0")
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     ctx = rt.Ctx("P", {}, {}, {}, log=lambda m: None)
-    out = rt.adf_databricks_notebook(ctx, "Transform", "/etl/t", {"n": 3}, existing_cluster_id="c1")
-    task = seen["tasks"][0]
+    out = rt.adf_databricks(ctx, "Transform", "notebook", {"notebook_path": "/etl/t", "base_parameters": {"n": 3}}, existing_cluster_id="c1",
+                            libraries=[{"pypi": {"package": "x"}}], host="https://adb-1.azuredatabricks.net")
+    task = _DbxFake.seen["submit"]["tasks"][0]
+    assert isinstance(task, jobs.SubmitTask)                       # SubmitTask.from_dict inside the registry resource
     assert task.notebook_task.notebook_path == "/etl/t" and task.notebook_task.base_parameters == {"n": "3"} and task.existing_cluster_id == "c1"
-    assert seen["run_name"] == "P/Transform" and seen["output_for"] == 9
-    assert out["runOutput"] == "done" and out["runPageUrl"] == "https://x/run/1"
+    assert task.libraries[0].pypi.package == "x"
+    assert _DbxFake.seen["submit"]["run_name"] == "P/Transform" and _DbxFake.seen["output_for"] == 9
+    assert ("https://adb-1.azuredatabricks.net", "t0k") in _DbxFake.seen["clients"]
+    assert out["runOutput"] == "done" and out["runPageUrl"] == "https://x/run/7"
+
+
+def test_databricks_runtime_jar_task_and_a_failed_run_fails_the_step(monkeypatch):
+    import dagster as dg
+    from databricks.sdk.service import jobs
+    from adf_to_dagster import runtime as rt
+    _DbxFake.seen, _DbxFake.result = {}, jobs.RunResultState.FAILED
+    monkeypatch.setattr("databricks.sdk.WorkspaceClient", _DbxFake)
+    monkeypatch.setenv("DATABRICKS_TOKEN", "t0k")
+    monkeypatch.setenv("DATABRICKS_HOST", "https://adb-2.azuredatabricks.net")
+    monkeypatch.setenv("ADF_DATABRICKS_POLL", "0")
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    ctx = rt.Ctx("P", {}, {}, {}, log=lambda m: None)
+    with pytest.raises(dg.Failure, match="FAILED"):
+        rt.adf_databricks(ctx, "Agg", "jar", {"main_class_name": "a.B", "parameters": [1, "x"]},
+                          new_cluster={"spark_version": "14.3.x", "node_type_id": "x", "autoscale": {"min_workers": 2, "max_workers": 8}})
+    task = _DbxFake.seen["submit"]["tasks"][0]
+    assert task.spark_jar_task.main_class_name == "a.B" and task.spark_jar_task.parameters == ["1", "x"]
+    assert task.new_cluster.autoscale.min_workers == 2 and task.new_cluster.autoscale.max_workers == 8
 
 
 # ---- Copy ---------------------------------------------------------------------------------------------------------------------------------
@@ -575,7 +641,7 @@ def test_pipeline_return_value_reaches_the_caller(syn, quiet):
 def test_managed_identity_web_call_gets_a_bearer_token_without_any_secret(syn, monkeypatch, quiet):
     import types
     mod, result, out = syn
-    asked, sent = [], []
+    asked = []
     az = types.ModuleType("azure"); ident = types.ModuleType("azure.identity")
     class Cred:
         def get_token(self, scope):
@@ -583,16 +649,10 @@ def test_managed_identity_web_call_gets_a_bearer_token_without_any_secret(syn, m
             return types.SimpleNamespace(token="tok123")
     ident.DefaultAzureCredential = Cred
     monkeypatch.setitem(sys.modules, "azure", az); monkeypatch.setitem(sys.modules, "azure.identity", ident); az.identity = ident
-    import urllib.request
-    class R:
-        headers = {}
-        def read(self): return b'{"ok": true}'
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: (sent.append(req.get_header("Authorization")), R())[1])
+    calls = _http(monkeypatch, lambda m, u, kw: (200, b'{"ok": true}', {}))
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     ctx = mod.run_msi({}, log=quiet)
-    assert asked == ["https://dev.azuresynapse.net/.default"] and sent == ["Bearer tok123"] and ctx.outputs["CallAzure"]["ok"] is True
+    assert asked == ["https://dev.azuresynapse.net/.default"] and [c["headers"]["Authorization"] for c in calls] == ["Bearer tok123"] and ctx.outputs["CallAzure"]["ok"] is True
     item = next(i for i in result.items if i.source == "Msi")
     assert item.status == "review" and "DefaultAzureCredential" in " ".join(item.notes)
     assert "azure-identity" in (out / "pyproject.toml").read_text()
@@ -877,31 +937,6 @@ def test_sql_copy_components_and_inline_copy_share_the_planner(split_defs):
     assert "etl_sync" in _deps(defs)                                                                # top level and literal: still a component asset
 
 
-def test_databricks_autoscale_range_becomes_an_autoscale_spec():
-    from databricks.sdk.service import compute
-    from adf_to_dagster import runtime as rt
-    seen = {}
-    import databricks.sdk as sdk
-    from databricks.sdk.service import jobs
-
-    class Wait:
-        def result(self): return jobs.Run(run_page_url="u", tasks=[])
-
-    class W:
-        class jobs:
-            @staticmethod
-            def submit(run_name, tasks): seen["task"] = tasks[0]; return Wait()
-
-    import pytest as _p
-    mp = _p.MonkeyPatch()
-    mp.setattr(sdk, "WorkspaceClient", W); mp.delenv("ADF_DRY_RUN", raising=False)
-    try:
-        rt.adf_databricks_notebook(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "n", "/p", {}, new_cluster={"spark_version": "14.3.x", "node_type_id": "x", "autoscale": {"min_workers": 2, "max_workers": 8}})
-    finally:
-        mp.undo()
-    assert seen["task"].new_cluster.autoscale == compute.AutoScale(min_workers=2, max_workers=8)
-
-
 def test_a_store_missing_from_the_export_is_inferred_from_the_dataset_and_reported(tmp_path):
     fx = tmp_path / "f"
     for d in ("pipeline", "dataset"):
@@ -1008,30 +1043,77 @@ def test_lookup_returns_at_most_5000_rows_and_fails_over_4_mb(monkeypatch, tmp_p
 
 
 def test_web_activity_follows_a_202_location_and_honors_the_timeout(monkeypatch):
-    import urllib.request
     from adf_to_dagster import runtime as rt
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     monkeypatch.setenv("ADF_WEB_POLL", "0")
-    seen = []
-
-    class R:
-        def __init__(self, status, body, headers=None): self.status, self._b, self.headers = status, body, headers or {}
-        def read(self): return self._b
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-
-    answers = [R(202, b"", {"Location": "https://x.invalid/op/1"}), R(202, b"", {"Location": "https://x.invalid/op/1"}), R(200, b'{"done": true}')]
-
-    def fake(req, timeout=None):
-        seen.append((req.full_url, timeout))
-        return answers[len(seen) - 1]
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    answers = [(202, b"", {"Location": "https://x.invalid/op/1"}), (202, b"", {"location": "https://x.invalid/op/1"}), (200, b'{"done": true}', {})]
+    sent = _http(monkeypatch, lambda m, u, kw: answers[len(sent) - 1])
     out = rt.adf_web(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "w", "https://x.invalid/start", "POST", {}, "{}", timeout_s=120)
-    assert out["done"] is True and [u for u, _ in seen] == ["https://x.invalid/start", "https://x.invalid/op/1", "https://x.invalid/op/1"] and seen[0][1] == 120
-    seen.clear(); answers[:] = [R(202, b"", {"Location": "https://x.invalid/op/1"})]
+    assert out["done"] is True and [c["url"] for c in sent] == ["https://x.invalid/start", "https://x.invalid/op/1", "https://x.invalid/op/1"]
+    assert sent[0]["timeout"] == 120 and [c["method"] for c in sent] == ["POST", "GET", "GET"] and sent[0]["data"] == b"{}"
+    sent.clear(); answers[:] = [(202, b"", {"Location": "https://x.invalid/op/1"})]
     out = rt.adf_web(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "w", "https://x.invalid/start", "POST", {}, "{}", async_off=True)
-    assert len(seen) == 1                                                          # turnOffAsync: the Location header is not followed
+    assert len(sent) == 1                                                          # turnOffAsync: the Location header is not followed
+
+
+def test_web_activity_error_status_fails_the_activity(monkeypatch):
+    from adf_to_dagster import runtime as rt
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    _http(monkeypatch, lambda m, u, kw: (500, b"boom", {}))
+    with pytest.raises(rt.AdfFail, match="HTTP 500"):
+        rt.adf_web(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "w", "https://x.invalid", "GET", {}, None)
+
+
+def test_web_activity_basic_auth_runs_on_the_registry_http_resource(monkeypatch):
+    from adf_to_dagster import runtime as rt
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    sent = _http(monkeypatch, lambda m, u, kw: (200, b'{"ok": 1}', {}))
+    auth = {"type": "Basic", "user_env": "ADF_WEB_P_W_USERNAME", "password_env": "ADF_WEB_P_W_PASSWORD"}
+    monkeypatch.delenv("ADF_WEB_P_W_USERNAME", raising=False)
+    with pytest.raises(rt.AdfExprError, match="ADF_WEB_P_W_USERNAME"):
+        rt.adf_web(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "w", "https://x.invalid", "GET", {}, None, auth=auth)
+    monkeypatch.setenv("ADF_WEB_P_W_USERNAME", "u1"); monkeypatch.setenv("ADF_WEB_P_W_PASSWORD", "p1")
+    out = rt.adf_web(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "w", "https://x.invalid", "GET", {}, None, auth=auth)
+    assert out["ok"] == 1 and sent[-1]["auth"] == ("u1", "p1")                     # the resource's session carries basic auth
+
+
+def test_web_activity_service_principal_is_oauth2_client_credentials_on_the_http_resource(monkeypatch):
+    from dagster_community_components.resources.http_resource import component as hc
+    from adf_to_dagster import runtime as rt
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    hc._OAUTH2_TOKEN_CACHE.clear()
+    asked = []
+    monkeypatch.setattr(hc, "_fetch_oauth2_client_credentials_token",
+                        lambda **kw: (asked.append(kw), {"access_token": "sp-token", "expires_in": 3600})[1])
+    sent = _http(monkeypatch, lambda m, u, kw: (200, b'{"ok": 1}', {}))
+    monkeypatch.setenv("ADF_WEB_P_W_CLIENT_ID", "cid"); monkeypatch.setenv("ADF_WEB_P_W_CLIENT_SECRET", "sec")
+    auth = {"type": "ServicePrincipal", "tenant": "tid-1", "resource": "https://management.azure.com/", "client_id_env": "ADF_WEB_P_W_CLIENT_ID",
+            "secret_env": "ADF_WEB_P_W_CLIENT_SECRET"}
+    rt.adf_web(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "w", "https://management.azure.com/x", "POST", {"a": "b"}, {"k": 1}, auth=auth)
+    assert asked == [{"token_url": "https://login.microsoftonline.com/tid-1/oauth2/v2.0/token", "client_id": "cid", "client_secret": "sec",
+                      "scope": "https://management.azure.com/.default", "audience": None}]
+    assert sent[-1]["headers"]["Authorization"] == "Bearer sp-token" and sent[-1]["headers"]["a"] == "b" and sent[-1]["data"] == b'{"k": 1}'
+
+
+def test_web_activity_basic_and_service_principal_convert_and_certificate_stays_a_stub(tmp_path):
+    fx = tmp_path / "w"
+    (fx / "pipeline").mkdir(parents=True)
+    acts = [{"name": "B", "type": "WebActivity", "typeProperties": {"url": "https://x.invalid/b", "method": "GET",
+                                                                    "authentication": {"type": "Basic", "username": "me", "password": {"type": "SecureString", "value": "x"}}}},
+            {"name": "S", "type": "WebActivity", "typeProperties": {"url": "https://x.invalid/s", "method": "GET", "authentication": {
+                "type": "ServicePrincipal", "tenant": "tid", "servicePrincipalId": "cid", "servicePrincipalKey": {"type": "SecureString", "value": "x"},
+                "resource": "https://management.azure.com/"}}},
+            {"name": "C", "type": "WebActivity", "typeProperties": {"url": "https://x.invalid/c", "method": "GET",
+                                                                    "authentication": {"type": "ClientCertificate", "pfx": "x", "password": "y"}}}]
+    (fx / "pipeline" / "Calls.json").write_text(json.dumps({"name": "Calls", "properties": {"activities": acts}}))
+    result = convert(load(fx), pkg="p")
+    assert "'type': 'Basic', 'user_env': 'ADF_WEB_CALLS_B_USERNAME', 'password_env': 'ADF_WEB_CALLS_B_PASSWORD'" in result.code
+    assert "'type': 'ServicePrincipal', 'tenant': 'tid', 'resource': 'https://management.azure.com/'" in result.code
+    stubs = result.meta["pipelines"]["Calls"]["stubs"]
+    assert [n for _, n, _ in stubs] == ["C"] and "ClientCertificate" in stubs[0][2]
+    env = result.meta["cutover"]["extra_env"]
+    assert {"ADF_WEB_CALLS_B_USERNAME", "ADF_WEB_CALLS_B_PASSWORD", "ADF_WEB_CALLS_S_CLIENT_ID", "ADF_WEB_CALLS_S_CLIENT_SECRET"} <= set(env)
+    assert result.meta["pipelines"]["Calls"]["uses_http"]
 
 
 # ---- control-flow pages: Filter output, Web and Azure Function response rules, Function methods ---------------------------------------------------
@@ -1044,18 +1126,11 @@ def test_filter_output_names_and_the_page_example():
 
 
 def test_a_web_response_must_be_a_json_object(monkeypatch):
-    import urllib.request
     from adf_to_dagster import runtime as rt
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
 
-    class R:
-        def __init__(self, body): self._b, self.status, self.headers = body, 200, {}
-        def read(self): return self._b
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-
     def call(body):
-        monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: R(body))
+        _http(monkeypatch, lambda m, u, kw: (200, body, {}))
         return rt.adf_web(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "w", "https://x.invalid", "GET", {}, None)
 
     assert call(b'{"ok": 1}')["ok"] == 1

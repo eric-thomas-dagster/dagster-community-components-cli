@@ -765,13 +765,50 @@ def _msi_token(resource: str) -> str:
     return DefaultAzureCredential().get_token(res + "/.default").token
 
 
+def _http_resource(auth: dict | None, timeout: float):
+    """The registry's HTTPResource (http_resource) for one web call. Basic auth reads the user name and password from the environment names the activity
+    was given; ServicePrincipal is OAuth2 client credentials against the tenant's Entra ID token endpoint (scope '<resource>/.default'), the client id and
+    secret from the environment. Nothing is read from ADF."""
+    from dagster_community_components.resources.http_resource.component import HTTPResource
+    kw: dict = {"timeout_seconds": max(1, int(round(timeout))), "retries": 0}
+    a = auth or {}
+    if a.get("type") == "Basic":
+        user, pwd = os.environ.get(a["user_env"]), os.environ.get(a["password_env"])
+        if user is None or pwd is None:
+            raise AdfExprError(f"set {a['user_env']} and {a['password_env']} (the web call's basic authentication; ADF keeps them in Key Vault or the factory)")
+        kw.update(auth_type="basic", auth_username=user, auth_password=pwd)
+    elif a.get("type") == "ServicePrincipal":
+        tenant = str(a.get("tenant") or "").strip()
+        if not tenant:
+            raise AdfExprError("the service principal authentication names no tenant")
+        kw.update(auth_type="oauth2_client_credentials", oauth2_token_url=f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
+                  oauth2_client_id_env_var=a["client_id_env"], oauth2_client_secret_env_var=a["secret_env"],
+                  oauth2_scope=str(a["resource"]).rstrip("/") + "/.default")
+    return HTTPResource(**kw)
+
+
+def _http_call(res, name: str, method: str, url: str, headers: dict, data):
+    r = res.request(method, url, headers=headers, body=data, raise_on_failure=False)
+    if r.status_code < 0:
+        raise AdfFail(f"{name}: {method} {url} failed: {r.body}")
+    if r.status_code >= 400:
+        raise AdfFail(f"{name}: {method} {url} returned HTTP {r.status_code}: {r.body[:500]}")
+    return r.body, dict(r.headers), r.status_code
+
+
+def _header(hdrs: dict, key: str):
+    return next((v for k, v in hdrs.items() if k.lower() == key.lower()), None)
+
+
 def adf_web(ctx: Ctx, name: str, url, method: str = "GET", headers: dict | None = None, body=None, auth: dict | None = None, timeout_s: float | None = None,
             async_off: bool = False) -> Out:
+    """A Web activity, sent through the registry's HTTPResource (dagster-community-components http_resource). Managed identity adds a bearer token from
+    azure-identity; Basic and ServicePrincipal are the resource's own basic and OAuth2 client-credentials auth. A 4xx or 5xx response fails the activity.
+    A 202 with a Location header is polled with GET until it stops answering 202 (ADF's asynchronous request-reply pattern), unless turnOffAsync."""
     method = (method or "GET").upper()
     ctx.log(f"[{ctx.pipeline}] {name}: {method} {url}" + (" (dry run, not sent)" if dry_run() else ""))
     if dry_run():
         return Out()
-    import urllib.request
     data = None
     h = {str(k): fx.string(v) for k, v in (headers or {}).items()}
     if auth and auth.get("type") == "MSI":
@@ -781,23 +818,18 @@ def adf_web(ctx: Ctx, name: str, url, method: str = "GET", headers: dict | None 
         data = data.encode() if isinstance(data, str) else data
         h.setdefault("Content-Type", "application/json")
     timeout = timeout_s or float(os.environ.get("ADF_WEB_TIMEOUT", "60"))          # ADF: 1 minute unless httpRequestTimeout says otherwise (at most 10)
-    req = urllib.request.Request(str(url), data=data, headers=h, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        text = r.read().decode("utf-8", "replace")
-        hdrs = dict(r.headers.items())
-        status = getattr(r, "status", 200)
-    if status == 202 and not async_off and hdrs.get("Location"):
+    res = _http_resource(auth, timeout)
+    text, hdrs, status = _http_call(res, name, method, str(url), h, data)
+    if status == 202 and not async_off and _header(hdrs, "Location"):
         # the asynchronous request-reply pattern: keep GETting the Location header until the endpoint stops answering 202 (ADF waits up to 7 days)
-        loc, give_up = hdrs["Location"], time.monotonic() + float(os.environ.get("ADF_WEB_ASYNC_MAX", str(7 * 86400)))
+        loc, give_up = _header(hdrs, "Location"), time.monotonic() + float(os.environ.get("ADF_WEB_ASYNC_MAX", str(7 * 86400)))
+        poll_h = {k: v for k, v in h.items() if k.lower() != "content-type"}
         while time.monotonic() < give_up:
             time.sleep(float(os.environ.get("ADF_WEB_POLL", "5")))
-            with urllib.request.urlopen(urllib.request.Request(loc, headers=h, method="GET"), timeout=timeout) as r2:
-                text = r2.read().decode("utf-8", "replace")
-                hdrs = dict(r2.headers.items())
-                status = getattr(r2, "status", 200)
+            text, hdrs, status = _http_call(res, name, "GET", loc, poll_h, None)
             if status != 202:
                 break
-            loc = hdrs.get("Location", loc)
+            loc = _header(hdrs, "Location") or loc
         else:
             raise AdfFail(f"{name}: the asynchronous request did not complete in time")
     try:
@@ -857,35 +889,67 @@ def window_trigger(name: str, context) -> dict:
             "scheduledTime": _iso(w.end.astimezone(timezone.utc)), "startTime": _iso(w.end.astimezone(timezone.utc))}
 
 
-def adf_databricks_notebook(ctx: Ctx, name: str, notebook_path, base_parameters: dict | None = None, existing_cluster_id: str = "",
-                            new_cluster: dict | None = None) -> Out:
-    """Run a notebook as a one-off Databricks run (jobs.submit) and wait for it. Auth is the SDK's own (DATABRICKS_HOST and DATABRICKS_TOKEN,
-    or any other unified-auth setting in the environment): credentials are never generated into code."""
-    params = {str(k): fx.string(v) for k, v in (base_parameters or {}).items()}
-    ctx.log(f"[{ctx.pipeline}] {name}: Databricks notebook {notebook_path} params={params}" + (" (dry run, not submitted)" if dry_run() else ""))
-    if dry_run():
-        return Out()
-    from databricks.sdk import WorkspaceClient
-    from databricks.sdk.service import compute, jobs
-    kw: dict = {}
+def _dbx_value(v):
+    """A task value as Databricks takes it: strings for parameters; lists and dicts walked (libraries)."""
+    if isinstance(v, dict):
+        return {str(k): _dbx_value(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_dbx_value(x) for x in v]
+    return v
+
+
+def adf_databricks(ctx: Ctx, name: str, kind: str, task: dict, *, existing_cluster_id: str = "", new_cluster: dict | None = None,
+                   libraries: list | None = None, host: str = "", timeout_s: int = 43200, token_auth: bool = True) -> Out:
+    """A DatabricksNotebook, DatabricksSparkJar or DatabricksSparkPython activity: a one-off run (jobs/runs/submit) with one task of that kind on the
+    linked service's cluster, with the activity's libraries, waited for to the end. It is submitted through the registry's DatabricksJobsResource
+    (databricks_jobs_resource.submit_run_and_wait: host from the linked service or DATABRICKS_HOST, token from DATABRICKS_TOKEN), which fails the step when
+    the run does not succeed. A linked service that authenticates with a managed identity has no token: that run goes through the databricks-sdk's unified
+    auth instead (the resource takes a token only). A notebook's exit value (runOutput) is read with get_run_output."""
+    tk = {"notebook": "notebook_task", "jar": "spark_jar_task", "python": "spark_python_task"}[kind]
+    t: dict = {"task_key": re.sub(r"\W", "_", name)[:100] or kind, tk: _dbx_value(task)}
+    if kind == "notebook":
+        t[tk]["base_parameters"] = {str(k): fx.string(v) for k, v in (task.get("base_parameters") or {}).items()}
+    else:
+        t[tk]["parameters"] = [fx.string(v) for v in (task.get("parameters") or [])]
     if existing_cluster_id:
-        kw["existing_cluster_id"] = existing_cluster_id
+        t["existing_cluster_id"] = existing_cluster_id
     elif new_cluster:
-        spec = dict(new_cluster)
-        if isinstance(spec.get("autoscale"), dict):
-            spec["autoscale"] = compute.AutoScale(**spec["autoscale"])
-        kw["new_cluster"] = compute.ClusterSpec(**spec)
+        t["new_cluster"] = dict(new_cluster)
     else:
         raise AdfExprError(f"{name}: the activity names no cluster")
-    w = WorkspaceClient()
-    task = jobs.SubmitTask(task_key=re.sub(r"\W", "_", name)[:100] or "notebook",
-                           notebook_task=jobs.NotebookTask(notebook_path=str(notebook_path), base_parameters=params), **kw)
-    run = w.jobs.submit(run_name=f"{ctx.pipeline}/{name}", tasks=[task]).result()
-    result = None
-    if run.tasks:
-        out = w.jobs.get_run_output(run.tasks[0].run_id)
-        result = out.notebook_output.result if out.notebook_output else None
-    return Out({"runPageUrl": run.run_page_url, "runOutput": result})
+    if libraries:
+        t["libraries"] = _dbx_value(libraries)
+    run_json = {"run_name": f"{ctx.pipeline}/{name}", "tasks": [t]}
+    ctx.log(f"[{ctx.pipeline}] {name}: Databricks {tk} {_json.dumps(run_json, default=str)}" + (" (dry run, not submitted)" if dry_run() else ""))
+    if dry_run():
+        return Out()
+    host = host or os.environ.get("DATABRICKS_HOST", "")
+    if token_auth:
+        if not host:
+            raise AdfExprError(f"{name}: set DATABRICKS_HOST to the workspace url")
+        from dagster_community_components.resources.databricks_jobs_resource.component import DatabricksJobsResource
+        res = DatabricksJobsResource(workspace_host=host, workspace_token_env_var="DATABRICKS_TOKEN")
+        result = res.submit_run_and_wait(run_json, poll_timeout_seconds=int(timeout_s), poll_interval_seconds=float(os.environ.get("ADF_DATABRICKS_POLL", "15")))
+        run_id, page = result["run_id"], result.get("run_page_url")
+    else:
+        from databricks.sdk.service.jobs import SubmitTask
+        from databricks.sdk import WorkspaceClient
+        run = WorkspaceClient(host=host or None).jobs.submit(run_name=run_json["run_name"], tasks=[SubmitTask.from_dict(t)]).result(timeout=timedelta(seconds=int(timeout_s)))
+        state = str(run.state.result_state) if run.state and run.state.result_state else ""
+        if not state.endswith("SUCCESS"):
+            raise AdfFail(f"{name}: the Databricks run finished with {state or 'no result'}: {run.state.state_message if run.state else ''}")
+        run_id, page = run.run_id, run.run_page_url
+    out = Out({"runPageUrl": page, "runId": run_id})
+    if kind == "notebook":
+        from databricks.sdk import WorkspaceClient
+        w = WorkspaceClient(host=host, token=os.environ.get("DATABRICKS_TOKEN")) if token_auth else WorkspaceClient(host=host or None)
+        run = w.jobs.get_run(run_id)
+        result = None
+        if run.tasks:
+            o = w.jobs.get_run_output(run.tasks[0].run_id)
+            result = o.notebook_output.result if o.notebook_output else None
+        out["runOutput"] = result
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -1648,6 +1712,75 @@ def adf_copy_sql_to_parquet(ctx: Ctx, name: str, conn_env: str, query: str, dst_
     dfs, dpath = _fs(dst_env, dst_url)
     n = _write_frame(df, dfs, posixpath.join(dpath, dst_file), "Parquet", {"compression": compression})
     return _copy_out(1, n, len(df))
+
+
+def _dyn_value(v):
+    """A value as the Dataverse Web API takes it in JSON: dates and times in ISO 8601, decimals as numbers, GUIDs as text."""
+    import datetime as _dt
+    import decimal
+    if isinstance(v, (_dt.datetime, _dt.date, _dt.time)):
+        return v.isoformat()
+    if isinstance(v, decimal.Decimal):
+        return float(v)
+    if isinstance(v, uuid.UUID):
+        return str(v)
+    if isinstance(v, (bytes, bytearray)):
+        return _b64.b64encode(bytes(v)).decode()
+    return v
+
+
+def adf_copy_to_dynamics(ctx: Ctx, name: str, conn_env: str, query: str, entity, alt_key: str, *, tenant_env: str, client_id_env: str, secret_env: str,
+                         org_url: str = "", url_env: str = "", mapping: dict | None = None, ignore_nulls: bool = False, params: dict | None = None,
+                         isolation: str = "") -> Out:
+    """Copy, SQL rows -> a Dynamics 365 / Dataverse table, upserted by an alternate key through the registry's DynamicsCrmResource (dynamics_crm_resource:
+    Entra ID client credentials, retries on 429 and 5xx). ADF names the alternate key, not its columns, and the entity's logical name, not its entity set,
+    so both are read from the table's metadata (EntityDefinitions: EntitySetName, Keys/KeyAttributes) when the copy runs. A null non-key value clears the
+    field unless ignoreNullValues is true, as the connector page describes; a null key value or any failed row fails the copy (rows before it are written)."""
+    ctx.log(f"[{ctx.pipeline}] {name}: {query} on {conn_env} -> Dynamics {entity} (upsert by {alt_key})" + (" (dry run, not executed)" if dry_run() else ""))
+    if dry_run():
+        return Out()
+    url = os.environ.get(conn_env)
+    if not url:
+        raise AdfExprError(f"set {conn_env} to a SQLAlchemy URL for this linked service")
+    org = org_url or os.environ.get(url_env, "")
+    tenant = os.environ.get(tenant_env, "")
+    if not org or not tenant:
+        raise AdfExprError(f"set {url_env + ' and ' if not org_url else ''}{tenant_env} (the Dynamics organization url and the Entra ID tenant of its service principal)")
+    from sqlalchemy import create_engine, text
+    with _read_conn(create_engine(url), isolation) as con:
+        rows = [dict(r._mapping) for r in con.execute(text(query), params or {})]
+    if mapping:
+        missing = [c for c in mapping if rows and c not in rows[0]]
+        if missing:
+            raise AdfExprError(f"{name}: the mapping names source column(s) the query does not return: {missing}")
+        rows = [{mapping[k]: v for k, v in r.items() if k in mapping} for r in rows]
+    from dagster_community_components.resources.dynamics_crm_resource.component import DynamicsCrmResource
+    dyn = DynamicsCrmResource(org_url=org, tenant_id=tenant, client_id_env_var=client_id_env, client_secret_env_var=secret_env)
+    ent = str(entity).replace("'", "''")
+    es = (dyn.get(f"EntityDefinitions(LogicalName='{ent}')", params={"$select": "EntitySetName"}) or {}).get("EntitySetName")
+    if not es:
+        raise AdfFail(f"{name}: table {entity!r} has no entity set name in the Dataverse metadata")
+    keys = (dyn.get(f"EntityDefinitions(LogicalName='{ent}')/Keys", params={"$select": "LogicalName,SchemaName,KeyAttributes"}) or {}).get("value") or []
+    hit = [k for k in keys if str(alt_key).lower() in (str(k.get("LogicalName", "")).lower(), str(k.get("SchemaName", "")).lower())]
+    if not hit or not hit[0].get("KeyAttributes"):
+        raise AdfFail(f"{name}: table {entity!r} has no alternate key named {alt_key!r} (keys: {[k.get('SchemaName') for k in keys]})")
+    attrs = list(hit[0]["KeyAttributes"])
+    n = 0
+    for i, r in enumerate(rows):
+        absent = [a for a in attrs if a not in r]
+        if absent:
+            raise AdfFail(f"{name}: the rows have no column for the alternate key attribute(s) {absent}")
+        kv = [r[a] for a in attrs]
+        if any(v is None for v in kv):
+            raise AdfFail(f"{name}: row {i + 1} has a null alternate key value")
+        body = {k: _dyn_value(v) for k, v in r.items() if k not in attrs and not (ignore_nulls and v is None)}
+        kv = [_dyn_value(v) for v in kv]
+        try:
+            dyn.upsert_by_key(es, attrs if len(attrs) > 1 else attrs[0], kv if len(attrs) > 1 else kv[0], body, prefer_representation=False)
+        except Exception as e:                                      # noqa: BLE001
+            raise AdfFail(f"{name}: row {i + 1} ({dict(zip(attrs, kv))}) failed after {n} row(s) were written: {e}") from e
+        n += 1
+    return Out({"rowsRead": len(rows), "rowsCopied": n})
 
 
 def _sql_type(values):

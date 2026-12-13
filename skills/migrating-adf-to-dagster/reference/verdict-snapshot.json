@@ -168,9 +168,9 @@
   "outcome": "ok"
  },
  "synthetic::Notebook": {
-  "class": "JUDG",
+  "class": "MECH",
   "stubs": 0,
-  "notes": 1,
+  "notes": 0,
   "outcome": "ok"
  },
  "synthetic::Orchestrator": {
@@ -195,6 +195,12 @@
   "class": "JUDG",
   "stubs": 0,
   "notes": 3,
+  "outcome": "ok"
+ },
+ "synthetic::SparkJobs": {
+  "class": "MECH",
+  "stubs": 0,
+  "notes": 0,
   "outcome": "ok"
  },
  "synthetic::SqlSync": {
