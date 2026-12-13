@@ -382,7 +382,7 @@ def g_tests(ctx: Ctx) -> dict:
     tdir = ctx.project / "tests"
     tdir.mkdir(exist_ok=True)
     f = tdir / f"test_{ctx.uid}_rewrite.py"
-    f.write_text(TEST_TEMPLATE.format(unit=ctx.spec["unit"], contract=pprint.pformat(con, width=140, sort_dicts=True)))
+    f.write_text(TEST_TEMPLATE.format(unit=ctx.spec["unit"], contract=pprint.pformat(con, width=140, sort_dicts=True)), encoding="utf-8")
     r = subprocess.run([ctx.python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore", "-rs", str(f)], cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project), timeout=900)
     out = r.stdout
     summ = [ln for ln in out.strip().splitlines() if re.search(r"\d+ (passed|failed|skipped|error)", ln)][-1:] or [_tail(r.stderr, 200)]
@@ -413,7 +413,7 @@ def g_stubs(ctx: Ctx) -> dict:
     for f in ctx.files:
         if f.suffix == ".py":
             try:
-                tree = ast.parse(f.read_text())
+                tree = ast.parse(f.read_text(encoding="utf-8-sig"))
             except SyntaxError as e:
                 return gate("no_stub_left", False, f"{f.name} does not parse: {e.msg}")
             doc_nodes = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef, ast.AsyncFunctionDef)) and n.body
@@ -423,16 +423,16 @@ def g_stubs(ctx: Ctx) -> dict:
                     hits.append(f"{f.name}:{node.lineno}")
                 elif isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "rmj_caveat":
                     hits.append(f"{f.name}:{node.lineno}")
-        elif f.suffix in (".yaml", ".yml") and "RMJ-CAVEAT" in f.read_text():
+        elif f.suffix in (".yaml", ".yml") and "RMJ-CAVEAT" in f.read_text(encoding="utf-8-sig"):
             hits.append(f.name)
     return gate("no_stub_left", not hits, "no loud stub (RMJ-CAVEAT) in the unit's code" if not hits else f"a loud stub remains at {', '.join(hits[:5])}: the step is not ported, so the unit cannot be complete")
 
 
 def g_secrets(ctx: Ctx) -> dict:
-    texts = [(f.name, f.read_text()) for f in ctx.files if f.is_file()]
+    texts = [(f.name, f.read_text(encoding="utf-8-sig")) for f in ctx.files if f.is_file()]
     t = ctx.project / "tests" / f"test_{ctx.uid}_rewrite.py"
     if t.exists():
-        texts.append((t.name, t.read_text()))
+        texts.append((t.name, t.read_text(encoding="utf-8-sig")))
     hits = []
     for name, text in texts:
         for n, ln in enumerate(text.splitlines(), 1):

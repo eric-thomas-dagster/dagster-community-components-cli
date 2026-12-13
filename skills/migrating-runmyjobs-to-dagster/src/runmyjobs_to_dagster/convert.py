@@ -994,10 +994,10 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
 
         [tool.dg.project]
         root_module = "{pkg}"
-        '''))
-    (root / "__init__.py").write_text("")
-    (root / "defs" / "__init__.py").write_text("")
-    (root / "runtime.py").write_text(RUNTIME_SOURCE)
+        '''), encoding="utf-8")
+    (root / "__init__.py").write_text("", encoding="utf-8")
+    (root / "defs" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "runtime.py").write_text(RUNTIME_SOURCE, encoding="utf-8")
     (root / "definitions.py").write_text(textwrap.dedent('''\
         from pathlib import Path
 
@@ -1007,17 +1007,17 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
         @definitions
         def defs():
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
-        '''))
+        '''), encoding="utf-8")
     if comp:
         for rel, content in result.files.items():
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content)
+            path.write_text(content, encoding="utf-8")
         if result.code:
-            (root / "defs" / "python_assets" / "assets.py").write_text(result.code)
+            (root / "defs" / "python_assets" / "assets.py").write_text(result.code, encoding="utf-8")
     else:
-        (root / "defs" / "runmyjobs.py").write_text(result.code)
-    (out_dir / "MIGRATION.md").write_text(render_report(result))
+        (root / "defs" / "runmyjobs.py").write_text(result.code, encoding="utf-8")
+    (out_dir / "MIGRATION.md").write_text(render_report(result), encoding="utf-8")
 
 
 def render_report(result: Result) -> str:

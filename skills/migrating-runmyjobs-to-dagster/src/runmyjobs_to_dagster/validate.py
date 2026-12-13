@@ -47,7 +47,7 @@ def validate(project: Path, manifest: dict) -> GateResult:
 
     for py in sorted((project / "src").rglob("*.py")):
         try:
-            compile(py.read_text(), str(py), "exec")
+            compile(py.read_text(encoding="utf-8-sig"), str(py), "exec")
         except SyntaxError as e:
             res.gate1 = False
             res.errors.append(f"gate 1: {py}: {e}")
@@ -140,7 +140,7 @@ def execute(project: Path) -> ExecResult:
     """Gate 4: run every asset once in dry-run mode."""
     res = ExecResult()
     import re
-    docs = [(f, d) for f in (project / "src").rglob("defs.yaml") for d in f.read_text().split("\n---\n")]
+    docs = [(f, d) for f in (project / "src").rglob("defs.yaml") for d in f.read_text(encoding="utf-8-sig").split("\n---\n")]
     plain = sorted({str(f.relative_to(project)) for f, d in docs
                     if re.search(r"type:\s*dagster_community_components\.(ShellCommandAssetComponent|SqlAssetComponent|TaskChainAssetComponent|EnrichedDbtCloudWorkspaceComponent|DbtCloudTriggerJobComponent|EmailSendAssetComponent|SapJobTriggerAssetComponent)\b", d)
                     and "RMJ_DRY_RUN" not in d})

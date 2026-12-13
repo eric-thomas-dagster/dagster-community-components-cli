@@ -24,7 +24,7 @@ def measure(path: str | Path) -> dict:
 
 def save(path: str | Path, out: Path) -> dict:
     snap = measure(path)
-    out.write_text(json.dumps(snap, indent=1, sort_keys=True) + "\n")
+    out.write_text(json.dumps(snap, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     return snap
 
 
@@ -50,7 +50,7 @@ def compare(old: dict, new: dict) -> dict[str, list[str]]:
 
 
 def check(path: str | Path, snapshot: Path) -> tuple[str, bool]:
-    old = json.loads(snapshot.read_text())
+    old = json.loads(snapshot.read_text(encoding="utf-8-sig"))
     res = compare(old, measure(path))
     lines = [f"{len(old['units'])} units in the snapshot; {len(res['regressions'])} regression(s), {len(res['improvements'])} improvement(s), {len(res['new'])} new unit(s)"]
     for key in ("regressions", "improvements", "new"):

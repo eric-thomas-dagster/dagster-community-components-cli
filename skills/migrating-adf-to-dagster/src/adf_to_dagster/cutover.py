@@ -162,5 +162,5 @@ def write_all(manifest: dict, out_dir) -> list[str]:
     files = {".env.example": render_env_example(manifest), "CONNECTIONS.md": render_connections(manifest),
              "CUTOVER.md": render_cutover(manifest), "DEFERRED.md": render_deferred(manifest)}
     for n, t in files.items():
-        (out / n).write_text(t)
+        (out / n).write_text(t, encoding="utf-8")
     return list(files)

@@ -43,7 +43,7 @@ def validate(project: Path, manifest: dict) -> GateResult:
 
     for py in sorted((project / "src").rglob("*.py")):
         try:
-            compile(py.read_text(), str(py), "exec")
+            compile(py.read_text(encoding="utf-8-sig"), str(py), "exec")
         except SyntaxError as e:
             res.gate1 = False
             res.errors.append(f"gate 1: {py}: {e}")
@@ -160,8 +160,8 @@ def execute(project: Path) -> ExecResult:
     res = ExecResult()
     import re
     plain = [str(f.relative_to(project)) for f in (project / "src").rglob("defs.yaml")
-             if (re.search(r"type:\s*dagster_community_components\.(SsisWorkspaceComponent|AzureSynapseComponent|FabricWorkspaceComponent|SQLToDatabaseAssetComponent|WarehousePipelineComponent|SqlServerStoredProcedureWorkspaceComponent|ADLSToDatabaseAssetComponent)\b", f.read_text())
-                 and "dry_run:" not in f.read_text())]
+             if (re.search(r"type:\s*dagster_community_components\.(SsisWorkspaceComponent|AzureSynapseComponent|FabricWorkspaceComponent|SQLToDatabaseAssetComponent|WarehousePipelineComponent|SqlServerStoredProcedureWorkspaceComponent|ADLSToDatabaseAssetComponent)\b", f.read_text(encoding="utf-8-sig"))
+                 and "dry_run:" not in f.read_text(encoding="utf-8-sig"))]
     if plain:
         res.problem = (f"gate 4 refused: {', '.join(plain)} use a registry component without `dry_run`, which would connect to the real service. "
                        "Set `dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"`")

@@ -139,7 +139,7 @@ def corpus(files: list[Path]) -> list[str]:
     out: list[str] = []
     for f in files:
         try:
-            text = f.read_text()
+            text = f.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError):
             continue
         out.append(norm_command(re.sub(r"(?m)^\s*#\s?", "", text)))      # comments too: a stub keeps the source in them
@@ -187,7 +187,7 @@ def docstrings(files: list[Path]) -> str:
     for f in files:
         if f.suffix == ".py":
             try:
-                d = ast.get_docstring(ast.parse(f.read_text()))
+                d = ast.get_docstring(ast.parse(f.read_text(encoding="utf-8-sig")))
             except SyntaxError:
                 d = None
             if d:

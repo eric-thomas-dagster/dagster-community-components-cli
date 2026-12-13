@@ -2026,7 +2026,7 @@ def dev_simulator_origin(run: Run, inst: str, directory: str, pattern: str, rout
         anchor = int(_dt.datetime.now(_dt.timezone.utc).timestamp() * 1000)
         for p in sorted(glob.glob(os.path.join(directory, pattern))):
             lanes: dict = {}
-            with open(p, newline="") as fh:
+            with open(p, newline="", encoding="utf-8-sig") as fh:
                 for row in _parse(fh, "DELIMITED", True, delimiter, quote=quote):
                     if ts_out and ts_field:
                         row[ts_out.strip("/")] = anchor + int(float(row.get(ts_field.strip("/"), 0) or 0))
@@ -2088,15 +2088,15 @@ def groovy_processor(run: Run, inst: str, script: str, init: str, mode: str, *, 
             raise SdcCaveat(f"SDC-CAVEAT: {inst}: the Groovy evaluator needs the `groovy` command (a JDK and Apache Groovy): put it on PATH or set SDC_GROOVY")
         with tempfile.TemporaryDirectory() as d:
             payload = [{"value": r.value, "attributes": r.attrs, "sourceId": f"{inst}:{i}"} for i, r in enumerate(recs)]
-            open(f"{d}/s.groovy", "w").write(src)
-            open(f"{d}/init.groovy", "w").write(run_init)
-            open(f"{d}/runner.groovy", "w").write(_GROOVY_RUNNER)
-            open(f"{d}/in.json", "w").write(json.dumps({"records": payload, "state": state, "script": f"{d}/s.groovy", "init": f"{d}/init.groovy" if run_init.strip() else None,
+            open(f"{d}/s.groovy", "w", encoding="utf-8").write(src)
+            open(f"{d}/init.groovy", "w", encoding="utf-8").write(run_init)
+            open(f"{d}/runner.groovy", "w", encoding="utf-8").write(_GROOVY_RUNNER)
+            open(f"{d}/in.json", "w", encoding="utf-8").write(json.dumps({"records": payload, "state": state, "script": f"{d}/s.groovy", "init": f"{d}/init.groovy" if run_init.strip() else None,
                                                          "perRecord": mode == "RECORD", "userParams": user_params or {}}, default=str))
             p = subprocess.run([exe, f"{d}/runner.groovy", f"{d}/in.json", f"{d}/out.json"], capture_output=True, text=True)
             if p.returncode != 0 or not os.path.exists(f"{d}/out.json"):
                 raise RuntimeError(f"Groovy script failed: {(p.stderr or p.stdout)[-600:]}")
-            return json.load(open(f"{d}/out.json"))
+            return json.load(open(f"{d}/out.json", encoding="utf-8-sig"))
 
     def go(recs):
         res = call(recs, script, init if not started[0] else "")
@@ -2187,7 +2187,7 @@ def spooldir_origin(run: Run, inst: str, directory: str, pattern: str, fmt: str,
                 continue
             n, meta = 0, {"file": p, "filename": os.path.basename(p), "Name": os.path.basename(p)}
             import gzip
-            with (gzip.open(p, "rt", newline="") if p.endswith(".gz") else open(p, newline="")) as fh:
+            with (gzip.open(p, "rt", newline="") if p.endswith(".gz") else open(p, newline="", encoding="utf-8-sig")) as fh:
                 buf = []
                 for row in _parse(fh, fmt, header, delimiter, log_mode):
                     buf.append(Record(row, dict(meta)))
@@ -2338,7 +2338,7 @@ def local_fs_target(run: Run, inst: str, dir_fn, prefix: str, fmt: str, *, heade
                 continue
             if d not in files:
                 os.makedirs(d, exist_ok=True)
-                files[d] = (open(os.path.join(d, f"{prefix}_{_uuid.uuid4()}"), "w", newline=""), {})
+                files[d] = (open(os.path.join(d, f"{prefix}_{_uuid.uuid4()}"), "w", newline="", encoding="utf-8"), {})
             fh, st = files[d]
             if fmt == "SDC_JSON":
                 fh.write(json.dumps({"value": r.value, "attributes": r.attrs}, default=str) + "\n")

@@ -1,0 +1,49 @@
+name: migration-skills-tests
+
+# The ADF, StreamSets, SnapLogic and RunMyJobs migration skills each carry their own package and test suite; test.yml only covers the CLI.
+on:
+  push:
+    branches: [main]
+    paths: ["skills/migrating-adf-to-dagster/**", "skills/migrating-streamsets-to-dagster/**", "skills/migrating-snaplogic-to-dagster/**",
+            "skills/migrating-runmyjobs-to-dagster/**", ".github/workflows/migration-skills-tests.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["skills/migrating-adf-to-dagster/**", "skills/migrating-streamsets-to-dagster/**", "skills/migrating-snaplogic-to-dagster/**",
+            "skills/migrating-runmyjobs-to-dagster/**", ".github/workflows/migration-skills-tests.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        skill: [adf, streamsets, snaplogic, runmyjobs]
+        os: [ubuntu-latest, windows-latest]     # Windows catches file-encoding and path bugs (text files default to cp1252 there)
+    defaults:
+      run:
+        shell: bash
+        working-directory: skills/migrating-${{ matrix.skill }}-to-dagster
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - name: Install the skill with its dev dependencies
+        run: uv sync --extra dev --python 3.12
+      - name: SnapLogic's load-and-run tests use a separate interpreter with Dagster and the registry installed
+        if: matrix.skill == 'snaplogic'
+        run: |
+          uv venv ../../.snaplogic-run --python 3.12
+          uv pip install --python ../../.snaplogic-run dagster dagster-community-components
+          py=$(cd ../../.snaplogic-run && pwd)/$([ "$RUNNER_OS" = Windows ] && echo Scripts/python.exe || echo bin/python)
+          echo "SNAPLOGIC_TEST_PY=$py" >> "$GITHUB_ENV"
+      - name: Test
+        env:
+          PYTHONUTF8: "0"                       # keep the platform default encoding, so a missing encoding= fails here as it would for a user
+        run: uv run pytest -q -p no:cacheprovider

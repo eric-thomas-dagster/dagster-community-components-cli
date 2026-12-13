@@ -28,7 +28,7 @@ from .loader import SlpError, load
 from .model import Pipeline, Setting, Snap
 
 NATIVE, TODO, STUB, UNSUPPORTED = "native", "native-with-todo", "stub", "unsupported"
-RUNTIME_SOURCE = (resources.files("snaplogic_to_dagster") / "runtime.py").read_text()
+RUNTIME_SOURCE = (resources.files("snaplogic_to_dagster") / "runtime.py").read_text(encoding="utf-8-sig")
 PREFIX = "com-snaplogic-snaps-"
 
 # settings that change how SnapLogic runs a snap, not what it computes; reported as ignored when they hold a non-default value
@@ -801,16 +801,16 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
             s, n = f"{base}_{n}", n + 1
         seen.add(s)
         src, res = convert_pipeline(pipe, s, accounts)
-        (root / "defs" / f"{s}.py").write_text(src)
+        (root / "defs" / f"{s}.py").write_text(src, encoding="utf-8")
         results.append(res)
     emitted = {a.key: a for r in results for a in r.accounts}
     for key, a in emitted.items():
         d = root / "defs" / f"res_{key}"
         d.mkdir(exist_ok=True)
-        (d / "defs.yaml").write_text(a.yaml_doc or "")
+        (d / "defs.yaml").write_text(a.yaml_doc or "", encoding="utf-8")
     for f in ("__init__.py", "defs/__init__.py"):
-        (root / f).write_text("")
-    (root / "snaplogic_rt.py").write_text(RUNTIME_SOURCE)
+        (root / f).write_text("", encoding="utf-8")
+    (root / "snaplogic_rt.py").write_text(RUNTIME_SOURCE, encoding="utf-8")
     (root / "definitions.py").write_text(textwrap.dedent('''\
         from pathlib import Path
 
@@ -820,7 +820,7 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
         @definitions
         def defs():
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
-        '''))
+        '''), encoding="utf-8")
     deps = ['"dagster>=1.11"', '"dagster-community-components>=0.10.206"', '"requests"']
     kinds = {a.component for a in emitted.values()}
     if "MssqlResourceComponent" in kinds:
@@ -851,10 +851,10 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
 
         [tool.dg.project]
         root_module = "{pkg}"
-        '''))
+        '''), encoding="utf-8")
     proj = ProjectResult(pkg, results, accounts, skipped)
     manifest = manifest_of(proj)
-    (out_dir / "coverage.json").write_text(json.dumps(manifest, indent=1, default=str) + "\n")
+    (out_dir / "coverage.json").write_text(json.dumps(manifest, indent=1, default=str) + "\n", encoding="utf-8")
     cutover.write_all(proj, manifest, out_dir)
     return proj
 

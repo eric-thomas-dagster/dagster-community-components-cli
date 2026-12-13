@@ -71,7 +71,7 @@ def converter_texts(project: Path, pkg: str, unit_assets: set[str]) -> list[str]
     root = project / "src" / pkg
     out: list[str] = []
     for y in sorted((root / "defs").rglob("defs.yaml")):
-        for doc in y.read_text().split("\n---\n"):
+        for doc in y.read_text(encoding="utf-8-sig").split("\n---\n"):
             try:
                 d = yaml.safe_load(doc) or {}
             except yaml.YAMLError:
@@ -81,9 +81,9 @@ def converter_texts(project: Path, pkg: str, unit_assets: set[str]) -> list[str]
                 out.extend(_strings(d))
     for f in sorted((root / "scripts").glob("*.py")) if (root / "scripts").is_dir() else []:
         if any(f.stem == a or f.stem.startswith(a) for a in unit_assets):
-            out.append(norm_command(f.read_text()))
+            out.append(norm_command(f.read_text(encoding="utf-8-sig")))
     for f in sorted((root / "defs" / "python_assets").rglob("*.py")) if (root / "defs" / "python_assets").is_dir() else []:
-        for chunk in re.split(r"(?m)^@dg\.asset\(", f.read_text())[1:]:
+        for chunk in re.split(r"(?m)^@dg\.asset\(", f.read_text(encoding="utf-8-sig"))[1:]:
             m = re.search(r"name='([^']+)'|name=\"([^\"]+)\"", chunk)
             if m and (m.group(1) or m.group(2)) in unit_assets:
                 out.append(norm_command(re.sub(r"(?m)^\s*#\s?", "", chunk)))

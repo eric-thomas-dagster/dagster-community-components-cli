@@ -20,7 +20,7 @@ def _params(raw: list[dict[str, Any]] | None) -> list[Param]:
 
 
 def load_model(path: str | Path) -> Model:
-    data = yaml.safe_load(Path(path).read_text()) or {}
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8-sig")) or {}
     m = Model()
 
     for q in data.get("queues", []):

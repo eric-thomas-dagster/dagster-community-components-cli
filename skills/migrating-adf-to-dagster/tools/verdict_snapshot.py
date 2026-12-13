@@ -75,10 +75,10 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     now = measure(Path(a.dir))
     if a.cmd == "save":
-        Path(a.snapshot).write_text(json.dumps(dict(sorted(now.items())), indent=1) + "\n")
+        Path(a.snapshot).write_text(json.dumps(dict(sorted(now.items())), indent=1) + "\n", encoding="utf-8")
         print(f"wrote {a.snapshot}: {len(now)} pipelines")
         return 0
-    res = compare(json.loads(Path(a.snapshot).read_text()), now)
+    res = compare(json.loads(Path(a.snapshot).read_text(encoding="utf-8-sig")), now)
     for k in ("regressions", "improvements", "new"):
         for line in res[k]:
             print(f"{k[:-1] if k != 'new' else 'new'}: {line}")
