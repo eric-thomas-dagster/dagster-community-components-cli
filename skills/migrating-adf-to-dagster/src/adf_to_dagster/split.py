@@ -249,8 +249,8 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
     """Copy, delimited text in blob or ADLS Gen2 -> SQL table, as ADLSToDatabaseAssetComponent. Only what the component's fields reproduce: one literal file with a
     header row, insert (not upsert) into a table, no column mapping (the component renames columns but cannot drop the unmapped ones), no partition columns,
     wildcards or folder filters. Values are read as text with the dataset's null value as NULL (`read_as_text` + `null_value`, registry 0.10.207), as the
-    inline copy does. Since 0.10.228 also a JSON Lines file (named *.jsonl / *.ndjson: the component must be told lines or array, where ADF detects it), read
-    with JSON's own types (`json_native_types`), and an Excel sheet with a header row, read as text with `NA` kept (`read_as_text`). Anything else stays the
+    inline copy does. Since 0.10.228 also a JSON file, read with JSON's own types (`json_native_types`; one array or one object per line is detected per file,
+    `json_lines: auto`, 0.10.229), and an Excel sheet with a header row, read as text with `NA` kept (`read_as_text`). Anything else stays the
     inline copy."""
     import codecs
     tp = a.props if isinstance(a.props, dict) else {}
@@ -278,8 +278,6 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
     if (src.get("formatSettings") or {}).get("skipLineCount") or src.get("additionalColumns"):
         raise NotEligible("skipLineCount and additional columns are not covered by the component")
     pr = dsi.props
-    if dsi.type == "Json" and not re.search(r"\.(jsonl|ndjson)$", fname, re.I):
-        raise NotEligible("a JSON file not named *.jsonl / *.ndjson may be one array or one object per line: ADF and the inline copy detect which, the component must be told")
     if dsi.type != "Json" and pr.get("firstRowAsHeader") is not True:
         raise NotEligible("a file without a header row needs a column mapping by ordinal, which the component cannot take")
     if tp.get("translator"):
@@ -348,7 +346,7 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
 
 
 def _adls_json_excel(a: Activity, dsi, attrs: dict, cred_note: str, dso) -> Comp:
-    """The JSON Lines and Excel cases of _adlscopy (registry 0.10.228)."""
+    """The JSON and Excel cases of _adlscopy (registry 0.10.228; `json_lines: auto` 0.10.229)."""
     import codecs
     pr = dsi.props
     attrs = {k: v for k, v in attrs.items() if k not in ("read_as_text", "null_value", "header_row")}
@@ -357,7 +355,7 @@ def _adls_json_excel(a: Activity, dsi, attrs: dict, cred_note: str, dso) -> Comp
         codec = str(codec).lower() if codec else None
         if codec not in _ADLS_CODEC:
             raise NotEligible(f"compression {pr.get('compressionCodec')!r} is not covered (gzip and bzip2 are)")
-        attrs.update({"file_format": "json", "json_lines": True, "json_native_types": True})
+        attrs.update({"file_format": "json", "json_lines": "auto", "json_native_types": True})        # auto (0.10.229): a leading [ is one array, else one object per line
         if _ADLS_CODEC[codec]:
             attrs["compression"] = _ADLS_CODEC[codec]
         try:
@@ -366,7 +364,7 @@ def _adls_json_excel(a: Activity, dsi, attrs: dict, cred_note: str, dso) -> Comp
             raise NotEligible(f"encoding {pr.get('encodingName')!r} is not known to Python")
         if enc != "utf-8":
             attrs["encoding"] = enc
-        what = ("one JSON object per line, with JSON's own types (json_native_types: '001' stays text, an integer stays an integer when another row has null); "
+        what = ("one JSON array or one object per line (detected per file, as ADF does), with JSON's own types (json_native_types: '001' stays text, an integer stays an integer when another row has null); "
                 "nested objects become parent.child columns and lists their JSON text")
     else:
         if pr.get("range"):
@@ -819,7 +817,8 @@ def _csv_to_parquet(f: Factory, a: Activity) -> Comp:
     `headerless_column_prefix`) and Parquet. Sinks: Parquet, delimited text (the dataset's delimiter, quote, header, row delimiter, null value and encoding
     through the 0.10.228 `sink_csv_*` options) and JSON (one object per line or an array, written as `adf_copy_convert` writes it). One named file, or every
     file of a folder or `*` wildcard, one output per input named like it with the new extension (0.10.228 dataframe wildcards), as `adf_copy_convert` does.
-    JSON and Excel sources, compressed files, mappings, merges and flattening stay inline."""
+    JSON and Excel sources, compressed files, mappings, merges and flattening stay inline. Several inputs to JSON Lines are named <stem>.json through
+    `sink_file_naming: '.json'` (0.10.229)."""
     import codecs
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source") or {}, tp.get("sink") or {}
@@ -930,7 +929,7 @@ def _csv_to_parquet(f: Factory, a: Activity) -> Comp:
         attrs.update({"source_path": f"{sscheme}://" + "/".join(x for x in (scont, sfold) if x), "wildcard": wild or "*", "recursive": recursive,
                       "sink_path": f"{dscheme}://" + "/".join(x for x in (dcont, dfold) if x)})
         if ext != {"parquet": ".parquet", "csv": ".csv", "json": ".json", "jsonl": ".jsonl"}[attrs["sink_format"]]:
-            raise NotEligible(f"the inline conversion names each output <stem>{ext}; the component names it after sink_format")
+            attrs["sink_file_naming"] = ext                                    # 0.10.229: the extension the inline conversion (and the dataset's format) uses
         what = f"every file matching {wild or '*'}" + (" (and in subfolders)" if recursive else "") + f", each written as <stem>{ext} at the same relative path"
     else:
         out = dfile or (sfile.rsplit(".", 1)[0] + ext)
@@ -946,9 +945,9 @@ _SQLFILE_SRC_OK = {"type", "sqlReaderQuery", "query", "queryTimeout", "partition
 
 
 def _sql_file(f: Factory, a: Activity) -> Comp:
-    """Copy, SQL table or query -> one Parquet file in blob or ADLS Gen2 -> SqlToFileAssetComponent. Parquet only: the component writes CSV with pandas'
-    defaults (the platform's line ending, integer columns holding NULL as floats) and JSON with epoch-millisecond dates and escaped slashes, where ADF and the
-    inline copy write text. Query parameters, stored procedures, isolation levels, mappings, SAS and service principals stay inline."""
+    """Copy, SQL table or query -> one Parquet file in blob or ADLS Gen2 -> SqlToFileAssetComponent. Parquet only: CSV and JSON stay inline because
+    pandas formats a datetime column as a whole (03:04:05.000 when another value has fractional seconds, where the inline copy writes 03:04:05) and the JSON
+    records differ (the inline copy writes decimals as text and datetimes with str()); integers, CRLF and decimals match since 0.10.229. Query parameters, stored procedures, isolation levels, mappings, SAS and service principals stay inline."""
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source") or {}, tp.get("sink") or {}
     if not a.inputs or not a.outputs:
@@ -1108,6 +1107,84 @@ def _pbi(a: Activity, pipe_slug: str) -> Comp:
         notes.append(f"{', '.join(extra)} are not carried over")
     return Comp("pbi_refresh", a.name, [f"pbi_refresh_{slug}"], {"attrs": attrs, "slug": slug}, notes)
 
+_REST_SRC_OK = {"type", "httpRequestTimeout", "requestInterval", "requestMethod", "additionalHeaders", "requestBody", "paginationRules"}
+_REST_RULE = re.compile(r"AbsoluteUrl(\.\{\w+\})?|QueryParameters\.(\{\w+\}|[\w-]+)|EndCondition:\$(\.\w+)+|MaxRequestNumber")
+
+
+def _rest(f: Factory, a: Activity) -> Comp:
+    """Copy, REST (anonymous, literal url) -> a JSON file on a file server -> RestApiIngestionComponent (registry 0.10.229: dry_run, request_interval_seconds and
+    ADF's `<target>.{variable}` rule keys). The records (the items at the collection reference, else each page) are written one object per line as the API
+    returned them (`as_received: records`), as the inline copy writes them. Blob, ADLS and S3 sinks stay inline: the component's file sink takes no storage
+    options, so a linked service's own credentials cannot reach it. Authentication, path mappings, a response written as received (no pagination and no
+    collection reference) and header rules stay inline."""
+    from .convert import _dur_seconds
+    tp = a.props if isinstance(a.props, dict) else {}
+    src, snk = tp.get("source") or {}, tp.get("sink") or {}
+    if not a.inputs or not a.outputs:
+        raise NotEligible("no input or output dataset")
+    dsi, dso = f.datasets.get(_ref_name(a.inputs[0])), f.datasets.get(_ref_name(a.outputs[0]))
+    if dsi is None or dso is None:
+        raise NotEligible("an input or output dataset is not in the export")
+    if is_dynamic(a.inputs[0].get("parameters")) or is_dynamic(a.outputs[0].get("parameters")) or is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src) or is_dynamic(snk):
+        raise NotEligible("url, headers or file come from expressions, which a component's configuration cannot take")
+    extra = sorted(k for k in src if k not in _REST_SRC_OK)
+    if extra:
+        raise NotEligible(f"source settings {', '.join(extra)} are not covered")
+    ls = f.linked_services.get(dsi.linked_service)
+    if ls is None or ls.type != "RestService" or not isinstance(ls.props.get("url"), str) or not _literal(ls.props["url"]):
+        raise NotEligible("the REST linked service or its url is not a literal in the export")
+    if str(ls.props.get("authenticationType", "Anonymous")) != "Anonymous":
+        raise NotEligible("REST authentication is not carried over")
+    tr = tp.get("translator")
+    coll = None
+    if tr:
+        if not isinstance(tr, dict) or tr.get("mappings") or set(tr) - {"type", "collectionReference"}:
+            raise NotEligible("path mappings stay inline")
+        coll = tr.get("collectionReference")
+    if coll is not None and not (isinstance(coll, str) and re.fullmatch(r"\$(\.\w+)+", coll)):
+        raise NotEligible(f"collection reference {coll!r} is not a plain $.a.b path")
+    rules = src.get("paginationRules")
+    if rules is not None and not (isinstance(rules, dict) and rules and all(_REST_RULE.fullmatch(k) and isinstance(v, (str, int)) for k, v in rules.items())):
+        raise NotEligible("the pagination rules use forms not covered here (AbsoluteUrl, QueryParameters, their {variable} RANGE forms, EndCondition:$.x, MaxRequestNumber are)")
+    if not rules and not coll:
+        raise NotEligible("with no pagination and no collection reference the inline copy writes the body byte for byte; the component re-serialises it")
+    if dso.type != "Json" or any(dso.props.get(k) for k in ("compressionCodec", "compression")) or str(dso.props.get("encodingName") or "UTF-8").upper() != "UTF-8":
+        raise NotEligible("the sink is not an uncompressed UTF-8 JSON dataset")
+    loc = dso.props.get("location") or {}
+    lso = f.linked_services.get(dso.linked_service)
+    if loc.get("type") != "FileServerLocation" or lso is None or lso.type != "FileServer":
+        raise NotEligible("only a file-server sink: the component's file sink takes no storage options, so a blob, ADLS or S3 linked service's credentials cannot reach it")
+    if not loc.get("fileName"):
+        raise NotEligible("the sink names no file (the inline copy generates data_<guid>.json)")
+    if any(k not in ("type",) for k in (snk.get("formatSettings") or {})) or any(k not in _COPY_SNK_STORE_OK for k in (snk.get("storeSettings") or {})):
+        raise NotEligible("sink settings are not covered")
+    method = str(src.get("requestMethod", "GET")).upper()
+    url = ls.props["url"] + str(dsi.props.get("relativeUrl") or "")
+    attrs: dict = {"api_url": url, "method": method,
+                   "sinks": [{"kind": "file", "path": "/".join(x for x in (str(loc.get("folderPath") or "").rstrip("/\\"), loc["fileName"]) if x),
+                              "format": "jsonl", "as_received": "records"}]}
+    hdrs = src.get("additionalHeaders")
+    if hdrs:
+        if not isinstance(hdrs, dict) or not all(isinstance(v, str) for v in hdrs.values()):
+            raise NotEligible("the additional headers are not literal text")
+        attrs["headers"] = {str(k): v for k, v in hdrs.items()}
+    if src.get("requestBody") is not None and method != "GET":
+        attrs["body"] = src["requestBody"]
+    if coll:
+        attrs["json_path"] = coll[2:]
+    if rules:
+        attrs["pagination"] = {"rules": dict(rules)}
+        ri = src.get("requestInterval", "00:00:01")                    # the documented default; the inline copy waits it between pages too
+        if not isinstance(ri, str) or _dur_seconds(ri, -1) < 0:
+            raise NotEligible("the request interval is not a plain timespan")
+        if _dur_seconds(ri):
+            attrs["request_interval_seconds"] = _dur_seconds(ri)
+    if src.get("httpRequestTimeout"):
+        attrs["timeout"] = int(_dur_seconds(src["httpRequestTimeout"], 100))
+    notes = [f"run by the registry component: {method} {url}" + (", following the pagination rules" if rules else "")
+             + (f", the items at {coll}" if coll else ", each page") + " written one JSON object per line as received; with ADF_DRY_RUN=1 nothing is sent"]
+    return Comp("rest", a.name, [], {"attrs": attrs}, notes, [dsi.linked_service])
+
 
 def candidate(a: Activity) -> bool:
     if a.type in ("ExecuteSSISPackage", "SynapseNotebook", "SparkJob", "TridentNotebook", "ExecuteDataFlow", "PBISemanticModelRefresh", "SqlServerStoredProcedure",
@@ -1124,6 +1201,8 @@ def candidate(a: Activity) -> bool:
             return True
         if st in ("DelimitedTextSource", "ParquetSource") and kt in ("ParquetSink", "DelimitedTextSink", "JsonSink") and st[:-6] != kt[:-4]:
             return True                                                            # a format conversion
+        if st == "RestSource" and kt == "JsonSink":
+            return True                                                            # REST to a JSON file (0.10.229)
         return (st in SQL_SOURCES or st in ("DelimitedTextSource", "JsonSource", "ExcelSource")) and kt in SQL_SINKS
     return False
 
@@ -1147,7 +1226,9 @@ def component_for(f: Factory, a: Activity, pipe_slug: str, shared: dict) -> Comp
         c.spec["attrs"]["asset_key" if a.type == "Script" else "asset_name"] = c.key[0]
         return c
     st, kt = str((a.props.get("source") or {}).get("type")), str((a.props.get("sink") or {}).get("type"))
-    if kt == "ParquetSink" and st in SQL_SOURCES:
+    if st == "RestSource":
+        c = _rest(f, a)
+    elif kt == "ParquetSink" and st in SQL_SOURCES:
         c = _sql_file(f, a)
     elif st in ("DelimitedTextSource", "ParquetSource") and kt in ("ParquetSink", "DelimitedTextSink", "JsonSink") and st[:-6] != kt[:-4]:
         c = _csv_to_parquet(f, a)
