@@ -20,12 +20,13 @@ RESOURCE_FOR: dict[str, tuple[str, str]] = {
     "AmazonS3": ("aws_s3_resource (registry) or fsspec with s3fs", "s3"),
     "FileServer": ("none: a path on the machine running Dagster (ADF reached it through an integration runtime)", "file"),
     "AzureFunction": ("http_resource (registry); the function key comes from the environment", "fn"),
-    "AzureDatabricks": ("databricks_resource (registry) or the databricks-sdk client", "dbx"),
+    "AzureDatabricks": ("databricks_jobs_resource (registry): notebook, Spark JAR and Spark Python runs are submitted with submit_run_and_wait", "dbx"),
     "AzureSynapseArtifacts": ("azure_synapse component (registry), service principal from the environment", "syn"),
     "Office365": ("smtp_resource (registry): mail is sent over SMTP", "smtp"),
     "RestService": ("http_resource (registry)", "none"), "HttpServer": ("http_resource (registry)", "none"),
     "AzureKeyVault": ("key_vault_resource (registry): read secrets at run time instead of copying them", "none"),
     "Dynamics": ("dynamics_crm_resource (registry)", "none"), "DynamicsCrm": ("dynamics_crm_resource (registry)", "none"),
+    "CommonDataServiceForApps": ("dynamics_crm_resource (registry)", "none"),
     "Salesforce": ("salesforce_resource (registry)", "none"), "SalesforceV2": ("salesforce_resource (registry)", "none"),
     "SapTable": ("sap_rfc_resource (registry)", "none"), "SapHana": ("sap_hana_resource (registry)", "none"),
     "Lakehouse": ("fabric_lakehouse_resource (registry)", "none"), "Warehouse": ("fabric_lakehouse_resource or the warehouse's SQL endpoint through sql_url_resource (registry)", "none"),
@@ -66,7 +67,8 @@ def build(factory: Factory, result) -> dict:
     extra = sorted({f"ADF_GLOBAL_{_slug(g)}" for g in re.findall(r"global_param\('([^']+)'\)", code)}
                    | set(re.findall(r"fx\.envvar\('([A-Z][A-Z0-9_]*)'\)", code)) | set(re.findall(r"\benv\.([A-Z][A-Z0-9_]{3,})\b", code)) - {"ADF_DRY_RUN"})
     # the component YAML names these in `*_env_var` fields; the generated Python reads them as os.environ names
-    extra = sorted(set(extra) | set(re.findall(r"_env_var: ([A-Z][A-Z0-9_]*)", code)) | set(re.findall(r'"(ADF_CONN_[A-Z0-9_]+)"', code)))
+    extra = sorted(set(extra) | set(re.findall(r"_env_var: ([A-Z][A-Z0-9_]*)", code)) | set(re.findall(r'"(ADF_CONN_[A-Z0-9_]+)"', code))
+                   | set(re.findall(r"'((?:ADF_WEB|ADF_DYNAMICS)_[A-Z0-9_]+)'", code)))     # web-call and Dynamics credentials the runtime reads
     known = {e for c in conns for e in c["env"]}
     pipelines = {}
     for p, m in pipes.items():

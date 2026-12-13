@@ -3,6 +3,7 @@
 Each test names the documented rule it checks. The documentation's own mistakes are recorded where they occur.
 """
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -486,3 +487,141 @@ def test_delete_after_completion_is_for_binary_copies_and_merge_for_byte_copies(
     assert "only valid for a binary file copy" in " ".join(next(i for i in r.items if i.source == "P").notes)
     r2 = _store_pipeline(tmp_path, "DelimitedText", {"folderPath": "in"}, {}, {"copyBehavior": "MergeFiles"}, "ParquetSink", "DelimitedTextSource", "Parquet")
     assert "MergeFiles is translated for same-format byte copies only" in " ".join(next(i for i in r2.items if i.source == "P").notes)
+
+
+# ---- Copy to Dynamics 365 / Dataverse through the registry's dynamics_crm_resource -----------------------------------------------------------------
+
+def _dyn_factory(root, *, sink=None, ls_props=None, translator=None, src=None):
+    for d in ("pipeline", "dataset", "linkedService"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    (root / "linkedService" / "Sql.json").write_text(json.dumps({"name": "Sql", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "Server=x"}}}))
+    (root / "linkedService" / "Crm.json").write_text(json.dumps({"name": "Crm", "properties": {"type": "Dynamics", "typeProperties": ls_props if ls_props is not None else {
+        "deploymentType": "Online", "serviceUri": "https://org.crm.dynamics.com", "authenticationType": "AADServicePrincipal", "servicePrincipalId": "cid",
+        "servicePrincipalCredentialType": "ServicePrincipalKey", "servicePrincipalCredential": {"type": "SecureString", "value": "x"}}}}))
+    (root / "dataset" / "People.json").write_text(json.dumps({"name": "People", "properties": {"linkedServiceName": {"referenceName": "Sql", "type": "LinkedServiceReference"},
+                                                                                          "type": "AzureSqlTable", "typeProperties": {"tableName": "people"}}}))
+    (root / "dataset" / "Contacts.json").write_text(json.dumps({"name": "Contacts", "properties": {"linkedServiceName": {"referenceName": "Crm", "type": "LinkedServiceReference"},
+                                                                                              "type": "DynamicsEntity", "typeProperties": {"entityName": "contact"}}}))
+    tp = {"source": {"type": "AzureSqlSource", **(src or {})},
+          "sink": {"type": "DynamicsSink", "writeBehavior": "Upsert", "alternateKeyName": "contact_extid_key", **(sink or {})}}
+    if translator is not None:
+        tp["translator"] = translator
+    (root / "pipeline" / "Crm.json").write_text(json.dumps({"name": "Crm", "properties": {"activities": [
+        {"name": "ToCrm", "type": "Copy", "inputs": [{"referenceName": "People", "type": "DatasetReference"}],
+         "outputs": [{"referenceName": "Contacts", "type": "DatasetReference"}], "typeProperties": tp}]}}))
+
+
+_DYN_MAP = {"type": "TabularTranslator", "mappings": [{"source": {"name": "ext"}, "sink": {"name": "new_extid"}},
+                                                      {"source": {"name": "first"}, "sink": {"name": "firstname"}},
+                                                      {"source": {"name": "born"}, "sink": {"name": "birthdate"}}]}
+
+
+def _fake_dataverse(monkeypatch, fail_on=None):
+    """requests.request / requests.post under DynamicsCrmResource: a token endpoint and a Dataverse with contact metadata; records every call."""
+    import requests
+    from requests.structures import CaseInsensitiveDict
+    calls = []
+
+    def resp(status, body):
+        r = requests.Response()
+        r.status_code, r._content = status, (json.dumps(body).encode() if body is not None else b"")
+        r.headers = CaseInsensitiveDict({"content-type": "application/json"})
+        return r
+
+    def post(url, data=None, timeout=None, **kw):
+        calls.append(("TOKEN", url, dict(data or {})))
+        return resp(200, {"access_token": "tok", "expires_in": 3600})
+
+    def request(method, url, headers=None, params=None, json=None, timeout=None, **kw):
+        calls.append((method, url, params, json, (headers or {}).get("Authorization")))
+        if "EntityDefinitions(LogicalName='contact')/Keys" in url:
+            return resp(200, {"value": [{"LogicalName": "contact_extid_key", "SchemaName": "Contact_ExtId_Key", "KeyAttributes": ["new_extid"]}]})
+        if "EntityDefinitions(LogicalName='contact')" in url:
+            return resp(200, {"EntitySetName": "contacts"})
+        if method == "PATCH":
+            return resp(500 if fail_on and fail_on in url else 204, {"error": "bad"} if fail_on and fail_on in url else None)
+        return resp(404, {})
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(requests, "request", request)
+    return calls
+
+
+def _load(tmp_path, pkg, root):
+    import importlib
+    from adf_to_dagster.convert import write_project
+    result = convert(load(root), pkg=pkg)
+    out = tmp_path / "o"
+    write_project(result, out, pkg)
+    import sys
+    sys.path.insert(0, str(out / "src"))
+    try:
+        return importlib.import_module(f"{pkg}.defs.adf"), result
+    finally:
+        sys.path.remove(str(out / "src"))
+
+
+def test_copy_sql_to_dynamics_upserts_by_the_alternate_key_through_the_registry_resource(tmp_path, monkeypatch):
+    import sqlite3
+    _dyn_factory(tmp_path / "f", translator=_DYN_MAP)
+    mod, result = _load(tmp_path, "dynpkg1", tmp_path / "f")
+    assert "adf_copy_to_dynamics(" in result.code and "ADF-CAVEAT" not in result.code
+    assert {"ADF_DYNAMICS_CRM_TENANT_ID", "ADF_DYNAMICS_CRM_CLIENT_ID", "ADF_DYNAMICS_CRM_CLIENT_SECRET"} <= set(result.meta["cutover"]["extra_env"])
+    db = tmp_path / "s.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table people (ext text, first text, born text, extra text)")
+        c.executemany("insert into people values (?,?,?,?)", [("A1", "Ann", "1990-01-02", "x"), ("B'2", None, None, "y")])
+    calls = _fake_dataverse(monkeypatch)
+    for k, v in {"ADF_CONN_SQL": f"sqlite:///{db}", "ADF_DYNAMICS_CRM_TENANT_ID": "tid", "ADF_DYNAMICS_CRM_CLIENT_ID": "cid", "ADF_DYNAMICS_CRM_CLIENT_SECRET": "sec"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    ctx = mod.run_crm({}, log=lambda m: None)
+    assert ctx.outputs["ToCrm"]["rowsCopied"] == 2
+    tok = [c for c in calls if c[0] == "TOKEN"][0]
+    assert tok[1] == "https://login.microsoftonline.com/tid/oauth2/v2.0/token" and tok[2]["scope"] == "https://org.crm.dynamics.com/.default"
+    patches = [c for c in calls if c[0] == "PATCH"]
+    assert [p[1] for p in patches] == ["https://org.crm.dynamics.com/api/data/v9.2/contacts(new_extid='A1')", "https://org.crm.dynamics.com/api/data/v9.2/contacts(new_extid='B''2')"]
+    assert patches[0][3] == {"firstname": "Ann", "birthdate": "1990-01-02"}
+    assert patches[1][3] == {"firstname": None, "birthdate": None}                  # ignoreNullValues false (default): nulls clear the fields; `extra` is unmapped
+
+
+def test_dynamics_ignore_null_values_and_a_failed_row_fails_the_copy(tmp_path, monkeypatch):
+    import sqlite3
+    _dyn_factory(tmp_path / "f", translator=_DYN_MAP, sink={"ignoreNullValues": True})
+    mod, result = _load(tmp_path, "dynpkg2", tmp_path / "f")
+    db = tmp_path / "s.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table people (ext text, first text, born text)")
+        c.executemany("insert into people values (?,?,?)", [("A1", "Ann", None), ("B2", "Bo", None), ("C3", "Cy", None)])
+    calls = _fake_dataverse(monkeypatch, fail_on="'B2'")
+    for k, v in {"ADF_CONN_SQL": f"sqlite:///{db}", "ADF_DYNAMICS_CRM_TENANT_ID": "tid", "ADF_DYNAMICS_CRM_CLIENT_ID": "cid", "ADF_DYNAMICS_CRM_CLIENT_SECRET": "sec"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    with pytest.raises(Exception, match=r"row 2 .*after 1 row") as ei:
+        mod.run_crm({}, log=lambda m: None)
+    assert type(ei.value).__name__ == "AdfFail"                                    # the generated project's own runtime class
+    patches = [c for c in calls if c[0] == "PATCH"]
+    assert patches[0][3] == {"firstname": "Ann"} and not any("'C3'" in p[1] for p in patches)
+
+
+@pytest.mark.parametrize("kw,why", [
+    ({"sink": {"alternateKeyName": None}}, "without alternateKeyName"),
+    ({"sink": {"bypassPowerAutomateFlows": True}}, "bypass"),
+    ({"ls_props": {"deploymentType": "Online", "serviceUri": "https://o.crm.dynamics.com", "authenticationType": "Office365", "username": "u"}}, "Office365"),
+    ({"ls_props": {"deploymentType": "Online", "serviceUri": "https://o.crm.dynamics.com", "authenticationType": "AADServicePrincipal", "servicePrincipalCredentialType": "ServicePrincipalCert"}}, "certificate"),
+    ({"translator": {"type": "TabularTranslator", "mappings": [{"source": {"name": "o"}, "sink": {"name": "ownerid@EntityReference"}}]}}, "EntityReference"),
+])
+def test_dynamics_copies_outside_the_registry_resource_stay_stubs_that_name_the_gap(tmp_path, kw, why):
+    _dyn_factory(tmp_path / "f", **kw)
+    result = convert(load(tmp_path / "f"), pkg="p")
+    stubs = result.meta["pipelines"]["Crm"]["stubs"]
+    assert len(stubs) == 1 and re.search(why, stubs[0][2], re.I), stubs
+
+
+def test_a_dynamics_copy_dry_runs_without_credentials(tmp_path, monkeypatch):
+    _dyn_factory(tmp_path / "f")
+    mod, _ = _load(tmp_path, "dynpkg3", tmp_path / "f")
+    import requests
+    monkeypatch.setattr(requests, "request", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network in dry run")))
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    mod.run_crm({}, log=lambda m: None)

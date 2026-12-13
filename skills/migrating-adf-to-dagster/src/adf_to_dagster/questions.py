@@ -77,6 +77,12 @@ def pipeline_questions(f: Factory, meta: dict) -> dict[str, list[str]]:
                 q.append(f"File copy {c['activity']}: set the credential variables its defs.yaml names (ADF_ADLS_*; the export keeps only the kind of credential, not the secret) and the sink's ADF_CONN_* URL. "
                          "It runs as ADLSToDatabaseAssetComponent, which reads the file as text with the null value as NULL and lets pandas create a missing table: check column types on the destination. "
                          "Its dry run still downloads the file, so the migration gate does not run it")
+            elif c["kind"] == "file_copy":
+                q.append(f"File copy {c['activity']}: set the credential variables its defs.yaml names (ADF_ADLS_*: account name and key, or a connection string; the export keeps only the kind). "
+                         "It runs as cloud_storage_copy_asset, a byte copy through fsspec/adlfs that keeps the folder hierarchy; does anything read the copy's output (files written)?")
+            elif c["kind"] == "sql_file":
+                q.append(f"SQL to Parquet {c['activity']}: set the ADF_CONN_* URL and the ADF_ADLS_* credential variables its defs.yaml names. It runs as sql_to_file_asset (pandas and pyarrow): "
+                         "check the Parquet column types against what ADF wrote")
             elif c["kind"] == "sqlcopy":
                 q.append(f"SQL copy {c['activity']}: set the two ADF_CONN_* URLs it names; the component moves rows through pandas in chunks, so check column types on the destination")
         for ls, proto in sorted(m.get("used_fs", {}).items()):

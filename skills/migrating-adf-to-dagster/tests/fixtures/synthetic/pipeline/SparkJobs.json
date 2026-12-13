@@ -1,0 +1,30 @@
+{
+  "name": "SparkJobs",
+  "properties": {
+    "parameters": {
+      "run_date": {"type": "String", "defaultValue": "2025-01-01"}
+    },
+    "activities": [
+      {
+        "name": "Aggregate",
+        "type": "DatabricksSparkJar",
+        "linkedServiceName": {"referenceName": "DbxLS", "type": "LinkedServiceReference"},
+        "typeProperties": {
+          "mainClassName": "com.acme.Aggregate",
+          "parameters": ["--date", {"value": "@pipeline().parameters.run_date", "type": "Expression"}],
+          "libraries": [{"jar": "dbfs:/libs/acme.jar"}]
+        }
+      },
+      {
+        "name": "Score",
+        "type": "DatabricksSparkPython",
+        "dependsOn": [{"activity": "Aggregate", "dependencyConditions": ["Succeeded"]}],
+        "linkedServiceName": {"referenceName": "DbxSparkConf", "type": "LinkedServiceReference"},
+        "typeProperties": {
+          "pythonFile": "dbfs:/jobs/score.py",
+          "parameters": ["@pipeline().parameters.run_date"]
+        }
+      }
+    ]
+  }
+}

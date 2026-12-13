@@ -127,7 +127,7 @@ def test_gate4_and_generated_project_have_no_project_components_module(tmp_path)
     out = tmp_path / "o"
     write_project(result, out, pkg)
     assert not (out / "src" / pkg / "components.py").exists()
-    assert "dagster-community-components>=0.10.217" in (out / "pyproject.toml").read_text()
+    assert "dagster-community-components>=0.10.226" in (out / "pyproject.toml").read_text()
 
 
 def test_a_second_pipeline_calling_the_same_procedure_with_other_parameters_stays_inline(tmp_path):
@@ -486,3 +486,184 @@ def test_two_instances_with_the_same_prefix_still_collide_on_the_asset_key():
         with pytest.raises(dg.DagsterInvalidDefinitionError, match="Duplicate asset key"):
             with sb.build_all_defs() as defs:
                 defs.resolve_asset_graph()
+
+
+# ---- same-format blob copies on cloud_storage_copy_asset, SQL to Parquet on sql_to_file_asset (registry 0.10.226) --------------------------------
+
+def _fake_abfs(monkeypatch, root, seen: dict):
+    """abfs:// served from a local folder, recording the storage options the caller passed (account name, key, connection string)."""
+    import fsspec
+    from fsspec.implementations.local import LocalFileSystem
+    base = str(root).replace("\\", "/").rstrip("/")
+
+    class FakeAbfs(LocalFileSystem):
+        protocol = ("abfs",)
+        cachable = False
+
+        def __init__(self, *a, **opts):
+            seen.setdefault("opts", []).append({k: v for k, v in opts.items() if k in ("account_name", "account_key", "connection_string")})
+            super().__init__(auto_mkdir=True)
+
+        @classmethod
+        def _strip_protocol(cls, path):
+            p = str(path)
+            p = p[len("abfs://"):] if p.startswith("abfs://") else p
+            p = p.replace("\\", "/")
+            if not p.startswith(base):
+                p = base + "/" + p.lstrip("/")
+            return LocalFileSystem._strip_protocol(p)
+
+    monkeypatch.setitem(sys.modules["fsspec.registry"]._registry, "abfs", FakeAbfs)                          # restored after the test
+    return base
+
+
+def _blob_factory(root, *, fmt="Binary", src=None, sink=None, src_loc=None, dst_loc=None, ls_props=None, dst_ls="Lake", ds_in=None, ds_out=None, src_type=None, sink_type=None,
+                  in_ds_type=None):
+    for d in ("pipeline", "dataset", "linkedService"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    for ls in {"Lake", dst_ls}:
+        (root / "linkedService" / f"{ls}.json").write_text(json.dumps({"name": ls, "properties": {"type": "AzureBlobStorage", "typeProperties": ls_props if ls_props is not None else {"accountKey": {"type": "SecureString", "value": "x"}}}}))
+    (root / "linkedService" / "SqlLS.json").write_text(json.dumps({"name": "SqlLS", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "Server=x"}}}))
+    if in_ds_type == "sql":
+        (root / "dataset" / "In.json").write_text(json.dumps({"name": "In", "properties": {"linkedServiceName": _ref("SqlLS", "LinkedServiceReference"), "type": "AzureSqlTable",
+                                                                                      "typeProperties": {"tableName": "people"}}}))
+    else:
+        (root / "dataset" / "In.json").write_text(json.dumps({"name": "In", "properties": {"linkedServiceName": _ref("Lake", "LinkedServiceReference"), "type": fmt, "typeProperties": {
+            "location": {"type": "AzureBlobStorageLocation", "container": "in", "folderPath": "daily", **(src_loc or {})}, **(ds_in or {})}}}))
+    (root / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": _ref(dst_ls, "LinkedServiceReference"), "type": fmt, "typeProperties": {
+        "location": {"type": "AzureBlobStorageLocation", "container": "out", "folderPath": "landing", **(dst_loc or {})}, **(ds_out or {})}}}))
+    tp = {"source": {"type": src_type or f"{fmt}Source", "storeSettings": {"type": "AzureBlobStorageReadSettings", "recursive": True}, **(src or {})},
+          "sink": {"type": sink_type or f"{fmt}Sink", "storeSettings": {"type": "AzureBlobStorageWriteSettings"}, **(sink or {})}}
+    if in_ds_type == "sql":
+        tp["source"] = {"type": "AzureSqlSource", **(src or {})}
+    (root / "pipeline" / "Land.json").write_text(json.dumps({"name": "Land", "properties": {"activities": [
+        {"name": "Move", "type": "Copy", "inputs": [_ref("In")], "outputs": [_ref("Out")], "typeProperties": tp}]}}))
+
+
+def _materialize(tmp_path, monkeypatch, pkg, result, env, glob):
+    out = tmp_path / "o"
+    write_project(result, out, pkg)
+    text = next((out / "src").rglob(glob)).read_text()
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.syspath_prepend(str(out / "src"))
+    monkeypatch.chdir(out)
+    defs = dg.load_from_defs_folder(path_within_project=out / "src" / pkg)
+    key = next(k for k in defs.resolve_asset_graph().get_all_asset_keys() if k.to_user_string().endswith("move"))
+    assert defs.get_implicit_global_asset_job_def().execute_in_process(asset_selection=[key], raise_on_error=True).success
+    return text, out
+
+
+def test_same_format_blob_wildcard_copy_runs_on_cloud_storage_copy_asset_and_matches_the_inline_copy(tmp_path, monkeypatch):
+    from adf_to_dagster import runtime as rt
+    _n[0] += 1
+    pkg = f"fcpkg{_n[0]}"
+    _blob_factory(tmp_path / "f", src={"storeSettings": {"type": "AzureBlobStorageReadSettings", "recursive": True, "wildcardFileName": "*.csv"}})
+    result = convert(load(tmp_path / "f"), pkg=pkg)
+    assert "adf_copy_files(" not in result.code                                   # the copy is the component asset, not inline
+    store, seen = tmp_path / "store", {}
+    for rel in ("in/daily/a.csv", "in/daily/sub/b.csv", "in/daily/c.txt", "in/other/d.csv"):
+        (store / rel).parent.mkdir(parents=True, exist_ok=True)
+        (store / rel).write_bytes(b"x," + rel.encode())
+    base = _fake_abfs(monkeypatch, store, seen)
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    text, _ = _materialize(tmp_path, monkeypatch, pkg, result, {"ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}, "adf_filecopy_*/defs.yaml")
+    assert "CloudStorageCopyAssetComponent" in text and "source_path: abfs://in/daily" in text and "wildcard: '*.csv'" in text and "recursive: true" in text
+    assert "sink_path: abfs://out/landing" in text and "azure_account_key_env_var: ADF_ADLS_LAKE_ACCOUNT_KEY" in text and "copy_mode: binary" in text
+    got = sorted(str(p.relative_to(store / "out")).replace("\\", "/") for p in (store / "out").rglob("*") if p.is_file())
+    assert got == ["landing/a.csv", "landing/sub/b.csv"] and (store / "out/landing/sub/b.csv").read_bytes() == b"x,in/daily/sub/b.csv"
+    assert {"account_name": "acct", "account_key": "k"} in seen["opts"]
+    # the inline copy (the converter's own runtime) writes the same files from the same store
+    monkeypatch.setenv("ADF_FS_LAKE", "{}")
+    rt.adf_copy_files(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "Move", "abfs://in/daily", "ADF_FS_LAKE", "abfs://inline/landing", "ADF_FS_LAKE", "", True, "*.csv")
+    assert sorted(str(p.relative_to(store / "inline")).replace("\\", "/") for p in (store / "inline").rglob("*") if p.is_file()) == got
+
+
+def test_a_single_blob_file_copies_to_the_sink_folder_under_its_own_name_and_dry_runs_offline(tmp_path, monkeypatch):
+    _n[0] += 1
+    pkg = f"fcpkg{_n[0]}"
+    _blob_factory(tmp_path / "f", fmt="DelimitedText", src_loc={"fileName": "orders.csv"}, ls_props={"connectionString": {"type": "SecureString", "value": "x"}},
+                  ds_in={"columnDelimiter": ";"}, ds_out={"columnDelimiter": ";"})
+    result = convert(load(tmp_path / "f"), pkg=pkg)
+    store, seen = tmp_path / "store", {}
+    (store / "in/daily").mkdir(parents=True)
+    (store / "in/daily/orders.csv").write_bytes(b"a;b\r\n1;2\r\n")
+    _fake_abfs(monkeypatch, store, seen)
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    for k in ("ADF_ADLS_LAKE_CONNECTION_STRING",):
+        monkeypatch.delenv(k, raising=False)
+    text, _ = _materialize(tmp_path, monkeypatch, pkg, result, {}, "adf_filecopy_*/defs.yaml")
+    assert not (store / "out").exists() and "opts" not in seen                     # dry run: no credentials read, nothing touched
+    assert "source_path: abfs://in/daily/orders.csv" in text and "sink_path: abfs://out/landing/orders.csv" in text and "azure_connection_string_env_var: ADF_ADLS_LAKE_CONNECTION_STRING" in text
+
+
+@pytest.mark.parametrize("kw,why", [
+    ({"ls_props": {"sasUri": {"type": "SecureString", "value": "x"}}}, "SAS"),
+    ({"ls_props": {"serviceEndpoint": "https://a.blob.core.windows.net", "servicePrincipalId": "c", "tenant": "t"}}, "service principal"),
+    ({"sink": {"storeSettings": {"type": "AzureBlobStorageWriteSettings", "copyBehavior": "FlattenHierarchy"}}}, "FlattenHierarchy"),
+    ({"sink": {"storeSettings": {"type": "AzureBlobStorageWriteSettings", "copyBehavior": "MergeFiles"}}}, "MergeFiles"),
+    ({"src": {"storeSettings": {"type": "AzureBlobStorageReadSettings", "wildcardFolderPath": "2024*", "wildcardFileName": "*"}}}, "wildcardFolderPath"),
+    ({"src": {"storeSettings": {"type": "AzureBlobStorageReadSettings", "modifiedDatetimeStart": "2024-01-01T00:00:00Z"}}}, "modifiedDatetimeStart"),
+    ({"src": {"storeSettings": {"type": "AzureBlobStorageReadSettings", "deleteFilesAfterCompletion": True}}}, "deleteFilesAfterCompletion"),
+    ({"src": {"storeSettings": {"type": "AzureBlobStorageReadSettings", "wildcardFileName": "a?.csv"}}}, r"\?"),
+    ({"dst_ls": "Lake2"}, "different linked services"),
+    ({"fmt": "DelimitedText", "ds_in": {"columnDelimiter": ";"}}, "format settings differ"),
+])
+def test_blob_file_copies_the_copy_component_does_not_cover_stay_inline(tmp_path, kw, why):
+    from adf_to_dagster import split
+    _blob_factory(tmp_path / "f", **kw)
+    f = load(tmp_path / "f")
+    with pytest.raises(NotEligible, match=r"(?i)" + why):
+        split._file_copy(f, f.pipelines["Land"].activities[0])
+    result = convert(f, pkg="p")
+    assert "CloudStorageCopyAssetComponent" not in "".join(result.files.values())
+    assert ("adf_copy_files(" in result.code) or ("adf_copy_convert(" in result.code)        # the inline copy, not a stub
+
+
+def test_sql_to_parquet_runs_on_sql_to_file_asset_and_matches_the_inline_copy(tmp_path, monkeypatch):
+    import pandas as pd
+    from adf_to_dagster import runtime as rt
+    _n[0] += 1
+    pkg = f"sfpkg{_n[0]}"
+    _blob_factory(tmp_path / "f", fmt="Parquet", in_ds_type="sql", dst_loc={"fileName": "people.parquet"})
+    result = convert(load(tmp_path / "f"), pkg=pkg)
+    db = tmp_path / "src.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table people (id integer, name text, score real)")
+        c.executemany("insert into people values (?,?,?)", [(1, "Ann", 1.5), (2, None, None)])
+    store, seen = tmp_path / "store", {}
+    _fake_abfs(monkeypatch, store, seen)
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    env = {"ADF_CONN_SQLLS": f"sqlite:///{db}", "ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}
+    text, _ = _materialize(tmp_path, monkeypatch, pkg, result, env, "adf_sqlfile_*/defs.yaml")
+    assert "SqlToFileAssetComponent" in text and "query: SELECT * FROM people" in text and "sink_compression: snappy" in text and "database_url_env_var: ADF_CONN_SQLLS" in text
+    comp = pd.read_parquet(store / "out/landing/people.parquet")
+    monkeypatch.setenv("ADF_FS_LAKE", "{}")
+    rt.adf_copy_sql_to_parquet(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "Move", "ADF_CONN_SQLLS", "SELECT * FROM people", "abfs://out/inline", "ADF_FS_LAKE", "people.parquet")
+    inline = pd.read_parquet(store / "out/inline/people.parquet")
+    pd.testing.assert_frame_equal(comp, inline)
+    assert comp["name"].isna().tolist() == [False, True] and len(comp) == 2
+
+
+@pytest.mark.parametrize("kw,why", [
+    ({"src": {"sqlReaderStoredProcedureName": "dbo.p"}}, "sqlReaderStoredProcedureName"),
+    ({"src": {"isolationLevel": "ReadCommitted"}}, "isolationLevel"),
+    ({"dst_loc": {}}, "names no file"),
+    ({"ds_out": {"compressionCodec": "lzo"}}, "compression"),
+])
+def test_sql_to_parquet_cases_the_component_does_not_cover_stay_inline(tmp_path, kw, why):
+    from adf_to_dagster import split
+    kw = {"dst_loc": {"fileName": "p.parquet"}, **kw}
+    _blob_factory(tmp_path / "f", fmt="Parquet", in_ds_type="sql", **kw)
+    f = load(tmp_path / "f")
+    with pytest.raises(NotEligible, match=r"(?i)" + why):
+        split._sql_file(f, f.pipelines["Land"].activities[0])
+    assert "SqlToFileAssetComponent" not in "".join(convert(f, pkg="p").files.values())
+
+
+def test_sql_to_csv_and_json_stay_inline_because_the_component_writes_them_with_pandas_defaults(tmp_path):
+    for fmt in ("DelimitedText", "Json"):
+        root = tmp_path / fmt
+        _blob_factory(root, fmt=fmt, in_ds_type="sql", dst_loc={"fileName": "p.out"})
+        result = convert(load(root), pkg="p")
+        assert not result.files and ("adf_copy_sql_to_csv(" in result.code or "adf_copy_sql_to_json(" in result.code)
