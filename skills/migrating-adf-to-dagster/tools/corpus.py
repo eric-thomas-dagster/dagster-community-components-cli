@@ -18,7 +18,7 @@ from pathlib import Path
 os.environ["ADF_DRY_RUN"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from adf_to_dagster.convert import convert, write_project   # noqa: E402
+from adf_to_dagster.convert import convert, import_generated, write_project   # noqa: E402
 from adf_to_dagster.loader import load                     # noqa: E402
 
 
@@ -62,7 +62,7 @@ def measure(u: Path, n: int, verbose: bool = False) -> dict:
         write_project(res, Path(d), f"corp{n}")
         sys.path.insert(0, str(Path(d) / "src"))
         try:
-            mod = importlib.import_module(f"corp{n}.defs.adf")
+            mod = import_generated(f"corp{n}", res)
         finally:
             sys.path.pop(0)
         for name, m in res.meta["pipelines"].items():

@@ -78,6 +78,7 @@ class Result:
     questions: dict = field(default_factory=dict)
     meta: dict = field(default_factory=dict)
     files: dict = field(default_factory=dict)       # relative path under defs/ -> content (component YAML)
+    modules: dict = field(default_factory=dict)     # relative path under the package -> Python source: defs/<pipeline>/pipeline.py, defs/adf_project.py
 
 
 def _dur_seconds(v, default: int = 0) -> int:
@@ -1530,12 +1531,15 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     pipe_items: dict[str, Item] = {}
     ds_notes: list[str] = []                           # facts about the dataset graph (not translation differences: they do not change a pipeline's status)
 
+    pipe_chunks: list[tuple[str, str, int, int, int, int]] = []     # (pipeline, folder, code start, code end, schedule code start, end)
+    comp_home: dict[str, str] = {}                     # component asset key -> the folder of the pipeline it belongs to
     for p in factory.pipelines.values():
         g = PipeGen(factory, p)
         asset = slug(p.name)
         while asset in taken:
             asset += "_"
         taken.add(asset)
+        c0, s0 = len(code), len(sched_code)
         g.slug = slug(p.name)
 
         # parameters, variables
@@ -1605,6 +1609,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         for u in units:
             if u["kind"] == "component":
                 c = u["comp"]
+                comp_home[keystr(c.key)] = asset
                 for r in dsets.usage(factory, u["acts"]).writes:
                     ds_info.setdefault(keystr(r.key), (r.key, r.dataset, r.dynamic))
                     ds_comp_writers.setdefault(keystr(r.key), []).append(keystr(c.key))
@@ -1877,6 +1882,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             "coverage": coverage(g.total, sum(1 for n in nodes if n.kind == "component") if nodes is not None else 0, len(g.stubs)),
             "components": [{"kind": c.kind, "activity": c.activity, "key": keystr(c.key), "workspace": c.spec.get("workspace", ""), "linked_service": c.spec.get("linked_service", "")} for c in comps.values()] if nodes is not None else [],
         }
+        pipe_chunks.append((p.name, asset, c0, len(code), s0, len(sched_code)))
 
     # component YAML for the split pipelines
     files: dict[str, str] = {}
@@ -1924,29 +1930,34 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         if idp:
             attrs["item_deps"] = idp
         files[f"defs/adf_fabric_{n}/defs.yaml"] = registry_doc("FabricWorkspaceComponent", attrs)
+    def _home(key: str, folder: str) -> str:
+        """A component that belongs to one pipeline lives in that pipeline's folder: defs/<pipeline>/<component>/defs.yaml."""
+        home = comp_home.get(key)
+        return f"defs/{home}/{folder}/defs.yaml" if home else f"defs/{folder}/defs.yaml"
+
     for slug_, attrs in pbi_comps:
-        files[f"defs/adf_pbi_{slug_}/defs.yaml"] = registry_doc("SemanticModelRefreshAssetComponent", attrs)
+        files[_home(attrs.get("asset_key", ""), f"adf_pbi_{slug_}")] = registry_doc("SemanticModelRefreshAssetComponent", attrs)
     for attrs in sql_copies:
-        files[f"defs/adf_sqlcopy_{attrs['asset_name']}/defs.yaml"] = registry_doc("SQLToDatabaseAssetComponent", attrs)
+        files[_home(attrs['asset_name'], f"adf_sqlcopy_{attrs['asset_name']}")] = registry_doc("SQLToDatabaseAssetComponent", attrs)
     for attrs in adls_copies:
-        files[f"defs/adf_adlscopy_{attrs['asset_name']}/defs.yaml"] = registry_doc("ADLSToDatabaseAssetComponent", attrs)
+        files[_home(attrs['asset_name'], f"adf_adlscopy_{attrs['asset_name']}")] = registry_doc("ADLSToDatabaseAssetComponent", attrs)
     for attrs in file_copies:
-        files[f"defs/adf_filecopy_{attrs['asset_key']}/defs.yaml"] = registry_doc("CloudStorageCopyAssetComponent", attrs)
+        files[_home(attrs['asset_key'], f"adf_filecopy_{attrs['asset_key']}")] = registry_doc("CloudStorageCopyAssetComponent", attrs)
     for attrs in scripts:
-        files[f"defs/adf_script_{attrs['asset_key']}/defs.yaml"] = registry_doc("SqlAssetComponent", attrs)
+        files[_home(attrs['asset_key'], f"adf_script_{attrs['asset_key']}")] = registry_doc("SqlAssetComponent", attrs)
     for attrs in livy_batches:
-        files[f"defs/adf_spark_{attrs['asset_name']}/defs.yaml"] = registry_doc("SparkLivyBatchAssetComponent", attrs)
+        files[_home(attrs['asset_name'], f"adf_spark_{attrs['asset_name']}")] = registry_doc("SparkLivyBatchAssetComponent", attrs)
     for attrs in rest_calls:
-        files[f"defs/adf_rest_{attrs['asset_name']}/defs.yaml"] = registry_doc("RestApiIngestionComponent", attrs)
+        files[_home(attrs['asset_name'], f"adf_rest_{attrs['asset_name']}")] = registry_doc("RestApiIngestionComponent", attrs)
     for attrs in deletes:
-        files[f"defs/adf_delete_{attrs['asset_name']}/defs.yaml"] = registry_doc("FsspecDeleteAssetComponent", attrs)
+        files[_home(attrs['asset_name'], f"adf_delete_{attrs['asset_name']}")] = registry_doc("FsspecDeleteAssetComponent", attrs)
     for attrs in validations:
-        files[f"defs/adf_validate_{attrs['asset_name']}/defs.yaml"] = registry_doc("WaitUntilAssetComponent", attrs)
+        files[_home(attrs['asset_name'], f"adf_validate_{attrs['asset_name']}")] = registry_doc("WaitUntilAssetComponent", attrs)
     for attrs in blob_sensors:
         files[f"defs/adf_blobtrigger_{attrs['sensor_name']}/defs.yaml"] = yaml.safe_dump(
             {"type": "dagster_community_components.ADLSMonitorSensorComponent", "attributes": attrs}, sort_keys=False, default_flow_style=False)
     for attrs in sql_files:
-        files[f"defs/adf_sqlfile_{attrs['asset_key']}/defs.yaml"] = registry_doc("SqlToFileAssetComponent", attrs)
+        files[_home(attrs['asset_key'], f"adf_sqlfile_{attrs['asset_key']}")] = registry_doc("SqlToFileAssetComponent", attrs)
     for ls_name, inst in sorted(sprocs.items()):
         slug_ = re.sub(r"\W+", "_", ls_name).strip("_").lower() or "x"
         # one instance per linked service: registry 0.10.207 and later name the component's multi-asset (and, since 0.10.209, the defs-state key) after asset_key_prefix, so each instance needs its own prefix
@@ -1957,7 +1968,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                                          for qn, e in inst["procs"].items()}}
         files[f"defs/adf_sproc_{slug_}/defs.yaml"] = registry_doc("SqlServerStoredProcedureWorkspaceComponent", attrs)
     for attrs in flow_comps:
-        files[f"defs/adf_flow_{attrs['asset_name']}/defs.yaml"] = registry_doc("WarehousePipelineComponent", attrs)
+        files[_home(attrs['asset_name'], f"adf_flow_{attrs['asset_name']}")] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
     meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "adlscopy_excel": any(a.get("file_format") == "excel" for a in adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
                     "delete": bool(deletes), "rest": bool(rest_calls), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
@@ -2131,11 +2142,82 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             f"        jobs=[{', '.join(job_names)}],\n"
             f"        schedules=[{', '.join(sched_names)}],\n    )\n")
     full = header + "\n".join(code) + "\n" + "".join(sched_code) + tail
-    res = Result(code=full, items=items, meta=meta, files=files)
+    res = Result(code=full, items=items, meta=meta, files=files, modules=_modules(header, code, sched_code, pipe_chunks, src_specs, resources))
     res.questions = pipeline_questions(factory, meta)
     from . import cutover
     meta["cutover"] = cutover.build(factory, res)
     return res
+
+
+def _modules(header: str, code: list[str], sched_code: list[str], chunks: list, src_specs: list[str], resources: dict) -> dict[str, str]:
+    """The project as one module per pipeline (defs/<pipeline>/pipeline.py: its config, run function, assets, jobs and schedules) plus defs/adf_project.py
+    (the source and terminal datasets, and the linked services as resources). `dg`'s defs folder loads every module, so nothing else wires them together.
+    A pipeline that runs another (Execute Pipeline) imports its run function when the activity runs, so two pipelines that call each other still load."""
+    imports = header.split('"""', 2)[2].replace("from ..runtime import", "from ...runtime import")
+    homes: dict[str, str] = {}
+    bodies: dict[str, tuple[str, str]] = {}
+    for name, folder, c0, c1, s0, s1 in chunks:
+        body = "\n".join(code[c0:c1]) + ("\n" + "".join(sched_code[s0:s1]) if s1 > s0 else "")
+        if not body.strip():
+            continue
+        bodies[folder] = (name, body)
+        for fn in re.findall(r"^def (run_\w+)\(", body, re.M):
+            homes.setdefault(fn, folder)
+    out = {}
+    for folder, (name, body) in bodies.items():
+        own = set(re.findall(r"^def (run_\w+)\(", body, re.M))
+        called = sorted({fn for fn in re.findall(r"\b(run_\w+)\(", body) if fn not in own and fn in homes})
+        proxies = "".join(f"\n\ndef {fn}(*args, **kwargs):\n    from ..{homes[fn]}.pipeline import {fn} as run\n    return run(*args, **kwargs)\n" for fn in called)
+        doc = f'"""ADF pipeline {name}, generated by adf-to-dagster. See MIGRATION.md for what was translated and what was not."""'
+        out[f"defs/{folder}/__init__.py"] = ""
+        out[f"defs/{folder}/pipeline.py"] = doc + imports + proxies + "\n" + body
+    if src_specs or resources:
+        out["defs/adf_project.py"] = (
+            '"""What every converted pipeline shares: the datasets at the edges of the asset graph and the linked services as resources."""\n'
+            "import dagster as dg\n\nfrom ..runtime import AdfSqlConnection, AdfStorageConnection, adf_resource\n"
+            + ("\nADF_SOURCES = [\n" + "".join(src_specs) + "]\n")
+            + ("\nADF_RESOURCES = {\n" + "".join(f"    {k!r}: {v},\n" for k, v in sorted(resources.items())) + "}\n")
+            + "\n\n@dg.definitions\ndef defs() -> dg.Definitions:\n    return dg.Definitions(assets=ADF_SOURCES, resources=ADF_RESOURCES)\n")
+    return out
+
+
+class _Generated:
+    """Every generated module seen as one object: it holds each module's names (a run function from the module that defines it, not a forwarding proxy), and
+    setting or deleting a name (a test's monkeypatch) does the same in every module that has it."""
+
+    def __init__(self, mods):
+        object.__setattr__(self, "_mods", mods)
+        for m in mods:
+            for k, v in vars(m).items():
+                if k.startswith("__"):
+                    continue
+                proxy = getattr(getattr(v, "__code__", None), "co_varnames", ())[:3] == ("args", "kwargs", "run")
+                if k not in self.__dict__ or not proxy:
+                    self.__dict__[k] = v
+
+    def __setattr__(self, name, value):
+        self.__dict__[name] = value
+        for m in self._mods:
+            if name in vars(m):
+                setattr(m, name, value)
+
+    def __delattr__(self, name):
+        self.__dict__.pop(name, None)
+        for m in self._mods:
+            if name in vars(m):
+                delattr(m, name)
+
+
+def import_generated(pkg: str, result: Result):
+    """The written project's generated Python as one object (every pipeline module's run functions, assets and schedules), for tests and tools that call a
+    pipeline directly. The project must be on sys.path."""
+    import importlib
+    if not result.modules:
+        return importlib.import_module(f"{pkg}.defs.adf")
+    # a module that defines a run function comes before the modules that only forward to it
+    mods = [importlib.import_module(pkg + "." + rel[:-3].replace("/", ".")) for rel in sorted(result.modules)
+            if rel.endswith(".py") and not rel.endswith("__init__.py")]
+    return _Generated(mods)
 
 
 def _coerce(t, v):
@@ -2235,7 +2317,12 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
         def defs():
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
         '''), encoding="utf-8")
-    (root / "defs" / "adf.py").write_text(result.code, encoding="utf-8")
+    for rel, content in result.modules.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    if not result.modules:
+        (root / "defs" / "adf.py").write_text(result.code, encoding="utf-8")
     if comp:
         for rel, content in result.files.items():
             path = root / rel
