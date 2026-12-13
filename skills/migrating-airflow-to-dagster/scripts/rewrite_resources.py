@@ -32,8 +32,10 @@ on an unpartitioned asset ds is the schedule tick (`dagster/scheduled_execution_
 `not preserved: ds is the tick` in the decision record or partition the asset. An expression (`{{ logical_date.strftime(...) }}`, `{{ macros.ds_add(ds, 1) }}`, a filter, `{% if %}`) has no token:
 compute it in Python (an asset or op, `templating_config.py`), not in YAML. `spark_submit_asset`, `hive_query_asset` and `dbt_command_asset` have no `template_vars`; `email_send_asset`,
 `dbt_command_asset` and `trigger_job_asset` have no partition fields (a partitioned schedule over only those assets fails: `There is no PartitionsDefinition shared by all the provided assets`).
-`dg check defs` of 0.10.227 reads a stale `library_snapshot.json` and rejects `template_vars`, `autocommit`, `named_parameters`, `fail_on_warn` as additional properties: run
-`dg check defs --no-check-yaml` with that version (fixed in the release after 0.10.227)."""
+`dg check defs` of 0.10.227 reads a stale `library_snapshot.json` and rejects new fields as additional properties (`template_vars` everywhere, `sql_asset`'s `autocommit`,
+`named_parameters` and every `partition_*` field, `soda_check`'s `fail_on_warn`, `cron_schedule`'s `holidays` / `run_config`): run `dg check defs --no-check-yaml` with that version (fixed in
+the release after 0.10.227; the definitions_load gate does this itself when those are the only errors). Component `owners` must be an email or `team:<name>`: an Airflow owner such as `airflow`
+fails to load, so write `team:airflow`."""
 
 RESOURCE_RULE = """**Service calls are resources, not assets (resource-first).** An asset is a data product; a service-calling operator (HTTP, email, Slack, SSH, Lambda, SQL by URL, Databricks, Spark, EMR, Dataproc, Pub/Sub, Athena, Redshift, BigQuery DDL, bucket
 lifecycle, dbt command, dbt Cloud, Airbyte) becomes a REGISTRY RESOURCE configured once (`dagster-component add <resource id>`, fields from its schema, env var NAMES only) and CALLED INSIDE the asset or op that

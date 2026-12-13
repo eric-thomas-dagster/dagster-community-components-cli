@@ -73,3 +73,18 @@ def test_the_gate_fails_double_braces_and_tokens_without_template_vars_and_passe
     assert A.lint_worker_output({"defs/z/defs.yaml": ok}) == []                              # `${ds}`, `{partition_key}`, `{{ env.X }}` and comments pass
     g = A.g_lint({"defs/x/defs.yaml": 'attributes:\n  command: "run {ds}"\n'})
     assert g["gate"] == "no_airflow_or_jinja" and not g["passed"]
+
+
+def test_the_load_gate_falls_back_to_no_check_yaml_only_for_the_stale_0_10_227_snapshot_fields():
+    stale = ("defs.yaml:12 - dagster_community_components.SqlAssetComponent attributes Additional properties are not allowed ('autocommit', 'partition_type' were unexpected)\n"
+             "defs.yaml:23 - dagster_community_components.TaskChainAssetComponent attributes.template_vars Additional properties are not allowed ('template_vars' was unexpected)\n")
+    assert A.stale_snapshot_fields(stale) == {"autocommit", "partition_type", "template_vars"}
+    assert A.stale_snapshot_fields("Additional properties are not allowed ('made_up_field' was unexpected)") is None      # a field no class has: the gate fails as before
+    assert A.stale_snapshot_fields(stale + "defs.yaml:3 - 'asset_key' is a required property") is None                  # any other schema error: no fallback
+    assert A.stale_snapshot_fields("some other failure") is None
+
+
+def test_dgs_virtualenv_warning_does_not_block_the_fallback():
+    out = ("The active virtual environment does not match the virtual environment found in the project\n"
+           "defs.yaml:12 - x.SqlAssetComponent attributes Additional properties are not allowed ('autocommit' was unexpected)\n")
+    assert A.stale_snapshot_fields(out) == {"autocommit"}

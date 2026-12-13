@@ -71,6 +71,18 @@ def source_of(module: str, project: Path) -> tuple[str, Path | None]:
     return "", None
 
 
+def stale_snapshot_fields(out: str) -> set[str] | None:
+    """The field names `dg check defs` reported as `Additional properties are not allowed`, when EVERY schema error is that and every name is one the 0.10.227 snapshot lacks
+    (registry_map.SNAPSHOT_STALE_227); else None."""
+    import registry_map as RM
+    known = set().union(*RM.SNAPSHOT_STALE_227.values())
+    names: set[str] = set()
+    for m in re.finditer(r"Additional properties are not allowed \((.*?) (?:was|were) unexpected\)", out):
+        names |= set(re.findall(r"'([A-Za-z_][A-Za-z0-9_]*)'", m.group(1)))
+    other = re.search(r"\b(?:is a required property|is not of type|is not valid under any|does not match '|ComponentTreeException|Traceback)", out)      # schema errors; not dg's venv warning ("does not match the virtual environment")
+    return names if names and names <= known and not other else None
+
+
 def g_load(project: Path, pkg: str, module: str | None = None) -> dict[str, Any]:
     """`dg check defs` in the project (its own `dg` first; VIRTUAL_ENV is unset for the run, so an outer virtualenv does not make `dg` warn about a mismatch). Without `dg` the project's own loader is run instead."""
     dg_bin = RPJ.dg_binary(project)
@@ -78,6 +90,12 @@ def g_load(project: Path, pkg: str, module: str | None = None) -> dict[str, Any]
         r = subprocess.run([dg_bin, "check", "defs"], cwd=project, capture_output=True, text=True, env=RPJ.clean_env(project))
         noise = ("Warning", "class ", "return meta", "real = ", "active virtual environment", "project virtual environment", "To suppress this warning", "root directory. This may lead")
         tail = "\n".join(ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip() and not any(w in ln for w in noise))[-600:]
+        stale = stale_snapshot_fields(r.stdout + r.stderr) if r.returncode else None
+        if stale:                                          # only the fields 0.10.227's stale library_snapshot.json lacks: the classes themselves still validate them when the definitions load
+            r2 = subprocess.run([dg_bin, "check", "defs", "--no-check-yaml"], cwd=project, capture_output=True, text=True, env=RPJ.clean_env(project))
+            tail2 = "\n".join(ln for ln in (r2.stdout + r2.stderr).splitlines() if ln.strip() and not any(w in ln for w in noise))[-600:]
+            return gate("definitions_load", r2.returncode == 0, f"dg check defs --no-check-yaml (the YAML schema step rejected only {', '.join(sorted(stale))}, fields the stale library_snapshot.json "
+                        "of dagster-community-components 0.10.227 lacks; fixed in the release after it)" + ("" if r2.returncode == 0 else ": " + tail2))
         return gate("definitions_load", r.returncode == 0, "dg check defs" + ("" if r.returncode == 0 else ": " + tail))
     code = ("import sys, dagster as dg\n" f"sys.path[:0] = [{str(project / 'src')!r}, {str(project)!r}]\n" + RPJ.LOAD_DEFS_SOURCE +
             f"dg.Definitions.validate_loadable(load_defs({RPJ.definitions_module(project, pkg)!r}, {module!r}))\n")

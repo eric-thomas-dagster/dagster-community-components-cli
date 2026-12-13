@@ -1060,6 +1060,7 @@ SNAPSHOT_STALE_227: dict[str, frozenset[str]] = {
                                              "run_window_only_on"}),
     "SodaCheckComponent": frozenset({"fail_on_warn"}),
     "TriggerJobAssetComponent": frozenset({"template_vars"}),
+    "TaskChainAssetComponent": frozenset({"template_vars", "run_window_holiday_calendar", "run_window_holidays", "run_window_only_on"}),
     "CronScheduleComponent": frozenset({"holiday_calendar", "holidays", "run_config"}),
 }
 
