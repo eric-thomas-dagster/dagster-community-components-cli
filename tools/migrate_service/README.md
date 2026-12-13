@@ -28,6 +28,42 @@ python tools/migrate_service/runner.py check --work WORK
   For Airflow, the requirements it installed go into `pyproject.toml`, pinned, so `uv sync && uv run dg check defs`
   passes in the unzipped download.
 
+## Converter options
+
+Each skill's converter has options; `prepare` passes the ones listed below. A tool page field named like the option
+reaches the run as `SKILL_FIELD_<NAME>` (set by `skill_run`). From a shell, use `--option NAME=VALUE` (repeatable;
+it wins over the env var). An empty value keeps the skill's default. Every value is checked against the choices or the
+pattern before it reaches a command line, so a bad value stops the run with a message naming the option. The values
+used are recorded in `report.json` (`options`) and in `REPORT.md`.
+
+| Tool | Option | Values (skill default first) | Converter flag |
+|---|---|---|---|
+| airflow | `airflow_major` | `2`, `3` | `static_ir.py --airflow-major` |
+| airflow | `expand_factories` | `true`, `false` (a checkbox) | `static_ir.py --no-expand` when false |
+| airflow | `dags_root` | a folder inside the upload | `static_ir.py --pythonpath` |
+| airflow | `output` | `components`, `python` | `convert_ir.py --output` |
+| airflow | `mapping` | `graph`, `partitions` | `--mapping` |
+| airflow | `granularity` | `product`, `task` | `--granularity` |
+| airflow | `catchup` | `defer`, `ignore`, `partitions` | `--catchup` |
+| airflow | `partition_start` | `YYYY-MM-DD` (default 2025-01-01) | `--partition-start` |
+| airflow | `service_calls` | `registry`, `shims` | `--service-calls` |
+| airflow | `sensor_triggers` | `auto`, `split`, `off` | `--sensor-triggers` |
+| airflow | `dataset_keys` | `path`, `script-orchestrator` | `--dataset-keys` |
+| airflow | `caveats` | `raise`, `skip`, `off` | `--caveats` |
+| airflow | `dbt_dir` | a relative folder (default `dbt`) | `--dbt-dir` |
+| airflow | `provided_tools` | `psql,aws,...` | `--provided-tools` |
+| airflow | `return_all` | `false`, `true` | `--return-all` |
+| streamsets | `dataframe_route` | `false`, `true` | `--dataframe-route` |
+| runmyjobs | `output` | `components` (the runner's default), `python` | `--output` |
+| runmyjobs | `chains` | `task`, `assets` | `--chains` |
+| runmyjobs | `dbt_model_jobs` | dbt Cloud job ids, `123,456` | `--dbt-model-jobs` |
+
+What each option does is in the skill: `skills/migrating-airflow-to-dagster/reference/conversion.md` for Airflow, and
+each other skill's `--help`. ADF and SnapLogic have no converter options beyond the package name.
+
+The idiomatic **rewrite route** (Claude writes each DAG from a spec, checked by `accept_rewrite.py`) needs a model, so
+it is not part of this runner.
+
 It runs inside a Dagster run through the registry's `skill_run` component: one asset per skill, launched by a
 static_site `site_type: tool` page. The page uploads the file, the run fetches this repo at its latest commit, and the
 page hands back `result.zip`.
