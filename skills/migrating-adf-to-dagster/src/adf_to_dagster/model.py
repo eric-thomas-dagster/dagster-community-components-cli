@@ -67,6 +67,7 @@ class Factory:
     datasets: dict[str, Dataset] = field(default_factory=dict)
     data_flows: dict[str, str] = field(default_factory=dict)     # name -> type
     data_flow_defs: dict[str, dict] = field(default_factory=dict)   # name -> typeProperties (sources, sinks, script)
+    global_parameters: dict[str, dict] = field(default_factory=dict)  # name -> {type, value}, from the factory's own definition
     warnings: list[str] = field(default_factory=list)
 
 

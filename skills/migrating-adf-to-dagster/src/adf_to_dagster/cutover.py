@@ -64,7 +64,7 @@ def build(factory: Factory, result) -> dict:
         conns.append({"name": name, "type": ltype, "resource": resource, "env": env, "used_by": users, "via_ir": ls.connect_via if ls else "",
                       "secrets_dropped": ls.redacted if ls else 0})
     code = result.code + "\n".join(result.files.values())
-    extra = sorted({f"ADF_GLOBAL_{_slug(g)}" for g in re.findall(r"global_param\('([^']+)'\)", code)}
+    extra = sorted({f"ADF_GLOBAL_{_slug(g)}" for g in re.findall(r"global_param\('([^']+)'\)", code) if g not in factory.global_parameters}   # one the factory defines has its value
                    | set(re.findall(r"fx\.envvar\('([A-Z][A-Z0-9_]*)'\)", code)) | set(re.findall(r"\benv\.([A-Z][A-Z0-9_]{3,})\b", code)) - {"ADF_DRY_RUN"})
     # the component YAML names these in `*_env_var` fields; the generated Python reads them as os.environ names
     extra = sorted(set(extra) | set(re.findall(r"_env_var: ([A-Z][A-Z0-9_]*)", code)) | set(re.findall(r'"(ADF_CONN_[A-Z0-9_]+)"', code))

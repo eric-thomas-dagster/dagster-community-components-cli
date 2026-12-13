@@ -487,6 +487,30 @@ class fx:
 _JSON_TYPES = {"array", "object"}
 
 
+_NO_GLOBAL = object()
+
+
+def _like(default, raw: str, key: str):
+    """An environment value as the type of the factory's own value for that global parameter."""
+    try:
+        if isinstance(default, bool):
+            if raw.strip().lower() not in ("true", "false"):
+                raise ValueError(raw)
+            return raw.strip().lower() == "true"
+        if isinstance(default, int):
+            return int(raw)
+        if isinstance(default, float):
+            return float(raw)
+        if isinstance(default, (list, dict)):
+            v = _json.loads(raw)
+            if not isinstance(v, type(default)):
+                raise ValueError(raw)
+            return v
+    except ValueError as e:
+        raise AdfExprError(f"{key}={raw!r} is not a {type(default).__name__}, the type of the factory's value") from e
+    return raw
+
+
 class Ctx:
     """State of one pipeline run: parameters, variables, activity outputs and statuses."""
 
@@ -533,11 +557,14 @@ class Ctx:
         return self.params[name]
 
     def global_param(self, name):
+        """A global parameter: ADF_GLOBAL_<NAME> when set (read as the type of the factory's value: a number, true/false, or JSON for an array or object),
+        else the value the factory defines."""
         key = "ADF_GLOBAL_" + re.sub(r"\W", "_", name).upper()
-        if name in self._globals:
-            return self._globals[name]
+        default = self._globals.get(name, _NO_GLOBAL)
         if key in os.environ:
-            return os.environ[key]
+            return _like(default, os.environ[key], key)
+        if default is not _NO_GLOBAL:
+            return default
         if dry_run():
             return DRY
         raise AdfExprError(f"global parameter {name!r}: set environment variable {key}")
@@ -650,6 +677,33 @@ def _scope_failure(entries, statuses) -> str | None:
     return None
 
 
+class AdfTimeout(Exception):
+    """An activity ran past its policy timeout. ADF fails the activity (and retries it, when its policy says so)."""
+
+
+def _call(name: str, fn: Callable, ctx: Ctx, item, timeout_s: int | None):
+    """Run one activity attempt, failing it after timeout_s seconds (the activity's policy timeout). The attempt runs in a worker thread that is left behind
+    when it times out: Python cannot stop it, so work it started (a query, an HTTP call) may still finish; the activity is Failed either way, as in ADF."""
+    if not timeout_s or dry_run():
+        return fn(ctx, item)
+    box: dict = {}
+
+    def work():
+        try:
+            box["r"] = fn(ctx, item)
+        except BaseException as e:      # noqa: BLE001 - re-raised in the caller's thread
+            box["e"] = e
+
+    th = threading.Thread(target=work, daemon=True, name=f"adf-{name}"[:60])
+    th.start()
+    th.join(timeout_s)
+    if th.is_alive():
+        raise AdfTimeout(f"{name}: did not finish within its timeout of {timeout_s} seconds")
+    if "e" in box:
+        raise box["e"]
+    return box.get("r")
+
+
 def run_activities(ctx: Ctx, item, entries) -> None:
     """Run (name, depends_on, fn, policy) entries in order, honoring dependency conditions (Succeeded, Failed, Skipped, Completed) and retry policy, then
     decide whether the scope failed by ADF's leaf rule (see _scope_failure); the failure raised is that of the activity that decides it."""
@@ -674,7 +728,7 @@ def run_activities(ctx: Ctx, item, entries) -> None:
                 ctx.log(f"[{ctx.pipeline}] {name}: start")
                 t0 = time.monotonic()
                 try:
-                    res = fn(ctx, item)
+                    res = _call(name, fn, ctx, item, policy.get("timeout"))
                 finally:
                     with ctx.lock:
                         ctx.seconds[name] = round(time.monotonic() - t0, 3)
@@ -803,7 +857,7 @@ def _http_resource(auth: dict | None, timeout: float, *, poll: bool = False):
             raise AdfExprError(f"set {a['pfx_env']} to the client certificate (a .pfx path or base64 PKCS#12; ADF keeps it in Key Vault or the factory)")
         kw.update(client_cert_pfx=pfx, client_cert_password=os.environ.get(a.get("password_env") or "", ""))
     elif a.get("type") == "FunctionKey":
-        key = os.environ.get(a["key_env"])
+        key = _conn_url(a["key_env"])
         if key:
             kw.update(auth_header_name="x-functions-key", auth_header_value=key)
     return HTTPResource(**kw)
@@ -863,9 +917,24 @@ def adf_web(ctx: Ctx, name: str, url, method: str = "GET", headers: dict | None 
 _CONN_VALUES: dict[str, str] = {}      # env var name -> the value the run's Dagster resource holds (see use_connections)
 
 
+_KV_SECRETS: dict[str, tuple] = {}     # env var name -> (KeyVaultResource, secret name), for a secret ADF keeps in Key Vault (see use_key_vault)
+
+
 def _conn_url(env: str) -> str | None:
-    """A linked service's connection: the value of its Dagster resource when the asset passed one, else the environment variable."""
-    return _CONN_VALUES.get(env) or os.environ.get(env)
+    """A linked service's connection or secret: the value of its Dagster resource when the asset passed one, else the environment variable, else (for a
+    secret ADF keeps in Key Vault) the secret read from the vault. Nothing is read from a vault in a dry run."""
+    v = _CONN_VALUES.get(env) or os.environ.get(env)
+    if v or env not in _KV_SECRETS or dry_run():
+        return v
+    kv, name = _KV_SECRETS[env]
+    v = kv.get(name)
+    _CONN_VALUES[env] = v
+    return v
+
+
+def use_key_vault(values: dict) -> None:
+    """Called by a generated asset: env var name -> (its KeyVaultResource, secret name). The secret is read only when the environment variable is not set."""
+    _KV_SECRETS.update(values)
 
 
 def use_connections(values: dict) -> None:
@@ -942,6 +1011,46 @@ def adf_copy_checks(ctx: "Ctx", asset_key: str, checks: dict) -> list:
     return out
 
 
+def adf_activity_checks(ctx: "Ctx", asset_key: str, checks: dict) -> list:
+    """The pipeline asset's checks for data flow Asserts and Validation activities (check name -> (kind, activity, expectations)). Both fail the run when they
+    fail, as in ADF, so a check that reports at all has passed: it records what was checked (the rows each Assert checked, how long a Validation waited)."""
+    import dagster as dg
+    out = []
+    for check, (kind, act, expect) in checks.items():
+        status = ctx.statuses.get(act) if ctx is not None else None
+        o = ctx.outputs.get(act) if ctx is not None else None
+        md: dict = {"activity": act, "status": status or "not run"}
+        if status != "Succeeded":
+            md["note"] = "nothing to check: the activity did not run"
+        elif kind == "assert":
+            rows = (o.get("asserts") or {}) if isinstance(o, dict) else {}
+            md.update({"expectations": dg.MetadataValue.json(expect), "rows_checked": dg.MetadataValue.json(rows)})
+        else:
+            md["seconds_waited"] = ctx.seconds.get(act, 0.0)
+        out.append(dg.AssetCheckResult(asset_key=asset_key, check_name=check, passed=True, metadata=md))
+    return out
+
+
+def adf_window_deps(context, deps: list) -> None:
+    """A tumbling window trigger's dependsOn: before a window runs, the windows it depends on (asset, first and last offset in windows, window seconds, the
+    asset's first partition key) must have been materialized. ADF holds the run until they succeed; this fails it, naming the missing windows, so it can be run
+    again (a backfill runs the windows in order). Windows before the asset's first partition do not exist and count as done. Nothing is checked in a dry run."""
+    import dagster as dg
+    if dry_run() or not context.has_partition_key:
+        return
+    start = context.partition_time_window.start
+    missing = []
+    for key, first, last, period, first_key in deps:
+        done = context.instance.get_materialized_partitions(dg.AssetKey(key))
+        for k in range(first, last + 1):
+            pk = (start + timedelta(seconds=k * period)).strftime("%Y-%m-%dT%H:%M:%S")
+            if pk >= first_key and pk not in done:
+                missing.append(f"{key} {pk}")
+    if missing:
+        raise AdfFail("tumbling window dependency not met: " + ", ".join(missing[:10]) + (f" and {len(missing) - 10} more" if len(missing) > 10 else "")
+                      + " not materialized yet (ADF would wait for them)")
+
+
 def adf_table_check(url: str, table: str, kind: str):
     """A terminal table's check: a warning when it has no rows. In a dry run nothing connects and the check passes."""
     import dagster as dg
@@ -975,11 +1084,26 @@ try:
         """An ADF linked service to blob, ADLS Gen2 or S3 storage: a JSON object of fsspec storage options, read from an environment variable."""
         storage_options: str = ""
 
+    class AdfSecretConnection(_dg.ConfigurableResource):
+        """The secret an ADF linked service authenticates with (an Azure Function key, a Databricks token), read from an environment variable."""
+        value: str = ""
+
+    _FIELD = {"AdfSqlConnection": "url", "AdfStorageConnection": "storage_options", "AdfSecretConnection": "value"}
+
     def adf_resource(cls, env: str):
         """The resource for one linked service, bound to its environment variable. In a dry run with the variable unset it is empty: nothing connects."""
         if dry_run() and not os.environ.get(env):
             return cls()
-        return cls(**{"url" if cls is AdfSqlConnection else "storage_options": _dg.EnvVar(env)})
+        return cls(**{_FIELD[cls.__name__]: _dg.EnvVar(env)})
+
+    def adf_key_vault(vault_url: str = "", url_env: str = ""):
+        """An ADF Azure Key Vault linked service as the registry's KeyVaultResource (DefaultAzureCredential, or AZURE_TENANT_ID / AZURE_CLIENT_ID /
+        AZURE_CLIENT_SECRET). The vault url is the linked service's baseUrl, or the environment variable url_env when the export left it to deploy time."""
+        from dagster_community_components.resources.key_vault_resource.component import KeyVaultResource
+        url = vault_url or os.environ.get(url_env, "") or ("https://dry-run.vault.azure.net" if dry_run() else "")
+        if not url:
+            return KeyVaultResource(vault_url=_dg.EnvVar(url_env))
+        return KeyVaultResource(vault_url=url)
 except ImportError:                     # the runtime's own tests run without Dagster
     pass
 
@@ -1057,11 +1181,15 @@ def adf_databricks(ctx: Ctx, name: str, kind: str, task: dict, *, existing_clust
     ctx.log(f"[{ctx.pipeline}] {name}: Databricks {tk} {_json.dumps(run_json, default=str)}" + (" (dry run, not submitted)" if dry_run() else ""))
     if dry_run():
         return Out()
-    host = host or os.environ.get("DATABRICKS_HOST", "")
+    host = host or _conn_url("DATABRICKS_HOST") or ""
     if token_auth and not host:
         raise AdfExprError(f"{name}: set DATABRICKS_HOST to the workspace url")
     from dagster_community_components.resources.databricks_jobs_resource.component import DatabricksJobsResource
-    res = DatabricksJobsResource(workspace_host=host or None, workspace_token_env_var="DATABRICKS_TOKEN" if token_auth else None)
+    token_env = "DATABRICKS_TOKEN"
+    if token_auth and not os.environ.get(token_env) and _conn_url(token_env):
+        token_env = "ADF_DATABRICKS_TOKEN"                 # the token came from a resource or Key Vault; the registry resource reads it from an environment variable
+        os.environ[token_env] = _conn_url("DATABRICKS_TOKEN")
+    res = DatabricksJobsResource(workspace_host=host or None, workspace_token_env_var=token_env if token_auth else None)
     result = res.submit_run_and_wait(run_json, poll_timeout_seconds=int(timeout_s), poll_interval_seconds=float(os.environ.get("ADF_DATABRICKS_POLL", "15")),
                                      fetch_output=kind == "notebook")
     out = Out({"runPageUrl": result.get("run_page_url"), "runId": result["run_id"]})
@@ -1638,11 +1766,11 @@ def adf_function(ctx: Ctx, name: str, app_url: str, function, method: str, heade
     by key_env (it is a secret in the linked service and is never copied); without it the call goes out without a key."""
     h = dict(headers or {})
     if not app_url and url_env:
-        app_url = os.environ.get(url_env, "")
+        app_url = _conn_url(url_env) or ""
         if not app_url and not dry_run():
             raise AdfExprError(f"set {url_env} to the function app url")
     url = str(app_url).rstrip("/") + "/api/" + str(function).lstrip("/")
-    auth = {"type": "FunctionKey", "key_env": key_env} if key_env and os.environ.get(key_env) else None          # the resource sends it in x-functions-key
+    auth = {"type": "FunctionKey", "key_env": key_env} if key_env and _conn_url(key_env) else None          # the resource sends it in x-functions-key
     return adf_web(ctx, name, url, method, h, body, auth=auth, timeout_s=230)          # Azure Functions time out after 230 seconds whatever functionTimeout says
 
 
@@ -2192,7 +2320,8 @@ def adf_dataflow(ctx: Ctx, name: str, flow: str, script: str, sources: dict, sin
             _write_frame(pd.DataFrame(rows), fs, posixpath.join(path, target), spec["fmt"], spec["opts"])
             return len(rows)
 
-    written = dflow.run_flow(script, IO(), {k: v for k, v in (params or {}).items()})
+    stats: dict = {}
+    written = dflow.run_flow(script, IO(), {k: v for k, v in (params or {}).items()}, stats)
     for k, v in written.items():
         ctx.log(f"[{ctx.pipeline}] {name}: sink {k} wrote {v} row(s)")
-    return Out({"runStatus": {"status": "Succeeded", "metrics": {k: {"rowsWritten": v} for k, v in written.items()}}})
+    return Out({"runStatus": {"status": "Succeeded", "metrics": {k: {"rowsWritten": v} for k, v in written.items()}}, **({"asserts": stats} if stats else {})})

@@ -1355,6 +1355,69 @@ def test_blob_events_trigger_becomes_an_adls_monitor_sensor_whose_run_carries_th
     assert run.success
 
 
+def test_custom_events_trigger_becomes_an_event_grid_sensor_whose_run_carries_the_event_fields(tmp_path, monkeypatch):
+    """A CustomEventsTrigger runs as event_grid_sensor reading a Storage Queue the topic's Event Grid subscription delivers to: event types and subject filters
+    carry over, @triggerBody().event.subject / .data.<path> become run-config placeholders, and the run config is accepted by the generated job (faked queue)."""
+    import types as _types
+    _n[0] += 1
+    pkg = f"evtpkg{_n[0]}"
+    act = {"name": "Note", "type": "SetVariable", "typeProperties": {"variableName": "v", "value": "@concat(pipeline().parameters.subject, pipeline().parameters.orderId)"}}
+    root = tmp_path / "f"
+    trig = {"name": "OnOrder", "properties": {"type": "CustomEventsTrigger", "runtimeState": "Started", "typeProperties": {
+        "scope": "/subscriptions/s/resourceGroups/r/providers/Microsoft.EventGrid/topics/orders-topic", "events": ["Orders.Created"],
+        "subjectBeginsWith": "orders/", "subjectEndsWith": ".json"},
+        "pipelines": [{"pipelineReference": {"referenceName": "Land", "type": "PipelineReference"},
+                       "parameters": {"subject": "@triggerBody().event.subject", "orderId": "@triggerBody().event.data.order.id", "mode": "full"}}]}}
+    _storage_pipeline(root, act, triggers=[trig], params={"subject": {"type": "String", "defaultValue": ""}, "orderId": {"type": "String", "defaultValue": ""},
+                                                          "mode": {"type": "String", "defaultValue": "delta"}})
+    pj = root / "pipeline" / "Land.json"
+    d = json.loads(pj.read_text())
+    d["properties"]["variables"] = {"v": {"type": "String"}}
+    pj.write_text(json.dumps(d))
+    result = convert(load(root), pkg=pkg)
+    item = next(i for i in result.items if i.source == "OnOrder")
+    assert item.status == "review" and "orders-topic" in " ".join(item.notes) and "ADF_EVENTS_ONORDER_CONNECTION" in " ".join(item.notes)
+    out = tmp_path / "o"
+    write_project(result, out, pkg)
+    text = next((out / "src").rglob("adf_eventtrigger_*/defs.yaml")).read_text()
+    assert "EventGridSensorComponent" in text and "queue_name: adf-onorder" in text and "subject_begins_with: orders/" in text and "default_status: stopped" in text
+    assert "azure-storage-queue" in (out / "pyproject.toml").read_text()
+    event = {"id": "e1", "eventType": "Orders.Created", "subject": "orders/7.json", "eventTime": "2026-01-02T00:00:00Z", "dataVersion": "1",
+             "data": {"order": {"id": "A7"}}}
+    other = {**event, "id": "e2", "eventType": "Orders.Deleted"}
+    deleted = []
+
+    class Q:
+        @classmethod
+        def from_connection_string(cls, conn, queue):
+            assert conn == "UseDevelopmentStorage=true" and queue == "adf-onorder"
+            return cls()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def receive_messages(self, **kw):
+            return [_types.SimpleNamespace(content=json.dumps(e)) for e in (event, other)]
+
+        def delete_message(self, m):
+            deleted.append(m)
+
+    monkeypatch.setitem(sys.modules, "azure.storage.queue", _types.SimpleNamespace(QueueClient=Q))
+    monkeypatch.setenv("ADF_EVENTS_ONORDER_CONNECTION", "UseDevelopmentStorage=true")
+    monkeypatch.syspath_prepend(str(out / "src"))
+    monkeypatch.chdir(out)
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    defs = dg.load_from_defs_folder(path_within_project=out / "src" / pkg)
+    res = defs.get_sensor_def("onorder")(dg.build_sensor_context())
+    assert len(res.run_requests) == 1 and len(deleted) == 2                        # the Deleted event is filtered out (and removed from the queue)
+    rc = res.run_requests[0].run_config
+    assert rc == {"ops": {"land": {"config": {"subject": "orders/7.json", "orderid": "A7", "mode": "full"}}}}, rc
+    assert defs.resolve_job_def("onorder_job").execute_in_process(run_config=rc, raise_on_error=True).success
+
+
 @pytest.mark.parametrize("tp,why", [
     ({"blobPathBeginsWith": "/in/blobs/x/", "scope": ""}, "storage account"),
     ({}, "container"),

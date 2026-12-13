@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 import textwrap
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import yaml
 from dataclasses import dataclass, field
@@ -90,6 +90,11 @@ def _dur_seconds(v, default: int = 0) -> int:
     return d * 86400 + h * 3600 + mi * 60 + s
 
 
+# activities that pass their policy timeout to the service they wait on (a Databricks or Fabric run), so the runner does not time them out itself;
+# a policy timeout of 12 hours (ADF's default) or more is not enforced either: it would put every activity in a worker thread for a limit runs rarely reach
+_OWN_TIMEOUT = {"DatabricksNotebook", "DatabricksSparkJar", "DatabricksSparkPython", "TridentNotebook", "ExecutePipeline"}
+
+
 def _pyid(s: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", s))
 
@@ -101,6 +106,59 @@ def ls_env(name: str) -> str:
 # ----------------------------------------------------------------------------------------------------------------------------------------------
 # schedules
 # ----------------------------------------------------------------------------------------------------------------------------------------------
+
+def _signed_seconds(v) -> int | None:
+    """An ADF timespan that may be negative ('-01:00:00', '-1.00:00:00'), in seconds; None when it is not one."""
+    if v is None:
+        return None
+    m = re.fullmatch(r"(-)?(?:(\d+)\.)?(\d+):(\d+):(\d+)", str(v).strip())
+    if not m:
+        return None
+    d, h, mi, sec = (int(x or 0) for x in m.groups()[1:])
+    n = d * 86400 + h * 3600 + mi * 60 + sec
+    return -n if m.group(1) else n
+
+
+def window_period(props: dict) -> int | None:
+    """A tumbling window's length in seconds (Minute and Hour frequencies; a month has no fixed length)."""
+    unit = {"minute": 60, "hour": 3600}.get(str(props.get("frequency", "")).lower())
+    return unit * int(props.get("interval") or 1) if unit else None
+
+
+def window_settings(t, cron: str) -> tuple[str | None, int | None, list[tuple[str, int, int]], list[str]]:
+    """A tumbling window trigger's delay, maxConcurrency and dependsOn: the schedule's cron when a delay shifts it, the concurrency limit, and each window
+    dependency as (trigger, first window offset, last window offset) in windows of this trigger, with notes for what is not carried over."""
+    props, notes = t.props, []
+    period = window_period(props)
+    sched = None
+    delay = _signed_seconds(props.get("delay"))
+    if delay:
+        st = _start({"startTime": props.get("startTime")}) or datetime(2024, 1, 1, tzinfo=timezone.utc)
+        shifted = window_cron({**props, "startTime": (st + timedelta(seconds=delay)).strftime("%Y-%m-%dT%H:%M:%SZ")})[0] \
+            if delay > 0 and (period is None or delay < period) else None
+        if shifted and shifted != cron:
+            sched = shifted
+            notes.append(f"delay {props['delay']}: the schedule runs each window {delay} seconds after it ends (cron {shifted})")
+        else:
+            notes.append(f"delay {props['delay']} is not applied: it is not shorter than the window, or not a whole number of minutes")
+    mc = props.get("maxConcurrency")
+    limit = mc if isinstance(mc, int) and not isinstance(mc, bool) and mc >= 1 else None
+    deps = []
+    for d in props.get("dependsOn") or []:
+        if not isinstance(d, dict):
+            continue
+        typ = str(d.get("type", ""))
+        ref = t.name if typ == "SelfDependencyTumblingWindowTriggerReference" else (d.get("referenceTrigger") or {}).get("referenceName")
+        off = _signed_seconds(d.get("offset")) if d.get("offset") is not None else 0
+        size = _signed_seconds(d.get("size")) if d.get("size") is not None else period
+        what = "itself" if ref == t.name else f"trigger {ref}"
+        if not ref or not period or off is None or not size or size < 0 or off % period or size % period or (ref == t.name and off >= 0):
+            notes.append(f"the dependency on {what} (offset {d.get('offset')}, size {d.get('size')}) is not enforced: only offsets and sizes that are whole windows of "
+                         "an hourly or by-the-minute trigger are translated")
+            continue
+        deps.append((ref, off // period, off // period + size // period - 1))
+    return sched, limit, deps, notes
+
 
 def _start(rec: dict):
     from datetime import datetime, timezone
@@ -293,6 +351,66 @@ def blob_trigger_sensor(t: Trigger, ref: dict, params: dict, types: dict, ops_co
     return attrs, notes
 
 
+_EVENT_FIELDS = {"subject": "{subject}", "eventtype": "{event_type}", "id": "{id}", "eventtime": "{event_time}", "topic": "{topic}", "dataversion": "{data_version}",
+                 "data": "{data}"}
+
+
+def _event_placeholder(raw) -> str | None:
+    """@triggerBody().event.<field> (and .data.<path>) as an event_grid_sensor run-config placeholder, or None."""
+    m = re.fullmatch(r"@triggerbody\(\)\.event\.([A-Za-z]+)((?:\.[A-Za-z0-9_\-]+)*)", str(raw).strip(), re.I)
+    if not m:
+        return None
+    field_, path = m.group(1).lower(), m.group(2)
+    if field_ == "data" and path:
+        return "{data" + path + "}"
+    return None if path else _EVENT_FIELDS.get(field_)
+
+
+def custom_event_sensor(t: Trigger, ref: dict, params: dict, types: dict, ops_configs: dict) -> tuple[dict | None, list[str]]:
+    """A CustomEventsTrigger as EventGridSensorComponent attributes, or (None, why). ADF subscribes to the custom Event Grid topic itself; the sensor reads an
+    Event Grid subscription that delivers the topic's events to an Azure Storage Queue, filtered on the trigger's event types and subject. @triggerBody().event
+    fields become the run config's {subject}, {event_type}, {id}, {event_time}, {topic} and {data.<path>} placeholders."""
+    tp = t.props or {}
+    if is_dynamic(tp):
+        return None, ["the trigger's settings use expressions"]
+    events = [str(e) for e in (tp.get("events") or []) if isinstance(e, str)]
+    if not events:
+        return None, ["the trigger names no event types"]
+    topic = str(tp.get("scope") or "").rstrip("/").rsplit("/", 1)[-1] or t.name
+    qname = re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", ("adf-" + t.name).lower())).strip("-")[:63]
+    env = "ADF_EVENTS_" + re.sub(r"\W", "_", t.name).upper() + "_CONNECTION"
+    attrs: dict = {"sensor_name": "", "job_name": "", "source": "storage_queue", "queue_name": qname, "connection_string_env_var": env, "event_types": events}
+    if tp.get("subjectBeginsWith"):
+        attrs["subject_begins_with"] = str(tp["subjectBeginsWith"])
+    if tp.get("subjectEndsWith"):
+        attrs["subject_ends_with"] = str(tp["subjectEndsWith"])
+    attrs.update({"default_status": "stopped", "minimum_interval_seconds": 30})
+    notes = []
+    pvals = {}
+    for k, v in (ref.get("parameters") or {}).items():
+        raw = v.get("value") if isinstance(v, dict) and "value" in v else v
+        if k not in params:
+            continue
+        ph = _event_placeholder(raw) if isinstance(raw, str) else None
+        if ph:
+            pvals[k] = ph
+        elif not is_dynamic(raw):
+            pvals[k] = _coerce(types.get(k), raw)
+        else:
+            notes.append(f"trigger parameter {k} ({raw!r}) is an expression other than @triggerBody().event.<field>, so the run takes the pipeline default")
+    ops = {}
+    for nm, mapping in ops_configs.items():
+        cfg_ = {mapping[k]: v for k, v in pvals.items() if k in mapping}
+        if cfg_:
+            ops[nm] = {"config": cfg_}
+    if ops:
+        attrs["run_config_template"] = {"ops": ops}
+    notes += [f"runs as event_grid_sensor: create an Event Grid subscription on topic {topic} that delivers to the Storage Queue {qname}, and set {env} to that "
+              "storage account's connection string (ADF subscribes to the topic itself)",
+              "the sensor polls the queue every 30s, deletes the messages it reads, and starts stopped"]
+    return attrs, notes
+
+
 def coverage(total: int, components: int, stubs: int) -> dict:
     """Per-pipeline emission mix over its activities: registry-component assets, generated Python (runtime helpers, control flow) and loud stubs.
     `component_share` is components / total, so a pipeline of control flow and inline copies scores 0.0 even when it is fully translated: it measures how much
@@ -394,6 +512,9 @@ class PipeGen:
         for a in self._order(acts):
             fn = self._activity(a)
             pol = {k: a.policy[k] for k in ("retry", "retryIntervalInSeconds") if isinstance(a.policy.get(k), int)}
+            secs = _dur_seconds((a.policy or {}).get("timeout"), 0)
+            if 0 < secs < 43200 and a.type not in _OWN_TIMEOUT:
+                pol["timeout"] = secs                                         # policy timeout: the attempt fails after this many seconds
             if a.inactive:
                 pol["inactive"] = a.inactive                                  # deactivated in ADF: not run, marked with this status
                 self.notes.append(f"{a.name}: deactivated in ADF (state Inactive), so it is not run and is marked {a.inactive}, as ADF does")
@@ -1530,6 +1651,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     rest_calls: list[dict] = []                        # REST to a JSON file on a file server, as RestApiIngestionComponent (0.10.229)
     validations: list[dict] = []                       # Validation over blob or ADLS Gen2, as WaitUntilAssetComponent
     blob_sensors: list[dict] = []                      # BlobEventsTrigger, as ADLSMonitorSensorComponent
+    event_sensors: list[dict] = []                     # CustomEventsTrigger, as EventGridSensorComponent
     livy_batches: list[dict] = []                      # HDInsightSpark on an existing cluster, as SparkLivyBatchAssetComponent
     scripts: list[dict] = []                           # Script activities whose output nothing reads, as SqlAssetComponent
     flow_comps: list[dict] = []
@@ -1579,6 +1701,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         trigger_expr_params = {}
         window_retry = ""
         tw_cron = None
+        tw_sched, tw_limit, tw_deps = None, None, []
         if tw:
             t, ref = tw[0]
             cron, tn = window_cron(t.props)
@@ -1588,15 +1711,15 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 tw_cron = cron
                 part_def = f"PD_{asset} = dg.TimeWindowPartitionsDefinition(cron_schedule={cron!r}, start={start!r}, fmt='%Y-%m-%dT%H:%M:%S'" + (f", end={end!r})" if end else ")")
                 trigger_expr_params = ref.get("parameters") or {}
-                for k in ("delay", "maxConcurrency", "dependsOn"):
-                    if t.props.get(k):
-                        tn.append(f"tumbling window {k} is not enforced")
+                tw_sched, tw_limit, tw_deps, wn = window_settings(t, cron)
+                tn += wn
+                meta["triggers"][t.name] = {"cron": cron, "partitioned": asset, "period": window_period(t.props), "first": start[:19]}
                 rp = t.props.get("retryPolicy") or {}
                 if isinstance(rp, dict) and int(rp.get("count") or 0) > 0:
                     window_retry = f"dg.RetryPolicy(max_retries={int(rp['count'])}, delay={max(30, int(rp.get('intervalInSeconds') or 30))})"
                 tn.append("ADF runs every window from startTime up to now when the trigger starts (a backfill, oldest first); Dagster creates the latest window's run only, so launch a "
                           "backfill of the partitions for the history")
-                meta["triggers"][t.name] = {"cron": cron, "partitioned": asset}
+                meta["triggers"][t.name]["notes"] = list(tn)
             else:
                 meta["triggers"][t.name] = {"cron": None, "partitioned": ""}
             trig_notes += [f"trigger {t.name}: {x}" for x in tn]
@@ -1742,14 +1865,18 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 asset_args.append(f"partitions_def=PD_{asset}")
                 if window_retry:
                     asset_args.append(f"retry_policy={window_retry}")
-            if isinstance(p.concurrency, int) and p.concurrency >= 1:
+            limits = [x for x in (p.concurrency if isinstance(p.concurrency, int) and p.concurrency >= 1 else None, tw_limit) if x]
+            if limits:
                 if nodes is None:
+                    lim = min(limits)
+                    why = " and ".join(([f"concurrency {p.concurrency}"] if p.concurrency in limits else []) +
+                                       ([f"tumbling window maxConcurrency {tw_limit}"] if tw_limit else []))
                     asset_args.append(f"pool={'adf_' + nm!r}")
-                    trig_notes.append(f"concurrency {p.concurrency}: the asset runs in pool adf_{nm}; set its limit to match "
-                                      f"(`dagster instance concurrency set adf_{nm} {p.concurrency}`, or Deployment > Concurrency in Dagster+). "
+                    trig_notes.append(f"{why}: the asset runs in pool adf_{nm}; set its limit to {lim} "
+                                      f"(`dagster instance concurrency set adf_{nm} {lim}`, or Deployment > Concurrency in Dagster+). "
                                       "ADF queues the extra runs; Dagster starts them and holds the step until the pool has a free slot")
                 else:
-                    trig_notes.append(f"concurrency {p.concurrency} is not applied: the pipeline was split into several assets; "
+                    trig_notes.append(f"concurrency {min(limits)} is not applied: the pipeline was split into several assets; "
                                       "limit its runs with a run tag concurrency limit if overlapping runs matter")
             asset_args.append(f"deps=__ADF_DEPS_{nm}__")
             asset_args.append(f"freshness_policy=__ADF_FRESH_{asset}__")
@@ -1787,28 +1914,51 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 rk = "adf_" + slug(ls_name)
                 resources.setdefault(rk, f"adf_resource(AdfStorageConnection, {env!r})")
                 conns[env] = f"context.resources.{rk}.storage_options"
+            # the secrets other linked services authenticate with: an Azure Function key, a Databricks token. One ADF keeps in Key Vault is read from the
+            # vault (the Key Vault linked service as a resource) unless its environment variable is set; any other is a resource bound to the variable
+            vaults: dict[str, tuple[str, str]] = {}
+            secrets = [(n, "ADF_FUNCTIONKEY_" + re.sub(r"\W", "_", n).upper(), "functionKey") for n in sorted(g.used_fn)]
+            secrets += [(n, "DATABRICKS_TOKEN", "accessToken") for n in sorted(g.used_dbx)
+                        if factory.linked_services.get(n) is not None and "accessToken" in factory.linked_services[n].props]
+            for ls_name, env, prop in secrets:
+                ref_ = factory.linked_services[ls_name].props.get(prop) if ls_name in factory.linked_services else None
+                store = factory.linked_services.get(ref_.get("store") or "") if isinstance(ref_, dict) and ref_.get("redacted") == "AzureKeyVaultSecret" else None
+                if store is not None and store.type == "AzureKeyVault" and ref_.get("secretName") and not is_dynamic(ref_.get("secretName")):
+                    rk = "adf_" + slug(store.name)
+                    base_url = store.props.get("baseUrl")
+                    lit_url = base_url if isinstance(base_url, str) and base_url.startswith("https://") else ""
+                    resources.setdefault(rk, f"adf_key_vault({lit_url!r}, {'' if lit_url else 'ADF_KEYVAULT_' + re.sub(r'[^A-Za-z0-9]', '_', store.name).upper() + '_URL'!r})")
+                    vaults[env] = (rk, str(ref_["secretName"]))
+                else:
+                    rk = "adf_" + slug(ls_name)
+                    resources.setdefault(rk, f"adf_resource(AdfSecretConnection, {env!r})")
+                    conns[env] = f"context.resources.{rk}.value"
             use_conns = ("    use_connections({" + ", ".join(f"{e!r}: {v}" for e, v in conns.items()) + "})\n") if conns else ""
-            if conns:
-                asset_args.append("required_resource_keys={" + ", ".join(repr(v.split(".")[2]) for v in conns.values()) + "}")
+            if vaults:
+                use_conns += "    use_key_vault({" + ", ".join(f"{e!r}: (context.resources.{rk}, {sec!r})" for e, (rk, sec) in vaults.items()) + "})\n"
+            if conns or vaults:
+                keys_ = list(dict.fromkeys([v.split(".")[2] for v in conns.values()] + [rk for rk, _ in vaults.values()]))
+                asset_args.append("required_resource_keys={" + ", ".join(repr(k) for k in keys_) + "}")
             code.extend(g.defs)
             g.defs.clear()
             code.append(f"class {cls}(dg.Config):\n" + ("\n".join(fields) if fields else "    pass") + "\n")
             trig_apply = ""
+            gl = ", globals_=ADF_GLOBALS" if factory.global_parameters else ""
             if has_part and trigger_expr_params and nodes is None:
                 try:
                     over = ", ".join(f"{k!r}: {translate(v)}" for k, v in trigger_expr_params.items() if k in mapping)
-                    trig_apply = f"    if trigger:\n        ctx = Ctx({p.name!r}, {{}}, {{}}, {{}}, trigger=trigger)\n        params.update({{{over}}})\n"
+                    trig_apply = f"    if trigger:\n        ctx = Ctx({p.name!r}, {{}}, {{}}, {{}}, trigger=trigger{gl})\n        params.update({{{over}}})\n"
                 except Untranslatable as e:
                     trig_notes.append(f"trigger parameters not translated: {e}")
             dflt = {k: defaults_all[k] for k in used}
             code.append(f"_DEFAULTS_{nm} = {dflt!r}\n")
             code.append(
                 f"def run_{nm}(params=None, *, trigger=None, log=print, parent=None):\n"
-                f"    ctx = Ctx({p.name!r}, {{**_DEFAULTS_{nm}, **(params or {{}})}}, {types!r}, {variables!r}, log=log, trigger=trigger, parent=parent)\n"
+                f"    ctx = Ctx({p.name!r}, {{**_DEFAULTS_{nm}, **(params or {{}})}}, {types!r}, {variables!r}, log=log, trigger=trigger, parent=parent{gl})\n"
                 f"    {top}(ctx, None)\n    return ctx\n")
             head = (f"    params = {{{body_params}}}\n"
                     f"    trigger = window_trigger({p.name!r}, context) if context.has_partition_key else schedule_trigger({p.name!r}, context)\n"
-                    f"{trig_apply}{use_conns}")
+                    f"{trig_apply}{use_conns}" + (f"__ADF_TWGATE_{nm}__" if tw_deps and has_part and nodes is None else ""))
             copy_checks = {}
             for a in dsets._walk(u["acts"]):
                 if a.type == "Copy" and not a.inactive:
@@ -1817,7 +1967,28 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 asset_args.append("check_specs=[" + ", ".join(
                     f"dg.AssetCheckSpec({c!r}, asset={nm!r}, description={('Copy activity ' + a + ': warns when it ran and moved no rows (or no files)')!r})"
                     for c, a in copy_checks.items()) + "]")
-            ret = f"    return dg.MaterializeResult(metadata=adf_run_metadata(ctx)" + (f", check_results=adf_copy_checks(ctx, {nm!r}, {copy_checks!r})" if copy_checks else "") + ")\n"
+            act_checks = {}
+            for a in dsets._walk(u["acts"]):
+                if a.inactive:
+                    continue
+                if a.type == "ExecuteDataFlow":
+                    d_ = factory.data_flow_defs.get(((a.props if isinstance(a.props, dict) else {}).get("dataflow") or {}).get("referenceName")) or {}
+                    from . import dflow as _dflow
+                    ids = _dflow.assert_ids(d_.get("script") or "\n".join(d_.get("scriptLines") or []))
+                    if ids:
+                        act_checks.setdefault(f"dataflow_{slug(a.name)}_asserts", ("assert", a.name, [f"{n}: {i}" for n, xs in ids.items() for i in xs]))
+                elif a.type == "Validation":
+                    act_checks.setdefault(f"validation_{slug(a.name)}_found", ("validation", a.name, []))
+            if act_checks:
+                desc = {"assert": "Data flow {a}: every row met the Assert expectations (a failing row fails the run, as in ADF)",
+                        "validation": "Validation {a}: what it waited for was there (it fails the run when it times out, as in ADF)"}
+                spec = ", ".join(f"dg.AssetCheckSpec({c!r}, asset={nm!r}, description={desc[k].format(a=a)!r})" for c, (k, a, _) in act_checks.items())
+                if copy_checks:
+                    asset_args[-1] = asset_args[-1][:-1] + ", " + spec + "]"
+                else:
+                    asset_args.append("check_specs=[" + spec + "]")
+            results = ([f"adf_copy_checks(ctx, {nm!r}, {copy_checks!r})"] if copy_checks else []) + ([f"adf_activity_checks(ctx, {nm!r}, {act_checks!r})"] if act_checks else [])
+            ret = f"    return dg.MaterializeResult(metadata=adf_run_metadata(ctx)" + (f", check_results={' + '.join(results)}" if results else "") + ")\n"
             code.append(
                 f"@dg.asset({', '.join(asset_args)})\n"
                 f"def {nm}(context: dg.AssetExecutionContext, config: {cls}) -> dg.MaterializeResult:\n"
@@ -1825,7 +1996,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 f"    ctx = run_{nm}(params, trigger=trigger, log=context.log.info)\n"
                 f"__ADF_OUT_{nm}__" + ret)
             py_units.append({"nm": nm, "pipeline": p.name, "deps": [keystr(k) for k in u["deps"]], "dep_keys": {keystr(k): list(k) for k in u["deps"]},
-                             "reads": reads, "writes": writes, "split": nodes is not None})
+                             "reads": reads, "writes": writes, "split": nodes is not None, "tw": tw_deps if has_part and nodes is None else [],
+                             "tw_trigger": tw[0][0].name if tw else ""})
             defs_names.append(nm)
             asset_keys.append(u["key"])
             unit_assets.append({"asset": nm, "deps": sorted(keystr(k) for k in u["deps"])})
@@ -1842,12 +2014,25 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             if t.type == "TumblingWindowTrigger":
                 if meta["triggers"].get(t.name, {}).get("cron") and t is tw[0][0] and nodes is None:
                     job = f"{asset}_job"
-                    sched_code.append(f"{job} = dg.define_asset_job({job!r}, selection=[{asset!r}])\n"
-                                      f"{slug(t.name)}_schedule = dg.build_schedule_from_partitioned_job({job}, name={slug(t.name) if len(t.pipelines) == 1 else slug(t.name) + '__' + asset!r}, "
-                                      f"default_status=dg.DefaultScheduleStatus.STOPPED)\n")
+                    sname = slug(t.name) if len(t.pipelines) == 1 else slug(t.name) + "__" + asset
+                    if tw_sched:
+                        dl = _signed_seconds(t.props.get("delay"))
+                        sched_code.append(f"{job} = dg.define_asset_job({job!r}, selection=[{asset!r}])\n\n\n"
+                                          f"@dg.schedule(name={sname!r}, cron_schedule={tw_sched!r}, job={job}, default_status=dg.DefaultScheduleStatus.STOPPED)\n"
+                                          f"def {slug(t.name)}_schedule(context):\n"
+                                          f"    # tumbling window delay {t.props.get('delay')}: each window runs {dl} seconds after it ends\n"
+                                          f"    now = context.scheduled_execution_time or datetime.now(timezone.utc)\n"
+                                          f"    window = PD_{asset}.get_prev_partition_window(now - timedelta(seconds={dl}))\n"
+                                          f"    if window is None:\n        return dg.SkipReason('no window has ended yet')\n"
+                                          f"    key = window.start.strftime('%Y-%m-%dT%H:%M:%S')\n"
+                                          f"    return dg.RunRequest(run_key=key, partition_key=key)\n\n\n")
+                    else:
+                        sched_code.append(f"{job} = dg.define_asset_job({job!r}, selection=[{asset!r}])\n"
+                                          f"{slug(t.name)}_schedule = dg.build_schedule_from_partitioned_job({job}, name={sname!r}, "
+                                          f"default_status=dg.DefaultScheduleStatus.STOPPED)\n")
                     sched_names.append(f"{slug(t.name)}_schedule")
                     job_names.append(job)
-                    sched_for_asset.append({"name": slug(t.name) if len(t.pipelines) == 1 else slug(t.name) + "__" + asset, "cron": meta["triggers"][t.name]["cron"]})
+                    sched_for_asset.append({"name": sname, "cron": tw_sched or meta["triggers"][t.name]["cron"]})
             elif t.type == "BlobEventsTrigger":
                 nmx = slug(t.name) if len(t.pipelines) == 1 else f"{slug(t.name)}__{asset}"
                 if has_part:
@@ -1863,6 +2048,22 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 job_names.append(job)
                 blob_sensors.append(attrs_)
                 meta["triggers"][t.name] = {"sensor": nmx, "notes": sn}
+                trig_notes += [f"trigger {t.name}: {x}" for x in sn]
+            elif t.type == "CustomEventsTrigger":
+                nmx = slug(t.name) if len(t.pipelines) == 1 else f"{slug(t.name)}__{asset}"
+                if has_part:
+                    meta["triggers"].setdefault(t.name, {})["why"] = ["the pipeline is partitioned by a tumbling window trigger, which an event sensor cannot also start"]
+                    continue
+                attrs_, sn = custom_event_sensor(t, ref, p.parameters, types, ops_configs)
+                if attrs_ is None:
+                    meta["triggers"].setdefault(t.name, {})["why"] = sn
+                    continue
+                job = f"{nmx}_job"
+                attrs_.update({"sensor_name": nmx, "job_name": job})
+                sched_code.append(f"{job} = dg.define_asset_job({job!r}, selection={select})\n")
+                job_names.append(job)
+                event_sensors.append(attrs_)
+                meta["triggers"][t.name] = {"event_sensor": nmx, "notes": sn}
                 trig_notes += [f"trigger {t.name}: {x}" for x in sn]
             elif t.type == "ScheduleTrigger":
                 cron, sn = recurrence_to_cron(t.props.get("recurrence") or {})
@@ -2001,6 +2202,9 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     for attrs in blob_sensors:
         files[f"defs/adf_blobtrigger_{attrs['sensor_name']}/defs.yaml"] = yaml.safe_dump(
             {"type": "dagster_community_components.ADLSMonitorSensorComponent", "attributes": attrs}, sort_keys=False, default_flow_style=False)
+    for attrs in event_sensors:
+        files[f"defs/adf_eventtrigger_{attrs['sensor_name']}/defs.yaml"] = yaml.safe_dump(
+            {"type": "dagster_community_components.EventGridSensorComponent", "attributes": attrs}, sort_keys=False, default_flow_style=False)
     for attrs in sql_files:
         files[_home(attrs['asset_key'], f"adf_sqlfile_{attrs['asset_key']}")] = registry_doc("SqlToFileAssetComponent", attrs)
     for ls_name, inst in sorted(sprocs.items()):
@@ -2016,7 +2220,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[_home(attrs['asset_name'], f"adf_flow_{attrs['asset_name']}")] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
     meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "adlscopy_excel": any(a.get("file_format") == "excel" for a in adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
-                    "delete": bool(deletes), "rest": bool(rest_calls), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+                    "delete": bool(deletes), "rest": bool(rest_calls), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -2028,11 +2232,13 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                               "degraded" if m.get("notes") else ""))
         elif t.type == "TumblingWindowTrigger" and m.get("cron"):
             items.append(Item("trigger", t.name, f"partitions + schedule on {m['partitioned']} ({m['cron']})", REVIEW,
-                              ["tumbling window as a time-partitioned asset; windows are aligned to the cadence, not to the trigger's start time",
-                               "window dependencies, delay, retries and max concurrency are not enforced"], "degraded"))
+                              ["tumbling window as a time-partitioned asset; windows are aligned to the cadence, not to the trigger's start time"]
+                              + list(m.get("notes") or []), "degraded"))
         elif t.type == "BlobEventsTrigger" and m.get("sensor"):
             items.append(Item("trigger", t.name, f"sensor {m['sensor']} (adls_monitor, polling)", REVIEW, list(m.get("notes") or []), "degraded"))
-        elif t.type == "BlobEventsTrigger":
+        elif t.type == "CustomEventsTrigger" and m.get("event_sensor"):
+            items.append(Item("trigger", t.name, f"sensor {m['event_sensor']} (event_grid_sensor, from a Storage Queue)", REVIEW, list(m.get("notes") or []), "degraded"))
+        elif t.type in ("BlobEventsTrigger", "CustomEventsTrigger"):
             items.append(Item("trigger", t.name, "none", UNMAPPED, [f"for {refs}: " + w for w in (m.get("why") or ["the pipeline was not translated"])], "stub"))
         else:
             why = (m.get("why") or ["no translation for this trigger type"]) if t.type in ("ScheduleTrigger", "TumblingWindowTrigger") else \
@@ -2056,7 +2262,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         if fn_users:
             kvname = next((m["used_fn"][ls.name] for m in meta["pipelines"].values() if m["used_fn"].get(ls.name)), "")
             items.append(Item("linked_service", ls.name, f"function app {ls.props.get('functionAppUrl')}; env var ADF_FUNCTIONKEY_{re.sub(r'\W', '_', ls.name).upper()} for the function key", REVIEW,
-                              [x for x in (f"used by {', '.join(fn_users)}", f"the key is Key Vault secret {kvname!r} in ADF: put its value in the environment variable (it was not copied)" if kvname else "",
+                              [x for x in (f"used by {', '.join(fn_users)}", f"the key is Key Vault secret {kvname!r} in ADF: when the environment variable is not set, it is read from the vault at run time through the Key Vault "
+                                           "linked service's resource (registry key_vault_resource; never copied)" if kvname else "",
                                            f"{ls.redacted} secret value(s) were dropped; credentials are never copied" if ls.redacted else "") if x], "degraded"))
             continue
         fs_users = sorted(n for n, m in meta["pipelines"].items() if ls.name in m["used_fs"])
@@ -2138,6 +2345,22 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 edges[pu["nm"]].add(w)
                 added.append(w)
         final = pu["deps"] + added
+        # tumbling window dependencies: a window waits for the windows it depends on (of itself, or of another trigger's pipeline)
+        tw_render, gates = {}, []
+        for ref, a, b in pu.get("tw", []):
+            mine, other = meta["triggers"].get(pu["tw_trigger"], {}), meta["triggers"].get(ref, {})
+            target = pu["nm"] if ref == pu["tw_trigger"] else other.get("partitioned")
+            if not target or target not in {u["nm"] for u in py_units if not u["split"]} or other.get("cron") != mine.get("cron") or other.get("first") is None:
+                pipe_items[pu["pipeline"]].notes.append(f"trigger {pu['tw_trigger']}: the dependency on trigger {ref} is not enforced: its pipeline is not one "
+                                                        "partitioned asset with the same windows")
+                continue
+            tw_render[target] = f"dg.AssetDep({target!r}, partition_mapping=dg.TimeWindowPartitionMapping(start_offset={a}, end_offset={b}))"
+            gates.append((target, a, b, mine["period"], other["first"]))
+            pipe_items[pu["pipeline"]].notes.append(
+                f"trigger {pu['tw_trigger']}: each window depends on windows {a} to {b} of {'itself' if target == pu['nm'] else target}; the run fails (ADF waits) when "
+                "one of them has not been materialized, so start it again, or launch a backfill, which runs them in order")
+        code[:] = [c.replace(f"__ADF_TWGATE_{pu['nm']}__", f"    adf_window_deps(context, {gates!r})\n" if gates else "") for c in code]
+        final = final + [t_ for t_ in tw_render if t_ not in final]
         # a pipeline nothing triggers and nothing calls, that reads what another pipeline writes, runs when that pipeline's asset updates
         ups = [w for w in added if w not in ds_info]
         auto = bool(ups) and not pu["split"] and pu["pipeline"] not in by_pipe and pu["pipeline"] not in called
@@ -2145,7 +2368,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         if auto:
             eager.append(pu["nm"])
         keyparts = {**{w: w.split("/") for w in added if w not in ds_info}, **{k: ds_info[k][0] for k in added if k in ds_info}, **pu["dep_keys"]}
-        rendered = ("[" + ", ".join(f"dg.AssetKey({keyparts.get(k, [k])!r})" for k in final) + "]") if final else ""
+        rendered = ("[" + ", ".join(tw_render.get(k) or f"dg.AssetKey({keyparts.get(k, [k])!r})" for k in final) + "]") if final else ""
         tok = f"__ADF_DEPS_{pu['nm']}__"
         code[:] = [c.replace(f", deps={tok}", "") if not rendered else c.replace(tok, rendered) for c in code]
         exp = pipe_items[pu["pipeline"]].expected
@@ -2196,7 +2419,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
 
     header = textwrap.dedent('''\
         """Generated by adf-to-dagster. One asset per ADF pipeline; see MIGRATION.md for what was translated and what was not."""
-        from datetime import timedelta
+        from datetime import datetime, timedelta, timezone
 
         import dagster as dg
 
@@ -2204,9 +2427,14 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                                adf_copy_convert, adf_copy_frames_to_sql, adf_copy_sql_to_parquet, adf_copy_sql_to_sql, adf_copy_to_dynamics, adf_databricks, adf_dataflow, adf_delete, adf_fabric_run, df_param, adf_fail, adf_filter, adf_foreach, adf_function, adf_get_metadata,
                                adf_lookup_file, adf_mail, adf_script, adf_sql, adf_until, adf_validate, adf_wait, adf_web, fx, run_activities, schedule_trigger, window_trigger,
                                AdfSqlConnection, AdfStorageConnection, adf_copy_checks, adf_resource, adf_run_metadata, adf_table_check, adf_written_metadata,
-                               adf_wrote, use_connections)
+                               adf_activity_checks, adf_window_deps, adf_wrote, use_connections,
+                               AdfSecretConnection, adf_key_vault, use_key_vault)
 
         ''')
+    if factory.global_parameters:
+        # the factory's global parameters, as it defines them; ADF_GLOBAL_<NAME> overrides one per deployment
+        header += "ADF_GLOBALS = {\n" + "".join(f"    {k!r}: {v['value']!r},\n" for k, v in sorted(factory.global_parameters.items())) + "}\n\n"
+
     tail = (("\nADF_SOURCES = [\n" + "".join(src_specs) + "]\n" if src_specs else "")
             + ("\n\n" + "\n\n".join(table_checks) + "\n" if table_checks else "")
             + ("\nADF_RESOURCES = {\n" + "".join(f"    {k!r}: {v},\n" for k, v in sorted(resources.items())) + "}\n" if resources else "")
@@ -2252,7 +2480,7 @@ def _modules(header: str, code: list[str], sched_code: list[str], chunks: list, 
     if src_specs or resources or auto_sensor:
         out["defs/adf_project.py"] = (
             '"""What every converted pipeline shares: the datasets at the edges of the asset graph and the linked services as resources."""\n'
-            "import dagster as dg\n\nfrom ..runtime import AdfSqlConnection, AdfStorageConnection, adf_resource, adf_table_check\n"
+            "import dagster as dg\n\nfrom ..runtime import AdfSecretConnection, AdfSqlConnection, AdfStorageConnection, adf_key_vault, adf_resource, adf_table_check\n"
             + ("\nADF_SOURCES = [\n" + "".join(src_specs) + "]\n")
             + ("\nADF_RESOURCES = {\n" + "".join(f"    {k!r}: {v},\n" for k, v in sorted(resources.items())) + "}\n")
             + ("\n\n" + "\n\n".join(table_checks) if table_checks else "")
@@ -2330,7 +2558,8 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             + (f', "{REGISTRY_PIN}", "requests"' if any(m.get("uses_http") for m in pipes) else "")
             + (', "pandas"' if any(m.get("uses_pandas") for m in pipes) and not result.meta.get("uses", {}).get("sqlcopy") and not result.meta.get("uses", {}).get("adlscopy") else "")
             + (', "pyarrow"' if any(m.get("uses_parquet") for m in pipes) else "") + (', "openpyxl"' if any(m.get("uses_excel") for m in pipes) else "")
-            + (', "fsspec"' if protos else "") + (', "adlfs"' if "abfs" in protos else "") + (', "s3fs"' if "s3" in protos else ""))
+            + (', "fsspec"' if protos else "") + (', "adlfs"' if "abfs" in protos else "") + (', "s3fs"' if "s3" in protos else "")
+            + (f', "{REGISTRY_PIN}", "azure-keyvault-secrets", "azure-identity"' if "adf_key_vault(" in result.code else ""))
     uses = result.meta.get("uses", {})
     comp = any(uses.values())
     if comp:
@@ -2355,6 +2584,8 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             deps += ', "requests"' + (', "pandas"' if uses.get("rest") else "")
         if uses.get("blobsensor"):
             deps += ', "azure-storage-file-datalake", "azure-identity"'
+        if uses.get("eventsensor"):
+            deps += ', "azure-storage-queue", "azure-identity"'
         if uses.get("sqlfile"):
             deps += ', "pandas", "pyarrow", "fsspec", "adlfs"'
         if uses.get("fabric") or uses.get("pbi"):
@@ -2429,7 +2660,7 @@ def render_report(result: Result) -> str:
         f"**{degraded} converted with a known difference** (see Notes). Nothing is silently dropped.", "",
         "Converted means the generated code loads and encodes the same structure. It does not mean behavior was verified against ADF; run both in "
         "parallel before cutover. Differences that apply to every pipeline: independent activities run one after another (ADF runs them in parallel), "
-        "activity timeouts are not enforced, and every schedule starts stopped.", "",
+        "an activity policy timeout under 12 hours fails the activity but cannot stop work it started, and every schedule starts stopped.", "",
         "| Kind | Source | Dagster artifact | Status | Notes |", "|---|---|---|---|---|",
     ]
     order = {UNMAPPED: 0, REVIEW: 1, CONVERTED: 2}
