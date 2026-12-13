@@ -1067,8 +1067,9 @@ def _partition_columns(path: str, root: str) -> dict:
 
 def adf_copy_files(ctx: Ctx, name: str, src_url, src_env: str, dst_url, dst_env: str, dst_file: str = "", recursive: bool = True,
                    wildcard: str = "", flatten: bool = False, wildcard_folder: str = "", filters: dict | None = None, merge: bool = False,
-                   delete_source: bool = False) -> Out:
-    """Byte copy of the files a source folder or file names into a sink folder (same format on both sides)."""
+                   delete_source: bool = False, merge_header: bool = False) -> Out:
+    """Byte copy of the files a source folder or file names into a sink folder (same format on both sides). `merge_header` (MergeFiles of delimited text
+    with a header row): the first file's header row is kept and every later file's first line is dropped, as ADF writes one header."""
     ctx.log(f"[{ctx.pipeline}] {name}: copy files {src_url} -> {dst_url}" + (f"/{dst_file}" if dst_file else "") + (" (dry run, not copied)" if dry_run() else ""))
     if dry_run():
         return Out()
@@ -1084,9 +1085,19 @@ def adf_copy_files(ctx: Ctx, name: str, src_url, src_env: str, dst_url, dst_env:
         target = posixpath.join(dpath, dst_file or f"data_{uuid.uuid4()}{ext}")
         dfs.makedirs(posixpath.dirname(target), exist_ok=True)
         with dfs.open(target, "wb") as w:
-            for f in files:
+            last = b""
+            for i, f in enumerate(files):
                 with sfs.open(f, "rb") as r:
-                    shutil.copyfileobj(r, w)
+                    if not merge_header:
+                        shutil.copyfileobj(r, w)
+                        continue
+                    if i:
+                        r.readline()                             # this file's header row
+                    data = r.read()
+                    if data and last and last != b"\n":
+                        w.write(b"\n")                          # the previous file had no final row delimiter
+                    w.write(data)
+                    last = data[-1:] or last
         nbytes = dfs.size(target) or 0
         if delete_source:
             for f in files:

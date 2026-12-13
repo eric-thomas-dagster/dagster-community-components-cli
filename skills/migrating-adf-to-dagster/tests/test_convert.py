@@ -73,7 +73,7 @@ def test_no_secret_or_connection_value_in_generated_code(syn):
 def test_unsupported_trigger_is_unmapped_and_loud(syn):
     _, result, _ = syn
     t = next(i for i in result.items if i.source == "OnBlob")
-    assert t.status == "unmapped" and "no translation" in " ".join(t.notes)
+    assert t.status == "unmapped" and "storage account" in " ".join(t.notes)          # a BlobEventsTrigger without a scope cannot become the sensor
 
 
 def test_every_native_activity_runs_in_a_dry_run(syn, monkeypatch, quiet):
