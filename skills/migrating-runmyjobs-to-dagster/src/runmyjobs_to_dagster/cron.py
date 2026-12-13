@@ -24,12 +24,15 @@ def _dow(days: list[str]) -> str:
 
 # Monthly days that cron alone cannot pin down. Each is a candidate-day cron plus the registry `cron_schedule` component's `calendar_condition`
 # (dagster-community-components 0.10.189+, read and run on 0.10.226), which skips every candidate tick but the one true day. "Business day" there
-# means Monday to Friday: no holiday calendar. The cron must not restrict the day of week too: cron ORs day-of-month and day-of-week.
+# means Monday to Friday unless the schedule has `holidays` / `holiday_calendar` (0.10.227, templates PR #143): then the holidays are skipped too and
+# the true day can move further from the month boundary, so the candidate days widen (_HOLIDAY_DOM). The cron must not restrict the day of week
+# too: cron ORs day-of-month and day-of-week.
 _CALENDAR_DAYS = {
     "last": ("28-31", "last_day_of_month"),
     "last_business_day": ("26-31", "last_business_day_of_month"),
     "first_business_day": ("1-3", "first_business_day_of_month"),
 }
+_HOLIDAY_DOM = {"last_business_day": "24-31", "first_business_day": "1-8"}   # 8 days hold at least 5 weekdays: up to 4 holidays in them still leave the true day
 _DAY_ALIASES = {"last_day": "last", "last_day_of_month": "last", "last_workday": "last_business_day", "last_business_day_of_month": "last_business_day",
                 "first_workday": "first_business_day", "first_business_day_of_month": "first_business_day"}
 
@@ -43,7 +46,8 @@ def calendar_condition(el: dict[str, Any]) -> str | None:
     return _CALENDAR_DAYS[day][1] if day in _CALENDAR_DAYS else None
 
 
-def element_to_cron(el: dict[str, Any]) -> tuple[str | None, list[str]]:
+def element_to_cron(el: dict[str, Any], holidays: bool = False) -> tuple[str | None, list[str]]:
+    """`holidays`: the schedule skips holidays (cron_schedule `holidays` / `holiday_calendar`), so business-day candidates are widened."""
     kind = el.get("kind", "")
     notes: list[str] = []
     window = el.get("window")  # {start: "08:00", end: "18:00", days: [mon..fri]}
@@ -86,8 +90,12 @@ def element_to_cron(el: dict[str, Any]) -> tuple[str | None, list[str]]:
         day = _DAY_ALIASES.get(day, day)
         if day in _CALENDAR_DAYS:
             dom, cond = _CALENDAR_DAYS[day]
+            if holidays and day in _HOLIDAY_DOM:
+                dom = _HOLIDAY_DOM[day]
             notes.append(f"'{day.replace('_', ' ')} of the month': cron {m} {h} {dom} * * gives the candidate days and calendar_condition {cond!r} on the "
-                         "schedule component keeps only the true one" + (" (business day = Monday to Friday; holidays are not skipped)" if "business" in day else ""))
+                         "schedule component keeps only the true one" + ((" (business day = Monday to Friday minus the schedule's holidays)" if holidays else
+                         " (business day = Monday to Friday: no holidays are known for this frame; if its RunMyJobs calendar skips holidays, add holidays or "
+                         "holiday_calendar to the schedule in the model)") if "business" in day else ""))
             return f"{m} {h} {dom} * *", notes
         return f"{m} {h} {int(day)} * *", notes
 

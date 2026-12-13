@@ -136,17 +136,30 @@ class ExecResult:
         return not self.problem and not self.unexpected
 
 
+_DRY_RUN_COMPONENTS = ("ShellCommandAssetComponent", "SqlAssetComponent", "TaskChainAssetComponent", "EnrichedDbtCloudWorkspaceComponent", "DbtCloudTriggerJobComponent",
+                       "EmailSendAssetComponent", "SapJobTriggerAssetComponent", "WaitUntilAssetComponent")
+
+
+def gate4_refusal_reason(project: Path) -> str | None:
+    """Why gate 4 would refuse the project (a registry component that runs real work without the RMJ_DRY_RUN switch), else None."""
+    import re
+    docs = [(f, d) for f in (project / "src").rglob("defs.yaml") for d in f.read_text(encoding="utf-8-sig").split("\n---\n")]
+    plain = sorted({str(f.relative_to(project)) for f, d in docs
+                    if re.search(r"type:\s*dagster_community_components\.(" + "|".join(_DRY_RUN_COMPONENTS) + r")\b", d) and "RMJ_DRY_RUN" not in d})
+    if plain:
+        return (f"gate 4 refused: {', '.join(plain)} have a registry component with no dry_run switch, which would run the real commands. "
+                "Set `dry_run: \"{{ env.RMJ_DRY_RUN == '1' }}\"` on it (the converter does)")
+    return None
+
+
 def execute(project: Path) -> ExecResult:
     """Gate 4: run every asset once in dry-run mode."""
     res = ExecResult()
     import re
     docs = [(f, d) for f in (project / "src").rglob("defs.yaml") for d in f.read_text(encoding="utf-8-sig").split("\n---\n")]
-    plain = sorted({str(f.relative_to(project)) for f, d in docs
-                    if re.search(r"type:\s*dagster_community_components\.(ShellCommandAssetComponent|SqlAssetComponent|TaskChainAssetComponent|EnrichedDbtCloudWorkspaceComponent|DbtCloudTriggerJobComponent|EmailSendAssetComponent|SapJobTriggerAssetComponent)\b", d)
-                    and "RMJ_DRY_RUN" not in d})
-    if plain:
-        res.problem = (f"gate 4 refused: {', '.join(plain)} have a registry component with no dry_run switch, which would run the real commands. "
-                       "Set `dry_run: \"{{ env.RMJ_DRY_RUN == '1' }}\"` on it (the converter does)")
+    refused = gate4_refusal_reason(project)
+    if refused:
+        res.problem = refused
         return res
     # A mail asset whose recipient or subject is supplied at run time reads it from an env var; give those a placeholder so the dry run can resolve them.
     mail_env = {m: ("dry run" if k.startswith("subject") else "dry-run@example.invalid")

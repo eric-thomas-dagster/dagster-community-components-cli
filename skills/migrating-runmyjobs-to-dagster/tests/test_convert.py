@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from runmyjobs_to_dagster.convert import CONVERTED, REVIEW, UNMAPPED, convert, render_report
 from runmyjobs_to_dagster.cron import element_to_cron
@@ -322,17 +323,21 @@ def test_linear_chain_becomes_one_task_chain_component():
     doc = _doc(r, "fin_nightly")
     assert "dagster_community_components.TaskChainAssetComponent" in doc and doc.count("type: ") == 3          # the chain, its schedule and its file event sensor
     assert '"success_exit_codes": [3]' in doc and "run_window" in doc and "pool: \"batch_queue\"" in doc
-    assert "timeout_seconds: 900" in doc and "retry_policy_max_retries: 1" in doc    # step timeouts summed; Maximum Starts 2 -> 1 retry
+    attrs = next(yaml.safe_load(d)["attributes"] for d in doc.split("\n---\n") if "TaskChainAssetComponent" in d.split("\n", 1)[0])
+    steps = {s_["id"]: s_ for s_ in attrs["steps"]}                                   # 0.10.227: each step keeps its own timeout and retries
+    assert (steps["pull"]["timeout_seconds"], steps["publish"]["timeout_seconds"]) == (600, 300) and "timeout_seconds" not in steps["transform"]
+    assert all(s_["retries"] == 1 and s_["retry_delay_seconds"] == 60 for s_ in attrs["steps"])      # Maximum Starts 2 -> 1 retry of that step
+    assert "timeout_seconds" not in attrs and "retry_policy_max_retries" not in attrs
     chain = next(i for i in r.items if i.kind == "chain" and i.source == "FIN_NIGHTLY")
     assert chain.expected["asset"] == "fin_nightly" and chain.expected["job"] == "fin_nightly_job"
-    assert chain.status == REVIEW and any("timeout" in n for n in chain.notes)        # the summed timeout is a known difference
+    assert any("each step keeps its own timeout and retries" in n for n in chain.notes) and not any("summed" in n or "the sum" in n for n in chain.notes)
     assert 'job_name: "fin_nightly_job"' in doc                                       # the job name differs from the asset's op name
 
 
-def test_chain_with_differing_retries_stays_separate_assets():
+def test_chain_whose_steps_have_different_windows_stays_separate_assets():
     r = convert(load_model(LINEAR), output="components")
     chain = next(i for i in r.items if i.kind == "chain" and i.source == "FIN_MIXED_RETRY")
-    assert any("different retry counts" in n for n in chain.notes)
+    assert any("different run windows" in n for n in chain.notes) and not any("retry counts" in n for n in chain.notes)   # retries are per step since 0.10.227
     doc = _doc(r, "fin_mixed_retry")
     assert "dagster_community_components.SqlAssetComponent" in doc and 'pool: "batch_queue"' in doc and "timeout_seconds: 120" in doc     # the SQL component takes pool/retry/timeout
     assert "run_window" in doc
@@ -567,7 +572,8 @@ def test_sap_is_a_loud_stub_mail_is_a_real_step_and_sleep_is_a_real_wait():
     assert any("run config ops." in n for i in r.items for n in i.notes if "System_Mail_Send" in i.source)
     assert not any("System_Mail_Send" in i.source and i.caveat == "stub" for i in r.items)
     assert "run_mail(context" in py.code and "F&R Data Incomplete" in py.code                      # python output keeps the generated step
-    assert "sleep" in "".join(r.files.values()) and 'RMJ_PARAM_MILLISECONDS' in "".join(r.files.values())
+    waits = [d for v in r.files.values() for d in v.split("\n---\n") if d.startswith("type: dagster_community_components.WaitUntilAssetComponent")]
+    assert waits and all('condition: "delay"' in d and "delay_seconds: " in d for d in waits)          # System_Sleep: wait_until_asset (0.10.227 dry_run)
 
 
 def test_run_mail_sends_html_over_smtp_and_fails_loudly_without_recipient_or_host(monkeypatch):
@@ -616,7 +622,8 @@ def test_call_preconditions_are_reported_not_dropped():
     calls = [c for ch in model.chains.values() for st in ch.steps for c in st.calls if c.precondition]
     assert calls and calls[0].precondition["time_window"] and calls[0].precondition["status"] == "IsOpen"
     r = convert(model, output="components")
-    assert any("time window" in n and "not enforced" in n for i in r.items for n in i.notes)
+    said = [n for i in r.items for n in i.notes if "time window System_" in n]
+    assert len(said) == 4 and all("enforced as run_window" in n and "not enforced" not in n for n in said)     # month windows too, since 0.10.227
 
 
 def test_numeric_looking_values_never_reach_string_fields_as_numbers():
@@ -647,13 +654,13 @@ def test_status_handlers_are_applied_in_both_outputs():
     model, _ = load_car(CAR_ISU)
     comp = convert(model, output="components", chains="assets")
     docs = "\n".join(comp.files[k] for k in comp.files if k.endswith("defs.yaml"))
-    assert "RunMyJobs marks this step completed on error" in docs                                       # mark completed: failure logged and ignored
+    assert "continue_on_failure: true" in docs and "RunMyJobs marks this step completed on error" not in docs      # mark completed: 0.10.227 field, no bash wrapper
     assert 'asset_name: "is_4_bankinclearing_template__fica_clearing_locks"' in docs and "retry_policy_max_retries: 1" in docs
     py = convert(model, output="python")
     assert "ignore_failure=True" in py.code
     rows = {i.artifact: i for i in py.items if i.kind == "process_definition"}
     assert any("raises 'Mass Activity Update failed'" in n for i in py.items for n in i.notes)
-    assert any(i.status == REVIEW and any("is ignored" in n for n in i.notes) for i in rows.values())
+    assert any(any("on Error RunMyJobs marks this step completed" in n for n in i.notes) for i in rows.values())
 
 
 def test_every_real_export_converts_with_no_hard_error_and_valid_python():
@@ -780,7 +787,7 @@ def test_task_chain_takes_the_excluded_dates_and_loader_validates_them(tmp_path)
 def test_named_calendar_rules_in_the_exclude_dates_are_passed_through_and_evaluated_by_the_component_since_0_10_210(tmp_path):
     """Open in 0.10.209 (the components rejected them at validation, so the loader demanded explicit dates), closed in 0.10.210. RUN: the project built from named rules loads
     and runs on the installed registry, and the component's own window check (called on fixed dates, so the test does not depend on today) excludes exactly the dates each rule names.
-    Anything else ('Sat', a holiday calendar by name) is still rejected by the loader with a message."""
+    Anything outside the 0.10.227 vocabulary (a holiday calendar written as a rule) is still rejected by the loader with a message."""
     import datetime
     import importlib
     from runmyjobs_to_dagster.loader import ModelError
@@ -799,11 +806,11 @@ def test_named_calendar_rules_in_the_exclude_dates_are_passed_through_and_evalua
         ts = datetime.datetime.fromisoformat(day + "T12:00:00+00:00").timestamp()
         assert {r for r in rules if comp._is_in_run_window(ts, "00:00-24:00 UTC", [r]) is False} == hits, day
     bad = tmp_path / "bad.yaml"
-    bad.write_text("process_definitions:\n  - {name: P, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: [Sat]}\n"
+    bad.write_text("process_definitions:\n  - {name: P, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: [Saturdays]}\n"
                    "  - {name: Q, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: ['holiday:us']}\n")
     with pytest.raises(ModelError) as e:
         load_model(bad)
-    assert "'Sat'" in str(e.value) and "holiday:us" in str(e.value)
+    assert "'Saturdays'" in str(e.value) and "holiday:us" in str(e.value)        # 'Sat' is a rule since 0.10.227; a calendar by name goes in run_window_holiday_calendar
     ok = tmp_path / "ok.yaml"
     ok.write_text("process_definitions:\n  - {name: P, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: [month_end, 2026-12-25]}\n")
     assert load_model(ok).processes["P"].run_window_exclude_dates == ["month_end", "2026-12-25"]

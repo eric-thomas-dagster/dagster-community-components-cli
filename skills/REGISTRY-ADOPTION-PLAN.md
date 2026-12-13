@@ -96,7 +96,23 @@ The open list is `migrating-snaplogic-to-dagster/reference/component-wishlist-op
 
 ## RunMyJobs
 
-The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-open.md`. Rows 1 to 3 there are marked done on main. The rest of this table comes from the skill's registry gap list. Tests: `tests/test_convert.py`, `tests/test_registry_components.py`, `tests/test_cutover_and_snapshot.py`, `tests/test_sap_xbp.py`.
+The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-open.md` (nothing open since 0.10.227). The rest of this table comes from the skill's registry gap list. Tests: `tests/test_registry_0_10_227.py` (one or more per row), `tests/test_convert.py`, `tests/test_registry_components.py`, `tests/test_cutover_and_snapshot.py`, `tests/test_sap_xbp.py`.
+
+**Adoption status (0.10.227, 2026-12-13; the skill pins `>=0.10.227`):**
+
+| # | Status | What the converter does now |
+|---|---|---|
+| 1 | **Adopted** | Month windows become `run_window_only_on` / `run_window_exclude_dates` with `run_window: "00:00-24:00 <zone>"`; the 3 `car_plan_to_produce` calls are enforced (snapshot MECH). Run in generated projects (both outputs) on 2026-10-29/30/31. As with the weekly windows since 0.10.226, a skipped asset is not materialized, so Dagster also skips assets that depend on it in the same run (RunMyJobs goes on); each note says so |
+| 2 | **Adopted** | Model, loader and both outputs take `run_window_only_on` / `run_window_holidays` / `run_window_holiday_calendar` and schedule `holidays` / `holiday_calendar`; the ISO-only loader message is gone; an unknown calendar fails at load; business-day frames with holidays widen to `24-31` / `1-8` (the plan's `26-31` / `1-5` could miss when 3 or more holidays and a weekend sit together). A business-day frame with no holiday list in the model stays "needs review" (the export never carries one), with a note on how to add it |
+| 3 | **Adopted** | Perl, CSH, KSH (now its own type) and PowerShell: `interpreter` + `script`; CMD: a component, not a stub; both outputs. Run: Perl and KSH on Linux CI, CMD on Windows |
+| 4 | **Adopted** | A chain collapses with per-step `timeout_seconds`, `retries`, `continue_on_failure`, and `email` / `sap_job` steps (the summed timeout and the retry-count refusal are gone). Still kept apart: a mail step with a run-time recipient/subject/body, a BW process chain step. Run against a fake SMTP server and the fake XBP system |
+| 5 | **Adopted** | MarkCompleted is `continue_on_failure` (the bash wrapper is gone; python output keeps the runtime's `ignore_failure`). A process-level JobFileSearch on the job's output that sets Error becomes `fail_on_output_pattern`; the real export's search sits on a chain and stays a named note |
+| 6 | **Left** | No FTP / SFTP / JCL_FTP definition in any export sample (the fixture's "FTP" step calls `System_DoNothing`), so mapping one to `object_store_copy_asset` would guess its parameters. Still an "unmapped" stub by type name |
+| 7 | **Left** | Same: no REST / SOAP definition in any sample; still a stub |
+| 8 | **Adopted** | `System_Sleep` with a literal `Milliseconds` is `wait_until_asset` (`condition: delay`, `dry_run`, `pool`) in components output; gate 4 accepts it and a dry run returns at once. A windowed sleep, a sleep inside a task chain and python output keep the shell form |
+| 9 | **Partly adopted** | The fake XBP system now knows `BAPI_XBP_JOB_COPY` and a test runs `copy_job` (copy, then start of the copy). The converter maps no copy built-in: no export sample shows its name or parameters |
+| 10 | **Adopted** | `dbt_cloud_trigger_job` gets `description`, `asset_tags` and the run-window fields directly (no `post_processing`; a dbt step's window is enforced). No owner is known from an export, so `owners` is not written |
+| 11 | **Left** | Blocked by the open risk below (the bridge's submit endpoint is unconfirmed) |
 
 | # | Construct | Field / component | PR | Workaround to remove | Test to add |
 |---|---|---|---|---|---|
@@ -112,7 +128,7 @@ The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-op
 | 10 | dbt Cloud step metadata | `dbt_cloud_trigger_job` `description`, `owners`, `asset_tags` | #142 | `post_processing` for description and tags (the run window is in #149: `run_window`, `run_window_only_on`, holidays) | The loaded asset spec carries the description, owners and tags |
 | 11 | Bridge for RedwoodScript and unmapped connector types | `runmyjobs_integration` `jobs:` per-job `parameters`, `deps`, `timeout_seconds`; `partition_type` (null = unpartitioned), `pool`, `dry_run`, `verify_ssl` | #142 | The stubs, which would become bridges | **Blocked by the open risk below.** Dry run only: the submit payload carries the parameters |
 
-### Calendar rules for RunMyJobs (once #143 is released)
+### Calendar rules for RunMyJobs (released in 0.10.227, adopted)
 
 - **`System_Month_End` IsOpen**: `run_window_only_on: [month_end]`. IsClosed: `run_window_exclude_dates: [month_end]`.
 - **`System_Month_LastWorkDay` IsOpen**: `run_window_only_on: [last_business_day]`. IsClosed: `run_window_exclude_dates: [last_business_day]`. Without holidays, the last business day is the last Monday to Friday of the month.
