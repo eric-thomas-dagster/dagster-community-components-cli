@@ -1189,3 +1189,165 @@ def test_databricks_runoutput_is_the_resources_notebook_output_and_a_managed_ide
     seen["clients"].clear(); seen["outputs"].clear()
     rt.adf_databricks(_ctx(), "Jar", "jar", {"main_class_name": "a.B"}, existing_cluster_id="c1", host="https://adb-1.azuredatabricks.net", token_auth=False)
     assert seen["outputs"] == []                                                   # a jar task has no runOutput to read
+
+
+# ---- Script on sql_asset (registry 0.10.227: named_parameters) ---------------------------------------------------------------------------------------
+
+def _script_act(name="Load", p2="b"):
+    return {"name": name, "type": "Script", "linkedServiceName": _ref("DstLS", "LinkedServiceReference"), "typeProperties": {"scripts": [
+        {"type": "NonQuery", "text": "insert into t (id, name) values (@id, @name)", "parameters": [
+            {"name": "id", "type": "Int32", "value": 1, "direction": "Input"}, {"name": "name", "type": "String", "value": "a", "direction": "Input"}]},
+        {"type": "NonQuery", "text": "insert into t (id, name) values (@id2, @name2)", "parameters": [
+            {"name": "id2", "type": "Int32", "value": 2, "direction": "Input"}, {"name": "name2", "type": "String", "value": p2, "direction": "Input"}]}]}}
+
+
+@pytest.mark.parametrize("dry", [True, False])
+def test_a_script_with_parameters_runs_on_sql_asset_with_named_binds_and_dry_runs_without_a_connection(tmp_path, monkeypatch, dry):
+    _n[0] += 1
+    pkg = f"scrpkg{_n[0]}"
+    _factory(tmp_path / "f", [_script_act()])
+    result = convert(load(tmp_path / "f"), pkg=pkg)
+    assert "adf_script(" not in result.code
+    db = tmp_path / "t.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table t (id integer, name text)")
+    out = tmp_path / "o"
+    write_project(result, out, pkg)
+    text = next((out / "src").rglob("adf_script_*/defs.yaml")).read_text()
+    assert "SqlAssetComponent" in text and "named_parameters: true" in text and "values (:id, :name)" in text and "connection_string_env_var: ADF_CONN_DSTLS" in text
+    if dry:
+        monkeypatch.setenv("ADF_DRY_RUN", "1")
+        monkeypatch.delenv("ADF_CONN_DSTLS", raising=False)
+    else:
+        monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+        monkeypatch.setenv("ADF_CONN_DSTLS", f"sqlite:///{db}")
+    monkeypatch.syspath_prepend(str(out / "src"))
+    monkeypatch.chdir(out)
+    defs = dg.load_from_defs_folder(path_within_project=out / "src" / pkg)
+    key = next(k for k in defs.resolve_asset_graph().get_all_asset_keys() if k.to_user_string().endswith("load"))
+    assert defs.get_implicit_global_asset_job_def().execute_in_process(asset_selection=[key], raise_on_error=True).success
+    with sqlite3.connect(db) as c:
+        assert c.execute("select id, name from t order by id").fetchall() == ([] if dry else [(1, "a"), (2, "b")])
+
+
+def test_a_script_whose_output_is_read_or_whose_parameters_clash_stays_inline(tmp_path):
+    from adf_to_dagster import split
+    reader = {"name": "Use", "type": "SetVariable", "dependsOn": [{"activity": "Load", "dependencyConditions": ["Succeeded"]}],
+              "typeProperties": {"variableName": "v", "value": "@string(activity('Load').output.recordsAffected)"}}
+    _factory(tmp_path / "a", [_script_act(), reader])
+    assert "adf_script(" in convert(load(tmp_path / "a"), pkg="p").code
+    bad = _script_act()
+    bad["typeProperties"]["scripts"][1]["parameters"][0]["name"] = "id"          # @id bound to 1 and to 2
+    _factory(tmp_path / "b", [bad])
+    f = load(tmp_path / "b")
+    with pytest.raises(NotEligible, match="two values"):
+        split._script(f, f.pipelines["Sync"].activities[0])
+    assert "adf_script(" in convert(f, pkg="p").code
+
+
+# --- Row 14: HDInsightSpark -> spark_livy_batch_asset with basic auth ---------------------------------------------------------------------------------
+
+def _hdi_factory(root, *, tp=None, cluster=None, storage_type="AzureBlobStorage"):
+    _factory(root, [{"name": "Crunch", "type": "HDInsightSpark", "linkedServiceName": _ref("Hdi", "LinkedServiceReference"),
+                     "typeProperties": tp if tp is not None else {"rootPath": "jobs/spark", "entryFilePath": "main.py", "arguments": ["--day", "2024-01-02"],
+                                                                  "sparkJobLinkedService": _ref("JobStore", "LinkedServiceReference"),
+                                                                  "sparkConfig": {"spark.executor.memory": "2g"}, "getDebugInfo": "Failure"}}])
+    ls = cluster if cluster is not None else {"type": "HDInsight", "typeProperties": {"clusterUri": "https://mycluster.azurehdinsight.net/", "userName": "admin",
+                                                                                     "password": {"type": "SecureString", "value": "**********"}}}
+    (root / "linkedService" / "Hdi.json").write_text(json.dumps({"name": "Hdi", "properties": ls}))
+    ep = "https://jobacct.dfs.core.windows.net/" if storage_type == "AzureBlobFS" else "https://jobacct.blob.core.windows.net/"
+    (root / "linkedService" / "JobStore.json").write_text(json.dumps({"name": "JobStore", "properties": {"type": storage_type,
+                                                                                                          "typeProperties": {"url" if storage_type == "AzureBlobFS" else "serviceEndpoint": ep}}}))
+
+
+def test_hdinsight_spark_runs_on_spark_livy_batch_asset_with_basic_auth(tmp_path, monkeypatch):
+    import base64
+    _n[0] += 1
+    pkg = f"hdipkg{_n[0]}"
+    _hdi_factory(tmp_path / "f")
+    result = convert(load(tmp_path / "f"), pkg=pkg)
+    assert next(i for i in result.items if i.source == "Sync").caveat != "stub"
+    out = tmp_path / "o"
+    write_project(result, out, pkg)
+    text = next((out / "src").rglob("adf_spark_*/defs.yaml")).read_text()
+    assert "SparkLivyBatchAssetComponent" in text and "https://mycluster.azurehdinsight.net/livy" in text
+    assert "wasbs://jobs@jobacct.blob.core.windows.net/spark/main.py" in text and "ADF_HDI_HDI_USERNAME" in text
+    seen = []
+
+    class R:
+        def __init__(self, body):
+            self.body, self.status_code, self.text = body, 200, json.dumps(body)
+
+        def json(self):
+            return self.body
+
+        def raise_for_status(self):
+            pass
+
+    import requests
+    monkeypatch.setattr(requests, "post", lambda url, json=None, headers=None, timeout=None: seen.append(("POST", url, json, dict(headers))) or R({"id": 7, "state": "starting"}))
+    monkeypatch.setattr(requests, "get", lambda url, headers=None, timeout=None, **k: seen.append(("GET", url, None, dict(headers)))
+                        or R({"id": 7, "state": "success", "log": ["done"], "appId": "app_1", "appInfo": {}}))
+    monkeypatch.setenv("ADF_HDI_HDI_USERNAME", "admin")
+    monkeypatch.setenv("ADF_HDI_HDI_PASSWORD", "pw")
+    monkeypatch.syspath_prepend(str(out / "src"))
+    monkeypatch.chdir(out)
+    defs = dg.load_from_defs_folder(path_within_project=out / "src" / pkg)
+    key = next(k for k in defs.resolve_asset_graph().get_all_asset_keys() if k.to_user_string().endswith("crunch"))
+    assert defs.get_implicit_global_asset_job_def().execute_in_process(asset_selection=[key], raise_on_error=True).success
+    post = next(s for s in seen if s[0] == "POST")
+    assert post[1] == "https://mycluster.azurehdinsight.net/livy/batches"
+    assert post[2]["file"] == "wasbs://jobs@jobacct.blob.core.windows.net/spark/main.py" and post[2]["args"] == ["--day", "2024-01-02"]
+    assert post[2]["conf"] == {"spark.executor.memory": "2g"}
+    auth = "Basic " + base64.b64encode(b"admin:pw").decode()
+    assert all(s[3].get("Authorization") == auth and s[3].get("X-Requested-By") == "admin" for s in seen)
+
+
+@pytest.mark.parametrize("case,why", [
+    ("ondemand", "on-demand"),
+    ("proxy", "proxyUser"),
+    ("expr", "expression"),
+    ("noacct", "does not name its account"),
+])
+def test_hdinsight_spark_the_component_cannot_express_stays_a_stub(tmp_path, case, why):
+    from adf_to_dagster import split
+    tp = {"rootPath": "jobs", "entryFilePath": "main.py", "sparkJobLinkedService": _ref("JobStore", "LinkedServiceReference")}
+    cluster = None
+    if case == "ondemand":
+        cluster = {"type": "HDInsightOnDemand", "typeProperties": {"clusterSize": 4}}
+    elif case == "proxy":
+        tp["proxyUser"] = "bob"
+    elif case == "expr":
+        tp["entryFilePath"] = {"value": "@pipeline().parameters.f", "type": "Expression"}
+    _hdi_factory(tmp_path / "f", tp=tp, cluster=cluster)
+    if case == "noacct":
+        (tmp_path / "f" / "linkedService" / "JobStore.json").write_text(json.dumps({"name": "JobStore", "properties": {"type": "AzureBlobStorage",
+                                                                                                                        "typeProperties": {"sasUri": {"type": "SecureString", "value": "x"}}}}))
+    f = load(tmp_path / "f")
+    with pytest.raises(NotEligible, match=why):
+        split._hdi_spark(f, f.pipelines["Sync"].activities[0])
+    assert next(i for i in convert(f, pkg="p").items if i.source == "Sync").caveat == "stub"
+
+
+def test_hdinsight_spark_on_adls_gen2_uses_an_abfss_url(tmp_path):
+    from adf_to_dagster import split
+    _hdi_factory(tmp_path / "f", storage_type="AzureBlobFS")
+    f = load(tmp_path / "f")
+    c = split._hdi_spark(f, f.pipelines["Sync"].activities[0])
+    assert c.spec["attrs"]["file"] == "abfss://jobs@jobacct.dfs.core.windows.net/spark/main.py"
+
+
+def test_gate4_skips_the_livy_asset_because_spark_livy_batch_asset_has_no_dry_run(tmp_path, monkeypatch):
+    import subprocess
+    from adf_to_dagster import validate
+    d = tmp_path / "proj" / "src" / "pk" / "defs" / "adf_spark_sync_crunch"
+    d.mkdir(parents=True)
+    (d / "defs.yaml").write_text("type: dagster_community_components.SparkLivyBatchAssetComponent\nattributes:\n  asset_name: sync_crunch\n  livy_url: https://c/livy\n  file: x.py\n")
+    got = {}
+
+    def fake_run(cmd, **kw):
+        got["skip"] = kw["env"]["ADF_EXEC_SKIP"]
+        return subprocess.CompletedProcess(cmd, 0, stdout='ADF_EXEC_RESULT={"sync_crunch": {"ok": true, "error": "", "cls": "", "skipped": true}}\n', stderr="")
+    monkeypatch.setattr(validate.subprocess, "run", fake_run)
+    ex = validate.execute(tmp_path / "proj")
+    assert json.loads(got["skip"]) == ["sync_crunch"] and ex.skipped == ["sync_crunch"] and ex.ok

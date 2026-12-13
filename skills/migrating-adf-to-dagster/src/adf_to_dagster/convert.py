@@ -44,7 +44,7 @@ STUB_HINT = {
     "RefreshDataflow": "a Fabric dataflow refresh: the export's typeProperties are empty here, so the dataflow is not known (fabric_workspace can run Dataflow items)",
     "TridentNotebook": "a Fabric notebook needs its notebookId and workspace in the export",
     "SparkJob": "a Synapse Spark job definition run has no component yet",
-    "HDInsightSpark": "an HDInsight Spark step has no component yet",
+    "HDInsightSpark": "SparkLivyBatchAssetComponent (registry) submits it to an existing HDInsight cluster's Livy endpoint; it needs the cluster URI, the entry file's storage account and literal settings in the export, and a pipeline that can be split",
     "DatabricksNotebook": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
     "DatabricksSparkJar": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
     "DatabricksSparkPython": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
@@ -1507,6 +1507,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     deletes: list[dict] = []                           # Delete over blob or ADLS Gen2, as FsspecDeleteAssetComponent
     validations: list[dict] = []                       # Validation over blob or ADLS Gen2, as WaitUntilAssetComponent
     blob_sensors: list[dict] = []                      # BlobEventsTrigger, as ADLSMonitorSensorComponent
+    livy_batches: list[dict] = []                      # HDInsightSpark on an existing cluster, as SparkLivyBatchAssetComponent
+    scripts: list[dict] = []                           # Script activities whose output nothing reads, as SqlAssetComponent
     flow_comps: list[dict] = []
     sprocs: dict[str, dict] = {}                       # linked service name -> {env, procs: {'schema.procedure': the declared procedure}} (one component instance per linked service)
     split_shared: dict = {}                            # what the split's eligibility checks share across pipelines (see split._sproc)
@@ -1643,12 +1645,18 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     if dep_strs:
                         attrs["deps"] = dep_strs
                     adls_copies.append(attrs)
-                elif c.kind in ("delete", "validate"):
+                elif c.kind in ("delete", "validate", "livy"):
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_name": keystr(c.key), "group_name": "adf"})
                     if dep_strs:
                         attrs["deps"] = dep_strs
-                    (deletes if c.kind == "delete" else validations).append(attrs)
+                    {"delete": deletes, "validate": validations, "livy": livy_batches}[c.kind].append(attrs)
+                elif c.kind == "script":
+                    attrs = dict(c.spec["attrs"])
+                    attrs.update({"asset_key": keystr(c.key), "group_name": "adf"})
+                    if dep_strs:
+                        attrs["deps"] = dep_strs
+                    scripts.append(attrs)
                 elif c.kind in ("file_copy", "sql_file"):
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_key": keystr(c.key), "group_name": "adf"})
@@ -1813,9 +1821,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     # component YAML for the split pipelines
     files: dict[str, str] = {}
 
-    def registry_doc(typ: str, attrs: dict) -> str:
-        """A registry component used as is. `dry_run` follows ADF_DRY_RUN so the migration gate's run sends nothing."""
-        attrs = {**attrs, "dry_run": "{{ env.ADF_DRY_RUN == '1' }}"}
+    def registry_doc(typ: str, attrs: dict, dry: bool = True) -> str:
+        """A registry component used as is. `dry_run` follows ADF_DRY_RUN so the migration gate's run sends nothing (spark_livy_batch_asset has no dry_run:
+        gate 4 skips its assets instead)."""
+        attrs = {**attrs, "dry_run": "{{ env.ADF_DRY_RUN == '1' }}"} if dry else dict(attrs)
         return yaml.safe_dump({"type": f"dagster_community_components.{typ}", "attributes": attrs}, sort_keys=False, default_flow_style=False)
 
     if ssis_pkgs:
@@ -1864,6 +1873,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[f"defs/adf_adlscopy_{attrs['asset_name']}/defs.yaml"] = registry_doc("ADLSToDatabaseAssetComponent", attrs)
     for attrs in file_copies:
         files[f"defs/adf_filecopy_{attrs['asset_key']}/defs.yaml"] = registry_doc("CloudStorageCopyAssetComponent", attrs)
+    for attrs in scripts:
+        files[f"defs/adf_script_{attrs['asset_key']}/defs.yaml"] = registry_doc("SqlAssetComponent", attrs)
+    for attrs in livy_batches:
+        files[f"defs/adf_spark_{attrs['asset_name']}/defs.yaml"] = registry_doc("SparkLivyBatchAssetComponent", attrs, dry=False)
     for attrs in deletes:
         files[f"defs/adf_delete_{attrs['asset_name']}/defs.yaml"] = registry_doc("FsspecDeleteAssetComponent", attrs)
     for attrs in validations:
@@ -1886,7 +1899,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[f"defs/adf_flow_{attrs['asset_name']}/defs.yaml"] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
     meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
-                    "delete": bool(deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+                    "delete": bool(deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -2043,6 +2056,8 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             deps += ', "fsspec", "adlfs"'
         if uses.get("validate"):
             deps += ', "azure-storage-blob", "azure-identity"'
+        if uses.get("livy"):
+            deps += ', "requests"'
         if uses.get("blobsensor"):
             deps += ', "azure-storage-file-datalake", "azure-identity"'
         if uses.get("sqlfile"):

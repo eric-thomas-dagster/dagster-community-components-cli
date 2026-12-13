@@ -137,7 +137,8 @@ class ExecResult:
 
     @property
     def skipped(self) -> list[str]:
-        """Assets gate 4 did not run (none since 0.10.209: ADLSToDatabaseAssetComponent's dry_run no longer downloads the file; 0.10.207 skipped it)."""
+        """Assets gate 4 did not run: spark_livy_batch_asset assets (HDInsightSpark), which have no dry run. ADLSToDatabaseAssetComponent is no longer skipped
+        (0.10.209: its dry_run no longer downloads the file; 0.10.207 skipped it)."""
         return [a for a, r in self.ran.items() if r.get("skipped")]
 
     @property
@@ -167,7 +168,11 @@ def execute(project: Path) -> ExecResult:
                        "Set `dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"`")
         return res
     import yaml
-    skip: list[str] = []                       # 0.10.209: the ADLS component's dry_run no longer resolves credentials or downloads the blob, so nothing is skipped (0.10.207 skipped it)
+    skip: list[str] = []                       # 0.10.209: the ADLS component's dry_run no longer resolves credentials or downloads the blob, so it is not skipped (0.10.207 skipped it)
+    for f in (project / "src").rglob("defs.yaml"):                       # spark_livy_batch_asset (HDInsightSpark) has no dry_run: running it would submit the batch
+        doc = yaml.safe_load(f.read_text(encoding="utf-8-sig")) or {}
+        if str(doc.get("type", "")).endswith(".SparkLivyBatchAssetComponent"):
+            skip.append(str((doc.get("attributes") or {}).get("asset_name", "")))
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
                           env={**__import__("os").environ, "ADF_DRY_RUN": "1", "ADF_EXEC_SKIP": json.dumps(skip)})
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("ADF_EXEC_RESULT=")), None)

@@ -13,6 +13,7 @@ Component-backed activities (top level of the pipeline only):
   Copy, SQL table or query to one Parquet file   -> SqlToFileAssetComponent
   Delete (blob or ADLS Gen2)                     -> FsspecDeleteAssetComponent
   Validation (blob or ADLS Gen2)                 -> WaitUntilAssetComponent (adls_path_exists)
+  Script whose output nothing reads              -> SqlAssetComponent (sql_statements, named_parameters)
   SqlServerStoredProcedure  -> SqlServerStoredProcedureWorkspaceComponent (declared procedures, no discovery)
 """
 from __future__ import annotations
@@ -643,6 +644,114 @@ def _validation(f: Factory, a: Activity) -> Comp:
     return Comp("validate", a.name, [], {"attrs": attrs}, notes, [ls.name])
 
 
+_SCRIPT_KEYS_OK = {"scripts", "scriptBlockExecutionTimeout", "logSettings"}
+
+
+def _script(f: Factory, a: Activity) -> Comp:
+    """A top-level Script activity whose output nothing reads -> SqlAssetComponent (registry 0.10.227): one statement per script block (`sql_statements`), run in
+    one transaction committed at the end like the inline script, with the blocks' input parameters bound as `:name` (`named_parameters`; ADF writes @name).
+    Expressions, output parameters and a parameter name bound to two different values stay inline."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    if is_dynamic(tp):
+        raise NotEligible("the script text or a parameter is an expression, which a component's configuration cannot take")
+    ls = f.linked_services.get(a.linked_service)
+    if ls is None or ls.type not in SQL_LS:
+        raise NotEligible(f"linked service {a.linked_service!r} is not a SQL linked service in the export")
+    extra = sorted(k for k in tp if k not in _SCRIPT_KEYS_OK)
+    if extra:
+        raise NotEligible(f"settings {', '.join(extra)} are not covered by sql_asset")
+    stmts, params = [], {}
+    for sc in tp.get("scripts") or []:
+        text = sc.get("text") if isinstance(sc, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise NotEligible("a script block has no literal text")
+        for prm in sc.get("parameters") or []:
+            if str(prm.get("direction", "Input")).lower() != "input":
+                raise NotEligible(f"script parameter {prm.get('name')!r} is an output parameter")
+            nm = str(prm.get("name", "")).lstrip("@")
+            if not re.fullmatch(r"[A-Za-z_]\w*", nm):
+                raise NotEligible(f"script parameter name {prm.get('name')!r} is not a plain identifier")
+            v = prm.get("value")
+            if isinstance(v, (dict, list)):
+                raise NotEligible(f"script parameter {nm!r} has no literal value")
+            if nm in params and params[nm] != v:
+                raise NotEligible(f"script parameter {nm!r} has two values in different blocks, and sql_asset binds one set of parameters for every statement")
+            params[nm] = v
+            text = re.sub(r"(?<![@\w])@" + re.escape(nm) + r"\b", ":" + nm, text)
+        stmts.append(text)
+    if not stmts:
+        raise NotEligible("the Script has no blocks")
+    attrs: dict = {"connection_string_env_var": "ADF_CONN_" + re.sub(r"\W", "_", ls.name).upper(), "sql_statements": stmts}
+    if params:
+        attrs.update({"named_parameters": True, "parameters": params})
+    notes = ["runs as sql_asset: each script block is one statement, run in order in one transaction committed at the end"
+             + (", with the parameters bound as :name (named_parameters; ADF's @name)" if params else ""),
+             "nothing reads the activity's output (result sets, recordsAffected), which the asset does not return"]
+    if tp.get("scriptBlockExecutionTimeout"):
+        notes.append("scriptBlockExecutionTimeout is not enforced")
+    if tp.get("logSettings"):
+        notes.append("script logging (logSettings) is not reproduced")
+    return Comp("script", a.name, [], {"attrs": attrs}, notes, [ls.name])
+
+
+_HDI_KEYS_OK = {"rootPath", "entryFilePath", "arguments", "sparkJobLinkedService", "className", "sparkConfig", "getDebugInfo"}
+
+
+def _hdi_spark(f: Factory, a: Activity) -> Comp:
+    """HDInsightSpark on an existing HDInsight cluster -> SparkLivyBatchAssetComponent (registry 0.10.227): the batch goes to the cluster's Livy endpoint
+    (clusterUri + /livy) with HTTP basic auth (`auth_username_env_var` / `auth_password_env_var`, the cluster login) and the `X-Requested-By` header HDInsight's
+    Livy asks for. The entry file is rootPath/entryFilePath in the Spark job's storage account (wasbs:// for blob, abfss:// for ADLS Gen2). An on-demand cluster,
+    a proxy user and expressions stay a stub."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    if is_dynamic(tp):
+        raise NotEligible("a Spark setting is an expression, which the component's configuration cannot take")
+    ls = f.linked_services.get(a.linked_service)
+    if ls is None or ls.type != "HDInsight":
+        raise NotEligible(f"linked service {a.linked_service!r} is not an existing HDInsight cluster in the export (an on-demand cluster has no Livy endpoint to call)")
+    uri = ls.props.get("clusterUri")
+    if not isinstance(uri, str) or not re.match(r"https://[^/]+", uri):
+        raise NotEligible("the HDInsight linked service has no literal clusterUri")
+    extra = sorted(k for k in tp if k not in _HDI_KEYS_OK)
+    if extra:
+        raise NotEligible(f"settings {', '.join(extra)} are not covered by spark_livy_batch_asset")
+    root, entry = tp.get("rootPath"), tp.get("entryFilePath")
+    if not isinstance(root, str) or not isinstance(entry, str) or not root.strip("/") or not entry.strip("/"):
+        raise NotEligible("rootPath or entryFilePath is missing")
+    sref = _ref_name(tp.get("sparkJobLinkedService")) or _ref_name(ls.props.get("linkedServiceName"))
+    sls = f.linked_services.get(sref) if sref else None
+    if sls is None or sls.type not in ("AzureBlobStorage", "AzureStorage", "AzureBlobFS"):
+        raise NotEligible("the Spark job's storage linked service is not a blob or ADLS Gen2 linked service in the export")
+    acct = _account_name(sls)
+    if not acct:
+        raise NotEligible(f"storage linked service {sls.name!r} does not name its account in the export, so the entry file's URL is not known")
+    cont, _, folder = root.strip("/").partition("/")
+    path = "/".join(x.strip("/") for x in (folder, entry) if x.strip("/"))
+    file = (f"abfss://{cont}@{acct}.dfs.core.windows.net/{path}" if sls.type == "AzureBlobFS" else f"wasbs://{cont}@{acct}.blob.core.windows.net/{path}")
+    base = "ADF_HDI_" + re.sub(r"\W", "_", ls.name).upper()
+    attrs: dict = {"livy_url": uri.rstrip("/") + "/livy", "file": file, "request_headers": {"X-Requested-By": "admin"},
+                   "auth_username_env_var": base + "_USERNAME", "auth_password_env_var": base + "_PASSWORD", "kinds": ["spark", "hdinsight"]}
+    args = tp.get("arguments")
+    if args:
+        if not isinstance(args, list) or not all(isinstance(x, (str, int, float)) and not isinstance(x, bool) for x in args):
+            raise NotEligible("an argument is not a literal")
+        attrs["args"] = [str(x) for x in args]
+    if tp.get("className"):
+        attrs["class_name"] = str(tp["className"])
+    conf = tp.get("sparkConfig")
+    if conf:
+        if not isinstance(conf, dict):
+            raise NotEligible("sparkConfig is not a map")
+        attrs["spark_conf"] = {str(k): str(v) for k, v in conf.items()}
+    user = ls.props.get("userName")
+    notes = [f"runs as spark_livy_batch_asset: submits {file} to {attrs['livy_url']} and polls the batch until it ends; a dead or killed batch fails the asset",
+             f"credentials: set {base}_USERNAME" + (f" (the export names {user!r})" if isinstance(user, str) and user else "") + f" and {base}_PASSWORD to the cluster login",
+             f"files in rootPath's jars/, pyFiles/, files/ and archives/ folders, which ADF passes along, are not listed: add them to jars / py_files / files / archives",
+             "spark_livy_batch_asset has no dry run: ADF_DRY_RUN does not stop it, and validate --execute skips this asset"]
+    if tp.get("getDebugInfo") and str(tp["getDebugInfo"]) != "None":
+        notes.append("getDebugInfo is not reproduced; the asset's metadata carries the end of the Livy log")
+    return Comp("livy", a.name, [], {"attrs": attrs}, notes, [ls.name, sls.name])
+
+
 _PARQUET_CODEC = {None: "snappy", "": "snappy", "snappy": "snappy", "gzip": "gzip", "none": None}
 _SQLFILE_SRC_OK = {"type", "sqlReaderQuery", "query", "queryTimeout", "partitionOption"}
 
@@ -752,7 +861,7 @@ def _sproc_value(val, typ: str):
 
 _GUID = re.compile(r"^[0-9a-fA-F-]{32,40}$")
 _TYPE_COERCE = {"int": int, "integer": int, "float": float, "double": float, "bool": lambda v: str(v).lower() == "true", "boolean": lambda v: str(v).lower() == "true"}
-OPTIONAL = {"TridentNotebook", "Copy", "ExecuteDataFlow", "SqlServerStoredProcedure", "Delete", "Validation"}          # have an inline translation too, so a failed or blocked split is not a stub
+OPTIONAL = {"TridentNotebook", "Copy", "ExecuteDataFlow", "SqlServerStoredProcedure", "Delete", "Validation", "Script"}          # have an inline translation too, so a failed or blocked split is not a stub
 
 
 def _fabric_notebook(a: Activity, pipe_slug: str) -> Comp:
@@ -813,7 +922,7 @@ def _pbi(a: Activity, pipe_slug: str) -> Comp:
 
 def candidate(a: Activity) -> bool:
     if a.type in ("ExecuteSSISPackage", "SynapseNotebook", "SparkJob", "TridentNotebook", "ExecuteDataFlow", "PBISemanticModelRefresh", "SqlServerStoredProcedure",
-                  "Delete", "Validation"):
+                  "Delete", "Validation", "Script", "HDInsightSpark"):
         return True
     if a.type == "Copy" and isinstance(a.props, dict):
         s, k = a.props.get("source"), a.props.get("sink")
@@ -841,10 +950,10 @@ def component_for(f: Factory, a: Activity, pipe_slug: str, shared: dict) -> Comp
         return _sproc(f, a, shared)
     if a.type == "ExecuteDataFlow":
         return _dataflow(f, a, pipe_slug)
-    if a.type in ("Delete", "Validation"):
-        c = _delete(f, a) if a.type == "Delete" else _validation(f, a)
+    if a.type in ("Delete", "Validation", "Script", "HDInsightSpark"):
+        c = {"Delete": _delete, "Validation": _validation, "Script": _script, "HDInsightSpark": _hdi_spark}[a.type](f, a)
         c.key = [f"{pipe_slug}_{_slug(a.name)}"]
-        c.spec["attrs"]["asset_name"] = c.key[0]
+        c.spec["attrs"]["asset_key" if a.type == "Script" else "asset_name"] = c.key[0]
         return c
     st, kt = str((a.props.get("source") or {}).get("type")), str((a.props.get("sink") or {}).get("type"))
     if kt == "ParquetSink" and st in SQL_SOURCES:
@@ -892,6 +1001,8 @@ def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, call
     for a in p.activities:
         if candidate(a):
             try:
+                if a.type == "Script" and any(f"activity('{a.name}')" in _text(x) for x in p.activities if x.name != a.name):
+                    raise NotEligible("another activity reads the Script's output, which sql_asset does not return")
                 comps[a.name] = component_for(f, a, pipe_slug, shared)
                 mine = comps[a.name]
                 if mine.kind == "sproc" and any(x.kind == "sproc" and x.key == mine.key for n, x in comps.items() if n != a.name):
@@ -908,7 +1019,7 @@ def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, call
 
     def blocked(why: str):
         for n, c in comps.items():
-            if not (c.kind.startswith("fabric_") or c.kind in ("sqlcopy", "adls_copy", "file_copy", "sql_file", "warehouse_flow", "sproc", "delete", "validate")):
+            if not (c.kind.startswith("fabric_") or c.kind in ("sqlcopy", "adls_copy", "file_copy", "sql_file", "warehouse_flow", "sproc", "delete", "validate", "script")):
                 hints[n] = f"the pipeline is not split into assets because {why}"
         return None, hints, {}
 
