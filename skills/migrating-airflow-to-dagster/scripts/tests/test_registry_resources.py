@@ -27,13 +27,22 @@ def _reg207_pkg():
     return next((c for c in cands if c.exists()), None)
 
 
+def _link(dst, src):
+    """A symlink to the registry package, or a copy where symlinks need a privilege (Windows without developer mode)."""
+    try:
+        dst.symlink_to(src, target_is_directory=True)
+    except OSError:
+        import shutil
+        shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+
+
 @pytest.fixture
 def reg207(tmp_path_factory):
     src = _reg207_pkg()
     if src is None:
         pytest.skip("registry 0.10.207 is not installed (set EVAL_REGISTRY_207 to its dagster_community_components folder)")
     d = tmp_path_factory.mktemp("reg207")
-    (d / "dagster_community_components").symlink_to(src)
+    _link(d / "dagster_community_components", src)
     saved = {k: v for k, v in sys.modules.items() if k.split(".")[0] == "dagster_community_components"}
     for k in saved:
         del sys.modules[k]
@@ -110,7 +119,7 @@ def test_http_operator_is_http_resource_plus_a_plain_call_run_against_a_server(t
            tf={"endpoint": "v1/items", "data": {"a": "1"}, "headers": {"X-T": "y"}, "http_conn_id": "partner_api"})
     rep = _convert(tmp_path, ir_of(t), "pkg_rr_http")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == ["HTTPResourceComponent"] and rep["registry_resources"] == ["partner_api"]
-    assert "dagster-community-components>=0.10.222" in rep["requirements"] and "requests" in rep["requirements"]
+    assert "dagster-community-components>=0.10.227" in rep["requirements"] and "requests" in rep["requirements"]
     yml = (tmp_path / "pkg_rr_http" / "defs" / "registry_resources" / "defs.yaml").read_text()
     assert "HTTPResourceComponent" in yml and "{{ env.PARTNER_API_BASE_URL }}" in yml and 'auth_header_env_var: "PARTNER_API_AUTH_HEADER"' in yml
     assert any("auth_header_env_var" in c["reason"] for c in rep["caveats"])                     # the credential variable is named, never its value
@@ -179,7 +188,7 @@ def test_spark_submit_is_spark_submit_resource_run_with_a_stand_in_binary(tmp_pa
     a = {"conn_id": "spark_x", "application": "/jobs/etl.py", "application_args": ["--d", "1"], "conf": {"spark.a": "b"}, "executor_memory": "2g", "num_executors": 3, "name": "etl",
          "spark_binary": str(binary), "packages": "p:q:1,r:s:2"}
     rep = _convert(tmp_path, ir_of(op("sp", "SparkSubmitOperator", args=a, tf={k: v for k, v in a.items()})), "pkg_rr_spark")["dags"]["d1"]
-    assert rep["resource_types"] == ["SparkSubmitResourceComponent"]
+    assert "SparkSubmitAssetComponent" in rep["component_types"] and rep["resource_types"] == []       # 0.10.227: spark_submit_asset (same flags, master from SPARK_X_MASTER)
     monkeypatch.setenv("SPARK_X_MASTER", "local[2]")
     _run(_load(tmp_path, "pkg_rr_spark"), "d1__sp")
     argv = out.read_text()
@@ -264,8 +273,9 @@ def test_operators_without_a_registry_resource_use_plain_python_steps_with_the_e
 
 
 def test_a_resource_key_with_different_settings_in_another_dag_keeps_that_dag_python(tmp_path, reg207):
-    a = {"conn_id": "spark_x", "application": "/a.py", "spark_binary": "spark-submit"}
-    b = {"conn_id": "spark_x", "application": "/b.py", "spark_binary": "/opt/spark/bin/spark-submit"}
+    # templated arguments: spark_submit_asset (0.10.227) has no template_vars, so these stay steps on the shared spark_submit_resource, whose settings differ between the DAGs
+    a = {"conn_id": "spark_x", "application": "/a.py", "spark_binary": "spark-submit", "application_args": ["{{ ds }}"]}
+    b = {"conn_id": "spark_x", "application": "/b.py", "spark_binary": "/opt/spark/bin/spark-submit", "application_args": ["{{ ds }}"]}
     d1 = dag([op("sp", "SparkSubmitOperator", args=a, tf=dict(a))])
     d2 = {**dag([op("sp", "SparkSubmitOperator", args=b, tf=dict(b))]), "dag_id": "d2"}
     rep = _convert(tmp_path, {"airflow_version": "2.10.5", "dags": [d1, d2]}, "pkg_rr_conf")["dags"]

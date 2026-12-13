@@ -101,7 +101,7 @@ def test_a_plain_bteq_script_runs_on_the_sql_resource_with_the_connection_by_nam
 
 
 def test_a_blocked_bteq_script_keeps_the_stub_and_the_report_names_the_construct(tmp_path, reg207):
-    script = ".LOGON h/u,pw\nselect 1;\n.IF ERRORCODE = 3807 THEN .GOTO ok\n.LABEL ok\n"
+    script = ".LOGON h/u,pw\n.LABEL top\nselect 1;\n.IF ERRORCODE = 3807 THEN .GOTO top\n"          # a backward .GOTO (a loop): no conversion (a forward one runs on teradata_resource, 0.10.227)
     t = op("bt", "BteqOperator", args={"bteq": script, "ttu_conn_id": "td"}, tf={"bteq": script})
     rep = _convert(tmp_path, ir_of(t), "pkgbq2")["dags"]["d1"]
     assert rep["output"] == "python"

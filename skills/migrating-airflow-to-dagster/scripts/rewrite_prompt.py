@@ -148,6 +148,8 @@ def render(spec: dict, spec_md: str, converter_module: str | None, project: str,
     patterns = (pats + "\n") if pats else ""
     fams = rewrite_resources.families(spec)
     resources = (rewrite_resources.RESOURCE_RULE.format(version=rewrite_resources.REGISTRY_VERSION) + ("\n\n" + rewrite_resources.resource_table(fams) if fams else "")) + "\n"
+    if rewrite_resources.has_airflow_templates(spec):           # a component-style rewrite must not write `{{ ds }}` into a defs.yaml (0.10.227 template_vars)
+        resources += "\n" + rewrite_resources.TEMPLATE_VARS_RULE + "\n"
     checklist = rewrite_resources.checklist_text(spec, pat_names)
     full = bool(set(pat_names) & rewrite_patterns.SKIP_FAMILY)
     calls_hint = (" For this DAG (mapped steps, a branch, a skip or a gate) run `tools/compare_behavior.py` when your folder has it and make its `calls` dimension match: each user function is called as often, with the same arguments, "

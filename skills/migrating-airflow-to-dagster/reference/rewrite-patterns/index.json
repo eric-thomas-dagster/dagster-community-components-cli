@@ -508,7 +508,7 @@
    "code": [
     "templating_config.py"
    ],
-   "native_form": "partition_key / partition_time_window; dg.Config; EnvVar; ConfigurableResource",
+   "native_form": "partition_key / partition_time_window; dg.Config; EnvVar; ConfigurableResource; component style: template_vars tokens ({ds}, {ts_nodash}, ...) with template_vars: true (registry 0.10.227)",
    "fallback_form": "run time for unpartitioned assets (not the interval)",
    "claims": [
     {
@@ -526,6 +526,18 @@
     {
      "claim": "the table agrees line by line with convert_ir.py's SUPPORTED_CTX/SUPPORTED_MACROS",
      "status": "PARTIAL"
+    },
+    {
+     "claim": "0.10.227 sql_asset and shell_command_asset with template_vars: true render {ds}/{ds_nodash} at run time; an unpartitioned run takes ds from the schedule tick (dagster/scheduled_execution_time) (scripts/tests/test_components_layout.py: warehouse_daily against SQLite; test_dcc_0_10_227.py)",
+     "status": "VERIFIED"
+    },
+    {
+     "claim": "a partitioned schedule whose job holds only assets without a partitions_def fails with 'There is no PartitionsDefinition shared by all the provided assets' (dbt_command_asset / email_send_asset / trigger_job_asset have no partition fields)",
+     "status": "VERIFIED"
+    },
+    {
+     "claim": "an Airflow {{ ds }} in a defs.yaml is rendered by Dagster at load time (to ''): accept_rewrite's no_airflow_or_jinja gate fails it, and fails a {ds} token without template_vars: true (scripts/tests/test_rewrite_227.py)",
+     "status": "VERIFIED"
     }
    ],
    "dagster_cannot_express": [

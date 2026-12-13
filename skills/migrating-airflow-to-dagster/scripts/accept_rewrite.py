@@ -71,6 +71,18 @@ def source_of(module: str, project: Path) -> tuple[str, Path | None]:
     return "", None
 
 
+def stale_snapshot_fields(out: str) -> set[str] | None:
+    """The field names `dg check defs` reported as `Additional properties are not allowed`, when EVERY schema error is that and every name is one the 0.10.227 snapshot lacks
+    (registry_map.SNAPSHOT_STALE_227); else None."""
+    import registry_map as RM
+    known = set().union(*RM.SNAPSHOT_STALE_227.values())
+    names: set[str] = set()
+    for m in re.finditer(r"Additional properties are not allowed \((.*?) (?:was|were) unexpected\)", out):
+        names |= set(re.findall(r"'([A-Za-z_][A-Za-z0-9_]*)'", m.group(1)))
+    other = re.search(r"\b(?:is a required property|is not of type|is not valid under any|does not match '|ComponentTreeException|Traceback)", out)      # schema errors; not dg's venv warning ("does not match the virtual environment")
+    return names if names and names <= known and not other else None
+
+
 def g_load(project: Path, pkg: str, module: str | None = None) -> dict[str, Any]:
     """`dg check defs` in the project (its own `dg` first; VIRTUAL_ENV is unset for the run, so an outer virtualenv does not make `dg` warn about a mismatch). Without `dg` the project's own loader is run instead."""
     dg_bin = RPJ.dg_binary(project)
@@ -78,6 +90,12 @@ def g_load(project: Path, pkg: str, module: str | None = None) -> dict[str, Any]
         r = subprocess.run([dg_bin, "check", "defs"], cwd=project, capture_output=True, text=True, env=RPJ.clean_env(project))
         noise = ("Warning", "class ", "return meta", "real = ", "active virtual environment", "project virtual environment", "To suppress this warning", "root directory. This may lead")
         tail = "\n".join(ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip() and not any(w in ln for w in noise))[-600:]
+        stale = stale_snapshot_fields(r.stdout + r.stderr) if r.returncode else None
+        if stale:                                          # only the fields 0.10.227's stale library_snapshot.json lacks: the classes themselves still validate them when the definitions load
+            r2 = subprocess.run([dg_bin, "check", "defs", "--no-check-yaml"], cwd=project, capture_output=True, text=True, env=RPJ.clean_env(project))
+            tail2 = "\n".join(ln for ln in (r2.stdout + r2.stderr).splitlines() if ln.strip() and not any(w in ln for w in noise))[-600:]
+            return gate("definitions_load", r2.returncode == 0, f"dg check defs --no-check-yaml (the YAML schema step rejected only {', '.join(sorted(stale))}, fields the stale library_snapshot.json "
+                        "of dagster-community-components 0.10.227 lacks; fixed in the release after it)" + ("" if r2.returncode == 0 else ": " + tail2))
         return gate("definitions_load", r.returncode == 0, "dg check defs" + ("" if r.returncode == 0 else ": " + tail))
     code = ("import sys, dagster as dg\n" f"sys.path[:0] = [{str(project / 'src')!r}, {str(project)!r}]\n" + RPJ.LOAD_DEFS_SOURCE +
             f"dg.Definitions.validate_loadable(load_defs({RPJ.definitions_module(project, pkg)!r}, {module!r}))\n")
@@ -186,6 +204,8 @@ def g_literal_scan(texts: dict[str, str]) -> dict[str, Any]:
 AIRFLOW_NAMES = (r"ds|ds_nodash|ts|ts_nodash|ts_nodash_with_tz|logical_date|execution_date|data_interval_start|data_interval_end|prev_ds|next_ds|prev_execution_date|next_execution_date|"
                  r"params|var|conn|macros|dag_run|task_instance|ti|run_id|dag|task|test_mode|prev_data_interval_start_success|prev_data_interval_end_success")
 AIRFLOW_JINJA = re.compile(r"\{\{-?\s*(?:" + AIRFLOW_NAMES + r")\b[^}]*\}\}|\{%-?\s*(?:if|for|set|macro|include|extends)\b")
+TV_TOKEN = re.compile(r"(?<![$\w{])\{(ds|ds_nodash|ts|ts_nodash|data_interval_start|data_interval_end|prev_ds|next_ds|prev_ds_nodash|next_ds_nodash|run_id)\}(?!\})")   # 0.10.227 template_vars tokens
+TV_ON = re.compile(r"^\s*template_vars:\s*true\s*$", re.M)
 AIRFLOW_IMPORT = re.compile(r"^\s*(?:from|import)\s+airflow(?:[.\s]|$)", re.M)
 
 
@@ -199,7 +219,8 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
 
 def lint_worker_output(texts: dict[str, str]) -> list[str]:
     """What a rewrite must not contain: an import of Airflow (the Dagster project does not depend on it) and an Airflow Jinja template that nothing renders (`{{ ds }}`, `{{ params.x }}`, `{% if %}`):
-    in a string literal of a Python module (docstrings and comments are the header, which may quote the original) or anywhere in a defs.yaml outside comments. Dagster's own `{{ env.X }}` / `{{ context... }}`
+    in a string literal of a Python module (docstrings and comments are the header, which may quote the original) or anywhere in a defs.yaml outside comments; and, in a defs.yaml, a 0.10.227
+    `template_vars` token (`{ds}`, `{ts_nodash}`, ...) in a component that does not set `template_vars: true` (it would stay literal text). Dagster's own `{{ env.X }}` / `{{ context... }}`
     template syntax in a defs.yaml is not Airflow Jinja and passes. The idea (a lint on the worker's returned code) is from Databricks flowx's gap-resolution contract (Apache-2.0); this implementation is our own."""
     hits: list[str] = []
     for name, text in texts.items():
@@ -207,7 +228,12 @@ def lint_worker_output(texts: dict[str, str]) -> list[str]:
         if name.endswith((".yaml", ".yml")):
             body = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
             for m in AIRFLOW_JINJA.finditer(body):
-                hits.append(f"{fn}: unrendered Airflow Jinja `{m.group(0)[:40]}` (nothing renders it in Dagster: resolve it into config, an env var or code)")
+                hits.append(f"{fn}: unrendered Airflow Jinja `{m.group(0)[:40]}` (Dagster renders a defs.yaml when it loads, so it becomes '': write a `template_vars: true` token such as `{{ds}}`, "
+                            "or resolve it into config, an env var or code)")
+            for doc in re.split(r"^---\s*$", body, flags=re.M):                 # one component per YAML document
+                m = TV_TOKEN.search(doc)
+                if m and not TV_ON.search(doc):
+                    hits.append(f"{fn}: `{m.group(0)}` without `template_vars: true` in the same component (the token stays literal text: add `template_vars: true`, registry 0.10.227)")
             continue
         try:
             tree = ast.parse(text)

@@ -34,7 +34,7 @@ def rkey(conn: str) -> str:
     k = re.sub(r"\W", "_", str(conn))
     return f"_{k}" if k[:1].isdigit() or not k else k
 
-VERIFIED_IN = "0.10.222"
+VERIFIED_IN = "0.10.227"
 DCC_REQUIREMENT = f"dagster-community-components>={VERIFIED_IN}"
 ANNOUNCED_NOT_VERIFIED: list[str] = []
 
@@ -79,7 +79,7 @@ OPERATOR_MAP: list[dict[str, str]] = [
      "why": "`run(command, select, exclude, full_refresh, target, vars, extra_args, cwd, env_vars)`; the command line is parsed by dbt_shell.py (a pipe, a second command, a shell variable or an unnamed project directory keep the shell command, with the reason in the report)",
      "run": "RUN 0.10.217 (real dbt-core and dbt-duckdb)"},
     {"operator": "BashOperator running `soda scan -d <source> -c <configuration> [-v NAME=value] <checks files or directories>` (alone or after `cd <dir> &&`), `--output components` only", "shape": "asset", "verdict": "SodaCheckComponent: one blocking asset check per SodaCL check, on a gate asset", "uses": "soda_check",
-     "why": "`data_source_name`, `soda_configuration_path`, `checks_yaml_paths`, `variables`, `working_directory`, `blocking: true` (a failed or errored scan fails the step, as soda's exit code 2/3 failed the task); the command line is parsed by soda_shell.py and the checks files are READ at conversion time (`warn:` / `fail:` thresholds, schema and failed-rows checks, repeated check text, nested directories and a `for each dataset` over literal datasets are components since 0.10.209; a filter-scoped `checks for <dataset> [filter]:` block with its `filter` and a wildcard `for each dataset` are components since 0.10.210, reported by the catch-all / aggregate check; a `warn:` adds `severity_override: ERROR` so exit code 1 still fails the step): other check types, `attributes:`, a block that is not one of those, a scoped header without its filter in the same file, a `warn:` beside a filter-scoped or wildcard block, a retry, a timeout, `env`, a template or a path the converter cannot find keep the shell command, with the reason in the report",
+     "why": "`data_source_name`, `soda_configuration_path`, `checks_yaml_paths`, `variables`, `working_directory`, `blocking: true` (a failed or errored scan fails the step, as soda's exit code 2/3 failed the task); the command line is parsed by soda_shell.py and the checks files are READ at conversion time (`warn:` / `fail:` thresholds, schema and failed-rows checks, repeated check text, nested directories and a `for each dataset` over literal datasets are components since 0.10.209; a filter-scoped `checks for <dataset> [filter]:` block with its `filter` and a wildcard `for each dataset` are components since 0.10.210, reported by the catch-all / aggregate check; a `warn:` adds `fail_on_warn: true` (0.10.227) so exit code 1 still fails the step): other check types, `attributes:`, a block that is not one of those, a scoped header without its filter in the same file, a `warn:` beside a filter-scoped or wildcard block, a retry, a timeout, `env`, a template or a path the converter cannot find keep the shell command, with the reason in the report",
      "run": "RUN 0.10.217 (real soda-core 3.5.6 on DuckDB, against real Airflow 2.10)"},
     {"operator": "KubernetesPodOperator", "shape": "asset", "verdict": "keep asset component", "uses": "k8s_job_asset", "why": "a pod run to completion is a job; command, args, env, labels, node_selector, tolerations, affinity, volumes, kubeconfig and context travel; a template, a secret-valued env var, resource requests or the default kubeconfig keep the plain-Python shim", "run": "RUN 0.10.210 (real execute_k8s_job against a recording fake of the cluster calls)"},
     {"operator": "other provider operators", "shape": "plain", "verdict": "plain Python (existing shims)", "uses": "provider_ops.py handlers", "why": "no registry resource fits"},
@@ -92,7 +92,8 @@ RESOURCE_TYPE_IDS = {"HTTPResourceComponent": "http_resource", "DatabricksJobsRe
                      "SlackResourceComponent": "slack_resource", "SSHResourceComponent": "ssh_resource", "LambdaResourceComponent": "lambda_resource",
                      "SQLUrlResourceComponent": "sql_url_resource", "EmrResourceComponent": "emr_resource", "DataprocResourceComponent": "dataproc_resource",
                      "PubsubResourceComponent": "pubsub_resource", "AthenaResourceComponent": "athena_resource", "RedshiftDataApiResourceComponent": "redshift_data_api_resource",
-                     "BigQueryDdlResourceComponent": "bigquery_ddl_resource", "DbtCommandResourceComponent": "dbt_command_resource"}
+                     "BigQueryDdlResourceComponent": "bigquery_ddl_resource", "DbtCommandResourceComponent": "dbt_command_resource",
+                     "TeradataResourceComponent": "teradata_resource"}
 COMPONENT_IDS = {"DockerContainerAssetComponent": "docker_container_asset", "K8sJobAssetComponent": "k8s_job_asset", "SodaCheckComponent": "soda_check"}      # asset components the converter emits (registry id)
 # operators with a resource plan but no plain-Python handler: with no plan (an argument the resource cannot carry) the DAG keeps the Python route, where the task is a stub
 PLAN_ONLY_TYPES = {"HiveOperator", "EmrAddStepsOperator", "EmrCreateJobFlowOperator", "EmrTerminateJobFlowOperator", "AthenaOperator", "RedshiftDataOperator",
@@ -117,6 +118,7 @@ class Plan:
     conn_env: list[str] = field(default_factory=list)    # environment variables the resource or the call reads, for the report
     needs_os: bool = False
     check: str | None = None                             # sensors: the poke expression alone (the body wraps it in af_poke), so a trigger sensor can evaluate it outside a run
+    sql: dict[str, Any] | None = None                    # SQL plans: {statements, parameters, autocommit, conn} before `ex`, so `--output components` can write a sql_asset instead of the step
 
     def __post_init__(self) -> None:
         self.resource_key = rkey(self.resource_key)      # a Dagster resource key must be a Python identifier (an HTTP connection may be named `api.example.com`)
@@ -495,7 +497,8 @@ def _sql_plan(stmts: list[str], params: Any, conn: str, autocommit: bool, extra_
     cav = [f"sql_url_resource reads the SQLAlchemy URL from `{e}_URL` (name only; the driver for its dialect must be installed in the code location)"]
     if len(stmts) > 1 and not autocommit:
         cav.append("each statement is committed on its own (sql_url_resource.execute has one statement per call and no shared transaction); Airflow runs them in one transaction")
-    return Plan("SQLUrlResourceComponent", key, {"connection_url_env_var": f"{e}_URL"}, call, requirements or ["sqlalchemy"], conn_env=[f"{e}_URL"], caveats=cav + (extra_caveats or []))
+    return Plan("SQLUrlResourceComponent", key, {"connection_url_env_var": f"{e}_URL"}, call, requirements or ["sqlalchemy"], conn_env=[f"{e}_URL"], caveats=cav + (extra_caveats or []),
+                sql={"statements": list(stmts), "parameters": params if isinstance(params, dict) and params else None, "autocommit": autocommit, "conn": conn})
 
 
 @_plan("HiveOperator")
@@ -587,9 +590,12 @@ def _bteq(t, a, ex):
     if a.get("remote_password"):
         remote.append("remote_password")
     parsed, why = BQ.bteq_plan(text)
-    if parsed is None:
-        raise NoPlan(why)
     conn = a.get("ttu_conn_id") or a.get("teradata_conn_id") or "teradata_default"
+    if parsed is None:
+        prog, why2 = BQ.bteq_program(text)                   # 0.10.227: ERRORCODE / ACTIVITYCOUNT control flow on teradata_resource.execute (templates PR #140)
+        if prog is None:
+            raise NoPlan(why)
+        return _teradata_program(prog, conn, remote, text)
     cav = ["the BTEQ script's SQL runs on the SQL resource; its dot-commands were read (`.LOGON`/`.LOGOFF`/`.QUIT` and `.IF ERRORCODE <> 0 THEN .QUIT` carried: the resource raises on a failed statement and the step fails)"]
     if parsed.logon.get("password_present"):
         cav.append("the script's `.LOGON` wrote a password: it was NOT copied anywhere; the connection is `" + P.envname(conn) + "_URL` (a name only), so set that variable from your secret store")
@@ -605,6 +611,25 @@ def _bteq(t, a, ex):
         cav.append(f"{', '.join(remote)} made BTEQ run on a remote host; the converted step connects from the Dagster code location instead (the password field, if any, is not copied)")
     stmts = [x for x in parsed.statements]
     return _sql_plan(stmts, None, conn, False, requirements=TERADATA_REQS, ex=ex, extra_caveats=cav + ["no Teradata system was available: the call ran against SQLite and a recording fake only"])
+
+
+def _teradata_program(prog: dict[str, Any], conn: str, remote: list[str], text: str) -> Plan:
+    """A BTEQ script with `.IF ERRORCODE` / `ACTIVITYCOUNT` control flow, run statement by statement on teradata_resource.execute (it returns BTEQ's (ERRORCODE, ACTIVITYCOUNT))
+    by the runtime's bteq_run (the loop of bteq.run_program). The connection is `<CONN>_HOST` / `<CONN>_USER` / `<CONN>_PASSWORD`, names only."""
+    e = P.envname(conn)
+    key = f"{rkey(conn)}__teradata"
+    body = (f"_rc = bteq_run({_res(key)}.execute, {prog['ops']!r}, {prog['severity0']!r}, context.log)\n"
+            "if _rc:\n    raise Exception(f'BTEQ script ended with return code {_rc} (BteqOperator fails on a non-zero return code)')")
+    cav = ["the BTEQ script runs on teradata_resource (0.10.227): each statement through `execute`, which returns BTEQ's (ERRORCODE, ACTIVITYCOUNT), so `.IF ERRORCODE` / `.IF ACTIVITYCOUNT` with "
+           "`.GOTO` / `.QUIT` take the same branches as in BTEQ; the step fails on a non-zero return code: an explicit `.QUIT n`, else 8 when a statement failed with a code not set to "
+           "`.SET ERRORLEVEL ... SEVERITY 0` (BTEQ's own severity numbers are not reproduced)",
+           "each statement opens its own Teradata session (teradata_resource.execute); scripts that need one session (volatile tables, BT/ET, SET SESSION, DATABASE) keep the script attached",
+           f"teradata_resource is configured with `{e}_HOST`, `{e}_USER` and `password_env_var: {e}_PASSWORD` (names only; a password in the script's `.LOGON` is never copied)"]
+    if remote:
+        cav.append(f"{', '.join(remote)} made BTEQ run on a remote host; the converted step connects from the Dagster code location instead")
+    return Plan("TeradataResourceComponent", key, {"host": "{{ env." + e + "_HOST }}", "username": "{{ env." + e + "_USER }}", "password_env_var": f"{e}_PASSWORD"}, body, ["teradatasql"],
+                conn_env=[f"{e}_HOST", f"{e}_USER", f"{e}_PASSWORD"],
+                caveats=cav + ["no Teradata system was available: the control flow ran against a fake teradatasql driver only"])
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1023,6 +1048,33 @@ def _dp_create(t, a, ex):
                 ["google-cloud-dataproc"], caveats=[GCP_CRED_CAVEAT, "the cluster configuration is passed as ensure_cluster's flat cluster_config (machine types, workers, disk sizes, zone, image version, properties); delete_on_error is not applied"])
 
 
+# Fields the 0.10.227 wheel's library_snapshot.json does not list although the component classes accept them (measured: snapshot schema vs `model_fields`). `dg check defs` (its YAML schema
+# step) and `dg check yaml` read that snapshot, so they report `Additional properties are not allowed` for these; loading the definitions (`dg check defs --no-check-yaml`, `dg dev`, runs)
+# uses the real classes and accepts them. Components absent from the snapshot (dbt_command_asset, spark_submit_asset, hive_query_asset, teradata_resource) fall back to the real class.
+SNAPSHOT_STALE_227: dict[str, frozenset[str]] = {
+    "SqlAssetComponent": frozenset({"autocommit", "named_parameters", "paramstyle", "template_vars", "backfill_policy", "backfill_policy_max_partitions_per_run", "dynamic_partition_name",
+                                    "partition_cron_fmt", "partition_cron_schedule", "partition_dimensions", "partition_end_offset", "partition_start", "partition_timezone",
+                                    "partition_type", "partition_values", "run_window_holiday_calendar", "run_window_holidays", "run_window_only_on"}),
+    "EmailSendAssetComponent": frozenset({"template_vars", "run_window_holiday_calendar", "run_window_holidays", "run_window_only_on"}),
+    "ShellCommandAssetComponent": frozenset({"template_vars", "interpreter", "script", "continue_on_failure", "fail_on_output_pattern", "run_window_holiday_calendar", "run_window_holidays",
+                                             "run_window_only_on"}),
+    "SodaCheckComponent": frozenset({"fail_on_warn"}),
+    "TriggerJobAssetComponent": frozenset({"template_vars"}),
+    "TaskChainAssetComponent": frozenset({"template_vars", "run_window_holiday_calendar", "run_window_holidays", "run_window_only_on"}),
+    "CronScheduleComponent": frozenset({"holiday_calendar", "holidays", "run_config"}),
+}
+
+
+def dp_ephemeral_header(create_t: dict[str, Any], ex: Callable[[Any], str]) -> str:
+    """`with <dataproc_resource>.ephemeral_cluster(...):` for a create -> one job -> delete lifecycle folded into one step (0.10.227, templates PR #145). keep_preexisting=False: Airflow's
+    delete task deletes the cluster even when the create found it already there. The resource deletes the cluster on success, on a failed job and after a failed create."""
+    a = create_t.get("args") or {}
+    proj, region = _dp_base(a)
+    cfg = _dp_cluster_config(a.get("cluster_config") or {})
+    key = f"{a.get('gcp_conn_id') or 'google_cloud_default'}__dataproc"
+    return (f"with {_res(key)}.ephemeral_cluster({ex(proj)}, {ex(region)}, {ex(a['cluster_name'])}, cluster_config={ex(cfg or None)}, keep_preexisting=False, log=context.log):")
+
+
 @_plan("DataprocDeleteClusterOperator")
 def _dp_delete(t, a, ex):
     _refuse(a, ("cluster_uuid", "request_id", "deferrable", "retry", "metadata"))
@@ -1377,7 +1429,7 @@ def soda_shell_plan(t: dict[str, Any], asset_key: str, roots: list[Any]) -> tupl
     attrs = {"asset_key": asset_key, "data_source_name": call.data_source, "checks_yaml_paths": list(call.paths), "soda_configuration_path": call.configuration,
              "variables": dict(call.variables) or None, "working_directory": call.working_directory, "blocking": True}
     if call.warns:
-        attrs["severity_override"] = "ERROR"          # `soda scan` exits 1 on a warning, which fails a BashOperator task; a WARN-severity check would not fail the run
+        attrs["fail_on_warn"] = True                  # `soda scan` exits 1 on a warning, which fails a BashOperator task; a WARN-severity check would not fail the run (0.10.227: fail_on_warn, templates PR #145)
     reqs = ["soda-core"]
     cfg = SODA.locate(call.configuration, call.working_directory, roots)
     if cfg is not None and cfg.is_file():

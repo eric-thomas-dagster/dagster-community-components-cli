@@ -66,7 +66,7 @@ def _stubbed(service, region="us-east-1"):
 
 def test_the_mapping_table_and_resource_ids_name_real_components_of_0_10_194(reg207):
     import dagster_community_components as reg
-    assert RM.VERIFIED_IN == "0.10.222" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.222"
+    assert RM.VERIFIED_IN == "0.10.227" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.227"
     for typ, rid in RM.RESOURCE_TYPE_IDS.items():
         assert hasattr(reg, typ), (typ, rid)
     uses = " ".join(r["uses"] for r in RM.OPERATOR_MAP)
@@ -137,7 +137,9 @@ def test_email_operator_without_a_sender_reads_the_from_variable_and_custom_head
              tf={"to": "a@x.io", "subject": "s", "html_content": "h", "custom_headers": {"X-A": "1"}})
     rep = _convert(tmp_path, ir_of(ok, bad), "pkg194_mailfb")["dags"]["d1"]
     steps = _steps(tmp_path, "pkg194_mailfb")
-    assert "os.environ.get('SMTP_DEFAULT_FROM', '')" in steps and "send_email(context, 'smtp_h'" in steps          # the shim carries custom_headers
+    assert "send_email(context, 'smtp_h'" in steps and "def py_d1__m1(" not in steps          # the shim carries custom_headers; m1 is email_send_asset (0.10.227)
+    yml = (tmp_path / "pkg194_mailfb" / "defs" / "d1" / "components" / "defs.yaml").read_text()
+    assert "EmailSendAssetComponent" in yml and 'from_addr: "{{ env.SMTP_DEFAULT_FROM }}"' in yml
     assert rep["registry_resources"] == ["smtp_default__smtp"]
     assert _reason(rep, "registry resource not used for this task: custom_headers")
 
@@ -261,11 +263,10 @@ def test_sql_operator_is_sql_url_resource_with_the_statements_split_in_the_conve
     sql = sql.replace(":i", "%(i)s").replace(":n", "%(n)s")
     t = op("ddl", "SQLExecuteQueryOperator", args={"conn_id": "sql_x", "sql": sql, "split_statements": True, "parameters": {"i": 2, "n": "z"}}, tf={"sql": sql, "parameters": {"i": 2, "n": "z"}})
     rep = _convert(tmp_path, ir_of(t), "pkg194_sql")["dags"]["d1"]
-    assert rep["resource_types"] == ["SQLUrlResourceComponent"] and "sqlalchemy" in rep["requirements"]
-    assert 'connection_url_env_var: "SQL_X_URL"' in _yml(tmp_path, "pkg194_sql")
-    steps = _steps(tmp_path, "pkg194_sql")
-    assert "%(i)s" not in steps and ":i" in steps
-    assert _reason(rep, "committed on its own")
+    assert rep["component_tasks"] == ["ddl"] and "SqlAssetComponent" in rep["component_types"] and "sqlalchemy" in rep["requirements"]     # 0.10.227: sql_asset
+    yml = (tmp_path / "pkg194_sql" / "defs" / "d1" / "components" / "defs.yaml").read_text()
+    assert 'connection_string_env_var: "SQL_X_URL"' in yml and "named_parameters: true" in yml and "%(i)s" not in yml and ":i" in yml
+    assert _reason(rep, "committing once at the end")
     monkeypatch.setenv("SQL_X_URL", f"sqlite:///{db}")
     _run(_load(tmp_path, "pkg194_sql"))
     con = sqlite3.connect(db)
@@ -376,7 +377,7 @@ def test_spark_submit_carries_all_flags_and_keytab_principal_proxy_user_as_extra
          "packages": "p:q:1,r:s:2", "exclude_packages": "x:y", "repositories": "https://r1,https://r2", "files": "a.txt,b.txt", "archives": "z.zip", "driver_class_path": "/cp", "executor_cores": 4,
          "verbose": True, "properties_file": "/etc/spark.conf", "keytab": "/k.tab", "principal": "me@R", "proxy_user": "bob"}
     rep = _convert(tmp_path, ir_of(op("sp", "SparkSubmitOperator", args=a, tf=dict(a))), "pkg194_spark")["dags"]["d1"]
-    assert rep["resource_types"] == ["SparkSubmitResourceComponent"]
+    assert rep["resource_types"] == ["SparkSubmitResourceComponent"]       # proxy_user with keytab/principal: spark_submit_asset (0.10.227) refuses the pair when it loads, so the step on the resource carries them
     assert _reason(rep, "keytab, principal and proxy_user have no field")
     monkeypatch.setenv("SPARK_P7_MASTER", "local[2]")
     _run(_load(tmp_path, "pkg194_spark"))
@@ -676,5 +677,5 @@ def test_no_credential_value_reaches_a_resource_field_and_the_report_names_the_v
         if line.strip().startswith(("token", "password", "private_key", "workspace_token", "auth_header", "webhook", "host_env", "username_env", "connection_url")):
             assert line.split(":", 1)[0].strip().endswith("_env_var") or "{{ env." in line, line      # a name of a variable (or a template that reads one), never a value
     assert all(w in " ".join(c["reason"] for c in rep["caveats"]) for w in ("S1_TOKEN", "H1_HOST", "D1_TOKEN", "Q1_URL", "W1_AUTH_HEADER"))      # the variables to set are named in the report
-    assert sorted(rep["registry_resources"]) == ["d1__jobs", "h1__ssh", "q1__sql", "s1__slack", "w1"]
-    assert rep["registry_resource_env"] == {"d1__jobs": ["D1_HOST", "D1_TOKEN"], "h1__ssh": ["H1_HOST", "H1_USER"], "q1__sql": ["Q1_URL"], "s1__slack": ["S1_TOKEN"], "w1": ["W1_AUTH_HEADER (optional)", "W1_BASE_URL"]}
+    assert sorted(rep["registry_resources"]) == ["d1__jobs", "h1__ssh", "s1__slack", "w1"]          # the SQL task is sql_asset (0.10.227): it reads Q1_URL itself, named in its caveat
+    assert rep["registry_resource_env"] == {"d1__jobs": ["D1_HOST", "D1_TOKEN"], "h1__ssh": ["H1_HOST", "H1_USER"], "s1__slack": ["S1_TOKEN"], "w1": ["W1_AUTH_HEADER (optional)", "W1_BASE_URL"]}
