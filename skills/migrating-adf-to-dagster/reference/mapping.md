@@ -146,6 +146,18 @@ A linked service of type AzureSqlDatabase, SqlServer, AzureSqlDW, AzureSqlMI or 
 
 The external assets are keyed `<linked service>/<dataset>`, with kinds from the linked service type (`sqlserver`, `postgres`, `snowflake`, `azure`, `s3`, ...) and the format (`table`, `csv`, `parquet`, `json`, ...), and metadata naming the table or path. A dataset reference whose parameters are literals is its own key (`sqldb/generic/customers` for `tableName: Customers`); one whose parameters are expressions keeps the plain key, and its metadata says it stands for every table or file the dataset reaches. Registry component assets do not declare the datasets they read yet, and a deactivated activity reads and writes nothing.
 
+## What a pipeline asset records, checks and expects
+
+- **Run metadata.** Every pipeline asset returns a `MaterializeResult` whose metadata holds the ADF-style run id, the number of activities that succeeded, failed and were skipped, each activity's status and seconds (`activities`, JSON; in a ForEach, the last iteration), the rows Copy activities copied (`rows_copied`), the rows data flow sinks wrote, and the pipeline's return value.
+- **Row counts on outputs.** A terminal output's materialization carries `dagster/row_count`: the rows its Copy activities copied, or, for a data flow with one sink, the rows the sink wrote.
+- **Copy checks.** Each Copy activity in a pipeline asset is an asset check, `copy_<activity>_moved_data`, which warns (severity WARN; the run does not fail) when the copy ran and moved no rows, or no files for a file copy. A copy that did not run passes, with a note.
+- **Table checks.** A terminal output that is a SQL table named as `schema.table` gets a `has_rows` check that runs `SELECT COUNT(*)` through the linked service's resource and warns when the table is empty. In a dry run it does not connect and passes.
+- **Freshness.** A pipeline with a schedule or tumbling window trigger gets `FreshnessPolicy.time_window`: warn after one and a half of its longest gaps between runs, fail after two (a daily trigger warns at 36 hours and fails at 48). A pipeline with no time-based trigger has no policy.
+- **Automation.** A pipeline asset that nothing triggers and no other pipeline calls (Execute Pipeline), and that reads what another pipeline asset writes, gets `AutomationCondition.eager()`: it runs when that upstream asset updates. The sensor that evaluates it, `adf_automation`, starts **stopped**, like the schedules, so ADF and Dagster can run side by side. A pipeline split into segments and components does not get one, since its component assets would break the chain.
+- **Tags and kinds.** A pipeline's ADF annotations become tags `adf/<annotation>` (value empty), so the asset catalog can filter by them. A pipeline asset's kinds are the stores it reads and writes (`sqlserver`, `azure`, `snowflake`, ..., at most two) and `python`.
+
+Not yet: data flow Assert and the Validation activity as asset checks (both still fail the run, as in ADF); tumbling window `dependsOn`, `delay` and `maxConcurrency` as partition mappings and automation conditions; HTTP, Databricks, Key Vault and Azure Functions linked services as resources; custom event triggers.
+
 ## Known differences that apply to every pipeline
 
 Independent activities run sequentially; activity timeouts are not enforced; schedules start stopped; global parameters come from `ADF_GLOBAL_<NAME>` environment variables; the output of a Web activity follows JSON-object responses, with `Response` for anything else.
