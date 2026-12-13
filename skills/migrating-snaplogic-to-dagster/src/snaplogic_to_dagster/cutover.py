@@ -24,7 +24,7 @@ def render_env(proj) -> str:
     if tasks:
         lines += ["", "# SnapLogic tasks for Pipeline Execute children not in the export (defs/snaplogic_tasks): org, login, and each task's invoke URL from SnapLogic",
                   "SNAPLOGIC_ORG=", "SNAPLOGIC_EMAIL=", "SNAPLOGIC_PASSWORD="]
-        lines += [t["env"] + "=" for t in tasks]
+        lines += [t["env"] + "=" for t in tasks if t.get("env")]
     return "\n".join(lines) + "\n"
 
 
