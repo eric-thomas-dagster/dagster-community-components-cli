@@ -465,11 +465,24 @@ class Run:
         fx.PIPELINE = {"id": pid or name, "title": name}
         self.offsets_in, self.offsets_out = dict(offsets or {}), dict(offsets or {})
         self.stages: list[Stage] = []
-        self.counts = {"records_in": {}, "records_out": {}, "errors": {}}
+        self.counts = {"records_in": {}, "records_out": {}, "errors": {}, "discarded": {}}
         self.dry = dry_run()
         self.stubs: list[tuple[str, str]] = []
         self.closers: list = []
         self.on_success: list = []
+        self.probe, self.pending = False, []             # probe mode (sensors): origins list what is new after the stored offset, read nothing
+        self.dests: set = set()                          # destination stage instances: records written, column schema
+        self.columns: dict = {}
+        import time as _t
+        self.started = _t.time()
+
+    def _columns(self, recs) -> None:
+        for r in recs[:200]:
+            if isinstance(r.value, dict):
+                for k, v in r.value.items():
+                    if v is not None and self.columns.get(k) in (None, "unknown"):
+                        self.columns[k] = type(v).__name__
+                    self.columns.setdefault(k, "unknown")
 
     def add(self, stage: Stage) -> None:
         self.stages.append(stage)
@@ -491,6 +504,9 @@ class Run:
         return keep
 
     def _err(self, st: Stage, rec: Record, why: str, drop_ok: bool = False) -> None:
+        if st.on_error == "DISCARD":                     # On Record Error = Discard: dropped silently, not an error record (as Data Collector counts it)
+            self.counts["discarded"][st.instance] = self.counts["discarded"].get(st.instance, 0) + 1
+            return
         self.counts["errors"][st.instance] = self.counts["errors"].get(st.instance, 0) + 1
         if st.on_error == "STOP_PIPELINE":
             raise RuntimeError(f"{st.instance}: {why}")
@@ -511,6 +527,8 @@ class Run:
             if not recs:
                 continue
             self.counts["records_in"][st.instance] = self.counts["records_in"].get(st.instance, 0) + len(recs)
+            if st.instance in self.dests:
+                self._columns(recs)
             out = st.fn(recs) or {}
             for ln, rs in out.items():
                 self.counts["records_out"][st.instance] = self.counts["records_out"].get(st.instance, 0) + len(rs)
@@ -542,7 +560,8 @@ class Run:
             if o.events:
                 self._deliver({o.events[0]: [Record({}, {"sdc.event.type": "no-more-data"}, "no-more-data")]}, pending)
                 self._push(0, pending, order)
-        return {"records_in": self.counts["records_in"], "records_out": self.counts["records_out"], "error_records": self.counts["errors"]}
+        return {"records_in": self.counts["records_in"], "records_out": self.counts["records_out"], "error_records": self.counts["errors"],
+                "discarded_records": self.counts["discarded"]}
 
 
 def fx_truthy(x) -> bool:
@@ -750,6 +769,61 @@ if _dg is not None:
             return os.environ.get(self.url_env_var, "") if self.url_env_var else ""
 
 
+if _dg is not None:
+    class S3Connection(_dg.ConfigurableResource):
+        """One set of S3 credentials shared by every S3 origin (and its sensor) that uses them. Each *_env_var names an environment variable; set,
+        it replaces the pipeline's own key, secret or endpoint for every stage on this connection. Unset, stages use the pipeline's parameters."""
+        access_key_env_var: str = ""
+        secret_key_env_var: str = ""
+        endpoint_url_env_var: str = ""
+        region_name: str = ""
+
+        def apply(self, key: str, secret: str, region: str, endpoint: str):
+            k = os.environ.get(self.access_key_env_var, "") if self.access_key_env_var else ""
+            s = os.environ.get(self.secret_key_env_var, "") if self.secret_key_env_var else ""
+            e = os.environ.get(self.endpoint_url_env_var, "") if self.endpoint_url_env_var else ""
+            return (k or key, s if k else secret, self.region_name or region, e or endpoint)
+
+
+class Probe(Run):
+    """A Run for a sensor: the generated origin call registers its stage, `new()` lists what arrived after the stored offset without reading it."""
+    def __init__(self, context, name: str, C: dict, offsets: dict | None = None, conns: dict | None = None):
+        super().__init__(context, name, C, offsets, conns=conns)
+        self.probe = True
+
+    def new(self) -> list:
+        for st in self.stages:
+            if st.gen is not None:
+                for _ in st.gen():
+                    break
+        return sorted(set(map(str, self.pending)))
+
+
+def materialize_metadata(run: "Run", stats: dict) -> dict:
+    """Materialization metadata: records written (dagster/row_count), a per-stage table, the destination column schema, duration, offsets."""
+    import time
+    import dagster as dg
+    written = sum(run.counts["records_in"].get(i, 0) for i in run.dests)
+    disc = stats.get("discarded_records") or {}
+    stages = sorted(set(stats["records_in"]) | set(stats["records_out"]) | set(stats["error_records"]) | set(disc))
+    rows = "\n".join(f"| {s} | {stats['records_in'].get(s, 0)} | {stats['records_out'].get(s, 0)} | {stats['error_records'].get(s, 0)} | {disc.get(s, 0)} |" for s in stages)
+    md = {"stats": dg.MetadataValue.json(stats), "sdc_offsets": dg.MetadataValue.json(run.offsets_out),
+          "stages": dg.MetadataValue.md("| Stage | Records in | Records out | Error records | Discarded |\n|---|---|---|---|---|\n" + rows),
+          "error_records": sum(stats["error_records"].values()), "duration_seconds": round(time.time() - run.started, 3)}
+    if run.dests:
+        md["dagster/row_count"] = written
+    if run.columns:
+        md["dagster/column_schema"] = dg.TableSchema(columns=[dg.TableColumn(k, t) for k, t in run.columns.items()])
+    return md
+
+
+def records_check(run: "Run", check_name: str = "records_written"):
+    """Warns when a run of a pipeline that reads its whole source each time wrote nothing."""
+    import dagster as dg
+    n = sum(run.counts["records_in"].get(i, 0) for i in run.dests)
+    return dg.AssetCheckResult(check_name=check_name, passed=bool(n) or run.dry, severity=dg.AssetCheckSeverity.WARN, metadata={"records_written": n})
+
+
 def error_check(stats: dict, check_name: str = "no_error_records"):
     """An asset check result for the run's error records (StreamSets' error lane): warns with the per-stage counts."""
     import dagster as dg
@@ -758,7 +832,7 @@ def error_check(stats: dict, check_name: str = "no_error_records"):
                                metadata={"error_records": sum(errs.values()), "by_stage": dg.MetadataValue.json(errs)})
 
 
-def report_destinations(run: "Run", dests: dict) -> list:
+def report_destinations(run: "Run", dests: dict, meta: dict | None = None) -> list:
     """Materializations for the destinations the pipeline wrote (stage instance -> asset key), so their lineage assets show when they last changed."""
     import dagster as dg
     if run.dry:
@@ -767,7 +841,8 @@ def report_destinations(run: "Run", dests: dict) -> list:
     for inst, key in dests.items():
         n = run.counts["records_in"].get(inst, 0)
         if n:
-            out.append(dg.AssetMaterialization(asset_key=dg.AssetKey(list(key)), metadata={"records": n, "stage": inst, "pipeline": run.name}))
+            out.append(dg.AssetMaterialization(asset_key=dg.AssetKey(list(key)), metadata={"records": n, "dagster/row_count": n, "stage": inst, "pipeline": run.name,
+                                                                                          **((meta or {}).get(inst) or {})}))
     return out
 
 
@@ -871,6 +946,13 @@ def _like(pattern: str, name: str) -> bool:
 
 
 def s3_client(inst: str, key: str = "", secret: str = "", region: str = "", endpoint: str = "", path_style: bool = False):
+    conn = _CONNS.get(inst)
+    if conn is not None and hasattr(conn, "apply"):     # an S3Connection resource (defs/resources.py) overrides credentials, region and endpoint
+        key, secret, region, endpoint = conn.apply(key, secret, region, endpoint)
+    return _s3_client(inst, key, secret, region, endpoint, path_style)
+
+
+def _s3_client(inst: str, key: str = "", secret: str = "", region: str = "", endpoint: str = "", path_style: bool = False):
     """A boto3 S3 client from the registry's aws_s3_resource (resources/aws_s3_resource, a dagster-aws S3Resource). A custom endpoint (MinIO, Ceph, ...) or
     the stage's path-style setting uses `addressing_style: path`, which needs dagster-community-components 0.10.227. The resource takes credentials only
     from environment variables, so a key given in the pipeline is handed over in this process's environment (SDC_S3_KEY_<STAGE>, never written to disk)."""
@@ -916,6 +998,9 @@ def s3_origin(run: Run, inst: str, bucket_fn, prefix_fn, pattern: str, fmt: str,
                     continue
                 found.append((str(o.get("LastModified", "")), k, o))
         mark = run.offsets_in.get(inst, "")
+        if run.probe:
+            run.pending += [k for s, k, _ in found if s > mark or not mark]
+            return
         for stamp, key_name, o in sorted((x for x in found if x[0] > mark or not mark), key=lambda x: (x[0], x[1])):
             run.offsets_out[inst] = max(run.offsets_out.get(inst, ""), stamp)
             n = 0
@@ -2298,6 +2383,9 @@ def spooldir_origin(run: Run, inst: str, directory: str, pattern: str, fmt: str,
         files = glob.glob(os.path.join(directory, pattern))
         key = (lambda p: (os.path.getmtime(p), p)) if order == "TIMESTAMP" else (lambda p: p)
         mark = run.offsets_in.get(inst)
+        if run.probe:
+            run.pending += [p for p in files if mark is None or (list(key(p)) if isinstance(key(p), tuple) else key(p)) > mark]
+            return
         for p in sorted(files, key=key):
             k = key(p)
             if mark is not None and (list(k) if isinstance(k, tuple) else k) <= mark:

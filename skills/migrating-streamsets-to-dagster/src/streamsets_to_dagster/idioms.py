@@ -19,7 +19,7 @@ _DB_KIND = {"mysql": "mysql", "mariadb": "mariadb", "postgresql": "postgres", "s
 
 # stage class (regex) -> kind for stages that talk to a service but have no fixed location the lineage can name
 _CLASS_KIND = [(r"^AmazonS3", "s3"), (r"^(Kafka|MultiKafka)", "kafka"), (r"^Elastic[sS]earch", "elasticsearch"), (r"^Mongo", "mongodb"),
-               (r"^Force", "salesforce"), (r"^Snowflake", "snowflake"), (r"^DatabricksDeltaLake", "databricks"), (r"^(Hdfs|Hive)", "hive"),
+               (r"^Force", "salesforce"), (r"^Snowflake", "snowflake"), (r"^DatabricksDeltaLake", "delta"), (r"^(Hdfs|Hive)", "hive"),
                (r"^(Http|RestService)", "http"), (r"^(SpoolDir|LocalFileSystem|FileTail|Directory)", "file")]
 
 # polling origins: a micro-batch per run, so a schedule at the polling interval is the natural trigger
@@ -45,10 +45,10 @@ def _part(s: str) -> str:
     return _KEY_PART.sub("_", s).strip("_")
 
 
-def _parts(*xs: str) -> list[str] | None:
+def _parts(*xs: str, sep: str = r"[/.]") -> list[str] | None:
     out = []
     for x in xs:
-        for seg in re.split(r"[/.]", x or ""):
+        for seg in re.split(sep, x or ""):
             p = _part(seg)
             if p:
                 out.append(p)
@@ -58,7 +58,26 @@ def _parts(*xs: str) -> list[str] | None:
 def db_kind(s: Stage, consts: dict) -> str | None:
     url = resolve(_pick(s.conf, "connectionString"), consts) or ""
     m = re.match(r"^jdbc:([a-z0-9]+):", url)
-    return _DB_KIND.get(m.group(1), m.group(1)) if m else None
+    if m:
+        return _DB_KIND.get(m.group(1), m.group(1))
+    drv = str(_pick(s.conf, "driverClassName") or "").lower()          # the URL was removed from the export (credentials): the driver still names the database
+    return next((k for frag, k in _DRIVER_KIND if frag in drv), None)
+
+
+_DRIVER_KIND = [("mysql", "mysql"), ("mariadb", "mariadb"), ("postgresql", "postgres"), ("sqlserver", "sqlserver"), ("oracle", "oracle"), ("db2", "db2"),
+                ("snowflake", "snowflake"), ("redshift", "redshift"), ("sqlite", "sqlite"), ("hive", "hive"), ("impala", "impala"), ("databricks", "databricks")]
+_TABLE_KINDS = set(_DB_KIND.values()) | {"jdbc", "delta", "mariadb"}
+
+
+def location_meta(key: list[str], kind: str) -> dict:
+    """Standard Dagster metadata for a lineage asset: dagster/uri for object stores and directories, dagster/table_name for tables."""
+    if kind == "s3" and len(key) > 1:
+        return {"dagster/uri": "s3://" + "/".join(key[1:])}
+    if kind == "file" and len(key) > 1:
+        return {"dagster/uri": "file:///" + "/".join(key[1:])}
+    if kind in _TABLE_KINDS and len(key) > 1:
+        return {"dagster/table_name": ".".join(key[1:])}
+    return {}
 
 
 def _table(kind: str | None, table: str | None, schema: str | None = None) -> tuple[list[str], str] | None:
@@ -76,7 +95,7 @@ def _location(s: Stage, consts: dict) -> list[tuple[list[str], str]]:
         b = r("bucket") or r("bucketTemplate")
         if b:
             prefix = r("commonPrefix") if _pick(c, "commonPrefix") else ""
-            return [] if prefix is None else [(["s3", *_parts(b, prefix or "")], "s3")]
+            return [] if prefix is None else [(["s3", *_parts(b, prefix or "", sep="/")], "s3")]
     if cls == "TableJdbcDSource":
         kind = db_kind(s, consts)
         out = []
@@ -93,7 +112,7 @@ def _location(s: Stage, consts: dict) -> list[tuple[list[str], str]]:
         hit = _table("snowflake", r("config.snowflake.table") or r("table"), r("config.snowflake.schema"))
         return [hit] if hit else []
     if cls == "DatabricksDeltaLakeDTarget":
-        hit = _table("databricks", r("config.destinationConfig.table"))
+        hit = _table("delta", r("config.destinationConfig.table"))
         return [hit] if hit else []
     if cls in ("MultiKafkaDSource", "KafkaDSource"):
         topics = _pick(c, "topicList") or ([_pick(c, "topic")] if _pick(c, "topic") else [])
@@ -135,7 +154,7 @@ def lineage(p: Pipeline, skip: set[str]) -> tuple[list[tuple[str, list[str], str
 
 
 def kinds(p: Pipeline) -> list[str]:
-    """Up to three kinds for the pipeline asset: the services its stages talk to, origin first."""
+    """`streamsets` plus up to three kinds for the services the pipeline's stages talk to, origin first."""
     consts = {k: v for k, v in p.constants.items() if k not in p.secret_constants}
     out: list[str] = []
     order = sorted(p.stages, key=lambda s: {"origin": 0, "destination": 1}.get(s.role, 2))
@@ -145,7 +164,7 @@ def kinds(p: Pipeline) -> list[str]:
             k = next((kd for rx, kd in _CLASS_KIND if re.search(rx, s.cls)), None)
         if k and k not in out:
             out.append(k)
-    return (out or ["python"])[:3]
+    return ["streamsets"] + out[:3]
 
 
 def schedule(p: Pipeline, shape: str, origin_ok: bool) -> tuple[str, str] | None:
@@ -229,3 +248,21 @@ def resource_key(scheme: str, url: str, taken: set[str]) -> str:
         key, n = f"{base}_{n}", n + 1
     taken.add(key)
     return key
+
+
+def period_seconds(cron: str) -> int | None:
+    """The interval of a cron this module generates (*/N minutes, every N hours, hourly, daily); None for anything else."""
+    m = re.fullmatch(r"\*/(\d+) \* \* \* \*", cron)
+    if m:
+        return int(m.group(1)) * 60
+    m = re.fullmatch(r"0 \*/(\d+) \* \* \*", cron)
+    if m:
+        return int(m.group(1)) * 3600
+    return {"0 * * * *": 3600, "0 0 * * *": 86400}.get(cron)
+
+
+def freshness(period: int | None) -> str | None:
+    """A time-window freshness policy for a pipeline expected every `period` seconds: warn after one period without a materialization, fail after two."""
+    if not period:
+        return None
+    return f"dg.FreshnessPolicy.time_window(fail_window=datetime.timedelta(seconds={2 * period}), warn_window=datetime.timedelta(seconds={period}))"
