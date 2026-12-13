@@ -1,0 +1,52 @@
+{
+ "pipelines": {
+  "Elasticsearch destination": {
+   "components": 0,
+   "shape": "batch",
+   "stubs": []
+  },
+  "Elasticsearch origin (record graph)": {
+   "components": 0,
+   "shape": "polling",
+   "stubs": []
+  },
+  "Elasticsearch origin (registry reader)": {
+   "components": 1,
+   "shape": "polling",
+   "stubs": []
+  },
+  "HTTP Client origin": {
+   "components": 0,
+   "shape": "polling",
+   "stubs": []
+  },
+  "MongoDB origin": {
+   "components": 0,
+   "shape": "polling",
+   "stubs": []
+  }
+ },
+ "units": {
+  "pipeline|Elasticsearch destination": {
+   "caveat": "caveats",
+   "class": "JUDG"
+  },
+  "pipeline|Elasticsearch origin (record graph)": {
+   "caveat": "caveats",
+   "class": "JUDG"
+  },
+  "pipeline|Elasticsearch origin (registry reader)": {
+   "caveat": "caveats",
+   "class": "JUDG"
+  },
+  "pipeline|HTTP Client origin": {
+   "caveat": "caveats",
+   "class": "JUDG"
+  },
+  "pipeline|MongoDB origin": {
+   "caveat": "caveats",
+   "class": "JUDG"
+  }
+ },
+ "version": 1
+}

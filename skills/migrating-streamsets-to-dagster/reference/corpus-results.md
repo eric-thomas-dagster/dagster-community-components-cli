@@ -38,9 +38,13 @@ names and to test shapes the six samples lack. They are not redistributed. Their
 
 Translated is not correct: a script stage that translates still has to be reviewed (the 25 JavaScript scripts run in QuickJS; 19 ran on a trivial record, 6 raised).
 What is left (2 stages): two JDBC lookups whose query is empty, i.e. template stages nobody configured; they stay stubs on purpose.
+
+Correction: the Elasticsearch origin and destination, MongoDB origin and HTTP Client origin translations (the fourth row) were deleted by a later commit (`7447661`) and those stages stubbed with "has no translation yet" until they were restored; the 192 and 194 counts above hold again only from that restore on. No test caught it because none of the six samples has those stages: `tests/fixtures/registry_stages` (synthetic, one pipeline per stage kind) and `reference/regression-snapshot-registry-stages.json` now guard them, and the snapshot also fails when a stage that ran on a registry component goes back to generated code. The 27 exports were not re-converted for this note (they are not in the repository); the counts are as recorded before the deletion.
+
+Since the restore, an Elasticsearch origin in incremental mode with a numeric initial offset and a `range`/`gt` offset clause runs as the registry's `elasticsearch_reader` (an upstream asset) instead of the runtime's `es_origin`; how many of the 27 exports' Elasticsearch origins have that shape was not re-measured. MongoDB origins stay on the runtime (`mongodb_reader` compares numeric offsets only; the stage's offset types are ObjectId, string and date).
 The vendor's 14 pipelines inflate the JavaScript and HTTP counts: a different customer's mix will differ.
 The 99% counts stages the converter produces code for. Kafka, Geolocation, Elasticsearch, MongoDB, HTTP, Groovy and the scripting stages were run only against fakes, in-memory databases, local servers
-and trivial records, never against the real systems (the Groovy evaluator not yet against a JVM); the Encrypt/Decrypt stage did not appear in any sample and is deliberately not translated.
+and trivial records, never against the real systems (the Groovy evaluator not yet against a JVM); the Encrypt/Decrypt stage did not appear in any sample (it is translated since, and checked against Data Collector 6.4.1, see `mapping.md`).
 
 JavaScript evaluators in the 27-pipeline sample: **25 of 25 transpile to Python** (`jstopy.py`) and match QuickJS on random inputs (see *Scripting* in mapping.md); the stages that used to be QuickJS-only are now plain Python modules.
 

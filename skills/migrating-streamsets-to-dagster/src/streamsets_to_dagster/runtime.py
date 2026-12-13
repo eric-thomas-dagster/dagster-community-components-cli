@@ -734,9 +734,17 @@ def sa_url(inst: str, jdbc_url: str, user: str = "", password: str = "") -> str:
     return f"{_JDBC[m.group(1)]}://{auth}{m.group(2)}"
 
 
+def sql_resource(url: str):
+    """The registry's SQLUrlResource (resources/sql_url_resource) for a SQLAlchemy URL: every JDBC, Delta Lake and Snowflake stage connects through it."""
+    from dagster_community_components.resources.sql_url_resource.component import SQLUrlResource
+    return SQLUrlResource(connection_url=url)
+
+
 def _engine(url: str):
-    import sqlalchemy as sa
-    return sa.create_engine(url)
+    """An engine from the registry resource (`get_engine()`). Statements still go through `sqlalchemy.text`, not `SQLUrlResource.execute()`: with no parameters
+    that sends the SQL through `exec_driver_sql` with an empty parameter set, and a pyformat driver (pymysql, psycopg2) then reads a literal `%` in the query
+    as a placeholder, where StreamSets sends the SQL as written."""
+    return sql_resource(url).get_engine()
 
 
 def jdbc_target(run: Run, inst: str, url_fn, table_fn, op: str, *, inputs, on_error="TO_ERROR", pre=(), req=(), key_columns=()):
@@ -1627,6 +1635,22 @@ def frame_sink(run: Run, inst: str, *, inputs, on_error="TO_ERROR", pre=(), req=
         rows.extend(r.value for r in recs)
         return {}
     run.add(Stage(inst, go, inputs=inputs, on_error=on_error, pre=pre, req=req))
+
+
+def frame_origin(run: Run, inst: str, df, *, outputs, drop=(), batch: int = 1000):
+    """Stands in for an origin that a registry reader component now runs (an upstream asset): each row of its DataFrame becomes a record, in batches.
+    `drop` names reader-added columns that are not part of the record. A null cell becomes None (not NaN)."""
+    def gen():
+        if run.dry or df is None:
+            run.log(f"[dry run] {inst}: would read the rows of the upstream reader asset")
+            return
+        d = df.drop(columns=[c for c in drop if c in df.columns])
+        if not len(d):
+            return
+        rows = d.astype(object).where(d.notna(), None).to_dict("records")
+        for i in range(0, len(rows), batch):
+            yield {outputs[0]: [Record(dict(r)) for r in rows[i:i + batch]]}
+    run.add(Stage(inst, gen=gen, outputs=outputs))
 
 
 def frame(run: Run):

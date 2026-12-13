@@ -691,6 +691,60 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
                 f"auto_create={bool(c.get('config.destinationConfig.tableAutoCreate'))}, drift={bool(c.get('config.data.dataDriftEnabled'))}, keys_fn={keys}, cdc={cdc}, "
                 f"{_lanes(s).split(', outputs')[0]}{err}{pre})"), n
 
+    # Elasticsearch, MongoDB and HTTP origins and the Elasticsearch destination (first added in ab36cf4, lost in 7447661, restored with a regression fixture:
+    # tests/fixtures/registry_stages and reference/regression-snapshot-registry-stages.json). An Elasticsearch origin that the registry's elasticsearch_reader
+    # can run is routed there by convert_pipeline (_split_origin) before emit is called; this branch is the record-graph path for the rest.
+    if cls == "ElasticsearchDSource":
+        uris = [u for u in (c.get("conf.httpUris") or []) if isinstance(u, str)]
+        if not uris or not c.get("conf.index") or not c.get("conf.query"):
+            raise _Stub("Elasticsearch origin needs HTTP URIs, an index and a query")
+        n.append("an Elasticsearch origin polls forever in StreamSets; here one run reads until the query returns nothing and stores the last offset field value")
+        n.append("connection through the registry's ElasticsearchResource (credentials: SDC_SECRET_<STAGE>_API_KEY, or _USERNAME and _PASSWORD); only the first URI is used")
+        return (f"rt.es_origin(run, {I}, {uris[0]!r}, {c.get('conf.index')!r}, {c.get('conf.query')!r}, {c.get('conf.offsetField') or ''!r}, "
+                f"{str(c.get('conf.initialOffset') or '')!r}, {int(c.get('conf.maxBatchSize') or 1000)}, outputs={s.outputs!r}, events={s.events!r})"), n
+
+    if cls in ("ElasticSearchDTarget", "ElasticsearchDTarget") and c.get("indexTemplate"):
+        n.append("the stage uses the transport protocol (port 9300); this writes over HTTP through the registry's ElasticsearchResource, so set SDC_ES_URL to the HTTP endpoint (credentials: SDC_SECRET_<STAGE>_API_KEY or _USERNAME/_PASSWORD)")
+        n.append("document type is not set (types are gone in current Elasticsearch)")
+        uris = [u for u in (c.get("uris") or []) if isinstance(u, str)]
+        return f"rt.es_target(run, {I}, lambda: {('http://' + uris[0]) if uris else ''!r}, {_el(c.get('indexTemplate'))}, {_lanes(s).split(', outputs')[0]}{err}{pre})", n
+
+    if cls == "MongoDBDSource":
+        if (c.get("configBean.mongoConfig.authenticationType") or "NONE") != "NONE":
+            raise _Stub("MongoDB origin is translated without separate authentication settings (credentials go in the connection string)")
+        conn = c.get("configBean.mongoConfig.connectionString")
+        cfn = f"lambda: rt.stage_secret({s.instance!r}, 'CONNECTION_STRING')" if (not conn or conn == "<redacted>") else f"lambda: ({translate(conn)})"
+        otype = c.get("configBean.offsetType") or "OBJECTID"
+        if otype not in ("OBJECTID", "STRING", "DATE"):
+            raise _Stub(f"offset type {otype} is not translated")
+        n.append("a MongoDB origin polls forever in StreamSets; here one run reads documents after the stored offset until none are left")
+        n.append(("the connection string was removed from the export: set SDC_SECRET_" + re.sub(r"[^A-Za-z0-9]", "_", s.instance).upper() + "_CONNECTION_STRING; "
+                  if "stage_secret" in cfn else "") + "connection through the registry's MongoDBResource")
+        n.append("not the registry's mongodb_reader: its offset is numeric only, and this stage's offset types (OBJECTID, STRING, DATE) are not numeric")
+        return (f"rt.mongo_origin(run, {I}, {cfn}, {c.get('configBean.mongoConfig.database')!r}, {c.get('configBean.mongoConfig.collection')!r}, "
+                f"{c.get('configBean.offsetField') or '_id'!r}, {otype!r}, {str(c.get('configBean.initialOffset') or '')!r}, {int(c.get('configBean.batchSize') or 1000)}, "
+                f"outputs={s.outputs!r}, events={s.events!r})"), n
+
+    if cls == "HttpClientDSource":
+        if (c.get("conf.httpMode") or "POLLING") != "POLLING" or (c.get("conf.pagination.mode") or "NONE") != "NONE":
+            raise _Stub("HTTP origin is translated for polling mode without pagination")
+        if (c.get("conf.dataFormat") or "JSON") not in ("JSON", "DELIMITED"):
+            raise _Stub(f"HTTP data format {c.get('conf.dataFormat')} is not translated")
+        method = c.get("conf.httpMethod") or "GET"
+        auth = c.get("conf.client.authType") or "NONE"
+        if auth == "BASIC":
+            u, pw = c.get("conf.client.basicAuth.username"), c.get("conf.client.basicAuth.password")
+            afn = f"lambda: (({translate(u) if u else repr('')}), ({translate(pw) if pw and pw != '<redacted>' else 'rt.stage_secret(' + repr(s.instance) + ', ' + repr('PASSWORD') + ')'}))"
+        elif auth == "NONE":
+            afn = "lambda: None"
+        else:
+            raise _Stub(f"authentication {auth} is not translated")
+        n.append("an HTTP polling origin polls forever (every conf.pollingInterval); here one run makes one request. Schedule the asset at the polling interval")
+        n.append("retry/backoff, TLS and proxy settings are not applied")
+        fmt = c.get("conf.dataFormat") or "JSON"
+        return (f"rt.http_origin(run, {I}, {_el(c.get('conf.resourceUrl'))}, {method!r}, {afn}, {fmt!r}, {(_pick(c, 'csvHeader') or 'NO_HEADER') != 'NO_HEADER'}, "
+                f"{(_pick(c, 'csvCustomDelimiter') or ',')!r}, outputs={s.outputs!r}, events={s.events!r})"), n
+
     raise _Stub(f"stage type {cls} ({s.library}) has no translation yet")
 
 
@@ -732,7 +786,7 @@ def _override_call(s: Stage, mod: str) -> str:
 
 
 def _split_sink(p: Pipeline, order: list) -> tuple | None:
-    """The one destination a registry component can run on the pipeline's output DataFrame (HTTP Client or Kafka Producer, static settings), as
+    """The one destination a registry component can run on the pipeline's output DataFrame (HTTP Client, Kafka Producer, or JDBC Producer INSERT into a literal table; static settings), as
     (stage, component class, attributes, notes), or None when the stage must stay in the record graph."""
     dests = [x for x in order if x.role in ("destination", "executor")]
     if len(dests) != 1:
@@ -768,7 +822,94 @@ def _split_sink(p: Pipeline, order: list) -> tuple | None:
             return None
         notes.append("needs the `kafka-python` package; one JSON message per row, no key, PLAINTEXT unless you add `security_protocol` and SASL settings to the component")
         return s, "DataframeToKafkaComponent", {"bootstrap_servers": brokers, "topic": topic}, notes
+    if s.cls == "JdbcDTarget":
+        table = _pick(c, "tableNameTemplate")
+        if (_pick(c, "changeLogFormat") or "NONE") != "NONE" or (_pick(c, "defaultOperation") or "INSERT") != "INSERT" or not isinstance(table, str) or not table or dyn(table):
+            return None
+        if any(r.get("columnName") for r in _rows(_pick(c, "columnNames"))) or c.get("fieldToColumnMapping"):
+            return None
+        schema, _, tbl = table.rpartition(".")
+        url_env = "SDC_SQLALCHEMY_URL_" + re.sub(r"[^A-Za-z0-9]", "_", s.instance).upper()
+        notes.append(f"set {url_env} to a SQLAlchemy URL for the database: the component does not derive it from the stage's JDBC URL, user and password")
+        notes.append("rows go in with INSERT (dataframe_to_table, if_exists: append, match_table_columns: true): a frame column with no column in the table is dropped and logged, "
+                     "as the JDBC Producer drops a field with no column; a table that does not exist yet is created (types from the data), where the JDBC Producer fails")
+        notes.append("error records and per-batch commits are not reproduced: a failed insert fails the sink asset")
+        return s, "DataframeToTableComponent", {"table": tbl, **({"schema_name": schema} if schema else {}), "database_url_env_var": url_env,
+                                                "if_exists": "append", "match_table_columns": True}, notes
     return None
+
+
+_OFFSET_SENTINEL = "__SDC_OFFSET__"
+
+
+def _es_reader_query(query: str, field: str):
+    """The query without its offset clause, as the registry elasticsearch_reader takes it, or raises ValueError when the query is not the shape the reader
+    reproduces: `${OFFSET}` used once, in `{"range": {<offset field>: {"gt": ${OFFSET}}}}` that is the whole query or one clause of a bool's must/filter,
+    no top-level key but `query` and `sort`, and any sort ascending on the offset field only (the reader sorts by it and pages with search_after)."""
+    import json as _json
+    text = query.replace('"${OFFSET}"', f'"{_OFFSET_SENTINEL}"').replace("${OFFSET}", f'"{_OFFSET_SENTINEL}"')
+    if text.count(_OFFSET_SENTINEL) != 1:
+        raise ValueError("${OFFSET} is not used exactly once")
+    body = _json.loads(text)
+    if not isinstance(body, dict) or set(body) - {"query", "sort"} or "query" not in body:
+        raise ValueError("top-level keys other than query and sort")
+    srt = body.get("sort")
+    if srt is not None:
+        items = srt if isinstance(srt, list) else [srt]
+        for it in items:
+            ok = it == field or (isinstance(it, dict) and list(it) == [field] and it[field] in ("asc", {"order": "asc"}))
+            if not ok:
+                raise ValueError("a sort other than ascending on the offset field")
+    clause = {"range": {field: {"gt": _OFFSET_SENTINEL}}}
+    q = body["query"]
+    if q == clause:
+        return None
+    if isinstance(q, dict) and list(q) == ["bool"] and isinstance(q["bool"], dict):
+        b = dict(q["bool"])
+        for k in ("filter", "must"):
+            v = b.get(k)
+            if v == clause:
+                del b[k]
+                return {"query": {"bool": b}} if b else None
+            if isinstance(v, list) and clause in v:
+                rest = [x for x in v if x != clause]
+                b[k] = rest
+                if not rest:
+                    del b[k]
+                return {"query": {"bool": b}} if b else None
+    raise ValueError("the offset is not a range gt clause on the offset field")
+
+
+def _split_origin(p: Pipeline, order: list) -> tuple | None:
+    """The one origin a registry reader component can run, as (stage, component class, attributes, notes), or None when it stays in the record graph.
+    Today: an Elasticsearch origin in incremental mode whose offset is numeric and whose query `_es_reader_query` can rewrite (elasticsearch_reader)."""
+    origins = [x for x in order if x.role == "origin"]
+    if len(origins) != 1 or origins[0].cls != "ElasticsearchDSource":
+        return None
+    s = origins[0]
+    c = s.conf
+    uris = [u for u in (c.get("conf.httpUris") or []) if isinstance(u, str)]
+    field, index, query, init = c.get("conf.offsetField") or "", c.get("conf.index"), c.get("conf.query"), str(c.get("conf.initialOffset") or "").strip()
+    if not uris or not uris[0].startswith(("http://", "https://")) or not index or not query or not field or "." in field or "/" in field:
+        return None
+    if c.get("conf.useSecurity") or c.get("conf.isIncrementalMode") is False or s.events or "${" in index or "${" in uris[0]:
+        return None
+    try:
+        float(init)
+        base = _es_reader_query(str(query), field)
+    except ValueError:
+        return None
+    # " 1", not "1": Dagster resolves a numeric-looking YAML string to a number and the reader's initial_offset (a str field) then fails validation
+    # (registry 0.10.226 and main); the reader's own int()/float() coercion ignores the space
+    attrs = {"index_name": index, "host": uris[0], **({"query": base} if base else {}), "offset_field": field, "initial_offset": " " + init,
+             "page_size": int(c.get("conf.maxBatchSize") or 1000)}
+    notes = ["runs as the registry's elasticsearch_reader (a second asset, upstream of the pipeline): it reads every document whose offset field is greater than the stored offset, "
+             "paging with search_after sorted by the offset field and _id, and stores the new offset in its own materialization; the record graph reads its DataFrame",
+             "the reader's _id and _score columns are dropped (the record holds the document source, as the stage gives it); documents cross as a DataFrame, so a field one document lacks "
+             "is null in that record and an integer field some documents lack arrives as a float",
+             "if the pipeline asset fails after the reader materialized, re-run only the pipeline asset (it reloads the stored DataFrame); re-running the reader moves past those documents",
+             "only the first URI is used; no credentials are sent (add api_key_env_var to the reader's defs.yaml if the cluster needs an API key). Not run against a real Elasticsearch"]
+    return s, "ElasticsearchReaderComponent", attrs, notes
 
 
 def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = None, files: dict | None = None) -> tuple[str, str, dict]:
@@ -777,8 +918,19 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
     lines, stubs, caveats, translated, replaced = [], [], [], 0, 0
     order = p.topo()
     split = _split_sink(p, order) if not any(t == p.title for t, _ in (overrides or {})) else None
-    sink_asset = ""
+    osplit = _split_origin(p, order) if not any(t == p.title for t, _ in (overrides or {})) else None
+    sink_asset = origin_asset = ""
     for s in order:
+        if osplit and s is osplit[0]:
+            origin_asset = f"{name}_{slug(s.instance)}"
+            import yaml
+            files[f"defs/{slug(p.title)}/{origin_asset}/defs.yaml"] = yaml.safe_dump(
+                {"type": f"dagster_community_components.{osplit[1]}", "attributes": {"asset_name": origin_asset, "group_name": "streamsets", **osplit[2]}}, sort_keys=False, width=140)
+            translated += 1
+            for t in osplit[3]:
+                caveats.append(f"{s.instance}: {t}")
+            lines.append(f"    rt.frame_origin(run, {s.instance!r}, sdc_origin, outputs={s.outputs!r}, drop=['_id', '_score'])")
+            continue
         if split and s is split[0]:
             sink_asset = f"{name}_{slug(s.instance)}"
             attrs = {"asset_name": sink_asset, "upstream_asset_key": name, "group_name": "streamsets", **split[2]}
@@ -837,8 +989,8 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
     body = "\n".join(lines) or "    pass"
     desc = f"Converted from StreamSets pipeline {p.title!r}: {translated} of {stage_count} stage(s) translated" + (f", {len(stubs)} loud stub(s)" if stubs else "")
     code = (head + f"""
-@dg.asset(name={name!r}, group_name="streamsets", kinds={{"python"}}, description={desc!r})
-def {name}(context: dg.AssetExecutionContext):
+@dg.asset(name={name!r}, group_name="streamsets", kinds={{"python"}}, description={desc!r}""" + (f", ins={{'sdc_origin': dg.AssetIn(key=dg.AssetKey({origin_asset!r}))}}" if origin_asset else "") + f""")
+def {name}(context: dg.AssetExecutionContext""" + (", sdc_origin" if origin_asset else "") + f"""):
     C = rt.constants(*C_{name})
     run = rt.Run(context, {p.title!r}, C, rt.load_offsets(context, dg.AssetKey({name!r})), pid={p.id!r})
 """ + body + """
@@ -864,9 +1016,11 @@ def {name}(context: dg.AssetExecutionContext):
                       + "not covered: " + "; ".join(cp["gaps"][:6]) + ("; ..." if len(cp["gaps"]) > 6 else ""))
     items.insert(next((i for i, x in enumerate(items) if x.kind == "stage" and x.artifact == name), len(items)),
                  Item("pipeline", p.title, name, status, "stubs" if stubs else ("caveats" if caveats else ""), notes + caveats + [caveats_cp],
-                      {"asset": name, "deps": []} if not sink_asset else {"asset": name, "deps": [], "assets": [{"asset": name, "deps": []}, {"asset": sink_asset, "deps": [name]}]}))
-    return code, name, {"sink_component": sink_asset, "component_plan": cp, "shape": shape, "translated": translated, "stages": stage_count, "stubs": [(s.instance, w) for s, w in stubs], "caveats": caveats,
-                        "coverage": coverage(stage_count, 1 if sink_asset else 0, len(stubs)),
+                      {"asset": name, "deps": [origin_asset] if origin_asset else [],
+                       **({"assets": [{"asset": name, "deps": [origin_asset] if origin_asset else []}] + ([{"asset": sink_asset, "deps": [name]}] if sink_asset else [])
+                           + ([{"asset": origin_asset, "deps": []}] if origin_asset else [])} if (sink_asset or origin_asset) else {})}))
+    return code, name, {"sink_component": sink_asset, "origin_component": origin_asset, "component_plan": cp, "shape": shape, "translated": translated, "stages": stage_count, "stubs": [(s.instance, w) for s, w in stubs], "caveats": caveats,
+                        "coverage": coverage(stage_count, (1 if sink_asset else 0) + (1 if origin_asset else 0), len(stubs)),
                         "streaming": streaming, "secrets": secrets, "constants": list(consts), "status": status}
 
 
@@ -967,6 +1121,8 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
         deps += ['"dagster-community-components>=0.10.206"', '"pandas"', '"requests"']
         if any("dataframe_to_kafka" in k or "DataframeToKafka" in v for k, v in result.files.items() for v in [v]):
             deps += ['"kafka-python"']
+    if any(m.get("origin_component") for m in pipes):
+        deps += ['"dagster-community-components>=0.10.206"', '"pandas"', '"elasticsearch"']
     if any(m.get("components") for m in pipes) or result.meta.get("engine_tier1"):
         deps += ['"dagster-community-components>=0.10.206"', '"polars"', '"pandas"', '"pyarrow"']
     if any(m["translated"] for m in pipes if not m.get("components")):
@@ -981,6 +1137,8 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
             deps += ['"dagster-community-components>=0.10.206"', '"elasticsearch"']
         if "rt.mongo_origin" in result.code:
             deps += ['"dagster-community-components>=0.10.206"', '"pymongo"']
+        if any(x in result.code for x in ("rt.sa_url", "rt.delta_url", "rt.snowflake_url")):
+            deps += ['"dagster-community-components>=0.10.206"']          # the registry's SQLUrlResource gives every SQL stage its engine
         if "rt.snowflake_url" in result.code:
             deps += ['"snowflake-sqlalchemy"']
         if "rt.geolocation" in result.code:
@@ -1038,4 +1196,8 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     if sinks:
         import json as _json
         (out_dir / "sink_components.json").write_text(_json.dumps(sinks), encoding="utf-8")
+    readers = {m["origin_component"]: m["asset"] for m in pipes if m.get("origin_component")}
+    if readers:
+        import json as _json
+        (out_dir / "origin_components.json").write_text(_json.dumps(readers), encoding="utf-8")
     (out_dir / "MIGRATION.md").write_text(render_report(build_manifest(result)), encoding="utf-8")
