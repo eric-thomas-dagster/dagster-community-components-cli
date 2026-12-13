@@ -10,6 +10,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any
 
 import dagster as dg
@@ -37,8 +38,38 @@ def _render(text: str, params: dict[str, Any]) -> str:
     return string.Template(text).safe_substitute({k: v for k, v in params.items()})
 
 
+def _run_metadata(context: dg.AssetExecutionContext, command: str, started: float, proc: Any = None, **extra: Any) -> dict[str, Any]:
+    """What every materialization records: the rendered command or SQL, how long it took, its exit code and the tail of its output."""
+    md: dict[str, Any] = {"command": dg.MetadataValue.md(f"```\\n{command[:4000]}\\n```"), "duration_seconds": round(time.monotonic() - started, 3)}
+    if context.has_partition_key:
+        md["partition_key"] = context.partition_key
+    if proc is not None:
+        md["exit_code"] = proc.returncode
+        if proc.stdout:
+            md["stdout_tail"] = dg.MetadataValue.text(proc.stdout[-2000:])
+    return {**md, **extra}
+
+
+def rmj_tolerated_failure_check(asset: str) -> dg.AssetChecksDefinition:
+    """A WARN asset check for a step RunMyJobs marks completed on error: the run carries on, and the check fails when the asset's latest
+    materialization recorded a failure (`failed` from the shell component or run_shell/run_python, `failed_steps` from a task chain)."""
+    key = dg.AssetKey.from_user_string(asset)
+
+    @dg.asset_check(asset=key, name="rmj_step_succeeded",
+                    description="RunMyJobs marked this step completed on error, so a failure does not stop the run: this check shows it (WARN)")
+    def _check(context: dg.AssetCheckExecutionContext) -> dg.AssetCheckResult:
+        ev = context.instance.get_latest_materialization_event(key)
+        md = (ev.asset_materialization.metadata if ev and ev.asset_materialization else None) or {}
+        val = lambda k: getattr(md.get(k), "value", md.get(k))
+        failed, steps = bool(val("failed")), list(val("failed_steps") or [])
+        return dg.AssetCheckResult(passed=not failed and not steps, severity=dg.AssetCheckSeverity.WARN,
+                                   metadata={"failed": failed, "failed_steps": dg.MetadataValue.json(steps),
+                                             "failure_reason": str(val("failure_reason") or "")})
+    return _check
+
+
 def run_shell(context: dg.AssetExecutionContext, command: str, params: dict[str, Any],
-              timeout: int | None = None, run_as: str = "", ok_codes: tuple[int, ...] = (), ignore_failure: bool = False) -> None:
+              timeout: int | None = None, run_as: str = "", ok_codes: tuple[int, ...] = (), ignore_failure: bool = False) -> dg.MaterializeResult:
     """Run an OS process definition. Parameters become $name substitutions and RMJ_PARAM_* env vars."""
     params = _with_partition(context, params)
     env = {**os.environ, **{f"RMJ_PARAM_{k.upper()}": str(v) for k, v in params.items()}}
@@ -46,20 +77,23 @@ def run_shell(context: dg.AssetExecutionContext, command: str, params: dict[str,
     if run_as:
         context.log.info(f"(RunMyJobs ran this as OS user {run_as!r}; Dagster runs it as the code-location user)")
     context.log.info(f"$ {rendered}")
+    started = time.monotonic()
     if _dry():
         context.log.info("DRY RUN: command not executed")
-        return
+        return dg.MaterializeResult(metadata=_run_metadata(context, rendered, started, dry_run=True))
     proc = subprocess.run(rendered, shell=True, capture_output=True, text=True, env=env, timeout=timeout)
     if proc.stdout:
         context.log.info(proc.stdout)
     if proc.returncode != 0 and proc.returncode not in ok_codes and ignore_failure:
         context.log.warning(f"command exited {proc.returncode}; ignored (RunMyJobs marks this step completed on error)\\n{proc.stderr[-2000:]}")
-        return
+        return dg.MaterializeResult(metadata=_run_metadata(context, rendered, started, proc, failed=True, failure_reason=f"command exited {proc.returncode}",
+                                                           stderr_tail=dg.MetadataValue.text(proc.stderr[-2000:])))
     if proc.returncode != 0 and proc.returncode not in ok_codes:
         raise dg.Failure(
             description=f"command exited {proc.returncode}",
             metadata={"stderr": proc.stderr[-4000:], "command": rendered},
         )
+    return dg.MaterializeResult(metadata=_run_metadata(context, rendered, started, proc))
 
 
 def run_python(context: dg.AssetExecutionContext, source: str, params: dict[str, Any],
@@ -72,9 +106,10 @@ def run_python(context: dg.AssetExecutionContext, source: str, params: dict[str,
     env = {**os.environ, **{f"RMJ_PARAM_{k.upper()}": str(v) for k, v in params.items()}}
     source = _render(source, params)
     compile(source, "<process>", "exec")                            # a syntax error fails here, in a dry run too
+    started = time.monotonic()
     if _dry():
         context.log.info("DRY RUN: script compiled, not executed")
-        return None
+        return dg.MaterializeResult(metadata=_run_metadata(context, "<python script>", started, dry_run=True))
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
         f.write(source)
         path = f.name
@@ -88,12 +123,17 @@ def run_python(context: dg.AssetExecutionContext, source: str, params: dict[str,
     if proc.stdout:
         context.log.info(proc.stdout)
     reported = [r for r in session.get_results() if isinstance(r, dg.MaterializeResult)]   # what the script reported through Pipes, if it opened it
+    extra: dict[str, Any] = {}
     if proc.returncode != 0 and ignore_failure:
         context.log.warning(f"script exited {proc.returncode}; ignored (RunMyJobs marks this step completed on error)\\n{proc.stderr[-2000:]}")
-        return reported[-1] if reported else None
-    if proc.returncode != 0:
+        extra = {"failed": True, "failure_reason": f"script exited {proc.returncode}", "stderr_tail": dg.MetadataValue.text(proc.stderr[-2000:])}
+    elif proc.returncode != 0:
         raise dg.Failure(description=f"script exited {proc.returncode}", metadata={"stderr": proc.stderr[-4000:]})
-    return reported[-1] if reported else None
+    md = _run_metadata(context, "<python script>", started, proc, **extra)
+    if reported:                                       # the script's own metadata wins over the run's
+        r = reported[-1]
+        return dg.MaterializeResult(asset_key=r.asset_key, metadata={**md, **(r.metadata or {})}, data_version=r.data_version, tags=r.tags)
+    return dg.MaterializeResult(metadata=md)
 
 
 class RmjSqlConnection(dg.ConfigurableResource):
@@ -102,13 +142,14 @@ class RmjSqlConnection(dg.ConfigurableResource):
     url: str = ""
 
 
-def run_sql(context: dg.AssetExecutionContext, sql: str, params: dict[str, Any], connection: "RmjSqlConnection | str") -> None:
+def run_sql(context: dg.AssetExecutionContext, sql: str, params: dict[str, Any], connection: "RmjSqlConnection | str") -> dg.MaterializeResult:
     """Run a SQL process definition against `connection`: an RmjSqlConnection resource, or the name of an env var holding a SQLAlchemy URL."""
     params = _with_partition(context, params)
+    started = time.monotonic()
     if _dry():
         context.log.info(_render(sql, params))
         context.log.info("DRY RUN: SQL not executed")
-        return
+        return dg.MaterializeResult(metadata=_run_metadata(context, _render(sql, params), started, dry_run=True))
     url = os.environ.get(connection) if isinstance(connection, str) else connection.url
     if not url:
         raise dg.Failure(description=f"set the SQLAlchemy URL for this SQL step ({connection if isinstance(connection, str) else 'the env var named in defs/rmj_connections.py'})")
@@ -117,7 +158,9 @@ def run_sql(context: dg.AssetExecutionContext, sql: str, params: dict[str, Any],
     rendered = _render(sql, params)
     context.log.info(rendered)
     with create_engine(url).begin() as conn:
-        conn.execute(text(rendered))
+        res = conn.execute(text(rendered))
+    rows = res.rowcount if res.rowcount is not None and res.rowcount >= 0 else None
+    return dg.MaterializeResult(metadata=_run_metadata(context, rendered, started, **({"rows_affected": rows} if rows is not None else {})))
 
 def rmj_config(params: dict[str, Any], config: Any) -> dict[str, Any]:
     """Defaults from the export, overridden by any non-empty run config value."""

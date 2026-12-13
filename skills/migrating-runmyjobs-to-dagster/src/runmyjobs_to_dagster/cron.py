@@ -46,6 +46,49 @@ def calendar_condition(el: dict[str, Any]) -> str | None:
     return _CALENDAR_DAYS[day][1] if day in _CALENDAR_DAYS else None
 
 
+def max_gap_minutes(crons: list[tuple[str, str | None]], holidays: bool = False) -> int | None:
+    """The longest time between two ticks of these crons together (two years from 2025-01-01, minutes), or None when a cron is not the plain
+    numeric 5-field form the converter writes. A cron with a monthly calendar condition fires once a month (last day / first or last business day);
+    a schedule with holidays may skip a day more (+1 day)."""
+    import datetime as dt
+
+    def nums(s: str, lo: int, hi: int) -> set[int]:
+        out: set[int] = set()
+        for part in s.split(","):
+            step = 1
+            if "/" in part:
+                part, st = part.split("/")
+                step = int(st)
+            a, b = (lo, hi) if part in ("*", "?") else tuple(map(int, part.split("-"))) if "-" in part else (int(part), int(part))
+            out.update(range(a, b + 1, step))
+        return out
+
+    times: list[dt.datetime] = []
+    start = dt.date(2025, 1, 1)
+    for cron, cond in crons:
+        f = cron.split()
+        if len(f) != 5:
+            return None
+        try:
+            mi, hr, dom, mon = nums(f[0], 0, 59), nums(f[1], 0, 23), nums(f[2], 1, 31), nums(f[3], 1, 12)
+            dow = {d % 7 for d in nums(f[4], 0, 7)}
+        except ValueError:
+            return None
+        both = f[2] not in ("*", "?") and f[4] not in ("*", "?")
+        days = [d for d in (start + dt.timedelta(i) for i in range(731)) if d.month in mon
+                and ((d.day in dom or d.isoweekday() % 7 in dow) if both else (d.day in dom and d.isoweekday() % 7 in dow))]
+        if cond and "month" in cond:
+            by: dict[tuple[int, int], list] = {}
+            for d in days:
+                by.setdefault((d.year, d.month), []).append(d)
+            days = [v[0] if cond.startswith("first") else v[-1] for v in by.values()]
+        times += [dt.datetime(d.year, d.month, d.day, h, m) for d in days for h in hr for m in mi]
+    if len(times) < 2:
+        return None
+    times.sort()
+    return int(max(b - a for a, b in zip(times, times[1:])).total_seconds() // 60) + (1440 if holidays else 0)
+
+
 def element_to_cron(el: dict[str, Any], holidays: bool = False) -> tuple[str | None, list[str]]:
     """`holidays`: the schedule skips holidays (cron_schedule `holidays` / `holiday_calendar`), so business-day candidates are widened."""
     kind = el.get("kind", "")
