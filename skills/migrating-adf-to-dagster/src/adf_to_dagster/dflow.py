@@ -18,6 +18,10 @@ import re
 from typing import Any, Callable
 
 
+class AssertFailed(Exception):
+    """An Assert (or a Cast with its type check) found a failing row. With the sink's default error-row handling (stop on first error) the data flow fails."""
+
+
 class Unsupported(Exception):
     """Something in a data flow this translator does not handle: the whole flow becomes a loud stub."""
 
@@ -825,7 +829,8 @@ def _first_paren(body: str) -> int:
     raise Unsupported(f"no transformation call in {body[:40]!r}")
 
 
-SUPPORTED = {"source", "sink", "select", "filter", "derive", "sort", "aggregate", "join", "union", "exists", "lookup", "split", "keygenerate", "alterrow", "rank", "window", "pivot", "unpivot", "folddown"}
+SUPPORTED = {"source", "sink", "select", "filter", "derive", "sort", "aggregate", "join", "union", "exists", "lookup", "split", "keygenerate", "alterrow", "rank", "window", "pivot", "unpivot", "folddown",
+             "cast", "parse", "stringify", "assert"}
 JOIN_TYPES = {"inner": "inner", "outer": "outer", "full": "outer", "left_outer": "left_outer", "left": "left_outer", "right_outer": "right_outer",
               "right": "right_outer", "cross": "cross"}
 
@@ -1104,7 +1109,108 @@ def plan_node(n: Node) -> dict:
                 raise Unsupported(f"alterRow {n.name}: cannot read {p[:30]!r}")
             pols.append((m.group(1).lower(), compile_expr(m.group(2).strip() or "true()")))
         return {"policies": pols}
+    if k == "cast":
+        cols = []
+        for p in n.pos:
+            if not (p.startswith("output(") and p.endswith(")")):
+                raise Unsupported(f"cast {n.name}: cannot read {p[:30]!r}")
+            for item in _split_top(p[7:-1]):
+                m = re.match(r"^(\{[^}]*\}|\w+)\s+as\s+(\w+(?:\(\d+,\s*\d+\))?)\s*(?:'([^']*)')?$", item.strip(), re.S)
+                if not m:
+                    raise Unsupported(f"cast {n.name}: the column {item.strip()[:40]!r} is not a plain `<column> as <type>` (complex types are not cast by Cast)")
+                if m.group(3):
+                    raise Unsupported(f"cast {n.name}: the format {m.group(3)!r} on {m.group(1)} is not translated")
+                typ = m.group(2).lower()
+                if typ not in _CASTS and not re.fullmatch(r"decimal\(\d+,\s*\d+\)", typ):
+                    raise Unsupported(f"cast {n.name}: the type {typ!r} is not translated")
+                cols.append((m.group(1).strip("{}"), typ))
+        extra = sorted(set(n.opts) - {"errors"})
+        if not cols or extra:
+            raise Unsupported(f"cast {n.name}: " + (f"the options {extra} are not translated" if extra else "no output(...) list"))
+        return {"cols": cols, "check": _bool_opt(n, "errors")}
+    if k in ("parse", "stringify"):
+        fmt = n.opts.get("format", "'json'").strip("'").lower()
+        if fmt != "json":
+            raise Unsupported(f"{k} {n.name}: format {fmt!r} is not translated (JSON is)")
+        form = n.opts.get("documentForm", "'singleDocument'").strip("'")
+        extra = sorted(set(n.opts) - {"format", "documentForm"})
+        if extra or form not in ("singleDocument", "documentPerLine", "arrayOfDocuments"):
+            raise Unsupported(f"{k} {n.name}: " + (f"the options {extra} are not translated" if extra else f"documentForm {form!r} is not known"))
+        outs = []
+        for a in n.pos:
+            m = re.match(r"^(\{[^}]*\}|\w+)\s*=\s*([\w.{}@ ]+?)\s*\?\s*(.+)$", a.strip(), re.S)
+            if not m:
+                raise Unsupported(f"{k} {n.name}: cannot read {a.strip()[:40]!r} (expected `<column> = <source> ? <type>`)")
+            typ = _schema_type(m.group(3).strip(), f"{k} {n.name}")
+            if k == "stringify" and typ != "string":
+                raise Unsupported(f"stringify {n.name}: the target type must be string")
+            outs.append((m.group(1).strip("{}"), m.group(2).strip().strip("{}"), typ))
+        if not outs:
+            raise Unsupported(f"{k} {n.name}: no column expression")
+        return {"outs": outs, "form": form}
+    if k == "assert":
+        checks = []
+        for p in n.pos:
+            m = re.match(r"^(expectTrue|expectUnique|expectExists)\((.*)\)$", p.strip(), re.S)
+            if not m:
+                raise Unsupported(f"assert {n.name}: cannot read {p.strip()[:40]!r}")
+            args = _split_top(m.group(2))
+            if len(args) < 3:
+                raise Unsupported(f"assert {n.name}: {m.group(1)} needs an expression, the ignore-NULLs flag and an assert id")
+            kind, flag = m.group(1), args[1].strip().lower()
+            if flag not in ("true", "false", "true()", "false()"):
+                raise Unsupported(f"assert {n.name}: the ignore-NULLs flag {args[1].strip()!r} is not a literal")
+            filt = args[3].strip() if len(args) > 3 else "null"
+            if kind == "expectExists" and len(n.inputs) != 2:
+                raise Unsupported(f"assert {n.name}: expectExists needs a second input stream")
+            checks.append({"kind": kind, "f": compile_expr(args[0]), "ignore_nulls": flag.startswith("true"), "id": args[2].strip().strip("'"),
+                           "filter": None if filt.lower() in ("null", "") else compile_expr(filt),
+                           "desc": compile_expr(args[4]) if len(args) > 4 and args[4].strip().lower() != "null" else None})
+        if not checks or n.opts:
+            raise Unsupported(f"assert {n.name}: " + (f"the options {sorted(n.opts)} are not translated" if n.opts else "no expectations"))
+        if len(n.inputs) == 2 and not any(c["kind"] == "expectExists" for c in checks):
+            raise Unsupported(f"assert {n.name}: a second input stream without expectExists")
+        return {"checks": checks}
     raise Unsupported(f"transformation {k!r} is not translated")
+
+
+_PRIM = {"string", "integer", "long", "short", "double", "float", "boolean", "date", "timestamp"}
+
+
+def _schema_type(t: str, where: str):
+    """A data flow type: a primitive name, `<type>[]`, or `(name as type, ...)` (a struct). Returns 'string', ('array', t) or ('struct', [(name, t)])."""
+    t = t.strip()
+    if t.endswith("[]"):
+        return ("array", _schema_type(t[:-2], where))
+    if t.startswith("(") and t.endswith(")") and _balanced(t, 0, "(", ")") == len(t):
+        fields = []
+        for item in _split_top(t[1:-1]):
+            m = re.match(r"^(\{[^}]*\}|[\w@]+)\s+as\s+(.+)$", item.strip(), re.S)
+            if not m:
+                raise Unsupported(f"{where}: cannot read the field {item.strip()[:40]!r}")
+            fields.append((m.group(1).strip("{}"), _schema_type(m.group(2), where)))
+        return ("struct", fields)
+    m = re.fullmatch(r"decimal\(\d+,\s*\d+\)", t.lower())
+    if t.lower() in _PRIM or m:
+        return t.lower()
+    raise Unsupported(f"{where}: the type {t!r} is not translated")
+
+
+def _shape(v, typ):
+    """A parsed JSON value given the declared schema: struct fields not declared are dropped and missing ones are null; primitives convert as Cast does."""
+    if v is None:
+        return None
+    if isinstance(typ, tuple) and typ[0] == "array":
+        return [_shape(x, typ[1]) for x in v] if isinstance(v, list) else None
+    if isinstance(typ, tuple):
+        if not isinstance(v, dict):
+            return None
+        return {name: _shape(v.get(name), t) for name, t in typ[1]}
+    if typ == "string":
+        return v if isinstance(v, str) else _json.dumps(v, separators=(",", ":"), ensure_ascii=False) if isinstance(v, (dict, list)) else (str(v).lower() if isinstance(v, bool) else str(v))
+    if isinstance(v, (dict, list)):
+        return None
+    return cast_value(v if not isinstance(v, bool) else str(v).lower(), typ)
 
 
 def source_schema(n: Node) -> list[tuple[str, str]]:
@@ -1279,6 +1385,59 @@ def _apply(n: Node, plan: dict, ins: list[list[dict]], P: dict) -> list[dict]:
                 rank, dense, prev = pos, dense + 1, kk
             ranks[id(r)] = dense if plan["dense"] else rank
         return [{**r, plan["col"]: ranks[id(r)]} for r in rows]
+    if k == "cast":
+        out = []
+        for i, r in enumerate(rows):
+            new = dict(r)
+            for col, typ in plan["cols"]:
+                v = D.col(r, col)
+                if typ == "string":
+                    c = None if v is None else (str(v).lower() if isinstance(v, bool) else str(v))
+                else:
+                    c = None if v is None else cast_value(v, typ)
+                if c is None and v is not None and v != "" and plan["check"]:
+                    raise AssertFailed(f"cast {n.name}: row {i + 1}: {col} = {v!r} is not a valid {typ} (assert type check)")
+                new[col] = c
+            out.append(new)
+        return out
+    if k == "parse":
+        out = []
+        for r in rows:
+            new = dict(r)
+            for col, src, typ in plan["outs"]:
+                raw = _path(r, src)
+                if raw is None:
+                    new[col] = None
+                    continue
+                try:
+                    if plan["form"] == "documentPerLine":
+                        docs = [_json.loads(x) for x in str(raw).splitlines() if x.strip()]
+                        val = docs[0] if len(docs) == 1 else docs
+                    else:
+                        val = _json.loads(raw)
+                except ValueError:
+                    new[col] = None                                     # text that is not JSON parses to null
+                    continue
+                if plan["form"] == "arrayOfDocuments" and isinstance(val, list) and not (isinstance(typ, tuple) and typ[0] == "array"):
+                    new[col] = [_shape(x, typ) for x in val]
+                elif isinstance(val, list) and not (isinstance(typ, tuple) and typ[0] == "array"):
+                    new[col] = [_shape(x, typ) for x in val]
+                else:
+                    new[col] = _shape(val, typ)
+            out.append(new)
+        return out
+    if k == "stringify":
+        out = []
+        for r in rows:
+            new = dict(r)
+            for col, src, _ in plan["outs"]:
+                v = _path(r, src)
+                new[col] = None if v is None else _json.dumps(v, separators=(",", ":"), ensure_ascii=False, default=str)   # Spark's to_json: compact
+            out.append(new)
+        return out
+    if k == "assert":
+        _assert(n, plan, ins, P)
+        return [dict(r) for r in rows]
     if k == "keygenerate":
         return [{**r, plan["col"]: plan["start"] + i} for i, r in enumerate(rows)]
     if k == "alterrow":
@@ -1288,6 +1447,34 @@ def _apply(n: Node, plan: dict, ins: list[list[dict]], P: dict) -> list[dict]:
             out.append({**r, "__alterRow__": policy})
         return out
     raise Unsupported(f"transformation {k!r} is not translated")
+
+
+def _assert(n: Node, plan: dict, ins: list[list[dict]], P: dict) -> None:
+    """Evaluate every expectation on the first stream's rows (those its filter keeps). A failing row fails the data flow, as the sink's default error-row handling
+    (stop on first error) does; reading assert errors downstream (isError / hasError) is not translated, so such flows never get here."""
+    rows = ins[0]
+    pair_test = _pairs(n, ins)[1] if len(ins) == 2 else None
+    for c in plan["checks"]:
+        seen: dict = {}
+        for i, r in enumerate(rows):
+            if c["filter"] is not None and c["filter"](r, P) is not True:
+                continue
+            if c["kind"] == "expectTrue":
+                v = c["f"](r, P)
+                ok = v is True or (v is None and c["ignore_nulls"])
+            elif c["kind"] == "expectUnique":
+                v = c["f"](r, P)
+                key = _json.dumps(v, sort_keys=True, default=str)
+                ok = (v is None and c["ignore_nulls"]) or key not in seen
+                seen[key] = True
+            else:
+                ok = any(pair_test(c["f"], r, b, P) for b in ins[1])
+            if not ok:
+                try:
+                    msg = c["desc"](r, P) if c["desc"] is not None else ""
+                except Exception:                                   # noqa: BLE001 - the message is for the error only
+                    msg = ""
+                raise AssertFailed(f"assert {n.name}: {c['id']} failed on row {i + 1}" + (f": {msg}" if msg else ""))
 
 
 def _split(plan: dict, rows: list[dict], P: dict, n_out: int) -> list[list[dict]]:

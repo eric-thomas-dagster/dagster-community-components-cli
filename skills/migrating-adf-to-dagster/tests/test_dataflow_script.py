@@ -485,3 +485,102 @@ u derive(PAIS = substring(Pais, locate(' ', Pais) + 1, locate(' KG', Pais) - loc
 d select(mapColumn(Empresas, Pais = d@PAIS, {Precio(Kg)})) ~> sel
 sel sink() ~> o""", s=[{"Empresas": "Acme", "Ventas EE.UU. KG": "5", "Ventas China KG": None}])["o"]
     assert out == [{"Empresas": "Acme", "Pais": "EE.UU.", "Precio(Kg)": 5}]            # derive made PAIS beside Pais, as the real flow's qualified select implies
+
+
+# ---- Cast, Parse, Stringify, Assert (Microsoft's pages: data-flow-cast, -parse, -stringify, -assert) ----------------------------------------------------
+
+_SRC = "source(output(AddressID as string, City as string), allowSchemaDrift: true) ~> source1\n"
+
+
+def test_cast_converts_and_a_value_that_does_not_convert_is_null():
+    out = run(_SRC + """source1
+    cast(output(
+		AddressID as integer,
+		City as string
+	)) ~> Cast1
+Cast1 sink() ~> out""", source1=[{"AddressID": "12", "City": "Paris"}, {"AddressID": "x1", "City": None}])
+    assert out["out"] == [{"AddressID": 12, "City": "Paris"}, {"AddressID": None, "City": None}]
+
+
+def test_cast_with_errors_true_fails_the_flow_on_a_value_that_does_not_convert():
+    script = _SRC + "source1 cast(output(AddressID as integer), errors: true) ~> Cast1\nCast1 sink() ~> out"
+    assert run(script, source1=[{"AddressID": "7", "City": "a"}])["out"] == [{"AddressID": 7, "City": "a"}]
+    with pytest.raises(df.AssertFailed, match="AddressID = 'x1' is not a valid integer"):
+        run(script, source1=[{"AddressID": "x1", "City": "a"}])
+
+
+def test_cast_of_a_complex_type_or_with_a_format_is_not_translated():
+    for body in ("cast(output(a as (b as string)))", "cast(output(d as date 'yyyy-MM-dd'))"):
+        with pytest.raises(df.Unsupported):
+            run(_SRC + f"source1 {body} ~> C\nC sink() ~> out", source1=[])
+
+
+def test_parse_json_keeps_the_declared_fields_with_their_types():
+    out = run("source(output(jsonString as string)) ~> s\n"
+              """s parse(json = jsonString ? (trade as boolean,
+                                customers as string[]),
+                format: 'json',
+                documentForm: 'singleDocument') ~> ParseJson
+ParseJson sink() ~> out""",
+              s=[{"jsonString": '{"trade": true, "customers": ["a", "b"], "extra": 1}'}, {"jsonString": "not json"}, {"jsonString": None},
+                 {"jsonString": '{"customers": [1]}'}])
+    assert [r["json"] for r in out["out"]] == [{"trade": True, "customers": ["a", "b"]}, None, None, {"trade": None, "customers": ["1"]}]
+
+
+def test_parse_nested_struct_and_array_of_documents():
+    out = run("source(output(t as string)) ~> s\n"
+              "s parse(car = t ? (car as (model as string, year as integer), color as string), format: 'json', documentForm: 'arrayOfDocuments') ~> P\nP sink() ~> out",
+              s=[{"t": '[{"car": {"model": "A", "year": "2001"}, "color": "red"}, {"color": "blue"}]'}])
+    assert out["out"][0]["car"] == [{"car": {"model": "A", "year": 2001}, "color": "red"}, {"car": None, "color": "blue"}]
+
+
+def test_parse_delimited_and_xml_are_not_translated():
+    for fmt in ("delimited", "XML"):
+        with pytest.raises(df.Unsupported, match="not translated"):
+            run("source(output(t as string)) ~> s\n" f"s parse(c = t ? (a as string), format: '{fmt}') ~> P\nP sink() ~> out", s=[])
+
+
+def test_stringify_writes_compact_json():
+    out = run("source(output(body as string)) ~> s\n"
+              """s stringify(mydata = body.properties.periods ? string,
+	format: 'json') ~> Stringify1
+Stringify1 sink() ~> out""", s=[{"body": {"properties": {"periods": [{"name": "Tonight", "t": 5}]}}}, {"body": None}])
+    assert [r["mydata"] for r in out["out"]] == ['[{"name":"Tonight","t":5}]', None]
+
+
+_ASSERT_SRC = ("source(output(AddressID as integer, StateProvince as string, CountryRegion as string)) ~> source1\n"
+               "source(output(CustomerID as integer, AddressID as integer)) ~> source2\n")
+
+
+def test_assert_passes_rows_through_when_every_expectation_holds():
+    script = _ASSERT_SRC + """source1, source2 assert(expectTrue(CountryRegion == 'United States', false, 'nonUS', null, 'only valid for U.S. addresses'),
+	expectExists(source1@AddressID == source2@AddressID, false, 'assertExist', StateProvince == 'Washington', toString(source1@AddressID) + ' already exists in Washington'),
+	expectUnique(source1@AddressID, false, 'uniqueness', null, toString(source1@AddressID) + ' is not unique')) ~> Assert1
+Assert1 sink() ~> out"""
+    s1 = [{"AddressID": 1, "StateProvince": "Washington", "CountryRegion": "United States"},
+          {"AddressID": 2, "StateProvince": "Oregon", "CountryRegion": "United States"}]
+    s2 = [{"CustomerID": 9, "AddressID": 1}]
+    assert run(script, source1=s1, source2=s2)["out"] == s1                      # address 2 is not in Washington, so expectExists does not test it
+    with pytest.raises(df.AssertFailed, match="assertExist failed on row 1: 1 already exists in Washington"):
+        run(script, source1=s1, source2=[{"CustomerID": 9, "AddressID": 5}])
+    with pytest.raises(df.AssertFailed, match="uniqueness failed on row 2"):
+        run(script, source1=[s1[1], s1[1]], source2=s2)
+    with pytest.raises(df.AssertFailed, match="nonUS failed on row 1: only valid for U.S. addresses"):
+        run(script, source1=[{**s1[1], "CountryRegion": "Canada"}], source2=s2)
+
+
+def test_assert_ignore_nulls_flag():
+    base = "source(output(a as integer)) ~> s\ns assert(expectTrue(a > 0, {flag}, 'pos')) ~> A\nA sink() ~> out"
+    assert run(base.format(flag="true"), s=[{"a": None}, {"a": 1}])["out"] == [{"a": None}, {"a": 1}]
+    with pytest.raises(df.AssertFailed, match="pos failed on row 1"):
+        run(base.format(flag="false"), s=[{"a": None}])
+
+
+def test_reading_assert_errors_downstream_is_not_translated():
+    with pytest.raises(df.Unsupported):
+        run("source(output(a as integer)) ~> s\ns assert(expectTrue(a > 0, false, 'pos')) ~> A\nA filter(!isError()) ~> F\nF sink() ~> out", s=[])
+
+
+def test_new_branch_reads_one_stream_twice():
+    out = run("source(output(a as integer)) ~> s\ns filter(a > 1) ~> big\ns filter(a <= 1) ~> small\nbig sink() ~> o1\nsmall sink() ~> o2", s=[{"a": 1}, {"a": 2}])
+    assert out == {"o1": [{"a": 2}], "o2": [{"a": 1}]}
