@@ -40,22 +40,24 @@ uv run runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-pro
 |---|---|
 | Process definition (OS) | `ShellCommandAssetComponent` (or an asset running the command) |
 | Process definition (SQL) | `SqlAssetComponent` with `connection_string_env_var` (or an asset running the SQL via SQLAlchemy) |
-| SAP_AbapRun, SAP_BW_ProcessChain | `SapJobTriggerAssetComponent` (components output; python output keeps a loud stub) |
+| SAP_AbapRun, SAP_BW_ProcessChain | `SapJobTriggerAssetComponent` with the ABAP variant (both outputs; python output writes it under `defs/components/`) |
 | System_Mail_Send | `EmailSendAssetComponent` (a caller-supplied recipient or subject: `to_env_var` / `subject_env_var` or run config); a generated SMTP step for python output or a run-time body |
 | Process definition (RedwoodScript) | Loud stub asset (fails with `RMJ-CAVEAT`), source preserved; flagged for review |
 | Chain, steps and calls | Assets with `deps` between steps (calls in a step are parallel) and one job per chain |
 | Time window / calendar (hand-written in the model) | `run_window` plus `run_window_exclude_dates` on the component (skip, not fail); `month_end`, `month_start`, `first_business_day`, `last_business_day`, `weekend` as named rules (0.10.210) |
 | Object types the extractor does not read (TimeWindow, AlertSource, Library, ...) | a pending `unparsed_object` unit in the manifest (never dropped silently) |
-| Submit frame | `CronScheduleComponent` per element, with time zone and `end_date` (python output: `ScheduleDefinition`, end date listed as a caveat) |
+| Submit frame | `CronScheduleComponent` per element, with time zone, `end_date` and, for a last day or first/last business day of the month, `calendar_condition` (python output: `ScheduleDefinition`, or the component on the generated job when there is an end date or a calendar condition) |
 | Queue | Pool on each asset |
 | Chain parameter with no value in the export | python output: run config field on the asset (blank keeps the default); components output: noted only |
 | Maximum Starts and restart handlers | `RetryPolicy` |
 | Nested chain call | Loud stub in its place (order kept) |
-| Preconditions, other status handlers | Flagged in `MIGRATION.md` as caveats |
+| Precondition on a built-in weekly window (`System_Week_*`) | `run_window` on the call (both outputs) |
+| Other preconditions (month windows, custom windows, expressions), other status handlers | Flagged in `MIGRATION.md` as caveats |
+| Process definition (Perl, CSH, PowerShell, SQLPLUS, JDBC) | shell component running the interpreter / `sqlplus -s`; `SqlAssetComponent` for JDBC; CMD is a loud stub |
 
 `MIGRATION.md` ends with a **Needs your input** checklist per chain: the things an export cannot hold (business keys for partitions, owners, who raises an event, time-window hours, connection details, what the caller passes for a parameter), derived from what the chain contains.
 
-Output is a normal Dagster project: `src/<pkg>/defs/runmyjobs.py`, `MIGRATION.md` and `migration_manifest.json`.
+Output is a normal Dagster project: `src/<pkg>/defs/runmyjobs.py` (python output, plus registry components under `defs/components/` for SAP jobs, run windows, file events and end-dated or calendar schedules) or `defs/<group>/defs.yaml` (components output), `MIGRATION.md` and `migration_manifest.json`.
 
 The workflow for an agent is in `SKILL.md`: `inventory` → `convert` → `validate --advance` → resolve flagged units → `status summary` (must pass) → `report`.
 

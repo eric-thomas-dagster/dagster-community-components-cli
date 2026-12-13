@@ -7,7 +7,7 @@ import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .cron import element_to_cron
+from .cron import calendar_condition, element_to_cron
 from .integrations import detect, mirrored_asset_key
 from .model import Call, Chain, Model, Param, ProcessDef, Step
 from .questions import chain_questions, render_questions
@@ -21,7 +21,9 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "needs review", "unmapped"
 # dbt_cloud_trigger_job (with a working dbt_cloud_resource) and run-config `body`/`html_body` on email_send_asset (read from the installed classes
 # and run: tests/test_convert.py, "registry 0.10.207 adoption"); 0.10.210 adds the named recurring rules of `run_window_exclude_dates` (last_business_day,
 # first_business_day, month_end, month_start, weekend), which the loader now passes through.
-VERIFIED_REGISTRY = "0.10.210"
+# 0.10.226: the SAP `variant_name`, cron_schedule's `calendar_condition` and `existing_job_name`, and registry components inside python output (run in
+# generated projects: tests/test_registry_components.py). All three fields are older than MIN_REGISTRY.
+VERIFIED_REGISTRY = "0.10.226"
 MIN_REGISTRY = "0.10.217"
 
 # Every generated registry component takes its dry-run switch from the environment when the definitions load: gate 4 sets RMJ_DRY_RUN=1,
@@ -114,6 +116,86 @@ def _wrap_ignore(command: str) -> str:
     return f'( {command}\n) || echo "RMJ: command failed (exit $?); RunMyJobs marks this step completed on error, so the chain continues"'
 
 
+_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+# RunMyJobs built-in time windows whose open days the registry `run_window` (`HH:MM-HH:MM tz days`) expresses exactly: a whole day on fixed weekdays.
+# Read from the window's built-in name (System_Week_Friday and System_Week_WorkDays are in the fixtures); the built-in TimeWindow objects are never
+# in an export, so their definitions are not read. Work days = Monday to Friday.
+_WEEK_WINDOWS = {**{f"System_Week_{d}": (d[:3].lower(),) for d in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")},
+                 "System_Week_WorkDays": _DAYS[:5]}
+# Built-in windows open on one day of the month: run_window can only exclude days (run_window_exclude_dates), it has no "only on" rule, so these
+# stay loud caveats (registry gap: component-wishlist-open.md).
+_ONLY_ON_WINDOWS = {"System_Month_End": "the last day of the month", "System_Month_LastWorkDay": "the last working day of the month"}
+# tzdata 2024b made these legacy names links to a city zone with the same rules; the registry resolves the zone with zoneinfo and falls back to UTC
+# when it cannot, so a city name (present in every tzdata) is the safe spelling.
+_TZ_LINKS = {"CET": "Europe/Brussels", "MET": "Europe/Brussels", "EET": "Europe/Athens", "WET": "Europe/Lisbon"}
+
+
+def _known_zone(zone: str) -> bool:
+    """False only when this machine has a time zone database and the zone is not in it (the registry would fall back to UTC without a word)."""
+    import zoneinfo
+    try:
+        zoneinfo.ZoneInfo(zone)
+        return True
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return not zoneinfo.available_timezones()
+
+
+def _precondition_window(pre: dict | None, what: str) -> tuple[str | None, str]:
+    """(run_window, note) for a precondition. run_window is the registry `run_window` that enforces it exactly, "" when there is no precondition,
+    None when it cannot be enforced (the note then says why and contains 'not enforced')."""
+    if not pre:
+        return "", ""
+    tw, status, tz, expr = pre.get("time_window", ""), str(pre.get("status") or "IsOpen"), pre.get("time_zone", ""), pre.get("expression", "")
+    said = (f"{what} runs only if time window {tw} is {status.replace('Is', '').lower()}" + (f" ({tz})" if tz else "")) if tw else f"{what} has a precondition"
+    if expr:
+        return None, ((said + " and" if tw else f"{what} runs only if") + f" expression {expr!r} holds: not enforced (an expression precondition has no registry equivalent; "
+                      "a constant false means the call never runs in RunMyJobs: disable or remove it here)")
+    if tw in _ONLY_ON_WINDOWS:
+        return None, (said + f": not enforced (registry gap: run_window has no 'only on' rule and run_window_exclude_dates can only exclude days), so it runs "
+                      f"on every day its chain runs instead of only on {_ONLY_ON_WINDOWS[tw]}; gate it before cutover (component-wishlist-open.md)")
+    if tw not in _WEEK_WINDOWS:
+        return None, said + ": not enforced (a custom time window: its hours and days are not in the converted objects; write them into run_window by hand)"
+    zone = _TZ_LINKS.get(tz.upper(), tz) if tz else ""
+    if not zone or not (zone == "UTC" or (re.fullmatch(r"[A-Za-z_]+/[A-Za-z_]+", zone) and _known_zone(zone))):
+        return None, said + f": not enforced (time zone {tz or '(none)'!r} is not an IANA name the run_window can use)"
+    days = _WEEK_WINDOWS[tw]
+    if status == "IsClosed":
+        days = tuple(d for d in _DAYS if d not in days)
+    elif status != "IsOpen":
+        return None, said + f": not enforced (time window status {status!r} is not IsOpen or IsClosed)"
+    window = f"00:00-24:00 {zone} {','.join(days)}"
+    return window, (said + f": enforced as run_window {window!r} (on other days the asset skips instead of running; RunMyJobs marks the call Skipped)"
+                    + (f"; {tz} is written as {zone} (the same rules)" if zone != tz else ""))
+
+
+def _call_window(step: Step, call: Call, own: str) -> tuple[str | None, list[str]]:
+    """The run_window for a call from its step's and its own preconditions, combined with the process's own window `own`. None when any of them
+    cannot be enforced (the notes say which)."""
+    notes: list[str] = []
+    windows: list[str] = []
+    ok = True
+    for pre, what in ((step.precondition, f"step {step.name!r}"), (call.precondition, "the call")):
+        w, note = _precondition_window(pre, what)
+        if note:
+            notes.append(note)
+        if w is None:
+            ok = False
+        elif w:
+            windows.append(w)
+    if not ok:
+        return None, notes
+    if own:
+        windows.append(own)
+    if len(set(windows)) > 1:
+        zones = {w.split()[1] for w in windows}
+        if all(w.startswith("00:00-24:00 ") and len(w.split()) == 3 for w in windows) and len(zones) == 1:
+            days = [d for d in _DAYS if all(d in w.split()[2].split(",") for w in windows)]
+            if days:
+                return f"00:00-24:00 {zones.pop()} {','.join(days)}", notes + ["the windows are combined: open only on the days all of them are open"]
+        return None, notes + [f"windows {sorted(set(windows))} all apply in RunMyJobs; one run_window cannot hold them: not enforced"]
+    return (windows[0] if windows else ""), notes
+
+
 @dataclass
 class Plan:
     """What one call (or standalone process) becomes, independent of the output form."""
@@ -132,7 +214,8 @@ class Plan:
     meta: dict = field(default_factory=dict)
     status: str = CONVERTED
     stub_reason: str = ""
-    stub_source: str = ""           # RedwoodScript source kept with the stub
+    stub_source: str = ""           # source kept with the stub (RedwoodScript, a CMD script)
+    stub_lang: str = "RedwoodScript"
     source: str = ""
     integ: dict = field(default_factory=dict)   # recognised integration details (dbt Cloud job id, HVR channel)
     exit_codes: list = field(default_factory=list)   # extra exit codes counted as success
@@ -150,6 +233,9 @@ _UNPARSED_HINTS = {      # candidates only: what each object type would have to 
     "Resource": "a resource lock: candidates are a Dagster pool (limit) per resource",
     "Calendar": "a calendar: see TimeWindow",
 }
+
+# Call parameters of the SAP built-ins that reach SapJobTriggerAssetComponent (CLIENT belongs in the SAP connection, see the SAP note).
+_SAP_PASSED = {"background_job": {"JOBNAME", "ABAP_PROGRAM_NAME", "ABAP_VARIANT_NAME"}, "process_chain": {"NAME", "CLIENT"}}
 
 _UNMAPPED_REASONS = {
     "sap": "SAP connector job (a RunMyJobs SAP built-in): it needs an SAP integration, in Dagster or through the RunMyJobs connector",
@@ -185,6 +271,34 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
             plan.conn_env = "RMJ_CONN_" + (slug(proc.connection or proc.queue or "default")).upper()
             notes.append(f"SQL step: set env var {plan.conn_env} to a SQLAlchemy URL for the target database "
                          f"(components output: define a resource named {slug(proc.connection or proc.queue or 'default')!r})")
+    elif kind in _INTERPRETERS:
+        plan.kind, plan.status = "os", REVIEW
+        plan.command = _script_command(kind, proc.command, params, asset)
+        tool = _INTERPRETERS[kind][2]
+        notes.append(f"{kind} definition: run through the shell component (always /bin/bash: the registry shell component has no interpreter field) as "
+                     f"`{tool}` on a temporary copy of the script, so the code location needs bash and {tool}; each parameter is set as a {kind} variable of "
+                     "the same name from RMJ_PARAM_<NAME> (check how the source reads its parameters)"
+                     + ("; Windows-only cmdlets and paths fail on a Linux code location" if kind == "powershell" else ""))
+    elif kind == "sqlplus":
+        plan.kind, plan.status = "os", REVIEW
+        env = "RMJ_SQLPLUS_" + slug(proc.connection or proc.queue or "default").upper()
+        plan.command = _sqlplus_command(proc.command, env)
+        notes.append(f"SQLPLUS definition: piped to `sqlplus -s -L /nolog` after a CONNECT read from env var {env} (user/password@service; never on the command line); "
+                     "WHENEVER SQLERROR/OSERROR EXIT FAILURE is added so a SQL error fails the step (remove it if the source relied on carrying on); "
+                     "parameters are exported as RMJ_PARAM_<NAME> only (add DEFINE lines if the script uses &NAME substitution); needs sqlplus on the code location")
+    elif kind == "jdbc":
+        plan.kind, plan.status, plan.command = "sql", REVIEW, proc.command
+        plan.conn_env = "RMJ_CONN_" + (slug(proc.connection or proc.queue or "default")).upper()
+        notes.append(f"JDBC definition: the statements run as a SQL asset; set env var {plan.conn_env} to a SQLAlchemy URL for the database the JDBC URL points to "
+                     "(components output: SqlAssetComponent connection_string_env_var; python output: run_sql); a result set RunMyJobs wrote to a job file is not written "
+                     "(sql_to_file_asset would, if the output is used)")
+    elif kind == "cmd":
+        plan.status = UNMAPPED
+        plan.stub_reason = ("CMD (Windows batch) definition: not run, because the registry shell component always runs /bin/bash (no interpreter field, no "
+                            "Windows support) and cmd.exe semantics cannot be reproduced there; port it to bash or PowerShell, or run it on a Windows host "
+                            "(registry gap: shell_command_asset interpreter field)")
+        plan.stub_source, plan.stub_lang = proc.command, "CMD script"
+        notes.append(plan.stub_reason)
     elif kind == "mail":
         plan.kind, plan.status = "mail", REVIEW
         notes.append("email step: sent over SMTP (set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM); attachments (JobFile, RelativeJob) are not sent; "
@@ -199,9 +313,15 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
         plan.stub_reason = _UNMAPPED_REASONS.get(proc.type, f"process type {proc.type!r} has no mapping (needs a dedicated integration)")
         pv = {k.upper(): str(v) for k, v in params.items() if v not in ("", None)}
         if proc.name == "SAP_AbapRun" and pv.get("JOBNAME"):
-            plan.integ = {"sap": {"target_type": "background_job", "job_name": pv["JOBNAME"], "program_name": pv.get("ABAP_PROGRAM_NAME")}}
+            plan.integ = {"sap": {"target_type": "background_job", "job_name": pv["JOBNAME"], "program_name": pv.get("ABAP_PROGRAM_NAME"),
+                                  "variant_name": pv.get("ABAP_VARIANT_NAME")}}
         elif proc.name == "SAP_BW_ProcessChain" and pv.get("NAME"):
             plan.integ = {"sap": {"target_type": "process_chain", "process_chain_id": pv["NAME"]}}
+        if plan.integ.get("sap"):
+            used = _SAP_PASSED[plan.integ["sap"]["target_type"]]
+            dropped = sorted(k for k in pv if k not in used)
+            if dropped:
+                plan.integ["sap_dropped"] = dropped
         shown = {k: (str(v)[:60] + ("..." if len(str(v)) > 60 else "")) for k, v in params.items() if v not in ("", None)}
         if shown:
             plan.stub_reason += "; call parameters: " + ", ".join(f"{k}={v!r}" for k, v in shown.items())
@@ -222,6 +342,47 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
     if proc.outputs:
         plan.meta["produces"] = ", ".join(proc.outputs)
     return plan
+
+
+# Script definition types run by an interpreter: (file extension, command on the temporary script, the tool the code location needs).
+_INTERPRETERS = {"perl": ("pl", 'perl "$rmj_script"', "perl"), "csh": ("csh", 'csh -f "$rmj_script"', "csh"),
+                 "powershell": ("ps1", 'pwsh -NoProfile -NonInteractive -File "$rmj_script"', "pwsh")}
+
+
+def _heredoc(body: str) -> tuple[str, str]:
+    delim = "RMJ_SCRIPT_EOF"
+    while delim in body:
+        delim += "_"
+    return delim, body.rstrip("\n")
+
+
+def _script_command(kind: str, source: str, params: dict, asset: str) -> str:
+    """A bash command that writes the script to a temporary file and runs it with its interpreter. Parameters arrive as RMJ_PARAM_<NAME> (the
+    component's env_vars, the runtime's environment) and are set as variables of the script's own language. Every `$` is doubled, so the
+    converter's $name parameter rendering leaves the command exactly as written (parameters are not substituted into the script text)."""
+    names = [n for n in params if re.fullmatch(r"[A-Za-z_]\w*", n)]
+    args = ""
+    if kind == "perl":
+        prelude = "".join(f"our ${n} = $ENV{{'RMJ_PARAM_{n.upper()}'}};\n" for n in names)
+    elif kind == "csh":
+        prelude = "".join(f"set {n} = $RMJ_PARAM_{n.upper()}:q\n" for n in names)
+    elif re.match(r"\s*(\[cmdletbinding|param\s*\()", source, re.I):       # a param() block must come first: pass the parameters as arguments
+        prelude, args = "", "".join(f' -{n} "$RMJ_PARAM_{n.upper()}"' for n in names)
+    else:
+        prelude = "".join(f"${n} = $env:RMJ_PARAM_{n.upper()}\n" for n in names)
+    ext, run, _ = _INTERPRETERS[kind]
+    delim, body = _heredoc(prelude + source)
+    text = (f'rmj_script="${{TMPDIR:-/tmp}}/rmj_{asset}_$$.{ext}"\ncat > "$rmj_script" <<\'{delim}\'\n{body}\n{delim}\n'
+            f'{run}{args}; rmj_rc=$?; rm -f "$rmj_script"; exit $rmj_rc')
+    return text.replace("$", "$$")
+
+
+def _sqlplus_command(source: str, env: str) -> str:
+    """SQL*Plus on the script, connecting with the connect string in `env` (sent on stdin, never on the command line). `$` doubled as above."""
+    delim, body = _heredoc("WHENEVER SQLERROR EXIT FAILURE\nWHENEVER OSERROR EXIT FAILURE\n" + source)
+    text = (f': "${{{env}:?set {env} to user/password@service}}"\n'          # a missing connect string stops here (sqlplus on an empty stdin would exit 0)
+            f'{{ printf \'CONNECT %s\\n\' "${env}"; cat <<\'{delim}\'\n{body}\n{delim}\n}} | sqlplus -s -L /nolog')
+    return text.replace("$", "$$")
 
 
 def _stub_plan(*, asset: str, group: str, deps: list[str], reason: str, source: str) -> Plan:
@@ -245,7 +406,7 @@ def _emit_python(plan: Plan) -> str:
     else:
         body = f"rmj_caveat({_literal(plan.stub_reason)})"
         if plan.stub_source:
-            body += "\n    # --- original RedwoodScript ---\n" + textwrap.indent(plan.stub_source.rstrip(), "    # ")
+            body += f"\n    # --- original {plan.stub_lang} ---\n" + textwrap.indent(plan.stub_source.rstrip(), "    # ")
     args = [f"name={_literal(plan.asset)}", f"group_name={_literal(plan.group)}"]
     if plan.description:
         args.append(f"description={_literal(plan.description)}")
@@ -420,15 +581,19 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
             return f"step {step.name!r} calls the chain {call.process!r}"
         if call.process not in model.processes:
             return f"step {step.name!r} calls {call.process!r}, which is not in the export"
-        if call.wait_events or call.param_refs or call.precondition:
-            return f"step {step.name!r} waits for an event, has a precondition or takes a parameter from the chain, which one chain asset cannot express"
+        if call.wait_events or call.param_refs:
+            return f"step {step.name!r} waits for an event or takes a parameter from the chain, which one chain asset cannot express"
         proc = model.processes[call.process]
+        cw, cw_notes = _call_window(step, call, proc.run_window)
+        if cw is None and call.precondition:
+            return f"step {step.name!r} has a precondition that cannot be enforced, so its call keeps its own asset"
         step_notes: list[str] = []
         retries = _retries_from_handlers(step, step_notes)
-        if step.precondition:
-            step_notes.append(f"step {step.name!r} precondition {step.precondition!r} not enforced")
+        step_notes.extend(cw_notes)
         plan = _plan_call(asset=f"{c_slug}__{slug(call.name)}", proc=proc, call_params=call.params, group=c_slug, deps=[], retries=retries,
                           notes=step_notes, source=f"chain:{chain.name}/step:{step.name}/call:{call.name}")
+        if cw is not None:
+            plan.run_window = cw
         if plan.kind not in ("os", "python", "sql"):
             return f"step {step.name!r} is a {plan.kind} step (it stays its own asset so it keeps its own lineage)"
         _apply_mark_completed(step, plan, step_notes)
@@ -437,10 +602,10 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
         return "steps have different retry counts (the component retries the whole chain)"
     if len({p.pool for _, p, _ in plans}) > 1:
         return "steps use different queues/pools"
-    windows = {p.run_window for _, p, _ in plans} | ({chain.run_window} if chain.run_window else set())
+    windows = {p.run_window or chain.run_window for _, p, _ in plans}      # one chain asset has one window: every step must have the same one (or none)
+    if len(windows) > 1 or (chain.run_window and windows != {chain.run_window}):
+        return "steps have different run windows (a time-window precondition on some steps only, for example), which one chain asset cannot express"
     windows.discard("")
-    if len(windows) > 1:
-        return "steps have different run windows"
     excl = {tuple(p.exclude_dates) for _, p, _ in plans} | ({tuple(chain.run_window_exclude_dates)} if chain.run_window_exclude_dates else set())
     excl.discard(())
     if len(excl) > 1:
@@ -573,6 +738,10 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         notes.append(f"runs as the mirrored dbt Cloud job asset {key!r} (job {plan.integ['job_id']}, from --dbt-jobs); upstream steps are attached with post_processing deps")
         return key
 
+    def comp_dir(group_dir: str) -> str:
+        """Where a component document goes: python output keeps its module at defs/runmyjobs.py, so its components go under defs/components/."""
+        return group_dir if comp else f"components/{group_dir}"
+
     def emit(plan: Plan, group_dir: str) -> str:
         """Emit one plan in the chosen form; returns a note when a component form was not available."""
         if comp and plan.kind == "dbt_cloud":
@@ -583,11 +752,26 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                 dbt_plans.setdefault(plan.asset, []).append(plan)
                 tally("component")
                 return ""
-        if comp and plan.kind == "stub" and plan.integ.get("sap"):
+        if plan.kind == "stub" and plan.integ.get("sap"):         # both outputs: python output writes the registry component too (no Python form)
             plan.kind, plan.status, plan.stub_reason = "sap", REVIEW, ""
+            sap = plan.integ["sap"]
             call_note = ("SAP job: SapJobTriggerAssetComponent starts it over XBP/RFC and polls to completion; set SAP_HOST, SAP_SYSNR, SAP_CLIENT, SAP_USER, SAP_PASSWORD; "
-                         "not run against a live SAP system by anyone yet" + ("; the RunMyJobs CLIENT parameter belongs in the connection" if plan.integ["sap"]["target_type"] == "process_chain" else ""))
+                         "not run against a live SAP system by anyone yet" + ("; the RunMyJobs CLIENT parameter belongs in the connection" if sap["target_type"] == "process_chain" else "")
+                         + (f"; ABAP variant {sap['variant_name']!r} is passed as variant_name" if sap.get("variant_name") else "")
+                         + (f"; call parameter(s) {', '.join(plan.integ['sap_dropped'])} are not passed (the component has no field for them): check them" if plan.integ.get("sap_dropped") else ""))
+            if not comp:
+                call_note += "; python output: written as a registry component in defs/components/ (python output has no SAP form)"
             plan.meta["sap_note"] = call_note
+        # Python output writes a registry component where generated Python would lose behaviour: an SAP job (no Python form) and a call with a
+        # run_window (the generated runtime does not enforce windows). The rest stays generated Python, so a project with neither is unchanged.
+        py_comp = not comp and (plan.kind == "sap" or ((plan.run_window or plan.exclude_dates) and plan.kind in ("os", "python", "sql", "mail", "hvr_refresh")
+                                                       and not plan.config_params))
+        if py_comp:
+            doc = _emit_component(plan, pkg, files)
+            if doc is not None:
+                docs.setdefault(comp_dir(group_dir), []).append(doc)
+                tally("component")
+                return "" if plan.kind == "sap" else f"python output: written as a registry component in defs/components/{group_dir}/ so its run_window is enforced"
         if comp:
             doc = _emit_component(plan, pkg, files)
             if doc is not None:
@@ -604,8 +788,9 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             return "" if plan.kind == "stub" else "no component form: generated Python"
         tally("stub" if plan.kind == "stub" else "python")
         blocks.append(_emit_python(plan))
-        if plan.run_window:
-            return f"run_window {plan.run_window!r} is not enforced in python output (use --output components)"
+        if plan.run_window or plan.exclude_dates:
+            why = "its run config parameters" if plan.config_params else "its body holds a run-time placeholder" if plan.kind == "mail" else f"a {plan.kind} step has no registry form here"
+            return f"run_window {plan.run_window!r} is not enforced in python output ({why}; use --output components)"
         return ""
 
     # chains -> assets with ordered deps (+ a job in python output; schedule components create the job in components output)
@@ -659,8 +844,6 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             for step in ch.steps:
                 step_notes: list[str] = []
                 retries = _retries_from_handlers(step, step_notes)
-                if step.precondition:
-                    step_notes.append(f"step {step.name!r} precondition {step.precondition!r} not enforced")
                 cur: list[str] = []
                 for call in step.calls:
                     asset = unique(f"{c_slug}__{prefix}{slug(call.name)}")
@@ -693,6 +876,10 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                         if call.wait_events:
                             status, caveat = (REVIEW if status == CONVERTED else status), caveat or "degraded"
                             notes.append(f"the call to {call.process!r} waits for event(s) {', '.join(w['event'] for w in call.wait_events)}: not enforced (see the first inlined step)")
+                        if step.precondition or call.precondition:
+                            status, caveat = (REVIEW if status == CONVERTED else status), caveat or "degraded"
+                            notes.append(f"the call to chain {call.process!r} has a precondition ({_call_window(step, call, '')[1] or 'see the export'}): "
+                                         "not enforced on the inlined steps")
                         out = walk(inner, f"{prefix}{slug(call.name)}__", inner_bound, prev, stack + (ch.name,))
                         cur.extend(out)
                         continue
@@ -711,16 +898,15 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                     call_notes = list(step_notes)
                     if missing:
                         call_notes.append(f"parameter(s) {', '.join(missing)} are not set here: the caller supplies them when the chain is submitted (no value is available)")
-                    if call.precondition:
-                        pre = call.precondition
-                        call_notes.append(f"runs only if {('time window ' + pre['time_window'] + ' is ' + pre['status'].replace('Is', '').lower()) if pre.get('time_window') else 'its precondition holds'}"
-                                          + (f" ({pre['time_zone']})" if pre.get("time_zone") else "") + (f", expression {pre['expression']!r}" if pre.get("expression") else "")
-                                          + ": not enforced (the time window is not in the export; model it as a schedule or a run_window)")
+                    cw, cw_notes = _call_window(step, call, proc.run_window)
+                    call_notes.extend(cw_notes)
                     for w in call.wait_events:
                         call_notes.append(f"waits for event {w['event']!r}" + (" and clears it" if w["clears"] else "")
                                           + ": not enforced (Dagster has no named event flags; model it as a sensor or an upstream asset)")
                     plan = _plan_call(asset=asset, proc=proc, call_params=values, group=c_slug, deps=prev, retries=retries,
                                       notes=call_notes, source=where)
+                    if cw is not None:
+                        plan.run_window = cw
                     plan.config_params = [n for n in missing_names if re.fullmatch(r'[A-Za-z_]\w*', n)]
                     if plan.config_params and not comp:
                         call_notes.append(f"run config: {', '.join(plan.config_params)} can be set at launch (blank keeps the default)")
@@ -803,9 +989,6 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         if "/" not in tz and tz.upper() != "UTC":
             notes.append(f"time zone {tz!r} is not an IANA name; confirm the mapping")
             status = REVIEW
-        if s.end and not comp:
-            notes.append(f"submit frame end date {s.end} not enforced; remove the schedule at that date")
-            status = REVIEW
         crons = []
         for el in s.elements:
             cron, n = element_to_cron(el)
@@ -813,11 +996,20 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             if cron is None:
                 status = REVIEW
             else:
-                crons.append(cron)
+                cond = calendar_condition(el)
+                crons.append((cron, cond))
+                if cond and "business" in cond:
+                    status = REVIEW                 # business day = Monday to Friday in the component; a RunMyJobs work-day calendar may skip holidays
             if n:
                 status = REVIEW if status == CONVERTED and any("approx" in x or "mapped" in x or "reset" in x for x in n) else status
+        # Python output writes the schedule as a CronScheduleComponent on its generated job (existing_job_name) when it needs what only the component
+        # enforces (an end date, a calendar condition); a plain schedule stays a dg.ScheduleDefinition in the module.
+        py_comp = not comp and (bool(s.end) or any(c for _, c in crons))
+        if py_comp:
+            notes.append("python output: written as a CronScheduleComponent in defs/components/ on job " + repr(job)
+                         + " so its " + " and ".join(x for x in ("end date" if s.end else "", "calendar condition" if any(c for _, c in crons) else "") if x) + " are enforced")
         exp_scheds = []
-        for i, cron in enumerate(crons, 1):
+        for i, (cron, cond) in enumerate(crons, 1):
             name = slug(s.name) + (f"_{i}" if len(crons) > 1 else "")
             exp_scheds.append({"name": name, "cron": cron})
             if comp:
@@ -828,7 +1020,11 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                     target_item[s.target].expected["job"] = job
                 docs.setdefault(target_dir[s.target], []).append(_component_doc("CronScheduleComponent", {
                     "schedule_name": name, "cron_expression": cron, "asset_keys": job_assets[s.target], "job_name": job_name,
-                    "execution_timezone": tz, "end_date": s.end or None, "default_status": "STOPPED"}))
+                    "execution_timezone": tz, "end_date": s.end or None, "calendar_condition": cond, "default_status": "STOPPED"}))
+            elif py_comp:
+                docs.setdefault(comp_dir(target_dir[s.target]), []).append(_component_doc("CronScheduleComponent", {
+                    "schedule_name": name, "cron_expression": cron, "existing_job_name": job,
+                    "execution_timezone": tz, "end_date": s.end or None, "calendar_condition": cond, "default_status": "STOPPED"}))
             else:
                 sched_blocks.append(
                     f"{slug(s.name)}_{i} = dg.ScheduleDefinition(name={_literal(name)}, cron_schedule={_literal(cron)}, "
@@ -844,28 +1040,27 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
     # components, so each event gets its own job in defs/jobs.py (named <target job>_on_<event>), which cannot clash with a schedule's job.
     event_jobs: list[str] = []
     for fe in model.file_events:
-        if not comp:
-            items.append(Item("file_event", fe.name, "(none)", UNMAPPED, ["file events are converted in components output only (--output components)"], caveat="stub"))
-            continue
         base = jobs.get(fe.target)
         if base is None:
             items.append(Item("file_event", fe.name, "(none)", UNMAPPED, [f"target {fe.target!r} produced no job"], caveat="stub"))
             continue
-        sensor, job = slug(fe.name), f"{slug(base)}_on_{slug(fe.name)}"
-        notes = []
+        # python output: the sensor starts the target's generated job (defs/runmyjobs.py); components output: a job of its own in defs/jobs.py
+        sensor, job = slug(fe.name), (f"{slug(base)}_on_{slug(fe.name)}" if comp else base)
+        notes = [] if comp else ["python output: a FilesystemMonitorSensorComponent in defs/components/ that starts the generated job " + repr(job)]
         status = CONVERTED
         if not fe.min_size_bytes and not fe.min_age_seconds and not fe.stable:
             notes.append("no minimum size, age or stability check: a file still being written can start the job (RunMyJobs files events usually have one; check the source)")
             status = REVIEW
         notes.append("the sensor starts stopped; its cursor remembers files already seen, so turn it on once the parallel run starts")
         regex = "^" + "".join(".*" if ch == "*" else "." if ch == "?" else re.escape(ch) for ch in fe.pattern) + "$"
-        docs.setdefault(target_dir[fe.target], []).append(_component_doc("FilesystemMonitorSensorComponent", {
+        docs.setdefault(comp_dir(target_dir[fe.target]), []).append(_component_doc("FilesystemMonitorSensorComponent", {
             "sensor_name": sensor, "directory_path": fe.directory, "file_pattern": regex, "job_name": job,
             "minimum_interval_seconds": fe.poll_seconds, "recursive": fe.recursive or None, "batch_into_one_run": fe.one_run_per_poll or None,
             "default_status": "stopped", "min_age_seconds": fe.min_age_seconds, "min_size_bytes": fe.min_size_bytes,
             "require_stable_size": fe.stable or None}))
-        sel = ", ".join(_literal(n) for n in job_assets[fe.target])
-        event_jobs.append(f"dg.define_asset_job({_literal(job)}, selection=dg.AssetSelection.assets({sel}))")
+        if comp:
+            sel = ", ".join(_literal(n) for n in job_assets[fe.target])
+            event_jobs.append(f"dg.define_asset_job({_literal(job)}, selection=dg.AssetSelection.assets({sel}))")
         items.append(Item("file_event", fe.name, f"sensor {sensor} -> job {job}", status, notes, {"sensor": sensor, "job": job},
                           "" if status == CONVERTED else "degraded"))
     if event_jobs:
@@ -884,8 +1079,6 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                           {"pool": slug(q.name), "limit": q.max_concurrency}, "" if q.max_concurrency else "degraded"))
 
     header = 'import dagster as dg\n\nfrom ..runtime import rmj_caveat, rmj_config, run_dbt_cloud, run_mail, run_python, run_shell, run_sql  # noqa: F401\n\n\n'
-    if not comp:
-        return Result(code=header + "\n\n".join(blocks), items=items, pools=pools, questions=chain_questions(model), coverage={k: coverage_of(v) for k, v in cov.items()})
     if dbt_steps:
         workspace = {"account_id": "{{ env.DBT_CLOUD_ACCOUNT_ID }}", "project_id": "{{ env.DBT_CLOUD_PROJECT_ID }}",
                      "environment_id": "{{ env.DBT_CLOUD_ENVIRONMENT_ID }}", "token": "{{ env.DBT_CLOUD_TOKEN }}"}
@@ -940,7 +1133,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         res_docs.append(_component_doc("SapRFCResourceComponent", {"resource_key": "sap_rfc", "ashost": "{{ env.SAP_HOST or 'SET_SAP_HOST' }}",
                         "sysnr": "{{ env.SAP_SYSNR or 'SET_SAP_SYSNR' }}", "client": "{{ env.SAP_CLIENT or 'SET_SAP_CLIENT' }}",
                         "user": "{{ env.SAP_USER or 'SET_SAP_USER' }}", "passwd_env_var": "SAP_PASSWORD"}))
-        items.append(Item("integration", "SAP connection", "defs/integrations/defs.yaml", REVIEW,
+        items.append(Item("integration", "SAP connection", f"defs/{comp_dir('integrations')}/defs.yaml", REVIEW,
                           ["SapRFCResourceComponent reads SAP_HOST, SAP_SYSNR, SAP_CLIENT, SAP_USER and the password from SAP_PASSWORD; needs the SAP NetWeaver RFC SDK and pyrfc on the code location; "
                            "use mshost/sysid/group for a load-balanced system (a placeholder SET_* value loads but fails at run time)"], {}, "degraded"))
     if "DbtCloudTriggerJobComponent" in alldocs:
@@ -953,12 +1146,15 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
     if "EmailSendAssetComponent" in alldocs:
         res_docs.append(_component_doc("SMTPResourceComponent", {"resource_key": "smtp_resource", "host": "{{ env.SMTP_HOST or 'SET_SMTP_HOST' }}", "username": "{{ env.SMTP_USER or 'SET_SMTP_USER' }}",
                         "password_env_var": "SMTP_PASSWORD"}))
-        items.append(Item("integration", "SMTP connection", "defs/integrations/defs.yaml", REVIEW,
+        items.append(Item("integration", "SMTP connection", f"defs/{comp_dir('integrations')}/defs.yaml", REVIEW,
                           ["SMTPResourceComponent reads SMTP_HOST, SMTP_USER and the password from SMTP_PASSWORD; attachments (JobFile) are not sent"], {}, "degraded"))
     if res_docs:
-        docs["integrations"] = res_docs
+        docs[comp_dir("integrations")] = res_docs
     for group_dir, ds in docs.items():
         files[f"defs/{group_dir}/defs.yaml"] = "\n---\n".join(ds) + "\n"
+    if not comp:          # python output: the module, plus the registry components written for what generated Python would lose (see emit)
+        return Result(code=header + "\n\n".join(blocks), items=items, pools=pools, files=files, questions=chain_questions(model),
+                      coverage={k: coverage_of(v) for k, v in cov.items()})
     code = ""
     if fallback:
         files["defs/python_assets/__init__.py"] = ""
@@ -969,7 +1165,8 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
 def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     comp = result.output == "components"
-    deps = '"dagster>=1.11", "sqlalchemy>=2"' + (f', "dagster-community-components>={MIN_REGISTRY}"' if comp else "") + (', "dagster-dbt"' if ("defs/dbt_cloud/defs.yaml" in result.files or any("DbtCloudTriggerJobComponent" in v for v in result.files.values())) else "")
+    registry = comp or any("dagster_community_components." in v for v in result.files.values())   # python output with an SAP job, window, file event or end date
+    deps = '"dagster>=1.11", "sqlalchemy>=2"' + (f', "dagster-community-components>={MIN_REGISTRY}"' if registry else "") + (', "dagster-dbt"' if ("defs/dbt_cloud/defs.yaml" in result.files or any("DbtCloudTriggerJobComponent" in v for v in result.files.values())) else "")
     root = out_dir / "src" / pkg
     (root / "defs").mkdir(parents=True, exist_ok=True)
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\
@@ -1008,11 +1205,11 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
         def defs():
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
         '''), encoding="utf-8")
+    for rel, content in result.files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
     if comp:
-        for rel, content in result.files.items():
-            path = root / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
         if result.code:
             (root / "defs" / "python_assets" / "assets.py").write_text(result.code, encoding="utf-8")
     else:

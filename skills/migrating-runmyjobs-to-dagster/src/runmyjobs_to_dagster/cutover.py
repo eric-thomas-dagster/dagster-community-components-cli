@@ -8,11 +8,12 @@ import re
 from pathlib import Path
 
 from .convert import slug
-from .cron import element_to_cron
+from .cron import calendar_condition, element_to_cron
 from .model import Model
 
 _ENV_PATTERNS = [
     re.compile(r"\b(RMJ_CONN_[A-Z0-9_]+)\b"),
+    re.compile(r"\b(RMJ_SQLPLUS_[A-Z0-9_]+)\b"),
     re.compile(r"\benv\.([A-Z][A-Z0-9_]+)"),
     re.compile(r"(?:password_env_var|passwd_env_var|connection(?:_string)?_env(?:_var)?|token_env\w*|api_key_env\w*|to_env_var|cc_env_var|bcc_env_var|subject_env_var)[\"']?\s*[:=]\s*[\"']?([A-Z][A-Z0-9_]+)"),
     re.compile(r"os\.environ(?:\.get)?[\[(]\s*[\"']([A-Z][A-Z0-9_]+)[\"']"),
@@ -21,6 +22,7 @@ _ENV_PATTERNS = [
 # (name prefix or exact) -> (what it is for, the Dagster resource that carries it)
 _RESOURCES = [
     ("RMJ_CONN_", "database URL (SQLAlchemy) for the SQL steps of one RunMyJobs connection", "the SQL component's `connection_string_env_var` (no resource; 0.10.216 renamed it from `connection_env_var`, and the old names `connection_env_var` and `connection_env` still work as aliases), or `sql_url_resource` when several assets share it"),
+    ("RMJ_SQLPLUS_", "SQL*Plus connect string (user/password@service) for the SQLPLUS definitions of one connection; sent to sqlplus on stdin", "none: the shell component's environment (a secret in your deployment's environment configuration)"),
     ("RMJ_MAIL_", "recipient, cc, bcc or subject of a System_Mail_Send whose caller supplied it in RunMyJobs (run config `ops.<asset>.config.*` overrides it)", "`email_send_asset` field `to_env_var` / `cc_env_var` / `bcc_env_var` / `subject_env_var`"),
     ("SMTP_", "SMTP server settings for System_Mail_Send", "`smtp_resource` (SMTPResourceComponent)"),
     ("SAP_", "SAP RFC login for SAP_AbapRun / SAP_BW_ProcessChain", "`sap_rfc_resource` (SapRFCResourceComponent)"),
@@ -47,7 +49,7 @@ def env_names(project: str | Path, model: Model | None = None) -> list[str]:
                     found.update(vars_)
     if model:
         for proc in model.processes.values():
-            if proc.type.lower() == "sql":
+            if proc.type.lower() in ("sql", "jdbc"):
                 found.add("RMJ_CONN_" + slug(proc.connection or proc.queue or "default").upper())
     return sorted(found)
 
@@ -104,7 +106,8 @@ def render_cutover(model: Model, manifest: dict, names: list[str], rmj_cmd: str 
         L += ["- [ ] A side-by-side window with matching results (row counts, files, durations). A pass shows only what was compared; say what was not observed.", ""]
         L += ["## Schedule check", ""]
         for s in scheds:
-            crons = [element_to_cron(el)[0] or "(no cron: see report)" for el in s.elements]
+            crons = [(element_to_cron(el)[0] or "(no cron: see report)") + (f" + calendar_condition {calendar_condition(el)}" if calendar_condition(el) else "")
+                     for el in s.elements]
             L += [f"- [ ] `{s.name}` ({s.time_zone}{', ends ' + s.end if s.end else ''}) -> cron {', '.join(f'`{c}`' for c in crons)}"]
         L += [f"- [ ] `{e.name}`: sensor on `{e.directory}` `{e.pattern}` (starts stopped; turn it on only when the parallel run starts)" for e in events]
         if not scheds and not events:

@@ -198,13 +198,13 @@
   },
   "car_isu/chain/IS_4_BankInclearing_Template": {
    "artifact": "job is_4_bankinclearing_template",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_isu/chain/IS_5_DMS_Template": {
-   "artifact": "asset is_5_dms_template (TaskChainAssetComponent)",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "artifact": "job is_5_dms_template",
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_isu/chain/IS_6_CreditCardProcessing_Template": {
    "artifact": "asset is_6_creditcardprocessing_template (TaskChainAssetComponent)",
@@ -213,8 +213,8 @@
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/arrears to prepaid (System_DoNothing)": {
    "artifact": "isu_core_processing_template__dept_management_1__arrears_to_prepaid",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/create parameter set (System_DoNothing)": {
    "artifact": "isu_core_processing_template__pre_processing_1__read_meters_2__create_parameter_set",
@@ -268,8 +268,8 @@
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/prepaid invoices (System_DoNothing)": {
    "artifact": "isu_core_processing_template__pre_processing_2__prepaid_invoices",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/process credit cards (System_DoNothing)": {
    "artifact": "isu_core_processing_template__pre_processing_2__automatic_clearing_1__process_credit_cards",
@@ -373,8 +373,8 @@
   },
   "car_isu/process_definition/IS_4_BankInclearing_Template/prepaid invoices (System_DoNothing)": {
    "artifact": "is_4_bankinclearing_template__prepaid_invoices",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_isu/process_definition/IS_4_BankInclearing_Template/process credit cards (System_DoNothing)": {
    "artifact": "is_4_bankinclearing_template__automatic_clearing_1__process_credit_cards",
@@ -382,17 +382,17 @@
    "classification": "MECH"
   },
   "car_isu/process_definition/IS_5_DMS_Template/arrears to prepaid (System_DoNothing)": {
-   "artifact": "step arrears_to_prepaid of asset is_5_dms_template",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "artifact": "is_5_dms_template__arrears_to_prepaid",
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_isu/process_definition/IS_5_DMS_Template/ftp dunning letters (System_DoNothing)": {
-   "artifact": "step ftp_dunning_letters of asset is_5_dms_template",
+   "artifact": "is_5_dms_template__ftp_dunning_letters",
    "caveat": "",
    "classification": "MECH"
   },
   "car_isu/process_definition/IS_5_DMS_Template/update crm (System_DoNothing)": {
-   "artifact": "step update_crm of asset is_5_dms_template",
+   "artifact": "is_5_dms_template__update_crm",
    "caveat": "",
    "classification": "MECH"
   },
@@ -407,6 +407,11 @@
    "classification": "JUDG"
   },
   "car_plan_to_produce/integration/SAP connection": {
+   "artifact": "defs/integrations/defs.yaml",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_plan_to_produce/integration/SMTP connection": {
    "artifact": "defs/integrations/defs.yaml",
    "caveat": "degraded",
    "classification": "JUDG"
@@ -508,8 +513,8 @@
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/run data consildation in datasphere (System_DoNothing)": {
    "artifact": "plan_to_produce_template__material_requirement_planning__run_data_consildation_in_datasphere",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/run ssis package (System_DoNothing)": {
    "artifact": "plan_to_produce_template__forecast_review__run_ssis_package",
@@ -523,6 +528,41 @@
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/variance analysis (SAP_AbapRun)": {
    "artifact": "plan_to_produce_template__cost_estimation_budgeting__variance_analysis",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_types/process_definition/Cmd_Copy": {
+   "artifact": "cmd_copy",
+   "caveat": "stub",
+   "classification": "NONE"
+  },
+  "car_types/process_definition/Csh_Cleanup": {
+   "artifact": "csh_cleanup",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_types/process_definition/Jdbc_Purge": {
+   "artifact": "jdbc_purge",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_types/process_definition/Perl_Report": {
+   "artifact": "perl_report",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_types/process_definition/PowerShell_Export": {
+   "artifact": "powershell_export",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_types/process_definition/SqlPlus_Stats": {
+   "artifact": "sqlplus_stats",
+   "caveat": "degraded",
+   "classification": "JUDG"
+  },
+  "car_types/queue/System": {
+   "artifact": "pool system",
    "caveat": "degraded",
    "classification": "JUDG"
   },

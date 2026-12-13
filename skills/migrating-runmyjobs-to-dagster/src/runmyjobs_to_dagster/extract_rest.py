@@ -15,7 +15,9 @@ from pathlib import Path
 from .model import Call, Chain, Model, Param, ProcessDef, Queue, Step, parse_return_codes
 
 _DIR = {"in": "in", "out": "out", "inout": "in_out"}
-_TYPES = {"redwoodscript": "redwoodscript", "shell": "os", "sh": "os", "ksh": "os", "bash": "os", "python": "python"}
+_TYPES = {"redwoodscript": "redwoodscript", "shell": "os", "sh": "os", "ksh": "os", "bash": "os", "python": "python",
+          "ps1": "powershell", "powershell": "powershell", "pwsh": "powershell", "perl": "perl", "csh": "csh", "tcsh": "csh",
+          "cmd": "cmd", "bat": "cmd", "jdbc": "jdbc", "sqlplus": "sqlplus"}   # PS1, PERL, CSH, CMD, JDBC, SQLPLUS: Redwood type names, no real export sample yet
 _RESTART_ACTIONS = {"RestartStep", "RestartStepDelayed", "RestartStepMaster", "RestartStepDelayedMaster"}
 
 

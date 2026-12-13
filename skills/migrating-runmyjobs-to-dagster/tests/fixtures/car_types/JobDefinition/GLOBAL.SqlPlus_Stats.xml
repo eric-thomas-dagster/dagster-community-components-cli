@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- Synthetic sample (not from a real export): one definition per script type the converter maps; element names follow the real JobDefinition sample in tests/fixtures/car -->
+<JobDefinition>
+  <Description>Synthetic SQLPLUS definition</Description>
+  <Name>SqlPlus_Stats</Name>
+  <Partition type="Partition" path="GLOBAL" />
+  <ParentApplication type="Application" path="GLOBAL.Types_Demo" />
+  <HoldOnSubmit>false</HoldOnSubmit>
+  <JobDefinitionType type="JobDefinitionType" path="System.SQLPLUS" />
+  <DefaultQueue type="Queue" path="GLOBAL.System" />
+  <Script>
+    <Source><![CDATA[SET SERVEROUTPUT ON
+exec dbms_stats.gather_schema_stats('APP');]]></Source>
+    <RunAsUser />
+  </Script>
+</JobDefinition>

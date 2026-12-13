@@ -26,7 +26,7 @@ IDIOMS = """- **One asset per data product or job outcome.** A data product is a
 - **Queues become pools** (`pool="<queue name in lower_snake>"` on the asset, or the component's `pool` field). A pool has no limit until one is set on the instance: list the
   `dagster instance concurrency set <pool> <n>` commands in the header, using the limits in the spec. Several units may share one queue: use the same pool name.
 - **Schedules become schedules or automation with an explicit time zone** (`dg.ScheduleDefinition(..., execution_timezone=...)`, or `CronScheduleComponent`). Use the cron and zone in the spec; a submit
-  frame element with no cron form (for example "last day of month") needs a schedule function or an in-asset check, stated in the header. Keep schedules stopped by default (`default_status`).
+  frame element with no cron form needs a schedule function or an in-asset check (a last day or first/last business day of the month is `cron_schedule`'s `calendar_condition`), stated in the header. Keep schedules stopped by default (`default_status`).
 - **Status handlers, notifications, preconditions and events are not steps.** A restart handler becomes a retry policy; "mark completed on error" becomes an explicit, logged continue; a failure
   alert or an email becomes a run-failure or run-status sensor, a hook or an alert (the notification targets in the spec are kept by name); a precondition becomes an asset check, a run window or an
   automation condition; a wait for an event becomes a sensor or an upstream asset. Say in the header which one, for each.

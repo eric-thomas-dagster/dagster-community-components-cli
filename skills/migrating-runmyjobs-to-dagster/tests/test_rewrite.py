@@ -56,7 +56,9 @@ def test_spec_is_deterministic_and_has_the_facts():
 
 def test_degraded_schedule_element_is_reported_not_dropped():
     s = build_specs(load_model(SAMPLE))[0]["PURGE_TEMP"]
-    assert s["converter"]["disposition"] == "degraded" and s["expected"]["untranslatable_schedule_elements"]
+    assert s["converter"]["disposition"] == "degraded"
+    # a last-day-of-month element is a candidate-day cron plus calendar_condition since the 0.10.226 round, so nothing is left untranslatable
+    assert s["expected"]["untranslatable_schedule_elements"] == [] and "28-31" in json.dumps(s)
 
 
 def test_no_secret_value_reaches_the_spec(tiny):

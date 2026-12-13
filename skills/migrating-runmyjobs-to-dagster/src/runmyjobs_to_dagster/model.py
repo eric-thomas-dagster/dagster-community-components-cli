@@ -21,7 +21,7 @@ class Param:
 @dataclass
 class ProcessDef:
     name: str
-    type: str = "os"               # os | sql | redwoodscript | sap | other
+    type: str = "os"               # os | python | sql | mail | redwoodscript | perl | csh | powershell | cmd | jdbc | sqlplus | sap | other
     application: str = ""
     description: str = ""
     command: str = ""              # shell command / SQL text / RedwoodScript source

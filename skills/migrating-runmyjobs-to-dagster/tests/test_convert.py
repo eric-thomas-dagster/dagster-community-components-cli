@@ -21,7 +21,8 @@ def test_cron_window_and_unsupported():
     cron, notes = element_to_cron({"kind": "interval", "every": 15, "unit": "minutes",
                                    "window": {"start": "08:00", "end": "18:00", "days": ["mon", "tue"]}})
     assert cron == "*/15 8-17 * * 1,2" and notes
-    assert element_to_cron({"kind": "monthly", "day": "last", "at": "23:00"})[0] is None
+    assert element_to_cron({"kind": "monthly", "day": "last", "at": "23:00"})[0] == "0 23 28-31 * *"     # + calendar_condition (see the schedule tests)
+    assert element_to_cron({"kind": "unsupported_kind"})[0] is None
 
 
 def test_sample_statuses_and_syntax():
@@ -163,8 +164,10 @@ def test_components_schedule_end_date_is_enforced_by_the_component():
     m.schedules[0].end = "2027-01-31"
     yaml_text = "\n".join(convert(m, output="components").files.values())
     assert 'end_date: "2027-01-31"' in yaml_text
-    py_items = [i for i in convert(m).items if i.kind == "schedule"]
-    assert any("end date" in " ".join(i.notes) and i.caveat == "degraded" for i in py_items)   # python output says it is not enforced
+    py = convert(m)                                                       # python output: the same component, on the generated job, so the end date is enforced
+    py_yaml = "\n".join(py.files.values())
+    assert 'end_date: "2027-01-31"' in py_yaml and "existing_job_name" in py_yaml and "asset_keys" not in py_yaml
+    assert not any("not enforced" in n for i in py.items if i.kind == "schedule" for n in i.notes)
 
 
 def test_dry_run_renders_and_does_not_execute(tmp_path, monkeypatch):
@@ -438,10 +441,13 @@ def test_file_events_become_sensors_with_their_own_jobs():
     assert "batch_into_one_run: true" in _doc(r, "fin_mixed_retry")
 
 
-def test_file_events_in_python_output_are_flagged_not_dropped():
+def test_file_events_in_python_output_are_sensors_on_the_generated_job():
     r = convert(load_model(LINEAR), output="python")
-    ev = [i for i in r.items if i.kind == "file_event"]
-    assert len(ev) == 2 and all(i.status == UNMAPPED and i.caveat == "stub" for i in ev)
+    ev = {i.source: i for i in r.items if i.kind == "file_event"}
+    assert ev["FIN_FILE_ARRIVED"].status == CONVERTED and ev["FIN_FILE_ARRIVED"].expected == {"sensor": "fin_file_arrived", "job": "fin_nightly"}
+    doc = r.files["defs/components/fin_nightly/defs.yaml"]
+    assert "FilesystemMonitorSensorComponent" in doc and 'job_name: "fin_nightly"' in doc and "defs/jobs.py" not in r.files
+    assert "fin_nightly_job = dg.define_asset_job('fin_nightly'" in r.code
 
 
 def test_file_event_validation(tmp_path):
@@ -553,7 +559,8 @@ def test_sap_is_a_loud_stub_mail_is_a_real_step_and_sleep_is_a_real_wait():
     assert "RSUSR000" in sap_yaml and "target_type" in sap_yaml and "sap_rfc_resource_key" in sap_yaml
     assert "SapRFCResourceComponent" in r.files["defs/integrations/defs.yaml"]
     py = convert(load_car(CAR_P2P)[0], output="python")
-    assert any(i.caveat == "stub" and "SAP" in " ".join(i.notes) and "RSUSR000" in " ".join(i.notes) for i in py.items)     # python output keeps the loud stub
+    assert not any(i.caveat == "stub" and "SAP" in i.source for i in py.items)                        # python output writes the same component (no Python form)
+    assert "RSUSR000" in "".join(v for k, v in py.files.items() if k.startswith("defs/components/")) and "SapRFCResourceComponent" in py.files["defs/components/integrations/defs.yaml"]
     mail_yaml = next(d for v in r.files.values() for d in v.split("\n---\n") if "EmailSendAssetComponent" in d and "F&R Data Incomplete" in d)
     assert 'to_env_var: "RMJ_MAIL_' in mail_yaml and "\n  to:" not in mail_yaml                 # the caller supplied the recipient: env var or run config, no run_mail step
     assert "run_mail(" not in r.code and "SMTP_HOST" in " ".join(n for i in r.items for n in i.notes)

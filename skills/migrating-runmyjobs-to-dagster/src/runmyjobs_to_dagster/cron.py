@@ -22,6 +22,27 @@ def _dow(days: list[str]) -> str:
     return ",".join(str(_DOW[d.lower()[:3]]) for d in days)
 
 
+# Monthly days that cron alone cannot pin down. Each is a candidate-day cron plus the registry `cron_schedule` component's `calendar_condition`
+# (dagster-community-components 0.10.189+, read and run on 0.10.226), which skips every candidate tick but the one true day. "Business day" there
+# means Monday to Friday: no holiday calendar. The cron must not restrict the day of week too: cron ORs day-of-month and day-of-week.
+_CALENDAR_DAYS = {
+    "last": ("28-31", "last_day_of_month"),
+    "last_business_day": ("26-31", "last_business_day_of_month"),
+    "first_business_day": ("1-3", "first_business_day_of_month"),
+}
+_DAY_ALIASES = {"last_day": "last", "last_day_of_month": "last", "last_workday": "last_business_day", "last_business_day_of_month": "last_business_day",
+                "first_workday": "first_business_day", "first_business_day_of_month": "first_business_day"}
+
+
+def calendar_condition(el: dict[str, Any]) -> str | None:
+    """The `calendar_condition` a monthly element needs on top of its cron (last day, last or first business day of the month), else None."""
+    if el.get("kind") != "monthly":
+        return None
+    day = str(el.get("day", "")).strip().lower()
+    day = _DAY_ALIASES.get(day, day)
+    return _CALENDAR_DAYS[day][1] if day in _CALENDAR_DAYS else None
+
+
 def element_to_cron(el: dict[str, Any]) -> tuple[str | None, list[str]]:
     kind = el.get("kind", "")
     notes: list[str] = []
@@ -61,10 +82,13 @@ def element_to_cron(el: dict[str, Any]) -> tuple[str | None, list[str]]:
 
     if kind == "monthly":
         h, m = _hm(el["at"])
-        day = el["day"]
-        if str(day).lower() == "last":
-            notes.append("'last day of month' has no cron equivalent; needs a custom schedule function")
-            return None, notes
+        day = str(el["day"]).strip().lower()
+        day = _DAY_ALIASES.get(day, day)
+        if day in _CALENDAR_DAYS:
+            dom, cond = _CALENDAR_DAYS[day]
+            notes.append(f"'{day.replace('_', ' ')} of the month': cron {m} {h} {dom} * * gives the candidate days and calendar_condition {cond!r} on the "
+                         "schedule component keeps only the true one" + (" (business day = Monday to Friday; holidays are not skipped)" if "business" in day else ""))
+            return f"{m} {h} {dom} * *", notes
         return f"{m} {h} {int(day)} * *", notes
 
     notes.append(f"unsupported submit-frame element kind {kind!r}")

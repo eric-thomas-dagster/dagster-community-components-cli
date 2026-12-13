@@ -22,7 +22,9 @@ from defusedxml import ElementTree as ET  # CAR files come from customers: no en
 from .model import Call, Chain, Model, Param, ProcessDef, Queue, Schedule, Step, parse_return_codes
 
 # Job definition type (last segment of the type path) -> model type.
-_TYPE_MAP = {"redwoodscript": "redwoodscript", "shell": "os", "sh": "os", "ksh": "os", "bash": "os", "python": "python"}
+_TYPE_MAP = {"redwoodscript": "redwoodscript", "shell": "os", "sh": "os", "ksh": "os", "bash": "os", "python": "python",
+             "ps1": "powershell", "powershell": "powershell", "pwsh": "powershell", "perl": "perl", "csh": "csh", "tcsh": "csh",
+             "cmd": "cmd", "bat": "cmd", "jdbc": "jdbc", "sqlplus": "sqlplus"}   # PS1, PERL, CSH, CMD, JDBC, SQLPLUS: Redwood type names, no real export sample yet
 _DIRECTION = {"in": "in", "out": "out", "inout": "in_out", "in_out": "in_out"}
 
 
