@@ -6,6 +6,12 @@ Re-checked against the released registry **0.10.216** (venv `~/airflow-eval-scra
 
 **Registry main, 2026-12-12 (read, not run):** seven of the eight asks below are **done on main, unreleased**: merged in the templates repo (eric-thomas-dagster/dagster-component-templates) after 0.10.226, the latest PyPI release, and in no release yet (read with `git show origin/main:<path>/component.py`). The converter keeps today's workarounds until a release carries them; `skills/REGISTRY-ADOPTION-PLAN.md` lists each converter change and its test. Only the `invoke_url` discovery ask is still open.
 
+**Templates PR #149: the eighth ask and the per-document gap are done on main, unreleased** (templates PR #149, merged on main after 0.10.226; read, not run; unreleased, so the converter does not use it yet). Both are fields of `snaplogic_project`:
+- **`invoke_url` discovery.** `tasks[].invoke_url` is now optional. When it is left out, the URL is built from org + `project_space` + project + task name, using `task_type` (`triggered` or `ultra`) and `invoke_base_url` (which falls back to `controlplane_url`). The ultra pattern comes from SnapLogic's docs. The breakdown for triggered tasks is inferred, and documented upstream as inferred, so check it on a real org before relying on it.
+- **Pipeline Execute once per input document.** New fields: `for_each_upstream_row`, `upstream_asset_key`, `params_from_columns`, `max_concurrency` (default 1) and `fail_fast` (default true). Each row's result goes into the `snaplogic/invocations` metadata.
+
+Adoption after a release: drop the `SL_TASK_<CHILD>_INVOKE_URL` requirement where the org, space and project are known, and move the per-document Pipeline Execute stubs onto `for_each_upstream_row`.
+
 | Component | Ask | Why (from this corpus) | Checked | Status on main (read) and the converter change once released |
 |---|---|---|---|---|
 | `HTTPResource` | `request()` result with the raw response bytes (today `body` is text and `json` only for a JSON content type) | File Reader over `http(s)://` with an HTTP account reads binary through `get_session()` instead of `request()` | **read** (0.10.226 `HTTPRequestResult`: `status_code`, `body` (text), `json`, `headers`) | **Done on main, unreleased (templates PR #137).** `HTTPRequestResult.content` (raw bytes) and `.url`. Converter: File Reader over `http(s)://` reads `request(...).content` instead of going through `get_session()` |
