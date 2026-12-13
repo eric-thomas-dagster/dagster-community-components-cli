@@ -50,6 +50,7 @@ def load_model(path: str | Path) -> Model:
             parameters=_params(c.get("parameters")),
             inline=bool(c.get("inline", False)), notes=list(c.get("notes") or []), wait_events=list(c.get("wait_events") or []),
             partitions=dict(c.get("partitions") or {}), raise_events=list(c.get("raise_events") or []),
+            owners=list(c.get("owners") or []),
         )
 
     for s in data.get("schedules", []):
@@ -78,6 +79,9 @@ def _validate(m: Model) -> None:
         for s in c.steps:
             pass            # a call to a definition that is not in the export is not an error here: convert makes it a loud stub (or a no-op for a built-in)
     for o in list(m.chains.values()) + list(m.processes.values()):
+        for w in o.owners:
+            if not isinstance(w, str) or not ("@" in w or w.startswith("team:")):
+                errors.append(f"{o.name!r}: owners entries are 'team:<name>' or an email address, got {w!r}")
         for r in o.raise_events:
             if not isinstance(r, dict) or not r.get("event"):
                 errors.append(f"{o.name!r}: raise_events entries need an event name, got {r!r}")

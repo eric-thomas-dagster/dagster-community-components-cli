@@ -43,6 +43,7 @@ class ProcessDef:
     fail_on_output_pattern: str = ""                               # regex: a match in the output fails the step even on exit 0 (a RunMyJobs JobFileSearch that sets Error)
     wait_events: list[dict[str, Any]] = field(default_factory=list)   # [{"event", "clears", "auto_submit"}]: the definition waits for the event before it starts
     raise_events: list[dict[str, Any]] = field(default_factory=list)  # hand-written [{"event", "on": "Completed"}]: the definition raises the event when it ends so
+    owners: list[str] = field(default_factory=list)   # hand-written asset owners ('team:x' or an email): not in a CAR export
 
 
 @dataclass
@@ -80,6 +81,7 @@ class Chain:
     run_window_holiday_calendar: str = ""
     wait_events: list[dict[str, Any]] = field(default_factory=list)   # [{"event", "clears", "auto_submit"}]: the chain waits for the event before it starts
     raise_events: list[dict[str, Any]] = field(default_factory=list)  # hand-written [{"event", "on": "Completed"}]: the chain raises the event when it ends so
+    owners: list[str] = field(default_factory=list)   # hand-written owners of the chain's assets ('team:x' or an email); a process's own owners win
     # Hand-written, opt-in: run-date partitions for the chain's assets, {"type": daily|hourly|weekly|monthly, "start": "2024-01-01",
     # "timezone": "Europe/Paris", "end_offset": 0, "param": "P_RUN_DATE"}. "param" names the chain parameter that carried the run date in
     # RunMyJobs: it becomes the run's partition key. No export carries this (RunMyJobs has no partitions); see reference/mapping.md.

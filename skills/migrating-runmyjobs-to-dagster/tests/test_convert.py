@@ -192,6 +192,7 @@ def test_dry_run_renders_and_does_not_execute(tmp_path, monkeypatch):
 
     class Ctx:
         log = type("L", (), {"info": staticmethod(logged.append)})
+        has_partition_key = False          # the run metadata records the partition key when there is one
 
     marker = tmp_path / "ran"
     monkeypatch.setenv("RMJ_DRY_RUN", "1")
