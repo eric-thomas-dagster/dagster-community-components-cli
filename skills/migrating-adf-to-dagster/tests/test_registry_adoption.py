@@ -826,7 +826,8 @@ def test_sql_to_csv_and_json_stay_inline_because_the_component_writes_them_with_
 
 def test_sql_to_csv_on_sql_to_file_asset_still_differs_from_adf_so_it_stays_inline(tmp_path, monkeypatch):
     """Registry adoption row 2 is left: with 0.10.227's csv_* options set to ADF's, sql_to_file_asset still reads the result through pandas, so an integer
-    column holding a NULL is written as 5.0 where ADF and the inline copy write 5."""
+    column holding a NULL is written as 5.0 where ADF and the inline copy write 5. Also, `csv_line_terminator: "\\n"` written in defs.yaml does not reach pandas
+    (the file gets the OS line separator), so ADF's CRLF cannot be set from YAML on Linux."""
     from adf_to_dagster import runtime as rt
     db = tmp_path / "src.db"
     with sqlite3.connect(db) as c:
@@ -845,14 +846,17 @@ def test_sql_to_csv_on_sql_to_file_asset_still_differs_from_adf_so_it_stays_inli
     monkeypatch.chdir(tmp_path / "proj")
     (d / "defs.yaml").write_text(yaml.safe_dump({"type": "dagster_community_components.SqlToFileAssetComponent", "attributes": {
         "asset_key": "people_csv", "database_url_env_var": "ADF_CONN_SQLLS", "query": "SELECT * FROM people", "sink_path": (tmp_path / "comp.csv").as_posix(),
-        "sink_format": "csv", "csv_line_terminator": "\r\n", "csv_null_value": ""}}))
+        "sink_format": "csv", "csv_line_terminator": "\n", "csv_null_value": ""}}))
     monkeypatch.syspath_prepend(str(tmp_path / "proj"))
     defs = dg.load_from_defs_folder(path_within_project=tmp_path / "proj" / pkg)
     assert defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=True).success
     monkeypatch.setenv("ADF_FS_LOCAL", "{}")
     rt.adf_copy_sql_to_csv(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "Move", "ADF_CONN_SQLLS", "SELECT * FROM people", f"file://{tmp_path.as_posix()}", "ADF_FS_LOCAL", "inline.csv")
     assert (tmp_path / "inline.csv").read_bytes() == b"id,qty,name\r\n1,5,Ann\r\n2,,Bob\r\n"
-    assert (tmp_path / "comp.csv").read_bytes() == b"id,qty,name\r\n1,5.0,Ann\r\n2,,Bob\r\n"
+    import os as _os
+    comp = (tmp_path / "comp.csv").read_bytes()
+    assert comp.replace(b"\r\n", b"\n") == b"id,qty,name\n1,5.0,Ann\n2,,Bob\n"                # 5.0 where ADF writes 5
+    assert comp.count(_os.linesep.encode()) == 3                                         # csv_line_terminator from defs.yaml did not apply: the OS line separator is used
 
 
 def test_json_lines_and_excel_on_adls_to_database_asset_still_differ_from_the_inline_copy_so_they_stay_inline(tmp_path, monkeypatch):
