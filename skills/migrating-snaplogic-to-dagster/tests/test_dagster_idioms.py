@@ -61,8 +61,12 @@ def test_each_pipeline_has_its_own_folder_and_yaml_carries_sources_and_schedules
     assert sch["default_status"] == "STOPPED" and sch["asset_keys"] == ["c", "c/write"] and "PLACEHOLDER" in sch["description"]
     bsrc = (defs / "b/b.py").read_text(encoding="utf-8")
     assert "class BParams(dg.ConfigurableResource):" in bsrc and "day: str | None = Field(default='mon', description='Day of the week to export')" in bsrc
-    assert "AUTOMATION = dg.AutomationCondition.eager().allow(dg.AssetSelection.assets(['a']))" in bsrc and "automation_condition=AUTOMATION" in bsrc
-    assert "AUTOMATION" not in (defs / "a/a.py").read_text(encoding="utf-8")
+    # b runs after a: a YAML applicator rule (eager, allow a), not Python; a (a root pipeline) has none
+    rule = yaml.safe_load((defs / "b/automation/defs.yaml").read_text(encoding="utf-8"))
+    assert rule["type"] == "dagster_community_components.AutomationConditionApplicatorComponent"
+    assert rule["attributes"]["rules"] == [{"name": "b_runs_after_upstream", "selection": "key:b", "preset": "eager", "allow_selection": "key:a"}]
+    assert (defs / "d/automation/defs.yaml").exists() and not (defs / "a/automation").exists() and not (defs / "c/automation").exists()
+    assert "automation_condition" not in bsrc and "AutomationCondition" not in bsrc
     assert "group_name='sales_ops'" in bsrc and "owners=['pat@example.com']" in bsrc and "'migrated_from': '/acme/Shared/Sales Ops/b'" in bsrc
     assert "dg.AssetIn(key=['a'], dagster_type=dg.Nothing)" in bsrc and "files" not in bsrc.split("def b_asset")[0].split("graph_multi_asset")[1] and "'snaplogic'" not in bsrc   # no snaplogic kind
     assert "group_name='default'" in (defs / "a/a.py").read_text(encoding="utf-8")
@@ -174,6 +178,9 @@ def test_downstream_pipeline_runs_when_its_upstream_pipeline_updates_even_with_a
         files.append(tmp_path / f"{name}.slp")
     out = tmp_path / "out"
     convert_files(files, out)
+    # the condition comes from the YAML applicator rule, not from the pipeline's module
+    assert "AutomationCondition" not in (out / "src/snaplogic_project/defs/q/q.py").read_text(encoding="utf-8")
+    assert (out / "src/snaplogic_project/defs/q/automation/defs.yaml").exists()
     home = tmp_path / "home"
     home.mkdir()
     e = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(tmp_path / "files"), "DAGSTER_HOME": str(home)}
