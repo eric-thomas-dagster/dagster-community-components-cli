@@ -51,6 +51,7 @@ def collect(est: Estate) -> dict[str, list[dict]]:
 def pipeline_env(title: str, conns: dict, meta: dict) -> list[str]:
     names = [f"SDC_SECRET_{k}" for k in meta.get("secrets") or []]
     names += [f"SDC_CONN_{r.upper()}_URL" for r in meta.get("resources") or []]      # shared SqlConnection resources (defs/resources.py)
+    names += [f"SDC_CONN_{r.upper()}_{x}" for r in meta.get("s3_resources") or [] for x in ("ACCESS_KEY", "SECRET_KEY", "ENDPOINT_URL")]
     for r in conns.get(title) or []:
         names += r["env"]
     return sorted(set(names))
@@ -117,7 +118,11 @@ def checklist(title: str, manifest: dict) -> str:
     L += ["## 2. Trigger and offsets", "",
           ("- [ ] What starts the pipeline today (Control Hub schedule, external scheduler, manual) and how often: ______. The export holds no schedule: "
            + (f"`{meta.get('asset')}_schedule` was generated STOPPED with cron `{meta['schedule'][0]}` ({meta['schedule'][1]}); edit the cron, and turn it on only after approval"
-              if meta.get("schedule") else "no schedule was generated; add one only after approval")),
+              if meta.get("trigger") == "schedule" and meta.get("schedule") else
+              f"`{meta.get('asset')}_sensor` was generated STOPPED (one run when new input lands after the stored offset); turn it on only after approval"
+              if meta.get("trigger") == "sensor" else
+              f"it runs when {', '.join(meta.get('upstream_pipelines') or [])} materialize (AutomationCondition.eager); the automation condition sensor must be on"
+              if meta.get("trigger") == "automation" else "no trigger was generated; add one only after approval")),
           "- [ ] Stored offsets do not carry over. Decide the first Dagster read: from the beginning / from a bound / from a date: ______",
           "- [ ] Behaviour changes in MIGRATION.md (offsets, error destinations, event handlers, batch size, execution mode) were read by the owner", ""]
     L += ["## 3. Parity evidence", "",

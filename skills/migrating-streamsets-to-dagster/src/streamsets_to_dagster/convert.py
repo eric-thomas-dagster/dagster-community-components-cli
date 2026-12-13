@@ -6,6 +6,7 @@ import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import idioms
 from .components_emit import is_transformer
 from .el import Untranslatable, is_dynamic, translate
 from .model import Estate, Pipeline, Stage, slug
@@ -1373,6 +1374,55 @@ def _const_value(expr: str, consts: dict) -> str | None:
     return v if isinstance(v, str) else None
 
 
+OFFSET_ORIGINS = {"AmazonS3DSource", "SpoolDirDSource", "TableJdbcDSource", "JdbcDSource", "ForceDSource", "ElasticsearchDSource", "MongoDBDSource",
+                  "MultiKafkaDSource", "KafkaDSource", "FileTailDSource", "JythonDSource"}       # origins that store an offset: an empty run is normal
+_PROBE_ORIGINS = ("    rt.s3_origin(run, ", "    rt.spooldir_origin(run, ")
+
+
+def _s3_connections(lines: list[str], registry: dict) -> dict[str, str]:
+    """stage instance -> S3Connection resource key for each record-graph S3 origin. Origins whose access key is the same parameter (same SDC_SECRET_<NAME>)
+    share one resource across pipelines; registry: key parameter -> resource key."""
+    out = {}
+    for ln in lines:
+        if not ln.startswith("    rt.s3_origin(run, "):
+            continue
+        m = re.match(r"    rt\.s3_origin\(run, '([^']+)'", ln)
+        km = re.search(r"key_fn=lambda rec=None, f=None: C\['([^']+)'\]", ln)
+        param = km.group(1) if km else ""
+        if param not in registry:
+            registry[param] = "s3_" + (slug(param) if param else "default")
+        out[m.group(1)] = registry[param]
+    return out
+
+
+def _sensor_src(p: Pipeline, name: str, lines: list[str], s3conns: dict, target: str, sched: tuple) -> str | None:
+    """A stopped sensor for a pipeline whose only origin is S3 or Directory (record graph): each tick re-runs the origin call in probe mode (it lists what
+    arrived after the stored offset, reads nothing) and requests one run when something is new. One run per tick, not one per object: the pipeline reads
+    every new object itself from its offset, so per-object runs (the registry's s3_monitor / filesystem_monitor) would read the same objects twice."""
+    origins = [ln for ln in lines if ln.startswith(_PROBE_ORIGINS)]
+    if len([s for s in p.stages if s.role == "origin"]) != 1 or len(origins) != 1:
+        return None
+    ln = origins[0].replace("(run, ", "(probe, ", 1)
+    inst = re.match(r"    rt\.[a-z0-9_]+\(probe, '([^']+)'", ln).group(1)
+    res = s3conns.get(inst)
+    interval = 60 if "spooldir_origin" in ln else 300
+    m = re.match(r"\*/(\d+) ", sched[0])
+    if m:
+        interval = int(m.group(1)) * 60
+    what = "S3 objects" if "s3_origin" in ln else "files"
+    return (f"\n\n# Event-driven trigger: new {what} after the stored offset start one run (the run reads all of them). Stopped until you turn it on.\n"
+            f"# A run that fails keeps its run_key, so the sensor waits for something newer: re-run it by hand (or rely on its retry policy).\n"
+            f"@dg.sensor(name={name + '_sensor'!r}, target=dg.AssetSelection.assets({target}), minimum_interval_seconds={interval}, default_status=dg.DefaultSensorStatus.STOPPED)\n"
+            f"def {name}_sensor(context: dg.SensorEvaluationContext" + (f", {res}: rt.S3Connection" if res else "") + "):\n"
+            f"    C = rt.constants(*C_{name})\n"
+            f"    probe = rt.Probe(context, {p.title!r}, C, rt.load_offsets(context, dg.AssetKey({name!r}))" + (f", conns={{{inst!r}: {res}}}" if res else "") + ")\n"
+            f"{ln}\n"
+            f"    new = probe.new()\n"
+            f"    if not new:\n"
+            f"        return dg.SkipReason('nothing new after the stored offset')\n"
+            f"    return dg.RunRequest(run_key=f'{{len(new)}}:{{new[-1]}}')\n")
+
+
 def _sql_connections(lines: list[str], consts: dict, registry: dict) -> dict[str, str]:
     """stage instance -> resource key, for each rt.sa_url stage whose JDBC URL and user are fixed by the export. Stages of any pipeline that share a URL
     and user share one SqlConnection resource (defs/resources.py); registry: (url, user) -> key, kept across pipelines."""
@@ -1482,6 +1532,8 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
     fields = idioms.config_fields(consts)
     cfg_src, cfg_cls = idioms.config_class(name, fields, consts)
     conns = _sql_connections(lines, consts, project.setdefault("resources", {}))
+    s3conns = _s3_connections(lines, project.setdefault("s3", {}))
+    rtypes = {**{r: "rt.SqlConnection" for r in conns.values()}, **{r: "rt.S3Connection" for r in s3conns.values()}}
     skip = {s.instance for s in (split[0] if split else None, osplit[0] if osplit else None, xsplit[0] if xsplit else None) if s is not None}
     srcs, dsts = idioms.lineage(p, skip)
     for inst, key, kind in srcs + dsts:
@@ -1491,6 +1543,11 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
     pool = dst_conn or next(iter(dict.fromkeys(conns.values())), None)
     origin_ok = any(s.role == "origin" for s in order) and not any(s.role == "origin" for s, _ in stubs)
     sched = idioms.schedule(p, shape, origin_ok)
+    target = ", ".join(repr(a) for a in (origin_asset, name, xml_asset, sink_asset) if a)
+    sensor = _sensor_src(p, name, lines, s3conns, target, sched) if sched else None
+    dest_insts = [s.instance for s in order if s.role == "destination"]
+    whole_read = shape == "batch" and not any(s.cls in OFFSET_ORIGINS for s in order if s.role == "origin") and bool(dest_insts)
+    project.setdefault("triggers", {})[name] = {"sched": sched, "sensor": sensor, "target": target}
     retry = idioms.retry(p)
     tags, owners = idioms.tags(p), idioms.owners(p)
     head = textwrap.dedent(f'''\
@@ -1508,26 +1565,28 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
     if retry:
         dec.append(f"retry_policy={retry}")
     dec.append(f"__SDC_DEPS_{name}__")
-    dec.append(f"check_specs=[dg.AssetCheckSpec('no_error_records', asset={name!r}, description='Warns when the run sent records to the error lane (counts per stage in the check metadata)')]")
+    dec.append(f"__SDC_AUTO_{name}__")
+    dec.append(f"check_specs=[dg.AssetCheckSpec('no_error_records', asset={name!r}, description='Warns when the run sent records to the error lane (counts per stage in the check metadata)')"
+               + (f", dg.AssetCheckSpec('records_written', asset={name!r}, description='Warns when a run wrote nothing (this pipeline reads its whole source on every run)')" if whole_read else "") + "]")
     if origin_asset:
         dec.append(f"ins={{'sdc_origin': dg.AssetIn(key=dg.AssetKey({origin_asset!r}))}}")
-    sig = ["context: dg.AssetExecutionContext", f"config: {cfg_cls}"] + [f"{r}: rt.SqlConnection" for r in dict.fromkeys(conns.values())] + (["sdc_origin"] if origin_asset else [])
-    conn_arg = (", conns={" + ", ".join(f"{i!r}: {r}" for i, r in conns.items()) + "}") if conns else ""
+    allc = {**conns, **s3conns}
+    sig = ["context: dg.AssetExecutionContext", f"config: {cfg_cls}"] + [f"{r}: {rtypes[r]}" for r in dict.fromkeys(allc.values())] + (["sdc_origin"] if origin_asset else [])
+    conn_arg = (", conns={" + ", ".join(f"{i!r}: {r}" for i, r in allc.items()) + "}") if allc else ""
     dmap = {inst: tuple(key) for inst, key, _ in dsts}
     project.setdefault("dests", {})[name] = dmap
     code = (head + "\n\n@dg.asset(" + ",\n          ".join(x for x in dec) + ")\n"
             + f"def {name}({', '.join(sig)}):\n"
             + f"    C = rt.constants(*C_{name}, overrides=config.model_dump())\n"
             + f"    run = rt.Run(context, {p.title!r}, C, rt.load_offsets(context, dg.AssetKey({name!r})), pid={p.id!r}{conn_arg})\n"
+            + (f"    run.dests = {set(dest_insts)!r}\n" if dest_insts else "")
             + body + "\n    stats = run.execute()\n"
             + (f"    for m in rt.report_destinations(run, __SDC_DESTS_{name}__):\n        context.log_event(m)\n" if dmap else "")
-            + ("    yield dg.Output(rt.frame(run" + (", typed=True" if split and split[1] == "DataframeToDatabricksComponent" else "") + '), metadata={"stats": dg.MetadataValue.json(stats), "sdc_offsets": dg.MetadataValue.json(run.offsets_out)})\n'
-               "    yield rt.error_check(stats)\n"
+            + ("    yield dg.Output(rt.frame(run" + (", typed=True" if split and split[1] == "DataframeToDatabricksComponent" else "") + "), metadata=rt.materialize_metadata(run, stats))\n"
+               "    yield rt.error_check(stats)\n" + ("    yield rt.records_check(run)\n" if whole_read else "")
                if sink_asset else
-               '    yield dg.MaterializeResult(metadata={"stats": dg.MetadataValue.json(stats), "sdc_offsets": dg.MetadataValue.json(run.offsets_out)}, check_results=[rt.error_check(stats)])\n'))
-    if sched:
-        code += (f"\n\n# Control Hub's job schedule is not in the export. {sched[1][:1].upper() + sched[1][1:]}. Stopped until you set the cron and turn it on.\n"
-                 f"{name}_schedule = dg.ScheduleDefinition(name={name + '_schedule'!r}, target=dg.AssetSelection.assets({', '.join(repr(a) for a in (origin_asset, name, xml_asset, sink_asset) if a)}), cron_schedule={sched[0]!r}, default_status=dg.DefaultScheduleStatus.STOPPED)\n")
+               "    yield dg.MaterializeResult(metadata=rt.materialize_metadata(run, stats), check_results=[rt.error_check(stats)" + (", rt.records_check(run)" if whole_read else "") + "])\n")
+            + f"__SDC_TRIGGER_{name}__")
     status = CONVERTED
     if stubs or caveats or streaming:
         status = REVIEW
@@ -1550,7 +1609,7 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
                        **({"assets": [{"asset": name, "deps": [origin_asset] if origin_asset else []}] + ([{"asset": xml_asset, "deps": [name]}] if xml_asset else [])
                            + ([{"asset": sink_asset, "deps": [xml_asset or name]}] if sink_asset else [])
                            + ([{"asset": origin_asset, "deps": []}] if origin_asset else [])} if (sink_asset or origin_asset) else {})}))
-    return code, name, {"resources": sorted(set(conns.values())), "pool": pool or "", "schedule": list(sched) if sched else [], "retry": bool(retry), "kinds": idioms.kinds(p),
+    return code, name, {"resources": sorted(set(conns.values())), "s3_resources": sorted(set(s3conns.values())), "records_check": whole_read, "pool": pool or "", "schedule": list(sched) if sched else [], "retry": bool(retry), "kinds": idioms.kinds(p),
                         "lineage": {"sources": ["/".join(k) for _, k, _ in srcs], "destinations": ["/".join(k) for _, k, _ in dsts]}, "config_fields": list(fields),
                         "sink_component": sink_asset, "origin_component": origin_asset, "transform_component": xml_asset, "component_plan": cp, "shape": shape, "translated": translated, "stages": stage_count, "stubs": [(s.instance, w) for s, w in stubs], "caveats": caveats,
                         "coverage": coverage(stage_count, (1 if sink_asset else 0) + (1 if origin_asset else 0) + (1 if xml_asset else 0), len(stubs)),
@@ -1631,21 +1690,58 @@ def convert(est: Estate, pkg: str = "streamsets_migrated", overrides: dict | Non
         chunks.append((title, name, code))
         metas[title] = {**meta, "asset": name}
     deps = _lineage_deps(project.get("lineage", {}))
-    header = ('"""Generated by streamsets-to-dagster from StreamSets pipeline {title!r}."""\nimport dagster as dg\nfrom pydantic import Field  # noqa: F401  (launchpad config fields)\n\n'
+    header = ('"""Generated by streamsets-to-dagster from StreamSets pipeline {title!r}."""\nimport datetime  # noqa: F401  (freshness windows)\n\nimport dagster as dg\nfrom pydantic import Field  # noqa: F401  (launchpad config fields)\n\n'
               'from {up} import overrides as ovr  # noqa: F401  (hand-written stage replacements)\nfrom {up} import runtime as rt\n'
               'from {up} import scripts as scr  # noqa: F401  (JavaScript evaluators transpiled to Python)\nfrom {up}runtime import fx  # noqa: F401  (used by translated expressions)\n\n\n')
+    names = {n for _, n, _ in chunks}
+    ups = {n: sorted(k[0] for k in deps.get(n, []) if len(k) == 1 and k[0] in names) for n in names}
+    period: dict = {}
+
+    def expected(n, seen=()):
+        """Seconds between expected materializations: a root's schedule; a downstream pipeline's slowest upstream; None when event-driven or unknown."""
+        if n in period:
+            return period[n]
+        t = project["triggers"][n]
+        if ups[n]:
+            ps = [expected(u, seen + (n,)) for u in ups[n] if u not in seen]
+            v = max(ps) if ps and all(ps) else None
+        else:
+            v = None if (t["sensor"] or not t["sched"]) else idioms.period_seconds(t["sched"][0])
+        period[n] = v
+        return v
     for title, name, code in chunks:
         ks = deps.get(name, [])
+        t, fp = project["triggers"][name], idioms.freshness(expected(name))
+        auto = (["automation_condition=dg.AutomationCondition.eager()"] if ups[name] else []) + ([f"freshness_policy={fp}"] if fp else [])
+        code = code.replace(f"__SDC_AUTO_{name}__", ",\n          ".join(auto)) if auto else code.replace(f"__SDC_AUTO_{name}__,\n          ", "")
+        if ups[name]:
+            trig = (f"\n\n# Runs when its upstream pipeline(s) {', '.join(ups[name])} materialize (AutomationCondition.eager), so it has no schedule of its own.\n"
+                    "# Needs the automation condition sensor turned on (Automation in the Dagster UI).\n")
+        elif t["sensor"]:
+            trig = t["sensor"]
+        elif t["sched"]:
+            s = t["sched"]
+            trig = (f"\n\n# Control Hub's job schedule is not in the export. {s[1][:1].upper() + s[1][1:]}. Stopped until you set the cron and turn it on.\n"
+                    f"{name}_schedule = dg.ScheduleDefinition(name={name + '_schedule'!r}, target=dg.AssetSelection.assets({t['target']}), cron_schedule={s[0]!r}, default_status=dg.DefaultScheduleStatus.STOPPED)\n")
+        else:
+            trig = ""
+        code = code.replace(f"__SDC_TRIGGER_{name}__", trig)
+        metas[title]["trigger"] = "automation" if ups[name] else "sensor" if t["sensor"] else "schedule" if t["sched"] else ""
+        metas[title]["upstream_pipelines"] = ups[name]
+        metas[title]["freshness_seconds"] = expected(name)
+        if metas[title]["trigger"] != "schedule":
+            metas[title]["schedule"] = []
         code = code.replace(f"__SDC_DEPS_{name}__", "deps=[" + ", ".join(f"dg.AssetKey({list(k)!r})" for k in ks) + "]") if ks else code.replace(f"__SDC_DEPS_{name}__,\n          ", "")
         shown = {i: k for i, k in project.get("dests", {}).get(name, {}).items() if not _intermediate(project["lineage"][k])}
-        code = (code.replace(f"__SDC_DESTS_{name}__", repr(shown)) if shown else
+        lmeta = {i: idioms.location_meta(list(k), project["lineage"][k]["kind"]) for i, k in shown.items()}
+        code = (code.replace(f"__SDC_DESTS_{name}__", repr(shown) + (", " + repr({i: m for i, m in lmeta.items() if m}) if any(lmeta.values()) else "")) if shown else
                 code.replace(f"    for m in rt.report_destinations(run, __SDC_DESTS_{name}__):\n        context.log_event(m)\n", ""))
         res.files[f"defs/{slug(title)}/pipeline.py"] = header.format(title=title, up="...") + code
         metas[title]["module"] = f"defs/{slug(title)}/pipeline.py"
         metas[title]["lineage"]["sources"] = ["/".join(k) for k in ks]       # external inputs, or the upstream pipeline asset for an intermediate table
         res.code += header.format(title=title, up="..") + code + "\n\n"
-    if project.get("resources"):
-        res.files["defs/resources.py"] = _resources_module(project["resources"])
+    if project.get("resources") or project.get("s3"):
+        res.files["defs/resources.py"] = _resources_module(project.get("resources", {}), project.get("s3", {}))
     if project.get("lineage"):
         res.files["defs/streamsets_lineage.py"] = _lineage_module(project["lineage"])
     res.meta["resources"] = {k: _redact_url(u) for (u, _), k in project.get("resources", {}).items()}
@@ -1715,16 +1811,23 @@ def _lineage_module(lineage: dict) -> str:
         by = ", ".join(sorted(e["writers"])) or "no converted pipeline"
         desc = f"Named in the StreamSets export. Written by: {by}. Read by: {', '.join(sorted(e['readers'])) or 'no converted pipeline'}."
         deps = f", deps={sorted(e['writers'])!r}" if e["writers"] else ""
-        out.append(f"sdc_location_{i} = dg.AssetSpec(key={list(key)!r}, kinds={{{e['kind']!r}}}, group_name='streamsets_lineage', description={desc!r}{deps})")
+        md = idioms.location_meta(list(key), e["kind"])
+        md = f", metadata={md!r}" if md else ""
+        out.append(f"sdc_location_{i} = dg.AssetSpec(key={list(key)!r}, kinds={{{e['kind']!r}}}, group_name='streamsets_lineage', description={desc!r}{deps}{md})")
     return "\n".join(out) + "\n"
 
 
-def _resources_module(registry: dict) -> str:
+def _resources_module(registry: dict, s3: dict | None = None) -> str:
     rows = []
+    for param, key in sorted((s3 or {}).items(), key=lambda kv: kv[1]):
+        e = key.upper()
+        rows.append(f"            {key!r}: rt.S3Connection(access_key_env_var={'SDC_CONN_' + e + '_ACCESS_KEY'!r}, secret_key_env_var={'SDC_CONN_' + e + '_SECRET_KEY'!r}, "
+                    f"endpoint_url_env_var={'SDC_CONN_' + e + '_ENDPOINT_URL'!r}),  # S3 origins whose access key is " + (f"parameter {param}" if param else "not set (default AWS credentials)"))
     for (url, _user), key in sorted(registry.items(), key=lambda kv: kv[1]):
         env = f"SDC_CONN_{key.upper()}_URL"
         rows.append(f"            {key!r}: rt.SqlConnection(url_env_var={env!r}, jdbc_url={_redact_url(url)!r}),")
-    return ('"""Database connections: one Dagster resource per JDBC URL and user in the export, shared by every stage and pipeline that uses it.\n\n'
+    return ('"""Connections: one Dagster resource per JDBC URL and user, and per S3 access-key parameter, shared by every stage, pipeline and sensor that uses it.\n\n'
+            'S3: set SDC_CONN_<KEY>_ACCESS_KEY / _SECRET_KEY / _ENDPOINT_URL to replace the pipeline\'s own key, secret or endpoint for every S3 origin on it.\n'
             'Set SDC_CONN_<KEY>_URL to a full SQLAlchemy URL to point every stage on that connection somewhere else (and to keep the password out of the\n'
             'pipeline parameters). Unset, each stage builds its URL from the pipeline\'s parameters, as StreamSets does. The pipeline asset whose destination\n'
             'uses a connection runs in a pool of the same name: set a limit with `dagster instance concurrency set <key> <n>` to cap concurrent writers."""\n'

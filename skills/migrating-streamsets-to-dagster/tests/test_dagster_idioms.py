@@ -44,7 +44,7 @@ def test_one_module_per_pipeline_next_to_its_component_folders(built):
 
 def test_connections_shared_across_pipelines_are_one_resource(built):
     _, res, defs = built
-    assert set(defs.resources) == {"mysql_database", "mysql_shipping"}
+    assert set(defs.resources) == {"mysql_database", "mysql_shipping", "s3_aws_key"}
     assert type(defs.resources["mysql_database"]).__name__ == "SqlConnection"            # the project's own copy of runtime.py
     assert defs.resources["mysql_database"].url_env_var == "SDC_CONN_MYSQL_DATABASE_URL"
     for name in (DISB, "ss_aws_marketplace_data"):                                       # two pipelines, one JDBC URL and user
@@ -73,7 +73,8 @@ def test_every_pipeline_asset_has_the_error_record_check_and_a_stopped_schedule(
     assert set(names) <= checks
     scheds = {s.name: s for s in defs.schedules}
     assert scheds and all(s.default_status == dg.DefaultScheduleStatus.STOPPED for s in scheds.values())
-    assert scheds[DISB + "_schedule"].cron_schedule == "0 0 * * *"                         # bounded pipeline: daily until the owner sets it
+    assert scheds["ss_salesforce_accounts_to_databricks_delta_lake_schedule"].cron_schedule == "0 0 * * *"   # bounded pipeline: daily until the owner sets it
+    assert DISB + "_schedule" not in scheds and {s.name for s in defs.sensors} == {DISB + "_sensor", "ss_aws_marketplace_data_sensor"}   # S3 origins: sensors
     assert "ss_mysql_cdc_to_delta_lake_schedule" not in scheds                              # its origin is a stub: nothing to schedule
 
 
@@ -81,7 +82,7 @@ def test_kinds_tags_pool_and_retry(built):
     _, _, defs = built
     a = defs.get_assets_def(DISB)
     spec = next(iter(a.specs))
-    assert spec.kinds == {"s3", "mysql"}
+    assert spec.kinds == {"streamsets", "s3", "mysql"}
     assert spec.tags["streamsets/execution_mode"] == "STANDALONE" and spec.tags["streamsets/pipeline_id"].startswith("AWSMarketplaceDataDisbursed")
     assert a.op.pool == "mysql_database"
     assert a.op.retry_policy == dg.RetryPolicy(max_retries=3, delay=30, backoff=dg.Backoff.EXPONENTIAL)   # shouldRetry, retryAttempts -1
@@ -155,7 +156,7 @@ def test_locations_resolve_parameters_and_skip_record_dependent_names():
     assert src == [("S3_01", ["s3", "raw", "in", "2020"], "s3")]
     assert dst == [("Jdbc_01", ["postgres", "people"], "postgres")]
     assert idioms.lineage(p, {"Jdbc_01"})[1] == []                                         # a registry component carries its own lineage
-    assert idioms.kinds(p) == ["s3", "postgres"]
+    assert idioms.kinds(p) == ["streamsets", "s3", "postgres"]
 
 
 def test_retry_tags_and_owners_from_the_export():
