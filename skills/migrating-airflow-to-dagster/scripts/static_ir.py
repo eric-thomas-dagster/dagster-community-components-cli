@@ -2123,6 +2123,18 @@ def conn_defaults(da: dict[str, Any], gda: dict[str, Any], module: str, args: di
     return out
 
 
+def decorated_defaults(t: "Task", da: dict[str, Any], gda: dict[str, Any]) -> dict[str, Any]:
+    """The default_args values Airflow passes to a decorated task's callable: DecoratedOperator._hook_apply_defaults copies every key of the merged DAG and task-group default_args that names
+    a parameter of the callable into op_kwargs, unless the call already passes it. Classic PythonOperator does not do this, and a mapped task is left alone. A parameter the call already
+    fills positionally is skipped (Airflow would raise "multiple values" for it)."""
+    if "Decorated" not in t.ttype or not t.callable or t.expand is not None:
+        return {}
+    params = [p for p in (t.callable.get("params") or []) if isinstance(p, str)]
+    taken = set(params[: len(t.op_args)]) | set(t.op_kwargs)
+    merged = {**da, **gda}
+    return {p: merged[p] for p in params if p in merged and p not in taken}
+
+
 def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
     kw = d.kw
     da = d.default_args
@@ -2176,6 +2188,8 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
                 cb_fns[a] = [{"name": name.split(".")[-1], "module": None}]
         for k_, v_ in conn_defaults(da, gda, t.module or "", t.args).items():   # Airflow applies a default_args `<provider>_conn_id` to every operator that takes it
             t.args[k_] = v_
+        for k_, v_ in decorated_defaults(t, da, gda).items():            # a @task callable's parameter the call leaves out comes from default_args (DecoratedOperator._hook_apply_defaults)
+            t.op_kwargs[k_] = v_
         template_fields = {k: v for k, v in t.args.items() if isinstance(v, (str, list, dict))}
         if t.ttype == "BashOperator" or t.ttype == "_BashDecoratedOperator":
             template_fields = {k: v for k, v in t.args.items() if k in ("bash_command", "env", "cwd")}
