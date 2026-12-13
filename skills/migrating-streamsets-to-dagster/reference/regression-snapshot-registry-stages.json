@@ -1,12 +1,12 @@
 {
  "pipelines": {
   "Elasticsearch destination": {
-   "components": 0,
+   "components": 1,
    "shape": "batch",
    "stubs": []
   },
   "Elasticsearch origin (record graph)": {
-   "components": 0,
+   "components": 1,
    "shape": "polling",
    "stubs": []
   },

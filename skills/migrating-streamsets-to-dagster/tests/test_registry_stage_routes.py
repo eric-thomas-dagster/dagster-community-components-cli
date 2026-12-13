@@ -17,7 +17,6 @@ from streamsets_to_dagster import snapshot
 from streamsets_to_dagster.loader import load, parse_pipeline
 from streamsets_to_dagster.model import Estate
 
-import registry_features
 
 HERE = Path(__file__).parent
 REG_FIX = HERE / "fixtures" / "registry_stages"
@@ -55,6 +54,7 @@ def test_the_snapshot_catches_a_deleted_branch_and_a_lost_component_route(monkey
         return real(p, s, files)
     monkeypatch.setattr(cv, "emit", without_es)
     monkeypatch.setattr(cv, "_split_origin", lambda p, order: None)          # the reader-routed origins fall back to their record-graph branch
+    monkeypatch.setattr(cv, "_split_sink", lambda p, order: None)            # and the Elasticsearch destination (elasticsearch_asset since 0.10.227) to its branch
     text, ok = snapshot.check(REG_FIX, REG_SNAP)
     assert not ok and "new stub Elasticsearch_01" in text and "new stub MongoDB_01" in text and "new stub HTTPClient_01" in text and "new stub Elasticsearch_02" in text
     monkeypatch.setattr(cv, "emit", real)
@@ -138,7 +138,6 @@ class _FakeES:
         return {"hits": {"hits": [{"_id": f"id{d['ts']}", "_score": 1.0, "_source": d, "sort": [d["ts"], f"id{d['ts']}"]} for d in hits]}}
 
 
-@pytest.mark.skipif(not registry_features.es_numeric_initial_offset(), reason="the installed registry rejects a numeric-looking initial_offset (needs 0.10.227, templates PR #135)")
 def test_elasticsearch_origin_runs_as_the_registry_reader_and_the_graph_reads_its_frame(project, tmp_path, monkeypatch):
     import elasticsearch
     monkeypatch.setattr(elasticsearch, "Elasticsearch", _FakeES)
@@ -173,7 +172,6 @@ def test_elasticsearch_origin_runs_as_the_registry_reader_and_the_graph_reads_it
     assert [c[2]["query"]["bool"]["filter"][0]["range"]["ts"]["gt"] for c in _FakeES.calls if c[0] == "search"] == [5]
 
 
-@pytest.mark.skipif(not registry_features.es_numeric_initial_offset(), reason="the generated reader's initial_offset '1' fails to load on this registry (needs 0.10.227, templates PR #135)")
 def test_dry_run_gate_skips_the_reader_and_runs_the_pipeline_asset_without_its_input(project, tmp_path):
     from streamsets_to_dagster.validate import _EXEC_SCRIPT
     out = project(_es_reader_pipeline(tmp_path / "w"), "ss_rr_dry")
@@ -184,11 +182,13 @@ def test_dry_run_gate_skips_the_reader_and_runs_the_pipeline_asset_without_its_i
     assert ran["ss_es_reader_elasticsearch_01"].get("skipped") and ran["ss_es_reader"]["ok"], ran
 
 
-def test_reader_route_is_not_taken_for_security_dates_or_events():
+def test_reader_route_is_not_taken_for_sigv4_full_mode_or_a_non_http_uri():
+    # basic auth and date offsets are routed since 0.10.227 (tests/test_registry_0_10_227_routes.py); AWS SigV4 has no reader setting
     p = _es_reader_pipeline(Path("x")).pipelines["ES Reader"]
     o = p.stages[0]
     assert cv._split_origin(p, p.topo())
-    for k, v in (("conf.useSecurity", True), ("conf.initialOffset", "now-1d"), ("conf.isIncrementalMode", False), ("conf.httpUris", ["es.example:9200"])):
+    o.conf["conf.securityConfig.securityMode"] = "AWSSIGV4"
+    for k, v in (("conf.useSecurity", True), ("conf.isIncrementalMode", False), ("conf.httpUris", ["es.example:9200"])):
         old = o.conf.get(k)
         o.conf[k] = v
         assert cv._split_origin(p, p.topo()) is None, k
@@ -276,5 +276,5 @@ def test_jdbc_producer_with_a_table_expression_stays_in_the_record_graph():
     p = _jdbc_pipeline("${record:attribute('table')}").pipelines["JDBC Sink"]
     assert cv._split_sink(p, p.topo()) is None
     p2 = _jdbc_pipeline("people").pipelines["JDBC Sink"]
-    p2.stages[1].conf["defaultOperation"] = "UPDATE"
+    p2.stages[1].conf["changeLogFormat"] = "MSSQL"                  # CDC change logs stay in the record graph (a stub); UPDATE/DELETE/UPSERT are routed since 0.10.227
     assert cv._split_sink(p2, p2.topo()) is None

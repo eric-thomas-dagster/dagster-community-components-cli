@@ -96,18 +96,16 @@ def test_mysql_schema_replication_copies_every_table_and_finishes(tmp_path, fix,
 
 
 def fake_salesforce(monkeypatch, accounts):
-    class Salesforce:
-        def __init__(self, **kw):
-            self.kw = kw
+    """The registry's SalesforceResource answering SOQL from a list (its SOAP login is exercised in tests/test_registry_0_10_227_routes.py)."""
+    from dagster_community_components.resources.salesforce_resource.component import SalesforceResource
 
-        def query_all_iter(self, q):
-            after = q.split("Id > '")[1].split("'")[0]
-            for a in sorted(accounts, key=lambda x: x["Id"]):
-                if a["Id"] > after:
-                    yield {"attributes": {"type": "Account"}, **a}
-    mod = types.ModuleType("simple_salesforce")
-    mod.Salesforce = Salesforce
-    monkeypatch.setitem(sys.modules, "simple_salesforce", mod)
+    def soql(self, q, include_deleted=False, **kw):
+        assert self.auth_mode == "soap"
+        after = q.split("Id > '")[1].split("'")[0]
+        for a in sorted(accounts, key=lambda x: x["Id"]):
+            if a["Id"] > after:
+                yield {"attributes": {"type": "Account"}, **a}
+    monkeypatch.setattr(SalesforceResource, "soql", soql)
 
 
 def test_salesforce_accounts_load_incrementally(tmp_path, fix, monkeypatch):
