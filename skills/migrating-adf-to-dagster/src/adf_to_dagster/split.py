@@ -249,7 +249,9 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
     """Copy, delimited text in blob or ADLS Gen2 -> SQL table, as ADLSToDatabaseAssetComponent. Only what the component's fields reproduce: one literal file with a
     header row, insert (not upsert) into a table, no column mapping (the component renames columns but cannot drop the unmapped ones), no partition columns,
     wildcards or folder filters. Values are read as text with the dataset's null value as NULL (`read_as_text` + `null_value`, registry 0.10.207), as the
-    inline copy does. Anything else stays the inline copy."""
+    inline copy does. Since 0.10.228 also a JSON Lines file (named *.jsonl / *.ndjson: the component must be told lines or array, where ADF detects it), read
+    with JSON's own types (`json_native_types`), and an Excel sheet with a header row, read as text with `NA` kept (`read_as_text`). Anything else stays the
+    inline copy."""
     import codecs
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source"), tp.get("sink")
@@ -260,8 +262,8 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
         raise NotEligible("an input or output dataset is not in the export")
     if is_dynamic(a.inputs[0].get("parameters")) or is_dynamic(a.outputs[0].get("parameters")) or is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src) or is_dynamic(snk):
         raise NotEligible("file, table or settings come from expressions, which a component's configuration cannot take")
-    if dsi.type != "DelimitedText":
-        raise NotEligible(f"dataset type {dsi.type} is not DelimitedText")
+    if dsi.type not in ("DelimitedText", "Json", "Excel"):
+        raise NotEligible(f"dataset type {dsi.type} is not DelimitedText, Json or Excel")
     loc = dsi.props.get("location")
     top = _ADLS_LOCATION.get(loc.get("type")) if isinstance(loc, dict) else None
     if top is None:
@@ -276,7 +278,9 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
     if (src.get("formatSettings") or {}).get("skipLineCount") or src.get("additionalColumns"):
         raise NotEligible("skipLineCount and additional columns are not covered by the component")
     pr = dsi.props
-    if pr.get("firstRowAsHeader") is not True:
+    if dsi.type == "Json" and not re.search(r"\.(jsonl|ndjson)$", fname, re.I):
+        raise NotEligible("a JSON file not named *.jsonl / *.ndjson may be one array or one object per line: ADF and the inline copy detect which, the component must be told")
+    if dsi.type != "Json" and pr.get("firstRowAsHeader") is not True:
         raise NotEligible("a file without a header row needs a column mapping by ordinal, which the component cannot take")
     if tp.get("translator"):
         raise NotEligible("an explicit column mapping copies only the mapped columns; the component renames columns but cannot drop the others")
@@ -302,6 +306,8 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
         attrs["schema_name"] = dsch
     if pre:
         attrs["pre_copy_script"] = pre
+    if dsi.type in ("Json", "Excel"):
+        return _adls_json_excel(a, dsi, attrs, cred_note, dso)
     delim = pr.get("columnDelimiter", ",")
     if not isinstance(delim, str) or len(delim) != 1:
         raise NotEligible("the column delimiter is not one character")
@@ -339,6 +345,43 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
              f"credentials: set {cred_note}; an ADLS Gen2 account is reached through its blob endpoint",
              "the component's dry_run (0.10.209) reads no credentials and downloads nothing, so the migration gate runs this asset offline; `null_value` without `read_as_text` would still infer column types, which is why both are set"]
     return Comp("adls_copy", a.name, [], {"attrs": attrs}, notes, [dso.linked_service])
+
+
+def _adls_json_excel(a: Activity, dsi, attrs: dict, cred_note: str, dso) -> Comp:
+    """The JSON Lines and Excel cases of _adlscopy (registry 0.10.228)."""
+    import codecs
+    pr = dsi.props
+    attrs = {k: v for k, v in attrs.items() if k not in ("read_as_text", "null_value", "header_row")}
+    if dsi.type == "Json":
+        codec = pr.get("compressionCodec")
+        codec = str(codec).lower() if codec else None
+        if codec not in _ADLS_CODEC:
+            raise NotEligible(f"compression {pr.get('compressionCodec')!r} is not covered (gzip and bzip2 are)")
+        attrs.update({"file_format": "json", "json_lines": True, "json_native_types": True})
+        if _ADLS_CODEC[codec]:
+            attrs["compression"] = _ADLS_CODEC[codec]
+        try:
+            enc = codecs.lookup(str(pr.get("encodingName") or "UTF-8").strip().lower().replace(" without bom", "")).name
+        except LookupError:
+            raise NotEligible(f"encoding {pr.get('encodingName')!r} is not known to Python")
+        if enc != "utf-8":
+            attrs["encoding"] = enc
+        what = ("one JSON object per line, with JSON's own types (json_native_types: '001' stays text, an integer stays an integer when another row has null); "
+                "nested objects become parent.child columns and lists their JSON text")
+    else:
+        if pr.get("range"):
+            raise NotEligible("an Excel range is not covered by the component")
+        sheet = pr.get("sheetName", pr.get("sheetIndex"))
+        if sheet is not None and not isinstance(sheet, (str, int)):
+            raise NotEligible("the Excel sheet is not a literal name or index")
+        attrs.update({"file_format": "excel", "header_row": 0, "read_as_text": True, "null_value": pr.get("nullValue", "")})
+        if sheet is not None:
+            attrs["sheet_name"] = sheet
+        what = "the sheet as text, with the null value and empty cells as NULL and pandas' missing tokens such as NA kept as text"
+    notes = [f"read by the registry component through the Azure Blob client: {what}; pandas writes the table, so a missing table is created from the frame's types "
+             "and an existing table's column types are used by the database",
+             f"credentials: set {cred_note}; an ADLS Gen2 account is reached through its blob endpoint"]
+    return Comp("adls_copy", a.name, [], {"attrs": attrs, "excel": dsi.type == "Excel"}, notes, [dso.linked_service])
 
 
 _FILE_FAMILY = {"Binary", "DelimitedText", "Json", "Parquet", "Avro", "Orc"}
@@ -421,6 +464,7 @@ def _fmt_sig(ds) -> tuple:
 
 
 _GLOB_UNSAFE = re.compile(r"[?\^\[\]{}]")
+_GLOB_UNSAFE_NO_Q = re.compile(r"[\^\[\]{}]")          # cloud_storage_copy_asset takes ADF's ? (zero or one character) with wildcard_question_mark (0.10.228)
 
 
 def _iso_literal(v, what: str) -> str:
@@ -439,7 +483,8 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
     file, a literal folder (every file), a file-name wildcard and a folder wildcard using only `*` (fsspec's glob), with or without recursion; PreserveHierarchy,
     FlattenHierarchy and MergeFiles (delimited text and JSON, into a named sink file; a header row is kept once with `merge_skip_header_rows`); a modified-time
     window; deleteFilesAfterCompletion; account key, connection string, SAS or service-principal (secret) credentials on Azure and access-key credentials on S3.
-    Prefixes, file lists, managed identity, wildcards with ? or ^ and merges of other formats stay inline."""
+    Prefixes, file lists, managed identity, wildcards with ^ or brackets and merges of other formats stay inline. Since 0.10.228 `?` is ADF's zero-or-one
+    (`wildcard_question_mark`) and flattened files sharing a name are renamed (`flatten_name_conflict: rename`)."""
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source") or {}, tp.get("sink") or {}
     if not a.inputs or not a.outputs:
@@ -453,6 +498,8 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
     if dsi.type != fam or dso.type != fam or str(snk.get("type"))[:-4] != fam:
         raise NotEligible("source and sink are not the same file format")
     if _fmt_sig(dsi) != _fmt_sig(dso):
+        if fam == "DelimitedText":
+            return _csv_to_parquet(f, a)                                     # ADF rewrites the text: a conversion
         raise NotEligible("the two datasets' format settings differ, so ADF rewrites the data (a format conversion stays inline)")
     if (src.get("formatSettings") or {}).get("skipLineCount") or src.get("additionalColumns"):
         raise NotEligible("skipLineCount and additional columns change the data")
@@ -478,11 +525,11 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
         cred.update(c2)
         notes_cred.append(f"sink credentials: set {n2}")
     wild = ss.get("wildcardFileName")
-    if wild is not None and (not isinstance(wild, str) or not wild or _GLOB_UNSAFE.search(wild)):
-        raise NotEligible("the file-name wildcard uses ? or ^ (ADF's ? matches zero or one character, glob's exactly one) or brackets")
+    if wild is not None and (not isinstance(wild, str) or not wild or _GLOB_UNSAFE_NO_Q.search(wild)):
+        raise NotEligible("the file-name wildcard uses ^ (ADF's escape) or brackets")
     wfold = ss.get("wildcardFolderPath")
-    if wfold is not None and (not isinstance(wfold, str) or not wfold.strip("/") or _GLOB_UNSAFE.search(wfold)):
-        raise NotEligible("the folder wildcard uses ? or ^ (ADF's ? matches zero or one character, glob's exactly one) or brackets")
+    if wfold is not None and (not isinstance(wfold, str) or not wfold.strip("/") or _GLOB_UNSAFE_NO_Q.search(wfold)):
+        raise NotEligible("the folder wildcard uses ^ (ADF's escape) or brackets")
     if "*" in sfile or "?" in sfile:
         raise NotEligible("the dataset's file name is a wildcard")
 
@@ -498,6 +545,8 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
         attrs.update({"source_path": url(sscheme, scont, "" if wfold else sfold), "wildcard": wild or "*", "recursive": bool(ss.get("recursive", True))})
         if wfold:
             attrs["wildcard_folder"] = wfold.strip("/")
+        if "?" in (wild or "") + (wfold or ""):
+            attrs["wildcard_question_mark"] = "zero_or_one"                  # ADF's ? is zero or one character
         what = (f"every file matching {wild or '*'}" + (f" in folders matching {wfold.strip('/')}" if wfold else " under the source folder")
                 + (" and their subfolders" if attrs["recursive"] else ""))
         if behavior == "MergeFiles":
@@ -516,8 +565,9 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
                 raise NotEligible("several files are copied to one named sink file")
             attrs["sink_path"] = url(dscheme, dcont, dfold)
             if behavior == "FlattenHierarchy":
-                attrs["copy_behavior"] = "flatten"
-                what += ", each written at the sink folder's root under its own name (two files with the same name fail the run; ADF generates names instead)"
+                attrs.update({"copy_behavior": "flatten", "flatten_name_conflict": "rename"})
+                what += (", each written at the sink folder's root under its own name; files sharing a name are renamed <stem>_<8 hex><ext> "
+                         "(flatten_name_conflict: rename; ADF generates names too, though not these)")
             else:
                 what += ", to the same relative path"
     else:
@@ -555,16 +605,16 @@ def _storage_dataset(f: Factory, a: Activity):
 
 
 def _delete(f: Factory, a: Activity) -> Comp:
-    """Delete over a blob or ADLS Gen2 dataset -> FsspecDeleteAssetComponent (registry 0.10.227). One literal file, or the files of a literal folder matching a
-    `*` wildcard, with or without recursion and a modified-time window. The component never removes folders, so a recursive delete of a whole ADLS Gen2
-    folder (where folders are real) stays inline; on blob storage a folder disappears with its last file, as in ADF."""
+    """Delete over a blob, ADLS Gen2 or S3 dataset -> FsspecDeleteAssetComponent (registry 0.10.227; S3 credentials and folder removal 0.10.228). One literal
+    file, or the files of a literal folder matching a `*` wildcard, with or without recursion and a modified-time window. A recursive delete of a whole folder
+    also removes the folders it emptied and the folder itself (`remove_empty_folders`, `remove_root_folder_if_empty`), as ADF does."""
     tp, ds = _storage_dataset(f, a)
     st = tp.get("storeSettings") if isinstance(tp.get("storeSettings"), dict) else {}
     extra = sorted(k for k in st if k not in _DELETE_STORE_OK)
     if extra:
         raise NotEligible(f"store settings {', '.join(extra)} (prefixes, file lists, folder wildcards) are not covered by fsspec_delete_asset")
-    ls, cont, fold, fname, _ = _blob_location(f, ds, "dataset")
-    cred, cred_note = _blob_credentials(ls)
+    ls, cont, fold, fname, scheme = _blob_location(f, ds, "dataset", s3_ok=True)
+    cred, cred_note = _store_credentials(ls, scheme)
     wild = st.get("wildcardFileName")
     if wild is None and fname and ("*" in fname or "?" in fname):
         wild, fname = fname, ""
@@ -575,15 +625,18 @@ def _delete(f: Factory, a: Activity) -> Comp:
         raise NotEligible("recursive is an expression")
     attrs: dict = {**cred}
     if fname and not wild:
-        attrs.update({"path": "abfs://" + "/".join(x for x in (cont, fold, fname) if x), "fail_if_missing": True})
+        attrs.update({"path": f"{scheme}://" + "/".join(x for x in (cont, fold, fname) if x), "fail_if_missing": True})
         what = "the one file the dataset names (a missing file fails the run, as on the inline copy)"
     else:
-        if recursive and not wild and ls.type == "AzureBlobFS":
-            raise NotEligible("a recursive delete of a whole ADLS Gen2 folder also removes the folders, which fsspec_delete_asset never does")
-        attrs.update({"path": "abfs://" + "/".join(x for x in (cont, fold) if x), "recursive": recursive})
+        attrs.update({"path": f"{scheme}://" + "/".join(x for x in (cont, fold) if x), "recursive": recursive})
+        if recursive and not wild:
+            if not fold:
+                raise NotEligible("a recursive delete of a whole container or bucket stays inline")
+            attrs.update({"remove_empty_folders": True, "remove_root_folder_if_empty": True})
         if wild:
             attrs["wildcard"] = wild
         what = (f"the files matching {wild or '*'} in the folder" + (" and its subfolders" if recursive else "")
+                + ("; the folders it empties and the folder itself are removed too (an empty subfolder that held no file is left)" if attrs.get("remove_empty_folders") else "")
                 + "; a folder that does not exist deletes nothing and succeeds (the inline copy fails; check ADF's behaviour for a missing path)")
     for k, fld in (("modifiedDatetimeStart", "modified_after"), ("modifiedDatetimeEnd", "modified_before")):
         if st.get(k):
@@ -694,14 +747,14 @@ def _script(f: Factory, a: Activity) -> Comp:
     return Comp("script", a.name, [], {"attrs": attrs}, notes, [ls.name])
 
 
-_HDI_KEYS_OK = {"rootPath", "entryFilePath", "arguments", "sparkJobLinkedService", "className", "sparkConfig", "getDebugInfo"}
+_HDI_KEYS_OK = {"rootPath", "entryFilePath", "arguments", "sparkJobLinkedService", "className", "sparkConfig", "getDebugInfo", "proxyUser"}
 
 
 def _hdi_spark(f: Factory, a: Activity) -> Comp:
-    """HDInsightSpark on an existing HDInsight cluster -> SparkLivyBatchAssetComponent (registry 0.10.227): the batch goes to the cluster's Livy endpoint
+    """HDInsightSpark on an existing HDInsight cluster -> SparkLivyBatchAssetComponent (registry 0.10.227; `proxy_user` and `dry_run` 0.10.228): the batch goes to the cluster's Livy endpoint
     (clusterUri + /livy) with HTTP basic auth (`auth_username_env_var` / `auth_password_env_var`, the cluster login) and the `X-Requested-By` header HDInsight's
-    Livy asks for. The entry file is rootPath/entryFilePath in the Spark job's storage account (wasbs:// for blob, abfss:// for ADLS Gen2). An on-demand cluster,
-    a proxy user and expressions stay a stub."""
+    Livy asks for. The entry file is rootPath/entryFilePath in the Spark job's storage account (wasbs:// for blob, abfss:// for ADLS Gen2); proxyUser is
+    `proxy_user`. An on-demand cluster and expressions stay a stub."""
     tp = a.props if isinstance(a.props, dict) else {}
     if is_dynamic(tp):
         raise NotEligible("a Spark setting is an expression, which the component's configuration cannot take")
@@ -737,6 +790,8 @@ def _hdi_spark(f: Factory, a: Activity) -> Comp:
         attrs["args"] = [str(x) for x in args]
     if tp.get("className"):
         attrs["class_name"] = str(tp["className"])
+    if tp.get("proxyUser"):
+        attrs["proxy_user"] = str(tp["proxyUser"])
     conf = tp.get("sparkConfig")
     if conf:
         if not isinstance(conf, dict):
@@ -745,8 +800,7 @@ def _hdi_spark(f: Factory, a: Activity) -> Comp:
     user = ls.props.get("userName")
     notes = [f"runs as spark_livy_batch_asset: submits {file} to {attrs['livy_url']} and polls the batch until it ends; a dead or killed batch fails the asset",
              f"credentials: set {base}_USERNAME" + (f" (the export names {user!r})" if isinstance(user, str) and user else "") + f" and {base}_PASSWORD to the cluster login",
-             f"files in rootPath's jars/, pyFiles/, files/ and archives/ folders, which ADF passes along, are not listed: add them to jars / py_files / files / archives",
-             "spark_livy_batch_asset has no dry run: ADF_DRY_RUN does not stop it, and validate --execute skips this asset"]
+             f"files in rootPath's jars/, pyFiles/, files/ and archives/ folders, which ADF passes along, are not listed: add them to jars / py_files / files / archives"]
     if tp.get("getDebugInfo") and str(tp["getDebugInfo"]) != "None":
         notes.append("getDebugInfo is not reproduced; the asset's metadata carries the end of the Livy log")
     return Comp("livy", a.name, [], {"attrs": attrs}, notes, [ls.name, sls.name])
@@ -755,11 +809,17 @@ def _hdi_spark(f: Factory, a: Activity) -> Comp:
 _CONVERT_SRC_STORE_OK = {"type", "recursive", "maxConcurrentConnections", "disableMetricsCollection"}
 
 
+_CONVERT_SINKS = {"Parquet": "parquet", "DelimitedText": "csv", "Json": None}
+_ROW_DELIMS = {"\n": "lf", "\r\n": "crlf", "\r": "cr"}
+
+
 def _csv_to_parquet(f: Factory, a: Activity) -> Comp:
-    """Copy, one delimited text file with a header row -> one Parquet file, between blob, ADLS Gen2 and S3 -> CloudStorageCopyAssetComponent copy_mode
-    dataframe (registry 0.10.227): read as text with the dataset's null value as NULL (`read_as_text`, `null_value`), its delimiter, quote and encoding, as
-    `adf_copy_convert` reads it. Folders, wildcards, files without a header, compressed sources, mappings and other format pairs stay inline: the component reads
-    one file into one frame, writes CSV and JSON with pandas' defaults, and reads JSON numbers as text once read_as_text is set."""
+    """Copy, a format conversion between blob, ADLS Gen2 and S3 -> CloudStorageCopyAssetComponent copy_mode dataframe. Sources: delimited text (read as text,
+    the dataset's null value as NULL: `read_as_text`, `null_value`; a file without a header row gets ADF's Prop_0, Prop_1, ... names through
+    `headerless_column_prefix`) and Parquet. Sinks: Parquet, delimited text (the dataset's delimiter, quote, header, row delimiter, null value and encoding
+    through the 0.10.228 `sink_csv_*` options) and JSON (one object per line or an array, written as `adf_copy_convert` writes it). One named file, or every
+    file of a folder or `*` wildcard, one output per input named like it with the new extension (0.10.228 dataframe wildcards), as `adf_copy_convert` does.
+    JSON and Excel sources, compressed files, mappings, merges and flattening stay inline."""
     import codecs
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source") or {}, tp.get("sink") or {}
@@ -770,62 +830,114 @@ def _csv_to_parquet(f: Factory, a: Activity) -> Comp:
         raise NotEligible("an input or output dataset is not in the export")
     if is_dynamic(a.inputs[0].get("parameters")) or is_dynamic(a.outputs[0].get("parameters")) or is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src) or is_dynamic(snk):
         raise NotEligible("paths or settings come from expressions, which a component's configuration cannot take")
-    if dsi.type != "DelimitedText" or dso.type != "Parquet":
-        raise NotEligible("only delimited text to Parquet is covered")
+    if dsi.type not in ("DelimitedText", "Parquet") or dso.type not in _CONVERT_SINKS or (dsi.type == dso.type and (dsi.type != "DelimitedText" or _fmt_sig(dsi) == _fmt_sig(dso))):
+        raise NotEligible("only delimited text or Parquet to another of delimited text (or delimited text with other settings), JSON and Parquet is covered")
     if tp.get("translator") or (src.get("formatSettings") or {}).get("skipLineCount") or src.get("additionalColumns"):
         raise NotEligible("a column mapping, skipLineCount or additional columns change the data")
     ss, ks = src.get("storeSettings") or {}, snk.get("storeSettings") or {}
-    extra = sorted(k for k in ss if k not in _CONVERT_SRC_STORE_OK) + sorted(k for k in ks if k not in _COPY_SNK_STORE_OK)
+    extra = sorted(k for k in ss if k not in _CONVERT_SRC_STORE_OK | {"wildcardFileName"}) + sorted(k for k in ks if k not in _COPY_SNK_STORE_OK)
     if extra:
-        raise NotEligible(f"store settings {', '.join(extra)} (wildcards, filters, file lists) are not covered: the component converts one file")
-    if any(k != "type" for k in (snk.get("formatSettings") or {})):
+        raise NotEligible(f"store settings {', '.join(extra)} (folder wildcards, filters, file lists) are not covered")
+    if str(ks.get("copyBehavior", "PreserveHierarchy")) != "PreserveHierarchy":
+        raise NotEligible("a conversion that flattens or merges stays inline")
+    if any(k not in ("type", "filePattern") for k in (snk.get("formatSettings") or {})):
         raise NotEligible("sink format settings (file name prefix, rows per file) change the output files")
+    if tp.get("deleteFilesAfterCompletion") or ss.get("deleteFilesAfterCompletion"):
+        raise NotEligible("deleteFilesAfterCompletion on a conversion is not covered")
     sls, scont, sfold, sfile, sscheme = _blob_location(f, dsi, "source", s3_ok=True)
     dls, dcont, dfold, dfile, dscheme = _blob_location(f, dso, "sink", s3_ok=True)
-    if not sfile or "*" in sfile or "?" in sfile:
-        raise NotEligible("the source dataset names a folder or a wildcard, and the component converts one file")
     if sls.name != dls.name and sscheme == dscheme:
         raise NotEligible("source and sink use different linked services on the same kind of store, and cloud_storage_copy_asset takes one set of credentials per store")
-    pr = dsi.props
-    if pr.get("firstRowAsHeader") is not True:
-        raise NotEligible("a file without a header row: the component names the columns 0, 1, ... where ADF names them Prop_0, Prop_1, ...")
-    if str(pr.get("compressionCodec") or "none").lower() != "none":
-        raise NotEligible("a compressed source is not covered")
-    delim, quote, esc = pr.get("columnDelimiter", ","), pr.get("quoteChar", '"'), pr.get("escapeChar", "\\")
-    if not isinstance(delim, str) or len(delim) != 1:
-        raise NotEligible("the column delimiter is not one character")
-    if not isinstance(quote, str) or len(quote) != 1:
-        raise NotEligible("a dataset without a quote character is not covered")
-    if esc not in ("\\", "", quote):
-        raise NotEligible("an escape character other than the default is not covered")
-    if pr.get("rowDelimiter") not in (None, "", "\n", "\r\n"):
-        raise NotEligible(f"row delimiter {pr.get('rowDelimiter')!r} is not covered")
-    try:
-        enc = codecs.lookup(str(pr.get("encodingName") or "UTF-8").strip().lower().replace(" without bom", "")).name
-    except LookupError:
-        raise NotEligible(f"encoding {pr.get('encodingName')!r} is not known to Python")
-    pcodec = str(dso.props.get("compressionCodec") or "snappy").lower()
-    if pcodec not in ("snappy", "gzip"):
-        raise NotEligible(f"Parquet compression {dso.props.get('compressionCodec')!r} is not covered (snappy and gzip are)")
+    wild = ss.get("wildcardFileName")
+    if wild is None and sfile and ("*" in sfile or "?" in sfile):
+        wild, sfile = sfile, ""
+    if wild is not None and (not isinstance(wild, str) or not wild or _GLOB_UNSAFE.search(wild)):
+        raise NotEligible("the file-name wildcard uses ?, ^ or brackets")
+    recursive = ss.get("recursive", True)
+    if not isinstance(recursive, bool):
+        raise NotEligible("recursive is an expression")
+    many = not sfile or wild is not None
+    if many and dfile:
+        raise NotEligible("several files converted into one named sink file are merged, which stays inline")
+
+    def enc_of(ds):
+        try:
+            return codecs.lookup(str(ds.props.get("encodingName") or "UTF-8").strip().lower().replace(" without bom", "")).name
+        except LookupError:
+            raise NotEligible(f"encoding {ds.props.get('encodingName')!r} is not known to Python")
+
     cred, cred_note = _store_credentials(sls, sscheme)
     notes = [f"credentials: set {cred_note}"]
     if dls.name != sls.name:
         c2, n2 = _store_credentials(dls, dscheme)
         cred.update(c2)
         notes.append(f"sink credentials: set {n2}")
-    out = dfile or (sfile.rsplit(".", 1)[0] + ".parquet")
-    attrs: dict = {**cred, "copy_mode": "dataframe", "source_path": f"{sscheme}://" + "/".join(x for x in (scont, sfold, sfile) if x), "source_format": "csv",
-                   "sink_path": f"{dscheme}://" + "/".join(x for x in (dcont, dfold, out) if x), "sink_format": "parquet", "sink_compression": pcodec,
-                   "read_as_text": True, "null_value": pr.get("nullValue", "")}
-    if delim != ",":
-        attrs["csv_delimiter"] = delim
-    if quote != '"':
-        attrs["csv_quotechar"] = quote
-    if enc != "utf-8":
-        attrs["encoding"] = enc
-    if tp.get("deleteFilesAfterCompletion") or ss.get("deleteFilesAfterCompletion"):
-        raise NotEligible("deleteFilesAfterCompletion on a conversion is not covered")
-    notes.insert(0, f"runs as cloud_storage_copy_asset (copy_mode dataframe): {sfile} is read as text (the null value as NULL) and written as {out}, every column a string, as the inline conversion writes it")
+    attrs: dict = {**cred, "copy_mode": "dataframe"}
+    pr = dsi.props
+    if dsi.type == "DelimitedText":
+        if str(pr.get("compressionCodec") or "none").lower() != "none":
+            raise NotEligible("a compressed source is not covered")
+        delim, quote, esc = pr.get("columnDelimiter", ","), pr.get("quoteChar", '"'), pr.get("escapeChar", "\\")
+        if not isinstance(delim, str) or len(delim) != 1:
+            raise NotEligible("the column delimiter is not one character")
+        if not isinstance(quote, str) or len(quote) != 1:
+            raise NotEligible("a dataset without a quote character is not covered")
+        if esc not in ("\\", "", quote):
+            raise NotEligible("an escape character other than the default is not covered")
+        if pr.get("rowDelimiter") not in (None, "", "\n", "\r\n"):
+            raise NotEligible(f"row delimiter {pr.get('rowDelimiter')!r} is not covered")
+        attrs.update({"source_format": "csv", "read_as_text": True, "null_value": pr.get("nullValue", "")})
+        if pr.get("firstRowAsHeader") is not True:
+            attrs.update({"header_row": None, "headerless_column_prefix": "Prop_"})
+        if delim != ",":
+            attrs["csv_delimiter"] = delim
+        if quote != '"':
+            attrs["csv_quotechar"] = quote
+        if enc_of(dsi) != "utf-8":
+            attrs["encoding"] = enc_of(dsi)
+    else:
+        attrs["source_format"] = "parquet"
+    po = dso.props
+    if dso.type == "Parquet":
+        pcodec = str(po.get("compressionCodec") or "snappy").lower()
+        if pcodec not in ("snappy", "gzip"):
+            raise NotEligible(f"Parquet compression {po.get('compressionCodec')!r} is not covered (snappy and gzip are)")
+        attrs.update({"sink_format": "parquet", "sink_compression": pcodec})
+    else:
+        if str(po.get("compressionCodec") or "none").lower() != "none":
+            raise NotEligible("a compressed sink is not covered")
+        if dso.type == "Json":
+            if enc_of(dso) != "utf-8":
+                raise NotEligible("a JSON sink in an encoding other than UTF-8 is not covered (sink_encoding is for CSV)")
+            arr = str((snk.get("formatSettings") or {}).get("filePattern", "setOfObjects")).lower() == "arrayofobjects"
+            attrs["sink_format"] = "json" if arr else "jsonl"
+        else:
+            delim, quote = po.get("columnDelimiter", ","), po.get("quoteChar", '"')
+            rd = po.get("rowDelimiter") or "\r\n"
+            if not isinstance(delim, str) or len(delim) != 1 or not isinstance(quote, str) or len(quote) != 1 or rd not in _ROW_DELIMS:
+                raise NotEligible("the sink's delimiter, quote or row delimiter is not one the component's writer takes")
+            attrs.update({"sink_format": "csv", "sink_csv_line_terminator": _ROW_DELIMS[rd], "sink_null_value": po.get("nullValue", "")})
+            if po.get("firstRowAsHeader") is not True:
+                attrs["sink_csv_header"] = False
+            if delim != ",":
+                attrs["sink_csv_delimiter"] = delim
+            if quote != '"':
+                attrs["sink_csv_quotechar"] = quote
+            if enc_of(dso) != "utf-8":
+                attrs["sink_encoding"] = enc_of(dso)
+    ext = {"Parquet": ".parquet", "DelimitedText": ".csv", "Json": ".json"}[dso.type]          # runtime._EXT, the inline names
+    if many:
+        attrs.update({"source_path": f"{sscheme}://" + "/".join(x for x in (scont, sfold) if x), "wildcard": wild or "*", "recursive": recursive,
+                      "sink_path": f"{dscheme}://" + "/".join(x for x in (dcont, dfold) if x)})
+        if ext != {"parquet": ".parquet", "csv": ".csv", "json": ".json", "jsonl": ".jsonl"}[attrs["sink_format"]]:
+            raise NotEligible(f"the inline conversion names each output <stem>{ext}; the component names it after sink_format")
+        what = f"every file matching {wild or '*'}" + (" (and in subfolders)" if recursive else "") + f", each written as <stem>{ext} at the same relative path"
+    else:
+        out = dfile or (sfile.rsplit(".", 1)[0] + ext)
+        attrs.update({"source_path": f"{sscheme}://" + "/".join(x for x in (scont, sfold, sfile) if x),
+                      "sink_path": f"{dscheme}://" + "/".join(x for x in (dcont, dfold, out) if x)})
+        what = f"{sfile}, written as {out}"
+    notes.insert(0, f"runs as cloud_storage_copy_asset (copy_mode dataframe): {what}; delimited text is read as text (the null value as NULL), as the inline conversion reads it")
     return Comp("file_copy", a.name, [], {"attrs": attrs}, notes, [sls.name, dls.name])
 
 
@@ -1010,9 +1122,9 @@ def candidate(a: Activity) -> bool:
             return True                                                            # same-format file copy
         if st in SQL_SOURCES and kt == "ParquetSink":
             return True
-        if st == "DelimitedTextSource" and kt == "ParquetSink":
-            return True                                                            # text to Parquet conversion
-        return (st in SQL_SOURCES or st == "DelimitedTextSource") and kt in SQL_SINKS
+        if st in ("DelimitedTextSource", "ParquetSource") and kt in ("ParquetSink", "DelimitedTextSink", "JsonSink") and st[:-6] != kt[:-4]:
+            return True                                                            # a format conversion
+        return (st in SQL_SOURCES or st in ("DelimitedTextSource", "JsonSource", "ExcelSource")) and kt in SQL_SINKS
     return False
 
 
@@ -1037,12 +1149,12 @@ def component_for(f: Factory, a: Activity, pipe_slug: str, shared: dict) -> Comp
     st, kt = str((a.props.get("source") or {}).get("type")), str((a.props.get("sink") or {}).get("type"))
     if kt == "ParquetSink" and st in SQL_SOURCES:
         c = _sql_file(f, a)
-    elif kt == "ParquetSink" and st == "DelimitedTextSource":
+    elif st in ("DelimitedTextSource", "ParquetSource") and kt in ("ParquetSink", "DelimitedTextSink", "JsonSink") and st[:-6] != kt[:-4]:
         c = _csv_to_parquet(f, a)
     elif kt not in SQL_SINKS:
         c = _file_copy(f, a)
     else:
-        c = _adlscopy(f, a) if st == "DelimitedTextSource" else _sqlcopy(f, a)
+        c = _adlscopy(f, a) if st in ("DelimitedTextSource", "JsonSource", "ExcelSource") else _sqlcopy(f, a)
     c.key = [f"{pipe_slug}_{_slug(a.name)}"]
     c.spec["attrs"]["asset_key" if c.kind in ("file_copy", "sql_file") else "asset_name"] = c.key[0]
     return c
