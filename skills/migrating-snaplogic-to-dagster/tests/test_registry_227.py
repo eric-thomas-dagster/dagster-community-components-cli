@@ -109,7 +109,7 @@ def test_paginate_keeps_a_404_page_as_a_document_exactly_as_the_request_loop_did
              "fa": _fmt("fa"), "wa": _writer("wa", "paginate.json"), "fb": _fmt("fb"), "wb": _writer("wb", "loop.json")}
     links = [("a", "output0", "fa", "input0"), ("fa", "output0", "wa", "input0"), ("b", "output0", "fb", "input0"), ("fb", "output0", "wb", "input0")]
     out, _ = _convert(tmp_path, snaps, links)
-    src = (out / "src/snaplogic_project/defs/p1.py").read_text(encoding="utf-8")
+    src = (out / "src/snaplogic_project/defs/p1/p1.py").read_text(encoding="utf-8")
     assert "next_url_field='next.url', has_next_field='next.more'" in src and "raise_on_failure=False, flatten=False" in src and src.count("sl.http_pages(") == 1
     _run(tmp_path, out, "p1")
     want = [{"entity": {"items": [1, 2], "next": {"url": srv + "/p2", "more": True}}, "original": {}, "statusCode": 200},
@@ -164,7 +164,7 @@ def test_salesforce_bulk_api_read_and_create_run_bulk_2_jobs(tmp_path, srv):
              "g": _snap("g", "transform-jsongenerator", "Gen", {"editable_content": _lit('[{"LastName":"Acme"},{"LastName":"Globex"}]'), "arrayElementsAsDocuments": _lit(True)}),
              "c": _with_account(_snap("c", "salesforce-create", "Create Contacts", {"objectType": _lit("Contact"), "salesforceApi": _lit("Bulk API")}, ins=("input0",), outs=()), *acct)}
     out, proj = _convert(tmp_path, snaps, [("r", "output0", "f", "input0"), ("f", "output0", "w", "input0"), ("g", "output0", "c", "input0")])
-    src = (out / "src/snaplogic_project/defs/p1.py").read_text(encoding="utf-8")
+    src = (out / "src/snaplogic_project/defs/p1/p1.py").read_text(encoding="utf-8")
     assert ".bulk_query(sl.soql_all_fields(" in src and ".bulk_insert('Contact', X)" in src and ".create_record(" not in src
     assert {o.label: o.status for o in proj.pipelines[0].outcomes}["Create Contacts"] == "native"
     prelude = ("from dagster_community_components.resources.salesforce_resource.component import SalesforceResource\n"
@@ -208,7 +208,7 @@ def test_redshift_select_returns_dicts_and_no_rows_as_an_empty_result(tmp_path):
              "e": _with_account(_snap("e", "redshift-select", "Empty", {"schemaName": _lit("public"), "tableName": _lit("empty_t"), "ignoreEmptyResult": _lit(False)}), *rs),
              "fs": _fmt("fs"), "ws": _writer("ws", "rows.json"), "fe": _fmt("fe"), "we": _writer("we", "empty.json")}
     out, _ = _convert(tmp_path, snaps, [("s", "output0", "fs", "input0"), ("fs", "output0", "ws", "input0"), ("e", "output0", "fe", "input0"), ("fe", "output0", "we", "input0")])
-    src = (out / "src/snaplogic_project/defs/p1.py").read_text(encoding="utf-8")
+    src = (out / "src/snaplogic_project/defs/p1/p1.py").read_text(encoding="utf-8")
     assert "execute_query(q, None, fetch_results=True, fetch_dicts=True)" in src and "rs_rows" not in src
     _run(tmp_path, out, "p1", _FAKE_RS, _env_from_example(out))
     assert _read(tmp_path, "rows.json") == [{"id": 1, "name": "ann"}, {"id": 2, "name": "bob"}]
@@ -232,7 +232,7 @@ def test_pipeline_execute_per_document_becomes_for_each_upstream_row_with_a_deri
                                            "deps": ["parent"], "project_path": "/acme/Shared/proj/ChildTask", "for_each_upstream_row": True,
                                            "upstream_asset_key": "parent__run_child_params", "max_concurrency": 1, "fail_fast": True}]
     assert "INVOKE_URL" not in (out / ".env.example").read_text(encoding="utf-8")             # derived: nothing to copy by hand
-    src = (out / "src/snaplogic_project/defs/parent.py").read_text(encoding="utf-8")
+    src = (out / "src/snaplogic_project/defs/parent/parent.py").read_text(encoding="utf-8")
     assert "dg.graph_multi_asset(name='parent'" in src and "'parent__run_child_params': r01.task_rows" in src
     # a bare child name says nothing about the project: the invoke URL is still typed by hand
     out2, _ = _pe_project(tmp_path / "b", pipeline="ChildTask")

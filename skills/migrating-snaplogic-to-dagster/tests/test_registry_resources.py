@@ -45,7 +45,7 @@ def _run(tmp_path, out, mod, prelude="", env=None, expect_ok=True):
     """Materialize the pipeline asset with the project's own resources (from its defs.yaml files)."""
     script = (prelude + "\nimport dagster as dg\n"
               "from snaplogic_project import snaplogic_rt as sl\n"
-              f"from snaplogic_project.defs import {mod} as m\n"
+              f"from snaplogic_project.defs.{mod} import {mod} as m\n"
               "from snaplogic_project.definitions import defs\n"
               "d = defs()\n"
               f"r = dg.materialize([m.{mod}_asset], resources={{**d.resources, 'sl_params_{mod}': sl.ParamsResource(values_json=m.PARAM_DEFAULTS)}}, raise_on_error=False)\n"
@@ -130,11 +130,11 @@ def _http_snaps(base, error_view=False):
 
 def test_http_snaps_use_the_registry_request_and_an_anonymous_resource(tmp_path):
     out, proj = _convert(tmp_path, *_http_snaps("http://127.0.0.1:1"))
-    src = (out / "src/snaplogic_project/defs/p1.py").read_text(encoding="utf-8")
+    src = (out / "src/snaplogic_project/defs/p1/p1.py").read_text(encoding="utf-8")
     assert "sl.request(" not in src and "requests.Session" not in src and "get_session()" not in src
     assert src.count("sl.http_call(context.resources.sl_http_anonymous") == 3 and "sl.http_pages(context.resources.sl_http_anonymous" in src
     assert "request entity" not in src                                   # the raw body is converted, not a caveat
-    doc = yaml.safe_load((out / "src/snaplogic_project/defs/res_sl_http_anonymous/defs.yaml").read_text(encoding="utf-8"))
+    doc = yaml.safe_load((out / "src/snaplogic_project/defs/snaplogic_resources/sl_http_anonymous/defs.yaml").read_text(encoding="utf-8"))
     assert doc == {"type": "dagster_community_components.HTTPResourceComponent", "attributes": {"resource_key": "sl_http_anonymous"}}
     st = {o.label: o.status for o in proj.pipelines[0].outcomes}
     assert st["Post"] == st["Missing"] == st["Hub"] == st["Rest"] == "native-with-todo"
@@ -142,7 +142,7 @@ def test_http_snaps_use_the_registry_request_and_an_anonymous_resource(tmp_path)
     snaps = {"a": _snap("a", "apisuite-httpclient", "Form", {"httpMethod": _lit("POST"), "uri": _lit("https://x.invalid/"),
                                                              "httpEntity": {"value": {"entityType": {"value": "x-www-form-urlencoded"}}}})}
     out2, _ = _convert(tmp_path / "b", snaps, [])
-    assert "sl.caveat('HTTP Client request entity type x-www-form-urlencoded is not converted')" in (out2 / "src/snaplogic_project/defs/p1.py").read_text(encoding="utf-8")
+    assert "sl.caveat('HTTP Client request entity type x-www-form-urlencoded is not converted')" in (out2 / "src/snaplogic_project/defs/p1/p1.py").read_text(encoding="utf-8")
 
 
 @needs_dagster
@@ -204,9 +204,9 @@ def test_salesforce_fixture_converts_through_the_resource(tmp_path):
     proj = convert_files([FIX / "salesforce_synthetic.slp"], tmp_path / "p")
     st = {o.label: o.status for o in proj.pipelines[0].outcomes}
     assert st["Read Accounts"] == "native-with-todo" and st["Create Contacts"] == "native-with-todo"
-    src = (tmp_path / "p/src/snaplogic_project/defs/salesforce_synthetic.py").read_text(encoding="utf-8")
+    src = (tmp_path / "p/src/snaplogic_project/defs/salesforce_synthetic/salesforce_synthetic.py").read_text(encoding="utf-8")
     assert ".soql(sl.soql_all_fields(context.resources.sl_salesforce_sf_prod, 'Account'))" in src and ".create_record('Contact', doc)" in src
-    attrs = yaml.safe_load((tmp_path / "p/src/snaplogic_project/defs/res_sl_salesforce_sf_prod/defs.yaml").read_text(encoding="utf-8"))["attributes"]
+    attrs = yaml.safe_load((tmp_path / "p/src/snaplogic_project/defs/snaplogic_resources/sl_salesforce_sf_prod/defs.yaml").read_text(encoding="utf-8"))["attributes"]
     assert attrs["consumer_secret_env_var"] == "SL_SALESFORCE_SF_PROD_CONSUMER_SECRET"           # the component's password grant requires it
     # a setting whose .slp key is not confirmed (e.g. a WHERE clause) makes the op a loud stub, never ignored
     raw = json.loads((FIX / "salesforce_synthetic.slp").read_text(encoding="utf-8"))
@@ -216,7 +216,7 @@ def test_salesforce_fixture_converts_through_the_resource(tmp_path):
     proj2 = convert_files([f], tmp_path / "q")
     o = next(o for o in proj2.pipelines[0].outcomes if o.label == "Read Accounts")
     assert o.status == "stub" and "whereClause" in " ".join(o.todos)
-    assert "sl.caveat('Salesforce Read settings not converted (unconfirmed keys): whereClause')" in (tmp_path / "q/src/snaplogic_project/defs/w.py").read_text(encoding="utf-8")
+    assert "sl.caveat('Salesforce Read settings not converted (unconfirmed keys): whereClause')" in (tmp_path / "q/src/snaplogic_project/defs/w/w.py").read_text(encoding="utf-8")
 
 
 def test_salesforce_soql_takes_the_single_select_setting_and_is_loud_otherwise(tmp_path):
@@ -224,7 +224,7 @@ def test_salesforce_soql_takes_the_single_select_setting_and_is_loud_otherwise(t
     snaps = {"q": _with_account(_snap("q", "salesforce-query", "SOQL", {"soqlQuery": _lit("SELECT Id FROM Account"), "salesforceApi": _lit("REST API")}), *acct)}
     out, proj = _convert(tmp_path, snaps, [])
     assert proj.pipelines[0].outcomes[0].status == "native-with-todo" and "'soqlQuery' was taken as the SOQL Query" in proj.pipelines[0].outcomes[0].todos[0]
-    assert ".soql('SELECT Id FROM Account')" in (out / "src/snaplogic_project/defs/p1.py").read_text(encoding="utf-8")
+    assert ".soql('SELECT Id FROM Account')" in (out / "src/snaplogic_project/defs/p1/p1.py").read_text(encoding="utf-8")
     snaps = {"q": _with_account(_snap("q", "salesforce-query", "SOQL", {"salesforceApi": _lit("REST API")}), *acct)}
     _, proj = _convert(tmp_path / "b", snaps, [])
     assert proj.pipelines[0].outcomes[0].status == "stub"
@@ -317,13 +317,13 @@ def test_redshift_delete_refuses_unknown_settings_before_deleting(tmp_path):
     rs = ("Redshift DW", "com-snaplogic-snap-api-sql-accounts-redshiftdatabaseaccount")
     snaps = {"d": _with_account(_snap("d", "redshift-delete", "Del", {"schemaName": _lit("s"), "tableName": _lit("t"), "deleteCondition": _lit("id = 1")}, outs=()), *rs)}
     out, proj = _convert(tmp_path, snaps, [])
-    src = (out / "src/snaplogic_project/defs/p1.py").read_text(encoding="utf-8")
+    src = (out / "src/snaplogic_project/defs/p1/p1.py").read_text(encoding="utf-8")
     assert proj.pipelines[0].outcomes[0].status == "stub"
     assert src.index("sl.caveat('Redshift Delete settings not converted (unconfirmed keys): deleteCondition')") < src.index("execute_query(")
     snaps = {"d": _with_account(_snap("d", "redshift-delete", "Del", {"schemaName": _lit("s"), "tableName": _lit("t")}, outs=()), *rs)}
     out, proj = _convert(tmp_path / "b", snaps, [])
     assert proj.pipelines[0].outcomes[0].status == "native-with-todo"
-    assert "execute_query(sl.delete_sql('s', 't', None))" in (out / "src/snaplogic_project/defs/p1.py").read_text(encoding="utf-8")
+    assert "execute_query(sl.delete_sql('s', 't', None))" in (out / "src/snaplogic_project/defs/p1/p1.py").read_text(encoding="utf-8")
 
 
 def test_sql_helpers():
@@ -378,10 +378,10 @@ def test_file_reader_writer_use_s3_and_sftp_resources(tmp_path):
              "w": _with_account(_snap("w", "binary-write", "Write", {"filename": _lit("sftp://sftp.example/out/x.json"), "fileAction": _lit("OVERWRITE"),
                                                                     "createDir": _lit(True)}, ins=("input0",), outs=()), "Box", "com-snaplogic-snaps-binary-sftpaccount")}
     out, proj = _convert(tmp_path, snaps, [("r", "output0", "w", "input0")])
-    src = (out / "src/snaplogic_project/defs/p1.py").read_text(encoding="utf-8")
+    src = (out / "src/snaplogic_project/defs/p1/p1.py").read_text(encoding="utf-8")
     assert "sl.read_url('s3://bkt/in/data.json', context.resources.sl_s3_aws, None, sftp=None)" in src
     assert "sl.write_url(blob, 'sftp://sftp.example/out/x.json', True, None, sftp=context.resources.sl_sftp_box)" in src
-    s3 = yaml.safe_load((out / "src/snaplogic_project/defs/res_sl_s3_aws/defs.yaml").read_text(encoding="utf-8"))
+    s3 = yaml.safe_load((out / "src/snaplogic_project/defs/snaplogic_resources/sl_s3_aws/defs.yaml").read_text(encoding="utf-8"))
     assert s3["type"].endswith("S3ResourceComponent") and s3["attributes"]["aws_access_key_id_env_var"] == "SL_S3_AWS_ACCESS_KEY_ID"
     deps = (out / "pyproject.toml").read_text(encoding="utf-8")
     assert '"dagster-aws"' in deps and '"boto3"' in deps and '"paramiko"' in deps and '"sqlalchemy' not in deps

@@ -79,7 +79,7 @@ def test_fixtures_coverage_and_pack(tmp_path):
         for o in r.outcomes:
             if o.status != "native":
                 assert o.label in deferred
-    src = (tmp_path / "p/src/snaplogic_project/defs/scd2_s3_to_sf.py").read_text()
+    src = (tmp_path / "p/src/snaplogic_project/defs/scd2_s3_to_sf/scd2_s3_to_sf.py").read_text()
     assert src.count("sl.caveat(") >= 6
     cutover = (tmp_path / "p" / "CUTOVER.md").read_text()
     assert "component coverage:" in cutover and "not claimed" in cutover and "SnapLogicProjectComponent" in cutover
@@ -98,7 +98,7 @@ def test_runnable_pipeline_statuses(tmp_path):
     # JSON Formatter is native-with-todo on purpose: its document framing follows the setting names and was not compared with SnapLogic
     assert cov["snaps"] == 5 and cov["native"] == 4 and cov["native-with-todo"] == 1 and cov["converted_pct"] == 100.0, proj.pipelines[0].outcomes
     # the link graph is the Dagster graph
-    src = (tmp_path / "p/src/snaplogic_project/defs/synthetic.py").read_text()
+    src = (tmp_path / "p/src/snaplogic_project/defs/synthetic/synthetic.py").read_text()
     assert "r01 = s01_map(i0=r00)" in src and "r04 = s04_write(i0=r03)" in src
 
 
@@ -111,7 +111,7 @@ def test_runnable_pipeline_loads_and_runs(tmp_path):
     root = tmp_path / "files"
     script = ("import dagster as dg\n"
               "from snaplogic_project import snaplogic_rt as sl\n"
-              "from snaplogic_project.defs import synthetic as m\n"
+              "from snaplogic_project.defs.synthetic import synthetic as m\n"
               "r = dg.materialize([m.synthetic_asset], resources={'sl_params_synthetic': sl.ParamsResource(values_json=m.PARAM_DEFAULTS)})\n"
               "assert r.success\n")
     env = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(root), "DAGSTER_HOME": str(tmp_path / "home")}
@@ -131,7 +131,7 @@ def test_stub_fails_loudly(tmp_path):
     assert proj.pipelines[0].outcomes[0].status == "stub"
     script = ("import dagster as dg\n"
               "from snaplogic_project import snaplogic_rt as sl\n"
-              "from snaplogic_project.defs import stubby as m\n"
+              "from snaplogic_project.defs.stubby import stubby as m\n"
               "r = dg.materialize([m.stubby_asset], resources={'sl_params_stubby': sl.ParamsResource(values_json=m.PARAM_DEFAULTS)}, raise_on_error=False)\n"
               "assert not r.success\n"
               "print(' '.join(str(e.event_specific_data) for e in r.all_events if e.is_failure))\n")
