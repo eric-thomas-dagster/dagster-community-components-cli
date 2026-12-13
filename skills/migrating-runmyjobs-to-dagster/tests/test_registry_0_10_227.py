@@ -72,6 +72,10 @@ def _project(tmp_path, model, output, pkg="demo", **kw):
 
 MATERIALIZED = ("r = job.execute_in_process(raise_on_error=False)\n"
                 "print('OUT', r.success, sorted('/'.join(e.asset_key.path) for e in r.get_asset_materialization_events()))\n")
+# the assets that did their work: a closed window still materializes, marked skipped (on_window_closed: continue, 0.10.230)
+RAN = ("r = job.execute_in_process(raise_on_error=False)\n"
+       "md = lambda e: e.event_specific_data.materialization.metadata\n"
+       "print('OUT', r.success, sorted('/'.join(e.asset_key.path) for e in r.get_asset_materialization_events() if not getattr(md(e).get('skipped'), 'value', False)))\n")
 
 
 # ---- row 1: System_Month_End / System_Month_LastWorkDay preconditions ----------------------------------------------------------------------------------
@@ -110,7 +114,6 @@ def _month_model() -> Model:
     m.processes["MonthEnd"] = ProcessDef(name="MonthEnd", type="os", command="echo month end")
     m.processes["LastWorkDay"] = ProcessDef(name="LastWorkDay", type="os", command="echo last work day")
     pre = lambda tw: {"time_window": tw, "status": "IsOpen", "time_zone": "CET"}   # noqa: E731
-    # One step per chain: a skipped asset is not materialized, so Dagster would also skip an asset that depends on it (the note says so).
     m.chains["CH"] = Chain(name="CH", steps=[Step(name="a", calls=[Call(name="month_end", process="MonthEnd", precondition=pre("System_Month_End"))])])
     m.chains["LW"] = Chain(name="LW", steps=[Step(name="b", calls=[Call(name="last_work_day", process="LastWorkDay", precondition=pre("System_Month_LastWorkDay"))])])
     return m
@@ -119,7 +122,7 @@ def _month_model() -> Model:
 @pytest.mark.parametrize("output", ["components", "python"])
 def test_a_month_end_call_skips_on_other_days_and_runs_on_its_day_in_a_generated_project(tmp_path, output):
     proj = _project(tmp_path, _month_model(), output)
-    runs = {day: _run_in_project(proj, MATERIALIZED, {"RMJ_DRY_RUN": "1"}, now=f"{day}T10:00:00")[0] for day in ("2026-10-29", "2026-10-30", "2026-10-31")}
+    runs = {day: _run_in_project(proj, RAN, {"RMJ_DRY_RUN": "1"}, now=f"{day}T10:00:00")[0] for day in ("2026-10-29", "2026-10-30", "2026-10-31")}
     lw, ch = ("lw", "ch") if output == "components" else ("lw__last_work_day", "ch__month_end")   # components: a one-call chain's asset is named after the chain
     assert runs == {"2026-10-29": "True []", "2026-10-30": f"True ['{lw}']", "2026-10-31": f"True ['{ch}']"}
 

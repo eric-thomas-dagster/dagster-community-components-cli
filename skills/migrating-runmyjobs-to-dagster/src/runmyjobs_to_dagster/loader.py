@@ -50,7 +50,7 @@ def load_model(path: str | Path) -> Model:
             parameters=_params(c.get("parameters")),
             inline=bool(c.get("inline", False)), notes=list(c.get("notes") or []), wait_events=list(c.get("wait_events") or []),
             partitions=dict(c.get("partitions") or {}), raise_events=list(c.get("raise_events") or []),
-            owners=list(c.get("owners") or []),
+            owners=list(c.get("owners") or []), on_window_closed=str(c.get("on_window_closed") or ""),
         )
 
     for s in data.get("schedules", []):
@@ -94,6 +94,8 @@ def _validate(m: Model) -> None:
             errors.append(f"{owner}: run_window {w!r} must look like '22:00-23:59 America/New_York mon,tue' (a RunMyJobs time window by name is not supported: write out its hours and days, put its calendar rules in run_window_only_on / run_window_exclude_dates and its holidays in run_window_holidays or run_window_holiday_calendar)")
     owners = [(f"process {p.name!r}", p) for p in m.processes.values()] + [(f"chain {c.name!r}", c) for c in m.chains.values()]
     for owner, o in owners:
+        if o.on_window_closed not in ("", "continue", "skip_downstream"):
+            errors.append(f"{owner}: on_window_closed is 'continue' or 'skip_downstream', got {o.on_window_closed!r}")
         for key in ("run_window_exclude_dates", "run_window_only_on"):
             bad = [d for d in getattr(o, key) if not is_calendar_rule(d)]
             if bad:

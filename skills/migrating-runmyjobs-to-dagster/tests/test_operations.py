@@ -101,12 +101,23 @@ def test_a_failure_runmyjobs_marks_completed_carries_on_and_fails_a_warn_check(t
     out = _run(proj, "r = job.execute_in_process(raise_on_error=False)\n"
                      "ev = [e.event_specific_data for e in r.all_events if e.event_type_value == 'ASSET_CHECK_EVALUATION']\n"
                      "print('OUT', r.success, [('/'.join(e.asset_check_key.asset_key.path), e.asset_check_key.name, e.passed, e.severity.value) for e in ev])\n")
-    assert out == [f"True [('{asset}', 'rmj_step_succeeded', False, 'WARN')]"]
+    assert out == [f"True [('{asset}', 'tolerated_failure', False, 'WARN')]"]
 
 
 def test_no_check_without_a_tolerated_failure():
     r = convert(_ops_model(tolerate=False), output="components", chains="assets")
     assert "rmj_tolerated_failure_check(" not in "".join(r.files.values()) + r.code
+    assert "failure_check" not in "".join(r.files.values())
+
+
+@pytest.mark.parametrize("chains", ["task", "assets"])
+def test_components_output_needs_no_python_for_the_check(chains):
+    """failure_check: warn on the component (0.10.230) replaces the generated check, so the chain's defs.yaml is back out of components/."""
+    r = convert(_ops_model(), output="components", chains=chains)
+    assert "rmj_tolerated_failure_check(" not in "".join(r.files.values())
+    assert "defs/ops/defs.yaml" in r.files and not any(k.endswith(".py") and k.startswith("defs/ops/") for k in r.files)
+    docs = [d["attributes"] for t in ("ShellCommandAssetComponent", "TaskChainAssetComponent") for d in _docs(r, t)]
+    assert [a.get("failure_check") for a in docs if a.get("continue_on_failure") or any(s.get("continue_on_failure") for s in a.get("steps", []))] == ["warn"]
 
 
 def test_python_output_records_the_run_on_every_materialization(tmp_path):

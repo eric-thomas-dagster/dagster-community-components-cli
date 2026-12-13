@@ -32,7 +32,7 @@ uv run runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-pro
 - `src/runmyjobs_to_dagster/`: the converter (`convert.py`, `extract_*.py`, `validate.py`, `manifest.py`, `cli.py`) and `rewrite/` (`spec.py` analyze, `prompt.py`, `accept.py` gates, `equivalence.py`, `introspect.py`)
 - `reference/`: `mapping.md`, `dagster-targets.md`, `component-coverage.md` (per construct: component, Python or stub, with the registry component that could take it), `component-wishlist.md`, `rewrite-route.md`
 - `examples/rewrite/`: specs, prompts, gate results, converter output and rewritten project per fixture set
-- `tests/`: `uv run --extra dev pytest` (needs `dg` in the environment for the `accept` tests, which take about 90 s). Run against registry 0.10.227. `MIGRATION.md` ends its table with a per-chain component-coverage table (the same numbers are in the manifest as `coverage`).
+- `tests/`: `uv run --extra dev pytest` (needs `dg` in the environment for the `accept` tests, which take about 90 s). Run against registry 0.10.230. `MIGRATION.md` ends its table with a per-chain component-coverage table (the same numbers are in the manifest as `coverage`).
 
 ## Mapping
 
@@ -44,7 +44,7 @@ uv run runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-pro
 | System_Mail_Send | `EmailSendAssetComponent` (a caller-supplied recipient or subject: `to_env_var` / `subject_env_var` or run config); a generated SMTP step for python output or a run-time body |
 | Process definition (RedwoodScript) | Loud stub asset (fails with `RMJ-CAVEAT`), source preserved; flagged for review |
 | Chain, steps and calls | Assets with `deps` between steps (calls in a step are parallel) and one job per chain |
-| Time window / calendar (hand-written in the model) | `run_window` plus `run_window_exclude_dates` on the component (skip, not fail); `month_end`, `month_start`, `first_business_day`, `last_business_day`, `weekend` as named rules (0.10.210); `run_window_only_on` for month-end and last-workday preconditions and `run_window_holidays` / `run_window_holiday_calendar` for holidays (0.10.227) |
+| Time window / calendar (hand-written in the model) | `run_window` plus `run_window_exclude_dates` on the component (skip, not fail; `on_window_closed: continue` (0.10.230) lets the steps after a closed window run, as in RunMyJobs); `month_end`, `month_start`, `first_business_day`, `last_business_day`, `weekend` as named rules (0.10.210); `run_window_only_on` for month-end and last-workday preconditions and `run_window_holidays` / `run_window_holiday_calendar` for holidays (0.10.227) |
 | Object types the extractor does not read (TimeWindow, AlertSource, Library, ...) | a pending `unparsed_object` unit in the manifest (never dropped silently) |
 | Submit frame | `CronScheduleComponent` per element, with time zone, `end_date` and, for a last day or first/last business day of the month, `calendar_condition` (python output: `ScheduleDefinition`, or the component on the generated job when there is an end date or a calendar condition) |
 | Queue | Pool on each asset |
