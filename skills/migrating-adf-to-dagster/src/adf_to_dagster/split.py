@@ -752,6 +752,83 @@ def _hdi_spark(f: Factory, a: Activity) -> Comp:
     return Comp("livy", a.name, [], {"attrs": attrs}, notes, [ls.name, sls.name])
 
 
+_CONVERT_SRC_STORE_OK = {"type", "recursive", "maxConcurrentConnections", "disableMetricsCollection"}
+
+
+def _csv_to_parquet(f: Factory, a: Activity) -> Comp:
+    """Copy, one delimited text file with a header row -> one Parquet file, between blob, ADLS Gen2 and S3 -> CloudStorageCopyAssetComponent copy_mode
+    dataframe (registry 0.10.227): read as text with the dataset's null value as NULL (`read_as_text`, `null_value`), its delimiter, quote and encoding, as
+    `adf_copy_convert` reads it. Folders, wildcards, files without a header, compressed sources, mappings and other format pairs stay inline: the component reads
+    one file into one frame, writes CSV and JSON with pandas' defaults, and reads JSON numbers as text once read_as_text is set."""
+    import codecs
+    tp = a.props if isinstance(a.props, dict) else {}
+    src, snk = tp.get("source") or {}, tp.get("sink") or {}
+    if not a.inputs or not a.outputs:
+        raise NotEligible("no input or output dataset")
+    dsi, dso = f.datasets.get(_ref_name(a.inputs[0])), f.datasets.get(_ref_name(a.outputs[0]))
+    if dsi is None or dso is None:
+        raise NotEligible("an input or output dataset is not in the export")
+    if is_dynamic(a.inputs[0].get("parameters")) or is_dynamic(a.outputs[0].get("parameters")) or is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src) or is_dynamic(snk):
+        raise NotEligible("paths or settings come from expressions, which a component's configuration cannot take")
+    if dsi.type != "DelimitedText" or dso.type != "Parquet":
+        raise NotEligible("only delimited text to Parquet is covered")
+    if tp.get("translator") or (src.get("formatSettings") or {}).get("skipLineCount") or src.get("additionalColumns"):
+        raise NotEligible("a column mapping, skipLineCount or additional columns change the data")
+    ss, ks = src.get("storeSettings") or {}, snk.get("storeSettings") or {}
+    extra = sorted(k for k in ss if k not in _CONVERT_SRC_STORE_OK) + sorted(k for k in ks if k not in _COPY_SNK_STORE_OK)
+    if extra:
+        raise NotEligible(f"store settings {', '.join(extra)} (wildcards, filters, file lists) are not covered: the component converts one file")
+    if any(k != "type" for k in (snk.get("formatSettings") or {})):
+        raise NotEligible("sink format settings (file name prefix, rows per file) change the output files")
+    sls, scont, sfold, sfile, sscheme = _blob_location(f, dsi, "source", s3_ok=True)
+    dls, dcont, dfold, dfile, dscheme = _blob_location(f, dso, "sink", s3_ok=True)
+    if not sfile or "*" in sfile or "?" in sfile:
+        raise NotEligible("the source dataset names a folder or a wildcard, and the component converts one file")
+    if sls.name != dls.name and sscheme == dscheme:
+        raise NotEligible("source and sink use different linked services on the same kind of store, and cloud_storage_copy_asset takes one set of credentials per store")
+    pr = dsi.props
+    if pr.get("firstRowAsHeader") is not True:
+        raise NotEligible("a file without a header row: the component names the columns 0, 1, ... where ADF names them Prop_0, Prop_1, ...")
+    if str(pr.get("compressionCodec") or "none").lower() != "none":
+        raise NotEligible("a compressed source is not covered")
+    delim, quote, esc = pr.get("columnDelimiter", ","), pr.get("quoteChar", '"'), pr.get("escapeChar", "\\")
+    if not isinstance(delim, str) or len(delim) != 1:
+        raise NotEligible("the column delimiter is not one character")
+    if not isinstance(quote, str) or len(quote) != 1:
+        raise NotEligible("a dataset without a quote character is not covered")
+    if esc not in ("\\", "", quote):
+        raise NotEligible("an escape character other than the default is not covered")
+    if pr.get("rowDelimiter") not in (None, "", "\n", "\r\n"):
+        raise NotEligible(f"row delimiter {pr.get('rowDelimiter')!r} is not covered")
+    try:
+        enc = codecs.lookup(str(pr.get("encodingName") or "UTF-8").strip().lower().replace(" without bom", "")).name
+    except LookupError:
+        raise NotEligible(f"encoding {pr.get('encodingName')!r} is not known to Python")
+    pcodec = str(dso.props.get("compressionCodec") or "snappy").lower()
+    if pcodec not in ("snappy", "gzip"):
+        raise NotEligible(f"Parquet compression {dso.props.get('compressionCodec')!r} is not covered (snappy and gzip are)")
+    cred, cred_note = _store_credentials(sls, sscheme)
+    notes = [f"credentials: set {cred_note}"]
+    if dls.name != sls.name:
+        c2, n2 = _store_credentials(dls, dscheme)
+        cred.update(c2)
+        notes.append(f"sink credentials: set {n2}")
+    out = dfile or (sfile.rsplit(".", 1)[0] + ".parquet")
+    attrs: dict = {**cred, "copy_mode": "dataframe", "source_path": f"{sscheme}://" + "/".join(x for x in (scont, sfold, sfile) if x), "source_format": "csv",
+                   "sink_path": f"{dscheme}://" + "/".join(x for x in (dcont, dfold, out) if x), "sink_format": "parquet", "sink_compression": pcodec,
+                   "read_as_text": True, "null_value": pr.get("nullValue", "")}
+    if delim != ",":
+        attrs["csv_delimiter"] = delim
+    if quote != '"':
+        attrs["csv_quotechar"] = quote
+    if enc != "utf-8":
+        attrs["encoding"] = enc
+    if tp.get("deleteFilesAfterCompletion") or ss.get("deleteFilesAfterCompletion"):
+        raise NotEligible("deleteFilesAfterCompletion on a conversion is not covered")
+    notes.insert(0, f"runs as cloud_storage_copy_asset (copy_mode dataframe): {sfile} is read as text (the null value as NULL) and written as {out}, every column a string, as the inline conversion writes it")
+    return Comp("file_copy", a.name, [], {"attrs": attrs}, notes, [sls.name, dls.name])
+
+
 _PARQUET_CODEC = {None: "snappy", "": "snappy", "snappy": "snappy", "gzip": "gzip", "none": None}
 _SQLFILE_SRC_OK = {"type", "sqlReaderQuery", "query", "queryTimeout", "partitionOption"}
 
@@ -933,6 +1010,8 @@ def candidate(a: Activity) -> bool:
             return True                                                            # same-format file copy
         if st in SQL_SOURCES and kt == "ParquetSink":
             return True
+        if st == "DelimitedTextSource" and kt == "ParquetSink":
+            return True                                                            # text to Parquet conversion
         return (st in SQL_SOURCES or st == "DelimitedTextSource") and kt in SQL_SINKS
     return False
 
@@ -958,6 +1037,8 @@ def component_for(f: Factory, a: Activity, pipe_slug: str, shared: dict) -> Comp
     st, kt = str((a.props.get("source") or {}).get("type")), str((a.props.get("sink") or {}).get("type"))
     if kt == "ParquetSink" and st in SQL_SOURCES:
         c = _sql_file(f, a)
+    elif kt == "ParquetSink" and st == "DelimitedTextSource":
+        c = _csv_to_parquet(f, a)
     elif kt not in SQL_SINKS:
         c = _file_copy(f, a)
     else:

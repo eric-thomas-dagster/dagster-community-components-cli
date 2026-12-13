@@ -824,6 +824,147 @@ def test_sql_to_csv_and_json_stay_inline_because_the_component_writes_them_with_
         assert not result.files and ("adf_copy_sql_to_csv(" in result.code or "adf_copy_sql_to_json(" in result.code)
 
 
+def test_sql_to_csv_on_sql_to_file_asset_still_differs_from_adf_so_it_stays_inline(tmp_path, monkeypatch):
+    """Registry adoption row 2 is left: with 0.10.227's csv_* options set to ADF's, sql_to_file_asset still reads the result through pandas, so an integer
+    column holding a NULL is written as 5.0 where ADF and the inline copy write 5."""
+    from adf_to_dagster import runtime as rt
+    db = tmp_path / "src.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table people (id integer, qty integer, name text)")
+        c.executemany("insert into people values (?,?,?)", [(1, 5, "Ann"), (2, None, "Bob")])
+    monkeypatch.setenv("ADF_CONN_SQLLS", f"sqlite:///{db}")
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    import yaml
+    _n[0] += 1
+    pkg = f"sqlcsvpkg{_n[0]}"
+    d = tmp_path / "proj" / pkg / "defs" / "people_csv"
+    d.mkdir(parents=True)
+    (tmp_path / "proj" / pkg / "__init__.py").write_text("")
+    (tmp_path / "proj" / pkg / "defs" / "__init__.py").write_text("")
+    (tmp_path / "proj" / "pyproject.toml").write_text(f'[project]\nname = "{pkg}"\nversion = "0"\n\n[tool.dg]\ndirectory_type = "project"\n\n[tool.dg.project]\nroot_module = "{pkg}"\n')
+    monkeypatch.chdir(tmp_path / "proj")
+    (d / "defs.yaml").write_text(yaml.safe_dump({"type": "dagster_community_components.SqlToFileAssetComponent", "attributes": {
+        "asset_key": "people_csv", "database_url_env_var": "ADF_CONN_SQLLS", "query": "SELECT * FROM people", "sink_path": (tmp_path / "comp.csv").as_posix(),
+        "sink_format": "csv", "csv_line_terminator": "\r\n", "csv_null_value": ""}}))
+    monkeypatch.syspath_prepend(str(tmp_path / "proj"))
+    defs = dg.load_from_defs_folder(path_within_project=tmp_path / "proj" / pkg)
+    assert defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=True).success
+    monkeypatch.setenv("ADF_FS_LOCAL", "{}")
+    rt.adf_copy_sql_to_csv(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "Move", "ADF_CONN_SQLLS", "SELECT * FROM people", f"file://{tmp_path.as_posix()}", "ADF_FS_LOCAL", "inline.csv")
+    assert (tmp_path / "inline.csv").read_bytes() == b"id,qty,name\r\n1,5,Ann\r\n2,,Bob\r\n"
+    assert (tmp_path / "comp.csv").read_bytes() == b"id,qty,name\r\n1,5.0,Ann\r\n2,,Bob\r\n"
+
+
+def test_json_lines_and_excel_on_adls_to_database_asset_still_differ_from_the_inline_copy_so_they_stay_inline(tmp_path, monkeypatch):
+    """Registry adoption row 11 is left: `json_lines` and `file_format: excel` (0.10.227) read through pandas. JSON either infers types ('001' becomes 1) or,
+    with read_as_text, turns numbers into text ('3.0'); Excel with read_as_text still applies pandas' missing tokens ('NA' becomes NULL). The inline copy keeps
+    JSON's own types and Excel's text."""
+    import io
+    import pandas as pd
+    import dagster_community_components as dcc
+    from dagster.components.testing import create_defs_folder_sandbox
+    from adf_to_dagster.runtime import _read_frame
+    jl = b'{"id":1,"zip":"001","n":null}\n{"id":2,"zip":"002","n":3}\n'
+    xb = io.BytesIO()
+    pd.DataFrame({"id": ["1", "2"], "note": ["NA", "ok"]}).to_excel(xb, index=False)
+    _fake_azure(monkeypatch, {"f.jsonl": jl, "f.xlsx": xb.getvalue()}, {})
+    db = tmp_path / "o.db"
+    monkeypatch.setenv("T_DB", f"sqlite:///{db}")
+    monkeypatch.setenv("T_CS", "x")
+    cls = dcc._load_real_class("ADLSToDatabaseAssetComponent")
+    for n, extra in (("jtext", {"blob_name": "f.jsonl", "file_format": "json", "json_lines": True, "read_as_text": True}),
+                     ("jtyped", {"blob_name": "f.jsonl", "file_format": "json", "json_lines": True}),
+                     ("xl", {"blob_name": "f.xlsx", "file_format": "excel", "read_as_text": True, "header_row": 0, "null_value": ""})):
+        attrs = {"asset_name": n, "connection_string_env_var": "T_CS", "database_url_env_var": "T_DB", "container_name": "c", "table_name": n, **extra}
+        with create_defs_folder_sandbox() as sb:
+            path = sb.scaffold_component(component_cls=cls, defs_yaml_contents={"type": f"{cls.__module__}.{cls.__name__}", "attributes": attrs})
+            with sb.load_component_and_build_defs(defs_path=path) as (_, defs):
+                assert dg.materialize(list(defs.assets), raise_on_error=True).success
+    inline_json = _read_frame(io.BytesIO(jl), "Json", {})
+    assert inline_json["zip"].tolist() == ["001", "002"] and inline_json["id"].tolist() == [1, 2]
+    assert _read_frame(io.BytesIO(xb.getvalue()), "Excel", {"header": True})["note"].tolist() == ["NA", "ok"]
+    with sqlite3.connect(db) as c:
+        assert c.execute("select * from jtext").fetchall() == [("1", "001", None), ("2", "002", "3.0")]
+        assert c.execute("select id, zip from jtyped").fetchall() == [(1, 1), (2, 2)]
+        assert c.execute("select * from xl").fetchall() == [("1", None), ("2", "ok")]
+
+
+def _csv_parquet_factory(root, ds_in=None, src=None, ds_out=None):
+    _blob_factory(root, fmt="DelimitedText", src_loc={"fileName": "p.csv"}, sink_type="ParquetSink", src=src,
+                  ds_in={"columnDelimiter": ";", "firstRowAsHeader": True, "nullValue": "\\N", **(ds_in or {})})
+    (root / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": _ref("Lake", "LinkedServiceReference"), "type": "Parquet",
+        "typeProperties": {"location": {"type": "AzureBlobStorageLocation", "container": "out", "folderPath": "landing"}, **(ds_out or {})}}}))
+
+
+def test_csv_to_parquet_runs_on_cloud_storage_copy_asset_dataframe_mode_and_matches_adf_copy_convert(tmp_path, monkeypatch):
+    import pandas as pd
+    from adf_to_dagster import runtime as rt
+    _n[0] += 1
+    pkg = f"c2ppkg{_n[0]}"
+    _csv_parquet_factory(tmp_path / "f")
+    result = convert(load(tmp_path / "f"), pkg=pkg)
+    assert "adf_copy_convert(" not in result.code
+    store, seen = tmp_path / "store", {}
+    (store / "in/daily").mkdir(parents=True)
+    (store / "in/daily/p.csv").write_bytes(b"id;zip;note\r\n1;001;NA\r\n2;002;\\N\r\n")
+    _fake_abfs(monkeypatch, store, seen)
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    text, out = _materialize(tmp_path, monkeypatch, pkg, result, {"ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}, "adf_filecopy_*/defs.yaml")
+    assert "copy_mode: dataframe" in text and "read_as_text: true" in text and "sink_path: abfs://out/landing/p.parquet" in text
+    assert '"pyarrow"' in (out / "pyproject.toml").read_text()
+    comp = pd.read_parquet(store / "out/landing/p.parquet")
+    monkeypatch.setenv("ADF_FS_LAKE", "{}")
+    rt.adf_copy_convert(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "Move", "abfs://in/daily", "ADF_FS_LAKE", "DelimitedText",
+                        {"delimiter": ";", "quote": '"', "header": True, "encoding": "utf-8", "null_value": "\\N"}, "abfs://out/inline", "ADF_FS_LAKE", "Parquet", {},
+                        wildcard="p.csv")
+    inline = pd.read_parquet(store / "out/inline/p.parquet")
+    pd.testing.assert_frame_equal(comp, inline)
+    assert comp["zip"].tolist() == ["001", "002"] and comp["note"].tolist()[0] == "NA" and pd.isna(comp["note"].tolist()[1])
+
+
+@pytest.mark.parametrize("kw,why", [
+    ({"ds_in": {"firstRowAsHeader": False}}, "header"),
+    ({"ds_in": {"compressionCodec": "gzip"}}, "compressed"),
+    ({"src": {"storeSettings": {"type": "AzureBlobStorageReadSettings", "wildcardFileName": "*.csv"}}}, "wildcardFileName"),
+    ({"ds_out": {"compressionCodec": "lzo"}}, "compression"),
+])
+def test_csv_to_parquet_cases_the_component_does_not_cover_stay_inline(tmp_path, kw, why):
+    from adf_to_dagster import split
+    _csv_parquet_factory(tmp_path / "f", **kw)
+    f = load(tmp_path / "f")
+    with pytest.raises(NotEligible, match=r"(?i)" + why):
+        split._csv_to_parquet(f, f.pipelines["Land"].activities[0])
+    assert "CloudStorageCopyAssetComponent" not in "".join(convert(f, pkg="p").files.values())
+
+
+def test_dynamics_upsert_component_still_differs_from_the_inline_copy_so_it_stays_inline(tmp_path, monkeypatch):
+    """Registry adoption row 5 is left: dynamics_crm_record_upsert (0.10.227) reads a SQL source through pandas, so an integer column holding a NULL is sent as
+    5.0, and a row whose key is NULL is skipped where ADF and adf_copy_to_dynamics fail the copy."""
+    import dagster_community_components as dcc
+    from dagster.components.testing import create_defs_folder_sandbox
+    db = tmp_path / "s.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table a (code text, qty integer)")
+        c.executemany("insert into a values (?,?)", [("A1", 5), ("A2", None), (None, 7)])
+    monkeypatch.setenv("T_DB", f"sqlite:///{db}")
+    sent = []
+
+    class Dyn(dg.ConfigurableResource):
+        def upsert_by_key(self, entity_set, key, value, body, prefer_representation=False):
+            sent.append((value, body))
+            return {"action": "created"}
+
+    cls = dcc._load_real_class("DynamicsCrmRecordUpsertComponent")
+    attrs = {"asset_name": "acc", "source": {"kind": "sql", "database_url_env_var": "T_DB", "query": "select code, qty from a order by rowid"},
+             "entity_set_name": "accounts", "alternate_key_field": "code", "fields_map": {"code": "code", "qty": "qty"}, "send_nulls": True, "fail_on_row_error": True}
+    with create_defs_folder_sandbox() as sb:
+        path = sb.scaffold_component(component_cls=cls, defs_yaml_contents={"type": f"{cls.__module__}.{cls.__name__}", "attributes": attrs})
+        with sb.load_component_and_build_defs(defs_path=path) as (_, defs):
+            assert dg.materialize(list(defs.assets), resources={"dynamics_crm": Dyn()}, raise_on_error=True).success
+    assert sent == [("A1", {"qty": 5.0}), ("A2", {"qty": None})]                     # 5.0, not 5; the NULL-key row was skipped, not a failure
+    assert isinstance(sent[0][1]["qty"], float)
+
+
 # ---- Delete on fsspec_delete_asset, Validation on wait_until_asset, BlobEventsTrigger on adls_monitor (registry 0.10.227) ------------------------------
 
 def _storage_pipeline(root, activity, *, ls_type="AzureBlobStorage", ls_props=None, loc=None, triggers=(), params=None):

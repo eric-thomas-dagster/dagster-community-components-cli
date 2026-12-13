@@ -1898,7 +1898,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     for attrs in flow_comps:
         files[f"defs/adf_flow_{attrs['asset_name']}/defs.yaml"] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
-    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
+    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
                     "delete": bool(deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
@@ -2052,6 +2052,8 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             deps += ', "pandas", "azure-storage-blob"'
         if uses.get("filecopy"):
             deps += ', "fsspec", "adlfs"' + (', "s3fs"' if uses.get("filecopy_s3") else "")
+            if uses.get("filecopy_df"):
+                deps += ', "pandas", "pyarrow"'
         if uses.get("delete"):
             deps += ', "fsspec", "adlfs"'
         if uses.get("validate"):
