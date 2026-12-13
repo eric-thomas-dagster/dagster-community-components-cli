@@ -134,7 +134,7 @@ def test_http_snaps_use_the_registry_request_and_an_anonymous_resource(tmp_path)
     assert "sl.request(" not in src and "requests.Session" not in src and "get_session()" not in src
     assert src.count("sl.http_call(context.resources.sl_http_anonymous") == 3 and "sl.http_pages(context.resources.sl_http_anonymous" in src
     assert "request entity" not in src                                   # the raw body is converted, not a caveat
-    doc = yaml.safe_load((out / "src/snaplogic_project/defs/snaplogic_resources/sl_http_anonymous/defs.yaml").read_text(encoding="utf-8"))
+    doc = yaml.safe_load((out / "src/snaplogic_project/defs/resources/sl_http_anonymous/defs.yaml").read_text(encoding="utf-8"))
     assert doc == {"type": "dagster_community_components.HTTPResourceComponent", "attributes": {"resource_key": "sl_http_anonymous"}}
     st = {o.label: o.status for o in proj.pipelines[0].outcomes}
     assert st["Post"] == st["Missing"] == st["Hub"] == st["Rest"] == "native-with-todo"
@@ -206,7 +206,7 @@ def test_salesforce_fixture_converts_through_the_resource(tmp_path):
     assert st["Read Accounts"] == "native-with-todo" and st["Create Contacts"] == "native-with-todo"
     src = (tmp_path / "p/src/snaplogic_project/defs/salesforce_synthetic/salesforce_synthetic.py").read_text(encoding="utf-8")
     assert ".soql(sl.soql_all_fields(context.resources.sl_salesforce_sf_prod, 'Account'))" in src and ".create_record('Contact', doc)" in src
-    attrs = yaml.safe_load((tmp_path / "p/src/snaplogic_project/defs/snaplogic_resources/sl_salesforce_sf_prod/defs.yaml").read_text(encoding="utf-8"))["attributes"]
+    attrs = yaml.safe_load((tmp_path / "p/src/snaplogic_project/defs/resources/sl_salesforce_sf_prod/defs.yaml").read_text(encoding="utf-8"))["attributes"]
     assert attrs["consumer_secret_env_var"] == "SL_SALESFORCE_SF_PROD_CONSUMER_SECRET"           # the component's password grant requires it
     # a setting whose .slp key is not confirmed (e.g. a WHERE clause) makes the op a loud stub, never ignored
     raw = json.loads((FIX / "salesforce_synthetic.slp").read_text(encoding="utf-8"))
@@ -380,8 +380,8 @@ def test_file_reader_writer_use_s3_and_sftp_resources(tmp_path):
     out, proj = _convert(tmp_path, snaps, [("r", "output0", "w", "input0")])
     src = (out / "src/snaplogic_project/defs/p1/p1.py").read_text(encoding="utf-8")
     assert "sl.read_url('s3://bkt/in/data.json', context.resources.sl_s3_aws, None, sftp=None)" in src
-    assert "sl.write_url(blob, 'sftp://sftp.example/out/x.json', True, None, sftp=context.resources.sl_sftp_box)" in src
-    s3 = yaml.safe_load((out / "src/snaplogic_project/defs/snaplogic_resources/sl_s3_aws/defs.yaml").read_text(encoding="utf-8"))
+    assert "path = 'sftp://sftp.example/out/x.json'" in src and "sl.write_url(blob, path, True, None, sftp=context.resources.sl_sftp_box)" in src
+    s3 = yaml.safe_load((out / "src/snaplogic_project/defs/resources/sl_s3_aws/defs.yaml").read_text(encoding="utf-8"))
     assert s3["type"].endswith("S3ResourceComponent") and s3["attributes"]["aws_access_key_id_env_var"] == "SL_S3_AWS_ACCESS_KEY_ID"
     deps = (out / "pyproject.toml").read_text(encoding="utf-8")
     assert '"dagster-aws"' in deps and '"boto3"' in deps and '"paramiko"' in deps and '"sqlalchemy' not in deps
