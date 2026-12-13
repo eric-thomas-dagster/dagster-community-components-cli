@@ -868,7 +868,7 @@ def parse_log(line: str, mode: str):
     (clientip, ident, auth, timestamp, verb, request, httpversion, rawrequest, response, bytes; combined adds referrer and agent). A group that did not match is null.
     Unparsable lines raise."""
     mode = {"COMMON_LOG_FORMAT": "COMMONAPACHELOG", "COMBINED_LOG_FORMAT": "COMBINEDAPACHELOG"}.get(mode, mode)
-    m = _LOG_PATTERNS[mode].match(line.rstrip("\n"))
+    m = _LOG_PATTERNS[mode].match(line.rstrip("\r\n"))   # a log written on Windows ends its lines with CRLF
     if not m:
         raise ValueError(f"line does not match {mode}: {line[:80]!r}")
     return dict(m.groupdict())

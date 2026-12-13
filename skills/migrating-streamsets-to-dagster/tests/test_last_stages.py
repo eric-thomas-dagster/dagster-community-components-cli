@@ -1,4 +1,5 @@
 """JDBC lookup, Dev Simulator, Groovy plumbing, and the smaller processors (Base64, replace-if-null, pivot, dedup, JSON/log parsers)."""
+import sys
 import json
 import os
 import shutil
@@ -106,6 +107,7 @@ def fake_groovy(tmp_path, monkeypatch):
     monkeypatch.setenv("SDC_GROOVY", str(exe))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake groovy is a POSIX shebang script")
 def test_groovy_processor_protocol_state_init_and_errors(tmp_path, monkeypatch):
     fake_groovy(tmp_path, monkeypatch)
     run = Run(None, "t", {})
