@@ -468,6 +468,13 @@ def check(a) -> int:
         r = sh([dg, "check", "defs"], st, cwd=project, env=env, timeout=1200)
     out = (r.stdout + r.stderr).strip()
     report["dg_check"] = {"passed": r.returncode == 0, "seconds": round(time.time() - t0, 1), "output": out[-4000:]}
+    # The tool page draws `checks` and `summary` for any job's report.
+    report["checks"] = [{"name": "dg check defs", "passed": r.returncode == 0,
+                         "detail": "" if r.returncode == 0 else out[-300:]}]
+    c = report["counts"]
+    report["summary"] = (f"{report['files']} file(s) read with the {report['skill']} skill: {c['converted']} pipeline(s) converted cleanly, "
+                         f"{c['stubbed']} with stubs to finish by hand, {c['failed']} not converted. The download is a Dagster project; "
+                         "REPORT.md inside it lists what to do next.")
     (work / "report.json").write_text(json.dumps(report, indent=1))
     (project / "MIGRATION_REPORT.json").write_text(json.dumps(report, indent=1))
     (project / "REPORT.md").write_text(report_md(report))
