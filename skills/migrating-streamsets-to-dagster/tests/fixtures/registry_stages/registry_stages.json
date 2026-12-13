@@ -1,0 +1,327 @@
+[
+ {
+  "pipelineConfig": {
+   "pipelineId": "es_reader",
+   "title": "Elasticsearch origin (registry reader)",
+   "description": "synthetic: guards the Elasticsearch, MongoDB and HTTP stage translations (lost once in 7447661)",
+   "configuration": [
+    {
+     "name": "executionMode",
+     "value": "STANDALONE"
+    }
+   ],
+   "stages": [
+    {
+     "instanceName": "Elasticsearch_01",
+     "stageName": "com_streamsets_pipeline_stage_origin_elasticsearch_ElasticsearchDSource",
+     "library": "streamsets-datacollector-elasticsearch_7-lib",
+     "inputLanes": [],
+     "outputLanes": [
+      "l1"
+     ],
+     "eventLanes": [],
+     "configuration": [
+      {
+       "name": "conf.httpUris",
+       "value": [
+        "http://es.example:9200"
+       ]
+      },
+      {
+       "name": "conf.index",
+       "value": "events"
+      },
+      {
+       "name": "conf.query",
+       "value": "{\"query\": {\"range\": {\"ts\": {\"gt\": ${OFFSET}}}}, \"sort\": [{\"ts\": \"asc\"}]}"
+      },
+      {
+       "name": "conf.isIncrementalMode",
+       "value": true
+      },
+      {
+       "name": "conf.offsetField",
+       "value": "ts"
+      },
+      {
+       "name": "conf.initialOffset",
+       "value": "0"
+      },
+      {
+       "name": "conf.maxBatchSize",
+       "value": 500
+      }
+     ]
+    },
+    {
+     "instanceName": "Trash_01",
+     "stageName": "com_streamsets_pipeline_stage_destination_devnull_NullDTarget",
+     "library": "streamsets-datacollector-basic-lib",
+     "inputLanes": [
+      "l1"
+     ],
+     "outputLanes": [],
+     "eventLanes": [],
+     "configuration": []
+    }
+   ]
+  }
+ },
+ {
+  "pipelineConfig": {
+   "pipelineId": "es_runtime",
+   "title": "Elasticsearch origin (record graph)",
+   "description": "synthetic: guards the Elasticsearch, MongoDB and HTTP stage translations (lost once in 7447661)",
+   "configuration": [
+    {
+     "name": "executionMode",
+     "value": "STANDALONE"
+    }
+   ],
+   "stages": [
+    {
+     "instanceName": "Elasticsearch_01",
+     "stageName": "com_streamsets_pipeline_stage_origin_elasticsearch_ElasticsearchDSource",
+     "library": "streamsets-datacollector-elasticsearch_7-lib",
+     "inputLanes": [],
+     "outputLanes": [
+      "l1"
+     ],
+     "eventLanes": [],
+     "configuration": [
+      {
+       "name": "conf.httpUris",
+       "value": [
+        "http://es.example:9200"
+       ]
+      },
+      {
+       "name": "conf.index",
+       "value": "events"
+      },
+      {
+       "name": "conf.query",
+       "value": "{\"query\": {\"range\": {\"ts\": {\"gt\": \"${OFFSET}\"}}}, \"sort\": [{\"ts\": \"asc\"}]}"
+      },
+      {
+       "name": "conf.isIncrementalMode",
+       "value": true
+      },
+      {
+       "name": "conf.offsetField",
+       "value": "ts"
+      },
+      {
+       "name": "conf.initialOffset",
+       "value": "now-1d/d"
+      },
+      {
+       "name": "conf.maxBatchSize",
+       "value": 500
+      }
+     ]
+    },
+    {
+     "instanceName": "Trash_01",
+     "stageName": "com_streamsets_pipeline_stage_destination_devnull_NullDTarget",
+     "library": "streamsets-datacollector-basic-lib",
+     "inputLanes": [
+      "l1"
+     ],
+     "outputLanes": [],
+     "eventLanes": [],
+     "configuration": []
+    }
+   ]
+  }
+ },
+ {
+  "pipelineConfig": {
+   "pipelineId": "es_dest",
+   "title": "Elasticsearch destination",
+   "description": "synthetic: guards the Elasticsearch, MongoDB and HTTP stage translations (lost once in 7447661)",
+   "configuration": [
+    {
+     "name": "executionMode",
+     "value": "STANDALONE"
+    }
+   ],
+   "stages": [
+    {
+     "instanceName": "RawData_01",
+     "stageName": "com_streamsets_pipeline_stage_devtest_rawdata_RawDataDSource",
+     "library": "streamsets-datacollector-dev-lib",
+     "inputLanes": [],
+     "outputLanes": [
+      "l1"
+     ],
+     "eventLanes": [],
+     "configuration": [
+      {
+       "name": "rawData",
+       "value": "{\"x\": 1}"
+      },
+      {
+       "name": "dataFormat",
+       "value": "JSON"
+      }
+     ]
+    },
+    {
+     "instanceName": "Elasticsearch_02",
+     "stageName": "com_streamsets_pipeline_stage_destination_elasticsearch_ElasticSearchDTarget",
+     "library": "streamsets-datacollector-elasticsearch_7-lib",
+     "inputLanes": [
+      "l1"
+     ],
+     "outputLanes": [],
+     "eventLanes": [],
+     "configuration": [
+      {
+       "name": "uris",
+       "value": [
+        "es.example:9300"
+       ]
+      },
+      {
+       "name": "indexTemplate",
+       "value": "logs-${record:value('/x')}"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "pipelineConfig": {
+   "pipelineId": "mongo",
+   "title": "MongoDB origin",
+   "description": "synthetic: guards the Elasticsearch, MongoDB and HTTP stage translations (lost once in 7447661)",
+   "configuration": [
+    {
+     "name": "executionMode",
+     "value": "STANDALONE"
+    }
+   ],
+   "stages": [
+    {
+     "instanceName": "MongoDB_01",
+     "stageName": "com_streamsets_pipeline_stage_origin_mongodb_MongoDBDSource",
+     "library": "streamsets-datacollector-mongodb_3-lib",
+     "inputLanes": [],
+     "outputLanes": [
+      "l1"
+     ],
+     "eventLanes": [],
+     "configuration": [
+      {
+       "name": "configBean.mongoConfig.connectionString",
+       "value": "mongodb://mongo.example:27017"
+      },
+      {
+       "name": "configBean.mongoConfig.database",
+       "value": "shop"
+      },
+      {
+       "name": "configBean.mongoConfig.collection",
+       "value": "orders"
+      },
+      {
+       "name": "configBean.mongoConfig.authenticationType",
+       "value": "NONE"
+      },
+      {
+       "name": "configBean.offsetType",
+       "value": "OBJECTID"
+      },
+      {
+       "name": "configBean.offsetField",
+       "value": "_id"
+      },
+      {
+       "name": "configBean.initialOffset",
+       "value": "2020-01-01 00:00:00"
+      },
+      {
+       "name": "configBean.batchSize",
+       "value": 100
+      }
+     ]
+    },
+    {
+     "instanceName": "Trash_01",
+     "stageName": "com_streamsets_pipeline_stage_destination_devnull_NullDTarget",
+     "library": "streamsets-datacollector-basic-lib",
+     "inputLanes": [
+      "l1"
+     ],
+     "outputLanes": [],
+     "eventLanes": [],
+     "configuration": []
+    }
+   ]
+  }
+ },
+ {
+  "pipelineConfig": {
+   "pipelineId": "http",
+   "title": "HTTP Client origin",
+   "description": "synthetic: guards the Elasticsearch, MongoDB and HTTP stage translations (lost once in 7447661)",
+   "configuration": [
+    {
+     "name": "executionMode",
+     "value": "STANDALONE"
+    }
+   ],
+   "stages": [
+    {
+     "instanceName": "HTTPClient_01",
+     "stageName": "com_streamsets_pipeline_stage_origin_http_HttpClientDSource",
+     "library": "streamsets-datacollector-basic-lib",
+     "inputLanes": [],
+     "outputLanes": [
+      "l1"
+     ],
+     "eventLanes": [],
+     "configuration": [
+      {
+       "name": "conf.resourceUrl",
+       "value": "https://api.example/items"
+      },
+      {
+       "name": "conf.httpMode",
+       "value": "POLLING"
+      },
+      {
+       "name": "conf.httpMethod",
+       "value": "GET"
+      },
+      {
+       "name": "conf.dataFormat",
+       "value": "JSON"
+      },
+      {
+       "name": "conf.client.authType",
+       "value": "NONE"
+      },
+      {
+       "name": "conf.pagination.mode",
+       "value": "NONE"
+      }
+     ]
+    },
+    {
+     "instanceName": "Trash_01",
+     "stageName": "com_streamsets_pipeline_stage_destination_devnull_NullDTarget",
+     "library": "streamsets-datacollector-basic-lib",
+     "inputLanes": [
+      "l1"
+     ],
+     "outputLanes": [],
+     "eventLanes": [],
+     "configuration": []
+    }
+   ]
+  }
+ }
+]

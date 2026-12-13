@@ -99,10 +99,37 @@ defs = dg.load_from_defs_folder(path_within_project=pkg_dir)
 job = defs.get_implicit_global_asset_job_def()
 out = {}
 skip = set(json.loads(Path("sink_components.json").read_text())) if Path("sink_components.json").exists() else set()
+readers = json.loads(Path("origin_components.json").read_text()) if Path("origin_components.json").exists() else {}
+
+
+class _DryIO(dg.IOManager):
+    # for a pipeline asset fed by a registry reader that is not run in dry mode: its input loads as None and its output is not stored
+    def handle_output(self, context, obj):
+        pass
+
+    def load_input(self, context):
+        return None
+
+
 for spec in defs.resolve_all_asset_specs():
     key = spec.key
     if "/".join(key.path) in skip:
         out["/".join(key.path)] = {"ok": True, "error": "", "cls": "", "skipped": "registry component that sends data: not run in dry mode"}
+        continue
+    if "/".join(key.path) in readers:
+        out["/".join(key.path)] = {"ok": True, "error": "", "cls": "", "skipped": "registry component that reads a service: not run in dry mode"}
+        continue
+    if "/".join(key.path) in readers.values():
+        src = next(dg.AssetKey(k.split("/")) for k, v in readers.items() if v == "/".join(key.path))
+        r = dg.materialize([defs.get_assets_def(key), defs.get_assets_def(src)], selection=[key], resources={"io_manager": _DryIO()}, raise_on_error=False)
+        err = ""
+        if not r.success:
+            ev = next((e for e in r.all_events if e.is_failure and getattr(e.event_specific_data, "error", None)), None)
+            er = ev.event_specific_data.error if ev else None
+            while er is not None and getattr(er, "cause", None):
+                er = er.cause
+            err = (er.message or er.cls_name or "").strip() if er is not None else "failed"
+        out["/".join(key.path)] = {"ok": r.success, "error": err, "cls": ""}
         continue
     pd = spec.partitions_def
     pk = None

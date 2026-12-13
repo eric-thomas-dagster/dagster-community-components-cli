@@ -18,7 +18,8 @@ RANK = {"MECH": 3, "JUDG": 2, "NONE": 1}
 def measure(path: str | Path) -> dict:
     m = build_manifest(convert(load(path)))
     units = {f"{u['kind']}|{u['source']}": {"class": u["classification"], "caveat": u.get("caveat") or ""} for u in m["units"]}
-    pipes = {t: {"shape": p.get("shape"), "stubs": sorted(i for i, _ in p.get("stubs") or [])} for t, p in m["pipelines"].items()}
+    pipes = {t: {"shape": p.get("shape"), "stubs": sorted(i for i, _ in p.get("stubs") or []), "components": (p.get("coverage") or {}).get("component", 0)}
+             for t, p in m["pipelines"].items()}
     return {"version": 1, "units": units, "pipelines": pipes}
 
 
@@ -29,7 +30,7 @@ def save(path: str | Path, out: Path) -> dict:
 
 
 def compare(old: dict, new: dict) -> dict[str, list[str]]:
-    """regressions (a class got worse, a stub appeared, a unit vanished), improvements, new (units not in the snapshot), unchanged count."""
+    """regressions (a class got worse, a stub appeared, a unit vanished, fewer stages on registry components), improvements, new (units not in the snapshot), unchanged count."""
     reg, imp, added = [], [], []
     for k, o in old["units"].items():
         n = new["units"].get(k)
@@ -45,6 +46,10 @@ def compare(old: dict, new: dict) -> dict[str, list[str]]:
         if n is None:
             continue
         reg += [f"{t}: new stub {s}" for s in n["stubs"] if s not in o["stubs"]]
+        if n.get("components", 0) < o.get("components", 0):              # a stage that ran on a registry component went back to generated code
+            reg.append(f"{t}: registry components {o.get('components', 0)} -> {n.get('components', 0)}")
+        elif n.get("components", 0) > o.get("components", 0):
+            imp.append(f"{t}: registry components {o.get('components', 0)} -> {n.get('components', 0)}")
         imp += [f"{t}: stub {s} gone" for s in o["stubs"] if s not in n["stubs"]]
     return {"regressions": reg, "improvements": imp, "new": added}
 

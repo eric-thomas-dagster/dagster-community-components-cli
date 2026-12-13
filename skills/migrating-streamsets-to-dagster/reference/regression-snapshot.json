@@ -1,14 +1,17 @@
 {
  "pipelines": {
   "AWS Marketplace Data": {
+   "components": 0,
    "shape": "batch",
    "stubs": []
   },
   "AWS Marketplace Data - Disbursed": {
+   "components": 0,
    "shape": "batch",
    "stubs": []
   },
   "Drift Synchronization for Hive": {
+   "components": 0,
    "shape": "batch",
    "stubs": [
     "HadoopFS_01",
@@ -18,16 +21,19 @@
    ]
   },
   "MySQL CDC to Delta Lake": {
+   "components": 0,
    "shape": "unbounded",
    "stubs": [
     "MySQLBinaryLog_01"
    ]
   },
   "MySQL Schema replication to Delta Lake": {
+   "components": 0,
    "shape": "batch",
    "stubs": []
   },
   "Salesforce Accounts to Databricks Delta Lake": {
+   "components": 0,
    "shape": "batch",
    "stubs": []
   }
