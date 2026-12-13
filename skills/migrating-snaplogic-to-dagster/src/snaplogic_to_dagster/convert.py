@@ -1474,16 +1474,12 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
     kinds = sorted(tally, key=lambda k: (-tally[k], k))[:3]
     upstream = sorted(lin.edges.get(slug_, ()))
     cv = code_version_of(pipe)
-    common = (f", owners={owners!r}" if owners else "") + (", automation_condition=AUTOMATION" if upstream else "") + ", code_version=CODE_VERSION"
+    common = (f", owners={owners!r}" if owners else "") + ", code_version=CODE_VERSION"
     mod += f"# a hash of the .slp this module was generated from: Dagster flags the assets as changed when a re-export changes it\nCODE_VERSION = {cv!r}\n\n"
     if part_param:
         mod += (f"# Daily partitions from the date parameter {part_param!r}: each partition is one value of it (the run's partition key sets it in every op).\n"
                 f"# The first partition is the parameter's default in the export: move start_date to the first day you need to backfill.\n"
                 f"PARTITIONS = dg.DailyPartitionsDefinition(start_date={dp[1]!r})\n\n")
-    if upstream:
-        mod += ("# Runs when an upstream pipeline's asset updates (eager), instead of on a schedule. allow(): only the upstream pipelines are waited on, so a\n"
-                "# source no pipeline writes (an external asset, never materialized here) does not hold it back. Needs the automation sensor on in the UI.\n"
-                f"AUTOMATION = dg.AutomationCondition.eager().allow(dg.AssetSelection.assets({', '.join(repr([u]) for u in upstream)}))\n\n\n")
     kinds_arg = f", kinds={{{', '.join(repr(k) for k in kinds)}}}" if kinds else ""
     outs_decl = [f"{slug_!r}: dg.AssetOut(description={desc!r}{kinds_arg}{common}, metadata={src_meta!r})"]
     outs_decl += [f"{k!r}: dg.AssetOut(description={('Pipeline Execute parameter rows (one per input document) for a SnapLogic task asset; from ' + slug_)!r}{common})"
@@ -1673,16 +1669,19 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
     (root / "definitions.py").write_text(textwrap.dedent('''\
         from pathlib import Path
 
-        from dagster import definitions, load_from_defs_folder
+        from dagster import definitions
+        from dagster_community_components import defs_with_automation_rules
 
 
         @definitions
         def defs():
-            return load_from_defs_folder(path_within_project=Path(__file__).parent)
+            # load_from_defs_folder, then the AutomationConditionApplicatorComponent rules in defs/<pipeline>/automation/defs.yaml
+            return defs_with_automation_rules(str(Path(__file__)))
         '''), encoding="utf-8")
     tasks = _write_tasks(results, root)
     _write_sources(results, root)
     _write_schedules(results, root, error_targets)
+    _write_automation(results, root)
     deps = ", ".join(f'"{d}"' for d in project_deps(results, emitted, bool(tasks)))
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\
         [project]
@@ -1724,7 +1723,7 @@ def project_deps(results: list[PipelineResult], emitted: dict[str, Account], has
     """The generated project's dependencies: exactly what its code imports. dagster and the registry always; each emitted resource's packages; and the
     packages the generated ops reach through snaplogic_rt.py (boto3 for s3:// without an S3 account, sqlalchemy for SQL Server, ...). snaplogic_rt.py
     itself imports only the standard library at module level (tested)."""
-    out = ["dagster>=1.11", "dagster-community-components>=0.10.227"]
+    out = ["dagster>=1.11", "dagster-community-components>=0.10.230"]
     extra = {d for r in results for d in r.pip}
     for a in emitted.values():
         extra.update(COMPONENT_DEPS.get(a.component or "", []))
@@ -1820,6 +1819,24 @@ def _write_schedules(results: list[PipelineResult], root: Path, error_targets: s
             doc["attributes"].update(partition_type="daily", partition_start=r.partition_start)
         (d / "defs.yaml").write_text("# STOPPED, with a placeholder cron (daily at midnight): the SnapLogic task that runs this pipeline is not in the export.\n"
                                      "# Set cron_expression to that task's schedule, then switch the schedule on in the UI (or set default_status: RUNNING).\n"
+                                     + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+def _write_automation(results: list[PipelineResult], root: Path) -> None:
+    """One registry AutomationConditionApplicatorComponent rule per pipeline that another pipeline feeds (defs/<pipeline>/automation/defs.yaml): eager, so it
+    runs when an upstream pipeline's asset updates, instead of on a schedule. allow_selection: only the upstream pipelines are waited on, so a source no
+    pipeline writes (an external asset, never materialized here) does not hold it back (a plain eager() waits on it forever)."""
+    for r in results:
+        if not r.upstream:
+            continue
+        d = root / "defs" / r.slug / "automation"
+        d.mkdir(parents=True, exist_ok=True)
+        rule = {"name": f"{r.slug}_runs_after_upstream", "selection": " or ".join(f"key:{k}" for k in r.asset_keys), "preset": "eager",
+                "allow_selection": " or ".join(f"key:{u}" for u in r.upstream)}
+        doc = {"type": "dagster_community_components.AutomationConditionApplicatorComponent", "attributes": {"rules": [rule]}}
+        (d / "defs.yaml").write_text(f"# Pipeline {r.name!r} runs when pipeline(s) {', '.join(r.upstream)} update (eager), instead of on a schedule. allow_selection:\n"
+                                     "# only those pipelines are waited on, so a source no pipeline writes (never materialized) does not hold it back.\n"
+                                     "# Applied by defs_with_automation_rules in definitions.py; needs the automation condition sensor on in the UI.\n"
                                      + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 
