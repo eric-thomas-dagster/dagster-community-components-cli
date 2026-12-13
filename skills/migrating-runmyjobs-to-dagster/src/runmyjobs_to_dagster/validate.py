@@ -101,6 +101,8 @@ import os
 body_cfg = json.loads(os.environ.get("RMJ_EXEC_BODIES") or "{}")
 for spec in defs.resolve_all_asset_specs():
     key = spec.key
+    if not defs.get_assets_def(key).is_executable:      # an external asset (a RunMyJobs event): reported, never run
+        continue
     run_config = {"ops": {key.to_python_identifier(): {"config": {"body": body_cfg["/".join(key.path)]}}}} if "/".join(key.path) in body_cfg else None
     r = job.execute_in_process(asset_selection=[key], raise_on_error=False, run_config=run_config)
     err = ""
@@ -169,8 +171,10 @@ def execute(project: Path) -> ExecResult:
               for m in [re.search(r"\basset_key:\s*(\S+)", d)] if m}
     # The dbt Cloud resource's account id is an integer read at load (the token is read lazily since 0.10.209, and nothing is sent in a dry run), so give the account id a placeholder.
     dbt_env = {"DBT_CLOUD_ACCOUNT_ID": "1"} if any("DbtCloudResourceComponent" in d for _, d in docs) else {}
+    # A generated SQL step's database is a resource whose URL is a dg.EnvVar, resolved when the run starts: give it a placeholder (a dry run never connects).
+    conn_env = {m: "sqlite://" for f in (project / "src").rglob("rmj_connections.py") for m in re.findall(r"EnvVar\('(RMJ_CONN_\w+)'\)", f.read_text(encoding="utf-8"))}
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
-                          env={**mail_env, **dbt_env, **__import__("os").environ, "RMJ_DRY_RUN": "1", "RMJ_EXEC_BODIES": json.dumps(bodies)})
+                          env={**mail_env, **dbt_env, **conn_env, **__import__("os").environ, "RMJ_DRY_RUN": "1", "RMJ_EXEC_BODIES": json.dumps(bodies)})
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("RMJ_EXEC_RESULT=")), None)
     if proc.returncode != 0 or line is None:
         res.problem = f"gate 4 could not run: {(proc.stderr or proc.stdout)[-1500:]}"

@@ -94,11 +94,14 @@ def test_precondition_windows_map_only_what_run_window_expresses_exactly():
 
 
 def test_fixture_week_and_month_preconditions_are_enforced():
+    from test_convert import real_steps          # the gated calls are System_DoNothing placeholders (no-ops, removed): give them a real step
+    gated = lambda st, c: bool(c.precondition or st.precondition)
     for output in ("components", "python"):
-        isu = convert(load_car(CAR_ISU)[0], output=output)
-        fri = [d["attributes"] for d in _docs(isu, "ShellCommandAssetComponent") if d["attributes"].get("run_window")]
+        isu = convert(real_steps(load_car(CAR_ISU)[0], gated), output=output)
+        fri = [d["attributes"] for typ in ("ShellCommandAssetComponent", "TaskChainAssetComponent") for d in _docs(isu, typ) if d["attributes"].get("run_window")]
+        # (in components output IS_5_DMS_Template is one task chain now: with its System_DoNothing steps removed, its steps share the Friday window)
         assert len(fri) == 4 and {a["run_window"] for a in fri} == {"00:00-24:00 Europe/London fri"}
-        p2p = convert(load_car(CAR_P2P)[0], output=output)
+        p2p = convert(real_steps(load_car(CAR_P2P)[0], gated), output=output)
         wd = [d["attributes"] for d in _docs(p2p, "ShellCommandAssetComponent") if d["attributes"].get("run_window") and not d["attributes"].get("run_window_only_on")]
         assert [a["run_window"] for a in wd] == ["00:00-24:00 Europe/Brussels mon,tue,wed,thu,fri"]
         month = [i for i in p2p.items if any("System_Month_" in n for n in i.notes)]
@@ -186,7 +189,8 @@ def test_python_output_without_those_constructs_is_unchanged_and_needs_no_regist
     m.processes["P"] = ProcessDef(name="P", type="os", command="echo p")
     m.schedules.append(Schedule(name="daily", target="P", elements=[{"kind": "daily", "at": "02:00"}]))
     r = convert(m, output="python")
-    assert r.files == {} and "dg.ScheduleDefinition(name='daily'" in r.code
+    assert not any(k.endswith("defs.yaml") for k in r.files) and "dg.ScheduleDefinition(name='daily'" in r.code
+    assert set(r.files) == {"defs/unnamed/unnamed.py", "defs/unnamed/__init__.py"}                 # the application's own folder (no application: unnamed)
     write_project(r, tmp_path / "out", "demo")
     assert "dagster-community-components" not in (tmp_path / "out/pyproject.toml").read_text()
 
@@ -205,13 +209,14 @@ def test_python_output_project_loads_and_dry_runs_with_its_registry_components(t
     assert "fin_month_end" in scheds and "fin_sched" in scheds
     assert "('fin_file_arrived', 'fin_nightly')" in sensors
     assert "'fin_month_end': ('fin_nightly', '0 23 28-31 * *')" in targets and "'fin_sched': ('fin_nightly', '30 22 * * *')" in targets
-    ran = _run_in_project(tmp_path / "out", "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n", {"RMJ_DRY_RUN": "1"})
+    ran = _run_in_project(tmp_path / "out", "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n",
+                          {"RMJ_DRY_RUN": "1", "RMJ_CONN_WAREHOUSE": "sqlite://"})       # the SQL step's database is a dg.EnvVar resource, resolved at run start
     assert ran == ["True"]
 
 
 def test_python_output_sap_project_loads_and_dry_runs(tmp_path):
     proj = _project(tmp_path, load_car(CAR_P2P)[0], "python")
-    assert (proj / "src/demo/defs/runmyjobs.py").exists() and (proj / "src/demo/defs/components/integrations/defs.yaml").exists()
+    assert (proj / "src/demo/defs/plan_to_produce_template/components/defs.yaml").exists() and (proj / "src/demo/defs/integrations/defs.yaml").exists()
     script = ("keys = {'/'.join(s.key.path) for s in defs.resolve_all_asset_specs()}\nprint('OUT', 'plan_to_produce_template__material_requirement_planning__rmplsc00' in keys)\n"
               "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n")
     assert _run_in_project(proj, script, {"RMJ_DRY_RUN": "1"}) == ["True", "True"]
@@ -222,7 +227,7 @@ def test_python_output_keeps_generated_python_when_the_component_cannot_take_run
     m.processes["P"] = ProcessDef(name="P", type="os", command="echo $X", parameters=[Param("X")], run_window="08:00-18:00 UTC")
     m.chains["C"] = Chain(name="C", parameters=[], steps=[Step(name="s", calls=[Call(name="p", process="P", param_refs={"X": "NOPE"})])])
     r = convert(m, output="python")
-    assert "run_shell(" in r.code and not r.files
+    assert "run_shell(" in r.code and not any(k.endswith("defs.yaml") for k in r.files)
     assert any("not enforced in python output (its run config parameters" in n for i in r.items for n in i.notes)
 
 

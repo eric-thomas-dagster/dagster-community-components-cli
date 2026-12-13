@@ -40,7 +40,7 @@ uv run runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-pro
 |---|---|
 | Process definition (OS) | `ShellCommandAssetComponent` (or an asset running the command) |
 | Process definition (SQL) | `SqlAssetComponent` with `connection_string_env_var` (or an asset running the SQL via SQLAlchemy) |
-| SAP_AbapRun, SAP_BW_ProcessChain | `SapJobTriggerAssetComponent` with the ABAP variant (both outputs; python output writes it under `defs/components/`) |
+| SAP_AbapRun, SAP_BW_ProcessChain | `SapJobTriggerAssetComponent` with the ABAP variant (both outputs; python output writes it in the chain's `components/` folder) |
 | System_Mail_Send | `EmailSendAssetComponent` (a caller-supplied recipient or subject: `to_env_var` / `subject_env_var` or run config); a generated SMTP step for python output or a run-time body |
 | Process definition (RedwoodScript) | Loud stub asset (fails with `RMJ-CAVEAT`), source preserved; flagged for review |
 | Chain, steps and calls | Assets with `deps` between steps (calls in a step are parallel) and one job per chain |
@@ -57,7 +57,7 @@ uv run runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-pro
 
 `MIGRATION.md` ends with a **Needs your input** checklist per chain: the things an export cannot hold (business keys for partitions, owners, who raises an event, time-window hours, connection details, what the caller passes for a parameter), derived from what the chain contains.
 
-Output is a normal Dagster project: `src/<pkg>/defs/runmyjobs.py` (python output, plus registry components under `defs/components/` for SAP jobs, run windows, file events and end-dated or calendar schedules) or `defs/<group>/defs.yaml` (components output), `MIGRATION.md` and `migration_manifest.json`.
+Output is a normal Dagster project with one folder per pipeline: `src/<pkg>/defs/<chain>/<chain>.py` (python output, plus that chain's registry components in `defs/<chain>/components/defs.yaml` for SAP jobs, run windows, file events and end-dated, calendar or partitioned schedules) or `defs/<group>/defs.yaml` (components output), `MIGRATION.md` and `migration_manifest.json`.
 
 The workflow for an agent is in `SKILL.md`: `inventory` → `convert` → `validate --advance` → resolve flagged units → `status summary` (must pass) → `report`.
 

@@ -104,7 +104,7 @@ The open list is `migrating-snaplogic-to-dagster/reference/component-wishlist-op
 
 ## RunMyJobs
 
-The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-open.md` (nothing open since 0.10.227). The rest of this table comes from the skill's registry gap list. Tests: `tests/test_registry_0_10_227.py` (one or more per row), `tests/test_convert.py`, `tests/test_registry_components.py`, `tests/test_cutover_and_snapshot.py`, `tests/test_sap_xbp.py`.
+The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-open.md` (two asks open since 2026-12-13, rows A and B below; the rest was closed by 0.10.227). The rest of this table comes from the skill's registry gap list. Tests: `tests/test_registry_0_10_227.py` (one or more per row), `tests/test_convert.py`, `tests/test_registry_components.py`, `tests/test_cutover_and_snapshot.py`, `tests/test_sap_xbp.py`.
 
 **Adoption status (0.10.227, 2026-12-13; the skill pins `>=0.10.227`):**
 
@@ -135,6 +135,13 @@ The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-op
 | 9 | SAP copy-job built-ins | `sap_job_trigger_asset` `copy_job` + `copy_target_job_name` | #142 | The stub | The fake XBP system records `BAPI_XBP_JOB_COPY`, then the start of the copy |
 | 10 | dbt Cloud step metadata | `dbt_cloud_trigger_job` `description`, `owners`, `asset_tags` | #142 | `post_processing` for description and tags (the run window is in #149: `run_window`, `run_window_only_on`, holidays) | The loaded asset spec carries the description, owners and tags |
 | 11 | Bridge for RedwoodScript and unmapped connector types | `runmyjobs_integration` `jobs:` per-job `parameters`, `deps`, `timeout_seconds`; `partition_type` (null = unpartitioned), `pool`, `dry_run`, `verify_ssl` | #142 | The stubs, which would become bridges | **Blocked by the open risk below.** Dry run only: the submit payload carries the parameters |
+
+### Open asks for the components (2026-12-13, found on 0.10.227)
+
+| # | Component | Ask | Why RunMyJobs needs it | Workaround to remove once released |
+|---|---|---|---|---|
+| A | every component with `run_window` (`shell_command_asset`, `sql_asset`, `task_chain_asset`, `sap_job_trigger_asset`, `email_send_asset`, `dbt_cloud_trigger_job`, `sql_to_file_asset`) | `on_window_closed: skip \| materialize` (default `skip`). `materialize`: yield a materialization marked skipped (`skipped: true`, `skip_reason`) without doing the work | A closed window today returns no output, so Dagster skips everything downstream in the run; RunMyJobs passes over the closed step and the chain goes on. A month-end-only step mid-chain stops the chain 30 days a month | The "downstream steps are skipped too" caveat on every windowed call (rows 1 and 2 above); write `on_window_closed: materialize` instead |
+| B | `automation_condition_applicator` | read every document of a `defs.yaml` (`yaml.safe_load_all`), not only single-document files | The converter maps RunMyJobs event waits to external assets plus this applicator; inside a multi-document `defs.yaml` the rule was silently ignored | The applicator's own folder, `defs/rmj_event_automation/` |
 
 ### Calendar rules for RunMyJobs (released in 0.10.227, adopted)
 

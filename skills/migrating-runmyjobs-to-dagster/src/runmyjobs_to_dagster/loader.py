@@ -8,7 +8,7 @@ import yaml
 
 import re
 
-from .model import RUN_WINDOW_RE, check_holiday_calendar, is_calendar_rule, Call, FileEvent, Chain, Model, Param, ProcessDef, Queue, Schedule, Step
+from .model import PARTITION_TYPES, RUN_WINDOW_RE, check_holiday_calendar, is_calendar_rule, Call, FileEvent, Chain, Model, Param, ProcessDef, Queue, Schedule, Step
 
 
 class ModelError(ValueError):
@@ -48,7 +48,8 @@ def load_model(path: str | Path) -> Model:
             precondition=c.get("precondition"), run_window=c.get("run_window", ""),
             **{k: [str(d) for d in c.get(k) or []] for k in _DATE_LISTS}, run_window_holiday_calendar=str(c.get("run_window_holiday_calendar") or ""),
             parameters=_params(c.get("parameters")),
-            inline=bool(c.get("inline", False)), notes=list(c.get("notes") or []),
+            inline=bool(c.get("inline", False)), notes=list(c.get("notes") or []), wait_events=list(c.get("wait_events") or []),
+            partitions=dict(c.get("partitions") or {}), raise_events=list(c.get("raise_events") or []),
         )
 
     for s in data.get("schedules", []):
@@ -76,6 +77,14 @@ def _validate(m: Model) -> None:
     for c in m.chains.values():
         for s in c.steps:
             pass            # a call to a definition that is not in the export is not an error here: convert makes it a loud stub (or a no-op for a built-in)
+    for o in list(m.chains.values()) + list(m.processes.values()):
+        for r in o.raise_events:
+            if not isinstance(r, dict) or not r.get("event"):
+                errors.append(f"{o.name!r}: raise_events entries need an event name, got {r!r}")
+    for c in m.chains.values():
+        pt = c.partitions
+        if pt and (pt.get("type") not in PARTITION_TYPES or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(pt.get("start", "")))):
+            errors.append(f"chain {c.name!r}: partitions needs type ({', '.join(PARTITION_TYPES)}) and start (YYYY-MM-DD), got {pt}")
     for owner, w in [(f"process {p.name!r}", p.run_window) for p in m.processes.values()] + [(f"chain {c.name!r}", c.run_window) for c in m.chains.values()]:
         if w and not re.match(RUN_WINDOW_RE, w):
             errors.append(f"{owner}: run_window {w!r} must look like '22:00-23:59 America/New_York mon,tue' (a RunMyJobs time window by name is not supported: write out its hours and days, put its calendar rules in run_window_only_on / run_window_exclude_dates and its holidays in run_window_holidays or run_window_holiday_calendar)")

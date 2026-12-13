@@ -54,7 +54,7 @@ class Item:
 
 @dataclass
 class Result:
-    code: str                       # python output: defs/runmyjobs.py; components output: the python fallback module (stubs, SQL with a pool)
+    code: str                       # all generated Python joined (python output: the per-group modules in `files`; components output: the fallback steps)
     items: list[Item]
     pools: dict[str, int | None]
     output: str = "python"          # python | components
@@ -315,6 +315,7 @@ class Plan:
     fail_pattern: str = ""                               # fail_on_output_pattern (a JobFileSearch that sets Error)
     ignore_failure: bool = False    # RunMyJobs 'mark completed' on error: log the failure and carry on
     config_params: list = field(default_factory=list)   # parameters with no value in the export: python output takes them as run config
+    partitions: dict = field(default_factory=dict)      # the chain's hand-written run-date partitions (Chain.partitions)
 
 
 _UNPARSED_HINTS = {      # candidates only: what each object type would have to become; none of these is converted today
@@ -334,16 +335,42 @@ _UNMAPPED_REASONS = {
 }
 
 
+def _part_attrs(pt: dict) -> dict:
+    """A chain's hand-written run-date partitions as the registry components' partition fields (shell, task chain, SQL and cron schedule share them)."""
+    if not pt:
+        return {}
+    return {"partition_type": pt["type"], "partition_start": str(pt["start"]), "partition_timezone": pt.get("timezone") or None,
+            "partition_end_offset": int(pt["end_offset"]) if pt.get("end_offset") else None}
+
+
+_PART_DEF = {"daily": "DailyPartitionsDefinition", "hourly": "HourlyPartitionsDefinition", "weekly": "WeeklyPartitionsDefinition", "monthly": "MonthlyPartitionsDefinition"}
+
+
+def _part_def_expr(pt: dict) -> str:
+    """The same partitions as a Dagster partitions definition, for python output (keys and windows match the components' default formats)."""
+    args = [f"start_date={str(pt['start'])!r}"] + ([f"timezone={pt['timezone']!r}"] if pt.get("timezone") else []) + ([f"end_offset={int(pt['end_offset'])}"] if pt.get("end_offset") else [])
+    return f"dg.{_PART_DEF[pt['type']]}({', '.join(args)})"
+
+
 def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
-               deps: list[str], retries: int | None, notes: list[str], source: str) -> Plan:
+               deps: list[str], retries: int | None, notes: list[str], source: str, partitions: dict | None = None) -> Plan:
     params = {p.name: p.default for p in proc.parameters if p.direction in ("in", "in_out")}
     params.update(call_params)
     for p in proc.parameters:
         if p.direction in ("in", "in_out") and p.mandatory and params.get(p.name) is None:
             notes.append(f"mandatory parameter {p.name!r} has no value; it is passed as an empty string")
     params = {k: ("" if v is None else v) for k, v in params.items()}
+    if partitions:
+        rd = partitions.get("param")
+        hit = next((k for k in params if rd and k.lower() == str(rd).lower()), None)
+        notes.append(f"partitioned by run date ({partitions['type']} from {partitions['start']}, from the hand-written model)"
+                     + (f": parameter {hit!r} is the run's partition key ({{partition_key}})" if hit else
+                        (f"; parameter {rd!r} is not a parameter of this step" if rd else "; no run-date parameter named (partitions.param), so the key is not passed to the step")))
+        if hit:
+            params[hit] = "{partition_key}"
     plan = Plan(asset=asset, kind="stub", group=group, params=params, deps=list(deps), description=proc.description,
-                timeout=proc.timeout_seconds, run_as=proc.run_as, pool=slug(proc.queue) if proc.queue else "", source=source)
+                timeout=proc.timeout_seconds, run_as=proc.run_as, pool=slug(proc.queue) if proc.queue else "", source=source,
+                partitions=dict(partitions or {}))
     kind = proc.type.lower()
     if kind in ("os", "python", "sql"):
         plan.kind, plan.command = kind, proc.command
@@ -506,6 +533,11 @@ def _stub_plan(*, asset: str, group: str, deps: list[str], reason: str, source: 
                 meta={"runmyjobs_source": source})
 
 
+def _py_name(asset: str) -> str:
+    """A Python identifier (and file name) for an asset key: a key path a/b becomes a__b."""
+    return asset.replace("/", "__")
+
+
 def _emit_python(plan: Plan) -> str:
     kinds = {"os": '{"shell"}', "python": '{"python"}', "sql": '{"sql"}', "stub": '{"python"}',
              "dbt_cloud": '{"dbt"}', "hvr_refresh": '{"hvr"}', "mail": '{"email"}', "script": '{"shell"}'}[plan.kind]
@@ -516,33 +548,38 @@ def _emit_python(plan: Plan) -> str:
     elif plan.kind == "dbt_cloud":
         body = f"run_dbt_cloud(context, {plan.integ['job_id']}, {_literal(plan.params)}, timeout={_literal(plan.timeout)})"
     elif plan.kind == "python":
-        body = f"run_python(context, {_literal(plan.command)}, {_literal(plan.params)}, timeout={_literal(plan.timeout)}" + (", ignore_failure=True" if plan.ignore_failure else "") + ")"
+        body = f"return run_python(context, {_literal(plan.command)}, {_literal(plan.params)}, timeout={_literal(plan.timeout)}" + (", ignore_failure=True" if plan.ignore_failure else "") + ")"
     elif plan.kind == "sql":
-        body = f"run_sql(context, {_literal(plan.command)}, {_literal(plan.params)}, {_literal(plan.conn_env)})"
+        body = f"run_sql(context, {_literal(plan.command)}, {_literal(plan.params)}, {plan.conn_env.lower()})"
     else:
         body = f"rmj_caveat({_literal(plan.stub_reason)})"
         if plan.stub_source:
             body += f"\n    # --- original {plan.stub_lang} ---\n" + textwrap.indent(plan.stub_source.rstrip(), "    # ")
-    args = [f"name={_literal(plan.asset)}", f"group_name={_literal(plan.group)}"]
+    py = _py_name(plan.asset)
+    args = [f"key={_key_expr(plan.asset)}" if "/" in plan.asset else f"name={_literal(plan.asset)}", f"group_name={_literal(plan.group)}"]
     if plan.description:
         args.append(f"description={_literal(plan.description)}")
     if plan.pool:
         args.append(f"pool={_literal(plan.pool)}")
+    if plan.partitions and plan.kind != "stub":
+        args.append(f"partitions_def={_part_def_expr(plan.partitions)}")
     if plan.retries and plan.kind != "stub":
         args.append(f"retry_policy=dg.RetryPolicy(max_retries={plan.retries}, delay=60)")
     if plan.deps:
-        args.append("deps=[" + ", ".join(_literal(d) for d in plan.deps) + "]")
+        args.append("deps=[" + ", ".join(_key_expr(d) for d in plan.deps) + "]")
     args.append(f"kinds={kinds}")
     args.append(f"metadata={_literal(plan.meta)}")
     code = "@dg.asset(\n    " + ",\n    ".join(args) + ",\n)\n"
+    ret = "" if plan.kind == "python" else " -> None"     # a Python step returns what its script reported through Pipes (a MaterializeResult), if anything
+    res = f", {plan.conn_env.lower()}: RmjSqlConnection" if plan.kind == "sql" else ""      # the database, as a resource bound in defs/rmj_connections.py
     if plan.config_params and plan.kind in ("os", "python", "sql", "mail", "hvr_refresh"):
-        cls = "".join(w.capitalize() for w in plan.asset.split("_")) + "Config"
+        cls = "".join(w.capitalize() for w in py.split("_")) + "Config"
         fields = "".join(f"    {n}: str = \"\"\n" for n in plan.config_params)
         body = body.replace(_literal(plan.params), f"rmj_config({_literal(plan.params)}, config)", 1)
         doc = f'    """Run config: {", ".join(plan.config_params)} (no value in the export; set at launch, blank keeps the default)."""\n'
         return (f"class {cls}(dg.Config):\n{doc}{fields}\n\n\n" + code
-                + f"def {plan.asset}(context: dg.AssetExecutionContext, config: {cls}) -> None:\n    {body}\n")
-    return code + f"def {plan.asset}(context: dg.AssetExecutionContext) -> None:\n    {body}\n"
+                + f"def {py}(context: dg.AssetExecutionContext, config: {cls}{res}){ret}:\n    {body}\n")
+    return code + f"def {py}(context: dg.AssetExecutionContext{res}){ret}:\n    {body}\n"
 
 
 def _coerces(value) -> bool:
@@ -591,8 +628,24 @@ def _component_doc(typ: str, attrs: dict, module: str = "dagster_community_compo
             + "\n".join(f"  {k}: {json.dumps(v)}" for k, v in attrs.items() if v is not None))
 
 
+def _with_source_metadata(doc: str, key: str, meta: dict) -> str:
+    """The component's asset gets the full RunMyJobs source (and what it produces) as metadata through post_processing: the components have no
+    metadata field, and a tag value stops at 63 characters, so the runmyjobs_source tag is a shortened, searchable copy."""
+    import json
+    md = {k: str(meta[k]) for k in ("runmyjobs_source", "runmyjobs_application", "produces") if meta.get(k)}
+    if not md:
+        return doc
+    return (doc + "\npost_processing:\n  assets:\n    - target: " + json.dumps(f'key:"{key}"')
+            + "\n      attributes:\n        metadata: " + json.dumps(md))
+
+
 def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
-    """The registry-component document for a plan, or None when the plan has no component form (the caller then emits Python)."""
+    """The registry-component document for a plan (with its source metadata), or None when it has no component form (the caller then emits Python)."""
+    doc = _emit_component_attrs(plan, pkg, files)
+    return None if doc is None else _with_source_metadata(doc, plan.asset, plan.meta)
+
+
+def _emit_component_attrs(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
     if plan.kind == "stub":
         return None
     tag = _tag_value
@@ -610,8 +663,10 @@ def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
             "poll_timeout_seconds": plan.timeout, "step_timeout_seconds": plan.timeout,
             "pool": plan.pool or None, **_window_attrs(plan), **retry, **common})
     shell_common = {"success_exit_codes": plan.exit_codes or None, "continue_on_failure": True if plan.ignore_failure else None,
-                    "fail_on_output_pattern": plan.fail_pattern or None, **_window_attrs(plan), **retry, **common}
-    if plan.kind == "os" and plan.integ.get("sleep_seconds") is not None and not plan.run_window and not plan.ignore_failure:
+                    "fail_on_output_pattern": plan.fail_pattern or None, **_window_attrs(plan), **retry, **common, **_part_attrs(plan.partitions),
+                    # the run-date parameter is also the RMJ_PARAM_* env var: template_vars substitutes {partition_key} into env_vars too
+                    "template_vars": True if "{partition_key}" in plan.params.values() else None}
+    if plan.kind == "os" and (plan.integ.get("sleep_seconds") or 0) > 0 and not plan.run_window and not plan.ignore_failure:   # WaitUntil rejects delay 0
         # System_Sleep: wait_until_asset (0.10.227 adds dry_run and pool, so gate 4 can run it); it has no run_window field, so a windowed sleep keeps the shell form
         secs = plan.integ["sleep_seconds"]
         return _component_doc("WaitUntilAssetComponent", {
@@ -628,9 +683,11 @@ def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
         return _component_doc("ShellCommandAssetComponent", {
             "asset_name": plan.asset, "interpreter": plan.interpreter, "script": script, "env_vars": env,
             "timeout_seconds": plan.timeout, "pool": plan.pool or None, "kinds": [plan.script_kind or "shell"], **shell_common})
+    if plan.kind == "python" and "{partition_key}" in plan.params.values():
+        return None     # the script file is written at conversion time, so it cannot take the run's partition key: generated Python (run_python) passes it
     if plan.kind == "python":
-        files[f"scripts/{plan.asset}.py"] = _render_params(plan.command, plan.params)
-        cmd, env = _env_split(f"python src/{pkg}/scripts/{plan.asset}.py", plan.params)
+        files[f"scripts/{_py_name(plan.asset)}.py"] = _render_params(plan.command, plan.params)
+        cmd, env = _env_split(f"python src/{pkg}/scripts/{_py_name(plan.asset)}.py", plan.params)
         return _component_doc("ShellCommandAssetComponent", {
             "asset_name": plan.asset, "command": cmd,
             "env_vars": env,
@@ -675,7 +732,7 @@ def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
         return _component_doc("SqlAssetComponent", {
             "asset_key": plan.asset, "connection_string_env_var": plan.conn_env,
             "sql": _render_params(plan.command, plan.params), "kinds": ["sql"],
-            "pool": plan.pool or None, "timeout_seconds": plan.timeout, **_window_attrs(plan), **retry, **common})
+            "pool": plan.pool or None, "timeout_seconds": plan.timeout, **_window_attrs(plan), **retry, **common, **_part_attrs(plan.partitions)})
     return None
 
 
@@ -709,7 +766,8 @@ def _sap_step(plan: Plan) -> dict | str:
             "success_statuses": ["F", "FINISHED"], "failure_statuses": ["A", "ABORTED", "CANCELLED"]}
 
 
-def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: dict[str, str], status: str, notes: list[str]):
+def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: dict[str, str], status: str, notes: list[str], sep: str = "__",
+                    deps: list[str] | None = None):
     """One TaskChainAssetComponent document for a chain, or the reason it cannot be one (a string).
 
     A chain collapses only when nothing is lost: every step has exactly one call; every call is a shell, script, SQL, Python, mail (static recipients,
@@ -737,8 +795,8 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
         step_notes: list[str] = []
         retries = _retries_from_handlers(step, step_notes)
         step_notes.extend(cw_notes)
-        plan = _plan_call(asset=f"{c_slug}__{slug(call.name)}", proc=proc, call_params=call.params, group=c_slug, deps=[], retries=retries,
-                          notes=step_notes, source=f"chain:{chain.name}/step:{step.name}/call:{call.name}")
+        plan = _plan_call(asset=f"{c_slug}{sep}{slug(call.name)}", proc=proc, call_params=call.params, group=c_slug, deps=[], retries=retries,
+                          notes=step_notes, source=f"chain:{chain.name}/step:{step.name}/call:{call.name}", partitions=chain.partitions)
         if cw is not None:
             _apply_window(plan, cw)
         if plan.kind == "stub" and plan.integ.get("sap"):
@@ -749,6 +807,8 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
             return f"step {step.name!r} is a mail step whose {why}"
         if plan.kind == "sap" and isinstance(why := _sap_step(plan), str):
             return f"step {step.name!r} is {why}"
+        if "{partition_key}" in plan.params.values() and plan.kind == "python":
+            return f"step {step.name!r} is a Python step that takes the run date (the partition key) as a parameter: its script file is written at conversion time"
         plans.append((step, plan, step_notes))
     if len({p.pool for _, p, _ in plans}) > 1:
         return "steps use different queues/pools"
@@ -792,8 +852,8 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
                 sd["env_vars"] = env
         else:
             if plan.kind == "python":
-                files[f"scripts/{plan.asset}.py"] = _render_params(plan.command, plan.params)
-                cmd = f"python src/{pkg}/scripts/{plan.asset}.py"
+                files[f"scripts/{_py_name(plan.asset)}.py"] = _render_params(plan.command, plan.params)
+                cmd = f"python src/{pkg}/scripts/{_py_name(plan.asset)}.py"
             else:
                 cmd = _render_params(plan.command, plan.params)
             cmd, env = _env_split(cmd, plan.params)
@@ -827,10 +887,12 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
     window = {"run_window": win[0], "run_window_only_on": list(win[1]) or None, "run_window_exclude_dates": list(excl.pop()) if excl else None,
               "run_window_holidays": holidays or None, "run_window_holiday_calendar": cals.pop() if cals else None} if win[0] else {}
     doc = _component_doc("TaskChainAssetComponent", {
-        "asset_key": c_slug, "steps": steps_doc, "group_name": c_slug,
+        "asset_key": c_slug, "steps": steps_doc, "group_name": c_slug, "deps": list(deps or []) or None,
         "description": ((chain.description + " ") if chain.description else "") + f"[RunMyJobs source: chain:{chain.name}]",
-        **window, "pool": first.pool or None,
+        **window, "pool": first.pool or None, **_part_attrs(chain.partitions),
+        "template_vars": True if any("{partition_key}" in p.params.values() for _, p, _ in plans) else None,
         "asset_tags": {"runmyjobs_source": tag, **({"runmyjobs_application": _tag_value(chain.application)} if chain.application else {})}})
+    doc = _with_source_metadata(doc, c_slug, {"runmyjobs_source": f"chain:{chain.name}", "runmyjobs_application": chain.application})
     if any(p.timeout or p.retries for _, p, _ in plans):
         notes.append("each step keeps its own timeout and retries (task_chain_asset step timeout_seconds / retries; a retry re-runs only that step)")
     if any(s.get("type") == "email" and not s.get("from_addr") for s in steps_doc):
@@ -869,6 +931,104 @@ def _with_builtins(model: Model) -> Model:
     return dataclasses.replace(model, processes={**model.processes, **add}) if add else model
 
 
+EVENT_PREFIX = "rmj_event"
+EVENT_PRESET = "all_of_updated_since_last_run"
+
+
+def _event_key(event: str) -> str:
+    """The external asset that stands for a RunMyJobs event: raising the event is reporting a materialization of it."""
+    return f"{EVENT_PREFIX}/{slug(event)}"
+
+
+def _key_expr(name: str) -> str:
+    """Python source for an asset key in python output: a plain name, or AssetKey.from_user_string for a path key ('a/b'); a bare string with a
+    slash would be ONE key segment in deps= and AssetSelection.assets()."""
+    return f"dg.AssetKey.from_user_string({_literal(name)})" if "/" in name else _literal(name)
+
+
+def _wait_note(w: dict) -> str:
+    key = _event_key(w["event"])
+    return (f"waits for event {w['event']!r}: the event is the external asset {key!r}, a dependency of this asset; raise it by reporting a "
+            f"materialization (POST /report_asset_materialization/{key} on the Dagster webserver, or GraphQL reportRunlessAssetEvents) where "
+            f"RunMyJobs raised the event. Declarative automation ({EVENT_PRESET}) runs this asset once the event and the steps before it have all "
+            "updated since its last run, and the assets after it follow; a scheduled run of the chain stops before it. Turn on the automation "
+            "condition sensor if it is off"
+            + ("" if w.get("clears", True) else "; RunMyJobs does not clear this event (it would let later runs through too): here each run needs the event reported again"))
+
+
+NOOP = "System_DoNothing"
+def _is_noop(call: Call) -> bool:
+    """A call that does nothing: System_DoNothing, or System_Sleep of 0 ms (Milliseconds unset or a literal 0). A call that waits for an event is not
+    a no-op (the wait is behaviour)."""
+    if call.wait_events:
+        return False
+    if call.process == NOOP:
+        return True
+    if call.process == "System_Sleep" and "Milliseconds" not in call.param_refs:
+        try:
+            return float(str(call.params.get("Milliseconds", 0) or 0)) == 0
+        except ValueError:
+            return False
+    return False
+
+
+_NOOP_NOTE = ("RunMyJobs built-in System_DoNothing (or a System_Sleep of 0 ms) does nothing (a placeholder or join step): no asset is written for it; the steps after it depend on "
+              "the steps before it, as they did through it")
+
+
+def _with_file_producers(model: Model) -> tuple[Model, dict[str, list[str]]]:
+    """A file event whose file another definition of the export produces (its hand-written `outputs` holds a path in the event's directory that
+    matches the pattern) is a pipeline-to-pipeline link: the producer raises an internal event when it completes and the target waits for it, so
+    the target's first assets depend on the producer's terminal assets (resolved by the event code in convert) instead of a filesystem sensor."""
+    import copy
+    import fnmatch
+    import posixpath
+    links: dict[str, list[str]] = {}
+    norm = lambda d: posixpath.normpath(str(d).replace("\\", "/")).rstrip("/").lower()
+    for fe in model.file_events:
+        prod = sorted(p.name for p in model.processes.values() if p.name != fe.target and any(
+            fnmatch.fnmatch(posixpath.basename(str(o).replace("\\", "/")), fe.pattern)
+            and (norm(posixpath.dirname(str(o).replace("\\", "/"))) == norm(fe.directory)
+                 or (fe.recursive and norm(posixpath.dirname(str(o).replace("\\", "/"))).startswith(norm(fe.directory) + "/")))
+            for o in p.outputs))
+        if prod and (fe.target in model.chains or fe.target in model.processes):
+            links[fe.name] = prod
+    if not links:
+        return model, links
+    model = copy.deepcopy(model)
+    for fe in [f for f in model.file_events if f.name in links]:
+        ev = f"file:{fe.name}"
+        target = model.chains.get(fe.target) or model.processes[fe.target]
+        target.wait_events.append({"event": ev, "clears": True, "auto_submit": "Never", "file_event": fe.name})
+        for p in links[fe.name]:
+            model.processes[p].raise_events.append({"event": ev, "on": "Completed"})
+    model.file_events = [f for f in model.file_events if f.name not in links]
+    return model, links
+
+
+def _without_noops(model: Model) -> tuple[Model, dict[str, list[tuple[str, str, str]]]]:
+    """Drop calls to System_DoNothing, and the steps they leave empty: in Dagster a no-op asset is noise in the lineage graph and still costs a step.
+    The next step then depends on the steps before it, which is what it waited for through the no-op. A call that waits for an event keeps its asset
+    (the wait is behaviour); a chain made only of no-ops keeps them (its job needs an asset). Returns the model and, per chain, the (step, call) removed."""
+    import dataclasses
+    removed: dict[str, list[tuple[str, str, str]]] = {}
+    chains = {}
+    for name, ch in model.chains.items():
+        gone: list[tuple[str, str, str]] = []
+        steps = []
+        for st in ch.steps:
+            keep = [c for c in st.calls if not _is_noop(c)]
+            gone += [(st.name, c.name, c.process) for c in st.calls if c not in keep]
+            if keep:
+                steps.append(dataclasses.replace(st, calls=keep))
+        if gone and steps:
+            chains[name] = dataclasses.replace(ch, steps=steps)
+            removed[name] = gone
+        else:
+            chains[name] = ch
+    return (dataclasses.replace(model, chains=chains), removed) if removed else (model, {})
+
+
 def _holiday_attrs(s, cond: str | None) -> dict:
     """cron_schedule `holidays` / `holiday_calendar` (0.10.227): they need a calendar_condition."""
     if not cond:
@@ -877,16 +1037,31 @@ def _holiday_attrs(s, cond: str | None) -> dict:
 
 
 def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", chains: str = "task", dbt_jobs: dict[int, str] | None = None,
-            dbt_model_jobs: set[int] | None = None) -> Result:
+            dbt_model_jobs: set[int] | None = None, asset_keys: str = "flat") -> Result:
     """Convert the model. `output` is "python" (one generated module) or "components" (registry-component YAML, with generated Python
     only for what has no component form: loud stubs and the dbt Cloud trigger). `chains` is "task" (components output: a linear chain whose steps
     are all shell, SQL or Python and whose settings agree becomes one TaskChainAssetComponent) or "assets" (every call is its own asset). `dbt_model_jobs` lists the dbt Cloud job ids that keep per-model assets (the default is one asset per job). `dbt_jobs` maps a dbt Cloud job id to its name (from `fetch-dbt-jobs`): a dbt Cloud step whose id is in it
-    becomes the mirrored executable job asset (components output) instead of a generated Python step."""
-    model = _with_builtins(model)
+    becomes the mirrored executable job asset (components output) instead of a generated Python step. `asset_keys` is "flat" (a call's asset is
+    chain__step: one key segment, the default) or "path" (chain/step: a key path, so the catalog folds each chain into a folder; opt-in because it
+    renames every chain step's asset, which loses its materialization history in a project that already ran)."""
+    if asset_keys not in ("flat", "path"):
+        raise ValueError(f"asset_keys must be 'flat' or 'path', got {asset_keys!r}")
+    sep = "/" if asset_keys == "path" else "__"
+    model, file_links = _with_file_producers(model)
+    model, noops = _without_noops(_with_builtins(model))
     comp = output == "components"
     items: list[Item] = []
+
+    def noop_rows(root: str, ch_name: str, seen: set) -> None:
+        """A row for each no-op call removed from `ch_name`, under the chain it runs in (`root`: an inlined chain's calls report under the caller)."""
+        for _, call, proc in noops.get(ch_name, []):
+            if (src := f"{root}/{call} ({proc})") not in seen:
+                seen.add(src)
+                items.append(Item("process_definition", src, "(none: no-op removed)", CONVERTED, [_NOOP_NOTE], {}, ""))
     blocks: list[str] = []             # python output: the module body
     fallback: list[str] = []           # components output: Python for assets with no component form
+    mods: dict[str, list[str]] = {}    # python output: group -> its blocks (defs/<group>/<group>.py)
+    fb_mods: dict[str, list[str]] = {} # components output: group -> Python for assets with no component form (defs/<group>/<group>_steps.py)
     docs: dict[str, list[str]] = {}    # components output: group directory -> component documents
     dbt_steps: dict[int, str] = {}     # dbt Cloud job id -> the RunMyJobs step that triggers it
     dbt_mirrored: dict[str, set] = {}  # mirrored asset key -> upstream asset keys the chain steps give it (post_processing deps)
@@ -897,10 +1072,14 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
     job_assets: dict[str, list[str]] = {}
     target_dir: dict[str, str] = {}    # target name -> the group directory its schedules go in
     target_item: dict[str, Item] = {}
-    in_chain: set[str] = set()
+    in_chain: set[str] = {proc for calls in noops.values() for _, _, proc in calls}   # a built-in only called as a no-op is not a standalone process
     pools: dict[str, int | None] = {}
     cov: dict[str, dict] = {}          # chain or process name -> coverage_of(...)
     cur: dict = {"n": {}}              # the emission counts of the chain or process being converted
+    waits: dict[str, str] = {}         # event asset key -> RunMyJobs event name, for every event something waits for
+    proc_assets: dict[str, list[str]] = {}   # process definition -> the assets its calls became (a chain asset for a collapsed chain)
+    chain_terminal: dict[str, list[str]] = {}  # chain -> its terminal assets (no other asset of the chain depends on them)
+    auto_assets: list[str] = []        # assets that run by declarative automation (they wait for an event, or follow one that does)
 
     def tally(form: str) -> None:
         cur["n"][form] = cur["n"].get(form, 0) + 1
@@ -923,8 +1102,13 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         return key
 
     def comp_dir(group_dir: str) -> str:
-        """Where a component document goes: python output keeps its module at defs/runmyjobs.py, so its components go under defs/components/."""
-        return group_dir if comp else f"components/{group_dir}"
+        """The group a component document belongs to: the same in both outputs (see _yaml_path for where it is written)."""
+        return group_dir
+
+    def module(group_dir: str, block: str, fb: bool = False) -> None:
+        """A block of generated Python for a group: its own module, defs/<group>/<group>.py (python output) or <group>_steps.py (components output)."""
+        (fb_mods if fb else mods).setdefault(group_dir, []).append(block)
+        (fallback if fb else blocks).append(block)
 
     def emit(plan: Plan, group_dir: str) -> str:
         """Emit one plan in the chosen form; returns a note when a component form was not available."""
@@ -944,7 +1128,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                          + (f"; ABAP variant {sap['variant_name']!r} is passed as variant_name" if sap.get("variant_name") else "")
                          + (f"; call parameter(s) {', '.join(plan.integ['sap_dropped'])} are not passed (the component has no field for them): check them" if plan.integ.get("sap_dropped") else ""))
             if not comp:
-                call_note += "; python output: written as a registry component in defs/components/ (python output has no SAP form)"
+                call_note += "; python output: written as a registry component in the chain's components/ folder (python output has no SAP form)"
             plan.meta["sap_note"] = call_note
         # Python output writes a registry component where generated Python would lose behaviour: an SAP job (no Python form) and a call with a
         # run_window (the generated runtime does not enforce windows). The rest stays generated Python, so a project with neither is unchanged.
@@ -958,9 +1142,9 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                 docs.setdefault(comp_dir(group_dir), []).append(doc)
                 tally("component")
                 if plan.kind == "script":
-                    return (f"python output: written as a registry component in defs/components/{group_dir}/ (the interpreter runs the script)"
+                    return (f"python output: written as a registry component in defs/{group_dir}/components/ (the interpreter runs the script)"
                             + (f"; run config is not available on it: {', '.join(plan.config_params)} come from RMJ_PARAM_<NAME> in the environment, if set" if plan.config_params else ""))
-                return "" if plan.kind == "sap" else f"python output: written as a registry component in defs/components/{group_dir}/ so its run_window is enforced"
+                return "" if plan.kind == "sap" else f"python output: written as a registry component in defs/{group_dir}/components/ so its run_window is enforced"
         if comp:
             doc = _emit_component(plan, pkg, files)
             if doc is not None:
@@ -976,10 +1160,10 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                             + ("; its run_window is enforced by the component (0.10.227): outside it nothing is called and the asset is not materialized" if plan.run_window else ""))
                 return ""
             tally("stub" if plan.kind == "stub" else "python")
-            fallback.append(_emit_python(plan))
+            module(group_dir, _emit_python(plan), fb=True)
             return "" if plan.kind == "stub" else "no component form: generated Python"
         tally("stub" if plan.kind == "stub" else "python")
-        blocks.append(_emit_python(plan))
+        module(group_dir, _emit_python(plan))
         if plan.run_window:
             why = "its run config parameters" if plan.config_params else "its body holds a run-time placeholder" if plan.kind == "mail" else f"a {plan.kind} step has no registry form here"
             return f"run_window {plan.run_window!r} is not enforced in python output ({why}; use --output components)"
@@ -998,10 +1182,18 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         if chain.precondition:
             status, caveat = REVIEW, "degraded"
             notes.append(f"chain precondition {chain.precondition!r} not enforced; model as a schedule window or sensor")
+        if noops.get(chain.name):
+            notes.append(f"{len(noops[chain.name])} no-op call(s) removed ({NOOP}, or System_Sleep of 0 ms: no asset; the next step depends on the step before)")
         cur["n"] = {}
         cov[chain.name] = cur["n"]
+        root_events = [_event_key(w["event"]) for w in chain.wait_events]
+        for w in chain.wait_events:
+            waits[_event_key(w["event"])] = w["event"]
+            status = REVIEW if status == CONVERTED else status
+            notes.append(f"the chain (AutoSubmit {w.get('auto_submit') or 'Never'}) " + _wait_note(w).replace("this asset", "its first steps"))
+        noop_seen: set[str] = set()
         if comp and chains == "task":
-            collapsed = _collapse_chain(chain, c_slug, model, pkg, files, status, notes)
+            collapsed = _collapse_chain(chain, c_slug, model, pkg, files, status, notes, sep, deps=root_events)
             if isinstance(collapsed, tuple):
                 doc, names, status, caveat, rows = collapsed
                 cur["n"]["component"] = len(rows)
@@ -1010,10 +1202,16 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                 jobs[chain.name], job_assets[chain.name], target_dir[chain.name] = c_slug + "_job", names, c_slug      # the job needs a name other than the chain asset's op
                 for n_ in {p for p in model.processes if p in {c_.process for st_ in chain.steps for c_ in st_.calls}}:
                     in_chain.add(n_)
+                    proc_assets.setdefault(n_, []).append(c_slug)
+                chain_terminal[chain.name] = [c_slug]
+                noop_rows(chain.name, chain.name, noop_seen)
+                if root_events:
+                    auto_assets.append(c_slug)
+                    notes.append("the chain asset waits for its event(s): declarative automation runs it once they (and nothing else) have updated; its job is for a manual launch")
                 if status == REVIEW and not notes:
                     notes.append("one or more steps need review (see the rows for this chain)")
                 item = Item("chain", chain.name, f"asset {c_slug} (TaskChainAssetComponent)", status, notes,
-                            {"assets": names, "asset": c_slug, "deps": []}, caveat)
+                            {"assets": names, "asset": c_slug, "deps": list(root_events)}, caveat)
                 items.append(item)
                 target_item[chain.name] = item
                 continue
@@ -1033,12 +1231,13 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             """Add the assets of one chain's steps after `prev`; returns the assets the chain ends with. A call to another chain is inlined: its steps
             become assets of this chain (named with the call's prefix) and the next step waits for the last of them."""
             nonlocal status, caveat
+            noop_rows(chain.name, ch.name, noop_seen)
             for step in ch.steps:
                 step_notes: list[str] = []
                 retries = _retries_from_handlers(step, step_notes)
                 cur: list[str] = []
                 for call in step.calls:
-                    asset = unique(f"{c_slug}__{prefix}{slug(call.name)}")
+                    asset = unique(f"{c_slug}{sep}{prefix}{slug(call.name)}")
                     where = f"chain:{chain.name}/step:{step.name}/call:{call.name}"
                     values = dict(call.params)
                     missing = []
@@ -1063,16 +1262,18 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                             continue
                         inner_bound = {p.name: p.default for p in inner.parameters if p.default is not None}
                         inner_bound.update(values)
-                        notes.append(f"step {step.name!r} calls chain {call.process!r}: its steps are inlined here as assets named {c_slug}__{prefix}{slug(call.name)}__*"
+                        notes.append(f"step {step.name!r} calls chain {call.process!r}: its steps are inlined here as assets named {c_slug}{sep}{prefix}{slug(call.name)}{sep}*"
                                       + ("; " + ", ".join(f"parameter {m} has no value here (the caller supplies it when the chain is submitted)" for m in missing) if missing else ""))
-                        if call.wait_events:
-                            status, caveat = (REVIEW if status == CONVERTED else status), caveat or "degraded"
-                            notes.append(f"the call to {call.process!r} waits for event(s) {', '.join(w['event'] for w in call.wait_events)}: not enforced (see the first inlined step)")
+                        ev_keys = [_event_key(w["event"]) for w in call.wait_events]
+                        for w in call.wait_events:
+                            waits[_event_key(w["event"])] = w["event"]
+                            status = REVIEW if status == CONVERTED else status
+                            notes.append(f"the call to chain {call.process!r} " + _wait_note(w).replace("this asset", "its first inlined steps"))
                         if step.precondition or call.precondition:
                             status, caveat = (REVIEW if status == CONVERTED else status), caveat or "degraded"
                             notes.append(f"the call to chain {call.process!r} has a precondition ({_call_window(step, call, '')[1] or 'see the export'}): "
                                          "not enforced on the inlined steps")
-                        out = walk(inner, f"{prefix}{slug(call.name)}__", inner_bound, prev, stack + (ch.name,))
+                        out = walk(inner, f"{prefix}{slug(call.name)}{sep}", inner_bound, prev + ev_keys, stack + (ch.name,))
                         cur.extend(out)
                         continue
                     if call.process not in model.processes:
@@ -1092,17 +1293,19 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                         call_notes.append(f"parameter(s) {', '.join(missing)} are not set here: the caller supplies them when the chain is submitted (no value is available)")
                     cw, cw_notes = _call_window(step, call, _own_window(proc))
                     call_notes.extend(cw_notes)
+                    ev_keys = [_event_key(w["event"]) for w in call.wait_events]
                     for w in call.wait_events:
-                        call_notes.append(f"waits for event {w['event']!r}" + (" and clears it" if w["clears"] else "")
-                                          + ": not enforced (Dagster has no named event flags; model it as a sensor or an upstream asset)")
-                    plan = _plan_call(asset=asset, proc=proc, call_params=values, group=c_slug, deps=prev, retries=retries,
-                                      notes=call_notes, source=where)
+                        waits[_event_key(w["event"])] = w["event"]
+                        call_notes.append(_wait_note(w))
+                    plan = _plan_call(asset=asset, proc=proc, call_params=values, group=c_slug, deps=prev + ev_keys, retries=retries,
+                                      notes=call_notes, source=where, partitions=chain.partitions)
                     if cw is not None:
                         _apply_window(plan, cw)
                     plan.config_params = [n for n in missing_names if re.fullmatch(r'[A-Za-z_]\w*', n)]
                     if plan.config_params and not comp:
                         call_notes.append(f"run config: {', '.join(plan.config_params)} can be set at launch (blank keeps the default)")
                     asset = mirror_dbt(plan, set(names), call_notes)
+                    proc_assets.setdefault(proc.name, []).append(asset)
                     _apply_mark_completed(step, plan, call_notes)
                     st = plan.status
                     if call_notes and st == CONVERTED:
@@ -1119,22 +1322,37 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                         st = plan.status
                     names.append(asset)
                     cur.append(asset)
+                    if ev_keys and st == CONVERTED:
+                        st = REVIEW                          # the event must be raised from wherever RunMyJobs raised it
                     items.append(Item("process_definition", f"{chain.name}/{call.name} ({proc.name})", asset, st, call_notes,
-                                      {"asset": asset, "deps": list(prev)}, caveat_of(plan, st)))
+                                      {"asset": asset, "deps": list(prev) + ev_keys}, caveat_of(plan, st)))
                     if st != CONVERTED:
                         status = REVIEW if status == CONVERTED else status
                         caveat = caveat or "degraded"
                 prev = cur or prev
             return prev
 
-        walk(chain, "", {p.name: p.default for p in chain.parameters if p.default is not None}, [], (chain.name,))
+        start = len(items)
+        walk(chain, "", {p.name: p.default for p in chain.parameters if p.default is not None}, list(root_events), (chain.name,))
+        deps_of = {it.expected["asset"]: it.expected.get("deps", []) for it in items[start:] if it.expected.get("asset")}
+        chain_terminal[chain.name] = [n for n in names if not any(n in deps_of.get(m, []) for m in names)]
+        driven: set[str] = set()
+        for n in names:                                    # names are in step order: an asset after an event-driven one is event-driven too
+            if any(d.startswith(EVENT_PREFIX + "/") or d in driven for d in deps_of.get(n, [])):
+                driven.add(n)
+        auto_assets.extend(n for n in names if n in driven)
+        scheduled_part = [n for n in names if n not in driven]
+        if driven:
+            notes.append(f"{len(driven)} asset(s) wait for an event and run by declarative automation; " + (
+                f"the chain's job holds the {len(scheduled_part)} before the wait" if scheduled_part else
+                "every asset waits for an event, so the job holds them all (for a manual launch; a launch does not wait for the event)"))
         if names:
             jobs[chain.name] = c_slug
-            job_assets[chain.name] = names
+            job_assets[chain.name] = scheduled_part or names
             target_dir[chain.name] = c_slug
             if not comp:
-                sel = ", ".join(_literal(n) for n in names)
-                blocks.append(f"{c_slug}_job = dg.define_asset_job({_literal(c_slug)}, selection=dg.AssetSelection.assets({sel}))\n")
+                sel = ", ".join(_key_expr(n) for n in job_assets[chain.name])
+                module(c_slug, f"{c_slug}_job = dg.define_asset_job({_literal(c_slug)}, selection=dg.AssetSelection.assets({sel}))\n")
         if status == REVIEW and not notes:
             notes.append("one or more calls need review (see the rows for this chain)")
         item = Item("chain", chain.name, f"job {c_slug}" if names else "(none)", status, notes,
@@ -1150,10 +1368,16 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         notes = []
         asset = slug(proc.name)
         group = slug(proc.application) or "runmyjobs"
-        plan = _plan_call(asset=asset, proc=proc, call_params={}, group=group, deps=[], retries=None, notes=notes, source=f"process:{proc.name}")
+        ev_keys = [_event_key(w["event"]) for w in proc.wait_events]
+        for w in proc.wait_events:
+            waits[_event_key(w["event"])] = w["event"]
+            notes.append(_wait_note(w))
+        auto_assets.extend([asset] if ev_keys else [])
+        plan = _plan_call(asset=asset, proc=proc, call_params={}, group=group, deps=ev_keys, retries=None, notes=notes, source=f"process:{proc.name}")
         cur["n"] = {}
         cov[proc.name] = cur["n"]
         asset = mirror_dbt(plan, set(), notes)
+        proc_assets.setdefault(proc.name, []).append(asset)
         extra = emit(plan, group)
         if extra:
             notes.append(extra)
@@ -1164,11 +1388,11 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             job_assets[proc.name] = [asset]
             target_dir[proc.name] = group
             if not comp:
-                blocks.append(f"{asset}_job = dg.define_asset_job({_literal(asset + '_job')}, selection=dg.AssetSelection.assets({_literal(asset)}))\n")
-        items.append(Item("process_definition", proc.name, asset, plan.status, notes, {"asset": asset, "deps": []}, caveat_of(plan, plan.status)))
+                module(group, f"{asset}_job = dg.define_asset_job({_literal(asset + '_job')}, selection=dg.AssetSelection.assets({_key_expr(asset)}))\n")
+        st = REVIEW if ev_keys and plan.status == CONVERTED else plan.status
+        items.append(Item("process_definition", proc.name, asset, st, notes, {"asset": asset, "deps": ev_keys}, caveat_of(plan, st)))
 
     # schedules
-    sched_blocks: list[str] = []
     job_uses: dict[str, int] = {}
     for s in model.schedules:
         job = jobs.get(s.target)
@@ -1202,9 +1426,13 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                 status = REVIEW if status == CONVERTED and any("approx" in x or "mapped" in x or "reset" in x for x in n) else status
         # Python output writes the schedule as a CronScheduleComponent on its generated job (existing_job_name) when it needs what only the component
         # enforces (an end date, a calendar condition); a plain schedule stays a dg.ScheduleDefinition in the module.
-        py_comp = not comp and (bool(s.end) or any(c for _, c in crons))
+        parts = model.chains[s.target].partitions if s.target in model.chains else {}
+        py_comp = not comp and (bool(s.end) or any(c for _, c in crons) or bool(parts))
+        if parts:
+            notes.append(f"the chain is partitioned by run date ({parts['type']}): the schedule is a partitioned CronScheduleComponent, so each tick runs "
+                         "the latest finished partition (build_schedule_from_partitioned_job); a backfill runs past dates from the UI")
         if py_comp:
-            notes.append("python output: written as a CronScheduleComponent in defs/components/ on job " + repr(job)
+            notes.append("python output: written as a CronScheduleComponent in the chain's components/ folder on job " + repr(job)
                          + " so its " + " and ".join(x for x in ("end date" if s.end else "", "calendar condition" if any(c for _, c in crons) else "") if x) + " are enforced")
         exp_scheds = []
         for i, (cron, cond) in enumerate(crons, 1):
@@ -1218,13 +1446,19 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                     target_item[s.target].expected["job"] = job
                 docs.setdefault(target_dir[s.target], []).append(_component_doc("CronScheduleComponent", {
                     "schedule_name": name, "cron_expression": cron, "asset_keys": job_assets[s.target], "job_name": job_name,
-                    "execution_timezone": tz, "end_date": s.end or None, "calendar_condition": cond, **_holiday_attrs(s, cond), "default_status": "STOPPED"}))
+                    "execution_timezone": tz, "end_date": s.end or None, "calendar_condition": cond, **_holiday_attrs(s, cond), "default_status": "STOPPED",
+                    **_part_attrs(parts)}))
+            elif py_comp and parts:          # its own partitioned job over the chain's assets (a partitioned schedule builds its job from these fields)
+                docs.setdefault(comp_dir(target_dir[s.target]), []).append(_component_doc("CronScheduleComponent", {
+                    "schedule_name": name, "cron_expression": cron, "asset_keys": job_assets[s.target], "job_name": f"{name}_scheduled",
+                    "execution_timezone": tz, "end_date": s.end or None, "calendar_condition": cond, **_holiday_attrs(s, cond), "default_status": "STOPPED",
+                    **_part_attrs(parts)}))
             elif py_comp:
                 docs.setdefault(comp_dir(target_dir[s.target]), []).append(_component_doc("CronScheduleComponent", {
                     "schedule_name": name, "cron_expression": cron, "existing_job_name": job,
                     "execution_timezone": tz, "end_date": s.end or None, "calendar_condition": cond, **_holiday_attrs(s, cond), "default_status": "STOPPED"}))
             else:
-                sched_blocks.append(
+                module(target_dir[s.target],
                     f"{slug(s.name)}_{i} = dg.ScheduleDefinition(name={_literal(name)}, cron_schedule={_literal(cron)}, "
                     f"job={job + ('_job' if s.target in model.chains else '')}, execution_timezone={_literal(tz)})\n")
         if len(s.elements) > 1:
@@ -1232,7 +1466,6 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         items.append(Item("schedule", s.name, f"{len(crons)} schedule(s)" if crons else "(none)",
                           status if crons else UNMAPPED, notes, {"schedules": exp_scheds},
                           "" if crons and status == CONVERTED else ("degraded" if crons else "stub")))
-    blocks.extend(sched_blocks)
 
     # file events -> a filesystem sensor that starts the target's job (components output). Components output defines jobs only through schedule
     # components, so each event gets its own job in defs/jobs.py (named <target job>_on_<event>), which cannot clash with a schedule's job.
@@ -1242,9 +1475,9 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         if base is None:
             items.append(Item("file_event", fe.name, "(none)", UNMAPPED, [f"target {fe.target!r} produced no job"], caveat="stub"))
             continue
-        # python output: the sensor starts the target's generated job (defs/runmyjobs.py); components output: a job of its own in defs/jobs.py
+        # python output: the sensor starts the target's generated job (in defs/<chain>/<chain>.py); components output: a job of its own in defs/jobs.py
         sensor, job = slug(fe.name), (f"{slug(base)}_on_{slug(fe.name)}" if comp else base)
-        notes = [] if comp else ["python output: a FilesystemMonitorSensorComponent in defs/components/ that starts the generated job " + repr(job)]
+        notes = [] if comp else ["python output: a FilesystemMonitorSensorComponent in the chain's components/ folder that starts the generated job " + repr(job)]
         status = CONVERTED
         if not fe.min_size_bytes and not fe.min_age_seconds and not fe.stable:
             notes.append("no minimum size, age or stability check: a file still being written can start the job (RunMyJobs files events usually have one; check the source)")
@@ -1257,12 +1490,76 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             "default_status": "stopped", "min_age_seconds": fe.min_age_seconds, "min_size_bytes": fe.min_size_bytes,
             "require_stable_size": fe.stable or None}))
         if comp:
-            sel = ", ".join(_literal(n) for n in job_assets[fe.target])
+            sel = ", ".join(_key_expr(n) for n in job_assets[fe.target])
             event_jobs.append(f"dg.define_asset_job({_literal(job)}, selection=dg.AssetSelection.assets({sel}))")
         items.append(Item("file_event", fe.name, f"sensor {sensor} -> job {job}", status, notes, {"sensor": sensor, "job": job},
                           "" if status == CONVERTED else "degraded"))
     if event_jobs:
         files["defs/jobs.py"] = "import dagster as dg\n\n\n@dg.definitions\ndef defs() -> dg.Definitions:\n    return dg.Definitions(jobs=[\n        " + ",\n        ".join(event_jobs) + ",\n    ])\n"
+
+    # An event that a definition of this export raises when it completes is a link between pipelines: the assets waiting for it depend on the
+    # raising pipeline's terminal assets (a chain: the assets nothing else in it depends on; a process: the assets its calls became), not on an
+    # external asset, so the catalog shows pipeline -> pipeline and the automation rule fires when the upstream pipeline finishes.
+    raisers: dict[str, list[tuple[str, list[str]]]] = {}
+    for ch in model.chains.values():
+        for r in ch.raise_events:
+            raisers.setdefault(r["event"], []).append((f"chain {ch.name!r}" + ("" if (r.get("on") or "Completed") == "Completed" else f" on {r['on']}"),
+                                                      chain_terminal.get(ch.name, []) if (r.get("on") or "Completed") == "Completed" else []))
+    for p in model.processes.values():
+        for r in p.raise_events:
+            raisers.setdefault(r["event"], []).append((f"process {p.name!r}" + ("" if (r.get("on") or "Completed") == "Completed" else f" on {r['on']}"),
+                                                      proc_assets.get(p.name, []) if (r.get("on") or "Completed") == "Completed" else []))
+    import json as _json
+    for k, ev in sorted(waits.items()):
+        found = raisers.get(ev)
+        if not found:
+            continue
+        waiting = [it for it in items if k in (it.expected.get("deps") or [])]
+        prod = list(dict.fromkeys(a for _, keys in found for a in keys))
+        if not prod or any(len(keys) == 0 for _, keys in found) or set(prod) & {it.expected.get("asset") for it in waiting}:
+            for it in waiting:     # raised on a status other than Completed, by a definition that produced no asset, or a cycle: stays an external asset
+                it.notes.append(f"event {ev!r} is raised by {', '.join(w for w, _ in found)} in this export, but not as a plain 'completed' dependency, so it stays "
+                                f"the external asset {k!r} (report it where RunMyJobs raised it)")
+            continue
+        by = ", ".join(w for w, _ in found)
+        what = (f"the file event {next(w['file_event'] for c in list(model.chains.values()) + list(model.processes.values()) for w in c.wait_events if w['event'] == ev and w.get('file_event'))!r} watches a file that {by} writes"
+                if ev.startswith("file:") else f"event {ev!r} is raised by {by} when it completes")
+        for it in waiting:
+            it.expected["deps"] = list(dict.fromkeys(d for x in it.expected["deps"] for d in (prod if x == k else [x])))
+            it.notes.append(f"{what}: this depends on that pipeline's terminal asset(s) {', '.join(prod)} instead of an event or sensor; the automation rule "
+                            f"({EVENT_PRESET}) runs it when they have updated, and the waiting pipeline's own schedule stops before it")
+            it.status = REVIEW if it.status == CONVERTED else it.status
+        for ds in docs.values():
+            for i, d in enumerate(ds):
+                ds[i] = d.replace(_json.dumps(k), ", ".join(_json.dumps(a) for a in prod))
+        old, new = _key_expr(k), ", ".join(_key_expr(a) for a in prod)
+        for lst in [blocks, fallback, *mods.values(), *fb_mods.values()]:
+            for i, b in enumerate(lst):
+                lst[i] = b.replace(old, new)
+        del waits[k]
+    for fe_name, prods in sorted(file_links.items()):
+        items.append(Item("file_event", fe_name, f"dependency on {', '.join(prods)}", CONVERTED,
+                          [f"the file this event watches is written by {', '.join(prods)} (its outputs): no sensor; the target depends on that pipeline instead"],
+                          {}, ""))
+    if auto_assets and not waits:
+        docs[comp_dir(EVENT_PREFIX + "_automation")] = [_component_doc("AutomationConditionApplicatorComponent", {"rules": [
+            {"name": "runmyjobs_event_waits", "selection": " or ".join(f'key:"{a}"' for a in dict.fromkeys(auto_assets)), "preset": EVENT_PRESET}]})]
+    if waits:
+        # RunMyJobs events -> external assets (raising an event = reporting a materialization) + one automation rule for every asset that waits
+        # for one or follows one that does. The rule needs the registry's defs_with_automation_rules in definitions.py (write_project).
+        ev_assets = [{"key": k, "group_name": EVENT_PREFIX, "kinds": ["runmyjobs"], "tags": {"runmyjobs_event": _tag_value(n)},
+                      "description": (model.events.get(n) or f"RunMyJobs event {n}") + f" (RunMyJobs event {n}: raise it with POST /report_asset_materialization/{k})"}
+                     for k, n in sorted(waits.items())]
+        docs[comp_dir(EVENT_PREFIX)] = [_component_doc("ExternalAssetCatalogComponent", {"assets": ev_assets})]
+        # its own defs.yaml: defs_with_automation_rules reads each defs.yaml as ONE YAML document (0.10.229), so it misses an applicator in a multi-document file
+        docs[comp_dir(EVENT_PREFIX + "_automation")] = [_component_doc("AutomationConditionApplicatorComponent", {"rules": [
+            {"name": "runmyjobs_event_waits", "selection": " or ".join(f'key:"{a}"' for a in dict.fromkeys(auto_assets)), "preset": EVENT_PRESET}]})]
+        for k, n in sorted(waits.items()):
+            items.append(Item("event", n, f"external asset {k}", REVIEW,
+                              [f"RunMyJobs event {n!r} is the external asset {k!r} (ExternalAssetCatalogComponent): wherever RunMyJobs raised it (an API call, "
+                               f"a RedwoodScript, an operator, another system), report a materialization instead: POST /report_asset_materialization/{k} on "
+                               "the Dagster webserver. The assets waiting for it carry the AutomationConditionApplicatorComponent rule "
+                               f"{EVENT_PRESET} (definitions.py uses defs_with_automation_rules)"], {"asset": k, "deps": []}, ""))
 
     for tag, names in sorted(model.unparsed.items()):
         hint = _UNPARSED_HINTS.get(tag, "no reader exists for this object type; send a sample so the extractor can be extended against it (never guess the XML)")
@@ -1276,7 +1573,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                           [f"configure Dagster pool {slug(q.name)!r} with {lim}"],
                           {"pool": slug(q.name), "limit": q.max_concurrency}, "" if q.max_concurrency else "degraded"))
 
-    header = 'import dagster as dg\n\nfrom ..runtime import rmj_caveat, rmj_config, run_dbt_cloud, run_mail, run_python, run_shell, run_sql  # noqa: F401\n\n\n'
+    header = 'import dagster as dg\n\nfrom ...runtime import RmjSqlConnection, rmj_caveat, rmj_config, run_dbt_cloud, run_mail, run_python, run_shell, run_sql  # noqa: F401\n\n\n'
     if dbt_steps:
         workspace = {"account_id": "{{ env.DBT_CLOUD_ACCOUNT_ID }}", "project_id": "{{ env.DBT_CLOUD_PROJECT_ID }}",
                      "environment_id": "{{ env.DBT_CLOUD_ENVIRONMENT_ID }}", "token": "{{ env.DBT_CLOUD_TOKEN }}"}
@@ -1348,16 +1645,34 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                           ["SMTPResourceComponent reads SMTP_HOST, SMTP_USER and the password from SMTP_PASSWORD; attachments (JobFile) are not sent"], {}, "degraded"))
     if res_docs:
         docs[comp_dir("integrations")] = res_docs
+    with_py = set(fb_mods if comp else mods)
     for group_dir, ds in docs.items():
-        files[f"defs/{group_dir}/defs.yaml"] = "\n---\n".join(ds) + "\n"
-    if not comp:          # python output: the module, plus the registry components written for what generated Python would lose (see emit)
+        files[_yaml_path(group_dir, group_dir in with_py or not comp)] = "\n---\n".join(ds) + "\n"
+    for group_dir, bs in (fb_mods if comp else mods).items():      # one module per chain (or application), next to its components/ folder
+        files[f"defs/{group_dir}/{group_dir}{'_steps' if comp else ''}.py"] = header + "\n\n".join(bs)
+        files[f"defs/{group_dir}/__init__.py"] = ""          # a package, for the module's relative import of the runtime
+    conns = sorted({m for bs in (fb_mods if comp else mods).values() for b in bs for m in re.findall(r"\b(rmj_conn_\w+): RmjSqlConnection", b)})
+    if conns:             # generated SQL steps take their database as a resource: one per connection, its URL read from the env var at run time
+        files["defs/rmj_connections.py"] = ("import dagster as dg\n\nfrom ..runtime import RmjSqlConnection\n\n"
+                                            "# Each SQL step's database: set the env var to a SQLAlchemy URL (read at run time; dg.EnvVar keeps it out of run config).\n"
+                                            "defs = dg.Definitions(resources={\n"
+                                            + "".join(f"    {c!r}: RmjSqlConnection(url=dg.EnvVar({c.upper()!r})),\n" for c in conns) + "})\n")
+    if not comp:          # python output: the modules, plus the registry components written for what generated Python would lose (see emit)
         return Result(code=header + "\n\n".join(blocks), items=items, pools=pools, files=files, questions=chain_questions(model),
                       coverage={k: coverage_of(v) for k, v in cov.items()})
-    code = ""
-    if fallback:
-        files["defs/python_assets/__init__.py"] = ""
-        code = header.replace("from ..runtime", "from ...runtime") + "\n\n".join(fallback)
+    code = header + "\n\n".join(fallback) if fallback else ""
     return Result(code=code, items=items, pools=pools, output="components", files=files, questions=chain_questions(model), coverage={k: coverage_of(v) for k, v in cov.items()})
+
+
+_SHARED_DIRS = ("integrations", "dbt_cloud", EVENT_PREFIX, EVENT_PREFIX + "_automation")   # project-wide component folders, not a pipeline
+
+
+def _yaml_path(group_dir: str, beside_python: bool) -> str:
+    """Each pipeline (a chain, or the standalone processes of an application) gets its own folder, defs/<group>/. Its registry components are
+    defs/<group>/defs.yaml, or defs/<group>/components/defs.yaml when the folder also holds generated Python (python output: defs/<group>/<group>.py;
+    components output: <group>_steps.py for what has no component form), since a folder holding a defs.yaml is loaded as that component alone.
+    Project-wide components (connections, dbt Cloud, events) stay in defs/<name>/defs.yaml."""
+    return f"defs/{group_dir}/components/defs.yaml" if beside_python and group_dir not in _SHARED_DIRS else f"defs/{group_dir}/defs.yaml"
 
 
 def write_project(result: Result, out_dir: Path, pkg: str) -> None:
@@ -1394,7 +1709,17 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     (root / "__init__.py").write_text("", encoding="utf-8")
     (root / "defs" / "__init__.py").write_text("", encoding="utf-8")
     (root / "runtime.py").write_text(RUNTIME_SOURCE, encoding="utf-8")
+    rules = any("AutomationConditionApplicatorComponent" in v for v in result.files.values())
     (root / "definitions.py").write_text(textwrap.dedent('''\
+        from dagster import definitions
+        from dagster_community_components import defs_with_automation_rules
+
+
+        @definitions
+        def defs():
+            # loads defs/ and applies the AutomationConditionApplicatorComponent rules (the RunMyJobs event waits)
+            return defs_with_automation_rules(__file__)
+        ''' if rules else '''\
         from pathlib import Path
 
         from dagster import definitions, load_from_defs_folder
@@ -1408,11 +1733,6 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
-    if comp:
-        if result.code:
-            (root / "defs" / "python_assets" / "assets.py").write_text(result.code, encoding="utf-8")
-    else:
-        (root / "defs" / "runmyjobs.py").write_text(result.code, encoding="utf-8")
     (out_dir / "MIGRATION.md").write_text(render_report(result), encoding="utf-8")
 
 
