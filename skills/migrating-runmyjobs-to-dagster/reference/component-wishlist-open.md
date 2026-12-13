@@ -37,6 +37,12 @@ None of the three asks below is open on the registry's `main` any more; each is 
 
 New findings from adopting them (**run**/read; nothing is blocking): `dbt_cloud_trigger_job` has no `description`, `tags`/`asset_tags`, `owners` or `run_window` field (the converter attaches description and tags with `post_processing` and does not enforce a RunMyJobs window on dbt steps; re-read on 0.10.209: unchanged; **partly done on main, unreleased (templates PR #142)**: `description`, `owners` and `asset_tags` exist on main, so the `post_processing` for description and tags can go once released; `run_window` is still missing, so a RunMyJobs window on a dbt step stays not enforced); `dbt_cloud_resource` takes `account_id` as an integer (the `{{ env.X }}` template resolved to it in the run). The host field and the load-time token error found then were fixed in 0.10.209 (above).
 
+**`dbt_cloud_trigger_job` run window: done on main, unreleased** (templates PR #149, merged on main after 0.10.226; read, not run; unreleased, so the converter does not use it yet). New fields: `run_window`, `run_window_exclude_dates`, `run_window_only_on`, `run_window_holidays` and `run_window_holiday_calendar`. They work in both shapes:
+- **Asset:** outside the window nothing is called, the asset is not materialized, and downstream assets skip.
+- **Job:** the op succeeds and records `run_window` / `skipped` metadata.
+
+Adoption after a release: dbt Cloud steps get the same run-window and calendar rules as the other step kinds, so the "run window not enforced" caveat on them goes away.
+
 ## Closed in 0.10.206 (re-verified; not asks)
 
 - Old #2 `email_send_asset`: **run** (0.10.206): with no recipient anywhere the asset fails clearly; `ops.<asset>.config.to` in run config succeeds; `to_env_var` (comma-separated list) succeeds. The converter emits it for a caller-supplied recipient, subject or (0.10.207) body (`RMJ_MAIL_<ASSET>_TO`, `_SUBJECT`, run config `body`); `run_mail` Python remains for python output and for a body with a `$placeholder`. `resource_key` (the SMTP resource) is still required.
