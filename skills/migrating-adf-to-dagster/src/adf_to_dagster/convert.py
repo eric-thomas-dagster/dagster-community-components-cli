@@ -1914,9 +1914,31 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 rk = "adf_" + slug(ls_name)
                 resources.setdefault(rk, f"adf_resource(AdfStorageConnection, {env!r})")
                 conns[env] = f"context.resources.{rk}.storage_options"
+            # the secrets other linked services authenticate with: an Azure Function key, a Databricks token. One ADF keeps in Key Vault is read from the
+            # vault (the Key Vault linked service as a resource) unless its environment variable is set; any other is a resource bound to the variable
+            vaults: dict[str, tuple[str, str]] = {}
+            secrets = [(n, "ADF_FUNCTIONKEY_" + re.sub(r"\W", "_", n).upper(), "functionKey") for n in sorted(g.used_fn)]
+            secrets += [(n, "DATABRICKS_TOKEN", "accessToken") for n in sorted(g.used_dbx)
+                        if factory.linked_services.get(n) is not None and "accessToken" in factory.linked_services[n].props]
+            for ls_name, env, prop in secrets:
+                ref_ = factory.linked_services[ls_name].props.get(prop) if ls_name in factory.linked_services else None
+                store = factory.linked_services.get(ref_.get("store") or "") if isinstance(ref_, dict) and ref_.get("redacted") == "AzureKeyVaultSecret" else None
+                if store is not None and store.type == "AzureKeyVault" and ref_.get("secretName") and not is_dynamic(ref_.get("secretName")):
+                    rk = "adf_" + slug(store.name)
+                    base_url = store.props.get("baseUrl")
+                    lit_url = base_url if isinstance(base_url, str) and base_url.startswith("https://") else ""
+                    resources.setdefault(rk, f"adf_key_vault({lit_url!r}, {'' if lit_url else 'ADF_KEYVAULT_' + re.sub(r'[^A-Za-z0-9]', '_', store.name).upper() + '_URL'!r})")
+                    vaults[env] = (rk, str(ref_["secretName"]))
+                else:
+                    rk = "adf_" + slug(ls_name)
+                    resources.setdefault(rk, f"adf_resource(AdfSecretConnection, {env!r})")
+                    conns[env] = f"context.resources.{rk}.value"
             use_conns = ("    use_connections({" + ", ".join(f"{e!r}: {v}" for e, v in conns.items()) + "})\n") if conns else ""
-            if conns:
-                asset_args.append("required_resource_keys={" + ", ".join(repr(v.split(".")[2]) for v in conns.values()) + "}")
+            if vaults:
+                use_conns += "    use_key_vault({" + ", ".join(f"{e!r}: (context.resources.{rk}, {sec!r})" for e, (rk, sec) in vaults.items()) + "})\n"
+            if conns or vaults:
+                keys_ = list(dict.fromkeys([v.split(".")[2] for v in conns.values()] + [rk for rk, _ in vaults.values()]))
+                asset_args.append("required_resource_keys={" + ", ".join(repr(k) for k in keys_) + "}")
             code.extend(g.defs)
             g.defs.clear()
             code.append(f"class {cls}(dg.Config):\n" + ("\n".join(fields) if fields else "    pass") + "\n")
@@ -2240,7 +2262,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         if fn_users:
             kvname = next((m["used_fn"][ls.name] for m in meta["pipelines"].values() if m["used_fn"].get(ls.name)), "")
             items.append(Item("linked_service", ls.name, f"function app {ls.props.get('functionAppUrl')}; env var ADF_FUNCTIONKEY_{re.sub(r'\W', '_', ls.name).upper()} for the function key", REVIEW,
-                              [x for x in (f"used by {', '.join(fn_users)}", f"the key is Key Vault secret {kvname!r} in ADF: put its value in the environment variable (it was not copied)" if kvname else "",
+                              [x for x in (f"used by {', '.join(fn_users)}", f"the key is Key Vault secret {kvname!r} in ADF: when the environment variable is not set, it is read from the vault at run time through the Key Vault "
+                                           "linked service's resource (registry key_vault_resource; never copied)" if kvname else "",
                                            f"{ls.redacted} secret value(s) were dropped; credentials are never copied" if ls.redacted else "") if x], "degraded"))
             continue
         fs_users = sorted(n for n, m in meta["pipelines"].items() if ls.name in m["used_fs"])
@@ -2404,7 +2427,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                                adf_copy_convert, adf_copy_frames_to_sql, adf_copy_sql_to_parquet, adf_copy_sql_to_sql, adf_copy_to_dynamics, adf_databricks, adf_dataflow, adf_delete, adf_fabric_run, df_param, adf_fail, adf_filter, adf_foreach, adf_function, adf_get_metadata,
                                adf_lookup_file, adf_mail, adf_script, adf_sql, adf_until, adf_validate, adf_wait, adf_web, fx, run_activities, schedule_trigger, window_trigger,
                                AdfSqlConnection, AdfStorageConnection, adf_copy_checks, adf_resource, adf_run_metadata, adf_table_check, adf_written_metadata,
-                               adf_activity_checks, adf_window_deps, adf_wrote, use_connections)
+                               adf_activity_checks, adf_window_deps, adf_wrote, use_connections,
+                               AdfSecretConnection, adf_key_vault, use_key_vault)
 
         ''')
     if factory.global_parameters:
@@ -2456,7 +2480,7 @@ def _modules(header: str, code: list[str], sched_code: list[str], chunks: list, 
     if src_specs or resources or auto_sensor:
         out["defs/adf_project.py"] = (
             '"""What every converted pipeline shares: the datasets at the edges of the asset graph and the linked services as resources."""\n'
-            "import dagster as dg\n\nfrom ..runtime import AdfSqlConnection, AdfStorageConnection, adf_resource, adf_table_check\n"
+            "import dagster as dg\n\nfrom ..runtime import AdfSecretConnection, AdfSqlConnection, AdfStorageConnection, adf_key_vault, adf_resource, adf_table_check\n"
             + ("\nADF_SOURCES = [\n" + "".join(src_specs) + "]\n")
             + ("\nADF_RESOURCES = {\n" + "".join(f"    {k!r}: {v},\n" for k, v in sorted(resources.items())) + "}\n")
             + ("\n\n" + "\n\n".join(table_checks) if table_checks else "")

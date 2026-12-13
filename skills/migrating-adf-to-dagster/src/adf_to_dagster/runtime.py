@@ -857,7 +857,7 @@ def _http_resource(auth: dict | None, timeout: float, *, poll: bool = False):
             raise AdfExprError(f"set {a['pfx_env']} to the client certificate (a .pfx path or base64 PKCS#12; ADF keeps it in Key Vault or the factory)")
         kw.update(client_cert_pfx=pfx, client_cert_password=os.environ.get(a.get("password_env") or "", ""))
     elif a.get("type") == "FunctionKey":
-        key = os.environ.get(a["key_env"])
+        key = _conn_url(a["key_env"])
         if key:
             kw.update(auth_header_name="x-functions-key", auth_header_value=key)
     return HTTPResource(**kw)
@@ -917,9 +917,24 @@ def adf_web(ctx: Ctx, name: str, url, method: str = "GET", headers: dict | None 
 _CONN_VALUES: dict[str, str] = {}      # env var name -> the value the run's Dagster resource holds (see use_connections)
 
 
+_KV_SECRETS: dict[str, tuple] = {}     # env var name -> (KeyVaultResource, secret name), for a secret ADF keeps in Key Vault (see use_key_vault)
+
+
 def _conn_url(env: str) -> str | None:
-    """A linked service's connection: the value of its Dagster resource when the asset passed one, else the environment variable."""
-    return _CONN_VALUES.get(env) or os.environ.get(env)
+    """A linked service's connection or secret: the value of its Dagster resource when the asset passed one, else the environment variable, else (for a
+    secret ADF keeps in Key Vault) the secret read from the vault. Nothing is read from a vault in a dry run."""
+    v = _CONN_VALUES.get(env) or os.environ.get(env)
+    if v or env not in _KV_SECRETS or dry_run():
+        return v
+    kv, name = _KV_SECRETS[env]
+    v = kv.get(name)
+    _CONN_VALUES[env] = v
+    return v
+
+
+def use_key_vault(values: dict) -> None:
+    """Called by a generated asset: env var name -> (its KeyVaultResource, secret name). The secret is read only when the environment variable is not set."""
+    _KV_SECRETS.update(values)
 
 
 def use_connections(values: dict) -> None:
@@ -1069,11 +1084,26 @@ try:
         """An ADF linked service to blob, ADLS Gen2 or S3 storage: a JSON object of fsspec storage options, read from an environment variable."""
         storage_options: str = ""
 
+    class AdfSecretConnection(_dg.ConfigurableResource):
+        """The secret an ADF linked service authenticates with (an Azure Function key, a Databricks token), read from an environment variable."""
+        value: str = ""
+
+    _FIELD = {"AdfSqlConnection": "url", "AdfStorageConnection": "storage_options", "AdfSecretConnection": "value"}
+
     def adf_resource(cls, env: str):
         """The resource for one linked service, bound to its environment variable. In a dry run with the variable unset it is empty: nothing connects."""
         if dry_run() and not os.environ.get(env):
             return cls()
-        return cls(**{"url" if cls is AdfSqlConnection else "storage_options": _dg.EnvVar(env)})
+        return cls(**{_FIELD[cls.__name__]: _dg.EnvVar(env)})
+
+    def adf_key_vault(vault_url: str = "", url_env: str = ""):
+        """An ADF Azure Key Vault linked service as the registry's KeyVaultResource (DefaultAzureCredential, or AZURE_TENANT_ID / AZURE_CLIENT_ID /
+        AZURE_CLIENT_SECRET). The vault url is the linked service's baseUrl, or the environment variable url_env when the export left it to deploy time."""
+        from dagster_community_components.resources.key_vault_resource.component import KeyVaultResource
+        url = vault_url or os.environ.get(url_env, "") or ("https://dry-run.vault.azure.net" if dry_run() else "")
+        if not url:
+            return KeyVaultResource(vault_url=_dg.EnvVar(url_env))
+        return KeyVaultResource(vault_url=url)
 except ImportError:                     # the runtime's own tests run without Dagster
     pass
 
@@ -1151,11 +1181,15 @@ def adf_databricks(ctx: Ctx, name: str, kind: str, task: dict, *, existing_clust
     ctx.log(f"[{ctx.pipeline}] {name}: Databricks {tk} {_json.dumps(run_json, default=str)}" + (" (dry run, not submitted)" if dry_run() else ""))
     if dry_run():
         return Out()
-    host = host or os.environ.get("DATABRICKS_HOST", "")
+    host = host or _conn_url("DATABRICKS_HOST") or ""
     if token_auth and not host:
         raise AdfExprError(f"{name}: set DATABRICKS_HOST to the workspace url")
     from dagster_community_components.resources.databricks_jobs_resource.component import DatabricksJobsResource
-    res = DatabricksJobsResource(workspace_host=host or None, workspace_token_env_var="DATABRICKS_TOKEN" if token_auth else None)
+    token_env = "DATABRICKS_TOKEN"
+    if token_auth and not os.environ.get(token_env) and _conn_url(token_env):
+        token_env = "ADF_DATABRICKS_TOKEN"                 # the token came from a resource or Key Vault; the registry resource reads it from an environment variable
+        os.environ[token_env] = _conn_url("DATABRICKS_TOKEN")
+    res = DatabricksJobsResource(workspace_host=host or None, workspace_token_env_var=token_env if token_auth else None)
     result = res.submit_run_and_wait(run_json, poll_timeout_seconds=int(timeout_s), poll_interval_seconds=float(os.environ.get("ADF_DATABRICKS_POLL", "15")),
                                      fetch_output=kind == "notebook")
     out = Out({"runPageUrl": result.get("run_page_url"), "runId": result["run_id"]})
@@ -1732,11 +1766,11 @@ def adf_function(ctx: Ctx, name: str, app_url: str, function, method: str, heade
     by key_env (it is a secret in the linked service and is never copied); without it the call goes out without a key."""
     h = dict(headers or {})
     if not app_url and url_env:
-        app_url = os.environ.get(url_env, "")
+        app_url = _conn_url(url_env) or ""
         if not app_url and not dry_run():
             raise AdfExprError(f"set {url_env} to the function app url")
     url = str(app_url).rstrip("/") + "/api/" + str(function).lstrip("/")
-    auth = {"type": "FunctionKey", "key_env": key_env} if key_env and os.environ.get(key_env) else None          # the resource sends it in x-functions-key
+    auth = {"type": "FunctionKey", "key_env": key_env} if key_env and _conn_url(key_env) else None          # the resource sends it in x-functions-key
     return adf_web(ctx, name, url, method, h, body, auth=auth, timeout_s=230)          # Azure Functions time out after 230 seconds whatever functionTimeout says
 
 

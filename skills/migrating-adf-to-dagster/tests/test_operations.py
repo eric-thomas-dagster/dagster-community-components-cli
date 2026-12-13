@@ -220,3 +220,52 @@ def test_a_validation_activity_gets_a_check_that_records_how_long_it_waited(tmp_
     assert res.passed and res.metadata["seconds_waited"].value == 12.5
     [skipped] = rt.adf_activity_checks(_ctx(), "p", {"validation_wait_found": ("validation", "Wait", [])})
     assert skipped.passed and "did not run" in skipped.metadata["note"].value
+
+
+# ---- linked services as resources: Azure Function keys, Databricks tokens, Key Vault ---------------------------------------------------------------------
+
+def _function_factory(tmp_path, key):
+    kv = {"name": "KV", "properties": {"type": "AzureKeyVault", "typeProperties": {"baseUrl": "https://v.vault.azure.net/"}}}
+    fn = {"name": "Fn", "properties": {"type": "AzureFunction", "typeProperties": {"functionAppUrl": "https://f.azurewebsites.net", "functionKey": key}}}
+    act = {"name": "Call", "type": "AzureFunctionActivity", "linkedServiceName": {"referenceName": "Fn", "type": "LinkedServiceReference"},
+           "typeProperties": {"functionName": "hello", "method": "GET"}}
+    result = _fx(tmp_path, [act], linked=[kv, fn])
+    import types as _types
+    mod = _types.ModuleType("gen")
+    exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
+    return result, mod
+
+
+def test_a_function_key_kept_in_key_vault_is_read_from_the_vault_resource(tmp_path, monkeypatch):
+    ref = {"type": "AzureKeyVaultSecret", "store": {"referenceName": "KV", "type": "LinkedServiceReference"}, "secretName": "fnkey"}
+    result, mod = _function_factory(tmp_path, ref)
+    assert "'adf_kv': adf_key_vault('https://v.vault.azure.net/', '')" in result.code
+    assert "use_key_vault({'ADF_FUNCTIONKEY_FN': (context.resources.adf_kv, 'fnkey')})" in result.code
+    assert "required_resource_keys={'adf_kv'}" in result.code
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    assert dg.materialize([mod.p], resources=mod.ADF_RESOURCES).success          # the vault is a resource of the asset; nothing is read in a dry run
+
+
+def test_a_plain_function_key_is_a_secret_resource_bound_to_its_variable(tmp_path):
+    result, _ = _function_factory(tmp_path, {"type": "SecureString", "value": "x"})
+    assert "'adf_fn': adf_resource(AdfSecretConnection, 'ADF_FUNCTIONKEY_FN')" in result.code
+    assert "use_connections({'ADF_FUNCTIONKEY_FN': context.resources.adf_fn.value})" in result.code
+
+
+def test_a_secret_is_read_from_key_vault_only_when_its_variable_is_unset(monkeypatch):
+    import adf_to_dagster.runtime as rt
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setattr(rt, "_CONN_VALUES", {})
+    monkeypatch.setattr(rt, "_KV_SECRETS", {})
+    reads = []
+
+    class Vault:
+        def get(self, name):
+            reads.append(name)
+            return "from-vault"
+
+    rt.use_key_vault({"ADF_FUNCTIONKEY_FN": (Vault(), "fnkey")})
+    monkeypatch.setenv("ADF_FUNCTIONKEY_FN", "from-env")
+    assert rt._conn_url("ADF_FUNCTIONKEY_FN") == "from-env" and not reads
+    monkeypatch.delenv("ADF_FUNCTIONKEY_FN")
+    assert rt._conn_url("ADF_FUNCTIONKEY_FN") == "from-vault" and rt._conn_url("ADF_FUNCTIONKEY_FN") == "from-vault" and reads == ["fnkey"]   # read once
