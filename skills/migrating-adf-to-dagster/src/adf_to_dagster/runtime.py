@@ -854,8 +854,42 @@ def adf_web(ctx: Ctx, name: str, url, method: str = "GET", headers: dict | None 
     return out
 
 
+_CONN_VALUES: dict[str, str] = {}      # env var name -> the value the run's Dagster resource holds (see use_connections)
+
+
 def _conn_url(env: str) -> str | None:
-    return os.environ.get(env)
+    """A linked service's connection: the value of its Dagster resource when the asset passed one, else the environment variable."""
+    return _CONN_VALUES.get(env) or os.environ.get(env)
+
+
+def use_connections(values: dict) -> None:
+    """Called by a generated asset with its resources: env var name -> value (a SQLAlchemy URL, or JSON fsspec storage options)."""
+    _CONN_VALUES.update({k: v for k, v in values.items() if v})
+
+
+def adf_wrote(ctx: "Ctx", activities: list) -> bool:
+    """Whether one of the activities that write a dataset succeeded in this run (in a ForEach, the last iteration's status)."""
+    return any(ctx.statuses.get(a) == "Succeeded" for a in activities)
+
+
+try:
+    import dagster as _dg
+
+    class AdfSqlConnection(_dg.ConfigurableResource):
+        """An ADF linked service to a SQL database: a SQLAlchemy URL (credentials included), read from an environment variable."""
+        url: str = ""
+
+    class AdfStorageConnection(_dg.ConfigurableResource):
+        """An ADF linked service to blob, ADLS Gen2 or S3 storage: a JSON object of fsspec storage options, read from an environment variable."""
+        storage_options: str = ""
+
+    def adf_resource(cls, env: str):
+        """The resource for one linked service, bound to its environment variable. In a dry run with the variable unset it is empty: nothing connects."""
+        if dry_run() and not os.environ.get(env):
+            return cls()
+        return cls(**{"url" if cls is AdfSqlConnection else "storage_options": _dg.EnvVar(env)})
+except ImportError:                     # the runtime's own tests run without Dagster
+    pass
 
 
 LOOKUP_ROWS, LOOKUP_BYTES = 5000, 4 * 1024 * 1024
@@ -955,7 +989,7 @@ def _fs(env: str, url: str):
     import fsspec
     opts: dict = {}
     if env:
-        raw = os.environ.get(env)
+        raw = _conn_url(env)
         if not raw:
             raise AdfExprError(f"set {env} to a JSON object of fsspec storage options for this linked service (for example account_name and account_key)")
         opts = _json.loads(raw)
@@ -1320,7 +1354,7 @@ def adf_copy_csv_to_sql(ctx: Ctx, name: str, src_url, src_env: str, conn_env: st
     if dry_run():
         return Out()
     import csv
-    url = os.environ.get(conn_env)
+    url = _conn_url(conn_env)
     if not url:
         raise AdfExprError(f"set {conn_env} to a SQLAlchemy URL for this linked service")
     from sqlalchemy import create_engine, text
@@ -1355,7 +1389,7 @@ def adf_copy_sql_to_csv(ctx: Ctx, name: str, conn_env: str, query: str, dst_url,
     import csv
     import io
     import posixpath
-    url = os.environ.get(conn_env)
+    url = _conn_url(conn_env)
     if not url:
         raise AdfExprError(f"set {conn_env} to a SQLAlchemy URL for this linked service")
     from sqlalchemy import create_engine, text
@@ -1527,7 +1561,7 @@ def adf_copy_sql_to_json(ctx: Ctx, name: str, conn_env: str, query: str, dst_url
     if dry_run():
         return Out()
     import posixpath
-    url = os.environ.get(conn_env)
+    url = _conn_url(conn_env)
     if not url:
         raise AdfExprError(f"set {conn_env} to a SQLAlchemy URL for this linked service")
     from sqlalchemy import create_engine, text
@@ -1706,7 +1740,7 @@ def adf_copy_sql_to_parquet(ctx: Ctx, name: str, conn_env: str, query: str, dst_
         return Out()
     import posixpath
     import pandas as pd
-    url = os.environ.get(conn_env)
+    url = _conn_url(conn_env)
     if not url:
         raise AdfExprError(f"set {conn_env} to a SQLAlchemy URL for this linked service")
     from sqlalchemy import create_engine, text
@@ -1742,7 +1776,7 @@ def adf_copy_to_dynamics(ctx: Ctx, name: str, conn_env: str, query: str, entity,
     ctx.log(f"[{ctx.pipeline}] {name}: {query} on {conn_env} -> Dynamics {entity} (upsert by {alt_key})" + (" (dry run, not executed)" if dry_run() else ""))
     if dry_run():
         return Out()
-    url = os.environ.get(conn_env)
+    url = _conn_url(conn_env)
     if not url:
         raise AdfExprError(f"set {conn_env} to a SQLAlchemy URL for this linked service")
     org = org_url or os.environ.get(url_env, "")
@@ -1844,7 +1878,7 @@ def adf_copy_frames_to_sql(ctx: Ctx, name: str, src_url, src_env: str, src_fmt: 
     ctx.log(f"[{ctx.pipeline}] {name}: insert {src_fmt} {src_url} into {table} on {conn_env}" + (" (dry run, not executed)" if dry_run() else ""))
     if dry_run():
         return Out()
-    url = os.environ.get(conn_env)
+    url = _conn_url(conn_env)
     if not url:
         raise AdfExprError(f"set {conn_env} to a SQLAlchemy URL for this linked service")
     from sqlalchemy import create_engine, text
@@ -1928,7 +1962,7 @@ def adf_script(ctx: Ctx, name: str, conn_env: str, blocks: list) -> Out:
     ctx.log(f"[{ctx.pipeline}] {name}: script of {len(blocks)} block(s) on {conn_env}" + (" (dry run, not executed)" if dry_run() else ""))
     if dry_run():
         return Out()
-    url = os.environ.get(conn_env)
+    url = _conn_url(conn_env)
     if not url:
         raise AdfExprError(f"set {conn_env} to a SQLAlchemy URL for this linked service")
     from sqlalchemy import create_engine, text

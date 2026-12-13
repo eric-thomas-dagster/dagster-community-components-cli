@@ -1521,6 +1521,15 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     def keystr(k: list[str]) -> str:
         return "/".join(k)
 
+    from . import datasets as dsets
+    ds_owner: dict[str, str] = {}                      # dataset key -> the python asset that writes it (the first pipeline that does)
+    ds_info: dict[str, tuple[list[str], str, bool]] = {}   # dataset key -> (key parts, dataset name, read through an expression)
+    ds_comp_writers: dict[str, list[str]] = {}         # dataset key -> registry component assets that write it
+    py_units: list[dict] = []                          # python assets: {nm, pipeline, deps, reads, expected}
+    resources: dict[str, str] = {}                     # resource key -> constructor code
+    pipe_items: dict[str, Item] = {}
+    ds_notes: list[str] = []                           # facts about the dataset graph (not translation differences: they do not change a pipeline's status)
+
     for p in factory.pipelines.values():
         g = PipeGen(factory, p)
         asset = slug(p.name)
@@ -1596,6 +1605,9 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         for u in units:
             if u["kind"] == "component":
                 c = u["comp"]
+                for r in dsets.usage(factory, u["acts"]).writes:
+                    ds_info.setdefault(keystr(r.key), (r.key, r.dataset, r.dynamic))
+                    ds_comp_writers.setdefault(keystr(r.key), []).append(keystr(c.key))
                 g.total += 1
                 g.notes += [f"{c.activity}: {x}" for x in c.notes]
                 for ls_name in c.used_ls:
@@ -1710,8 +1722,40 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 else:
                     trig_notes.append(f"concurrency {p.concurrency} is not applied: the pipeline was split into several assets; "
                                       "limit its runs with a run tag concurrency limit if overlapping runs matter")
-            if u["deps"]:
-                asset_args.append("deps=[" + ", ".join(f"dg.AssetKey({k!r})" for k in u["deps"]) + "]")
+            asset_args.append(f"deps=__ADF_DEPS_{nm}__")
+            use = dsets.usage(factory, u["acts"])
+            owned: dict[str, list[str]] = {}            # dataset key -> the activities of this asset that write it
+            for r in use.writes:
+                k = keystr(r.key)
+                ds_info.setdefault(k, (r.key, r.dataset, r.dynamic))
+                if ds_owner.get(k, nm) != nm:
+                    ds_notes.append(f"{p.name}: {r.activity} also writes dataset {r.dataset} ({k}); the asset {ds_owner[k]} materializes it, so it is not an output of {nm}")
+                    continue
+                ds_owner[k] = nm
+                owned.setdefault(k, [])
+                if r.activity not in owned[k]:
+                    owned[k].append(r.activity)
+            reads = []
+            for r in use.reads:
+                k = keystr(r.key)
+                ds_info.setdefault(k, (r.key, r.dataset, r.dynamic))
+                if k not in owned and k not in reads:
+                    reads.append(k)
+            conns = {}
+            for ls_name in sorted(g.used_ls):
+                rk = "adf_" + slug(ls_name)
+                resources.setdefault(rk, f"adf_resource(AdfSqlConnection, {ls_env(ls_name)!r})")
+                conns[ls_env(ls_name)] = f"context.resources.{rk}.url"
+            for ls_name, proto in sorted(g.used_fs.items()):
+                if proto == "file":
+                    continue
+                env = "ADF_FS_" + re.sub(r"\W", "_", ls_name).upper()
+                rk = "adf_" + slug(ls_name)
+                resources.setdefault(rk, f"adf_resource(AdfStorageConnection, {env!r})")
+                conns[env] = f"context.resources.{rk}.storage_options"
+            use_conns = ("    use_connections({" + ", ".join(f"{e!r}: {v}" for e, v in conns.items()) + "})\n") if conns else ""
+            if conns:
+                asset_args.append("required_resource_keys={" + ", ".join(repr(v.split(".")[2]) for v in conns.values()) + "}")
             code.extend(g.defs)
             g.defs.clear()
             code.append(f"class {cls}(dg.Config):\n" + ("\n".join(fields) if fields else "    pass") + "\n")
@@ -1728,13 +1772,38 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 f"def run_{nm}(params=None, *, trigger=None, log=print, parent=None):\n"
                 f"    ctx = Ctx({p.name!r}, {{**_DEFAULTS_{nm}, **(params or {{}})}}, {types!r}, {variables!r}, log=log, trigger=trigger, parent=parent)\n"
                 f"    {top}(ctx, None)\n    return ctx\n")
-            code.append(
-                f"@dg.asset({', '.join(asset_args)})\n"
-                f"def {nm}(context: dg.AssetExecutionContext, config: {cls}) -> None:\n"
-                f"    params = {{{body_params}}}\n"
-                f"    trigger = window_trigger({p.name!r}, context) if context.has_partition_key else schedule_trigger({p.name!r}, context)\n"
-                f"{trig_apply}"
-                f"    run_{nm}(params, trigger=trigger, log=context.log.info)\n")
+            head = (f"    params = {{{body_params}}}\n"
+                    f"    trigger = window_trigger({p.name!r}, context) if context.has_partition_key else schedule_trigger({p.name!r}, context)\n"
+                    f"{trig_apply}{use_conns}")
+            if not owned:
+                code.append(
+                    f"@dg.asset({', '.join(asset_args)})\n"
+                    f"def {nm}(context: dg.AssetExecutionContext, config: {cls}) -> None:\n"
+                    f"{head}"
+                    f"    run_{nm}(params, trigger=trigger, log=context.log.info)\n")
+            else:
+                spec_keys = ("name=", "group_name=", "description=", "kinds=", "deps=")
+                spec_args = [("key=" + a[5:]) if a.startswith("name=") else a for a in asset_args if a.startswith(spec_keys)]
+                op_args = [f"name={nm!r}"] + [a for a in asset_args if not a.startswith(spec_keys)]
+                grp = next(a for a in asset_args if a.startswith("group_name="))
+                specs = [f"dg.AssetSpec({', '.join(spec_args)})"]
+                emit = [f"    yield dg.MaterializeResult(asset_key={nm!r})\n"]
+                for k, acts_w in owned.items():
+                    kp, dname, dyn = ds_info[k]
+                    md = dsets.metadata(factory, dname)
+                    if dyn:
+                        md["adf_note"] = "written through an expression: this asset stands for every table or file the dataset reaches"
+                    md["adf_written_by"] = ", ".join(acts_w)
+                    specs.append(f"dg.AssetSpec({kp!r}, {grp}, description={('ADF dataset ' + dname)!r}, kinds={set(dsets.kinds(factory, dname)) or {'table'}!r}, "
+                                 f"metadata={md!r}, deps=[dg.AssetKey({nm!r})], skippable=True)")
+                    emit.append(f"    if adf_wrote(ctx, {acts_w!r}):\n        yield dg.MaterializeResult(asset_key=dg.AssetKey({kp!r}))\n")
+                code.append(
+                    f"@dg.multi_asset({', '.join(op_args)}, specs=[\n    " + ",\n    ".join(specs) + "])\n"
+                    f"def {nm}(context: dg.AssetExecutionContext, config: {cls}):\n"
+                    f"{head}"
+                    f"    ctx = run_{nm}(params, trigger=trigger, log=context.log.info)\n" + "".join(emit))
+            py_units.append({"nm": nm, "pipeline": p.name, "deps": [keystr(k) for k in u["deps"]], "dep_keys": {keystr(k): list(k) for k in u["deps"]},
+                             "reads": reads, "split": nodes is not None})
             defs_names.append(nm)
             asset_keys.append(u["key"])
             unit_assets.append({"asset": nm, "deps": sorted(keystr(k) for k in u["deps"])})
@@ -1822,6 +1891,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         else:
             expected["assets"] = unit_assets
         items.append(Item("pipeline", p.name, "assets " + ", ".join(keystr(k) for k in asset_keys) if nodes is not None else f"asset {asset}", status, item_notes, caveat, expected))
+        pipe_items[p.name] = items[-1]
         meta["pipelines"][p.name] = {
             "asset": asset, "stubs": g.stubs, "unresolved": unresolved, "params": list(p.parameters), "used_ls": sorted(g.used_ls),
             "web_auth": g.web_auth, "uses_identity": g.uses_identity, "uses_fabric": g.uses_fabric, "uses_http": g.uses_http, "uses_pandas": g.uses_pandas, "uses_parquet": g.uses_parquet, "uses_excel": g.uses_excel, "uses_mail": g.uses_mail, "used_fn": dict(g.used_fn), "used_dbx": sorted(g.used_dbx), "used_flows": sorted(g.used_flows), "flow_components": sorted(g.flow_components), "used_fs": dict(g.used_fs), "called": p.name in called, "triggers": [t.name for t, _ in by_pipe.get(p.name, [])],
@@ -1959,7 +2029,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         if fs_users:
             proto = FS_LS.get(ls.type, "")
             what = "a local path on the machine running Dagster (a file server reached through a self-hosted runtime in ADF)" if proto == "file" else \
-                f"env var ADF_FS_{re.sub(r'\W', '_', ls.name).upper()} (JSON fsspec storage options, for {proto}://)"
+                f"resource adf_{slug(ls.name)} (AdfStorageConnection: JSON fsspec storage options for {proto}:// from env var ADF_FS_{re.sub(r'\W', '_', ls.name).upper()})"
             items.append(Item("linked_service", ls.name, what, REVIEW,
                               [x for x in (f"used by {', '.join(fs_users)}",
                                            f"{ls.redacted} secret value(s) were dropped; credentials are never copied" if ls.redacted else "",
@@ -1969,7 +2039,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         sec = f"{ls.redacted} secret value(s) were dropped; credentials are never copied" if ls.redacted else ""
         via = f"runs through integration runtime {ls.connect_via}: the Dagster code location needs the same network path" if ls.connect_via else ""
         if ls.name in {l for m in meta["pipelines"].values() for l in m["used_ls"]}:
-            items.append(Item("linked_service", ls.name, f"env var {ls_env(ls.name)} (SQLAlchemy URL)", REVIEW,
+            items.append(Item("linked_service", ls.name, f"resource adf_{slug(ls.name)} (AdfSqlConnection: a SQLAlchemy URL from env var {ls_env(ls.name)})", REVIEW,
                               [x for x in (f"used by {', '.join(users)}", sec, via) if x], "degraded"))
         else:
             items.append(Item("linked_service", ls.name, "none", UNMAPPED,
@@ -2001,17 +2071,70 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             reason += ": the export has no script; rewrite in SQL or Spark, or keep it in ADF"
         items.append(Item("data_flow", name, "none", UNMAPPED, [reason + ". Rewrite it in SQL or Spark, or keep running it in ADF"], "stub"))
 
+    # datasets: a pipeline that reads a dataset depends on it; one that would close a cycle (it reads what it, or an asset downstream of it, writes) does not
+    edges: dict[str, set[str]] = {}
+    for it in pipe_items.values():
+        for a in it.expected.get("assets", []):
+            edges.setdefault(a["asset"], set()).update(a["deps"])
+    for pu in py_units:
+        edges.setdefault(pu["nm"], set()).update(pu["deps"])
+    for k, owner in ds_owner.items():
+        edges.setdefault(k, set()).add(owner)
+    for k, writers in ds_comp_writers.items():
+        if k not in ds_owner:
+            edges.setdefault(k, set()).update(writers)
+    sources: set[str] = set()
+    for pu in py_units:
+        added = []
+        for k in pu["reads"]:
+            if dsets.reachable(edges, k, pu["nm"]):
+                ds_notes.append(f"{pu['pipeline']}: reads dataset {ds_info[k][1]} ({k}), which is written downstream of {pu['nm']}; "
+                                "no dependency is drawn, so the asset graph has no cycle")
+                continue
+            edges[pu["nm"]].add(k)
+            added.append(k)
+            if k not in ds_owner:
+                sources.add(k)
+        final = pu["deps"] + added
+        rendered = ("[" + ", ".join(f"dg.AssetKey({pu['dep_keys'].get(k) or ds_info[k][0]!r})" for k in final) + "]") if final else ""
+        tok = f"__ADF_DEPS_{pu['nm']}__"
+        code[:] = [c.replace(f", deps={tok}", "") if not rendered else c.replace(tok, rendered) for c in code]
+        exp = pipe_items[pu["pipeline"]].expected
+        if not pu["split"]:
+            exp["deps"] = sorted(final)
+        for a in exp.get("assets", []):
+            if a["asset"] == pu["nm"]:
+                a["deps"] = sorted(final)
+    sources |= {k for k in ds_comp_writers if k not in ds_owner}
+    src_specs = []
+    for k in sorted(sources):
+        kp, dname, dyn = ds_info[k]
+        md = dsets.metadata(factory, dname)
+        if dyn:
+            md["adf_note"] = "read through an expression: this asset stands for every table or file the dataset reaches"
+        writers = sorted(set(ds_comp_writers.get(k, [])))
+        args = [repr(kp), "group_name='adf_sources'", f"description={('ADF dataset ' + dname + ('' if writers else ' (nothing in this project writes it)'))!r}",
+                f"kinds={set(dsets.kinds(factory, dname)) or {'table'}!r}", f"metadata={md!r}"]
+        if writers:
+            args.append("deps=[" + ", ".join(f"dg.AssetKey({w!r})" for w in writers) + "]")
+        src_specs.append(f"    dg.AssetSpec({', '.join(args)}),\n")
+    meta["datasets"] = {"outputs": sorted(ds_owner), "sources": sorted(sources), "resources": sorted(resources), "notes": ds_notes}
+
     header = textwrap.dedent('''\
         """Generated by adf-to-dagster. One asset per ADF pipeline; see MIGRATION.md for what was translated and what was not."""
         import dagster as dg
 
         from ..runtime import (Ctx, Out, adf_caveat, adf_copy_csv_to_sql, adf_copy_files, adf_copy_rest, adf_copy_sql_to_csv, adf_copy_sql_to_json,
                                adf_copy_convert, adf_copy_frames_to_sql, adf_copy_sql_to_parquet, adf_copy_sql_to_sql, adf_copy_to_dynamics, adf_databricks, adf_dataflow, adf_delete, adf_fabric_run, df_param, adf_fail, adf_filter, adf_foreach, adf_function, adf_get_metadata,
-                               adf_lookup_file, adf_mail, adf_script, adf_sql, adf_until, adf_validate, adf_wait, adf_web, fx, run_activities, schedule_trigger, window_trigger)
+                               adf_lookup_file, adf_mail, adf_script, adf_sql, adf_until, adf_validate, adf_wait, adf_web, fx, run_activities, schedule_trigger, window_trigger,
+                               AdfSqlConnection, AdfStorageConnection, adf_resource, adf_wrote, use_connections)
 
         ''')
-    tail = ("\n@dg.definitions\ndef defs() -> dg.Definitions:\n    return dg.Definitions(\n"
-            f"        assets=[{', '.join(defs_names)}],\n"
+    tail = (("\nADF_SOURCES = [\n" + "".join(src_specs) + "]\n" if src_specs else "")
+            + ("\nADF_RESOURCES = {\n" + "".join(f"    {k!r}: {v},\n" for k, v in sorted(resources.items())) + "}\n" if resources else "")
+            + "\n@dg.definitions\ndef defs() -> dg.Definitions:\n    return dg.Definitions(\n"
+            f"        assets=[{', '.join(defs_names + (['*ADF_SOURCES'] if src_specs else []))}],\n"
+            + ("        resources=ADF_RESOURCES,\n" if resources else "") +
             f"        jobs=[{', '.join(job_names)}],\n"
             f"        schedules=[{', '.join(sched_names)}],\n    )\n")
     full = header + "\n".join(code) + "\n" + "".join(sched_code) + tail
@@ -2150,5 +2273,17 @@ def render_report(result: Result) -> str:
     order = {UNMAPPED: 0, REVIEW: 1, CONVERTED: 2}
     for i in sorted(result.items, key=lambda x: (order[x.status], x.kind, x.source)):
         lines.append(f"| {i.kind} | {i.source} | {i.artifact} | {i.status} | {'; '.join(i.notes).replace('|', '/')} |")
+    ds = result.meta.get("datasets") or {}
+    if ds.get("outputs") or ds.get("sources") or ds.get("resources"):
+        lines += ["", "## Datasets and connections", "",
+                  f"ADF datasets are assets keyed `<linked service>/<dataset>`: **{len(ds.get('outputs', []))}** are outputs of the pipeline asset that writes them "
+                  "(materialized when a writing activity succeeds) and **{0}** are source assets (`ADF_SOURCES`: nothing translated writes them, or a registry "
+                  "component does). A pipeline that reads a dataset depends on it, so pipelines ADF chained only with triggers are linked in the asset graph. "
+                  "Registry component assets do not declare the datasets they read yet.".format(len(ds.get("sources", []))), "",
+                  "Linked services used by the generated Python are Dagster resources (`ADF_RESOURCES`), each bound to the environment variable named in the "
+                  "table above; set them in Dagster+ (Deployment > Environment variables) or in the shell before `dg dev`."
+                  + (f" Resources: {', '.join(f'`{r}`' for r in ds.get('resources', []))}." if ds.get("resources") else "")]
+        if ds.get("notes"):
+            lines += ["", *[f"- {n}" for n in ds["notes"]]]
     lines += render_questions(result.questions)
     return "\n".join(lines) + "\n"
