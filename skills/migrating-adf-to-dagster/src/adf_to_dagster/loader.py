@@ -124,6 +124,18 @@ def _add_dataset(f: Factory, name: str, props: dict) -> None:
     f.datasets[name] = Dataset(name=name, type=props.get("type", ""), linked_service=ls, props=tp, parameters=props.get("parameters") or {})
 
 
+def _add_globals(f: Factory, props: dict) -> None:
+    """The factory's global parameters (properties.globalParameters): name -> {type, value}. A value still written as a deploy-time expression is left out."""
+    for name, spec in (props.get("globalParameters") or {}).items() if isinstance(props.get("globalParameters"), dict) else []:
+        if not isinstance(spec, dict) or "value" not in spec:
+            continue
+        v = spec["value"]
+        if isinstance(v, str) and v.startswith("[") and v.endswith("]") and not v.startswith("[["):
+            f.warnings.append(f"global parameter {name}: its value is the deploy-time expression {v} and was left out")
+            continue
+        f.global_parameters[str(name)] = {"type": str(spec.get("type") or "String"), "value": v}
+
+
 def _native(f: Factory, d: dict, hint: str, source: str) -> bool:
     props, name = d.get("properties"), d.get("name")
     if not isinstance(props, dict) or not name:
@@ -136,6 +148,8 @@ def _native(f: Factory, d: dict, hint: str, source: str) -> bool:
     elif hint == "dataflow" or ptype in ("MappingDataFlow", "WranglingDataFlow", "Flowlet"):
         f.data_flows[name] = ptype
         f.data_flow_defs[name] = props.get("typeProperties") or {}
+    elif hint == "factory" or (not hint and "globalParameters" in props):
+        _add_globals(f, props)
     elif hint == "dataset" or (not hint and "linkedServiceName" in props and "activities" not in props):
         _add_dataset(f, name, props)
     elif hint == "linkedservice" or (not hint and "typeProperties" in props):
@@ -176,12 +190,14 @@ def load(path: str | Path) -> Factory:
                     _add_dataset(f, name, props)
                 elif kind == "linkedservices":
                     _add_linked_service(f, name, props)
+                elif kind == "factories":
+                    _add_globals(f, props)
                 elif kind == "dataflows":
                     f.data_flows[name] = str(props.get("type", ""))
                     f.data_flow_defs[name] = props.get("typeProperties") or {}
             if arm.unresolved:
                 f.warnings.append(f"{p.name}: {len(arm.unresolved)} deploy-time value(s) have no default in the template and were left as written: {', '.join(sorted(arm.unresolved)[:8])}")
             continue
-        hint = {"pipeline": "pipeline", "trigger": "trigger", "dataset": "dataset", "linkedservice": "linkedservice", "dataflow": "dataflow"}.get(p.parent.name.lower(), "")
+        hint = {"pipeline": "pipeline", "trigger": "trigger", "dataset": "dataset", "linkedservice": "linkedservice", "dataflow": "dataflow", "factory": "factory"}.get(p.parent.name.lower(), "")
         _native(f, d, hint, str(p))
     return f

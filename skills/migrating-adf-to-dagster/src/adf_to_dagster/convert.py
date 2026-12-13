@@ -1863,17 +1863,18 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             g.defs.clear()
             code.append(f"class {cls}(dg.Config):\n" + ("\n".join(fields) if fields else "    pass") + "\n")
             trig_apply = ""
+            gl = ", globals_=ADF_GLOBALS" if factory.global_parameters else ""
             if has_part and trigger_expr_params and nodes is None:
                 try:
                     over = ", ".join(f"{k!r}: {translate(v)}" for k, v in trigger_expr_params.items() if k in mapping)
-                    trig_apply = f"    if trigger:\n        ctx = Ctx({p.name!r}, {{}}, {{}}, {{}}, trigger=trigger)\n        params.update({{{over}}})\n"
+                    trig_apply = f"    if trigger:\n        ctx = Ctx({p.name!r}, {{}}, {{}}, {{}}, trigger=trigger{gl})\n        params.update({{{over}}})\n"
                 except Untranslatable as e:
                     trig_notes.append(f"trigger parameters not translated: {e}")
             dflt = {k: defaults_all[k] for k in used}
             code.append(f"_DEFAULTS_{nm} = {dflt!r}\n")
             code.append(
                 f"def run_{nm}(params=None, *, trigger=None, log=print, parent=None):\n"
-                f"    ctx = Ctx({p.name!r}, {{**_DEFAULTS_{nm}, **(params or {{}})}}, {types!r}, {variables!r}, log=log, trigger=trigger, parent=parent)\n"
+                f"    ctx = Ctx({p.name!r}, {{**_DEFAULTS_{nm}, **(params or {{}})}}, {types!r}, {variables!r}, log=log, trigger=trigger, parent=parent{gl})\n"
                 f"    {top}(ctx, None)\n    return ctx\n")
             head = (f"    params = {{{body_params}}}\n"
                     f"    trigger = window_trigger({p.name!r}, context) if context.has_partition_key else schedule_trigger({p.name!r}, context)\n"
@@ -2297,6 +2298,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                                adf_wrote, use_connections)
 
         ''')
+    if factory.global_parameters:
+        # the factory's global parameters, as it defines them; ADF_GLOBAL_<NAME> overrides one per deployment
+        header += "ADF_GLOBALS = {\n" + "".join(f"    {k!r}: {v['value']!r},\n" for k, v in sorted(factory.global_parameters.items())) + "}\n\n"
+
     tail = (("\nADF_SOURCES = [\n" + "".join(src_specs) + "]\n" if src_specs else "")
             + ("\n\n" + "\n\n".join(table_checks) + "\n" if table_checks else "")
             + ("\nADF_RESOURCES = {\n" + "".join(f"    {k!r}: {v},\n" for k, v in sorted(resources.items())) + "}\n" if resources else "")

@@ -487,6 +487,30 @@ class fx:
 _JSON_TYPES = {"array", "object"}
 
 
+_NO_GLOBAL = object()
+
+
+def _like(default, raw: str, key: str):
+    """An environment value as the type of the factory's own value for that global parameter."""
+    try:
+        if isinstance(default, bool):
+            if raw.strip().lower() not in ("true", "false"):
+                raise ValueError(raw)
+            return raw.strip().lower() == "true"
+        if isinstance(default, int):
+            return int(raw)
+        if isinstance(default, float):
+            return float(raw)
+        if isinstance(default, (list, dict)):
+            v = _json.loads(raw)
+            if not isinstance(v, type(default)):
+                raise ValueError(raw)
+            return v
+    except ValueError as e:
+        raise AdfExprError(f"{key}={raw!r} is not a {type(default).__name__}, the type of the factory's value") from e
+    return raw
+
+
 class Ctx:
     """State of one pipeline run: parameters, variables, activity outputs and statuses."""
 
@@ -533,11 +557,14 @@ class Ctx:
         return self.params[name]
 
     def global_param(self, name):
+        """A global parameter: ADF_GLOBAL_<NAME> when set (read as the type of the factory's value: a number, true/false, or JSON for an array or object),
+        else the value the factory defines."""
         key = "ADF_GLOBAL_" + re.sub(r"\W", "_", name).upper()
-        if name in self._globals:
-            return self._globals[name]
+        default = self._globals.get(name, _NO_GLOBAL)
         if key in os.environ:
-            return os.environ[key]
+            return _like(default, os.environ[key], key)
+        if default is not _NO_GLOBAL:
+            return default
         if dry_run():
             return DRY
         raise AdfExprError(f"global parameter {name!r}: set environment variable {key}")
