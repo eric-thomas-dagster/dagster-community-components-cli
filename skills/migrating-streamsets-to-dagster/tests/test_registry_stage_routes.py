@@ -153,7 +153,7 @@ def test_elasticsearch_origin_runs_as_the_registry_reader_and_the_graph_reads_it
     code = (root / "defs" / "streamsets.py").read_text()
     assert "rt.frame_origin(" in code and "rt.es_origin(" not in code and "dg.AssetIn" in code
     assert json.loads((out / "origin_components.json").read_text()) == {"ss_es_reader_elasticsearch_01": "ss_es_reader"}
-    assert '"elasticsearch"' in (out / "pyproject.toml").read_text() and '"dagster-community-components>=0.10.228"' in (out / "pyproject.toml").read_text()
+    assert '"elasticsearch"' in (out / "pyproject.toml").read_text() and '"dagster-community-components>=0.10.229"' in (out / "pyproject.toml").read_text()
     defs = importlib.import_module("ss_rr_es.definitions").defs()
     deps = {k.to_user_string(): {d.to_user_string() for d in a.asset_deps[k]} for a in defs.assets for k in a.keys}
     assert deps["ss_es_reader"] == {"ss_es_reader_elasticsearch_01"}

@@ -43,7 +43,7 @@ def _ok(pkg):
 
 def _pins(out):
     text = (out / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"dagster-community-components>=0.10.228"' in text and text.count("dagster-community-components") == 1
+    assert '"dagster-community-components>=0.10.229"' in text and text.count("dagster-community-components") == 1
     return text
 
 
@@ -132,6 +132,8 @@ def test_snowflake_with_data_drift_adds_the_new_column_with_merge_schema(project
     alters = [s for s in snow.statements if s.startswith("ALTER TABLE ORDERS ADD COLUMN")]       # the component upper-cases column names
     assert len(alters) == 1 and '"NOTE"' in alters[0].upper() and '"ID"' not in alters[0].upper(), snow.statements
     assert [c.upper() for c in snow.staged["ORDERS"].columns] == ["ID", "NAME", "NOTE"]
+    lookup = next(s for s in snow.statements if "INFORMATION_SCHEMA.COLUMNS" in s)            # 0.10.229: only the target database and schema
+    assert "TABLE_SCHEMA = CURRENT_SCHEMA()" in lookup and "TABLE_CATALOG = CURRENT_DATABASE()" in lookup
 
 
 def test_snowflake_with_drift_off_does_not_set_merge_schema():
@@ -190,11 +192,11 @@ DOCS = ["<order id='7'><item sku='a'>x</item><item>y</item><note>n</note></order
         "<batch><item id='1'><v>a</v></item><item id='2'><v>b</v><v>c</v></item></batch>"]
 
 
-def _runtime_rows(docs, delimiter, ignore_attrs):
+def _runtime_rows(docs, delimiter, ignore_attrs, on_error="DISCARD"):
     import streamsets_to_dagster.runtime as rt
     run, got = rt.Run(None, "t", {}), []
     run.add(rt.Stage("src", gen=lambda: iter([{"o": [rt.Record({"xml": d}) for d in docs]}]), outputs=["o"]))
-    rt.xml_flatten(run, "XMLFlattener_01", "/xml", delimiter, ".", "#", ignore_attrs, True, False, None, inputs=["o"], outputs=["l"], on_error="DISCARD")
+    rt.xml_flatten(run, "XMLFlattener_01", "/xml", delimiter, ".", "#", ignore_attrs, True, False, None, inputs=["o"], outputs=["l"], on_error=on_error)
     run.add(rt.Stage("sink", lambda recs: got.extend(recs) or {}, inputs=["l"]))
     run.execute()
     return [r.value for r in got]
@@ -255,3 +257,32 @@ def test_xml_flattener_shapes_xml_parser_does_not_reproduce_stay_in_the_record_g
     p = _xml_pipeline(**flat).pipelines["XML Flat"]
     order = p.topo()
     assert cv._xml_split(p, order, cv._split_sink(p, order)) is None
+
+
+# ---- 0.10.229: flatten_on_error follows the stage's On Record Error --------------------------------------------------------------------------
+BAD = ["<order><item>x</item>", "<batch><other/></batch>"]                 # not parseable; no <item> record delimiter
+
+
+@pytest.mark.parametrize("delimiter", [None, "item"])
+def test_bad_documents_are_left_out_as_the_record_runtime_leaves_them_out(delimiter):
+    docs = [DOCS[0], *BAD, DOCS[2]]
+    want = _runtime_rows(docs, delimiter, False, on_error="TO_ERROR")      # the record graph routes them to error; they leave the flow
+    got = _component_rows(docs, flatten_on_error="drop", **({"flatten_record_delimiter": delimiter} if delimiter else {}))
+    assert got == want and len(got) == (3 if delimiter is None else 4)          # no delimiter: only the unparseable one goes; "item": both bad ones
+
+
+@pytest.mark.parametrize("on_error, want", [("TO_ERROR", "drop"), ("DISCARD", "drop"), ("STOP_PIPELINE", "fail"), ("", "drop")])
+def test_flatten_on_error_follows_on_record_error(on_error, want):
+    est = _xml_pipeline()
+    p = est.pipelines["XML Flat"]
+    flat = next(s for s in p.stages if s.cls == "XMLFlatteningDProcessor")
+    flat.on_error = on_error
+    order = p.topo()
+    attrs, notes = cv._xml_split(p, order, cv._split_sink(p, order))[1:]
+    assert attrs["flatten_on_error"] == want
+    assert ("fails the run" if want == "fail" else "is left out") in " ".join(notes) and "empty flatten columns" not in " ".join(notes)
+
+
+def test_stop_pipeline_flattener_fails_the_run_on_a_bad_document():
+    with pytest.raises(Exception, match="record-delimiter"):
+        _component_rows([DOCS[2], BAD[1]], flatten_record_delimiter="item", flatten_on_error="fail")

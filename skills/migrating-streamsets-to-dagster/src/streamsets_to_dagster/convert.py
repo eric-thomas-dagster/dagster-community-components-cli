@@ -17,7 +17,7 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
 # elasticsearch_reader basic auth, query_mode substitute and offset_type; initial_offset taken as written; dataframe_to_table operation; database_query
 # offset_column; dataframe_to_snowflake / mongodb_writer / elasticsearch_asset / dataframe_to_s3 fields; sql_url_resource no_parameters; salesforce_resource
 # auth_mode soap). Everything else pins REGISTRY_BASE.
-REGISTRY_BASE, REGISTRY_NEXT = "0.10.206", "0.10.228"
+REGISTRY_BASE, REGISTRY_NEXT = "0.10.206", "0.10.229"
 
 # The frame column a CDC-capable sink reads the record header `sdc.operation.type` from (rt.frame_sink writes it; the component strips it).
 OP_COLUMN = "__sdc_operation_type"
@@ -1342,12 +1342,16 @@ def _xml_split(p: Pipeline, order: list, split: tuple | None):
         return None                                       # e.g. an Elasticsearch index template evaluated per record could read a field the flattener adds
     attrs = {"xml_column": src[1:], "streamsets_flatten": True, "flatten_style": "xml_flattener", "flatten_field_delimiter": c.get("fieldDelimiter") or ".",
              "flatten_attribute_delimiter": c.get("attrDelimiter") or "#", **({"flatten_record_delimiter": c["recordDelimiter"]} if c.get("recordDelimiter") else {}),
-             **({"flatten_ignore_attributes": True} if c.get("ignoreAttributes") else {})}
+             **({"flatten_ignore_attributes": True} if c.get("ignoreAttributes") else {}),
+             "flatten_on_error": "fail" if (f.on_error or "TO_ERROR") == "STOP_PIPELINE" else "drop"}
     notes = [f"runs as the registry's xml_parser (flatten_style: xml_flattener{', flatten_record_delimiter' if c.get('recordDelimiter') else ''}; needs "
              f"dagster-community-components>={REGISTRY_NEXT}), an asset between the record graph and the sink: the same names as the record runtime (root or record tag first, "
              "an index only on repeated siblings, attributes after the attribute delimiter, namespaces dropped), checked in tests/test_registry_0_10_228_routes.py",
-             "a record whose XML does not parse, has no record-delimiter element, or lacks the field becomes a row with empty flatten columns, where StreamSets sends it to "
-             "error; a flattened name that is already a field overwrites it" + ("" if c.get("newFieldOverwrites") else " (the stage would send the record to error)"),
+             ("a record whose XML does not parse, lacks the field or has no record-delimiter element fails the run (flatten_on_error: fail, registry 0.10.229), as "
+              "On Record Error: Stop Pipeline does" if (f.on_error or "TO_ERROR") == "STOP_PIPELINE" else
+              "a record whose XML does not parse, lacks the field or has no record-delimiter element is left out (flatten_on_error: drop, registry 0.10.229), as the stage's "
+              f"On Record Error ({f.on_error or 'TO_ERROR'}) takes it out of the flow; xml_parser logs it as a warning instead of counting it in the run's error stats"),
+             "a flattened name that is already a field overwrites it" + (", as the stage does" if c.get("newFieldOverwrites") else " (the stage would send the record to error)"),
              "the flattened fields are DataFrame columns: a field one record lacks is null for that row, not absent"]
     return f, attrs, notes
 

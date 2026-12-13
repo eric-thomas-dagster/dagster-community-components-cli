@@ -84,7 +84,7 @@ def _materialize(pkg, inst=None):
 
 def _pins(out):
     text = (out / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"dagster-community-components>=0.10.228"' in text and text.count("dagster-community-components") == 1
+    assert '"dagster-community-components>=0.10.229"' in text and text.count("dagster-community-components") == 1
     return text
 
 
