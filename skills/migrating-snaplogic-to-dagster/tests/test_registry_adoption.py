@@ -31,7 +31,7 @@ def test_http_account_has_no_base_url_and_oauth2_uses_the_refresh_token_grant(tm
     snaps = {"a": _with_account(_snap("a", "apisuite-httpclient", "Call", {"httpMethod": _lit("GET"), "uri": _lit("https://x.invalid/items")}), "Api", "com-snaplogic-snaps-apisuite-httpoauth2account"),
              "b": _with_account(_snap("b", "apisuite-httpclient", "Call2", {"httpMethod": _lit("GET"), "uri": _lit("https://x.invalid/items")}), "Basic", "com-snaplogic-snaps-apisuite-basicauthaccount")}
     out = _convert(tmp_path, snaps, [])
-    docs = {yaml.safe_load(p.read_text())["attributes"]["resource_key"]: yaml.safe_load(p.read_text())["attributes"] for p in (out / "src").rglob("defs.yaml")}
+    docs = {yaml.safe_load(p.read_text())["attributes"]["resource_key"]: yaml.safe_load(p.read_text())["attributes"] for p in (out / "src").rglob("snaplogic_resources/*/defs.yaml")}
     oa, bs = docs["sl_http_api"], docs["sl_http_basic"]
     assert "base_url" not in oa and "base_url" not in bs
     assert oa["auth_type"] == "oauth2_refresh_token" and oa["oauth2_refresh_token_env_var"] == "SL_HTTP_API_REFRESH_TOKEN" and "auth_header_env_var" not in oa
@@ -80,12 +80,12 @@ def test_oauth2_refresh_token_and_paginate_run_end_to_end(tmp_path):
                  "d": _snap("d", "transform-jsonformatter", "Fmt", {"formatSingleDocument": _lit(False), "jsonLines": _lit(False), "prettyPrint": _lit(False), "contentPath": _lit("$")}, ins=("input0",)),
                  "e": _snap("e", "binary-write", "Write", {"filename": _lit("pages.json"), "fileAction": _lit("OVERWRITE"), "createDir": _lit(True)}, ins=("input0",), outs=())}
         out = _convert(tmp_path, snaps, [("a", "output0", "d", "input0"), ("d", "output0", "e", "input0")])
-        src = (out / "src/snaplogic_project/defs/adopt.py").read_text()
+        src = (out / "src/snaplogic_project/defs/adopt/adopt.py").read_text()
         assert ".paginate(" in src and "next_url_field='paging.next'" in src and "has_next_field='paging.more'" in src
         root = tmp_path / "files"
         script = ("import dagster as dg\n"
                   "from snaplogic_project import snaplogic_rt as sl\n"
-                  "from snaplogic_project.defs import adopt as m\n"
+                  "from snaplogic_project.defs.adopt import adopt as m\n"
                   "from snaplogic_project.definitions import defs\n"
                   "d = defs()\n"
                   "r = dg.materialize([m.adopt_asset], resources={**d.resources, 'sl_params_adopt': sl.ParamsResource(values_json=m.PARAM_DEFAULTS)})\n"
@@ -107,7 +107,7 @@ def test_redshift_insert_binds_parameters_through_the_resource_and_builds_withou
     snaps = {"g": _snap("g", "transform-jsongenerator", "Gen", {"editable_content": _lit('[{"id":1,"name":"it\'s"},{"id":2,"name":null}]'), "arrayElementsAsDocuments": _lit(True)}),
              "r": _with_account(_snap("r", "redshift-insert", "Ins", {"schemaName": _lit("public"), "tableName": _lit("people")}, ins=("inputRows",), outs=()), "RS", "com-snaplogic-snaps-redshift-redshiftdatabaseaccount")}
     out = _convert(tmp_path, snaps, [("g", "output0", "r", "inputRows")])
-    src = (out / "src/snaplogic_project/defs/adopt.py").read_text()
+    src = (out / "src/snaplogic_project/defs/adopt/adopt.py").read_text()
     assert "execute_query(q[0], q[1])" in src and "get_client().execute_query" not in src
     calls = tmp_path / "calls.json"
     script = f'''
@@ -128,7 +128,7 @@ for n in ("dagster_aws", "dagster_aws.redshift"):
 sys.modules["dagster_aws.redshift"].RedshiftClientResource = RCR
 import dagster as dg
 from snaplogic_project import snaplogic_rt as sl
-from snaplogic_project.defs import adopt as m
+from snaplogic_project.defs.adopt import adopt as m
 from snaplogic_project.definitions import defs
 d = defs()
 r = dg.materialize([m.adopt_asset], resources={{**d.resources, 'sl_params_adopt': sl.ParamsResource(values_json=m.PARAM_DEFAULTS)}})

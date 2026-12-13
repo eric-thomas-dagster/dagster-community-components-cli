@@ -25,6 +25,7 @@ import yaml
 
 from . import expr as xp
 from .loader import SlpError, load
+from .lineage import RETRYABLE, SINK_COUNT_VAR, ProjectLineage, snap_io
 from .model import Pipeline, Setting, Snap
 
 NATIVE, TODO, STUB, UNSUPPORTED = "native", "native-with-todo", "stub", "unsupported"
@@ -1039,8 +1040,34 @@ def _blank(v: Any) -> bool:
     return v in (None, "", [], {}, False, 0)
 
 
+def _int(v: Any) -> int | None:
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _retry_policy(c: Ctx, key: str) -> str:
+    """`, retry_policy=dg.RetryPolicy(...)` from the snap's own retry settings (File Reader `retries`/`retryInterval`, SQL `maxRetryProp`/`retryIntervalProp`,
+    seconds), for read snaps only: retrying the whole op re-reads, while for a write it would re-send every document."""
+    for n_key, d_key in (("retries", "retryInterval"), ("maxRetryProp", "retryIntervalProp")):
+        st = c.snap.settings.get(n_key)
+        n = _int(st.value) if st is not None and not st.expression else None
+        if n and n > 0:
+            if key not in RETRYABLE:
+                c.notes.append(f"{n_key}={n} not applied as an op retry: this snap writes, and retrying the op would re-send every document")
+                return ""
+            ds = c.snap.settings.get(d_key)
+            d = _int(ds.value) if ds is not None and not ds.expression else None
+            c.notes.append(f"{n_key}={n}" + (f", {d_key}={d}s" if d else "") + ": the op is retried as a whole by Dagster (SnapLogic retries the failed request)")
+            return f", retry_policy=dg.RetryPolicy(max_retries={n}" + (f", delay={d}" if d else "") + ")"
+    return ""
+
+
 def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[str, list[str]], params_key: str, account: Account | None, linked: bool = False,
-             prefix: str = "", export_names: set | None = None) -> tuple[str, SnapOutcome, set, Account | None]:
+             prefix: str = "", export_names: set | None = None, src_in: bool = False, sink: dict | None = None) -> tuple[str, SnapOutcome, set, Account | None]:
+    """`src_in`: the op reads an upstream asset (a Nothing input wired from the graph's asset input, for lineage only). `sink`: the op writes a target asset
+    ({key, target}): it yields a `sink_asset` output carrying how much it wrote."""
     """The op's source, its outcome, the resource keys it needs, and the account it ended up using (an HTTP snap without one gets the anonymous HTTP resource)."""
     key = short(snap.class_id)
     c = Ctx(pipe, snap, outs, ins, account=account, linked=linked, export_names=export_names or set(), pipe_slug=prefix[:-2] if prefix.endswith("__") else prefix)
@@ -1066,15 +1093,25 @@ def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[st
     name = f"s{idx:02d}_{slug(label, 24)}"
     ins_params = [p for names in ins.values() for p in names]
     needs = {params_key} | c.res
-    out_decl = ", ".join(f"{v!r}: dg.Out()" for v in outs)
+    count_var = SINK_COUNT_VAR.get(key)
+    sink_out = sink is not None and h is not None and count_var is not None
+    if sink_out:
+        outs.append("sink_asset")
+    out_decl = ", ".join(f"{v!r}: dg.Out(dg.Nothing)" if v == "sink_asset" else f"{v!r}: dg.Out()" for v in outs)
     sig = ", ".join(["context"] + ins_params)
-    head = [f"@dg.op(name={prefix + name!r}, required_resource_keys={sorted(needs)!r}, ins={{{', '.join(f'{p!r}: dg.In()' for p in ins_params)}}}, out={{{out_decl}}})",
+    in_decl = [f"{p!r}: dg.In()" for p in ins_params] + (["'src': dg.In(dg.Nothing)"] if src_in else [])
+    retry = _retry_policy(c, key) if h is not None else ""
+    head = [f"@dg.op(name={prefix + name!r}, required_resource_keys={sorted(needs)!r}, ins={{{', '.join(in_decl)}}}, out={{{out_decl}}}{retry})",
             f"def {name}({sig}):",
             f'    """{label.replace(chr(34), chr(39))} [{key}] status: {status}"""',
             f"    P = context.resources.{params_key}.values()",
             f"    INS = {{{', '.join(f'{v!r}: [{', '.join(n)}]' for v, n in ins.items())}}}"]
     body = [("    " + ln) if ln else "" for ln in c.lines]
-    tail = [f"    yield dg.Output(OUTS[{v!r}], output_name={v!r})" for v in outs]
+    tail = [f"    yield dg.Output(OUTS[{v!r}], output_name={v!r})" for v in outs if v != "sink_asset"]
+    if sink_out:
+        meta = {"snaplogic/target": sink["target"], "snaplogic/snap": label}
+        rows = "" if key == "binary-write" else f"'dagster/row_count': len({count_var}), "
+        tail.append(f"    yield dg.Output(None, output_name='sink_asset', metadata={{{rows}'snaplogic/written': len({count_var}), **{meta!r}}})")
     for t in c.todos:
         body.insert(0, "    # TODO(SNAPLOGIC): " + t.replace("\n", " "))
     code = "\n".join(head + body + tail) + "\n"
@@ -1118,6 +1155,8 @@ class PipelineResult:
     cyclic: bool = False
     pip: set = field(default_factory=set)
     tasks: list[dict] = field(default_factory=list)
+    externals: list[dict] = field(default_factory=list)     # sources declared as external assets (defs/snaplogic_sources)
+    asset_keys: list[str] = field(default_factory=list)     # every asset the pipeline's graph materializes (its schedule selects them all)
 
     def counts(self) -> dict[str, int]:
         c = {NATIVE: 0, TODO: 0, STUB: 0, UNSUPPORTED: 0}
@@ -1130,8 +1169,12 @@ class PipelineResult:
         return {"snaps": len(self.outcomes), **c, "native_pct": round(100 * c[NATIVE] / n, 1), "converted_pct": round(100 * (c[NATIVE] + c[TODO]) / n, 1)}
 
 
-def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Account], export_names: set | None = None) -> tuple[str, PipelineResult]:
-    """The pipeline's Python module source and its result record."""
+def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Account], export_names: set | None = None,
+                     lin: ProjectLineage | None = None) -> tuple[str, PipelineResult]:
+    """The pipeline's Python module source and its result record. `lin`: the keys every pipeline of the export writes (see lineage.py)."""
+    if lin is None:
+        lin = ProjectLineage()
+        lin.add(slug_, pipe.snaps)
     params_key = f"sl_params_{slug_}"
     order = _topo(pipe.snaps, pipe.links)
     cyclic = order is None
@@ -1143,6 +1186,11 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
     codes: list[str] = []
     handles: dict[str, tuple[str, list[str]]] = {}
     rows_outs: dict[str, str] = {}          # Pipeline Execute per-row bridges: rows asset name -> graph handle
+    sink_outs: dict[str, tuple] = {}        # output name -> (asset key, kind, target, graph handle)
+    asset_ins: dict[tuple, str] = {}        # upstream asset key -> graph parameter name
+    externals: list[dict] = []              # sources no pipeline of the export writes: declared as external assets
+    io = {s.instance_id: snap_io(s) for s in pipe.snaps}
+    own = {lin.sink_key(slug_, s, io[s.instance_id][1]) for s in pipe.snaps if io[s.instance_id][1] is not None}
     graph: list[str] = []
     used_accounts: dict[str, Account] = {}
     has_out = set()
@@ -1171,11 +1219,30 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
             a = account_for(s.account.label, s.account.ref_class_id)
             acct = acct_registry.setdefault(a.key, a)
             acct.used_by.add(pipe.name or slug_)
+        srcs, snk = io[s.instance_id]
+        src_param = None
+        for src in srcs:
+            if src.key in own:
+                continue                     # the pipeline reads what it writes itself: no edge (it would be a cycle)
+            if src.key not in asset_ins:
+                asset_ins[src.key] = f"a{len(asset_ins)}"
+                if not lin.produced(src.key):
+                    externals.append({"key": "/".join(src.key), "kind": src.kind, "target": src.target, "pipeline": pipe.name or slug_})
+            src_param = asset_ins[src.key]
+        sink = None
+        if snk is not None and not cyclic:
+            k = lin.sink_key(slug_, s, snk)
+            if k not in {v[0] for v in sink_outs.values()}:
+                sink = {"key": k, "kind": snk.kind, "target": snk.target}
         if cyclic:
             code, outcome, res, used = _cyclic_stub(s, n, params_key, outs, slug_), SnapOutcome(s.instance_id, s.label or short(s.class_id), s.class_id, UNSUPPORTED, [],
                                                                                     ["pipeline graph has a cycle (goto links): not converted"]), set(), None
         else:
-            code, outcome, res, used = build_op(pipe, s, n, outs, ins, params_key, acct, linked, slug_ + '__', export_names)
+            code, outcome, res, used = build_op(pipe, s, n, outs, ins, params_key, acct, linked, slug_ + '__', export_names, src_param is not None, sink)
+        if src_param is not None and not cyclic:
+            call_args.append(f"src={src_param}")
+        if sink is not None and "sink_asset" in outs:
+            sink_outs[f"sink_{n:02d}"] = (sink["key"], sink["kind"], sink["target"], f"r{n:02d}.sink_asset")
         if used is not None and res and used.yaml_doc:
             used = acct_registry.setdefault(used.key, used)
             used.used_by.add(pipe.name or slug_)
@@ -1201,6 +1268,7 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
         no SnapLogic engine was available, so equivalence is NOT claimed. Ops marked TODO(SNAPLOGIC) carry an unverified assumption or fail loudly."""
         import copy
         import json
+        import warnings
 
         import dagster as dg
 
@@ -1209,26 +1277,61 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
         PARAM_DEFAULTS = {json.dumps(param_defaults)!r}
 
 
-        ''').replace("from ... import", "from .. import")
+        ''')
+    params_cls = _params_class(slug_, param_defaults)
+    if params_cls:
+        mod += params_cls + "\n\n"
     mod += "\n\n".join(codes) + "\n\n" + done + "\n\n"
-    if rows_outs:
-        # Pipeline Execute bridged per input document: the parameter rows are a second asset of this graph, read by the SnapLogic task asset
-        outs_decl = ", ".join([f"{slug_!r}: dg.AssetOut(description={desc!r})"] + [
-            f"{k!r}: dg.AssetOut(description={('Pipeline Execute parameter rows (one per input document) for a SnapLogic task asset; from ' + slug_)!r})"
-            for k in rows_outs])
-        mod += (f"@dg.graph_multi_asset(name={slug_!r}, group_name='snaplogic', outs={{{outs_decl}}})\n"
-                f"def {slug_}_asset():\n" + "\n".join(graph) + "\n"
-                + f"    return {{{', '.join([f'{slug_!r}: {slug_}_done({chr(44).join(sinks)})'] + [f'{k!r}: {v}' for k, v in rows_outs.items()])}}}\n\n\n")
-    else:
-        mod += (f"@dg.graph_asset(name={slug_!r}, group_name='snaplogic', description={desc!r})\n"
-                f"def {slug_}_asset():\n" + ("\n".join(graph) if graph else "    pass") + "\n" + f"    return {slug_}_done({', '.join(sinks)})\n\n\n")
+    # kinds: snaplogic plus the two systems the pipeline touches most (Dagster shows at most three)
+    tally: dict[str, int] = {}
+    for k in [x.kind for v in io.values() for x in v[0]] + [v[1].kind for v in io.values() if v[1] is not None]:
+        tally[k] = tally.get(k, 0) + 1
+    kinds = ["snaplogic"] + sorted(tally, key=lambda k: (-tally[k], k))[:2]
+    outs_decl = [f"{slug_!r}: dg.AssetOut(description={desc!r}, kinds={{{', '.join(repr(k) for k in kinds)}}})"]
+    outs_decl += [f"{k!r}: dg.AssetOut(description={('Pipeline Execute parameter rows (one per input document) for a SnapLogic task asset; from ' + slug_)!r}, kinds={{'snaplogic'}})"
+                  for k in rows_outs]
+    # dagster_type Nothing: the target holds the data, so nothing goes through the IO manager (and `<pipeline>/<snap>` never collides with the pipeline's own stored output)
+    outs_decl += [f"{name!r}: dg.AssetOut(key={list(key)!r}, dagster_type=dg.Nothing, kinds={{{kind!r}}}, description={('Written by SnapLogic pipeline ' + repr(pipe.name or slug_) + ': ' + target)!r}, "
+                  f"metadata={{'snaplogic/target': {target!r}}})" for name, (key, kind, target, _) in sink_outs.items()]
+    ins_decl = ", ".join(f"{p!r}: dg.AssetIn(key={list(k)!r}, dagster_type=dg.Nothing)" for k, p in asset_ins.items())
+    returns = [f"{slug_!r}: {slug_}_done({', '.join(sinks)})"] + [f"{k!r}: {v}" for k, v in rows_outs.items()] + [f"{k!r}: {v[3]}" for k, v in sink_outs.items()]
+    mod += (f"@dg.graph_multi_asset(name={slug_!r}, group_name='snaplogic', outs={{{', '.join(outs_decl)}}}" + (f", ins={{{ins_decl}}}" if ins_decl else "") + ")\n"
+            f"def {slug_}_asset({', '.join(asset_ins.values())}):\n" + ("\n".join(graph) + "\n" if graph else "")
+            + f"    return {{{', '.join(returns)}}}\n\n\n")
+    sink_keys = [list(v[0]) for v in sink_outs.values()]
+    if sink_keys:
+        mod += ("# Non-blocking: warns when a run wrote nothing to a target (a SnapLogic pipeline that silently stops producing is the usual failure)\n"
+                "with warnings.catch_warnings():\n    warnings.simplefilter('ignore', dg.BetaWarning)\n"
+                f"    CHECKS = dg.build_metadata_bounds_checks(assets=[{', '.join(f'dg.AssetKey({k!r})' for k in sink_keys)}], metadata_key='snaplogic/written', "
+                "min_value=1, severity=dg.AssetCheckSeverity.WARN)\n\n\n")
+    resource = f"{slug_.title().replace('_', '')}Params()" if params_cls else "sl.ParamsResource(values_json=PARAM_DEFAULTS)"
     mod += ("@dg.definitions\ndef defs() -> dg.Definitions:\n"
-            f"    return dg.Definitions(assets=[{slug_}_asset], resources={{{params_key!r}: sl.ParamsResource(values_json=PARAM_DEFAULTS)}})\n")
-    res = PipelineResult(pipe.name or slug_, pipe.source_path, slug_, f"defs/{slug_}.py", outcomes,
+            f"    return dg.Definitions(assets=[{slug_}_asset]" + (", asset_checks=CHECKS" if sink_keys else "") + f", resources={{{params_key!r}: {resource}}})\n")
+    asset_keys = [slug_] + list(rows_outs) + ["/".join(k) for k in sink_keys]
+    res = PipelineResult(pipe.name or slug_, pipe.source_path, slug_, f"defs/{slug_}/{slug_}.py", outcomes,
                          [{"key": p.key, "default": p.default, "type": p.data_type, "required": p.required} for p in pipe.parameters],
                          list(used_accounts.values()), list(pipe.warnings), cyclic,
-                         {d for o in outcomes for d in o.pip}, [o.bridge for o in outcomes if o.bridge])
+                         {d for o in outcomes for d in o.pip}, [o.bridge for o in outcomes if o.bridge], externals, asset_keys)
     return mod, res
+
+
+def _params_class(slug_: str, defaults: dict) -> str:
+    """A typed resource for the pipeline's parameters (one field per parameter, default from the .slp), so the launchpad shows them; None when a name is not
+    a plain identifier (then the JSON-string ParamsResource is used)."""
+    import keyword
+    if not defaults:
+        return ""
+    reserved = {"values", "configure_at_launch", "setup_for_execution", "teardown_after_execution", "with_replaced_resource_context", "get_resource_context",
+                "yield_for_execution", "process_config_and_initialize", "from_resource_context", "copy", "dict", "json", "schema"}
+    if not all(k.isidentifier() and not keyword.iskeyword(k) and not k.startswith(("_", "model_")) and k not in reserved for k in defaults):
+        return ""
+    cls = slug_.title().replace("_", "") + "Params"
+    lines = [f"class {cls}(dg.ConfigurableResource):",
+             f'    """Parameters of the SnapLogic pipeline (defaults from the .slp); set per run in the launchpad under resources.sl_params_{slug_}.config."""']
+    for k, v in defaults.items():
+        lines.append(f"    {k}: str | None = {None if v is None else str(v)!r}")
+    lines += ["", "    def values(self) -> dict:", "        return {" + ", ".join(f"{k!r}: self.{k}" for k in defaults) + "}"]
+    return "\n".join(lines) + "\n"
 
 
 def _cyclic_stub(s: Snap, n: int, params_key: str, outs: list[str], slug_: str) -> str:
@@ -1257,6 +1360,10 @@ class ProjectResult:
                 "native_pct": round(100 * tot[NATIVE] / n, 1), "converted_pct": round(100 * (tot[NATIVE] + tot[TODO]) / n, 1)}
 
 
+# Project-wide YAML folders under defs/ (registry components shared by every pipeline); each pipeline has its own folder defs/<pipeline>/
+SHARED_FOLDERS = ("snaplogic_resources", "snaplogic_sources", "snaplogic_tasks")
+
+
 def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_project", status=None) -> ProjectResult:
     """`status`: a migration_status.Status to report each pipeline on (units = pipelines; a pipeline with a stub or unsupported snap counts as stubbed)."""
     from . import cutover
@@ -1266,7 +1373,7 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
     accounts: dict[str, Account] = {}
     results: list[PipelineResult] = []
     skipped: list[dict] = []
-    seen: set[str] = set()
+    seen: set[str] = set(SHARED_FOLDERS)       # a pipeline folder never takes the name of a shared one
     loaded = []
     for p in sorted(paths):
         try:
@@ -1282,22 +1389,31 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
         status.phase("convert", total=len(loaded), done=0, stubbed=0, deferred=len(skipped))
     # Pipeline Execute names its child by pipeline name (or path): a child is "in the export" when a loaded pipeline has that name or file stem
     export_names = {x for p, pipe in loaded for x in (pipe.name, Path(p).stem, slug(Path(p).stem, 48)) if x}
+    slugs = []
     for p, pipe in loaded:
         base = slug(Path(p).stem, 48)
         s, n = base, 2
         while s in seen:
             s, n = f"{base}_{n}", n + 1
         seen.add(s)
-        src, res = convert_pipeline(pipe, s, accounts, export_names)
-        (root / "defs" / f"{s}.py").write_text(src, encoding="utf-8")
+        slugs.append(s)
+    lin = ProjectLineage()
+    for s, (p, pipe) in zip(slugs, loaded):
+        lin.add(s, pipe.snaps)
+    for s, (p, pipe) in zip(slugs, loaded):
+        src, res = convert_pipeline(pipe, s, accounts, export_names, lin)
+        d = root / "defs" / s                      # one folder per pipeline: its module, and its own YAML (schedule) beside it
+        d.mkdir(exist_ok=True)
+        (d / "__init__.py").write_text("", encoding="utf-8")
+        (d / f"{s}.py").write_text(src, encoding="utf-8")
         results.append(res)
         if status is not None:
             c = res.coverage()
             status.advance(current=s, stubbed=1 if (c["stub"] or c["unsupported"]) else 0)
     emitted = {a.key: a for r in results for a in r.accounts}
     for key, a in emitted.items():
-        d = root / "defs" / f"res_{key}"
-        d.mkdir(exist_ok=True)
+        d = root / "defs" / "snaplogic_resources" / key
+        d.mkdir(parents=True, exist_ok=True)
         (d / "defs.yaml").write_text(a.yaml_doc or "", encoding="utf-8")
     for f in ("__init__.py", "defs/__init__.py"):
         (root / f).write_text("", encoding="utf-8")
@@ -1313,6 +1429,8 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
         '''), encoding="utf-8")
     tasks = _write_tasks(results, root)
+    _write_sources(results, root)
+    _write_schedules(results, root)
     deps = ", ".join(f'"{d}"' for d in project_deps(results, emitted, bool(tasks)))
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\
         [project]
@@ -1406,6 +1524,46 @@ def _write_tasks(results: list[PipelineResult], root: Path) -> list[dict]:
                                  "# {ops: {<task op>: {config: {params: {name: value}}}}} (a document's own parameters win over them).\n"
                                  + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     return [{**task, "env": env} for task, env in zip(tasks, envs)]
+
+
+def _write_sources(results: list[PipelineResult], root: Path) -> None:
+    """What the pipelines read and no pipeline of the export writes, as external assets (registry ExternalAssetCatalogComponent): the pipelines' graphs
+    depend on them, so lineage starts at the Salesforce object, table, file or endpoint rather than at the pipeline."""
+    by: dict[str, dict] = {}
+    for r in results:
+        for e in r.externals:
+            cur = by.setdefault(e["key"], {"key": e["key"], "kinds": [e["kind"]], "description": f"Read by SnapLogic: {e['target']}",
+                                           "metadata": {"snaplogic/target": e["target"]}, "group_name": "snaplogic_sources", "_by": []})
+            if e["pipeline"] not in cur["_by"]:
+                cur["_by"].append(e["pipeline"])
+    if not by:
+        return
+    entries = []
+    for k in sorted(by):
+        e = by[k]
+        e["metadata"]["snaplogic/read_by"] = ", ".join(sorted(e.pop("_by")))
+        entries.append(e)
+    d = root / "defs" / "snaplogic_sources"
+    d.mkdir(exist_ok=True)
+    (d / "defs.yaml").write_text("# What the converted pipelines read that no pipeline in the export writes, declared as external assets (Dagster does not run them).\n"
+                                 "# Only literal locations appear here: a path or URL built by an expression is known only at run time.\n"
+                                 + yaml.safe_dump({"type": "dagster_community_components.ExternalAssetCatalogComponent", "attributes": {"assets": entries}},
+                                                  sort_keys=False), encoding="utf-8")
+
+
+def _write_schedules(results: list[PipelineResult], root: Path) -> None:
+    """One stopped schedule per pipeline (registry CronScheduleComponent) selecting every asset its graph materializes. The SnapLogic task that runs the
+    pipeline, and so its schedule, is not in the export: the cron is a placeholder to replace before turning the schedule on."""
+    for r in results:
+        d = root / "defs" / r.slug / "schedule"
+        d.mkdir(parents=True, exist_ok=True)
+        doc = {"type": "dagster_community_components.CronScheduleComponent",
+               "attributes": {"schedule_name": f"{r.slug}_schedule", "cron_expression": "0 0 * * *", "asset_keys": r.asset_keys, "default_status": "STOPPED",
+                              "description": f"SnapLogic pipeline {r.name!r}. PLACEHOLDER cron: copy the schedule of the SnapLogic task that runs this pipeline "
+                                             "(not in the export) before turning this on."}}
+        (d / "defs.yaml").write_text("# STOPPED, with a placeholder cron (daily at midnight): the SnapLogic task that runs this pipeline is not in the export.\n"
+                                     "# Set cron_expression to that task's schedule, then switch the schedule on in the UI (or set default_status: RUNNING).\n"
+                                     + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 
 def manifest_of(proj: ProjectResult) -> dict:
