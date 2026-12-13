@@ -4,6 +4,7 @@
 Written for the static_site `site_type: upload` page (a Vercel Sandbox runs it), and usable on its own:
 
     python runner.py prepare --input DIR --work DIR [--tool auto|airflow|adf|streamsets|snaplogic|runmyjobs] [--pkg NAME]
+                             [--option NAME=VALUE ...]
     python runner.py check   --work DIR
 
 prepare  reads the input WITHOUT executing it (every converter is static), writes the Dagster project to WORK/project,
@@ -11,6 +12,10 @@ prepare  reads the input WITHOUT executing it (every converter is static), write
          network access: run it with access to PyPI only).
 check    runs `dg check defs` on the project (this imports the generated code, so run it with no network access),
          writes REPORT.md into the project and zips it to WORK/result.zip.
+
+Converter options (OPTIONS below) come from the tool page's fields (env SKILL_FIELD_<NAME>, set by skill_run) or
+`--option NAME=VALUE`. Each is checked against a fixed list of choices or a pattern before it reaches a command line;
+an empty value keeps the skill's default. The values used are recorded in report.json and REPORT.md.
 
 Both write WORK/status.json as they go: {"phase", "message", "log": [...]}; the page shows it.
 The skills are read from the checkout this file lives in (tools/migrate_service/../../skills), so the page always
@@ -42,6 +47,82 @@ LABELS = {"airflow": "Apache Airflow", "adf": "Azure Data Factory", "streamsets"
           "runmyjobs": "Redwood RunMyJobs"}
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "site-packages"}
 MAX_LOG = 400
+
+
+# --- converter options ---------------------------------------------------------------------------------------------
+# name -> (step, flag, kind, allowed, label). step: the command the flag goes to (airflow: "reader" = static_ir.py,
+# "convert" = convert_ir.py; the other tools: "convert"). kind: choice (allowed = values), text (allowed = a regex the
+# whole value must match), flag (a checkbox: allowed = (flag when checked, flag when unchecked), either may be None).
+# A value never reaches a command line unchecked, and a text value never starts with "-".
+_DATE = r"\d{4}-\d{2}-\d{2}"
+_RELDIR = r"(?!.*\.\.)(?![/\\])[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}"
+_NAMES = r"[A-Za-z0-9_.+-]+(,[A-Za-z0-9_.+-]+)*"
+_IDS = r"\d+(,\d+)*"
+OPTIONS: dict[str, dict[str, tuple]] = {
+    "airflow": {
+        "airflow_major": ("reader", "--airflow-major", "choice", ("2", "3"), "Airflow version"),
+        "expand_factories": ("reader", None, "flag", (None, "--no-expand"), "Expand loops, factories and dag-factory YAML"),
+        "dags_root": ("reader", "--pythonpath", "text", _RELDIR, "Extra import root inside the upload"),
+        "output": ("convert", "--output", "choice", ("components", "python"), "Output"),
+        "mapping": ("convert", "--mapping", "choice", ("graph", "partitions"), "Mapping"),
+        "granularity": ("convert", "--granularity", "choice", ("product", "task"), "Granularity"),
+        "catchup": ("convert", "--catchup", "choice", ("defer", "ignore", "partitions"), "catchup=True DAGs"),
+        "partition_start": ("convert", "--partition-start", "text", _DATE, "Partitions start"),
+        "service_calls": ("convert", "--service-calls", "choice", ("registry", "shims"), "Service calls"),
+        "sensor_triggers": ("convert", "--sensor-triggers", "choice", ("auto", "split", "off"), "Root sensors"),
+        "dataset_keys": ("convert", "--dataset-keys", "choice", ("path", "script-orchestrator"), "Dataset asset keys"),
+        "caveats": ("convert", "--caveats", "choice", ("raise", "skip", "off"), "Stubbed steps"),
+        "dbt_dir": ("convert", "--dbt-dir", "text", _RELDIR, "dbt projects folder"),
+        "provided_tools": ("convert", "--provided-tools", "text", _NAMES, "Programs in the image"),
+        "return_all": ("convert", "--return-all", "flag", ("--return-all", None), "Return every Python task's value"),
+    },
+    "streamsets": {
+        "dataframe_route": ("convert", "--dataframe-route", "flag", ("--dataframe-route", None), "Polars route for linear pipelines"),
+    },
+    "runmyjobs": {
+        "output": ("convert", "--output", "choice", ("components", "python"), "Output"),
+        "chains": ("convert", "--chains", "choice", ("task", "assets"), "Chains as"),
+        "dbt_model_jobs": ("convert", "--dbt-model-jobs", "text", _IDS, "dbt Cloud jobs with per-model assets"),
+    },
+    "adf": {},
+    "snaplogic": {},
+}
+_TRUE, _FALSE = ("true", "1", "on", "yes"), ("false", "0", "off", "no")
+
+
+def collect_options(tool: str, given: list[str] | None = None, environ=None) -> dict[str, str]:
+    """The tool's options from SKILL_FIELD_<NAME> env vars, overridden by NAME=VALUE pairs; empty values dropped."""
+    environ = os.environ if environ is None else environ
+    vals = {n: environ.get("SKILL_FIELD_" + n.upper(), "") for n in OPTIONS[tool]}
+    for kv in given or []:
+        name, sep, value = kv.partition("=")
+        if not sep or name not in OPTIONS[tool]:
+            raise ValueError(f"unknown option for {LABELS[tool]}: {name!r} (known: {', '.join(OPTIONS[tool]) or 'none'})")
+        vals[name] = value
+    return {n: v.strip() for n, v in vals.items() if v and v.strip()}
+
+
+def option_args(tool: str, values: dict[str, str]) -> dict[str, list[str]]:
+    """Validated values -> extra argv per step. Raises ValueError naming the option on a value that is not allowed."""
+    out: dict[str, list[str]] = {}
+    for name, value in values.items():
+        step, flag, kind, allowed, label = OPTIONS[tool][name]
+        if kind == "choice":
+            if value not in allowed:
+                raise ValueError(f"{label} ({name}): {value!r} is not one of {', '.join(allowed)}")
+            args = [flag, value]
+        elif kind == "text":
+            if value.startswith("-") or not re.fullmatch(allowed, value):
+                raise ValueError(f"{label} ({name}): {value!r} is not allowed")
+            args = [flag, value]
+        else:
+            low = value.lower()
+            if low not in _TRUE + _FALSE:
+                raise ValueError(f"{label} ({name}): {value!r} is not true or false")
+            f = allowed[0] if low in _TRUE else allowed[1]
+            args = [f] if f else []
+        out.setdefault(step, []).extend(args)
+    return out
 
 
 class Status:
@@ -228,18 +309,26 @@ def write_env(project: Path, env: dict) -> int:
     return len(names)
 
 
-def convert_airflow(inp: Path, project: Path, pkg: str, st: Status) -> list[dict]:
+def convert_airflow(inp: Path, project: Path, pkg: str, st: Status, extra: dict | None = None) -> list[dict]:
+    extra = extra or {}
     skill = SKILLS / TOOLS["airflow"] / "scripts"
     _airflow_scaffold(project, pkg)
     work = project.parent
     folders = sorted({p.parent for p in files_under(inp) if p.suffix == ".py"} or {inp})
     roots = [inp]                                          # the upload root holds every DAG folder
-    r = sh([sys.executable, skill / "static_ir.py", *roots, "--out", work / "ir.json"], st)
+    reader = list(extra.get("reader", []))
+    if "--pythonpath" in reader:                           # relative to the upload: resolve, and keep it inside
+        i = reader.index("--pythonpath") + 1
+        root = (inp / reader[i]).resolve()
+        if not root.is_dir() or (root != inp.resolve() and inp.resolve() not in root.parents):
+            raise RuntimeError(f"extra import root {reader[i]!r} is not a folder in the upload")
+        reader[i] = str(root)
+    r = sh([sys.executable, skill / "static_ir.py", *roots, "--out", work / "ir.json", *reader], st)
     if r.returncode != 0 or not (work / "ir.json").exists():
         raise RuntimeError("the Airflow reader failed: " + (r.stderr or r.stdout)[-400:])
     defs = project / "src" / pkg / "defs"
     r = sh([sys.executable, skill / "convert_ir.py", work / "ir.json", "--out-dir", defs, "--report", work / "conversion_report.json",
-            "--copy-local-modules", "--no-smoke-import"], st, cwd=project)
+            "--copy-local-modules", "--no-smoke-import", *extra.get("convert", [])], st, cwd=project)
     if not (work / "conversion_report.json").exists():
         raise RuntimeError("the Airflow converter failed: " + (r.stderr or r.stdout)[-400:])
     shutil.copy(work / "conversion_report.json", project / "conversion_report.json")
@@ -306,19 +395,22 @@ def _manifest_rows(project: Path) -> list[dict]:
     return sorted(by.values(), key=lambda r: r["pipeline"])
 
 
-def convert_other(tool: str, inp: Path, project: Path, pkg: str, st: Status) -> list[dict]:
+def convert_other(tool: str, inp: Path, project: Path, pkg: str, st: Status, extra: dict | None = None) -> list[dict]:
     base, env = _skill_cli(tool)
+    more = list((extra or {}).get("convert", []))
     if tool == "snaplogic":
-        r = sh(base + ["convert", inp, "--out", project, "--pkg", pkg], st, env=env)
+        r = sh(base + ["convert", inp, "--out", project, "--pkg", pkg, *more], st, env=env)
     elif tool == "runmyjobs":
         cars = [p for p in files_under(inp) if p.suffix.lower() in (".car", ".zip")]
         model = project.parent / "model.yaml"
         r = sh(base + ["extract", cars[0] if len(cars) == 1 else inp, "--out", model], st, env=env)
         if r.returncode != 0:
             raise RuntimeError("the RunMyJobs extractor failed: " + (r.stderr or r.stdout)[-400:])
-        r = sh(base + ["convert", model, "--out-dir", project, "--pkg", pkg, "--output", "components"], st, env=env)
+        if "--output" not in more:
+            more = ["--output", "components", *more]
+        r = sh(base + ["convert", model, "--out-dir", project, "--pkg", pkg, *more], st, env=env)
     else:
-        r = sh(base + ["convert", inp, "--out-dir", project, "--pkg", pkg], st, env=env)
+        r = sh(base + ["convert", inp, "--out-dir", project, "--pkg", pkg, *more], st, env=env)
     if r.returncode != 0 or not (project / "pyproject.toml").exists():
         raise RuntimeError(f"the {LABELS[tool]} converter failed: " + (r.stderr or r.stdout)[-600:])
     rows = _manifest_rows(project)
@@ -353,15 +445,19 @@ def prepare(a) -> int:
         pkg = re.sub(r"[^a-z0-9_]", "_", (a.pkg or "migrated_pipelines").lower()).strip("_") or "migrated_pipelines"
         if pkg[0].isdigit():
             pkg = "p_" + pkg
+        options = collect_options(tool, getattr(a, "option", None))
+        extra = option_args(tool, options)                 # a value that is not allowed stops here, before any command
+        if options:
+            st.log("options: " + ", ".join(f"{k}={v}" for k, v in sorted(options.items())))
         project = work / "project"
         if project.exists():
             shutil.rmtree(project)
         st.set("converting", f"Converting {n} file(s) with the {TOOLS[tool]} skill", tool=tool, tool_label=LABELS[tool], pkg=pkg, progress=10)
         t0 = time.time()
-        rows = convert_airflow(inp, project, pkg, st) if tool == "airflow" else convert_other(tool, inp, project, pkg, st)
+        rows = convert_airflow(inp, project, pkg, st, extra) if tool == "airflow" else convert_other(tool, inp, project, pkg, st, extra)
         counts = {k: sum(1 for r in rows if r["status"] == k) for k in ("converted", "stubbed", "failed")}
         report = {"title": f"{LABELS[tool]} to Dagster", "tool": tool, "pkg": pkg, "skill": TOOLS[tool], "skill_commit": skill_commit(),
-                  "files": n, "seconds_convert": round(time.time() - t0, 1), "counts": counts,
+                  "options": options, "files": n, "seconds_convert": round(time.time() - t0, 1), "counts": counts,
                   "columns": ["pipeline", "status", "reasons"], "rows": rows}
         (work / "report.json").write_text(json.dumps(report, indent=1))
         st.set("installing", f"Converted: {counts['converted']} clean, {counts['stubbed']} with stubs, {counts['failed']} not converted. Installing the project's requirements", progress=35)
@@ -496,6 +592,8 @@ def report_md(rep: dict) -> str:
              f"(https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/{rep.get('skill_commit') or 'main'}/skills/{rep['skill']}).", "",
              f"- Pipelines converted cleanly: **{c['converted']}**", f"- Converted with stubs (marked steps that raise until written by hand): **{c['stubbed']}**",
              f"- Not converted: **{c['failed']}**", ""]
+    if rep.get("options"):
+        lines += ["Options: " + ", ".join(f"`{k}={v}`" for k, v in sorted(rep["options"].items())), ""]
     if "dg_check" in rep:
         lines += [f"`dg check defs`: **{'passed' if rep['dg_check']['passed'] else 'failed'}**", ""]
         if not rep["dg_check"]["passed"]:
@@ -520,6 +618,8 @@ def main() -> int:
     p.add_argument("--work", required=True)
     p.add_argument("--tool", default=os.environ.get("SKILL_FIELD_TOOL") or "auto")
     p.add_argument("--pkg", default=os.environ.get("SKILL_FIELD_PROJECT_NAME") or "")
+    p.add_argument("--option", action="append", default=[], metavar="NAME=VALUE",
+                   help="a converter option (see OPTIONS); overrides SKILL_FIELD_<NAME>")
     c = sub.add_parser("check")
     c.add_argument("--work", required=True)
     a = ap.parse_args()
