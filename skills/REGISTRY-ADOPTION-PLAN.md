@@ -23,7 +23,7 @@ This is a plan, not a change. Nothing below may be emitted until a release carri
 
 The open list is `migrating-airflow-to-dagster/reference/component-wishlist-open.md`. Converter code is under `scripts/` and tests under `scripts/tests/`.
 
-**Status: rows 1 to 5 are adopted on 0.10.227 (pin `>=0.10.227`, tests `scripts/tests/test_dcc_0_10_227.py`); row 6 stays blocked.** On the user sample, 1 component and 34 Python steps became 9 components and 26 Python steps; the other 26 are explained per task in the wishlist. New gap found: the 0.10.227 wheel's `library_snapshot.json` is stale, so `dg check yaml` rejects the new fields (wishlist open row 12).
+**Status: rows 1 to 5 are adopted on 0.10.227, rows 7 to 10 on 0.10.228 (templates main) (pin `>=0.10.227`, tests `scripts/tests/test_dcc_0_10_227.py`); row 6 stays blocked.** On the user sample, 1 component and 34 Python steps became 9 components and 26 Python steps; the other 26 are explained per task in the wishlist. New gap found: the 0.10.227 wheel's `library_snapshot.json` is stale, so `dg check yaml` rejects the new fields (wishlist open row 12).
 
 | # | Construct | Field / component | PR | Workaround to remove | Test to add |
 |---|---|---|---|---|---|
@@ -34,7 +34,14 @@ The open list is `migrating-airflow-to-dagster/reference/component-wishlist-open
 | 5 | Single dbt commands, spark-submit and Hive tasks (open rows 8, 10) | `dbt_command_asset`, `spark_submit_asset`, `hive_query_asset`; `dataproc_resource` `spark_sql` | #150 | The Python steps on `dbt_command_resource` / `spark_submit_resource` | **Done (0.10.227):** `dbt_command_asset`, `spark_submit_asset`, `hive_query_asset` for plain tasks; templated spark / Hive stay steps (no `template_vars`, open row 13), so clickstream `sessionize` is still a step. `dataproc_resource` `spark_sql` not used (Dataproc jobs are row 6). `dbt_nightly`'s dbt tasks run as `dbt_command_asset` against fake dbt. The clickstream sessionize task becomes `spark_submit_asset` |
 | 6 | Dataproc job tasks (open row 9) | `dataproc_job_asset` | #150 | (blocked) | **Blocked: the user is deciding whether to keep `dataproc_job_asset`.** Until then, Dataproc jobs stay steps on `dataproc_resource` |
 
-Rows 1 to 3 come from #140 and #145; rows 4 to 6 from #150 and #151.
+| 7 | Templated spark-submit, Hive and single dbt commands (open row 13) | `template_vars` on `spark_submit_asset` (application, application_args, conf, env, name), `hive_query_asset` (HQL), `dbt_command_asset` (select, exclude, vars, extra_args, env) | #157 | The Python steps for templated spark / Hive / dbt tasks | **Done (templates main):** the three are components with `template_vars: true`; dbt `--vars` JSON text is passed as the mapping. Spark-submit, Hive and dbt run against fakes with a scheduled tick |
+| 8 | `{{ logical_date.strftime("%H") }}` and similar (the clickstream Hive partition) | `{name:FORMAT}` on a date/time token; `{logical_date}` | #157 | The Python step for a strftime template | **Done (templates main):** `logical_date` / `execution_date` / `data_interval_*` with `.strftime("...")` become `{name:FORMAT}` in an unpartitioned DAG; `ds.strftime`, filters and macros still keep the task a step |
+| 9 | Templated email (and dbt, trigger, spark, Hive) in a ds-partitioned DAG (open row 16) | partition fields on `email_send_asset`, `dbt_command_asset`, `trigger_job_asset`, `spark_submit_asset`, `hive_query_asset` | #157 | The partitioned Python step kept for `dbt_nightly.mail` | **Done (templates main):** the components carry the DAG's daily partition; a partitioned email runs through a local SMTP server on one partition |
+| 10 | BTEQ scripts that need one session (open row 15: volatile tables, BT / ET, SET SESSION, DATABASE) | `teradata_resource.session()` | #157 | The script kept attached | **Done (templates main):** every BTEQ program runs on one session (as BTEQ does); one connection for the whole script on a fake driver. `.IMPORT` / `.EXPORT` / TPT stay attached (open row 18) |
+
+Rows 1 to 3 come from #140 and #145; rows 4 to 6 from #150 and #151; rows 7 to 10 from #157 (0.10.228, merged on templates main, **not released yet**: open row 19).
+
+**0.10.228 (rows 7-10):** on the user sample, 9 components and 26 Python steps become 12 components and 23 Python steps (3 schedule components); `dbt_nightly` and `clickstream_hourly` are all components. Tests: `scripts/tests/test_dcc_0_10_228.py`, run against templates main.
 
 ## ADF
 

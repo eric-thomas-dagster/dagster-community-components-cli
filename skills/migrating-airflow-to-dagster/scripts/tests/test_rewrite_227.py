@@ -88,3 +88,9 @@ def test_dgs_virtualenv_warning_does_not_block_the_fallback():
     out = ("The active virtual environment does not match the virtual environment found in the project\n"
            "defs.yaml:12 - x.SqlAssetComponent attributes Additional properties are not allowed ('autocommit' was unexpected)\n")
     assert A.stale_snapshot_fields(out) == {"autocommit"}
+
+
+def test_a_format_token_without_template_vars_is_flagged_too():
+    import accept_rewrite as AR
+    assert AR.TV_TOKEN.search("hql: \"PARTITION (hr='{logical_date:%H}')\"") and AR.TV_TOKEN.search("x {logical_date}")
+    assert not AR.TV_TOKEN.search("awk '{print $1}' ${ds} {{ env.X }}")

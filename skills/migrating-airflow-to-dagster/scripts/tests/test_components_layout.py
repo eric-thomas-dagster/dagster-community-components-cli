@@ -56,7 +56,8 @@ def test_the_default_output_is_a_folder_per_dag_with_components_beside_small_pyt
     for d in dags:
         assert (defs / d / "__init__.py").exists(), d
     for d in ("dbt_nightly", "dataproc_etl", "warehouse_daily", "clickstream_hourly"):     # registry components and, beside them, the Python steps (or only the job and schedule)
-        assert (defs / d / "components" / "defs.yaml").exists() and (defs / d / f"{d}_steps.py").exists(), d
+        assert (defs / d / "components" / "defs.yaml").exists(), d
+    assert (defs / "dataproc_etl" / "dataproc_etl_steps.py").exists() and not (defs / "dbt_nightly" / "dbt_nightly_steps.py").exists()      # 0.10.228: dbt_nightly is all components
     for d in ("crm_sync", "ingest_hubspot", "ingest_stripe", "ingest_zendesk", "landing_zone", "ml_features"):         # no component form at all: the whole DAG, in its folder
         assert (defs / d / f"{d}.py").read_text().count("from ...runtime import *") == 1, d
     assert (proj / "src" / "acme" / "scripts" / "export.sh").exists() and not (proj / "src" / "acme" / "scripts" / "scripts").exists()      # was scripts/scripts/export.sh
@@ -66,7 +67,7 @@ def test_the_default_output_is_a_folder_per_dag_with_components_beside_small_pyt
 def test_the_scaffold_has_the_shape_create_dagster_writes(sample):
     proj, _, _ = sample
     py = (proj / "pyproject.toml").read_text()
-    for needle in ('[tool.dg]\ndirectory_type = "project"', 'root_module = "acme"', '"dagster-community-components>=0.10.227"', '"dagster-dg-cli"', 'requires = ["hatchling"]'):
+    for needle in ('[tool.dg]\ndirectory_type = "project"', 'root_module = "acme"', '"dagster-community-components>=0.10.228"', '"dagster-dg-cli"', 'requires = ["hatchling"]'):
         assert needle in py, needle
     assert "load_from_defs_folder(path_within_project=Path(__file__).parent)" in (proj / "src" / "acme" / "definitions.py").read_text()
     assert (proj / "tests" / "__init__.py").exists() and (proj / "tests" / "test_crm_sync.py").exists()        # the generated tests import defs/<dag>/<dag>.py
@@ -82,27 +83,28 @@ def test_the_scaffold_never_overwrites(tmp_path):
     assert C.scaffold_project(out) == []
 
 
+def proj_of(sample):
+    return sample[0]
+
+
 def test_the_report_says_per_task_what_is_a_component_and_why_the_rest_is_python(sample):
     _, rep, stdout = sample
     dags = rep["dags"]
     assert {d for d, v in dags.items() if v["converted_with_component"]} == {"dbt_nightly", "dataproc_etl", "warehouse_daily", "clickstream_hourly"}     # true only where a component was written
     s = rep["components_summary"]
-    assert (s["tasks_as_components"], s["tasks_as_python"], s["tasks_elided"]) == (9, 26, 4) and sum((s["tasks_as_components"], s["tasks_as_python"], s["tasks_elided"])) == 39   # 0.10.226: 1, 34, 4
-    assert s["schedules_as_components"] == 2 and s["dags_with_components"] == 4
-    assert dags["dbt_nightly"]["component_tasks"] == ["dbt_deps", "dbt_run", "dbt_test", "trigger_reports"] and list(dags["dbt_nightly"]["python_tasks"]) == ["mail"]
-    assert set(dags["dbt_nightly"]["component_types"]) == {"DbtCommandAssetComponent", "TriggerJobAssetComponent", "CronScheduleComponent"}
-    assert "no partition fields" in dags["dbt_nightly"]["python_tasks"]["mail"]          # ds-partitioned DAG: the email step keeps the partition, so its ds is Airflow's
+    assert (s["tasks_as_components"], s["tasks_as_python"], s["tasks_elided"]) == (12, 23, 4) and sum((s["tasks_as_components"], s["tasks_as_python"], s["tasks_elided"])) == 39   # 0.10.226: 1, 34, 4; 0.10.227: 9, 26, 4
+    assert s["schedules_as_components"] == 3 and s["dags_with_components"] == 4
+    assert dags["dbt_nightly"]["component_tasks"] == ["dbt_deps", "dbt_run", "dbt_test", "trigger_reports", "mail"] and dags["dbt_nightly"]["python_tasks"] == {}
+    assert set(dags["dbt_nightly"]["component_types"]) == {"DbtCommandAssetComponent", "TriggerJobAssetComponent", "EmailSendAssetComponent", "CronScheduleComponent"}   # 0.10.228: the email has the daily partition
     assert dags["warehouse_daily"]["component_tasks"] == ["load_daily_orders", "vacuum", "export", "notify"] and dags["warehouse_daily"]["python_tasks"] == {}
     assert set(dags["warehouse_daily"]["component_types"]) == {"SqlAssetComponent", "ShellCommandAssetComponent"}
-    assert dags["clickstream_hourly"]["component_tasks"] == ["publish_counts"]
+    assert dags["clickstream_hourly"]["component_tasks"] == ["add_partition", "sessionize", "publish_counts"] and dags["clickstream_hourly"]["python_tasks"] == {}     # 0.10.228 template_vars on hive / spark
     for d, v in dags.items():
         assert all(isinstance(r, str) and len(r) > 20 for r in v["python_tasks"].values()), d          # every Python task carries its reason
-    cs = dags["clickstream_hourly"]["python_tasks"]
-    assert "logical_date.strftime" in cs["add_partition"] and "hive_query_asset (0.10.227) has no template_vars" in cs["add_partition"]
-    assert "spark_submit_asset (0.10.227) has no template_vars" in cs["sessionize"]
+    assert "{logical_date:%H}" in (rep_yaml := (proj_of(sample) / "src" / "acme" / "defs" / "clickstream_hourly" / "components" / "defs.yaml").read_text()) and "{{ logical_date" not in rep_yaml
     assert "not adopted while the decision to keep it is open" in dags["dataproc_etl"]["python_tasks"]["pyspark_transform"] and "folded into" in dags["dataproc_etl"]["python_tasks"]["create_cluster"]
     assert dags["dbt_nightly"]["ds_partition"]["partition_type"] == "daily" and dags["warehouse_daily"]["ds_partition"] is None
-    assert "9 as components, 26 as Python, 4 elided" in stdout and "dbt_nightly: 4 component(s)" in stdout
+    assert "12 as components, 23 as Python, 4 elided" in stdout and "dbt_nightly: 5 component(s)" in stdout
     wcav = [c["reason"] for c in dags["warehouse_daily"]["caveats"]]
     assert any("template_vars: true" in c and "schedule tick" in c and "NOT Airflow 2's data interval" in c for c in wcav)          # the semantic difference, said per DAG
 
@@ -112,7 +114,7 @@ def test_no_generated_yaml_holds_a_template_dagster_would_render(sample):
     proj, _, _ = sample
     files = list((proj / "src" / "acme" / "defs").rglob("*.yaml"))
     assert len(files) >= 5 and all(not TV.yaml_jinja_leaks(f.read_text()) for f in files)
-    assert sum(f.read_text().count("template_vars: true") for f in files) == 4          # load_daily_orders, export, notify, publish_counts
+    assert sum(f.read_text().count("template_vars: true") for f in files) == 7          # load_daily_orders, export, notify, publish_counts; 0.10.228: add_partition, sessionize, mail
 
 
 def test_python_output_is_still_the_opt_out(tmp_path):
@@ -126,7 +128,7 @@ def test_python_output_is_still_the_opt_out(tmp_path):
     assert sorted(p.stem for p in (tmp_path / "p" / "defs").glob("*.py") if p.stem not in ("__init__", "resources")) == sorted(json.loads((tmp_path / "r.json").read_text())["dags"])
 
 
-def test_dbt_nightly_is_dbt_and_trigger_components_a_partitioned_email_step_and_a_partitioned_schedule_component(sample):
+def test_dbt_nightly_is_dbt_trigger_and_email_components_on_one_daily_partition_with_a_partitioned_schedule_component(sample):
     proj, _, _ = sample
     text = (proj / "src" / "acme" / "defs" / "dbt_nightly" / "components" / "defs.yaml").read_text()
     for needle in ("type: dagster_community_components.TriggerJobAssetComponent", 'definitions_module: "acme.definitions:defs"', 'job_name: "warehouse_daily"', "wait: false",
@@ -134,9 +136,8 @@ def test_dbt_nightly_is_dbt_and_trigger_components_a_partitioned_email_step_and_
                    "type: dagster_community_components.DbtCommandAssetComponent", 'command: "run"', 'select: "tag:nightly"', 'target: "prod"', 'project_dir: "/opt/dbt/acme"',
                    ):
         assert needle in text, needle
-    assert text.count("DbtCommandAssetComponent") == 3 and "EmailSendAssetComponent" not in text
-    steps = (proj / "src" / "acme" / "defs" / "dbt_nightly" / "dbt_nightly_steps.py").read_text()
-    assert steps.count("@dg.asset(partitions_def=dbt_nightly_partitions,") == 1 and "dbt_nightly__mail" in steps      # the job has one partitioned asset: the schedule's partition reaches it
+    assert text.count("DbtCommandAssetComponent") == 3 and text.count("EmailSendAssetComponent") == 1
+    assert text.count('partition_type: "daily"') == 6                                    # 0.10.228: the 3 dbt, trigger and email assets and the schedule share the daily partition
 
 
 def _placeholder_env(proj, rep_path):
@@ -164,10 +165,11 @@ def test_dg_check_defs_and_list_defs_pass(sample, tmp_path):
     import re
     import registry_map as RM
     r = subprocess.run([_dg(), "check", "yaml"], cwd=proj, env=env, capture_output=True, text=True, timeout=900)
-    found = set(re.findall(r"Additional properties are not allowed \('(\w+)' was unexpected\)", r.stdout + r.stderr))
-    assert r.returncode != 0 and found and found <= set().union(*RM.SNAPSHOT_STALE_227.values()), (r.stdout + r.stderr)[-3000:]
-    marks = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.lstrip(" |").startswith("^ ")]
-    assert marks and all("Additional properties are not allowed" in ln for ln in marks), marks                       # no other kind of error
+    if r.returncode != 0:                                                                                              # the 0.10.227 wheel; the release after it passes
+        found = set(re.findall(r"Additional properties are not allowed \('(\w+)' was unexpected\)", r.stdout + r.stderr))
+        assert found and found <= set().union(*RM.SNAPSHOT_STALE_227.values()), (r.stdout + r.stderr)[-3000:]
+        marks = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.lstrip(" |").startswith("^ ")]
+        assert marks and all("Additional properties are not allowed" in ln for ln in marks), marks                   # no other kind of error
     assert any("stale library_snapshot.json" in c["reason"] for c in rep["dags"]["warehouse_daily"]["caveats"])
     r = subprocess.run([_dg(), "list", "defs", "--json"], cwd=proj, env=env, capture_output=True, text=True, timeout=900)
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]

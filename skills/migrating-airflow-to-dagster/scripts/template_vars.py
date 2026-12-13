@@ -19,13 +19,18 @@ import re
 from typing import Any
 
 # Airflow template names the registry substitutes with the same meaning (calendar-day prev/next; the caller narrows the set to what is exact for one DAG).
-ALL_NAMES = frozenset({"ds", "ds_nodash", "ts", "ts_nodash", "data_interval_start", "data_interval_end", "prev_ds", "next_ds", "prev_ds_nodash", "next_ds_nodash"})
+ALL_NAMES = frozenset({"ds", "ds_nodash", "ts", "ts_nodash", "logical_date", "data_interval_start", "data_interval_end", "prev_ds", "next_ds", "prev_ds_nodash", "next_ds_nodash"})
+# 0.10.228 (templates PR #157): a strftime format after a colon on a date/time name, `{logical_date:%H}`, is Airflow's `{{ logical_date.strftime("%H") }}`. Only names that are datetimes in
+# Airflow's context take `.strftime` there (ds and ts are strings).
+STRFTIME_NAMES = frozenset({"logical_date", "data_interval_start", "data_interval_end"})
+ALIASES = {"execution_date": "logical_date"}               # Airflow 2's deprecated name for logical_date (same value, same str())
 # Every name the registry would replace in a `template_vars: true` string: a literal `{name}` already in the Airflow text would be substituted too, so such text is not rewritten.
 REGISTRY_TOKENS = ALL_NAMES | {"run_id", "partition_key", "partition_date", "partition_start", "partition_end"}
 
 _DOUBLE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+_STRF = re.compile(r"""\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\.strftime\(\s*(['"])([^'"{}\n]+)\2\s*\)\s*\}\}""")
 _ANY_JINJA = re.compile(r"\{\{|\{%|\{#")
-_SINGLE = re.compile(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_SINGLE = re.compile(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]*)(?::[^{}\n]+)?\}")
 _ENV = re.compile(r"\{\{\s*env\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}")
 
 
@@ -59,12 +64,20 @@ def rewrite(value: Any, allowed: set[str] | frozenset[str]) -> tuple[Any, set[st
                 raise ValueError(v)
 
             def sub(m: re.Match) -> str:
-                if m.group(1) not in allowed:
+                n = ALIASES.get(m.group(1), m.group(1))
+                if n not in allowed:
                     raise ValueError(m.group(0))
-                used.add(m.group(1))
-                return "{" + m.group(1) + "}"
+                used.add(n)
+                return "{" + n + "}"
 
-            out = _DOUBLE.sub(sub, v)
+            def strf(m: re.Match) -> str:                        # 0.10.228: `{{ logical_date.strftime("%H") }}` -> `{logical_date:%H}`
+                n = ALIASES.get(m.group(1), m.group(1))
+                if n not in STRFTIME_NAMES or n not in allowed:
+                    raise ValueError(m.group(0))
+                used.add(n)
+                return "{" + n + ":" + m.group(3) + "}"
+
+            out = _DOUBLE.sub(sub, _STRF.sub(strf, v))
             if _ANY_JINJA.search(out):
                 raise ValueError(out)
             return out

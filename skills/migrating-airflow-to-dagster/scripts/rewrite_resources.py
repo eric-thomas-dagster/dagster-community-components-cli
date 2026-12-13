@@ -27,10 +27,13 @@ TEMPLATE_VARS_RULE = """**Airflow templates in a component's `defs.yaml` (regist
 left in it becomes `''` silently (the gate `no_airflow_or_jinja` fails it). With `template_vars: true`, `sql_asset`, `shell_command_asset`, `task_chain_asset`, `email_send_asset` and `trigger_job_asset`
 replace single-brace tokens when the step runs: write `{{ ds }}` as `{ds}`, and likewise `{ds_nodash}`, `{ts}`, `{ts_nodash}`, `{data_interval_start}`, `{data_interval_end}`, `{prev_ds}`, `{next_ds}`
 (calendar days around ds), `{run_id}`, `{partition_key}`. A single-brace token WITHOUT `template_vars: true` stays literal text (the gate fails that too). For a value in SQL prefer a bound parameter:
-`sql_asset` with `named_parameters: true` and `:ds`. What the values are: on a time-partitioned asset ds is the partition window's start (Airflow's ds; give the component its `partition_type` fields);
+`sql_asset` with `named_parameters: true` and `:ds`. From 0.10.228 (check: `dagster-component schema <id>` lists `template_vars`): `spark_submit_asset` (application, application_args, conf, env, name),
+`hive_query_asset` (the HQL, before Hive's own `${...}`) and `dbt_command_asset` (select, exclude, vars, extra_args, env) take `template_vars` too; `{logical_date}` (= ts) is a token; any date/time token takes
+a strftime format after a colon, so `{{ logical_date.strftime("%H") }}` (or `execution_date.strftime`) is `{logical_date:%H}`; and `email_send_asset`, `dbt_command_asset`, `trigger_job_asset`, `spark_submit_asset`
+and `hive_query_asset` have the `partition_*` fields. What the values are: on a time-partitioned asset ds is the partition window's start (Airflow's ds; give the component its `partition_type` fields);
 on an unpartitioned asset ds is the schedule tick (`dagster/scheduled_execution_time`), else now, and data_interval_start == data_interval_end: that is NOT Airflow 2's previous data interval, so say
-`not preserved: ds is the tick` in the decision record or partition the asset. An expression (`{{ logical_date.strftime(...) }}`, `{{ macros.ds_add(ds, 1) }}`, a filter, `{% if %}`) has no token:
-compute it in Python (an asset or op, `templating_config.py`), not in YAML. `spark_submit_asset`, `hive_query_asset` and `dbt_command_asset` have no `template_vars`; `email_send_asset`,
+`not preserved: ds is the tick` in the decision record or partition the asset. Another expression (`{{ macros.ds_add(ds, 1) }}`, a filter, `{% if %}`) has no token: compute it in Python (an asset or
+op, `templating_config.py`), not in YAML. With 0.10.227 installed, `spark_submit_asset`, `hive_query_asset` and `dbt_command_asset` have no `template_vars`, there is no `:format`, and `email_send_asset`,
 `dbt_command_asset` and `trigger_job_asset` have no partition fields (a partitioned schedule over only those assets fails: `There is no PartitionsDefinition shared by all the provided assets`).
 `dg check defs` of 0.10.227 reads a stale `library_snapshot.json` and rejects new fields as additional properties (`template_vars` everywhere, `sql_asset`'s `autocommit`,
 `named_parameters` and every `partition_*` field, `soda_check`'s `fail_on_warn`, `cron_schedule`'s `holidays` / `run_config`): run `dg check defs --no-check-yaml` with that version (fixed in
@@ -53,7 +56,7 @@ FAMILIES: dict[str, dict[str, Any]] = {
                  call="`send_email(to: str, subject, body, from_addr='', cc, bcc, html_body, reply_to, attachments=[(name, bytes, mime)], timeout_seconds=30)`",
                  config="`host` (required); `port` 587; `use_tls` true; `username` + `password_env_var` (both or neither)",
                  gap="`to` is ONE string; `from_addr` defaults to the username (empty without a login)",
-                 component="`email_send_asset` (`provider: smtp`, `resource_key`, `to` list, `subject`, `html_body`, `template_vars`; NO partition fields)"),
+                 component="`email_send_asset` (`provider: smtp`, `resource_key`, `to` list, `subject`, `body` (required, non-empty), `html_body`, `template_vars`; `partition_*` from 0.10.228)"),
     "slack": dict(label="Slack", ops=r"^Slack\w*Operator$", hook=r"\bSlack\w*Hook\b", resource="slack_resource",
                   call="`post_message(channel=None, text=None, blocks=None, webhook_url=None, **kw) -> dict`; `get_client()` (token only)",
                   config="`token_env_var` (bot token) or `webhook_url_env_var`; at least one",
@@ -79,7 +82,7 @@ FAMILIES: dict[str, dict[str, Any]] = {
                   call="`submit(application, master, deploy_mode, class_name, name, conf, packages, jars, py_files, application_args, env_vars, timeout_seconds, ...) -> {exit_code, command, ...}`",
                   config="`spark_submit_binary` (default `spark-submit`)",
                   gap="no `keytab`/`principal`/`proxy_user` (use `extra_args`); master comes from the Airflow connection; runs a subprocess on the code location host",
-                  component="`spark_submit_asset` (`application`, `master_env_var`, every spark-submit flag incl. `keytab`/`principal`/`proxy_user`; fails when the master variable is unset; NO `template_vars`)"),
+                  component="`spark_submit_asset` (`application`, `master_env_var`, every spark-submit flag incl. `keytab`/`principal`/`proxy_user` (not `proxy_user` with `keytab`/`principal`); fails when the master variable is unset; `template_vars` and `partition_*` from 0.10.228)"),
     "emr": dict(label="EMR", ops=r"^Emr\w*Operator$", hook=r"\bEmr\w*Hook\b", resource="emr_resource",
                 call="`submit_step_and_wait(cluster_id | cluster_name, step_name, jar, main_class, args, ...)`; `create_cluster_and_wait(name, instances, release_label, applications, ..., extra_job_flow_args)`; `terminate_cluster(cluster_id | cluster_name)`",
                 config="all optional: `region_name`, `profile_name`, `aws_*_env_var`",
@@ -114,7 +117,7 @@ FAMILIES: dict[str, dict[str, Any]] = {
                  call="no method: a component in asset form (`host`, `port` 10000, `database`, `auth`, `hql` statements run one by one over HiveServer2 with `pyhive`)",
                  config="`host` (literal or `{{ env.X }}`), `database`", gap="0.10.227; NO `template_vars`: templated HQL stays Python (render it in an asset)"),
     "teradata": dict(label="Teradata / BTEQ", ops=r"^(Teradata|Bteq)Operator$", hook=r"\bTeradataHook\b", resource="teradata_resource",
-                     call="`execute(sql) -> (error_code, rowcount)` (no raise on a SQL error: BTEQ's `.IF ERRORCODE` / `ACTIVITYCOUNT` branch on it); `get_connection()` (teradatasql, one session)",
+                     call="`execute(sql) -> (error_code, rowcount)` (no raise on a SQL error: BTEQ's `.IF ERRORCODE` / `ACTIVITYCOUNT` branch on it); `get_connection()` (teradatasql, one session); from 0.10.228 `with td.session(autocommit=True, setup=None) as s:` keeps ONE session across `s.execute` / `s.query` (volatile tables, BT / ET, SET SESSION; BTEQ runs a script in one session)",
                      config="`host_env_var`, `user_env_var`, `password_env_var`; needs `teradatasql`",
                      gap="0.10.227; a BTEQ script is control flow (`.IF`, `.GOTO`, `.QUIT n`): run it as a program of `execute` calls in one session, not as one SQL string; bulk utilities (`.IMPORT`, FastLoad) have no counterpart"),
     "dbt_cloud": dict(label="dbt Cloud", ops=r"^DbtCloud\w*Operator$", hook=r"\bDbtCloudHook\b", resource="dbt_cloud_resource` + `dbt_cloud_trigger_job",

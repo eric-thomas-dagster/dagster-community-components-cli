@@ -54,9 +54,9 @@ def _comp(mod_path):
     return importlib.import_module(f"dagster_community_components.assets.{mod_path}.component")
 
 
-def test_the_pin_and_the_verified_release_are_0_10_227():
-    assert RM.VERIFIED_IN == "0.10.227"
-    assert '"dagster-community-components>=0.10.227"' in Path(C.__file__).read_text(encoding="utf-8")
+def test_the_pin_and_the_verified_release_are_0_10_228():
+    assert RM.VERIFIED_IN == "0.10.228"
+    assert '"dagster-community-components>=0.10.228"' in Path(C.__file__).read_text(encoding="utf-8")
 
 
 # ---- row 4: template_vars ---------------------------------------------------------------------------------------------------------------------------------------
@@ -64,7 +64,7 @@ def test_rewrite_turns_each_allowed_name_into_a_single_brace_token_and_refuses_e
     assert TV.rewrite("WHERE d = '{{ ds }}' AND h = '{{ts_nodash}}'", TV.ALL_NAMES) == ("WHERE d = '{ds}' AND h = '{ts_nodash}'", {"ds", "ts_nodash"})
     assert TV.rewrite({"a": ["x {{ ds }}"], "b": 1}, TV.ALL_NAMES) == ({"a": ["x {ds}"], "b": 1}, {"ds"})
     assert TV.rewrite("no template", TV.ALL_NAMES) == ("no template", set())
-    for refused in ('{{ logical_date.strftime("%H") }}', "{{ ds | upper }}", "{% if x %}y{% endif %}", "{# c #} {{ ds }}", "{{ macros.ds_add(ds, 1) }}", "{{ params.x }}",
+    for refused in ('{{ ds.strftime("%H") }}', "{{ ds | upper }}",            # ds is a string in Airflow (0.10.228's `{logical_date:%H}`: test_dcc_0_10_228.py) "{% if x %}y{% endif %}", "{# c #} {{ ds }}", "{{ macros.ds_add(ds, 1) }}", "{{ params.x }}",
                     "{ds} and {{ ds }}",             # a single-brace registry token already in the text would be substituted too
                     "{run_id}"):
         assert TV.rewrite(refused, TV.ALL_NAMES) is None, refused
@@ -119,10 +119,10 @@ def test_a_templated_shell_command_is_a_template_vars_component_and_a_leak_keeps
 
 
 def test_a_template_with_no_token_keeps_the_task_a_python_step_with_the_reason(tmp_path):
-    t = _ds_shell('echo {{ logical_date.strftime("%H") }}')
+    t = _ds_shell('echo {{ macros.ds_add(ds, 1) }}')
     rep = _convert(tmp_path, ir_of(t, op("b", "BashOperator", up=["sh"], tf={"bash_command": "echo plain"}), kind="cron_data_interval"), "pkgtv3")["dags"]["d1"]
     assert rep["component_tasks"] == ["b"] and "sh" in rep["python_tasks"]
-    assert "logical_date.strftime" in rep["python_tasks"]["sh"]
+    assert "macros.ds_add" in rep["python_tasks"]["sh"]
     assert "{{" not in _yaml(tmp_path, "pkgtv3")
 
 
@@ -153,11 +153,11 @@ def test_a_templated_trigger_conf_is_written_as_template_vars_tags(tmp_path):
 
 
 # ---- row 5: dbt_command_asset, spark_submit_asset, hive_query_asset ----------------------------------------------------------------------------------------------
-def test_dbt_shell_commands_are_dbt_command_assets_and_a_templated_one_stays_a_step(tmp_path, monkeypatch):
+def test_dbt_shell_commands_are_dbt_command_assets_and_a_templated_one_too(tmp_path, monkeypatch):
     run = op("dbt_run", "BashOperator", tf={"bash_command": "dbt run --project-dir /opt/dbt/p --select tag:x --target prod"})
     var = op("dbt_var", "BashOperator", up=["dbt_run"], tf={"bash_command": "dbt run --project-dir /opt/dbt/p --vars '{\"day\": \"{{ ds }}\"}'"})
     rep = _convert(tmp_path, ir_of(run, var, kind="cron_data_interval"), "pkgdbt")["dags"]["d1"]
-    assert rep["component_tasks"] == ["dbt_run"] and "dbt_var" in rep["python_tasks"]
+    assert rep["component_tasks"] == ["dbt_run", "dbt_var"]                              # the templated --vars: template_vars from 0.10.228 (test_dcc_0_10_228.py)
     y = _yaml(tmp_path, "pkgdbt")
     assert "DbtCommandAssetComponent" in y and 'command: "run"' in y and 'select: "tag:x"' in y and 'target: "prod"' in y
     mod = _comp("infrastructure.dbt_command_asset")
@@ -169,12 +169,12 @@ def test_dbt_shell_commands_are_dbt_command_assets_and_a_templated_one_stays_a_s
     assert seen == [["dbt", "run", "--project-dir", "/opt/dbt/p", "--target", "prod", "--select", "tag:x"]]
 
 
-def test_a_plain_spark_submit_is_a_spark_submit_asset_and_a_templated_one_stays_a_step(tmp_path, monkeypatch):
+def test_a_plain_spark_submit_is_a_spark_submit_asset_and_a_templated_one_too(tmp_path, monkeypatch):
     plain = op("sp", "SparkSubmitOperator", args={"application": "/jobs/app.py", "conn_id": "spark_main", "application_args": ["--n", "3"], "conf": {"spark.x": "1"}})
     templ = op("st", "SparkSubmitOperator", up=["sp"], args={"application": "/jobs/app.py", "conn_id": "spark_main", "application_args": ["{{ ds }}"]},
                tf={"application_args": ["{{ ds }}"]})
     rep = _convert(tmp_path, ir_of(plain, templ, kind="cron_data_interval"), "pkgsp")["dags"]["d1"]
-    assert rep["component_tasks"] == ["sp"] and "spark_submit_asset (0.10.227) has no template_vars" in rep["python_tasks"]["st"]
+    assert rep["component_tasks"] == ["sp", "st"]                                          # the templated one: template_vars from 0.10.228 (test_dcc_0_10_228.py)
     y = _yaml(tmp_path, "pkgsp")
     assert "SparkSubmitAssetComponent" in y and 'master_env_var: "SPARK_MAIN_MASTER"' in y and 'application: "/jobs/app.py"' in y
     mod = _comp("infrastructure.spark_submit_asset")
@@ -224,7 +224,7 @@ def test_a_plain_hive_query_is_a_hive_query_asset_run_on_a_fake_hiveserver2(tmp_
     templ = op("h2", "HiveOperator", args={"hql": "select '{{ ds }}'", "hive_cli_conn_id": "hive_main"}, tf={"hql": "select '{{ ds }}'"})
     (tmp_path / "b").mkdir()
     r2 = _convert(tmp_path / "b", ir_of(templ, kind="cron_data_interval"), "pkghv2")["dags"]["d1"]
-    assert "hive_query_asset" in json.dumps(r2["python_tasks"]) and "no template_vars" in json.dumps(r2["python_tasks"])
+    assert r2["component_tasks"] == ["h2"] and "template_vars: true" in _yaml(tmp_path / "b", "pkghv2")     # template_vars from 0.10.228
 
 
 # ---- row 3: soda_check fail_on_warn ----------------------------------------------------------------------------------------------------------------------------
@@ -356,7 +356,7 @@ def test_bteq_program_reads_the_control_flow_and_run_program_takes_bteqs_branche
     assert BQ.run_program(lambda sql: next(codes), prog["ops"]) == 4                      # ACTIVITYCOUNT = 0: .QUIT 4
     codes = iter([(5612, 0)])
     assert BQ.run_program(lambda sql: next(codes), prog["ops"]) == 8                      # any other DROP error: .QUIT 8
-    for script, needle in (("CREATE VOLATILE TABLE v (i INT);\n.IF ERRORCODE <> 0 THEN .QUIT 8\n", "one session"), (".LABEL A\nselect 1;\n.GOTO A\n", "backward"),
+    for script, needle in ((".LABEL A\nselect 1;\n.GOTO A\n", "backward"),                 # a volatile table converts from 0.10.228 (one session): test_dcc_0_10_228.py
                            ("select 1;\n.IF ERRORCODE <> 0 THEN .GOTO NOWHERE\n", "NOWHERE"), ("select '{{ ds }}';\n.IF ERRORCODE <> 0 THEN .QUIT 8\n", "jinja")):
         prog, why = BQ.bteq_program(script)
         assert prog is None and needle.lower() in why.lower(), (needle, why)
@@ -370,7 +370,7 @@ def test_a_bteq_script_with_errorcode_branches_runs_on_teradata_resource_with_a_
     assert "S3cretPw" not in blob
     res_yaml = (tmp_path / "pkgtd" / "defs" / "registry_resources" / "defs.yaml").read_text()
     assert "TeradataResourceComponent" in res_yaml and 'password_env_var: "TD_MAIN_PASSWORD"' in res_yaml and 'host: "{{ env.TD_MAIN_HOST }}"' in res_yaml
-    assert _reason(rep, "teradata_resource (0.10.227)")
+    assert _reason(rep, "teradata_resource (0.10.227)") and _reason(rep, "one Teradata session")
     for k, v in (("TD_MAIN_HOST", "td.local"), ("TD_MAIN_USER", "etl"), ("TD_MAIN_PASSWORD", "pw-from-env")):
         monkeypatch.setenv(k, v)
     seen = _fake_teradatasql(monkeypatch, rows=3)

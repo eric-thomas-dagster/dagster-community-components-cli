@@ -204,7 +204,7 @@ def g_literal_scan(texts: dict[str, str]) -> dict[str, Any]:
 AIRFLOW_NAMES = (r"ds|ds_nodash|ts|ts_nodash|ts_nodash_with_tz|logical_date|execution_date|data_interval_start|data_interval_end|prev_ds|next_ds|prev_execution_date|next_execution_date|"
                  r"params|var|conn|macros|dag_run|task_instance|ti|run_id|dag|task|test_mode|prev_data_interval_start_success|prev_data_interval_end_success")
 AIRFLOW_JINJA = re.compile(r"\{\{-?\s*(?:" + AIRFLOW_NAMES + r")\b[^}]*\}\}|\{%-?\s*(?:if|for|set|macro|include|extends)\b")
-TV_TOKEN = re.compile(r"(?<![$\w{])\{(ds|ds_nodash|ts|ts_nodash|data_interval_start|data_interval_end|prev_ds|next_ds|prev_ds_nodash|next_ds_nodash|run_id)\}(?!\})")   # 0.10.227 template_vars tokens
+TV_TOKEN = re.compile(r"(?<![$\w{])\{(ds|ds_nodash|ts|ts_nodash|logical_date|data_interval_start|data_interval_end|prev_ds|next_ds|prev_ds_nodash|next_ds_nodash|run_id)(?::[^{}\n]+)?\}(?!\})")   # template_vars tokens (0.10.228: logical_date, `{name:FORMAT}`)
 TV_ON = re.compile(r"^\s*template_vars:\s*true\s*$", re.M)
 AIRFLOW_IMPORT = re.compile(r"^\s*(?:from|import)\s+airflow(?:[.\s]|$)", re.M)
 

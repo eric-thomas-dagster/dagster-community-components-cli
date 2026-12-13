@@ -235,9 +235,10 @@ def test_components_output_says_why_each_dag_stays_python_and_carries_context_an
     defs = tmp_path / "p" / "defs"
     for f in defs.glob("*/*_steps.py"):
         compile(f.read_text(), f.name, "exec")
-    ch = (defs / "clickstream_hourly" / "clickstream_hourly_steps.py").read_text()
-    assert "airflow_schedule('clickstream_hourly_schedule', clickstream_hourly_job, '0 * * * *', 'UTC', 'data_interval')" in ch
-    assert "render(ctx, 'ALTER TABLE web.clicks" in ch and ch.count("ctx = af_context(context, 'clickstream_hourly'") == 2      # publish_counts is sql_asset (0.10.227)
+    assert not (defs / "clickstream_hourly" / "clickstream_hourly_steps.py").exists()          # 0.10.228: hive / spark template_vars, so the DAG is all components
+    ch = (defs / "clickstream_hourly" / "components" / "defs.yaml").read_text()
+    assert "CronScheduleComponent" in ch and "{logical_date:%H}" in ch
+    assert any("NOT Airflow 2's data interval" in c["reason"] for c in rep["clickstream_hourly"]["caveats"])     # ds / the hour are the tick's, said in the report
     wd = (defs / "warehouse_daily" / "warehouse_daily_steps.py").read_text()
     assert "'airflow/dag_id': 'warehouse_daily'" in wd and "'dagster/max_runtime'" in wd
     dp = (defs / "dataproc_etl" / "dataproc_etl_steps.py").read_text()
