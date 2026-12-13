@@ -2219,7 +2219,7 @@ requires-python = ">=3.10,<3.15"
 version = "0.1.0"
 dependencies = [
     "dagster",
-    "dagster-community-components>=0.10.228",
+    "dagster-community-components>=0.10.229",
 ]
 
 [dependency-groups]
@@ -2697,14 +2697,14 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
             if text is None:
                 return None
         e = P.envname(a.get("conn_id") or "smtp_default")
-        attrs = {"provider": "smtp", "resource_key": plan.resource_key, "to": to, "cc": cc or None, "bcc": bcc or None, "subject": text[0], "body": " ", "html_body": text[1],
+        attrs = {"provider": "smtp", "resource_key": plan.resource_key, "to": to, "cc": cc or None, "bcc": bcc or None, "subject": text[0], "html_body": text[1],
                  "from_addr": a.get("from_email") or "{{ env." + e + "_FROM }}", "attachment_paths": list(a.get("files") or []) or None, "template_vars": True if templated else None,
                  **(dsp["attrs"] if dsp is not None else {})}           # 0.10.228 (templates PR #157): partition fields, so in a ds-partitioned DAG `{ds}` is the partition's day
         return ("EmailSendAssetComponent", attrs, (plan.resource_key, plan.resource_type, plan.attrs, list(plan.conn_env)), list(plan.requirements),
                 [f"registry resource smtp_resource: {c}" for c in plan.caveats] + ["registry component email_send_asset sends through that smtp_resource" + ("" if a.get("from_email") else f"; the sender is `{e}_FROM`, read when the YAML loads")
                                                                                    + "; it was run against a local SMTP stand-in, not your mail server",
-                                                                                   "email_send_asset requires a plain-text `body` (it fails on an empty one), and Airflow's EmailOperator sends html_content only: the converter sets `body: \" \"`, so the "
-                                                                                   "message carries a blank text/plain part beside the HTML, as the registry resource route did (`body=''`)"])
+                                                                                   "Airflow's EmailOperator sends html_content only, so the component has `html_body` and no `body` (0.10.229, templates PR #162); smtp_resource "
+                                                                                   "still adds an empty text/plain part beside the HTML (multipart/alternative), where Airflow sent the HTML part alone"])
     if plan.resource_type == "SparkSubmitResourceComponent" and ty == "SparkSubmitOperator":   # spark_submit_asset (templates PR #150); it has no template_vars
         if a.get("proxy_user") and (a.get("principal") or a.get("keytab")):    # the component refuses this pair when it loads (spark-submit rejects it); the step passes them as Airflow did
             return None
@@ -8854,7 +8854,7 @@ def main(argv: list[str] | None = None) -> int:
                          "and <dag>_steps.py for the tasks that do not (a DAG with no component form at all is defs/<dag>/<dag>.py); the report says per task which it is and why. "
                          "python: generated Python only, one defs/<dag>.py per DAG (also AIRFLOW_MIGRATION_OUTPUT=python)")
     ap.add_argument("--scaffold", action="store_true",
-                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.228, dagster-dg-cli), "
+                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.229, dagster-dg-cli), "
                          "<package>/__init__.py, <package>/definitions.py (load_from_defs_folder) and tests/__init__.py, in the shape `create-dagster project` writes; existing files are never overwritten. "
                          "Use with --out-dir <project>/src/<package>/defs")
     ap.add_argument("--dbt-dir", default="dbt", help="where the dbt projects of converted Cosmos DAGs are expected, relative to the package (default dbt): the converter "

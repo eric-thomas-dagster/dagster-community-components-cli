@@ -23,7 +23,7 @@ This is a plan, not a change. Nothing below may be emitted until a release carri
 
 The open list is `migrating-airflow-to-dagster/reference/component-wishlist-open.md`. Converter code is under `scripts/` and tests under `scripts/tests/`.
 
-**Status: rows 1 to 5 are adopted on 0.10.227, rows 7 to 10 on 0.10.228 (templates main) (pin `>=0.10.227`, tests `scripts/tests/test_dcc_0_10_227.py`); row 6 stays blocked.** On the user sample, 1 component and 34 Python steps became 9 components and 26 Python steps; the other 26 are explained per task in the wishlist. New gap found: the 0.10.227 wheel's `library_snapshot.json` is stale, so `dg check yaml` rejects the new fields (wishlist open row 12).
+**Status: rows 1 to 5 are adopted on 0.10.227, rows 7 to 10 on 0.10.228 (pin now `>=0.10.229`, which also drops the email `body` workaround; tests `scripts/tests/test_dcc_0_10_227.py`, `test_dcc_0_10_228.py`); row 6 stays blocked.** On the user sample, 1 component and 34 Python steps became 9 components and 26 Python steps; the other 26 are explained per task in the wishlist. New gap found: the 0.10.227 wheel's `library_snapshot.json` is stale, so `dg check yaml` rejects the new fields (wishlist open row 12).
 
 | # | Construct | Field / component | PR | Workaround to remove | Test to add |
 |---|---|---|---|---|---|
@@ -39,7 +39,7 @@ The open list is `migrating-airflow-to-dagster/reference/component-wishlist-open
 | 9 | Templated email (and dbt, trigger, spark, Hive) in a ds-partitioned DAG (open row 16) | partition fields on `email_send_asset`, `dbt_command_asset`, `trigger_job_asset`, `spark_submit_asset`, `hive_query_asset` | #157 | The partitioned Python step kept for `dbt_nightly.mail` | **Done (templates main):** the components carry the DAG's daily partition; a partitioned email runs through a local SMTP server on one partition |
 | 10 | BTEQ scripts that need one session (open row 15: volatile tables, BT / ET, SET SESSION, DATABASE) | `teradata_resource.session()` | #157 | The script kept attached | **Done (templates main):** every BTEQ program runs on one session (as BTEQ does); one connection for the whole script on a fake driver. `.IMPORT` / `.EXPORT` / TPT stay attached (open row 18) |
 
-Rows 1 to 3 come from #140 and #145; rows 4 to 6 from #150 and #151; rows 7 to 10 from #157 (0.10.228, merged on templates main, **not released yet**: open row 19).
+Rows 1 to 3 come from #140 and #145; rows 4 to 6 from #150 and #151; rows 7 to 10 from #157 (0.10.228, released). 0.10.229 (#162) lets `email_send_asset` send `html_body` alone.
 
 **0.10.228 (rows 7-10):** on the user sample, 9 components and 26 Python steps become 12 components and 23 Python steps (3 schedule components); `dbt_nightly` and `clickstream_hourly` are all components. Tests: `scripts/tests/test_dcc_0_10_228.py`, run against templates main.
 

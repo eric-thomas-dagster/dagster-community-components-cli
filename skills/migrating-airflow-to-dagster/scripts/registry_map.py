@@ -34,7 +34,7 @@ def rkey(conn: str) -> str:
     k = re.sub(r"\W", "_", str(conn))
     return f"_{k}" if k[:1].isdigit() or not k else k
 
-VERIFIED_IN = "0.10.228"
+VERIFIED_IN = "0.10.229"
 DCC_REQUIREMENT = f"dagster-community-components>={VERIFIED_IN}"
 ANNOUNCED_NOT_VERIFIED: list[str] = []
 
