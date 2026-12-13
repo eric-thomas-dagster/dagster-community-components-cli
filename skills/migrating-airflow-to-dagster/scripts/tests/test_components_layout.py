@@ -1,5 +1,5 @@
 """The default output is a Dagster components project: a folder per DAG under defs/ with components/defs.yaml (registry components) and, beside it, a small <dag>_steps.py for the
-tasks no 0.10.226 component can express; a DAG with no component form at all is defs/<dag>/<dag>.py. `--scaffold` writes the files `create-dagster project` writes. The corpus is
+tasks no 0.10.227 component can express; a DAG with no component form at all is defs/<dag>/<dag>.py. `--scaffold` writes the files `create-dagster project` writes. The corpus is
 examples/general_dags/airflow_src (the eight files, ten DAGs, 39 tasks users sent). Nothing here reaches a database, a cluster, dbt, SMTP or the network: services are stand-ins."""
 import importlib
 import json
@@ -55,10 +55,8 @@ def test_the_default_output_is_a_folder_per_dag_with_components_beside_small_pyt
     assert not [p.name for p in defs.glob("*.py") if p.name not in ("__init__.py", "resources.py", "sources.py")]          # no flat defs/<dag>.py any more
     for d in dags:
         assert (defs / d / "__init__.py").exists(), d
-    for d in ("dbt_nightly", "dataproc_etl"):                                    # registry components (and the Python steps beside them)
+    for d in ("dbt_nightly", "dataproc_etl", "warehouse_daily", "clickstream_hourly"):     # registry components and, beside them, the Python steps (or only the job and schedule)
         assert (defs / d / "components" / "defs.yaml").exists() and (defs / d / f"{d}_steps.py").exists(), d
-    for d in ("warehouse_daily", "clickstream_hourly"):                           # every task is a service call or a templated command: Python steps only, no empty YAML
-        assert not (defs / d / "components").exists() and (defs / d / f"{d}_steps.py").exists(), d
     for d in ("crm_sync", "ingest_hubspot", "ingest_stripe", "ingest_zendesk", "landing_zone", "ml_features"):         # no component form at all: the whole DAG, in its folder
         assert (defs / d / f"{d}.py").read_text().count("from ...runtime import *") == 1, d
     assert (proj / "src" / "acme" / "scripts" / "export.sh").exists() and not (proj / "src" / "acme" / "scripts" / "scripts").exists()      # was scripts/scripts/export.sh
@@ -68,7 +66,7 @@ def test_the_default_output_is_a_folder_per_dag_with_components_beside_small_pyt
 def test_the_scaffold_has_the_shape_create_dagster_writes(sample):
     proj, _, _ = sample
     py = (proj / "pyproject.toml").read_text()
-    for needle in ('[tool.dg]\ndirectory_type = "project"', 'root_module = "acme"', '"dagster-community-components>=0.10.226"', '"dagster-dg-cli"', 'requires = ["hatchling"]'):
+    for needle in ('[tool.dg]\ndirectory_type = "project"', 'root_module = "acme"', '"dagster-community-components>=0.10.227"', '"dagster-dg-cli"', 'requires = ["hatchling"]'):
         assert needle in py, needle
     assert "load_from_defs_folder(path_within_project=Path(__file__).parent)" in (proj / "src" / "acme" / "definitions.py").read_text()
     assert (proj / "tests" / "__init__.py").exists() and (proj / "tests" / "test_crm_sync.py").exists()        # the generated tests import defs/<dag>/<dag>.py
@@ -87,21 +85,34 @@ def test_the_scaffold_never_overwrites(tmp_path):
 def test_the_report_says_per_task_what_is_a_component_and_why_the_rest_is_python(sample):
     _, rep, stdout = sample
     dags = rep["dags"]
-    assert {d for d, v in dags.items() if v["converted_with_component"]} == {"dbt_nightly", "dataproc_etl"}     # true only where a component was written
+    assert {d for d, v in dags.items() if v["converted_with_component"]} == {"dbt_nightly", "dataproc_etl", "warehouse_daily", "clickstream_hourly"}     # true only where a component was written
     s = rep["components_summary"]
-    assert (s["tasks_as_components"], s["tasks_as_python"], s["tasks_elided"]) == (1, 34, 4) and sum((s["tasks_as_components"], s["tasks_as_python"], s["tasks_elided"])) == 39
-    assert s["schedules_as_components"] == 2 and s["dags_with_components"] == 2
-    assert dags["dbt_nightly"]["component_tasks"] == ["trigger_reports"]
-    assert set(dags["dbt_nightly"]["component_types"]) == {"TriggerJobAssetComponent", "CronScheduleComponent"}
+    assert (s["tasks_as_components"], s["tasks_as_python"], s["tasks_elided"]) == (9, 26, 4) and sum((s["tasks_as_components"], s["tasks_as_python"], s["tasks_elided"])) == 39   # 0.10.226: 1, 34, 4
+    assert s["schedules_as_components"] == 2 and s["dags_with_components"] == 4
+    assert dags["dbt_nightly"]["component_tasks"] == ["dbt_deps", "dbt_run", "dbt_test", "trigger_reports"] and list(dags["dbt_nightly"]["python_tasks"]) == ["mail"]
+    assert set(dags["dbt_nightly"]["component_types"]) == {"DbtCommandAssetComponent", "TriggerJobAssetComponent", "CronScheduleComponent"}
+    assert "no partition fields" in dags["dbt_nightly"]["python_tasks"]["mail"]          # ds-partitioned DAG: the email step keeps the partition, so its ds is Airflow's
+    assert dags["warehouse_daily"]["component_tasks"] == ["load_daily_orders", "vacuum", "export", "notify"] and dags["warehouse_daily"]["python_tasks"] == {}
+    assert set(dags["warehouse_daily"]["component_types"]) == {"SqlAssetComponent", "ShellCommandAssetComponent"}
+    assert dags["clickstream_hourly"]["component_tasks"] == ["publish_counts"]
     for d, v in dags.items():
         assert all(isinstance(r, str) and len(r) > 20 for r in v["python_tasks"].values()), d          # every Python task carries its reason
-    wd = dags["warehouse_daily"]["python_tasks"]
-    assert "no partition-key or run-context substitution" in wd["load_daily_orders"] and "autocommit" in wd["vacuum"]
-    assert "TriggerDagRunOperator" in wd["notify"] and "ds_nodash" in wd["export"]
-    assert "no asset component for one dbt command" in dags["dbt_nightly"]["python_tasks"]["dbt_run"]
-    assert "Dataproc" in dags["dataproc_etl"]["python_tasks"]["pyspark_transform"] and "folded into" in dags["dataproc_etl"]["python_tasks"]["create_cluster"]
+    cs = dags["clickstream_hourly"]["python_tasks"]
+    assert "logical_date.strftime" in cs["add_partition"] and "hive_query_asset (0.10.227) has no template_vars" in cs["add_partition"]
+    assert "spark_submit_asset (0.10.227) has no template_vars" in cs["sessionize"]
+    assert "not adopted while the decision to keep it is open" in dags["dataproc_etl"]["python_tasks"]["pyspark_transform"] and "folded into" in dags["dataproc_etl"]["python_tasks"]["create_cluster"]
     assert dags["dbt_nightly"]["ds_partition"]["partition_type"] == "daily" and dags["warehouse_daily"]["ds_partition"] is None
-    assert "1 as components, 34 as Python, 4 elided" in stdout and "dbt_nightly: 1 component(s) + schedule component" in stdout
+    assert "9 as components, 26 as Python, 4 elided" in stdout and "dbt_nightly: 4 component(s)" in stdout
+    wcav = [c["reason"] for c in dags["warehouse_daily"]["caveats"]]
+    assert any("template_vars: true" in c and "schedule tick" in c and "NOT Airflow 2's data interval" in c for c in wcav)          # the semantic difference, said per DAG
+
+
+def test_no_generated_yaml_holds_a_template_dagster_would_render(sample):
+    import template_vars as TV
+    proj, _, _ = sample
+    files = list((proj / "src" / "acme" / "defs").rglob("*.yaml"))
+    assert len(files) >= 5 and all(not TV.yaml_jinja_leaks(f.read_text()) for f in files)
+    assert sum(f.read_text().count("template_vars: true") for f in files) == 4          # load_daily_orders, export, notify, publish_counts
 
 
 def test_python_output_is_still_the_opt_out(tmp_path):
@@ -115,15 +126,17 @@ def test_python_output_is_still_the_opt_out(tmp_path):
     assert sorted(p.stem for p in (tmp_path / "p" / "defs").glob("*.py") if p.stem not in ("__init__", "resources")) == sorted(json.loads((tmp_path / "r.json").read_text())["dags"])
 
 
-def test_dbt_nightly_is_a_trigger_component_and_a_partitioned_schedule_component(sample):
+def test_dbt_nightly_is_dbt_and_trigger_components_a_partitioned_email_step_and_a_partitioned_schedule_component(sample):
     proj, _, _ = sample
     text = (proj / "src" / "acme" / "defs" / "dbt_nightly" / "components" / "defs.yaml").read_text()
     for needle in ("type: dagster_community_components.TriggerJobAssetComponent", 'definitions_module: "acme.definitions:defs"', 'job_name: "warehouse_daily"', "wait: false",
-                   "type: dagster_community_components.CronScheduleComponent", 'cron_expression: "0 2 * * *"', 'partition_type: "daily"', "partition_end_offset: 0"):
+                   "type: dagster_community_components.CronScheduleComponent", 'cron_expression: "0 2 * * *"', 'partition_type: "daily"', "partition_end_offset: 0",
+                   "type: dagster_community_components.DbtCommandAssetComponent", 'command: "run"', 'select: "tag:nightly"', 'target: "prod"', 'project_dir: "/opt/dbt/acme"',
+                   ):
         assert needle in text, needle
+    assert text.count("DbtCommandAssetComponent") == 3 and "EmailSendAssetComponent" not in text
     steps = (proj / "src" / "acme" / "defs" / "dbt_nightly" / "dbt_nightly_steps.py").read_text()
-    assert "# Why each task is Python here" in steps and steps.count("@dg.asset(partitions_def=dbt_nightly_partitions,") == 4
-    assert "dbt_nightly_job" not in steps                                            # the job and schedule are the component's
+    assert steps.count("@dg.asset(partitions_def=dbt_nightly_partitions,") == 1 and "dbt_nightly__mail" in steps      # the job has one partitioned asset: the schedule's partition reaches it
 
 
 def _placeholder_env(proj, rep_path):
@@ -144,9 +157,18 @@ def test_dg_check_defs_and_list_defs_pass(sample, tmp_path):
     for lib in ("dagster_aws", "dagster_gcp", "dagster_k8s"):
         pytest.importorskip(lib)
     (tmp_path / "r.json").write_text(json.dumps(rep))
-    env = _placeholder_env(proj, tmp_path / "r.json")
-    r = subprocess.run([_dg(), "check", "defs"], cwd=proj, env=env, capture_output=True, text=True, timeout=900)
+    env = {**_placeholder_env(proj, tmp_path / "r.json"), "VIRTUAL_ENV": sys.prefix}          # this interpreter's registry release, not whatever dg resolves for the project
+    r = subprocess.run([_dg(), "check", "defs", "--use-active-venv", "--no-check-yaml"], cwd=proj, env=env, capture_output=True, text=True, timeout=900)
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
+    # gap (0.10.227): dg's YAML schema step reads the wheel's stale library_snapshot.json, which lacks the fields 0.10.227 added; every error it reports is one of those (the report says so)
+    import re
+    import registry_map as RM
+    r = subprocess.run([_dg(), "check", "yaml"], cwd=proj, env=env, capture_output=True, text=True, timeout=900)
+    found = set(re.findall(r"Additional properties are not allowed \('(\w+)' was unexpected\)", r.stdout + r.stderr))
+    assert r.returncode != 0 and found and found <= set().union(*RM.SNAPSHOT_STALE_227.values()), (r.stdout + r.stderr)[-3000:]
+    marks = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.lstrip(" |").startswith("^ ")]
+    assert marks and all("Additional properties are not allowed" in ln for ln in marks), marks                       # no other kind of error
+    assert any("stale library_snapshot.json" in c["reason"] for c in rep["dags"]["warehouse_daily"]["caveats"])
     r = subprocess.run([_dg(), "list", "defs", "--json"], cwd=proj, env=env, capture_output=True, text=True, timeout=900)
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
     d = json.loads(r.stdout[r.stdout.find("{"):])
@@ -155,81 +177,147 @@ def test_dg_check_defs_and_list_defs_pass(sample, tmp_path):
     assert "dbt_nightly__trigger_reports" in {a["asset_key"] for a in d["assets"]}
 
 
-class _RecordingSql:
-    """The registry SQL resource's `.execute`, run on SQLite with the Postgres schemas `mart` and `raw` attached; statements SQLite has no form for (VACUUM ANALYZE) are recorded only."""
-    def __init__(self, db_dir):
-        self.db_dir, self.seen = db_dir, []
-
-    def execute(self, sql, parameters=None):
-        self.seen.append(sql)
-        if sql.lstrip().upper().startswith("VACUUM"):
-            return None
-        con = sqlite3.connect(self.db_dir / "main.db")
-        for schema in ("mart", "raw"):
-            con.execute(f"ATTACH DATABASE '{(self.db_dir / (schema + '.db')).as_posix()}' AS {schema}")
-        con.execute(sql)
-        con.commit()
-        con.close()
+NO_RETRIES = {"execution": {"config": {"retries": {"disabled": {}}}}}          # a failure fails the test now, not after the components' 300 s retry delay
 
 
-def test_warehouse_daily_materializes_with_airflows_ds_against_sqlite(sample, tmp_path, monkeypatch):
-    dg = pytest.importorskip("dagster")
-    for schema, ddl in (("raw", "create table orders(order_date text, amount real);insert into orders values ('2024-01-04', 10), ('2024-01-04', 5), ('2024-01-05', 99);"),
+class _FakePopen:
+    """subprocess.Popen as the registry shell and dbt components call it: the command is recorded, not run, and exits 0."""
+    seen = []
+
+    def __init__(self, args, **kw):
+        _FakePopen.seen.append(args if isinstance(args, str) else list(args))
+        self.stdout, self.returncode, self.pid = [], 0, 1
+        self.stderr = None
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def _sqlite_warehouse(tmp_path, monkeypatch):
+    """WAREHOUSE_URL is a SQLite file with the Postgres schemas `raw` and `mart` attached. sql_asset opens `create_engine(url).raw_connection()`, so the stand-in is a DBAPI connection
+    given to that one engine (Dagster's own SQLite storage is untouched): each statement is recorded, and VACUUM ANALYZE (no SQLite form) is recorded and skipped."""
+    import sqlalchemy as sa
+    for schema, ddl in (("raw", "create table orders(order_date text, amount real);insert into orders values ('2024-01-04', 10), ('2024-01-04', 5), ('2024-01-05', 99), ('2024-01-05', 1);"),
                         ("mart", "create table daily_orders(order_date text, n integer, revenue real);")):
         sqlite3.connect(tmp_path / f"{schema}.db").executescript(ddl)
-    mod = importlib.import_module("acme.defs.warehouse_daily.warehouse_daily_steps")
-    shell = []
-    monkeypatch.setattr(mod, "run_shell", lambda context, command, **kw: shell.append(command))       # the export script and the curl call are recorded, not run
-    sql = _RecordingSql(tmp_path)
-    assets = [v for v in vars(mod).values() if isinstance(v, dg.AssetsDefinition)]
-    assert len(assets) == 4
-    tags = {"airflow/logical_date": "2024-01-04T06:00:00+00:00", "airflow/data_interval_end": "2024-01-05T06:00:00+00:00"}        # what airflow_schedule tags the 2024-01-05 06:00 tick with
-    res = dg.materialize(assets, resources={"warehouse__sql": sql}, tags=tags, instance=dg.DagsterInstance.ephemeral())
-    assert res.success
-    assert "WHERE order_date = '2024-01-04'" in sql.seen[0] and sql.seen[1] == "VACUUM ANALYZE mart.daily_orders;"
-    assert sqlite3.connect(tmp_path / "mart.db").execute("select * from daily_orders").fetchall() == [("2024-01-04", 2, 15.0)]
-    assert shell == ["scripts/export.sh 20240104", 'curl -s -X POST "$SLACK_URL" -d "{"text": "done 2024-01-04"}"']
+    seen = []
+    url = f"sqlite:///{(tmp_path / 'main.db').as_posix()}"
+
+    class Cur:
+        def __init__(self, cur):
+            object.__setattr__(self, "_c", cur)
+
+        def execute(self, sql, *params):
+            seen.append(sql)
+            return self if sql.lstrip().upper().startswith("VACUUM") else self._c.execute(sql, *params)
+
+        def __getattr__(self, n):
+            return getattr(self._c, n)
+
+    class Con:
+        def __init__(self):
+            con = sqlite3.connect(tmp_path / "main.db", check_same_thread=False)
+            for schema in ("mart", "raw"):
+                con.execute(f"ATTACH DATABASE '{(tmp_path / (schema + '.db')).as_posix()}' AS {schema}")
+            object.__setattr__(self, "_c", con)
+
+        def cursor(self, *a):
+            return Cur(self._c.cursor(*a))
+
+        def __getattr__(self, n):
+            return getattr(self._c, n)
+
+        def __setattr__(self, n, v):
+            setattr(self._c, n, v)
+
+    real = sa.create_engine
+    monkeypatch.setattr(sa, "create_engine", lambda u, *a, **k: real("sqlite://", creator=Con) if str(u) == url else real(u, *a, **k))
+    monkeypatch.setenv("WAREHOUSE_URL", url)
+    return seen
+
+
+def _code_location(proj, rep, tmp_path, monkeypatch):
+    (tmp_path / "r.json").write_text(json.dumps(rep))
+    import safe_validate as SV
+    for k in SV.validation_env(proj, tmp_path / "r.json")[2]:
+        if k not in os.environ:
+            monkeypatch.setenv(k, SV.placeholder(k))
+    for lib in ("dagster_aws", "dagster_gcp", "dagster_k8s"):
+        pytest.importorskip(lib)
+    return importlib.import_module("acme.definitions").defs()
+
+
+def test_warehouse_daily_is_sql_and_shell_components_that_run_with_the_ticks_ds_against_sqlite(sample, tmp_path, monkeypatch):
+    """0.10.227 template_vars: `{{ ds }}` is written `{ds}` and the component renders it at run time. Unpartitioned, ds is the day of the schedule tick (the dagster/scheduled_execution_time tag),
+    which is Airflow 3's logical date for a cron schedule and the day AFTER Airflow 2's ds; the report says so."""
+    dg = pytest.importorskip("dagster")
+    import subprocess as sp
+    proj, rep, _ = sample
+    text = (proj / "src" / "acme" / "defs" / "warehouse_daily" / "components" / "defs.yaml").read_text()
+    assert "WHERE order_date = '{ds}'" in text and 'command: "scripts/export.sh {ds_nodash}"' in text and "autocommit: true" in text and text.count("template_vars: true") == 3
+    seen = _sqlite_warehouse(tmp_path, monkeypatch)
+    defs = _code_location(proj, rep, tmp_path, monkeypatch)
+    _FakePopen.seen = []
+    monkeypatch.setattr(sp, "Popen", _FakePopen)
+    res = defs.resolve_job_def("warehouse_daily").execute_in_process(tags={"dagster/scheduled_execution_time": "2024-01-05T06:00:00+00:00"}, instance=dg.DagsterInstance.ephemeral(),
+                                                                       run_config=NO_RETRIES, raise_on_error=False)
+    assert res.success, [str(e.event_specific_data.error)[:500] for e in res.get_step_failure_events()]
+    assert any("WHERE order_date = '2024-01-05'" in q for q in seen) and any(q.startswith("VACUUM ANALYZE mart.daily_orders") for q in seen)
+    assert sqlite3.connect(tmp_path / "mart.db").execute("select * from daily_orders").fetchall() == [("2024-01-05", 2, 100.0)]
+    cmds = [c if isinstance(c, str) else c[-1] for c in _FakePopen.seen]
+    assert cmds == ["scripts/export.sh 20240105", 'curl -s -X POST "$SLACK_URL" -d "{"text": "done 2024-01-05"}"']
 
 
 def test_dbt_nightly_materializes_a_partition_and_its_schedule_targets_airflows_ds(sample, monkeypatch, tmp_path):
     dg = pytest.importorskip("dagster")
     proj, rep, _ = sample
-    mod = importlib.import_module("acme.defs.dbt_nightly.dbt_nightly_steps")
+    import smtplib
+    sent = []
 
-    class Dbt:
-        def __init__(self):
-            self.calls = []
+    class SMTP:
+        def __init__(self, host=None, port=None, *a, **k):
+            pass
 
-        def run(self, **kw):
-            self.calls.append(kw)
-            return {"returncode": 0}
+        def __enter__(self):
+            return self
 
-    class Smtp:
-        def __init__(self):
-            self.sent = []
+        def __exit__(self, *a):
+            return False
 
-        def send_email(self, **kw):
-            self.sent.append(kw)
+        def starttls(self, *a, **k):
+            pass
 
-    dbt, smtp = Dbt(), Smtp()
-    assets = [v for v in vars(mod).values() if isinstance(v, dg.AssetsDefinition)]
-    res = dg.materialize(assets, partition_key="2024-01-04", resources={"acme_1bfe21__dbt": dbt, "smtp_default__smtp": smtp}, instance=dg.DagsterInstance.ephemeral())
-    assert res.success
-    assert [c["command"] for c in dbt.calls] == ["deps", "run", "test"] and dbt.calls[1] == {"command": "run", "select": "tag:nightly", "target": "prod"}
-    assert smtp.sent[0]["subject"] == "dbt nightly 2024-01-04"                         # `{{ ds }}` is the partition key
-    # the schedule component (whole code location, placeholders for every variable it reads): the 2024-01-05 02:00 tick runs partition 2024-01-04, Airflow 2's ds for that tick
-    (tmp_path / "r.json").write_text(json.dumps(rep))
-    import safe_validate as SV
-    for k in SV.validation_env(proj, tmp_path / "r.json")[2]:
-        monkeypatch.setenv(k, SV.placeholder(k))
-    for lib in ("dagster_aws", "dagster_gcp", "dagster_k8s"):
-        pytest.importorskip(lib)
-    defs = importlib.import_module("acme.definitions").defs()
+        def ehlo(self, *a, **k):
+            pass
+
+        def login(self, *a, **k):
+            pass
+
+        def send_message(self, msg, *a, **k):
+            sent.append(msg)
+
+        def sendmail(self, frm, to, msg, *a, **k):
+            sent.append(msg)
+
+        def quit(self):
+            pass
+    monkeypatch.setattr(smtplib, "SMTP", SMTP)
+    defs = _code_location(proj, rep, tmp_path, monkeypatch)
+    dbt_mod = importlib.import_module("dagster_community_components.assets.infrastructure.dbt_command_asset.component")
+    calls = []
+    monkeypatch.setattr(dbt_mod, "_run_subprocess", lambda cmd, cwd, env, timeout, log: calls.append((cmd, cwd)) or {"exit_code": 0, "lines": [], "timed_out": False})
+    keys = [dg.AssetKey(k) for k in ("dbt_nightly__dbt_deps", "dbt_nightly__dbt_run", "dbt_nightly__dbt_test", "dbt_nightly__mail")]      # trigger_reports would start warehouse_daily
+    res = defs.resolve_job_def("dbt_nightly").execute_in_process(partition_key="2024-01-04", asset_selection=keys, instance=dg.DagsterInstance.ephemeral(), run_config=NO_RETRIES,
+                                                                 raise_on_error=False)
+    assert res.success, [str(e.event_specific_data.error)[:500] for e in res.get_step_failure_events()]
+    assert [c[0][1:] for c in calls] == [["deps", "--project-dir", "/opt/dbt/acme"], ["run", "--project-dir", "/opt/dbt/acme", "--target", "prod", "--select", "tag:nightly"],
+                                         ["test", "--project-dir", "/opt/dbt/acme", "--select", "tag:nightly"]]
+    assert len(sent) == 1 and "dbt nightly 2024-01-04" in str(sent[0])                  # `{{ ds }}` is the partition's day
     import datetime as dt
     sched = defs.resolve_schedule_def("dbt_nightly_schedule")
     with dg.build_schedule_context(scheduled_execution_time=dt.datetime(2024, 1, 5, 2, 0, tzinfo=dt.timezone.utc)) as ctx:
         reqs = sched.evaluate_tick(ctx).run_requests
-    assert [r.partition_key for r in reqs] == ["2024-01-04"]
+    assert [r.partition_key for r in reqs] == ["2024-01-04"]                              # the 2024-01-05 02:00 tick runs Airflow 2's ds
 
 
 def test_ds_partition_plan_rules():

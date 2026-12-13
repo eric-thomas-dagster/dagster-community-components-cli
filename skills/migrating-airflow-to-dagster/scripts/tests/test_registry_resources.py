@@ -27,13 +27,22 @@ def _reg207_pkg():
     return next((c for c in cands if c.exists()), None)
 
 
+def _link(dst, src):
+    """A symlink to the registry package, or a copy where symlinks need a privilege (Windows without developer mode)."""
+    try:
+        dst.symlink_to(src, target_is_directory=True)
+    except OSError:
+        import shutil
+        shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+
+
 @pytest.fixture
 def reg207(tmp_path_factory):
     src = _reg207_pkg()
     if src is None:
         pytest.skip("registry 0.10.207 is not installed (set EVAL_REGISTRY_207 to its dagster_community_components folder)")
     d = tmp_path_factory.mktemp("reg207")
-    (d / "dagster_community_components").symlink_to(src)
+    _link(d / "dagster_community_components", src)
     saved = {k: v for k, v in sys.modules.items() if k.split(".")[0] == "dagster_community_components"}
     for k in saved:
         del sys.modules[k]
@@ -110,7 +119,7 @@ def test_http_operator_is_http_resource_plus_a_plain_call_run_against_a_server(t
            tf={"endpoint": "v1/items", "data": {"a": "1"}, "headers": {"X-T": "y"}, "http_conn_id": "partner_api"})
     rep = _convert(tmp_path, ir_of(t), "pkg_rr_http")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == ["HTTPResourceComponent"] and rep["registry_resources"] == ["partner_api"]
-    assert "dagster-community-components>=0.10.222" in rep["requirements"] and "requests" in rep["requirements"]
+    assert "dagster-community-components>=0.10.227" in rep["requirements"] and "requests" in rep["requirements"]
     yml = (tmp_path / "pkg_rr_http" / "defs" / "registry_resources" / "defs.yaml").read_text()
     assert "HTTPResourceComponent" in yml and "{{ env.PARTNER_API_BASE_URL }}" in yml and 'auth_header_env_var: "PARTNER_API_AUTH_HEADER"' in yml
     assert any("auth_header_env_var" in c["reason"] for c in rep["caveats"])                     # the credential variable is named, never its value

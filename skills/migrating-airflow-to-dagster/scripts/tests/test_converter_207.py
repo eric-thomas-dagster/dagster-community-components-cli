@@ -31,7 +31,7 @@ from test_convert_ir import dag  # noqa: E402
 from test_converter_dbt_shell import bash, dbt_env  # noqa: E402,F401
 from test_converter_stage2a_v8 import SCRATCH, af_python  # noqa: E402
 from test_provider_ops import ir_of  # noqa: E402
-from test_registry_resources import _convert, _reg207_pkg, reg207  # noqa: E402,F401
+from test_registry_resources import _convert, _link, _reg207_pkg, reg207  # noqa: E402,F401
 
 SODA_PY = Path(os.environ.get("EVAL_DAGSTER_SODA_PYTHON") or SCRATCH / "venvs" / "dg2soda" / "bin" / "python")
 
@@ -39,7 +39,7 @@ SODA_PY = Path(os.environ.get("EVAL_DAGSTER_SODA_PYTHON") or SCRATCH / "venvs" /
 # ---- 1. the release ---------------------------------------------------------------------------------------------------------------------------------
 
 def test_the_verified_release_is_0_10_209_everywhere_the_converter_states_it():
-    assert RM.VERIFIED_IN == "0.10.222" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.222"
+    assert RM.VERIFIED_IN == "0.10.227" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.227"
     assert not [r for r in RM.OPERATOR_MAP if "0.10.206" in r.get("run", "")]
     soda_rows = [r for r in RM.OPERATOR_MAP if r["uses"] == "soda_check"]
     assert len(soda_rows) == 1 and soda_rows[0]["run"].startswith("RUN 0.10.217")
@@ -318,7 +318,7 @@ def test_components_route_writes_the_component_a_gate_asset_the_requirements_the
     assert 'deps: ["d1__scan"]' in yml                                                                    # the task after the scan depends on the gate asset
     steps = (defs / "d1" / "d1_steps.py").read_text()
     assert "key=dg.AssetKey('d1__scan')" in steps and "deps=[dg.AssetKey('d1__pre')]" in steps and "kinds={'soda'}" in steps and "run_shell" not in steps
-    assert {"dagster-community-components>=0.10.222", "soda-core", "soda-core-duckdb"} <= set(rep["requirements"])
+    assert {"dagster-community-components>=0.10.227", "soda-core", "soda-core-duckdb"} <= set(rep["requirements"])
     notes = [n for n in rep["notes"] if n.startswith("scan:")]
     assert len(notes) == 1 and "through the registry component `soda_check`" in notes[0] and "kept as written" not in notes[0] and "d1__scan" in notes[0]
     assert any("soda_check" in c["reason"] and "gate asset" in c["reason"] and c["task"] == "scan" for c in rep["caveats"])
@@ -329,7 +329,7 @@ def test_components_route_writes_the_component_with_the_error_override_for_a_sca
     put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0:\n      warn: when < 5\n")
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_warn")
     yml = (defs / "d1" / "components" / "defs.yaml").read_text()
-    assert "SodaCheckComponent" in yml and 'severity_override: "ERROR"' in yml and "ShellCommandAssetComponent" not in yml
+    assert "SodaCheckComponent" in yml and "fail_on_warn: true" in yml and "severity_override" not in yml and "ShellCommandAssetComponent" not in yml
 
 
 def test_components_route_writes_the_component_for_a_filter_block_since_0_10_210_and_writes_it_for_one_without_its_filter_and_for_warn_beside_scoped_or_wildcard_since_0_10_216(tmp_path):
@@ -345,7 +345,7 @@ def test_components_route_writes_the_component_for_a_filter_block_since_0_10_210
     put(tmp_path, "c.yml", "filter orders [x]:\n  where: a = 1\nchecks for orders [x]:\n  - row_count:\n      warn: when < 5\nfor each dataset T:\n  datasets:\n    - include c%\n  checks:\n    - row_count > 1\n")
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_scopedwildwarn")      # warn in a scoped block beside a wildcard block: component with the ERROR override (0.10.216)
     yml = (defs / "d1" / "components" / "defs.yaml").read_text()
-    assert "SodaCheckComponent" in yml and 'severity_override: "ERROR"' in yml and "ShellCommandAssetComponent" not in yml
+    assert "SodaCheckComponent" in yml and "fail_on_warn: true" in yml and "severity_override" not in yml and "ShellCommandAssetComponent" not in yml
 
 
 def test_components_route_keeps_the_shell_component_when_the_checks_file_cannot_be_found(tmp_path):
@@ -426,7 +426,7 @@ def soda_env(tmp_path_factory):
         pytest.skip("the soda interpreter lacks soda-core / duckdb / dagster: " + probe.stderr[-200:])
     root = tmp_path_factory.mktemp("sodaenv")
     (root / "reg" / "dagster_community_components").parent.mkdir()
-    (root / "reg" / "dagster_community_components").symlink_to(src)
+    _link(root / "reg" / "dagster_community_components", src)
     wh = root / "soda"
     wh.mkdir()
     (wh / "configuration.yml").write_text("data_source wh:\n  type: duckdb\n  path: wh.duckdb\n")
@@ -569,7 +569,9 @@ def test_warn_and_schema_checks_report_their_real_outcome_and_a_warning_fails_on
     out = hand(soda_env, tmp_path, "checks_warn.yml")
     assert out["checks"] == {"orders__row_count": [True, "pass"], "orders__schema": [False, "warn"]} and out["success"] is True       # WARN severity: the run does not fail
     out = hand(soda_env, tmp_path, "checks_warn.yml", severity_override="ERROR")
-    assert out["success"] is False                                                                          # what the converter writes for a file with `warn:`: the run fails as exit code 1 failed the task
+    assert out["success"] is False
+    out = hand(soda_env, tmp_path, "checks_warn.yml", fail_on_warn=True)                                     # what the converter writes since 0.10.227: a WARN outcome fails the run as exit code 1 failed the task
+    assert out["success"] is False and out["checks"]["orders__row_count"] == [True, "pass"]
 
 
 def test_a_passing_fail_threshold_passes_and_a_real_one_fails(tmp_path, soda_env):
@@ -631,9 +633,11 @@ def test_a_warn_inside_a_filter_scoped_or_wildcard_block_fails_the_run_with_the_
     assert out["success"] is True and out["catch_all"] == [[False, "WARN"]]
     out = hand(soda_env, tmp_path, "checks_filterwarn.yml", severity_override="ERROR")
     assert out["success"] is False and out["catch_all"] == [[False, "ERROR"]]
+    assert hand(soda_env, tmp_path, "checks_filterwarn.yml", fail_on_warn=True)["success"] is False          # 0.10.227's fail_on_warn, which the converter writes
     put(soda_env["soda"], "checks_wildwarn.yml", "checks for orders:\n  - row_count > 0\nfor each dataset T:\n  datasets:\n    - include cust%\n  checks:\n    - row_count:\n        warn: when < 100\n")
     assert cli_exit(soda_env, "checks_wildwarn.yml") == 1
     assert hand(soda_env, tmp_path, "checks_wildwarn.yml", severity_override="ERROR")["success"] is False
+    assert hand(soda_env, tmp_path, "checks_wildwarn.yml", fail_on_warn=True)["success"] is False
 
 
 def test_soda_check_closed_gaps_named_checks_bare_number_variables_working_directory_and_two_datasets(tmp_path, soda_env):

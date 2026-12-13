@@ -185,6 +185,108 @@ def bteq_plan(text: str) -> tuple[Bteq | None, str | None]:
     return b, None
 
 
+# ---- BTEQ control flow on teradata_resource (dagster-community-components 0.10.227) ------------------------------------------------------
+# `teradata_resource.execute(sql)` returns (error_code, activity_count), BTEQ's ERRORCODE and ACTIVITYCOUNT, so a script whose only blocking constructs are `.IF ERRORCODE|ACTIVITYCOUNT
+# <op> n THEN .GOTO label | .QUIT [n]`, `.GOTO`, `.LABEL` and `.SET ERRORLEVEL (codes) SEVERITY 0` becomes a small program the step runs statement by statement. `.IMPORT` / `.EXPORT`,
+# `.OS`, `.RUN`, `.REPEAT`, USING / `?` and Jinja still keep the script attached. Each `execute` call opens its own session, so a script that needs one session (volatile tables,
+# BT / ET transactions, SET SESSION, DATABASE, a session query band) is refused here too.
+_COND = re.compile(r"\.IF\s+(ERRORCODE|ACTIVITYCOUNT)\s*(<>|!=|\^=|>=|<=|=|>|<)\s*(\d+)\s+THEN\s+\.(GOTO|QUIT|EXIT)\b\s*(\w+)?\s*$", re.I)
+_SESSION = re.compile(r"\bVOLATILE\b|^\s*(BT|ET|BEGIN\s+TRANSACTION|END\s+TRANSACTION|COMMIT|ROLLBACK|ABORT)\b|^\s*SET\s+(SESSION|QUERY_BAND)\b|^\s*DATABASE\s+\w+", re.I | re.M)
+
+
+def bteq_program(text: str) -> tuple[dict[str, Any] | None, str | None]:
+    """({"ops": [...], "severity0": [codes], "statements": n}, None) for a script with BTEQ control flow the step can run on teradata_resource, else (None, why). Ops:
+    ["sql", text], ["if", "ERRORCODE"|"ACTIVITYCOUNT", op, n, "goto"|"quit", label|code], ["goto", label], ["label", name], ["quit", code|None]."""
+    ops: list[list[Any]] = []
+    sev0: list[int] = []
+    bad: list[str] = []
+    for line, chunk in _split(text):
+        if not chunk.startswith("."):
+            if re.search(r"\{\{|\{%|\$\{?\w", chunk):
+                bad.append(f"line {line}: Jinja or shell variable in the SQL")
+            if re.match(r"\s*USING\b", chunk, re.I) or re.search(r"(?<![\w'])\?(?![\w'])", re.sub(r"'(?:[^']|'')*'", "''", chunk)):
+                bad.append(f"line {line}: USING / `?` (values come from .IMPORT)")
+            if _SESSION.search(chunk):
+                bad.append(f"line {line}: `{chunk.split()[0]}...` needs one session (teradata_resource.execute opens one per statement)")
+            ops.append(["sql", chunk])
+            continue
+        cmd = chunk.rstrip(";").strip()
+        up = cmd.upper()
+        if up.startswith((".LOGON", ".LOGOFF", ".REMARK")):
+            continue
+        q = re.match(r"\.(?:QUIT|EXIT)\b\s*(\d+)?\s*$", cmd, re.I)
+        if q:
+            ops.append(["quit", int(q.group(1)) if q.group(1) else None])
+            continue
+        m = _COND.match(cmd)
+        if m:
+            kind, op, n, act, arg = m.group(1).upper(), m.group(2), int(m.group(3)), m.group(4).upper(), m.group(5)
+            op = {"!=": "<>", "^=": "<>"}.get(op, op)
+            if act == "GOTO":
+                if not arg:
+                    bad.append(f"line {line}: `.GOTO` with no label")
+                ops.append(["if", kind, op, n, "goto", (arg or "").upper()])
+            else:
+                if arg and not arg.isdigit():
+                    bad.append(f"line {line}: `.QUIT {arg}` (not a number)")
+                ops.append(["if", kind, op, n, "quit", int(arg) if arg and arg.isdigit() else None])
+            continue
+        g = re.match(r"\.(GOTO|LABEL)\s+(\w+)\s*$", cmd, re.I)
+        if g:
+            ops.append(["goto" if g.group(1).upper() == "GOTO" else "label", g.group(2).upper()])
+            continue
+        e = re.match(r"\.SET\s+ERRORLEVEL\s+\(?\s*([\d\s,]+?)\s*\)?\s+SEVERITY\s+0\s*$", cmd, re.I)
+        if e:
+            sev0 += [int(x) for x in re.split(r"[\s,]+", e.group(1).strip()) if x]
+            continue
+        sm = re.match(r"\.SET\s+(\w+)", cmd, re.I)
+        if sm and sm.group(1).upper() in _FORMAT_SETS and sm.group(1).upper() not in _IGNORED_BUT_BEHAVIOURAL:
+            continue
+        bad.append(f"line {line}: `{cmd[:40]}`")
+    labels = {o[1] for o in ops if o[0] == "label"}
+    targets = {o[5] for o in ops if o[0] == "if" and o[4] == "goto"} | {o[1] for o in ops if o[0] == "goto"}
+    if targets - labels:
+        bad.append(f"`.GOTO` to a label that is not in the script: {sorted(targets - labels)}")
+    for i, o in enumerate(ops):                                   # BTEQ's .GOTO only skips forward
+        tgt = o[5] if o[0] == "if" and o[4] == "goto" else o[1] if o[0] == "goto" else None
+        if tgt and tgt in labels and not any(p[0] == "label" and p[1] == tgt for p in ops[i + 1:]):
+            bad.append(f"`.GOTO {tgt}` jumps backwards (BTEQ only skips forward)")
+    if bad:
+        return None, "BTEQ constructs with no conversion: " + "; ".join(dict.fromkeys(bad))[:900]
+    if not any(o[0] == "sql" for o in ops):
+        return None, "the BTEQ script has no SQL statement"
+    return {"ops": ops, "severity0": sorted(set(sev0)), "statements": sum(1 for o in ops if o[0] == "sql")}, None
+
+
+def run_program(execute, ops: list[list[Any]], severity0: list[int] = (), log=None) -> int:
+    """Run a bteq_program on `execute(sql) -> (error_code, activity_count)` (teradata_resource.execute). Returns the script's return code: an explicit `.QUIT n`, else 8 when a
+    statement failed with an error code not set to SEVERITY 0 (BTEQ ends with its highest severity), else 0. The generated step inlines this same loop."""
+    ec = ac = 0
+    worst = 0
+    i = 0
+    while i < len(ops):
+        o = ops[i]
+        if o[0] == "sql":
+            ec, ac = execute(o[1])
+            if log:
+                log.info(f"BTEQ: {o[1][:200]} -> ERRORCODE {ec}, ACTIVITYCOUNT {ac}")
+            if ec and ec not in severity0:
+                worst = 8
+        elif o[0] == "if":
+            v = ec if o[1] == "ERRORCODE" else ac
+            hit = {"=": v == o[3], "<>": v != o[3], ">": v > o[3], "<": v < o[3], ">=": v >= o[3], "<=": v <= o[3]}[o[2]]
+            if hit and o[4] == "quit":
+                return o[5] if o[5] is not None else worst
+            if hit:
+                i = next(j for j in range(i + 1, len(ops)) if ops[j][0] == "label" and ops[j][1] == o[5])
+        elif o[0] == "goto":
+            i = next(j for j in range(i + 1, len(ops)) if ops[j][0] == "label" and ops[j][1] == o[1])
+        elif o[0] == "quit":
+            return o[1] if o[1] is not None else worst
+        i += 1
+    return worst
+
+
 # ---- TPT --------------------------------------------------------------------------------------------------------------------------------
 _TPT_OPS = {"LOAD": "Load operator (FastLoad-style bulk load)", "UPDATE": "Update operator (MultiLoad-style)", "STREAM": "Stream operator (TPump-style)", "EXPORT": "Export operator (bulk export)",
             "DATACONNECTOR PRODUCER": "DataConnector producer (reads files)", "DATACONNECTOR CONSUMER": "DataConnector consumer (writes files)", "DDL": "DDL operator", "SQL SELECTOR": "SQL Selector (reads rows)",
