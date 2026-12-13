@@ -269,3 +269,151 @@ def test_a_secret_is_read_from_key_vault_only_when_its_variable_is_unset(monkeyp
     assert rt._conn_url("ADF_FUNCTIONKEY_FN") == "from-env" and not reads
     monkeypatch.delenv("ADF_FUNCTIONKEY_FN")
     assert rt._conn_url("ADF_FUNCTIONKEY_FN") == "from-vault" and rt._conn_url("ADF_FUNCTIONKEY_FN") == "from-vault" and reads == ["fnkey"]   # read once
+
+
+# ---- connection strings kept in Key Vault ---------------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("raw,kind,want", [
+    ("Server=tcp:db.example.net,1433;Initial Catalog=sales;User ID=etl;Password=p@ss;Encrypt=True;TrustServerCertificate=False;Connection Timeout=30",
+     "sqlserver", "mssql+pyodbc:///?odbc_connect=Driver%3D%7BODBC+Driver+18+for+SQL+Server%7D%3BServer%3Dtcp%3Adb.example.net%2C1433%3BDatabase%3Dsales%3BUID%3Detl"
+                  "%3BPWD%3Dp%40ss%3BEncrypt%3Dyes%3BTrustServerCertificate%3Dno%3BConnection+Timeout%3D30"),
+    ("Host=pg.example.net;Port=5432;Database=app;Username=etl;Password=p@ss;SSL Mode=Require", "postgres",
+     "postgresql+psycopg2://etl:p%40ss@pg.example.net:5432/app?sslmode=require"),
+    ("Server=my.example.net;Port=3306;Database=app;Uid=etl;Pwd=secret", "mysql", "mysql+pymysql://etl:secret@my.example.net:3306/app"),
+    ("postgresql+psycopg2://u:p@h/db", "postgres", "postgresql+psycopg2://u:p@h/db"),          # already a URL
+])
+def test_a_connection_string_from_key_vault_becomes_a_sqlalchemy_url(raw, kind, want):
+    from adf_to_dagster.runtime import sqlalchemy_url
+    assert sqlalchemy_url(raw, kind) == want
+
+
+def test_an_unknown_connection_string_keyword_is_refused_with_the_way_out():
+    from adf_to_dagster.runtime import sqlalchemy_url
+    with pytest.raises(Exception, match="column encryption setting.*SQLAlchemy URL"):
+        sqlalchemy_url("Server=x;Column Encryption Setting=Enabled", "sqlserver")
+
+
+class _FakeVault(dg.ConfigurableResource):
+    secrets: dict = {}
+
+    def get(self, name, version=None):
+        return self.secrets[name]
+
+
+def test_a_sql_connection_string_kept_in_key_vault_is_read_from_the_vault(tmp_path, monkeypatch):
+    import adf_to_dagster.runtime as rt
+    from sqlalchemy import create_engine, text
+    kv = {"name": "KV", "properties": {"type": "AzureKeyVault", "typeProperties": {"baseUrl": "https://v.vault.azure.net/"}}}
+    db = {"name": "sqldb", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": {
+        "type": "AzureKeyVaultSecret", "store": {"referenceName": "KV", "type": "LinkedServiceReference"}, "secretName": "sql-conn"}}}}
+    look = {"name": "Read", "type": "Lookup", "typeProperties": {"source": {"type": "AzureSqlSource", "sqlReaderQuery": "select 7 as x"},
+                                                               "dataset": {"referenceName": "T", "type": "DatasetReference"}, "firstRowOnly": True}}
+    fx = tmp_path / "f"
+    (fx / "dataset").mkdir(parents=True)
+    (fx / "dataset" / "T.json").write_text(json.dumps({"name": "T", "properties": {"linkedServiceName": {"referenceName": "sqldb", "type": "LinkedServiceReference"},
+                                                                                 "type": "AzureSqlTable", "typeProperties": {"schema": "dbo", "table": "t"}}}))
+    result = _fx(tmp_path, [look, {**_set_var("@string(activity('Read').output.firstRow.x)"), "dependsOn": [{"activity": "Read", "dependencyConditions": ["Succeeded"]}]}],
+                 linked=[kv, db], variables={"v": {"type": "String"}})
+    assert "use_key_vault({'ADF_CONN_SQLDB': (context.resources.adf_kv, 'sql-conn', 'sqlserver')})" in result.code
+    assert "adf_resource(AdfSqlConnection, 'ADF_CONN_SQLDB', optional=True)" in result.code
+    import types as _types
+    mod = _types.ModuleType("gen")
+    exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
+    url = f"sqlite:///{tmp_path / 'k.db'}"
+    create_engine(url).dispose()
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.delenv("ADF_CONN_SQLDB", raising=False)
+    monkeypatch.setattr(rt, "_CONN_VALUES", {})
+    monkeypatch.setattr(rt, "_KV_SECRETS", {})
+    res = dg.materialize([mod.p], resources={**mod.ADF_RESOURCES, "adf_kv": _FakeVault(secrets={"sql-conn": url})})
+    assert res.success and rt._CONN_VALUES["ADF_CONN_SQLDB"] == url                       # the lookup ran against the database the vault named
+
+
+# ---- REST linked services that authenticate ------------------------------------------------------------------------------------------------------------
+
+def _rest_factory(tmp_path, port, ls_props, linked=()):
+    fx = tmp_path / "f"
+    for d in ("pipeline", "dataset", "linkedService"):
+        (fx / d).mkdir(parents=True, exist_ok=True)
+    ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
+    E = lambda v: {"value": v, "type": "Expression"}
+    (fx / "linkedService" / "Rest.json").write_text(json.dumps({"name": "Rest", "properties": {"type": "RestService", "typeProperties": {"url": f"http://127.0.0.1:{port}", **ls_props}}}))
+    for ls in linked:
+        (fx / "linkedService" / f"{ls['name']}.json").write_text(json.dumps(ls))
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
+    (fx / "dataset" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"linkedServiceName": ref("Rest"), "type": "RestResource", "typeProperties": {"relativeUrl": "/items"}}}))
+    (fx / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": ref("Files"), "type": "Json", "parameters": {"Folder": {"type": "String"}},
+        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": E("@dataset().Folder"), "fileName": "items.json"}}}}))
+    (fx / "pipeline" / "Pull.json").write_text(json.dumps({"name": "Pull", "properties": {"parameters": {"dst": {"type": "String"}}, "activities": [
+        {"name": "Get", "type": "Copy", "inputs": [{"referenceName": "Api", "type": "DatasetReference"}],
+         "outputs": [{"referenceName": "Out", "type": "DatasetReference", "parameters": {"Folder": E("@pipeline().parameters.dst")}}],
+         "typeProperties": {"source": {"type": "RestSource", "requestMethod": "GET"}, "sink": {"type": "JsonSink"}}}]}}))
+    return convert(load(fx), pkg="p")
+
+
+def _server():
+    import http.server
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"a": 1}')
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+def test_rest_basic_authentication_reads_the_password_from_key_vault(tmp_path, monkeypatch):
+    import base64
+    import adf_to_dagster.runtime as rt
+    srv, seen = _server()
+    kv = {"name": "KV", "properties": {"type": "AzureKeyVault", "typeProperties": {"baseUrl": "https://v.vault.azure.net/"}}}
+    pwd = {"type": "AzureKeyVaultSecret", "store": {"referenceName": "KV", "type": "LinkedServiceReference"}, "secretName": "api-pass"}
+    try:
+        result = _rest_factory(tmp_path, srv.server_port, {"authenticationType": "Basic", "userName": "etl", "password": pwd}, linked=[kv])
+        assert "auth={'type': 'Basic', 'user': 'etl', 'password_env': 'ADF_REST_REST_PASSWORD'}" in result.code
+        assert "use_key_vault({'ADF_REST_REST_PASSWORD': (context.resources.adf_kv, 'api-pass')})" in result.code
+        import types as _types
+        mod = _types.ModuleType("gen")
+        exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
+        monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+        monkeypatch.delenv("ADF_REST_REST_PASSWORD", raising=False)
+        monkeypatch.setattr(rt, "_CONN_VALUES", {})
+        monkeypatch.setattr(rt, "_KV_SECRETS", {})
+        res = dg.materialize([mod.pull], resources={**mod.ADF_RESOURCES, "adf_kv": _FakeVault(secrets={"api-pass": "s3cret"})},
+                             run_config={"ops": {"pull": {"config": {"dst": str(tmp_path / "got")}}}})
+    finally:
+        srv.shutdown()
+    assert res.success and (tmp_path / "got" / "items.json").read_text() == '{"a": 1}'
+    assert seen == ["Basic " + base64.b64encode(b"etl:s3cret").decode()]
+
+
+def test_rest_service_principal_gets_a_token_and_sends_it(monkeypatch):
+    import io
+    import adf_to_dagster.runtime as rt
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setenv("ADF_REST_API_CLIENT_SECRET", "sec")
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.full_url, req.data.decode()))
+        return io.BytesIO(b'{"access_token": "tok"}')
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    h = rt.rest_auth_headers({"type": "ServicePrincipal", "tenant": "t1", "resource": "https://api.example.com/", "client_id": "app", "secret_env": "ADF_REST_API_CLIENT_SECRET"})
+    assert h == {"Authorization": "Bearer tok"}
+    assert calls[0][0] == "https://login.microsoftonline.com/t1/oauth2/v2.0/token" and "scope=https%3A%2F%2Fapi.example.com%2F.default" in calls[0][1]
+
+
+def test_rest_authentication_that_is_not_translated_stays_a_stub_with_the_reason(tmp_path):
+    result = _rest_factory(tmp_path, 1, {"authenticationType": "ClientCertificate"})
+    item = next(i for i in result.items if i.source == "Pull")
+    assert item.status == "unmapped" and "ClientCertificate is not carried over" in " ".join(item.notes)

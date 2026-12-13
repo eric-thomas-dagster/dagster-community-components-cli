@@ -917,24 +917,119 @@ def adf_web(ctx: Ctx, name: str, url, method: str = "GET", headers: dict | None 
 _CONN_VALUES: dict[str, str] = {}      # env var name -> the value the run's Dagster resource holds (see use_connections)
 
 
-_KV_SECRETS: dict[str, tuple] = {}     # env var name -> (KeyVaultResource, secret name), for a secret ADF keeps in Key Vault (see use_key_vault)
+_KV_SECRETS: dict[str, tuple] = {}     # env var name -> (KeyVaultResource, secret name[, database kind]), for a secret ADF keeps in Key Vault
+
+
+def _pairs(raw: str) -> dict:
+    out = {}
+    for part in re.split(r";(?=(?:[^{}]*\{[^{}]*\})*[^{}]*$)", raw):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k.strip().lower()] = v.strip()
+    return out
+
+
+def sqlalchemy_url(raw: str, kind: str) -> str:
+    """A connection string as ADF keeps it (ADO.NET for SQL Server, Npgsql for PostgreSQL, Connector/NET for MySQL: key=value pairs separated by ';') as the
+    SQLAlchemy URL the generated code connects with. A value that is already a URL is returned as it is. SQL Server goes through pyodbc (the driver named by
+    ADF_ODBC_DRIVER, default 'ODBC Driver 18 for SQL Server'); PostgreSQL through psycopg2; MySQL through pymysql."""
+    raw = (raw or "").strip()
+    if "://" in raw.split(";", 1)[0]:
+        return raw
+    p = _pairs(raw)
+
+    def first(*keys, default=""):
+        return next((p[k] for k in keys if p.get(k)), default)
+
+    if kind == "sqlserver":
+        rename = {"data source": "Server", "address": "Server", "addr": "Server", "network address": "Server", "server": "Server", "initial catalog": "Database",
+                  "database": "Database", "user id": "UID", "uid": "UID", "user": "UID", "password": "PWD", "pwd": "PWD", "encrypt": "Encrypt",
+                  "trustservercertificate": "TrustServerCertificate", "trust server certificate": "TrustServerCertificate", "authentication": "Authentication",
+                  "connection timeout": "Connection Timeout", "connect timeout": "Connection Timeout", "multisubnetfailover": "MultiSubnetFailover",
+                  "applicationintent": "ApplicationIntent"}
+        skip = {"persist security info", "multipleactiveresultsets", "pooling", "min pool size", "max pool size", "integrated security", "provider", "driver"}
+        yes = {"true": "yes", "false": "no"}
+        parts = [f"Driver={{{os.environ.get('ADF_ODBC_DRIVER', 'ODBC Driver 18 for SQL Server')}}}"]
+        for k, v in p.items():
+            if k in skip:
+                continue
+            key = rename.get(k)
+            if key is None:
+                raise AdfExprError(f"connection string keyword {k!r} is not translated to ODBC; set the environment variable to a SQLAlchemy URL instead")
+            parts.append(f"{key}={yes.get(v.lower(), v) if key in ('Encrypt', 'TrustServerCertificate', 'MultiSubnetFailover') else v}")
+        return "mssql+pyodbc:///?odbc_connect=" + urllib.parse.quote_plus(";".join(parts))
+    if kind in ("postgres", "mysql"):
+        host = first("host", "server", "data source")
+        port = first("port")
+        if "," in host and not port:
+            host, port = host.split(",", 1)
+        user = first("username", "user id", "userid", "uid", "user")
+        pwd = first("password", "pwd")
+        db = first("database", "initial catalog")
+        q = urllib.parse.quote
+        cred = (q(user, safe="") + (":" + q(pwd, safe="") if pwd else "") + "@") if user else ""
+        url = f"{'postgresql+psycopg2' if kind == 'postgres' else 'mysql+pymysql'}://{cred}{host}{':' + port if port else ''}/{q(db, safe='')}"
+        ssl = first("ssl mode", "sslmode")
+        if ssl and kind == "postgres":
+            url += "?sslmode=" + {"required": "require", "preferred": "prefer"}.get(ssl.lower(), ssl.lower())
+        return url
+    raise AdfExprError(f"a {kind or 'database'} connection string from Key Vault is not translated; set the environment variable to a SQLAlchemy URL")
 
 
 def _conn_url(env: str) -> str | None:
     """A linked service's connection or secret: the value of its Dagster resource when the asset passed one, else the environment variable, else (for a
-    secret ADF keeps in Key Vault) the secret read from the vault. Nothing is read from a vault in a dry run."""
+    secret ADF keeps in Key Vault) the secret read from the vault, a connection string turned into a SQLAlchemy URL. Nothing is read from a vault in a dry run."""
     v = _CONN_VALUES.get(env) or os.environ.get(env)
     if v or env not in _KV_SECRETS or dry_run():
         return v
-    kv, name = _KV_SECRETS[env]
+    kv, name, *kind = _KV_SECRETS[env]
     v = kv.get(name)
+    if kind and kind[0]:
+        v = sqlalchemy_url(v, kind[0])
     _CONN_VALUES[env] = v
     return v
 
 
+def conn_url(env: str) -> str | None:
+    """_conn_url for generated code (a table check whose connection ADF keeps in Key Vault)."""
+    return _conn_url(env)
+
+
 def use_key_vault(values: dict) -> None:
-    """Called by a generated asset: env var name -> (its KeyVaultResource, secret name). The secret is read only when the environment variable is not set."""
+    """Called by a generated asset: env var name -> (its KeyVaultResource, secret name[, database kind]). The secret is read only when the environment
+    variable is not set; with a database kind it is a connection string, turned into a SQLAlchemy URL."""
     _KV_SECRETS.update(values)
+
+
+def rest_auth_headers(auth: dict | None) -> dict:
+    """The headers a REST linked service's authentication adds to each request: Basic (user name, password), AadServicePrincipal (an Entra ID token for
+    aadResourceId by client credentials) or ManagedServiceIdentity (a token from azure-identity's DefaultAzureCredential). Secrets are read through _conn_url,
+    so from a resource, the environment, or Key Vault. Nothing is requested in a dry run."""
+    a = auth or {}
+    if not a or dry_run():
+        return {}
+    t = a.get("type")
+    if t == "Basic":
+        user = a.get("user") or _conn_url(a.get("user_env") or "")
+        pwd = _conn_url(a["password_env"])
+        if user is None or pwd is None:
+            raise AdfExprError(f"set {a['password_env']}" + (f" and {a['user_env']}" if a.get("user_env") else "") + " (the REST linked service's basic authentication)")
+        return {"Authorization": "Basic " + _b64.b64encode(f"{user}:{pwd}".encode()).decode()}
+    scope = str(a.get("resource") or "").rstrip("/") + "/.default"
+    if t == "ServicePrincipal":
+        cid = a.get("client_id") or _conn_url(a.get("client_id_env") or "")
+        secret = _conn_url(a["secret_env"])
+        if not cid or not secret:
+            raise AdfExprError(f"set {a['secret_env']}" + (f" and {a['client_id_env']}" if a.get("client_id_env") else "") + " (the REST linked service's service principal)")
+        import urllib.request
+        body = urllib.parse.urlencode({"grant_type": "client_credentials", "client_id": cid, "client_secret": secret, "scope": scope}).encode()
+        req = urllib.request.Request(f"https://login.microsoftonline.com/{a['tenant']}/oauth2/v2.0/token", data=body, method="POST")
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return {"Authorization": "Bearer " + _json.loads(r.read())["access_token"]}
+    if t == "MSI":
+        from azure.identity import DefaultAzureCredential
+        return {"Authorization": "Bearer " + DefaultAzureCredential().get_token(scope).token}
+    raise AdfExprError(f"REST authentication {t!r} is not translated")
 
 
 def use_connections(values: dict) -> None:
@@ -1090,9 +1185,10 @@ try:
 
     _FIELD = {"AdfSqlConnection": "url", "AdfStorageConnection": "storage_options", "AdfSecretConnection": "value"}
 
-    def adf_resource(cls, env: str):
-        """The resource for one linked service, bound to its environment variable. In a dry run with the variable unset it is empty: nothing connects."""
-        if dry_run() and not os.environ.get(env):
+    def adf_resource(cls, env: str, optional: bool = False):
+        """The resource for one linked service, bound to its environment variable. In a dry run with the variable unset it is empty: nothing connects.
+        `optional`: the variable may be unset (the value then comes from Key Vault, see use_key_vault), so the resource is empty instead of failing."""
+        if (dry_run() or optional) and not os.environ.get(env):
             return cls()
         return cls(**{_FIELD[cls.__name__]: _dg.EnvVar(env)})
 
@@ -1507,7 +1603,7 @@ def rest_pages(ctx: Ctx, fetch, url: str, headers: dict, body, rules: dict | Non
 
 def adf_copy_rest(ctx: Ctx, name: str, url, method: str, headers: dict | None, body, dst_url, dst_env: str, dst_file: str,
                   pagination: dict | None = None, collection: str = "", interval_s: float = 0, dst_fmt: str = "Json", dst_opts: dict | None = None,
-                  path_mappings: list | None = None, timeout_s: float = 100) -> Out:
+                  path_mappings: list | None = None, timeout_s: float = 100, auth: dict | None = None) -> Out:
     """Call a REST endpoint and write the response to one file. With no pagination, collection reference or mapping, the body is written as received; otherwise
     the rows (the items at `collection`, else each page, or the path mappings' columns) are written one JSON object per line or as delimited text, following the
     documented pagination rules (see rest_pages)."""
@@ -1516,7 +1612,7 @@ def adf_copy_rest(ctx: Ctx, name: str, url, method: str, headers: dict | None, b
         return Out()
     import posixpath
     import urllib.request
-    base_headers = {str(k): fx.string(v) for k, v in (headers or {}).items()}
+    base_headers = {**rest_auth_headers(auth), **{str(k): fx.string(v) for k, v in (headers or {}).items()}}
 
     def fetch(u, h, b=None):
         data = None
@@ -2268,7 +2364,7 @@ def adf_dataflow(ctx: Ctx, name: str, flow: str, script: str, sources: dict, sin
         def read(self, sname, schema):
             spec = sources[sname]
             if spec["kind"] == "sql":
-                url = os.environ.get(spec["env"])
+                url = _conn_url(spec["env"])
                 if not url:
                     raise AdfExprError(f"set {spec['env']} to a SQLAlchemy URL for this linked service")
                 from sqlalchemy import create_engine, text
@@ -2299,7 +2395,7 @@ def adf_dataflow(ctx: Ctx, name: str, flow: str, script: str, sources: dict, sin
         def write(self, kname, rows, opts):
             spec = sinks[kname]
             if spec["kind"] == "sql":
-                url = os.environ.get(spec["env"])
+                url = _conn_url(spec["env"])
                 if not url:
                     raise AdfExprError(f"set {spec['env']} to a SQLAlchemy URL for this linked service")
                 from sqlalchemy import create_engine, text
