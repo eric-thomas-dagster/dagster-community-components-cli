@@ -99,6 +99,21 @@ def _pyid(s: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", s))
 
 
+def _kv_ref(factory, ls_name: str, prop: str):
+    """(resource key, secret name, resource expression) of the Key Vault linked service holding a linked service's property, or None."""
+    ls = factory.linked_services.get(ls_name)
+    ref = ls.props.get(prop) if ls is not None else None
+    if not (isinstance(ref, dict) and ref.get("redacted") == "AzureKeyVaultSecret" and isinstance(ref.get("secretName"), str) and not is_dynamic(ref["secretName"])):
+        return None
+    store = factory.linked_services.get(ref.get("store") or "")
+    if store is None or store.type != "AzureKeyVault":
+        return None
+    base_url = store.props.get("baseUrl")
+    lit_url = base_url if isinstance(base_url, str) and base_url.startswith("https://") else ""
+    env = "" if lit_url else "ADF_KEYVAULT_" + re.sub(r"[^A-Za-z0-9]", "_", store.name).upper() + "_URL"
+    return "adf_" + slug(store.name), ref["secretName"], f"adf_key_vault({lit_url!r}, {env!r})"
+
+
 def ls_env(name: str) -> str:
     return "ADF_CONN_" + re.sub(r"\W", "_", name).upper()
 
@@ -443,6 +458,7 @@ class PipeGen:
         self.uses_pandas = self.uses_parquet = self.uses_excel = False
         self.uses_mail = False
         self.used_fn: dict[str, str] = {}      # AzureFunction linked service -> its Key Vault secret name
+        self.used_secrets: list[tuple[str, str, str]] = []   # (linked service, env var, property) of other secrets the generated code reads (a REST password)
         self.used_fs: dict[str, str] = {}      # linked service -> fsspec protocol
         self.hints: dict[str, str] = {}        # activity name -> why a component-backed activity stays a stub
         self.counter = 0
@@ -1253,9 +1269,7 @@ class PipeGen:
             if ls is not None and ls.type != "RestService":
                 raise _Stub(f"linked service {dsi.linked_service!r} is a {ls.type}, not a RestService")
             base = ls.props.get("url") if ls is not None else None
-            if ls is not None and str(ls.props.get("authenticationType", "Anonymous")) != "Anonymous":
-                self.web_auth.append(a.name)
-                raise _Stub(f"REST authentication {ls.props.get('authenticationType')} is not carried over (credentials are never copied)")
+            rest_auth = self._rest_auth(a, ls) if ls is not None else None
             if ls is None or not isinstance(base, str) or not base or base.startswith("["):
                 lsn = re.sub(r"\W", "_", (re.fullmatch(r"\[parameters\('([^']+)'\)\]", dsi.linked_service or "") or [None, dsi.linked_service or "rest"])[1]).upper()
                 env = f"ADF_REST_URL_{lsn}"
@@ -1292,7 +1306,7 @@ class PipeGen:
                             f"{durl}, {denv!r}, {dfile}" + (f", pagination={rules!r}" if rules else "") + (f", collection={coll!r}" if coll else "") + (f", interval_s={interval}" if rules or src.get("paginationRules") else "")
                             + (f", timeout_s={_dur_seconds(src['httpRequestTimeout'], 100)}" if src.get("httpRequestTimeout") else "")
                             + (f", dst_fmt='DelimitedText', dst_opts={self._opts(dso)}" if rest_fmt == "DelimitedText" else "")
-                            + (f", path_mappings={path_pairs!r}" if path_pairs else "") + ")"]
+                            + (f", path_mappings={path_pairs!r}" if path_pairs else "") + (f", auth={rest_auth}" if rest_auth else "") + ")"]
 
         # Parquet, JSON or Excel files to a SQL table
         if stype in ("ParquetSource", "JsonSource", "ExcelSource") and ktype in SQL_SINKS:
@@ -1502,6 +1516,45 @@ class PipeGen:
                               "the run is submitted with the databricks-sdk's unified auth (registry gap: databricks_jobs_resource without a token)")
         self.used_dbx.add(a.linked_service)
         return [f"return adf_databricks(ctx, {a.name!r}, {kind!r}, {task}{kw})"]
+
+    def _rest_auth(self, a: Activity, ls) -> str | None:
+        """A REST linked service's authentication as the runtime's auth dict (see rest_auth_headers), or None for Anonymous. Its secret (the password or the
+        service principal's key) is read from ADF_REST_<LS>_PASSWORD / _CLIENT_SECRET, a resource bound to it, or Key Vault when ADF keeps it there."""
+        lp = ls.props
+        at = str(lp.get("authenticationType", "Anonymous"))
+        base = "ADF_REST_" + re.sub(r"\W", "_", ls.name).upper()
+
+        def lit(v):
+            return isinstance(v, str) and v and not is_dynamic(v) and not v.startswith("[")
+
+        if at == "Anonymous":
+            return None
+        if at == "Basic":
+            self.used_secrets.append((ls.name, base + "_PASSWORD", "password"))
+            user = f"'user': {lp['userName']!r}" if lit(lp.get("userName")) else f"'user_env': {base + '_USERNAME'!r}"
+            self.notes.append(f"{a.name}: the REST linked service's basic authentication: user {lp.get('userName') if lit(lp.get('userName')) else 'from ' + base + '_USERNAME'}, "
+                              f"password from {base}_PASSWORD (or Key Vault, when ADF keeps it there)")
+            return f"{{'type': 'Basic', {user}, 'password_env': {base + '_PASSWORD'!r}}}"
+        if at == "AadServicePrincipal":
+            if str(lp.get("servicePrincipalCredentialType", "ServicePrincipalKey")) not in ("ServicePrincipalKey", ""):
+                self.web_auth.append(a.name)
+                raise _Stub("REST service principal authentication with a certificate is not carried over (the secret form is)")
+            if not lit(lp.get("tenant")) or not lit(lp.get("aadResourceId")):
+                raise _Stub("REST service principal authentication names no tenant or no aadResourceId")
+            self.used_secrets.append((ls.name, base + "_CLIENT_SECRET", "servicePrincipalKey"))
+            cid = f"'client_id': {lp['servicePrincipalId']!r}" if lit(lp.get("servicePrincipalId")) else f"'client_id_env': {base + '_CLIENT_ID'!r}"
+            self.notes.append(f"{a.name}: the REST linked service's service principal gets an Entra ID token for {lp['aadResourceId']} (client credentials); "
+                              f"its secret is read from {base}_CLIENT_SECRET (or Key Vault, when ADF keeps it there)")
+            return f"{{'type': 'ServicePrincipal', 'tenant': {lp['tenant']!r}, 'resource': {lp['aadResourceId']!r}, {cid}, 'secret_env': {base + '_CLIENT_SECRET'!r}}}"
+        if at == "ManagedServiceIdentity":
+            if not lit(lp.get("aadResourceId")):
+                raise _Stub("REST managed identity authentication names no aadResourceId")
+            self.uses_identity = True
+            self.notes.append(f"{a.name}: the REST linked service's managed identity is azure-identity's DefaultAzureCredential (the managed identity on Azure, else "
+                              f"AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_CLIENT_SECRET), with a token for {lp['aadResourceId']}")
+            return f"{{'type': 'MSI', 'resource': {lp['aadResourceId']!r}}}"
+        self.web_auth.append(a.name)
+        raise _Stub(f"REST authentication {at} is not carried over (Basic, AadServicePrincipal with a secret and ManagedServiceIdentity are)")
 
     def _stub_reason(self, a: Activity) -> str:
         t, tp = a.type, a.props if isinstance(a.props, dict) else {}
@@ -1903,9 +1956,17 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 if k not in writes and k not in reads:
                     reads.append(k)
             conns = {}
+            vaults: dict[str, tuple] = {}
             for ls_name in sorted(g.used_ls):
                 rk = "adf_" + slug(ls_name)
-                resources.setdefault(rk, f"adf_resource(AdfSqlConnection, {ls_env(ls_name)!r})")
+                kvr = _kv_ref(factory, ls_name, "connectionString")
+                if kvr:
+                    # ADF keeps the connection string in Key Vault: read from the vault (and turned into a SQLAlchemy URL) when the variable is not set
+                    vaults[ls_env(ls_name)] = (kvr[0], kvr[1], (dsets.LS_KIND.get(factory.linked_services[ls_name].type) or ""))
+                    resources.setdefault(kvr[0], kvr[2])
+                    resources.setdefault(rk, f"adf_resource(AdfSqlConnection, {ls_env(ls_name)!r}, optional=True)")
+                else:
+                    resources.setdefault(rk, f"adf_resource(AdfSqlConnection, {ls_env(ls_name)!r})")
                 conns[ls_env(ls_name)] = f"context.resources.{rk}.url"
             for ls_name, proto in sorted(g.used_fs.items()):
                 if proto == "file":
@@ -1916,28 +1977,24 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 conns[env] = f"context.resources.{rk}.storage_options"
             # the secrets other linked services authenticate with: an Azure Function key, a Databricks token. One ADF keeps in Key Vault is read from the
             # vault (the Key Vault linked service as a resource) unless its environment variable is set; any other is a resource bound to the variable
-            vaults: dict[str, tuple[str, str]] = {}
             secrets = [(n, "ADF_FUNCTIONKEY_" + re.sub(r"\W", "_", n).upper(), "functionKey") for n in sorted(g.used_fn)]
+            secrets += sorted(set(g.used_secrets))
             secrets += [(n, "DATABRICKS_TOKEN", "accessToken") for n in sorted(g.used_dbx)
                         if factory.linked_services.get(n) is not None and "accessToken" in factory.linked_services[n].props]
             for ls_name, env, prop in secrets:
-                ref_ = factory.linked_services[ls_name].props.get(prop) if ls_name in factory.linked_services else None
-                store = factory.linked_services.get(ref_.get("store") or "") if isinstance(ref_, dict) and ref_.get("redacted") == "AzureKeyVaultSecret" else None
-                if store is not None and store.type == "AzureKeyVault" and ref_.get("secretName") and not is_dynamic(ref_.get("secretName")):
-                    rk = "adf_" + slug(store.name)
-                    base_url = store.props.get("baseUrl")
-                    lit_url = base_url if isinstance(base_url, str) and base_url.startswith("https://") else ""
-                    resources.setdefault(rk, f"adf_key_vault({lit_url!r}, {'' if lit_url else 'ADF_KEYVAULT_' + re.sub(r'[^A-Za-z0-9]', '_', store.name).upper() + '_URL'!r})")
-                    vaults[env] = (rk, str(ref_["secretName"]))
+                kvr = _kv_ref(factory, ls_name, prop)
+                if kvr:
+                    resources.setdefault(kvr[0], kvr[2])
+                    vaults[env] = (kvr[0], kvr[1])
                 else:
                     rk = "adf_" + slug(ls_name)
                     resources.setdefault(rk, f"adf_resource(AdfSecretConnection, {env!r})")
                     conns[env] = f"context.resources.{rk}.value"
             use_conns = ("    use_connections({" + ", ".join(f"{e!r}: {v}" for e, v in conns.items()) + "})\n") if conns else ""
             if vaults:
-                use_conns += "    use_key_vault({" + ", ".join(f"{e!r}: (context.resources.{rk}, {sec!r})" for e, (rk, sec) in vaults.items()) + "})\n"
+                use_conns += "    use_key_vault({" + ", ".join(f"{e!r}: (context.resources.{v[0]}, " + ", ".join(repr(x) for x in v[1:]) + ")" for e, v in vaults.items()) + "})\n"
             if conns or vaults:
-                keys_ = list(dict.fromkeys([v.split(".")[2] for v in conns.values()] + [rk for rk, _ in vaults.values()]))
+                keys_ = list(dict.fromkeys([v.split(".")[2] for v in conns.values()] + [v[0] for v in vaults.values()]))
                 asset_args.append("required_resource_keys={" + ", ".join(repr(k) for k in keys_) + "}")
             code.extend(g.defs)
             g.defs.clear()
@@ -2280,8 +2337,11 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         sec = f"{ls.redacted} secret value(s) were dropped; credentials are never copied" if ls.redacted else ""
         via = f"runs through integration runtime {ls.connect_via}: the Dagster code location needs the same network path" if ls.connect_via else ""
         if ls.name in {l for m in meta["pipelines"].values() for l in m["used_ls"]}:
+            kvr = _kv_ref(factory, ls.name, "connectionString")
+            kvn = (f"ADF keeps the connection string in Key Vault secret {kvr[1]!r}: when {ls_env(ls.name)} is not set, the generated Python reads it through resource "
+                   f"{kvr[0]} (registry key_vault_resource) and turns it into a SQLAlchemy URL; a registry component reads {ls_env(ls.name)} itself") if kvr else ""
             items.append(Item("linked_service", ls.name, f"resource adf_{slug(ls.name)} (AdfSqlConnection: a SQLAlchemy URL from env var {ls_env(ls.name)})", REVIEW,
-                              [x for x in (f"used by {', '.join(users)}", sec, via) if x], "degraded"))
+                              [x for x in (f"used by {', '.join(users)}", kvn, sec, via) if x], "degraded"))
         else:
             items.append(Item("linked_service", ls.name, "none", UNMAPPED,
                               [x for x in (f"{ls.type}: no translation (used by Copy or storage activities, or not used by a translated activity)", sec, via) if x], "stub"))
@@ -2405,11 +2465,23 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         tbl = dsets.metadata(factory, dname).get("table")
         if writers and not dyn and ls is not None and ls.type in SQL_LS and tbl and "." in tbl:
             rk = "adf_" + slug(ls.name)
-            resources.setdefault(rk, f"adf_resource(AdfSqlConnection, {ls_env(ls.name)!r})")
+            kvr = _kv_ref(factory, ls.name, "connectionString")
             fn = "check_" + re.sub(r"\W", "_", k)
-            table_checks.append(f"@dg.asset_check(asset=dg.AssetKey({kp!r}), name='has_rows', required_resource_keys={{{rk!r}}}, blocking=False,\n"
+            kind_ = (dsets.kinds(factory, dname) or [''])[0]
+            if kvr:
+                resources.setdefault(kvr[0], kvr[2])
+                resources.setdefault(rk, f"adf_resource(AdfSqlConnection, {ls_env(ls.name)!r}, optional=True)")
+                env_ = ls_env(ls.name)
+                body_ = (f"    use_key_vault({{{env_!r}: (context.resources.{kvr[0]}, {kvr[1]!r}, {(dsets.LS_KIND.get(ls.type) or '')!r})}})\n"
+                         f"    return adf_table_check(context.resources.{rk}.url or conn_url({env_!r}), {tbl!r}, {kind_!r})\n")
+                keys_ = f"{{{rk!r}, {kvr[0]!r}}}"
+            else:
+                resources.setdefault(rk, f"adf_resource(AdfSqlConnection, {ls_env(ls.name)!r})")
+                body_ = f"    return adf_table_check(context.resources.{rk}.url, {tbl!r}, {kind_!r})\n"
+                keys_ = f"{{{rk!r}}}"
+            table_checks.append(f"@dg.asset_check(asset=dg.AssetKey({kp!r}), name='has_rows', required_resource_keys={keys_}, blocking=False,\n"
                                 f"                description={('Warns when ' + tbl + ' is empty (runs SELECT COUNT(*) through the ' + rk + ' resource)')!r})\n"
-                                f"def {fn}(context):\n    return adf_table_check(context.resources.{rk}.url, {tbl!r}, {(dsets.kinds(factory, dname) or [''])[0]!r})\n")
+                                f"def {fn}(context):\n" + body_)
             table_check_names.append(fn)
     auto_sensor = (f"adf_automation = dg.AutomationConditionSensorDefinition('adf_automation', target=dg.AssetSelection.assets({', '.join(map(repr, eager))}), "
                    "default_status=dg.DefaultSensorStatus.STOPPED, description='Runs a converted pipeline when a pipeline whose output it reads updates. "
@@ -2428,7 +2500,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                                adf_lookup_file, adf_mail, adf_script, adf_sql, adf_until, adf_validate, adf_wait, adf_web, fx, run_activities, schedule_trigger, window_trigger,
                                AdfSqlConnection, AdfStorageConnection, adf_copy_checks, adf_resource, adf_run_metadata, adf_table_check, adf_written_metadata,
                                adf_activity_checks, adf_window_deps, adf_wrote, use_connections,
-                               AdfSecretConnection, adf_key_vault, use_key_vault)
+                               AdfSecretConnection, adf_key_vault, conn_url, use_key_vault)
 
         ''')
     if factory.global_parameters:
@@ -2480,7 +2552,7 @@ def _modules(header: str, code: list[str], sched_code: list[str], chunks: list, 
     if src_specs or resources or auto_sensor:
         out["defs/adf_project.py"] = (
             '"""What every converted pipeline shares: the datasets at the edges of the asset graph and the linked services as resources."""\n'
-            "import dagster as dg\n\nfrom ..runtime import AdfSecretConnection, AdfSqlConnection, AdfStorageConnection, adf_key_vault, adf_resource, adf_table_check\n"
+            "import dagster as dg\n\nfrom ..runtime import AdfSecretConnection, AdfSqlConnection, AdfStorageConnection, adf_key_vault, adf_resource, adf_table_check, conn_url, use_key_vault\n"
             + ("\nADF_SOURCES = [\n" + "".join(src_specs) + "]\n")
             + ("\nADF_RESOURCES = {\n" + "".join(f"    {k!r}: {v},\n" for k, v in sorted(resources.items())) + "}\n")
             + ("\n\n" + "\n\n".join(table_checks) if table_checks else "")
