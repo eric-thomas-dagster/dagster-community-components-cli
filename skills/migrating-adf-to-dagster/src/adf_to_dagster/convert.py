@@ -244,7 +244,7 @@ def blob_trigger_sensor(t: Trigger, ref: dict, params: dict, types: dict, ops_co
                      "not subfolders whose name starts with it (ADF matches the whole blob path)")
     attrs: dict = {"sensor_name": "", "storage_account_name": m.group(1), "container_name": container, "directory_path": directory,
                    "file_pattern": "^" + re.escape(name_prefix) + ".*" + re.escape(ends) + "$", "recursive": recursive, "job_name": "",
-                   "default_status": "stopped", "ignore_empty_files": tp.get("ignoreEmptyBlobs", True) is not False,
+                   "default_status": "stopped", "start_from": "now", "ignore_empty_files": tp.get("ignoreEmptyBlobs", True) is not False,
                    "event_mode": "both" if events == {"BlobCreated", "BlobDeleted"} else ("deleted" if events == {"BlobDeleted"} else "created")}
     pvals = {}
     for k, v in (ref.get("parameters") or {}).items():
@@ -269,8 +269,7 @@ def blob_trigger_sensor(t: Trigger, ref: dict, params: dict, types: dict, ops_co
     notes += ["runs as adls_monitor: a polling sensor (every 30s) listing the folder through the ADLS Gen2 (dfs) endpoint, where ADF reacts to Event Grid events; "
               "event_grid_sensor (an Event Grid subscription delivering to a Storage Queue or Service Bus) is the push alternative",
               "the sensor authenticates with DefaultAzureCredential (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, or a managed identity) and starts stopped",
-              "its cursor starts empty, so the first tick after it is started launches a run for every matching file already there: set the cursor first "
-              "(dagster sensor cursor --set) or start it on an empty folder"]
+              "start_from: now (0.10.228): the first tick records a baseline and launches nothing, so files already there are not re-run, as with an ADF storage event trigger"]
     return attrs, notes
 
 
@@ -1822,8 +1821,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     files: dict[str, str] = {}
 
     def registry_doc(typ: str, attrs: dict, dry: bool = True) -> str:
-        """A registry component used as is. `dry_run` follows ADF_DRY_RUN so the migration gate's run sends nothing (spark_livy_batch_asset has no dry_run:
-        gate 4 skips its assets instead)."""
+        """A registry component used as is. `dry_run` follows ADF_DRY_RUN so the migration gate's run sends nothing."""
         attrs = {**attrs, "dry_run": "{{ env.ADF_DRY_RUN == '1' }}"} if dry else dict(attrs)
         return yaml.safe_dump({"type": f"dagster_community_components.{typ}", "attributes": attrs}, sort_keys=False, default_flow_style=False)
 
@@ -1876,7 +1874,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     for attrs in scripts:
         files[f"defs/adf_script_{attrs['asset_key']}/defs.yaml"] = registry_doc("SqlAssetComponent", attrs)
     for attrs in livy_batches:
-        files[f"defs/adf_spark_{attrs['asset_name']}/defs.yaml"] = registry_doc("SparkLivyBatchAssetComponent", attrs, dry=False)
+        files[f"defs/adf_spark_{attrs['asset_name']}/defs.yaml"] = registry_doc("SparkLivyBatchAssetComponent", attrs)
     for attrs in deletes:
         files[f"defs/adf_delete_{attrs['asset_name']}/defs.yaml"] = registry_doc("FsspecDeleteAssetComponent", attrs)
     for attrs in validations:
@@ -1898,8 +1896,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     for attrs in flow_comps:
         files[f"defs/adf_flow_{attrs['asset_name']}/defs.yaml"] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
-    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
-                    "delete": bool(deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+    meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "adlscopy_excel": any(a.get("file_format") == "excel" for a in adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
+                    "delete": bool(deletes), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -2049,13 +2047,13 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
         if uses.get("sqlcopy"):
             deps += ', "pandas"'
         if uses.get("adlscopy"):
-            deps += ', "pandas", "azure-storage-blob"'
+            deps += ', "pandas", "azure-storage-blob"' + (', "openpyxl"' if uses.get("adlscopy_excel") else "")
         if uses.get("filecopy"):
             deps += ', "fsspec", "adlfs"' + (', "s3fs"' if uses.get("filecopy_s3") else "")
             if uses.get("filecopy_df"):
                 deps += ', "pandas", "pyarrow"'
         if uses.get("delete"):
-            deps += ', "fsspec", "adlfs"'
+            deps += ', "fsspec", "adlfs"' + (', "s3fs"' if uses.get("delete_s3") else "")
         if uses.get("validate"):
             deps += ', "azure-storage-blob", "azure-identity"'
         if uses.get("livy"):
