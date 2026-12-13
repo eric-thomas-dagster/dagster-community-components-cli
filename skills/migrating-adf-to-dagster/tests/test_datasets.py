@@ -196,3 +196,20 @@ def test_an_untriggered_reader_runs_when_its_upstream_pipeline_updates(tmp_path)
     (sensor,) = [s for s in d.sensors if s.name == "adf_automation"]
     assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
     assert result.meta["automation"] == ["report"]
+
+
+def test_annotations_become_tags_and_the_pipeline_shows_the_stores_it_touches(tmp_path):
+    result, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")], "Bare": [{"name": "W", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 1}}]},
+                           [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "S")])
+    pj = tmp_path / "f" / "pipeline" / "Load.json"
+    d = json.loads(pj.read_text())
+    d["properties"]["annotations"] = ["Finance", "PII data"]
+    pj.write_text(json.dumps(d))
+    result = convert(load(tmp_path / "f"), pkg="p")
+    mod = types.ModuleType("gen")
+    exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
+    g = mod.defs().resolve_asset_graph()
+    load_ = g.get(dg.AssetKey("load"))
+    assert {"adf/finance", "adf/pii_data"} <= set(load_.tags)
+    assert load_.kinds == {"sqlserver", "python"}
+    assert g.get(dg.AssetKey("bare")).kinds == {"python"}

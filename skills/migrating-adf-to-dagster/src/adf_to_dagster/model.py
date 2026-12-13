@@ -29,6 +29,7 @@ class Pipeline:
     description: str = ""
     concurrency: int | None = None
     notes: list[str] = field(default_factory=list)
+    annotations: list[str] = field(default_factory=list)
 
 
 @dataclass

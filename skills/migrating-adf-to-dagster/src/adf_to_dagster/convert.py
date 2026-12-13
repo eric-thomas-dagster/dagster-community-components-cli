@@ -1735,6 +1735,9 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             body_params = ", ".join(f"{k!r}: config.{v}" for k, v in mapping.items())
             kinds = "{'python'}"
             asset_args = [f"name={nm!r}", f"group_name={slug(p.folder) if p.folder else 'adf'!r}", f"description={(p.description or '').strip()[:300]!r}", f"kinds={kinds}"]
+            tags = {("adf/" + slug(a))[:63]: "" for a in p.annotations if slug(a)}
+            if tags:
+                asset_args.append(f"tags={tags!r}")                # ADF annotations, filterable in the asset catalog
             if has_part and nodes is None:
                 asset_args.append(f"partitions_def=PD_{asset}")
                 if window_retry:
@@ -1752,6 +1755,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             asset_args.append(f"freshness_policy=__ADF_FRESH_{asset}__")
             asset_args.append(f"automation_condition=__ADF_AUTO_{nm}__")
             use = dsets.usage(factory, u["acts"])
+            # kinds: the stores the asset reads and writes (sqlserver, azure, snowflake, ...), then python; Dagster shows at most three
+            store = list(dict.fromkeys(k for r in use.reads + use.writes for k in dsets.kinds(factory, r.dataset)[:1] if k in set(dsets.LS_KIND.values())))
+            ki = next(i for i, a in enumerate(asset_args) if a.startswith("kinds="))
+            asset_args[ki] = f"kinds={set(store[:2] + ['python'])!r}"
             writes: dict[str, list[str]] = {}           # dataset key -> the activities of this asset that write it
             for r in use.writes:
                 k = keystr(r.key)
