@@ -247,7 +247,9 @@ def build_checklist(dag_id: str, manifest: dict[str, Any], rep: dict[str, Any], 
             manual.append(f"task `{t['task_id']}` SLA {int(t['sla_s'])} s: the converter records an `sla_breach` observation on the asset, which **alerts nobody**: add an alert policy or a freshness check")
     da = (ir_dag or {}).get("default_args") or {}
     if da.get("email") or da.get("email_on_failure") or da.get("email_on_retry"):
-        manual.append("Airflow `email` / `email_on_failure` / `email_on_retry` defaults: no failure email is sent by the converted code; add an alert policy")
+        manual.append("Airflow `email` / `email_on_failure` defaults: the converted code has a run-failure sensor `<dag>_failure_email`, generated STOPPED; set AF_SMTP_HOST "
+                      "(and AF_SMTP_PORT / AF_SMTP_USER / AF_SMTP_PASSWORD / AF_SMTP_FROM), turn it on and turn Airflow's alert for the DAG off at cutover so nobody gets two. "
+                      "`email_on_retry` is not converted (Dagster has no retry-event sensor); use an alert policy if you need it")
     for c in degraded:
         manual.append(f"{('task `' + c['task'] + '`: ') if c['task'] else ''}{c['reason']}")
     seen: set[str] = set()

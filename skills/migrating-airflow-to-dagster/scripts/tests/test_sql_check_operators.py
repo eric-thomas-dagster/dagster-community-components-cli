@@ -77,3 +77,14 @@ def test_sql_check_with_a_database_override_is_a_loud_stub(tmp_path):
     t = op("chk", "SQLCheckOperator", args={"conn_id": "wh", "database": "other"}, tf={"sql": "select 1", "conn_id": "wh", "database": "other"})
     rep, _ = _convert_and_load(tmp_path, ir_of(t), "pkg_sqlchk_db")
     assert any("database='other'" in c["reason"] for c in rep["caveats"])
+
+
+def test_a_passing_sql_check_also_records_an_asset_check_result(tmp_path, db):
+    """dagster_idioms.py: the step's asset declares `airflow_sql_check`; a pass is recorded in the Checks tab, a failure still fails the step (and so the run)."""
+    t = op("chk", "SQLCheckOperator", args={"conn_id": "wh"}, tf={"sql": "select count(*) from t", "conn_id": "wh"})
+    rep, mod = _convert_and_load(tmp_path, ir_of(t), "pkg_sqlchk_assetcheck")
+    a = getattr(mod, "t_chk")
+    assert [k.name for k in a.check_keys] == ["airflow_sql_check"]
+    res = dg.materialize([a])
+    evals = [e.event_specific_data for e in res.all_events if e.event_type_value == "ASSET_CHECK_EVALUATION"]
+    assert len(evals) == 1 and evals[0].passed and evals[0].check_name == "airflow_sql_check"

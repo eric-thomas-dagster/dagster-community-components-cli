@@ -183,7 +183,15 @@ def render(spec: dict, spec_md: str, converter_module: str | None, project: str,
     if "venv_pipes" in pat_names:
         bullets.append("- A task that needs its own Python environment (`PythonVirtualenvOperator`, `ExternalPythonOperator`, `@task.virtualenv`): declare the requirements and run it through Dagster Pipes (`PipesSubprocessClient` with that environment's "
                        "interpreter), with a loud failure when the interpreter is missing; never silently run it in the current interpreter (the pattern below).")
-    bullets += ["- Add **non-blocking structural asset checks** only where the source shows something checkable (a consumed value is not None, an S3 object written exists); not business checks.",
+    bullets += ["- Add **non-blocking structural asset checks** only where the source shows something checkable (a consumed value is not None, an S3 object written exists); not business checks. "
+                "A SQL check operator (`SQLCheckOperator`, `SQLValueCheckOperator`, ...) is an asset check on the table it guards (blocking, so a failure stops what reads it, as in Airflow), "
+                "or the registry `sql_check` component.",
+                "- **Dagster catalog on every asset** (none of it changes a run): `owners` from the task's `owner` (an email, else `team:<name>`; skip Airflow's default `airflow`); "
+                "`tags` from the DAG's tags; `description` from `doc_md` or the docstring; `kinds` naming the systems touched (`s3`, `snowflake`, `postgres`), not only `python`; "
+                "a `code_version`; a `freshness_policy` (`dg.FreshnessPolicy.time_window`) for a scheduled DAG, with the fail window from the task's `sla` when it has one; "
+                "materialization metadata where the value has a size (`dagster/row_count`, `dagster/column_schema`, a table name or URI), never the data itself; "
+                "tables and objects the DAG reads or writes but does not own as external `dg.AssetSpec`s in the lineage; DAG `params` as a `dg.Config` the launchpad can set; "
+                "`email_on_failure` as a `run_failure_sensor`, created STOPPED.",
                 "- Preserve every behaviour under \"must be preserved\" in the spec, including each task's Airflow end state (`success`, `failed`, `skipped`, `upstream_failed`): a `skipped` state is kept (its own asset with `airflow/state` metadata, "
                 "or a skippable output: see the patterns) or its loss is declared in the decision record; it is never silently dropped. A branch task not taken and folded into the branching asset is `folded into `<asset>`: branch not taken` "
                 "and declared under `skip/branch`. Of the \"acceptable differences\", use only those that name something Dagster cannot express."]
