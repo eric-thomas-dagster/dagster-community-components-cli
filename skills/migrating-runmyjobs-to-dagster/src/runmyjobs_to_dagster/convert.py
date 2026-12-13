@@ -22,9 +22,14 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "needs review", "unmapped"
 # and run: tests/test_convert.py, "registry 0.10.207 adoption"); 0.10.210 adds the named recurring rules of `run_window_exclude_dates` (last_business_day,
 # first_business_day, month_end, month_start, weekend), which the loader now passes through.
 # 0.10.226: the SAP `variant_name`, cron_schedule's `calendar_condition` and `existing_job_name`, and registry components inside python output (run in
-# generated projects: tests/test_registry_components.py). All three fields are older than MIN_REGISTRY.
-VERIFIED_REGISTRY = "0.10.226"
-MIN_REGISTRY = "0.10.217"
+# generated projects: tests/test_registry_components.py). All three fields are older than 0.10.217.
+# 0.10.227 (templates PRs #137-#151): `run_window_only_on`, `run_window_holidays`, `run_window_holiday_calendar` and the wider calendar vocabulary on every
+# chain component, `holidays` / `holiday_calendar` on cron_schedule, `interpreter` + `script` on shell_command_asset and task_chain_asset command steps,
+# per-step `timeout_seconds` / `retries` / `continue_on_failure` and the `email` / `sap_job` step types on task_chain_asset, `continue_on_failure` and
+# `fail_on_output_pattern` on shell_command_asset, `dry_run` / `pool` on wait_until_asset, and `description` / `owners` / `asset_tags` / `run_window*` on
+# dbt_cloud_trigger_job. A generated project uses them, so it pins 0.10.227.
+VERIFIED_REGISTRY = "0.10.227"
+MIN_REGISTRY = "0.10.227"
 
 # Every generated registry component takes its dry-run switch from the environment when the definitions load: gate 4 sets RMJ_DRY_RUN=1,
 # production leaves it unset (the expression is then false). Verified on 0.10.206 and 0.10.207: loads with the variable unset, set, and runs for real when unset.
@@ -98,22 +103,21 @@ def _ignores_failure(step: Step) -> bool:
 
 
 _REVIEW_MARKERS = ("not enforced", "no automatic", "mandatory", "not set here", "is ignored", "not applied")
+_MARK_COMPLETED_NOTE = ("on Error RunMyJobs marks this step completed: here the step's failure is recorded on the materialization (continue_on_failure: "
+                        "metadata failed, exit_code, failure_reason; python output: logged by the runtime) and the chain continues")
 
 
 def _apply_mark_completed(step: Step, plan: "Plan", notes: list[str]) -> None:
-    """RunMyJobs 'mark completed' on Error: for shell and Python steps the failure is logged and ignored; other steps still fail (reported)."""
+    """RunMyJobs 'mark completed' on Error: shell, script and Python steps record the failure and carry on (`continue_on_failure` on the shell component,
+    0.10.227; the runtime's ignore_failure in python output); other standalone components have no such field, so a failure still fails them (reported).
+    Inside a task chain every step type takes `continue_on_failure` (see _collapse_chain)."""
     if not _ignores_failure(step):
         return
-    if plan.kind in ("os", "python", "hvr_refresh"):
+    if plan.kind in ("os", "python", "hvr_refresh", "script"):
         plan.ignore_failure = True
-        notes.append("on Error RunMyJobs marks this step completed: the failure is ignored (only logged) here, so the chain continues")
+        notes.append(_MARK_COMPLETED_NOTE)
     else:
         notes.append(f"on Error RunMyJobs marks this step completed; not applied to a {plan.kind} step (a failure still fails it)")
-
-
-def _wrap_ignore(command: str) -> str:
-    """Run a shell command so its failure is logged and ignored (RunMyJobs 'mark completed' on error)."""
-    return f'( {command}\n) || echo "RMJ: command failed (exit $?); RunMyJobs marks this step completed on error, so the chain continues"'
 
 
 _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -122,9 +126,10 @@ _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 # in an export, so their definitions are not read. Work days = Monday to Friday.
 _WEEK_WINDOWS = {**{f"System_Week_{d}": (d[:3].lower(),) for d in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")},
                  "System_Week_WorkDays": _DAYS[:5]}
-# Built-in windows open on one day of the month: run_window can only exclude days (run_window_exclude_dates), it has no "only on" rule, so these
-# stay loud caveats (registry gap: component-wishlist-open.md).
-_ONLY_ON_WINDOWS = {"System_Month_End": "the last day of the month", "System_Month_LastWorkDay": "the last working day of the month"}
+# Built-in windows open on one day of the month: since 0.10.227 (templates PR #143) `run_window_only_on` opens a window only on a calendar rule, so IsOpen
+# becomes that rule in run_window_only_on and IsClosed the same rule in run_window_exclude_dates, judged on the date in run_window's zone.
+_ONLY_ON_WINDOWS = {"System_Month_End": ("month_end", "the last day of the month"),
+                    "System_Month_LastWorkDay": ("last_business_day", "the last working day of the month")}
 # tzdata 2024b made these legacy names links to a city zone with the same rules; the registry resolves the zone with zoneinfo and falls back to UTC
 # when it cannot, so a city name (present in every tzdata) is the safe spelling.
 _TZ_LINKS = {"CET": "Europe/Brussels", "MET": "Europe/Brussels", "EET": "Europe/Athens", "WET": "Europe/Lisbon"}
@@ -140,39 +145,106 @@ def _known_zone(zone: str) -> bool:
         return not zoneinfo.available_timezones()
 
 
-def _precondition_window(pre: dict | None, what: str) -> tuple[str | None, str]:
-    """(run_window, note) for a precondition. run_window is the registry `run_window` that enforces it exactly, "" when there is no precondition,
-    None when it cannot be enforced (the note then says why and contains 'not enforced')."""
+@dataclass(frozen=True)
+class Window:
+    """What a precondition (or a process's own window) becomes on a registry component: `run_window` plus its calendar rules."""
+    run_window: str = ""
+    only_on: tuple = ()
+    exclude: tuple = ()
+
+
+def _zone(tz: str) -> str | None:
+    zone = _TZ_LINKS.get(tz.upper(), tz) if tz else ""
+    return zone if zone and (zone == "UTC" or (re.fullmatch(r"[A-Za-z_]+/[A-Za-z_]+", zone) and _known_zone(zone))) else None
+
+
+def _precondition_window(pre: dict | None, what: str) -> tuple[Window | None, str]:
+    """(window, note) for a precondition. The window enforces it exactly on a registry component; Window() when there is no precondition, None when it
+    cannot be enforced (the note then says why and contains 'not enforced')."""
     if not pre:
-        return "", ""
+        return Window(), ""
     tw, status, tz, expr = pre.get("time_window", ""), str(pre.get("status") or "IsOpen"), pre.get("time_zone", ""), pre.get("expression", "")
     said = (f"{what} runs only if time window {tw} is {status.replace('Is', '').lower()}" + (f" ({tz})" if tz else "")) if tw else f"{what} has a precondition"
     if expr:
         return None, ((said + " and" if tw else f"{what} runs only if") + f" expression {expr!r} holds: not enforced (an expression precondition has no registry equivalent; "
                       "a constant false means the call never runs in RunMyJobs: disable or remove it here)")
-    if tw in _ONLY_ON_WINDOWS:
-        return None, (said + f": not enforced (registry gap: run_window has no 'only on' rule and run_window_exclude_dates can only exclude days), so it runs "
-                      f"on every day its chain runs instead of only on {_ONLY_ON_WINDOWS[tw]}; gate it before cutover (component-wishlist-open.md)")
-    if tw not in _WEEK_WINDOWS:
+    if tw not in _WEEK_WINDOWS and tw not in _ONLY_ON_WINDOWS:
         return None, said + ": not enforced (a custom time window: its hours and days are not in the converted objects; write them into run_window by hand)"
-    zone = _TZ_LINKS.get(tz.upper(), tz) if tz else ""
-    if not zone or not (zone == "UTC" or (re.fullmatch(r"[A-Za-z_]+/[A-Za-z_]+", zone) and _known_zone(zone))):
+    zone = _zone(tz)
+    if not zone:
         return None, said + f": not enforced (time zone {tz or '(none)'!r} is not an IANA name the run_window can use)"
+    if status not in ("IsOpen", "IsClosed"):
+        return None, said + f": not enforced (time window status {status!r} is not IsOpen or IsClosed)"
+    renamed = f"; {tz} is written as {zone} (the same rules)" if zone != tz else ""
+    if tw in _ONLY_ON_WINDOWS:
+        rule, desc = _ONLY_ON_WINDOWS[tw]
+        whole = f"00:00-24:00 {zone}"
+        win = Window(whole, only_on=(rule,)) if status == "IsOpen" else Window(whole, exclude=(rule,))
+        field_ = "run_window_only_on" if status == "IsOpen" else "run_window_exclude_dates"
+        return win, (said + f": enforced as run_window {whole!r} with {field_} [{rule}] ({'open only on' if status == 'IsOpen' else 'closed on'} {desc}, "
+                     f"judged on the date in {zone}; on other days the asset skips instead of running, as RunMyJobs marks the call Skipped)"
+                     + ("; business days are Monday to Friday: if the RunMyJobs window also skips holidays, add run_window_holidays or run_window_holiday_calendar "
+                        "to the definition in the model" if rule == "last_business_day" else "") + _SKIP_DOWNSTREAM + renamed)
     days = _WEEK_WINDOWS[tw]
     if status == "IsClosed":
         days = tuple(d for d in _DAYS if d not in days)
-    elif status != "IsOpen":
-        return None, said + f": not enforced (time window status {status!r} is not IsOpen or IsClosed)"
     window = f"00:00-24:00 {zone} {','.join(days)}"
-    return window, (said + f": enforced as run_window {window!r} (on other days the asset skips instead of running; RunMyJobs marks the call Skipped)"
-                    + (f"; {tz} is written as {zone} (the same rules)" if zone != tz else ""))
+    return Window(window), (said + f": enforced as run_window {window!r} (on other days the asset skips instead of running; RunMyJobs marks the call Skipped)" + _SKIP_DOWNSTREAM + renamed)
 
 
-def _call_window(step: Step, call: Call, own: str) -> tuple[str | None, list[str]]:
-    """The run_window for a call from its step's and its own preconditions, combined with the process's own window `own`. None when any of them
+_SKIP_DOWNSTREAM = ("; a skipped asset is not materialized, so in the same run Dagster also skips the assets that depend on it, where RunMyJobs "
+                    "goes on to the next step: if later steps must still run on those days, drop their deps on this asset")
+
+
+def _parse_rw(rw: str) -> tuple[str, str, frozenset]:
+    """(hours, zone, open days) of a run_window string; no day list means every day, no zone means UTC."""
+    parts = rw.split()
+    zone, days = "UTC", frozenset(_DAYS)
+    for p in parts[1:]:
+        if re.fullmatch(r"[a-z]{3}(,[a-z]{3})*", p):
+            days = frozenset(p.split(","))
+        else:
+            zone = p
+    return parts[0], zone, days
+
+
+def _combine(wins: list[Window]) -> tuple[Window | None, str]:
+    """One Window holding all of `wins` (they all apply in RunMyJobs), or (None, why) when one registry run_window cannot hold them."""
+    rws = sorted({w.run_window for w in wins})
+    rw = rws[0]
+    if len(rws) > 1:
+        parsed = {r: _parse_rw(r) for r in rws}
+        zones = {z for _, z, _ in parsed.values()}
+        partial = [r for r, (h, _, d) in parsed.items() if h != "00:00-24:00" or d != frozenset(_DAYS)]    # whole day, every day: adds nothing in its zone
+        if len(zones) > 1:
+            return None, f"windows {rws} all apply in RunMyJobs; one run_window cannot hold them"
+        if all(parsed[r][0] == "00:00-24:00" for r in rws):
+            days = frozenset.intersection(*(d for _, _, d in parsed.values()))
+            if not days:
+                return None, f"windows {rws} are never open on the same day"
+            rw = f"00:00-24:00 {zones.pop()}" + ("" if days == frozenset(_DAYS) else " " + ",".join(d for d in _DAYS if d in days))
+        elif len(partial) == 1:
+            rw = partial[0]
+        else:
+            return None, f"windows {rws} all apply in RunMyJobs; one run_window cannot hold them"
+    only = sorted({w.only_on for w in wins if w.only_on})
+    if len(only) > 1:
+        return None, f"the windows open only on {' and only on '.join(str(list(o)) for o in only)}; one run_window_only_on cannot hold both (it opens on any one entry)"
+    exclude = tuple(dict.fromkeys(e for w in wins for e in w.exclude))
+    return Window(rw, only[0] if only else (), exclude), ""
+
+
+def _own_window(proc: ProcessDef) -> Window:
+    return Window(proc.run_window, tuple(proc.run_window_only_on)) if proc.run_window else Window()
+
+
+def _call_window(step: Step, call: Call, own: Window | str = Window()) -> tuple[Window | None, list[str]]:
+    """The window for a call from its step's and its own preconditions, combined with the process's own window `own`. None when any of them
     cannot be enforced (the notes say which)."""
+    if isinstance(own, str):
+        own = Window(own)
     notes: list[str] = []
-    windows: list[str] = []
+    wins: list[Window] = []
     ok = True
     for pre, what in ((step.precondition, f"step {step.name!r}"), (call.precondition, "the call")):
         w, note = _precondition_window(pre, what)
@@ -180,20 +252,34 @@ def _call_window(step: Step, call: Call, own: str) -> tuple[str | None, list[str
             notes.append(note)
         if w is None:
             ok = False
-        elif w:
-            windows.append(w)
+        elif w.run_window:
+            wins.append(w)
     if not ok:
         return None, notes
-    if own:
-        windows.append(own)
-    if len(set(windows)) > 1:
-        zones = {w.split()[1] for w in windows}
-        if all(w.startswith("00:00-24:00 ") and len(w.split()) == 3 for w in windows) and len(zones) == 1:
-            days = [d for d in _DAYS if all(d in w.split()[2].split(",") for w in windows)]
-            if days:
-                return f"00:00-24:00 {zones.pop()} {','.join(days)}", notes + ["the windows are combined: open only on the days all of them are open"]
-        return None, notes + [f"windows {sorted(set(windows))} all apply in RunMyJobs; one run_window cannot hold them: not enforced"]
-    return (windows[0] if windows else ""), notes
+    if own.run_window:
+        wins.append(own)
+    if not wins:
+        return Window(), notes
+    combined, why = _combine(wins)
+    if combined is None:
+        return None, notes + [why + ": not enforced"]
+    if len({w.run_window for w in wins}) > 1:
+        notes.append("the windows are combined: open only on the days all of them are open")
+    return combined, notes
+
+
+def _apply_window(plan: "Plan", w: Window) -> None:
+    plan.run_window = w.run_window
+    plan.only_on = list(w.only_on)
+    plan.exclude_dates = list(dict.fromkeys(list(plan.exclude_dates) + list(w.exclude)))
+
+
+def _window_attrs(plan: "Plan") -> dict:
+    """The run-window fields of a registry component (0.10.227 vocabulary). Holidays only matter with a window, so they are written only with one."""
+    if not plan.run_window:
+        return {}
+    return {"run_window": plan.run_window, "run_window_exclude_dates": plan.exclude_dates or None, "run_window_only_on": plan.only_on or None,
+            "run_window_holidays": plan.holidays or None, "run_window_holiday_calendar": plan.holiday_calendar or None}
 
 
 @dataclass
@@ -220,7 +306,13 @@ class Plan:
     integ: dict = field(default_factory=dict)   # recognised integration details (dbt Cloud job id, HVR channel)
     exit_codes: list = field(default_factory=list)   # extra exit codes counted as success
     run_window: str = ""            # skip, not fail, outside this window (components output only)
-    exclude_dates: list = field(default_factory=list)   # ISO dates the run_window excludes (holidays, blackout days): run_window_exclude_dates
+    exclude_dates: list = field(default_factory=list)   # ISO dates or calendar rules the run_window excludes: run_window_exclude_dates
+    only_on: list = field(default_factory=list)          # the window opens only on these: run_window_only_on (0.10.227)
+    holidays: list = field(default_factory=list)         # run_window_holidays
+    holiday_calendar: str = ""                           # run_window_holiday_calendar (needs the `holidays` package on the code location)
+    interpreter: str = ""                                # kind "script": the interpreter (perl, csh, ksh, pwsh, cmd) that runs `command` as a script file
+    script_kind: str = ""                                # kind "script": the definition type (perl, csh, ksh, powershell, cmd)
+    fail_pattern: str = ""                               # fail_on_output_pattern (a JobFileSearch that sets Error)
     ignore_failure: bool = False    # RunMyJobs 'mark completed' on error: log the failure and carry on
     config_params: list = field(default_factory=list)   # parameters with no value in the export: python output takes them as run config
 
@@ -272,13 +364,13 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
             notes.append(f"SQL step: set env var {plan.conn_env} to a SQLAlchemy URL for the target database "
                          f"(components output: define a resource named {slug(proc.connection or proc.queue or 'default')!r})")
     elif kind in _INTERPRETERS:
-        plan.kind, plan.status = "os", REVIEW
-        plan.command = _script_command(kind, proc.command, params, asset)
-        tool = _INTERPRETERS[kind][2]
-        notes.append(f"{kind} definition: run through the shell component (always /bin/bash: the registry shell component has no interpreter field) as "
-                     f"`{tool}` on a temporary copy of the script, so the code location needs bash and {tool}; each parameter is set as a {kind} variable of "
-                     "the same name from RMJ_PARAM_<NAME> (check how the source reads its parameters)"
-                     + ("; Windows-only cmdlets and paths fail on a Linux code location" if kind == "powershell" else ""))
+        plan.kind, plan.status, plan.command, plan.interpreter = "script", REVIEW, proc.command, _INTERPRETERS[kind]
+        plan.script_kind = kind
+        tool = _INTERPRETERS[kind]
+        notes.append(f"{kind} definition: the shell component runs the script as a file with interpreter {tool!r} (registry `interpreter` + `script`, 0.10.227), "
+                     f"so the code location needs {tool}"
+                     + (" (cmd.exe: a Windows code location)" if kind == "cmd" else "; Windows-only cmdlets and paths fail on a Linux code location" if kind == "powershell" else "")
+                     + f"; each parameter is set as a {kind} variable of the same name from RMJ_PARAM_<NAME> (check how the source reads its parameters)")
     elif kind == "sqlplus":
         plan.kind, plan.status = "os", REVIEW
         env = "RMJ_SQLPLUS_" + slug(proc.connection or proc.queue or "default").upper()
@@ -292,13 +384,6 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
         notes.append(f"JDBC definition: the statements run as a SQL asset; set env var {plan.conn_env} to a SQLAlchemy URL for the database the JDBC URL points to "
                      "(components output: SqlAssetComponent connection_string_env_var; python output: run_sql); a result set RunMyJobs wrote to a job file is not written "
                      "(sql_to_file_asset would, if the output is used)")
-    elif kind == "cmd":
-        plan.status = UNMAPPED
-        plan.stub_reason = ("CMD (Windows batch) definition: not run, because the registry shell component always runs /bin/bash (no interpreter field, no "
-                            "Windows support) and cmd.exe semantics cannot be reproduced there; port it to bash or PowerShell, or run it on a Windows host "
-                            "(registry gap: shell_command_asset interpreter field)")
-        plan.stub_source, plan.stub_lang = proc.command, "CMD script"
-        notes.append(plan.stub_reason)
     elif kind == "mail":
         plan.kind, plan.status = "mail", REVIEW
         notes.append("email step: sent over SMTP (set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM); attachments (JobFile, RelativeJob) are not sent; "
@@ -338,15 +423,67 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
     plan.exit_codes = list(proc.success_exit_codes)
     plan.run_window = proc.run_window
     plan.exclude_dates = list(proc.run_window_exclude_dates)
+    plan.only_on = list(proc.run_window_only_on)
+    plan.holidays = list(proc.run_window_holidays)
+    plan.holiday_calendar = proc.run_window_holiday_calendar
+    if proc.fail_on_output_pattern:
+        if plan.kind in ("os", "python", "script", "hvr_refresh"):
+            plan.fail_pattern = proc.fail_on_output_pattern
+            notes.append(f"output pattern {proc.fail_on_output_pattern!r} fails the step even on exit 0 (fail_on_output_pattern; RunMyJobs JobFileSearch setting Error)")
+        else:
+            notes.append(f"output pattern {proc.fail_on_output_pattern!r} (RunMyJobs JobFileSearch setting Error) is not applied to a {plan.kind} step")
+    sleep = params.get("Milliseconds") if proc.name == "System_Sleep" else None
+    if sleep is not None and re.fullmatch(r"\d+", str(sleep).strip()):
+        plan.integ["sleep_seconds"] = int(str(sleep).strip()) / 1000
     plan.meta = {"runmyjobs_source": source, "runmyjobs_application": proc.application}
     if proc.outputs:
         plan.meta["produces"] = ", ".join(proc.outputs)
     return plan
 
 
-# Script definition types run by an interpreter: (file extension, command on the temporary script, the tool the code location needs).
-_INTERPRETERS = {"perl": ("pl", 'perl "$rmj_script"', "perl"), "csh": ("csh", 'csh -f "$rmj_script"', "csh"),
-                 "powershell": ("ps1", 'pwsh -NoProfile -NonInteractive -File "$rmj_script"', "pwsh")}
+# Script definition types: the `interpreter` the registry shell component (and task_chain_asset command steps) runs their `script` with (0.10.227).
+_INTERPRETERS = {"perl": "perl", "csh": "csh", "ksh": "ksh", "powershell": "pwsh", "cmd": "cmd"}
+
+
+def _script_quote(kind: str, v: str) -> str:
+    """A literal in the script's own language (for parameter values that cannot go in env_vars: see _coerces)."""
+    if kind == "perl":
+        return "'" + v.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    if kind == "powershell":
+        return "'" + v.replace("'", "''") + "'"
+    if kind == "cmd":
+        return v
+    return _sh_quote(v)
+
+
+def _script_body(kind: str, source: str, params: dict, extra_names: list[str] = ()) -> tuple[str, dict | None]:
+    """(script, env_vars) for a script definition: each parameter arrives as RMJ_PARAM_<NAME> (env_vars) and the prelude sets it as a variable of the
+    script's own language; a value Dagster would coerce to a non-string cannot go in env_vars, so the prelude holds it as a literal. The source is not
+    rendered: `$name` in it stays as written. `extra_names` (parameters with no value in the export) are read from the environment if set there."""
+    env_all = {k: str(v) for k, v in params.items()}
+    env = {f"RMJ_PARAM_{k.upper()}": v for k, v in env_all.items() if not _coerces(v)}
+    names = [n for n in list(params) + [x for x in extra_names if x not in params] if re.fullmatch(r"[A-Za-z_]\w*", n)]
+    lit = {n: env_all[n] for n in names if n in env_all and _coerces(env_all[n])}
+
+    def read(n: str) -> str:
+        e = f"RMJ_PARAM_{n.upper()}"
+        if kind == "perl":
+            return f"our ${n} = " + (_script_quote(kind, lit[n]) if n in lit else f"$ENV{{'{e}'}}") + ";\n"
+        if kind == "csh":
+            if n in lit:
+                return f"set {n} = {_script_quote(kind, lit[n])}\n"
+            return f"set {n} = ${e}:q\n" if n in params else f"if ( $?{e} ) set {n} = ${e}:q\n"     # csh stops on an unset variable
+        if kind == "ksh":
+            return f"{n}=" + (_script_quote(kind, lit[n]) if n in lit else f'"${{{e}}}"') + "\n"
+        if kind == "cmd":
+            return f'@set "{n}=' + (lit[n] if n in lit else f"%{e}%") + '"\n'
+        return f"${n} = " + (_script_quote(kind, lit[n]) if n in lit else f"$env:{e}") + "\n"
+
+    if kind == "powershell" and re.match(r"\s*(\[cmdletbinding|param\s*\()", source, re.I):
+        # a param() block must come first in a script: run the source as a script block and pass the parameters as named arguments
+        args = "".join(f" -{n} " + (_script_quote(kind, lit[n]) if n in lit else f"$env:RMJ_PARAM_{n.upper()}") for n in names)
+        return f"& {{\n{source.rstrip()}\n}}{args}\n", env or None
+    return "".join(read(n) for n in names) + source, env or None
 
 
 def _heredoc(body: str) -> tuple[str, str]:
@@ -354,27 +491,6 @@ def _heredoc(body: str) -> tuple[str, str]:
     while delim in body:
         delim += "_"
     return delim, body.rstrip("\n")
-
-
-def _script_command(kind: str, source: str, params: dict, asset: str) -> str:
-    """A bash command that writes the script to a temporary file and runs it with its interpreter. Parameters arrive as RMJ_PARAM_<NAME> (the
-    component's env_vars, the runtime's environment) and are set as variables of the script's own language. Every `$` is doubled, so the
-    converter's $name parameter rendering leaves the command exactly as written (parameters are not substituted into the script text)."""
-    names = [n for n in params if re.fullmatch(r"[A-Za-z_]\w*", n)]
-    args = ""
-    if kind == "perl":
-        prelude = "".join(f"our ${n} = $ENV{{'RMJ_PARAM_{n.upper()}'}};\n" for n in names)
-    elif kind == "csh":
-        prelude = "".join(f"set {n} = $RMJ_PARAM_{n.upper()}:q\n" for n in names)
-    elif re.match(r"\s*(\[cmdletbinding|param\s*\()", source, re.I):       # a param() block must come first: pass the parameters as arguments
-        prelude, args = "", "".join(f' -{n} "$RMJ_PARAM_{n.upper()}"' for n in names)
-    else:
-        prelude = "".join(f"${n} = $env:RMJ_PARAM_{n.upper()}\n" for n in names)
-    ext, run, _ = _INTERPRETERS[kind]
-    delim, body = _heredoc(prelude + source)
-    text = (f'rmj_script="${{TMPDIR:-/tmp}}/rmj_{asset}_$$.{ext}"\ncat > "$rmj_script" <<\'{delim}\'\n{body}\n{delim}\n'
-            f'{run}{args}; rmj_rc=$?; rm -f "$rmj_script"; exit $rmj_rc')
-    return text.replace("$", "$$")
 
 
 def _sqlplus_command(source: str, env: str) -> str:
@@ -392,7 +508,7 @@ def _stub_plan(*, asset: str, group: str, deps: list[str], reason: str, source: 
 
 def _emit_python(plan: Plan) -> str:
     kinds = {"os": '{"shell"}', "python": '{"python"}', "sql": '{"sql"}', "stub": '{"python"}',
-             "dbt_cloud": '{"dbt"}', "hvr_refresh": '{"hvr"}', "mail": '{"email"}'}[plan.kind]
+             "dbt_cloud": '{"dbt"}', "hvr_refresh": '{"hvr"}', "mail": '{"email"}', "script": '{"shell"}'}[plan.kind]
     if plan.kind in ("os", "hvr_refresh"):
         body = f"run_shell(context, {_literal(plan.command)}, {_literal(plan.params)}, timeout={_literal(plan.timeout)}, run_as={_literal(plan.run_as)}" + (f", ok_codes={tuple(plan.exit_codes)!r}" if plan.exit_codes else "") + (", ignore_failure=True" if plan.ignore_failure else "") + ")"
     elif plan.kind == "mail":
@@ -464,7 +580,7 @@ def _render_params(text: str, params: dict) -> str:
 
 
 _DRY_RUN_TYPES = {"ShellCommandAssetComponent", "SqlAssetComponent", "TaskChainAssetComponent", "EmailSendAssetComponent",
-                  "SapJobTriggerAssetComponent", "EnrichedDbtCloudWorkspaceComponent", "DbtCloudTriggerJobComponent"}
+                  "SapJobTriggerAssetComponent", "EnrichedDbtCloudWorkspaceComponent", "DbtCloudTriggerJobComponent", "WaitUntilAssetComponent"}
 
 
 def _component_doc(typ: str, attrs: dict, module: str = "dagster_community_components") -> str:
@@ -486,39 +602,45 @@ def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
                                    **({"runmyjobs_application": tag(plan.meta["runmyjobs_application"])} if plan.meta.get("runmyjobs_application") else {})}}
     retry = {"retry_policy_max_retries": plan.retries, "retry_policy_delay_seconds": 60, "retry_policy_backoff": "linear"} if plan.retries else {}
     if plan.kind == "dbt_cloud":
-        # dbt_cloud_trigger_job in its asset form (0.10.207: pool, retry_policy_*, dry_run, step_timeout_seconds; works with dbt_cloud_resource). It has no
-        # description, tags or run_window field: the source goes on through post_processing, and a run_window is not enforced (said in the note).
-        doc = _component_doc("DbtCloudTriggerJobComponent", {
+        # dbt_cloud_trigger_job in its asset form (0.10.207: pool, retry_policy_*, dry_run, step_timeout_seconds; works with dbt_cloud_resource;
+        # 0.10.227: description, asset_tags and the run_window fields, so the post_processing for description and tags is gone and a window is enforced).
+        return _component_doc("DbtCloudTriggerJobComponent", {
             "asset_name": plan.asset, "dbt_cloud_job_id": int(plan.integ["job_id"]), "dbt_cloud_resource_key": "dbt_cloud_resource", "wait_for_completion": True,
             "cause": "Triggered by Dagster (migrated from RunMyJobs)",
             "poll_timeout_seconds": plan.timeout, "step_timeout_seconds": plan.timeout,
-            "pool": plan.pool or None, "group_name": plan.group, "deps": plan.deps or None, **retry})
-        return doc + "\npost_processing:\n  assets:\n    - target: " + json.dumps("key:" + plan.asset) + "\n      attributes:\n        description: " + json.dumps(common["description"]) \
-            + "\n        tags: " + json.dumps(common["asset_tags"])
+            "pool": plan.pool or None, **_window_attrs(plan), **retry, **common})
+    shell_common = {"success_exit_codes": plan.exit_codes or None, "continue_on_failure": True if plan.ignore_failure else None,
+                    "fail_on_output_pattern": plan.fail_pattern or None, **_window_attrs(plan), **retry, **common}
+    if plan.kind == "os" and plan.integ.get("sleep_seconds") is not None and not plan.run_window and not plan.ignore_failure:
+        # System_Sleep: wait_until_asset (0.10.227 adds dry_run and pool, so gate 4 can run it); it has no run_window field, so a windowed sleep keeps the shell form
+        secs = plan.integ["sleep_seconds"]
+        return _component_doc("WaitUntilAssetComponent", {
+            "asset_name": plan.asset, "condition": "delay", "delay_seconds": secs, "poll_seconds": max(1, min(30, round(secs / 10) or 1)),
+            "timeout_seconds": secs + 300, "pool": plan.pool or None, "kinds": ["wait"], **common})
     if plan.kind in ("os", "hvr_refresh"):
-        cmd, env = _env_split(_wrap_ignore(_render_params(plan.command, plan.params)) if plan.ignore_failure else _render_params(plan.command, plan.params), plan.params)
+        cmd, env = _env_split(_render_params(plan.command, plan.params), plan.params)
         return _component_doc("ShellCommandAssetComponent", {
             "asset_name": plan.asset, "command": cmd,
             "env_vars": env,
-            "timeout_seconds": plan.timeout, "pool": plan.pool or None, "kinds": ["hvr" if plan.kind == "hvr_refresh" else "shell"],
-            "success_exit_codes": plan.exit_codes or None, "run_window": plan.run_window or None,
-            "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
+            "timeout_seconds": plan.timeout, "pool": plan.pool or None, "kinds": ["hvr" if plan.kind == "hvr_refresh" else "shell"], **shell_common})
+    if plan.kind == "script":
+        script, env = _script_body(plan.script_kind, plan.command, plan.params, plan.config_params)
+        return _component_doc("ShellCommandAssetComponent", {
+            "asset_name": plan.asset, "interpreter": plan.interpreter, "script": script, "env_vars": env,
+            "timeout_seconds": plan.timeout, "pool": plan.pool or None, "kinds": [plan.script_kind or "shell"], **shell_common})
     if plan.kind == "python":
         files[f"scripts/{plan.asset}.py"] = _render_params(plan.command, plan.params)
-        cmd, env = _env_split(_wrap_ignore(f"python src/{pkg}/scripts/{plan.asset}.py") if plan.ignore_failure else f"python src/{pkg}/scripts/{plan.asset}.py", plan.params)
+        cmd, env = _env_split(f"python src/{pkg}/scripts/{plan.asset}.py", plan.params)
         return _component_doc("ShellCommandAssetComponent", {
             "asset_name": plan.asset, "command": cmd,
             "env_vars": env,
-            "timeout_seconds": plan.timeout, "pool": plan.pool or None, "kinds": ["python"],
-            "success_exit_codes": plan.exit_codes or None, "run_window": plan.run_window or None,
-            "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
+            "timeout_seconds": plan.timeout, "pool": plan.pool or None, "kinds": ["python"], **shell_common})
     if plan.kind == "sap":
         return _component_doc("SapJobTriggerAssetComponent", {
             "asset_key": plan.asset, "sap_rfc_resource_key": "sap_rfc", **plan.integ["sap"], "kinds": ["sap"],
             # XBP's BAPI_XBP_JOB_STATUS_GET returns one character (SAP's XBP 6.10 documentation): F finished, A cancelled, R active, Y ready, S released, P scheduled
             **({"success_statuses": ["F", "FINISHED"], "failure_statuses": ["A", "ABORTED", "CANCELLED"]} if plan.integ["sap"]["target_type"] == "background_job" else {}),
-            "timeout_seconds": plan.timeout or None, "pool": plan.pool or None, "run_window": plan.run_window or None,
-            "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
+            "timeout_seconds": plan.timeout or None, "pool": plan.pool or None, **_window_attrs(plan), **retry, **common})
     if plan.kind == "mail":
         p = {k.lower(): ("" if v is None else str(v)) for k, v in plan.params.items()}
         runtime_names = {n.lower() for n in plan.config_params}        # parameters with no value in the export: the caller supplies them
@@ -548,14 +670,12 @@ def _emit_component(plan: Plan, pkg: str, files: dict[str, str]) -> str | None:
         return _component_doc("EmailSendAssetComponent", {
             "asset_key": plan.asset, "provider": "smtp", "resource_key": "smtp_resource", **fields,
             "body": None if runtime_body else ("This message is HTML." if html else text), "html_body": None if runtime_body else html,
-            "kinds": ["email"], "pool": plan.pool or None, "run_window": plan.run_window or None,
-            "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
+            "kinds": ["email"], "pool": plan.pool or None, **_window_attrs(plan), **retry, **common})
     if plan.kind == "sql":
         return _component_doc("SqlAssetComponent", {
             "asset_key": plan.asset, "connection_string_env_var": plan.conn_env,
             "sql": _render_params(plan.command, plan.params), "kinds": ["sql"],
-            "pool": plan.pool or None, "timeout_seconds": plan.timeout, "run_window": plan.run_window or None,
-            "run_window_exclude_dates": plan.exclude_dates or None, **retry, **common})
+            "pool": plan.pool or None, "timeout_seconds": plan.timeout, **_window_attrs(plan), **retry, **common})
     return None
 
 
@@ -563,12 +683,39 @@ def caveat_of(plan: Plan, status: str) -> str:
     return "stub" if plan.kind == "stub" else ("degraded" if status == REVIEW else "")
 
 
+def _mail_step(plan: Plan) -> dict | str:
+    """A task_chain_asset `email` step (0.10.227) for a mail plan, or why it cannot be one: the step has no run-time recipient, subject or body (no
+    env var or run config), so everything must be in the export."""
+    p = {k.lower(): ("" if v is None else str(v)) for k, v in plan.params.items()}
+    runtime = {n.lower() for n in plan.config_params}
+    addrs = lambda key: [a.strip() for a in p.get(key, "").replace(";", ",").split(",") if a.strip()]   # noqa: E731
+    to, cc, bcc = addrs("to"), addrs("cc"), addrs("bcc")
+    subject, text = _render_params(p.get("subject", ""), plan.params), _render_params(p.get("text", ""), plan.params)
+    late = [k for k, v in (("recipient", to), ("cc", cc), ("bcc", bcc), ("subject", subject), ("text", text)) if k in runtime or "$" in str(v)]
+    if not to or not subject or late or runtime & {"to", "cc", "bcc", "subject", "text"}:
+        return "recipient, subject or body is supplied at run time (the email step takes no run config or env var for them)"
+    html = text.lstrip().lower().startswith("<html")
+    return {"type": "email", "to": to, "cc": cc or None, "bcc": bcc or None, "subject": subject,
+            "body": "This message is HTML." if html else text, "html_body": text if html else None,
+            "from_addr": _render_params(p.get("from", ""), plan.params) or None, "smtp_host_env_var": "SMTP_HOST", "smtp_username_env_var": "SMTP_USER", "smtp_password_env_var": "SMTP_PASSWORD"}
+
+
+def _sap_step(plan: Plan) -> dict | str:
+    """A task_chain_asset `sap_job` step (0.10.227) for an SAP background job, or why not (a BW process chain has no step form)."""
+    sap = plan.integ.get("sap") or {}
+    if sap.get("target_type") != "background_job":
+        return "an SAP BW process chain (the task chain's sap_job step starts background jobs only)"
+    return {"type": "sap_job", "resource_key": "sap_rfc", "job_name": sap["job_name"], "program_name": sap.get("program_name"), "variant_name": sap.get("variant_name"),
+            "success_statuses": ["F", "FINISHED"], "failure_statuses": ["A", "ABORTED", "CANCELLED"]}
+
+
 def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: dict[str, str], status: str, notes: list[str]):
     """One TaskChainAssetComponent document for a chain, or the reason it cannot be one (a string).
 
-    A chain collapses only when nothing is lost: every step has exactly one call, every call is a shell, SQL or Python process, and the
-    settings the component applies to the whole chain (queue pool, retries, time window) agree across steps. The component stops at the first
-    failed step, like a RunMyJobs chain does. Per-step timeouts become one chain timeout (their sum).
+    A chain collapses only when nothing is lost: every step has exactly one call; every call is a shell, script, SQL, Python, mail (static recipients,
+    subject and body) or SAP background-job process; and the settings the component applies to the whole chain (queue pool, time window) agree
+    across steps. The component stops at the first failed step, like a RunMyJobs chain does. Each step keeps its own timeout, retries ('Maximum
+    Starts' and restart handlers) and 'mark completed' (continue_on_failure): per-step fields since 0.10.227 (templates PR #142).
     """
     if not chain.steps:
         return "the chain has no steps"
@@ -584,7 +731,7 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
         if call.wait_events or call.param_refs:
             return f"step {step.name!r} waits for an event or takes a parameter from the chain, which one chain asset cannot express"
         proc = model.processes[call.process]
-        cw, cw_notes = _call_window(step, call, proc.run_window)
+        cw, cw_notes = _call_window(step, call, _own_window(proc))
         if cw is None and call.precondition:
             return f"step {step.name!r} has a precondition that cannot be enforced, so its call keeps its own asset"
         step_notes: list[str] = []
@@ -593,28 +740,34 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
         plan = _plan_call(asset=f"{c_slug}__{slug(call.name)}", proc=proc, call_params=call.params, group=c_slug, deps=[], retries=retries,
                           notes=step_notes, source=f"chain:{chain.name}/step:{step.name}/call:{call.name}")
         if cw is not None:
-            plan.run_window = cw
-        if plan.kind not in ("os", "python", "sql"):
+            _apply_window(plan, cw)
+        if plan.kind == "stub" and plan.integ.get("sap"):
+            plan.kind, plan.status = "sap", REVIEW
+        if plan.kind not in ("os", "python", "sql", "script", "mail", "sap"):
             return f"step {step.name!r} is a {plan.kind} step (it stays its own asset so it keeps its own lineage)"
-        _apply_mark_completed(step, plan, step_notes)
+        if plan.kind == "mail" and isinstance(why := _mail_step(plan), str):
+            return f"step {step.name!r} is a mail step whose {why}"
+        if plan.kind == "sap" and isinstance(why := _sap_step(plan), str):
+            return f"step {step.name!r} is {why}"
         plans.append((step, plan, step_notes))
-    if len({p.retries or 0 for _, p, _ in plans}) > 1:
-        return "steps have different retry counts (the component retries the whole chain)"
     if len({p.pool for _, p, _ in plans}) > 1:
         return "steps use different queues/pools"
-    windows = {p.run_window or chain.run_window for _, p, _ in plans}      # one chain asset has one window: every step must have the same one (or none)
-    if len(windows) > 1 or (chain.run_window and windows != {chain.run_window}):
+    chain_key = (chain.run_window, tuple(chain.run_window_only_on))
+    keys = {(p.run_window, tuple(p.only_on)) if p.run_window else chain_key for _, p, _ in plans}   # one chain asset has one window: every step must agree
+    if len(keys) > 1 or (chain.run_window and keys != {chain_key}):
         return "steps have different run windows (a time-window precondition on some steps only, for example), which one chain asset cannot express"
-    windows.discard("")
     excl = {tuple(p.exclude_dates) for _, p, _ in plans} | ({tuple(chain.run_window_exclude_dates)} if chain.run_window_exclude_dates else set())
     excl.discard(())
     if len(excl) > 1:
         return "steps have different excluded dates"
+    cals = {p.holiday_calendar for _, p, _ in plans} | {chain.run_window_holiday_calendar}
+    cals.discard("")
+    if len(cals) > 1:
+        return "steps use different holiday calendars"
     ids: set[str] = set()
     steps_doc: list[dict] = []
     rows: list[Item] = []
     caveat = ""
-    total_timeout = 0
     for step, plan, step_notes in plans:
         sid = slug(step.calls[0].name)
         while sid in ids:
@@ -623,20 +776,43 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
         if plan.kind == "sql":
             sd = {"id": sid, "type": "sql", "connection_env_var": plan.conn_env, "sql": _render_params(plan.command, plan.params)}
             step_notes.append(f"SQL step: set env var {plan.conn_env} to a SQLAlchemy URL for the target database")
+        elif plan.kind == "mail":
+            sd = {"id": sid, **{k: v for k, v in _mail_step(plan).items() if v is not None}}
+            step_notes.append("email step of the task chain: sent over SMTP with SMTP_HOST, SMTP_USER and SMTP_PASSWORD (port 587, STARTTLS; the sender is the SMTP user); "
+                              "attachments (JobFile, RelativeJob) are not sent")
+        elif plan.kind == "sap":
+            sd = {"id": sid, **{k: v for k, v in _sap_step(plan).items() if v is not None}}
+            step_notes.append("SAP job: the task chain's sap_job step starts it over XBP/RFC (sap_rfc resource: SAP_HOST, SAP_SYSNR, SAP_CLIENT, SAP_USER, SAP_PASSWORD) and "
+                              "polls to completion; not run against a live SAP system by anyone yet"
+                              + (f"; call parameter(s) {', '.join(plan.integ['sap_dropped'])} are not passed (the step has no field for them): check them" if plan.integ.get("sap_dropped") else ""))
+        elif plan.kind == "script":
+            script, env = _script_body(plan.script_kind, plan.command, plan.params)
+            sd = {"id": sid, "type": "command", "interpreter": plan.interpreter, "script": script}
+            if env:
+                sd["env_vars"] = env
         else:
             if plan.kind == "python":
                 files[f"scripts/{plan.asset}.py"] = _render_params(plan.command, plan.params)
                 cmd = f"python src/{pkg}/scripts/{plan.asset}.py"
             else:
                 cmd = _render_params(plan.command, plan.params)
-            cmd, env = _env_split(_wrap_ignore(cmd) if plan.ignore_failure else cmd, plan.params)
+            cmd, env = _env_split(cmd, plan.params)
             sd = {"id": sid, "type": "command", "command": cmd}
             if env:
                 sd["env_vars"] = env
+        if plan.kind in ("os", "python", "script"):
             if plan.exit_codes:
                 sd["success_exit_codes"] = plan.exit_codes
+            if plan.fail_pattern:
+                sd["fail_on_output_pattern"] = plan.fail_pattern
+        if plan.timeout:
+            sd["timeout_seconds"] = plan.timeout
+        if plan.retries:
+            sd.update(retries=plan.retries, retry_delay_seconds=60)
+        if _ignores_failure(step):
+            sd["continue_on_failure"] = True
+            step_notes.append(_MARK_COMPLETED_NOTE.replace("; python output: logged by the runtime", ""))
         steps_doc.append(sd)
-        total_timeout += plan.timeout or 0
         st = plan.status
         if step_notes and st == CONVERTED and any(m in n for n in step_notes for m in _REVIEW_MARKERS):
             st = REVIEW
@@ -645,19 +821,20 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
         rows.append(Item("process_definition", f"{chain.name}/{step.calls[0].name} ({step.calls[0].process})", f"step {sid} of asset {c_slug}", st,
                          step_notes, {}, caveat_of(plan, st)))
     first = plans[0][1]
-    window = windows.pop() if windows else ""
-    if any(p.timeout for _, p, _ in plans):
-        notes.append(f"per-step timeouts become one chain timeout of {total_timeout}s (the sum of the steps that have one)")
-        status, caveat = (REVIEW if status == CONVERTED else status), "degraded"
-    retries = first.retries
-    retry = {"retry_policy_max_retries": retries, "retry_policy_delay_seconds": 60, "retry_policy_backoff": "linear"} if retries else {}
+    win = next(iter(keys))
+    holidays = list(dict.fromkeys([h for _, p, _ in plans for h in p.holidays] + list(chain.run_window_holidays)))
     tag = _tag_value(f"chain:{chain.name}")
+    window = {"run_window": win[0], "run_window_only_on": list(win[1]) or None, "run_window_exclude_dates": list(excl.pop()) if excl else None,
+              "run_window_holidays": holidays or None, "run_window_holiday_calendar": cals.pop() if cals else None} if win[0] else {}
     doc = _component_doc("TaskChainAssetComponent", {
         "asset_key": c_slug, "steps": steps_doc, "group_name": c_slug,
         "description": ((chain.description + " ") if chain.description else "") + f"[RunMyJobs source: chain:{chain.name}]",
-        "run_window": window or None, "run_window_exclude_dates": list(excl.pop()) if excl else None, "pool": first.pool or None, "timeout_seconds": total_timeout or None,
-        "asset_tags": {"runmyjobs_source": tag, **({"runmyjobs_application": _tag_value(chain.application)} if chain.application else {})},
-        **retry})
+        **window, "pool": first.pool or None,
+        "asset_tags": {"runmyjobs_source": tag, **({"runmyjobs_application": _tag_value(chain.application)} if chain.application else {})}})
+    if any(p.timeout or p.retries for _, p, _ in plans):
+        notes.append("each step keeps its own timeout and retries (task_chain_asset step timeout_seconds / retries; a retry re-runs only that step)")
+    if any(s.get("type") == "email" and not s.get("from_addr") for s in steps_doc):
+        notes.append("email step: the export names no sender, so the step sends from SMTP_USER (set SMTP_HOST, SMTP_USER and SMTP_PASSWORD; it has no SMTP_FROM)")
     notes.append(f"{len(steps_doc)} steps run in order as one asset and stop at the first failure; use chains=assets for one asset per call")
     return doc, [c_slug], status, caveat, rows
 
@@ -690,6 +867,13 @@ def _with_builtins(model: Model) -> Model:
         if n not in model.processes and n not in model.chains and (b := _builtin(n)) is not None:
             add[n] = b
     return dataclasses.replace(model, processes={**model.processes, **add}) if add else model
+
+
+def _holiday_attrs(s, cond: str | None) -> dict:
+    """cron_schedule `holidays` / `holiday_calendar` (0.10.227): they need a calendar_condition."""
+    if not cond:
+        return {}
+    return {"holidays": s.holidays or None, "holiday_calendar": s.holiday_calendar or None}
 
 
 def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", chains: str = "task", dbt_jobs: dict[int, str] | None = None,
@@ -764,31 +948,39 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             plan.meta["sap_note"] = call_note
         # Python output writes a registry component where generated Python would lose behaviour: an SAP job (no Python form) and a call with a
         # run_window (the generated runtime does not enforce windows). The rest stays generated Python, so a project with neither is unchanged.
-        py_comp = not comp and (plan.kind == "sap" or ((plan.run_window or plan.exclude_dates) and plan.kind in ("os", "python", "sql", "mail", "hvr_refresh")
-                                                       and not plan.config_params))
+        # A script definition (perl, csh, ksh, PowerShell, CMD) is always the registry shell component with `interpreter` + `script` (0.10.227): the
+        # generated runtime has no interpreter support, and the old bash temp-file wrapper is gone.
+        py_comp = not comp and (plan.kind in ("sap", "script") or (plan.run_window and plan.kind in ("os", "python", "sql", "mail", "hvr_refresh")
+                                                                 and not plan.config_params))
         if py_comp:
             doc = _emit_component(plan, pkg, files)
             if doc is not None:
                 docs.setdefault(comp_dir(group_dir), []).append(doc)
                 tally("component")
+                if plan.kind == "script":
+                    return (f"python output: written as a registry component in defs/components/{group_dir}/ (the interpreter runs the script)"
+                            + (f"; run config is not available on it: {', '.join(plan.config_params)} come from RMJ_PARAM_<NAME> in the environment, if set" if plan.config_params else ""))
                 return "" if plan.kind == "sap" else f"python output: written as a registry component in defs/components/{group_dir}/ so its run_window is enforced"
         if comp:
             doc = _emit_component(plan, pkg, files)
             if doc is not None:
                 docs.setdefault(group_dir, []).append(doc)
                 tally("component")
+                if doc.startswith("type: dagster_community_components.WaitUntilAssetComponent"):
+                    return (f"System_Sleep: WaitUntilAssetComponent waits {plan.integ['sleep_seconds']:g}s from the step's start (condition delay; the generated "
+                            "schedules set no logical_date tag, which it would count from instead); a dry run returns at once")
                 if plan.kind == "dbt_cloud":
                     return ("DbtCloudTriggerJobComponent asset (job id not in --dbt-jobs, so the mirrored asset's key is unknown; run fetch-dbt-jobs and convert with --dbt-jobs to use the mirrored asset instead); "
                             "set DBT_CLOUD_TOKEN and DBT_CLOUD_ACCOUNT_ID (read when the project loads); the timeout is `poll_timeout_seconds` (enforced by the component's own polling) and "
                             "`step_timeout_seconds` (the dagster/max_runtime tag: visible on the asset, enforced only if the launching job carries the tag and run monitoring is on)"
-                            + ("; run_window is not enforced (the component has no field for it)" if plan.run_window else "") + ("; the host is cloud.getdbt.com (the resource has no host field)"))
+                            + ("; its run_window is enforced by the component (0.10.227): outside it nothing is called and the asset is not materialized" if plan.run_window else ""))
                 return ""
             tally("stub" if plan.kind == "stub" else "python")
             fallback.append(_emit_python(plan))
             return "" if plan.kind == "stub" else "no component form: generated Python"
         tally("stub" if plan.kind == "stub" else "python")
         blocks.append(_emit_python(plan))
-        if plan.run_window or plan.exclude_dates:
+        if plan.run_window:
             why = "its run config parameters" if plan.config_params else "its body holds a run-time placeholder" if plan.kind == "mail" else f"a {plan.kind} step has no registry form here"
             return f"run_window {plan.run_window!r} is not enforced in python output ({why}; use --output components)"
         return ""
@@ -898,7 +1090,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                     call_notes = list(step_notes)
                     if missing:
                         call_notes.append(f"parameter(s) {', '.join(missing)} are not set here: the caller supplies them when the chain is submitted (no value is available)")
-                    cw, cw_notes = _call_window(step, call, proc.run_window)
+                    cw, cw_notes = _call_window(step, call, _own_window(proc))
                     call_notes.extend(cw_notes)
                     for w in call.wait_events:
                         call_notes.append(f"waits for event {w['event']!r}" + (" and clears it" if w["clears"] else "")
@@ -906,7 +1098,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                     plan = _plan_call(asset=asset, proc=proc, call_params=values, group=c_slug, deps=prev, retries=retries,
                                       notes=call_notes, source=where)
                     if cw is not None:
-                        plan.run_window = cw
+                        _apply_window(plan, cw)
                     plan.config_params = [n for n in missing_names if re.fullmatch(r'[A-Za-z_]\w*', n)]
                     if plan.config_params and not comp:
                         call_notes.append(f"run config: {', '.join(plan.config_params)} can be set at launch (blank keeps the default)")
@@ -990,16 +1182,22 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             notes.append(f"time zone {tz!r} is not an IANA name; confirm the mapping")
             status = REVIEW
         crons = []
+        has_holidays = bool(s.holidays or s.holiday_calendar)
         for el in s.elements:
-            cron, n = element_to_cron(el)
+            cron, n = element_to_cron(el, holidays=has_holidays)
             notes.extend(n)
             if cron is None:
                 status = REVIEW
             else:
                 cond = calendar_condition(el)
+                if not cond and has_holidays and el.get("kind") == "weekly" and sorted(d.lower()[:3] for d in el.get("days", [])) == sorted(_DAYS[:5]):
+                    cond = "business_day"           # a work-day frame with a holiday list: cron_schedule skips the holidays (0.10.227)
+                    notes.append("Monday-to-Friday frame with holidays: calendar_condition 'business_day' skips the schedule's holidays")
+                elif not cond and has_holidays:
+                    notes.append("the schedule's holidays are not applied to this element: cron_schedule applies holidays only with a business-day calendar_condition (not enforced)")
                 crons.append((cron, cond))
-                if cond and "business" in cond:
-                    status = REVIEW                 # business day = Monday to Friday in the component; a RunMyJobs work-day calendar may skip holidays
+                if cond and "business" in cond and not has_holidays:
+                    status = REVIEW                 # business day = Monday to Friday; the export gave no holidays, and a RunMyJobs work-day calendar may skip them
             if n:
                 status = REVIEW if status == CONVERTED and any("approx" in x or "mapped" in x or "reset" in x for x in n) else status
         # Python output writes the schedule as a CronScheduleComponent on its generated job (existing_job_name) when it needs what only the component
@@ -1020,11 +1218,11 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                     target_item[s.target].expected["job"] = job
                 docs.setdefault(target_dir[s.target], []).append(_component_doc("CronScheduleComponent", {
                     "schedule_name": name, "cron_expression": cron, "asset_keys": job_assets[s.target], "job_name": job_name,
-                    "execution_timezone": tz, "end_date": s.end or None, "calendar_condition": cond, "default_status": "STOPPED"}))
+                    "execution_timezone": tz, "end_date": s.end or None, "calendar_condition": cond, **_holiday_attrs(s, cond), "default_status": "STOPPED"}))
             elif py_comp:
                 docs.setdefault(comp_dir(target_dir[s.target]), []).append(_component_doc("CronScheduleComponent", {
                     "schedule_name": name, "cron_expression": cron, "existing_job_name": job,
-                    "execution_timezone": tz, "end_date": s.end or None, "calendar_condition": cond, "default_status": "STOPPED"}))
+                    "execution_timezone": tz, "end_date": s.end or None, "calendar_condition": cond, **_holiday_attrs(s, cond), "default_status": "STOPPED"}))
             else:
                 sched_blocks.append(
                     f"{slug(s.name)}_{i} = dg.ScheduleDefinition(name={_literal(name)}, cron_schedule={_literal(cron)}, "
@@ -1129,7 +1327,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                               {}, "degraded"))
     alldocs = "\n".join(d for ds in docs.values() for d in ds)
     res_docs = []
-    if "SapJobTriggerAssetComponent" in alldocs:
+    if "SapJobTriggerAssetComponent" in alldocs or '"type": "sap_job"' in alldocs:
         res_docs.append(_component_doc("SapRFCResourceComponent", {"resource_key": "sap_rfc", "ashost": "{{ env.SAP_HOST or 'SET_SAP_HOST' }}",
                         "sysnr": "{{ env.SAP_SYSNR or 'SET_SAP_SYSNR' }}", "client": "{{ env.SAP_CLIENT or 'SET_SAP_CLIENT' }}",
                         "user": "{{ env.SAP_USER or 'SET_SAP_USER' }}", "passwd_env_var": "SAP_PASSWORD"}))
@@ -1166,7 +1364,8 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     comp = result.output == "components"
     registry = comp or any("dagster_community_components." in v for v in result.files.values())   # python output with an SAP job, window, file event or end date
-    deps = '"dagster>=1.11", "sqlalchemy>=2"' + (f', "dagster-community-components>={MIN_REGISTRY}"' if registry else "") + (', "dagster-dbt"' if ("defs/dbt_cloud/defs.yaml" in result.files or any("DbtCloudTriggerJobComponent" in v for v in result.files.values())) else "")
+    holidays = any("holiday_calendar" in v for v in result.files.values())     # a named holiday calendar needs the optional `holidays` package (checked at load)
+    deps = '"dagster>=1.11", "sqlalchemy>=2"' + (f', "dagster-community-components>={MIN_REGISTRY}"' if registry else "") + (', "holidays"' if holidays else "") + (', "dagster-dbt"' if ("defs/dbt_cloud/defs.yaml" in result.files or any("DbtCloudTriggerJobComponent" in v for v in result.files.values())) else "")
     root = out_dir / "src" / pkg
     (root / "defs").mkdir(parents=True, exist_ok=True)
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\

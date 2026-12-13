@@ -8,7 +8,7 @@ import yaml
 
 import re
 
-from .model import NAMED_EXCLUDE_RULES, RUN_WINDOW_RE, Call, FileEvent, Chain, Model, Param, ProcessDef, Queue, Schedule, Step
+from .model import RUN_WINDOW_RE, check_holiday_calendar, is_calendar_rule, Call, FileEvent, Chain, Model, Param, ProcessDef, Queue, Schedule, Step
 
 
 class ModelError(ValueError):
@@ -29,7 +29,8 @@ def load_model(path: str | Path) -> Model:
     for p in data.get("process_definitions", []):
         p = dict(p)
         p["parameters"] = _params(p.get("parameters"))
-        p["run_window_exclude_dates"] = [str(d) for d in p.get("run_window_exclude_dates") or []]    # YAML reads 2026-12-25 as a date
+        for k in _DATE_LISTS:
+            p[k] = [str(d) for d in p.get(k) or []]                     # YAML reads 2026-12-25 as a date
         m.processes[p["name"]] = ProcessDef(**p)
 
     for c in data.get("chains", []):
@@ -45,11 +46,14 @@ def load_model(path: str | Path) -> Model:
             name=c["name"], application=c.get("application", ""),
             description=c.get("description", ""), steps=steps,
             precondition=c.get("precondition"), run_window=c.get("run_window", ""),
-            run_window_exclude_dates=[str(d) for d in c.get("run_window_exclude_dates") or []], parameters=_params(c.get("parameters")),
+            **{k: [str(d) for d in c.get(k) or []] for k in _DATE_LISTS}, run_window_holiday_calendar=str(c.get("run_window_holiday_calendar") or ""),
+            parameters=_params(c.get("parameters")),
             inline=bool(c.get("inline", False)), notes=list(c.get("notes") or []),
         )
 
     for s in data.get("schedules", []):
+        s = dict(s)
+        s["holidays"] = [str(d) for d in s.get("holidays") or []]
         m.schedules.append(Schedule(**s))
 
     m.unparsed = {str(k): [str(x) for x in (v or [])] for k, v in (data.get("unparsed_objects") or {}).items()}
@@ -64,6 +68,9 @@ def load_model(path: str | Path) -> Model:
     return m
 
 
+_DATE_LISTS = ("run_window_exclude_dates", "run_window_only_on", "run_window_holidays")
+
+
 def _validate(m: Model) -> None:
     errors: list[str] = []
     for c in m.chains.values():
@@ -71,16 +78,30 @@ def _validate(m: Model) -> None:
             pass            # a call to a definition that is not in the export is not an error here: convert makes it a loud stub (or a no-op for a built-in)
     for owner, w in [(f"process {p.name!r}", p.run_window) for p in m.processes.values()] + [(f"chain {c.name!r}", c.run_window) for c in m.chains.values()]:
         if w and not re.match(RUN_WINDOW_RE, w):
-            errors.append(f"{owner}: run_window {w!r} must look like '22:00-23:59 America/New_York mon,tue' (a named calendar is not supported: write out its hours, days and, in run_window_exclude_dates, its closed dates)")
-    for owner, w, dates in ([(f"process {p.name!r}", p.run_window, p.run_window_exclude_dates) for p in m.processes.values()]
-                            + [(f"chain {c.name!r}", c.run_window, c.run_window_exclude_dates) for c in m.chains.values()]):
-        bad = [d for d in dates if not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(d)) or str(d) in NAMED_EXCLUDE_RULES)]
+            errors.append(f"{owner}: run_window {w!r} must look like '22:00-23:59 America/New_York mon,tue' (a RunMyJobs time window by name is not supported: write out its hours and days, put its calendar rules in run_window_only_on / run_window_exclude_dates and its holidays in run_window_holidays or run_window_holiday_calendar)")
+    owners = [(f"process {p.name!r}", p) for p in m.processes.values()] + [(f"chain {c.name!r}", c) for c in m.chains.values()]
+    for owner, o in owners:
+        for key in ("run_window_exclude_dates", "run_window_only_on"):
+            bad = [d for d in getattr(o, key) if not is_calendar_rule(d)]
+            if bad:
+                errors.append(f"{owner}: {key} entries must be ISO dates YYYY-MM-DD or calendar rules (month_end, month_start, first_business_day, last_business_day, business_day, "
+                              f"holiday, weekend, a weekday name, day_of_month:N), got {bad}. A RunMyJobs TimeWindow by name is not supported: write out its rule or dates")
+            if getattr(o, key) and not o.run_window:
+                errors.append(f"{owner}: {key} needs a run_window (use '00:00-24:00 <tz>' for a whole-day calendar, so dates are judged in that zone)")
+        bad = [d for d in o.run_window_holidays if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)]
         if bad:
-            errors.append(f"{owner}: run_window_exclude_dates entries must be ISO dates YYYY-MM-DD or one of {sorted(NAMED_EXCLUDE_RULES)}, got {bad}. Other named or relative calendars (a holiday "
-                          "calendar by name, 'Sat', a RunMyJobs TimeWindow by name) are not supported: the registry components reject them at validation (verified on 0.10.210; 0.10.206 accepted "
-                          "them and excluded nothing), so write those closed dates out as explicit ISO dates")
-        if dates and not w:
-            errors.append(f"{owner}: run_window_exclude_dates needs a run_window (use '00:00-24:00 <tz>' for a whole-day calendar); the component ignores the dates otherwise")
+            errors.append(f"{owner}: run_window_holidays entries must be ISO dates YYYY-MM-DD, got {bad}")
+        if o.run_window_holiday_calendar and (why := check_holiday_calendar(o.run_window_holiday_calendar)):
+            errors.append(f"{owner}: run_window_holiday_calendar {why}")
+        uses = [str(d).lower() for d in o.run_window_exclude_dates + o.run_window_only_on]
+        if "holiday" in uses and not (o.run_window_holidays or o.run_window_holiday_calendar):
+            errors.append(f"{owner}: the 'holiday' rule needs run_window_holidays or run_window_holiday_calendar")
+    for s in m.schedules:
+        bad = [d for d in s.holidays if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)]
+        if bad:
+            errors.append(f"schedule {s.name!r}: holidays entries must be ISO dates YYYY-MM-DD, got {bad}")
+        if s.holiday_calendar and (why := check_holiday_calendar(s.holiday_calendar)):
+            errors.append(f"schedule {s.name!r}: holiday_calendar {why}")
     for p in m.processes.values():
         if any((not isinstance(c, int)) or c < 0 or c > 255 for c in p.success_exit_codes):
             errors.append(f"process {p.name!r}: success_exit_codes must be integers 0-255")

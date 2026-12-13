@@ -77,34 +77,34 @@ def test_sap_parameters_the_component_cannot_take_are_named_not_dropped():
 
 def test_precondition_windows_map_only_what_run_window_expresses_exactly():
     w, n = _precondition_window({"time_window": "System_Week_Friday", "status": "IsOpen", "time_zone": "Europe/London"}, "x")
-    assert w == "00:00-24:00 Europe/London fri" and "enforced as run_window" in n
+    assert w.run_window == "00:00-24:00 Europe/London fri" and "enforced as run_window" in n
     w, n = _precondition_window({"time_window": "System_Week_WorkDays", "status": "IsOpen", "time_zone": "CET"}, "x")
-    assert w == "00:00-24:00 Europe/Brussels mon,tue,wed,thu,fri" and "CET is written as Europe/Brussels" in n
-    assert _precondition_window({"time_window": "System_Week_WorkDays", "status": "IsClosed", "time_zone": "UTC"}, "x")[0] == "00:00-24:00 UTC sat,sun"
-    for pre, why in (({"time_window": "System_Month_End", "status": "IsOpen", "time_zone": "CET"}, "registry gap"),
-                     ({"time_window": "System_Month_LastWorkDay", "status": "IsOpen", "time_zone": "CET"}, "only on the last working day"),
+    assert w.run_window == "00:00-24:00 Europe/Brussels mon,tue,wed,thu,fri" and "CET is written as Europe/Brussels" in n
+    assert _precondition_window({"time_window": "System_Week_WorkDays", "status": "IsClosed", "time_zone": "UTC"}, "x")[0].run_window == "00:00-24:00 UTC sat,sun"
+    w, n = _precondition_window({"time_window": "System_Month_LastWorkDay", "status": "IsOpen", "time_zone": "CET"}, "x")        # 0.10.227: run_window_only_on
+    assert (w.run_window, w.only_on) == ("00:00-24:00 Europe/Brussels", ("last_business_day",)) and "not enforced" not in n
+    for pre, why in (({"time_window": "System_Month_End", "status": "IsOpen"}, "time zone"),
                      ({"time_window": "BIZ"}, "custom time window"),
                      ({"time_window": "System_Week_Friday", "status": "IsOpen", "time_zone": "Mars/Olympus_Mons_Standard"}, "not an IANA name"),
                      ({"time_window": "System_Week_Friday", "status": "IsOpen"}, "time zone"),
                      ({"expression": "false"}, "expression 'false'")):
         w, n = _precondition_window(pre, "the call")
         assert w is None and "not enforced" in n and why in n, (pre, n)
-    assert _precondition_window(None, "x") == ("", "")
+    assert _precondition_window(None, "x")[0].run_window == "" and _precondition_window(None, "x")[1] == ""
 
 
-def test_fixture_week_preconditions_are_enforced_and_month_ones_stay_named_caveats():
+def test_fixture_week_and_month_preconditions_are_enforced():
     for output in ("components", "python"):
         isu = convert(load_car(CAR_ISU)[0], output=output)
         fri = [d["attributes"] for d in _docs(isu, "ShellCommandAssetComponent") if d["attributes"].get("run_window")]
         assert len(fri) == 4 and {a["run_window"] for a in fri} == {"00:00-24:00 Europe/London fri"}
         p2p = convert(load_car(CAR_P2P)[0], output=output)
-        wd = [d["attributes"] for d in _docs(p2p, "ShellCommandAssetComponent") if d["attributes"].get("run_window")]
+        wd = [d["attributes"] for d in _docs(p2p, "ShellCommandAssetComponent") if d["attributes"].get("run_window") and not d["attributes"].get("run_window_only_on")]
         assert [a["run_window"] for a in wd] == ["00:00-24:00 Europe/Brussels mon,tue,wed,thu,fri"]
         month = [i for i in p2p.items if any("System_Month_" in n for n in i.notes)]
-        assert len(month) == 3 and all(i.status == REVIEW and i.caveat == "degraded" for i in month)
-        assert all(any("not enforced (registry gap" in n for n in i.notes) for i in month)
+        assert len(month) == 3 and all(i.status == CONVERTED and i.caveat == "" for i in month)        # 0.10.227: run_window_only_on (was a named caveat)
         enforced = [i for i in isu.items + p2p.items if any("enforced as run_window" in n for n in i.notes)]
-        assert len(enforced) == 5 and all(i.status == CONVERTED for i in enforced)
+        assert len(enforced) == 8 and all(i.status == CONVERTED for i in enforced)
 
 
 def _friday_chain(all_steps: bool) -> Model:
@@ -169,13 +169,13 @@ def test_last_day_schedule_becomes_cron_schedule_with_calendar_condition_in_both
     assert sched.artifact != "(none)" and sched.caveat != "stub"
 
 
-def test_business_day_schedule_needs_review_because_holidays_are_not_skipped():
+def test_business_day_schedule_without_holidays_needs_review():
     m = Model()
     m.processes["P"] = ProcessDef(name="P", type="os", command="echo p")
     m.schedules.append(Schedule(name="month_close", target="P", elements=[{"kind": "monthly", "day": "last_business_day", "at": "18:00"}], time_zone="Europe/Paris"))
     r = convert(m, output="components")
     s = next(i for i in r.items if i.kind == "schedule")
-    assert s.status == REVIEW and any("holidays are not skipped" in n for n in s.notes)
+    assert s.status == REVIEW and any("no holidays are known for this frame" in n for n in s.notes)
     assert _docs(r, "CronScheduleComponent")[0]["attributes"]["calendar_condition"] == "last_business_day_of_month"
 
 
@@ -241,31 +241,29 @@ def test_rest_extractor_maps_the_script_types(tmp_path):
     assert [model.processes[f"J_{t}"].type for t in ("PS1", "PERL", "CSH", "CMD", "JDBC", "SQLPLUS")] == ["powershell", "perl", "csh", "cmd", "jdbc", "sqlplus"]
 
 
-def test_script_types_become_components_and_cmd_stays_a_loud_stub():
+def test_script_types_become_components_with_their_interpreter():
     model, _ = load_car(CAR_TYPES)
     r = convert(model, output="components")
-    shell = {d["attributes"]["asset_name"]: d["attributes"]["command"] for d in _docs(r, "ShellCommandAssetComponent")}
-    assert 'perl "$rmj_script"' in shell["perl_report"] and "our $OUTFILE = $ENV{'RMJ_PARAM_OUTFILE'};" in shell["perl_report"]
-    assert 'csh -f "$rmj_script"' in shell["csh_cleanup"] and "set OUTFILE = $RMJ_PARAM_OUTFILE:q" in shell["csh_cleanup"]
-    assert "pwsh -NoProfile -NonInteractive -File" in shell["powershell_export"] and "$OUTFILE = $env:RMJ_PARAM_OUTFILE" in shell["powershell_export"]
+    shell = {d["attributes"]["asset_name"]: d["attributes"].get("script") or d["attributes"]["command"] for d in _docs(r, "ShellCommandAssetComponent")}
+    assert "our $OUTFILE = $ENV{'RMJ_PARAM_OUTFILE'};" in shell["perl_report"]
+    assert "set OUTFILE = $RMJ_PARAM_OUTFILE:q" in shell["csh_cleanup"]
+    assert "$OUTFILE = $env:RMJ_PARAM_OUTFILE" in shell["powershell_export"]
     assert "| sqlplus -s -L /nolog" in shell["sqlplus_stats"] and "WHENEVER SQLERROR EXIT FAILURE" in shell["sqlplus_stats"] and "RMJ_SQLPLUS_SYSTEM" in shell["sqlplus_stats"]
     sql = _docs(r, "SqlAssetComponent")
     assert len(sql) == 1 and sql[0]["attributes"]["sql"] == "delete from staging_orders where loaded = 1"
     assert sql[0]["attributes"]["connection_string_env_var"] == "RMJ_CONN_SYSTEM"
-    cmd = next(i for i in r.items if i.source == "Cmd_Copy")
-    assert cmd.status == UNMAPPED and cmd.caveat == "stub" and "CMD (Windows batch)" in cmd.notes[0]
-    assert "rmj_caveat('CMD (Windows batch)" in r.code and "# --- original CMD script ---" in r.code
     rows = {i.source: i for i in r.items if i.kind == "process_definition"}
-    assert all(rows[n].status == REVIEW and rows[n].caveat == "degraded" for n in ("Perl_Report", "Csh_Cleanup", "PowerShell_Export", "SqlPlus_Stats", "Jdbc_Purge"))
+    assert all(rows[n].status == REVIEW and rows[n].caveat == "degraded" for n in ("Perl_Report", "Csh_Cleanup", "PowerShell_Export", "Cmd_Copy", "SqlPlus_Stats", "Jdbc_Purge"))
     py = convert(model, output="python")
-    assert py.code.count("run_shell(context") == 4 and "run_sql(context, 'delete from staging_orders" in py.code and "rmj_caveat('CMD" in py.code
+    assert py.code.count("run_shell(context") == 1 and "run_sql(context, 'delete from staging_orders" in py.code and "rmj_caveat(" not in py.code   # sqlplus; scripts are components
 
 
 def test_script_text_is_not_rewritten_by_parameter_rendering():
-    from runmyjobs_to_dagster.convert import _render_params, _script_command
-    cmd = _script_command("perl", 'my $total = $OUTFILE . "$x";', {"OUTFILE": "/o", "x": "1", "total": "no"}, "a")
-    out = _render_params(cmd, {"OUTFILE": "/o", "x": "1", "total": "no"})
-    assert 'my $total = $OUTFILE . "$x";' in out and 'rmj_a_$$.pl' in out
+    model, _ = load_car(CAR_TYPES)
+    model.processes["Perl_Report"].command = 'my $total = $OUTFILE . "$x";'
+    model.processes["Perl_Report"].parameters.append(Param("x", default="1"))
+    a = next(d["attributes"] for d in _docs(convert(model, output="components"), "ShellCommandAssetComponent") if d["attributes"]["asset_name"] == "perl_report")
+    assert a["script"].endswith('my $total = $OUTFILE . "$x";') and "our $x = '1';" in a["script"]     # '1' would be coerced in env_vars: a literal
 
 
 @POSIX

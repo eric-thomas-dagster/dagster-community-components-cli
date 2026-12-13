@@ -17,11 +17,12 @@ DOCUMENTED = {
     "BAPI_XBP_JOB_START_IMMEDIATELY": {"JOBNAME", "JOBCOUNT", "EXTERNAL_USER_NAME", "TARGET_SERVER"},
     "BAPI_XBP_JOB_STATUS_GET": {"JOBNAME", "JOBCOUNT", "EXTERNAL_USER_NAME"},
     "BAPI_XBP_JOB_JOBLOG_READ": {"JOBNAME", "JOBCOUNT", "EXTERNAL_USER_NAME"},
+    "BAPI_XBP_JOB_COPY": {"SOURCE_JOBNAME", "SOURCE_JOBCOUNT", "TARGET_JOBNAME", "EXTERNAL_USER_NAME"},   # copies a job; returns TARGET_JOBCOUNT (the copy, scheduled)
 }
 REQUIRED = {"BAPI_XMI_LOGON": {"EXTCOMPANY", "EXTPRODUCT"}, "BAPI_XBP_JOB_OPEN": {"JOBNAME", "EXTERNAL_USER_NAME"},
             "BAPI_XBP_JOB_ADD_ABAP_STEP": {"JOBNAME", "JOBCOUNT", "EXTERNAL_USER_NAME", "ABAP_PROGRAM_NAME"},
             "BAPI_XBP_JOB_CLOSE": {"JOBNAME", "JOBCOUNT", "EXTERNAL_USER_NAME"}, "BAPI_XBP_JOB_START_IMMEDIATELY": {"JOBNAME", "JOBCOUNT", "EXTERNAL_USER_NAME"},
-            "BAPI_XBP_JOB_STATUS_GET": {"JOBNAME", "JOBCOUNT"}}
+            "BAPI_XBP_JOB_STATUS_GET": {"JOBNAME", "JOBCOUNT"}, "BAPI_XBP_JOB_COPY": {"SOURCE_JOBNAME", "SOURCE_JOBCOUNT", "EXTERNAL_USER_NAME"}}
 OK = {"RETURN": {"TYPE": "S"}}
 
 
@@ -32,8 +33,9 @@ class XbpError(Exception):
 class FakeXbpSystem:
     """`statuses` is what successive polls return, e.g. ["S", "R", "F"]; `log` is the job log lines."""
 
-    def __init__(self, statuses=("S", "R", "F"), log=("job log line",)):
-        self.statuses, self.log, self.calls, self.jobs = list(statuses), list(log), [], {}
+    def __init__(self, statuses=("S", "R", "F"), log=("job log line",), jobs=()):
+        """`jobs`: (job name, job count) pairs that already exist (templates to copy or start)."""
+        self.statuses, self.log, self.calls, self.jobs = list(statuses), list(log), [], {j: "scheduled" for j in jobs}
         self.logged_on = False
 
     def call(self, name: str, **kw):
@@ -54,6 +56,11 @@ class FakeXbpSystem:
         if name == "BAPI_XBP_JOB_OPEN":
             self.jobs[(kw["JOBNAME"], "00000001")] = "open"
             return {**OK, "JOBCOUNT": "00000001"}
+        if name == "BAPI_XBP_JOB_COPY":
+            if (kw["SOURCE_JOBNAME"], kw["SOURCE_JOBCOUNT"]) not in self.jobs:
+                raise XbpError(f"BAPI_XBP_JOB_COPY: job {kw['SOURCE_JOBNAME']}/{kw['SOURCE_JOBCOUNT']} does not exist")
+            self.jobs[(kw.get("TARGET_JOBNAME") or kw["SOURCE_JOBNAME"], "00000002")] = "scheduled"
+            return {**OK, "TARGET_JOBCOUNT": "00000002"}
         if name == "BAPI_XBP_JOB_STATUS_GET":
             return {**OK, "STATUS": self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]}
         if name == "BAPI_XBP_JOB_JOBLOG_READ":

@@ -21,7 +21,7 @@ class Param:
 @dataclass
 class ProcessDef:
     name: str
-    type: str = "os"               # os | python | sql | mail | redwoodscript | perl | csh | powershell | cmd | jdbc | sqlplus | sap | other
+    type: str = "os"               # os | python | sql | mail | redwoodscript | perl | csh | ksh | powershell | cmd | jdbc | sqlplus | sap | other
     application: str = ""
     description: str = ""
     command: str = ""              # shell command / SQL text / RedwoodScript source
@@ -36,7 +36,11 @@ class ProcessDef:
     extraction_notes: list[str] = field(default_factory=list)  # attributes seen by an extractor but not converted
     success_exit_codes: list[int] = field(default_factory=list)  # extra exit codes counted as success (RunMyJobs return-code mapping to Completed)
     run_window: str = ""           # "HH:MM-HH:MM tz [day,day]": outside it the run is skipped, not failed (a RunMyJobs time window)
-    run_window_exclude_dates: list[str] = field(default_factory=list)   # ISO dates (YYYY-MM-DD) or a named rule (last_business_day, first_business_day, month_end, month_start, weekend) on which the window is closed; needs run_window
+    run_window_exclude_dates: list[str] = field(default_factory=list)   # ISO dates (YYYY-MM-DD) or a calendar rule (see is_calendar_rule) on which the window is closed; needs run_window
+    run_window_only_on: list[str] = field(default_factory=list)   # the window opens only on dates matching one entry (ISO date or calendar rule); needs run_window
+    run_window_holidays: list[str] = field(default_factory=list)  # ISO dates that are not business days (business_day / first_business_day / last_business_day skip them)
+    run_window_holiday_calendar: str = ""                          # a holiday calendar by code ("US", "DE-BY", "NYSE"): the `holidays` package on the code location
+    fail_on_output_pattern: str = ""                               # regex: a match in the output fails the step even on exit 0 (a RunMyJobs JobFileSearch that sets Error)
 
 
 @dataclass
@@ -69,6 +73,9 @@ class Chain:
     notes: list[str] = field(default_factory=list)   # attributes of the chain the extractor saw but did not convert
     run_window: str = ""            # "HH:MM-HH:MM tz [day,day]", from a time window the extractor could resolve or the hand-written model
     run_window_exclude_dates: list[str] = field(default_factory=list)
+    run_window_only_on: list[str] = field(default_factory=list)
+    run_window_holidays: list[str] = field(default_factory=list)
+    run_window_holiday_calendar: str = ""
 
 
 @dataclass
@@ -79,6 +86,8 @@ class Schedule:
     elements: list[dict[str, Any]] = field(default_factory=list)
     time_zone: str = "UTC"
     end: str = ""
+    holidays: list[str] = field(default_factory=list)      # ISO dates the business-day rules of the frame skip (cron_schedule `holidays`)
+    holiday_calendar: str = ""                              # or a calendar code ("US", "DE-BY", "NYSE"): cron_schedule `holiday_calendar`
 
 
 @dataclass
@@ -115,6 +124,42 @@ class Model:
 
 
 NAMED_EXCLUDE_RULES = frozenset({"last_business_day", "first_business_day", "month_end", "month_start", "weekend"})   # the registry components' recurring rules (0.10.210)
+# 0.10.227 (templates PR #143): run_window_only_on and run_window_exclude_dates both take these plus business_day, holiday, a weekday name and
+# day_of_month:N (1..31, or -1..-31 counted from the month end).
+_WEEKDAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+CALENDAR_RULES = NAMED_EXCLUDE_RULES | {"business_day", "holiday"} | set(_WEEKDAY_NAMES)
+HOLIDAY_CALENDAR_RE = r"^[A-Za-z]{2,4}(-[A-Za-z0-9]{1,6})?$"     # an ISO country code with an optional subdivision, or a market code (NYSE)
+
+
+def is_calendar_rule(entry) -> bool:
+    """True for an entry the registry components accept in run_window_only_on / run_window_exclude_dates (0.10.227): an ISO date or a rule."""
+    import re
+    s = str(entry).strip().lower()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s) or s in CALENDAR_RULES:
+        return True
+    m = re.fullmatch(r"day_of_month:(-?\d+)", s)
+    return bool(m) and 1 <= abs(int(m.group(1))) <= 31
+
+
+def check_holiday_calendar(name: str) -> str | None:
+    """None when the code is usable, else why not. With the `holidays` package installed the code is looked up there (as the registry does at load);
+    without it only its shape is checked."""
+    import re
+    if not re.fullmatch(HOLIDAY_CALENDAR_RE, name or ""):
+        return f"{name!r} is not a country code with an optional subdivision (US, DE-BY) or a market code (NYSE)"
+    try:
+        import holidays as _h
+    except ImportError:
+        return None
+    code, _, sub = name.upper().partition("-")
+    if code in _h.list_supported_financial():
+        return None if not sub else f"{name!r}: a market calendar takes no subdivision"
+    countries = _h.list_supported_countries()
+    if code not in countries:
+        return f"{name!r}: unknown country or market code {code!r}"
+    if sub and sub not in [str(x).upper() for x in countries[code]]:
+        return f"{name!r}: unknown subdivision {sub!r} for {code}"
+    return None
 RUN_WINDOW_RE = r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}( [A-Za-z_]+/[A-Za-z_]+| UTC)?( (mon|tue|wed|thu|fri|sat|sun)(,(mon|tue|wed|thu|fri|sat|sun))*)?$"
 
 

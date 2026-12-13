@@ -22,7 +22,7 @@ from defusedxml import ElementTree as ET  # CAR files come from customers: no en
 from .model import Call, Chain, Model, Param, ProcessDef, Queue, Schedule, Step, parse_return_codes
 
 # Job definition type (last segment of the type path) -> model type.
-_TYPE_MAP = {"redwoodscript": "redwoodscript", "shell": "os", "sh": "os", "ksh": "os", "bash": "os", "python": "python",
+_TYPE_MAP = {"redwoodscript": "redwoodscript", "shell": "os", "sh": "os", "ksh": "ksh", "bash": "os", "python": "python",
              "ps1": "powershell", "powershell": "powershell", "pwsh": "powershell", "perl": "perl", "csh": "csh", "tcsh": "csh",
              "cmd": "cmd", "bat": "cmd", "jdbc": "jdbc", "sqlplus": "sqlplus"}   # PS1, PERL, CSH, CMD, JDBC, SQLPLUS: Redwood type names, no real export sample yet
 _DIRECTION = {"in": "in", "out": "out", "inout": "in_out", "in_out": "in_out"}
@@ -109,6 +109,7 @@ def _process(root, source: str) -> ProcessDef:
     for p in root.findall("JobDefinitionParameter"):
         if _text(p, "Direction").lower() != "out" and (_raw(p, "DefaultExpression").startswith("=") or "${" in _raw(p, "DefaultExpression")):
             notes.append(f"parameter {_text(p, 'Name')!r} default looks like an expression, not a literal")
+    fail_pattern = _file_searches(root, notes) if ptype != "chain" else ""
 
     return ProcessDef(
         name=_text(root, "Name"),
@@ -119,8 +120,36 @@ def _process(root, source: str) -> ProcessDef:
         parameters=[_param(p) for p in root.findall("JobDefinitionParameter")],
         queue=_path_name(root, "DefaultQueue"),
         run_as=run_as,
-        extraction_notes=notes + [f"source: {source}"], success_exit_codes=codes,
+        extraction_notes=notes + [f"source: {source}"], success_exit_codes=codes, fail_on_output_pattern=fail_pattern,
     )
+
+
+_OUTPUT_FILES = {"stdout.log", "stderr.log", "*.log", "*"}      # the job's own output: what fail_on_output_pattern searches
+
+
+def _file_searches(root, notes: list[str]) -> str:
+    """fail_on_output_pattern (registry 0.10.227) from the JobFileSearch entries of a process definition that set the status to Error when a pattern is
+    found in the job's output, as one regex; the rest are named in `notes`. The XML shape is from a real export (on a chain there); its semantics
+    (wildcard vs regex, line range) are read from the element names, not checked against a RunMyJobs run."""
+    import re
+    pats: list[str] = []
+    for fs in root.findall("JobFileSearch"):
+        name, pattern, status = _text(fs, "Filename"), _raw(fs, "SearchPattern"), _text(fs, "NewJobStatus")
+        whole = name in _OUTPUT_FILES and status.lower() == "error" and not _is_true(_text(fs, "Reverse")) and pattern
+        if not whole or (_text(fs, "BeginLine") or "1") != "1" or (_text(fs, "EndLine") or "-1") != "-1":
+            notes.append(f"output file search (JobFileSearch) on {name!r} for {pattern!r} setting {status or '(no status)'} is set but not converted "
+                         "(only a search of the job's own output, over every line, that sets Error maps to fail_on_output_pattern)")
+            continue
+        rx = "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern) if _is_true(_text(fs, "WildCard")) else pattern
+        if _is_true(_text(fs, "EntireLine")):
+            rx = f"^{rx}$"
+        pats.append(("(?i)" if _is_true(_text(fs, "IgnoreCase")) else "") + rx)
+    if pats:
+        notes.append("output file search (JobFileSearch) setting Error becomes fail_on_output_pattern (read from the export's fields; not compared with a RunMyJobs run)")
+    if len(pats) > 1 and any(p_.startswith("(?i)") for p_ in pats):
+        pats = [p_.removeprefix("(?i)") for p_ in pats]
+        notes.append("the searches mix ignore-case settings; the combined pattern is case-sensitive")
+    return "|".join(f"(?:{p_})" for p_ in pats) if len(pats) > 1 else (pats[0] if pats else "")
 
 
 _UNITS = {"d": "days", "days": "days", "h": "hours", "hours": "hours", "m": "minutes", "minutes": "minutes",

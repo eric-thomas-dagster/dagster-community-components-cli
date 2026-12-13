@@ -152,17 +152,17 @@
    "classification": "MECH"
   },
   "car_dm/chain/NIGHTLY": {
-   "artifact": "job nightly",
+   "artifact": "asset nightly (TaskChainAssetComponent)",
    "caveat": "degraded",
    "classification": "JUDG"
   },
   "car_dm/process_definition/NIGHTLY/extract_1 (EXTRACT)": {
-   "artifact": "nightly__extract_1",
+   "artifact": "step extract_1 of asset nightly",
    "caveat": "",
    "classification": "MECH"
   },
   "car_dm/process_definition/NIGHTLY/load_1 (LOAD)": {
-   "artifact": "nightly__load_1",
+   "artifact": "step load_1 of asset nightly",
    "caveat": "degraded",
    "classification": "JUDG"
   },
@@ -188,7 +188,7 @@
   },
   "car_isu/chain/IS_2_Meter_Template": {
    "artifact": "asset is_2_meter_template (TaskChainAssetComponent)",
-   "caveat": "degraded",
+   "caveat": "",
    "classification": "JUDG"
   },
   "car_isu/chain/IS_3_DailyBilling_Template": {
@@ -258,8 +258,8 @@
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/load external data (System_DoNothing)": {
    "artifact": "isu_core_processing_template__pre_processing_1__read_meters_1__load_external_data",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_isu/process_definition/ISU_Core_Processing_Template/load smart meters (System_DoNothing)": {
    "artifact": "isu_core_processing_template__pre_processing_1__read_meters_1__load_smart_meters",
@@ -303,8 +303,8 @@
   },
   "car_isu/process_definition/IS_1A_Read_Bill_Template/load external data (System_DoNothing)": {
    "artifact": "is_1a_read_bill_template__read_meters_1__load_external_data",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_isu/process_definition/IS_1A_Read_Bill_Template/load smart meters (System_DoNothing)": {
    "artifact": "is_1a_read_bill_template__read_meters_1__load_smart_meters",
@@ -323,8 +323,8 @@
   },
   "car_isu/process_definition/IS_2_Meter_Template/load external data (System_DoNothing)": {
    "artifact": "step load_external_data of asset is_2_meter_template",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_isu/process_definition/IS_2_Meter_Template/load smart meters (System_DoNothing)": {
    "artifact": "step load_smart_meters of asset is_2_meter_template",
@@ -473,13 +473,13 @@
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/pick lists daily (System_DoNothing)": {
    "artifact": "plan_to_produce_template__forecast_review__pick_lists_daily",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/pick lists month end (System_DoNothing)": {
    "artifact": "plan_to_produce_template__forecast_review__pick_lists_month_end",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/progress tracking (System_Sleep)": {
    "artifact": "plan_to_produce_template__progress_tracking",
@@ -493,8 +493,8 @@
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/reset month to date counters (System_DoNothing)": {
    "artifact": "plan_to_produce_template__forecast_review__reset_month_to_date_counters",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "car_plan_to_produce/process_definition/Plan_to_Produce_Template/rmmrp010 (SAP_AbapRun)": {
    "artifact": "plan_to_produce_template__material_requirement_planning__rmmrp010_2",
@@ -533,8 +533,8 @@
   },
   "car_types/process_definition/Cmd_Copy": {
    "artifact": "cmd_copy",
-   "caveat": "stub",
-   "classification": "NONE"
+   "caveat": "degraded",
+   "classification": "JUDG"
   },
   "car_types/process_definition/Csh_Cleanup": {
    "artifact": "csh_cleanup",
@@ -573,8 +573,8 @@
   },
   "linear_chain.yaml/chain/FIN_NIGHTLY": {
    "artifact": "asset fin_nightly (TaskChainAssetComponent)",
-   "caveat": "degraded",
-   "classification": "JUDG"
+   "caveat": "",
+   "classification": "MECH"
   },
   "linear_chain.yaml/file_event/FIN_FILE_ARRIVED": {
    "artifact": "sensor fin_file_arrived -> job fin_nightly_job_on_fin_file_arrived",
