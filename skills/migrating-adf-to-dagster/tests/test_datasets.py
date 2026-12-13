@@ -49,22 +49,24 @@ def _graph(mod):
     return {"/".join(k.path): sorted("/".join(p.path) for p in g.get(k).parent_keys) for k in g.get_all_asset_keys()}
 
 
-def test_copy_sink_is_an_output_of_the_pipeline_and_a_reader_in_another_pipeline_depends_on_it(tmp_path):
-    result, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")], "Report": [_lookup("ReadStage", "StageOrders")]},
-                           [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "StageOrders")])
+def test_a_reader_depends_on_the_pipeline_that_writes_and_datasets_show_only_at_the_edges(tmp_path):
+    result, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")],
+                                      "Report": [_lookup("ReadStage", "StageOrders"), _copy("CopyOut", "StageOrders", "Mart")]},
+                           [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "StageOrders"), _sql_ds("Mart", "Mart")])
     g = _graph(mod)
-    assert g["load"] == ["sqldb/srcorders"]                     # the source dataset is upstream of the pipeline that reads it
-    assert g["sqldb/stageorders"] == ["load"]                   # the sink is an output of the pipeline that writes it
-    assert g["report"] == ["sqldb/stageorders"]                 # and the pipeline that reads it depends on it
-    assert g["sqldb/srcorders"] == []
-    assert result.meta["datasets"] == {"outputs": ["sqldb/stageorders"], "sources": ["sqldb/srcorders"], "resources": ["adf_sqldb"], "notes": []}
-    spec = mod.defs().resolve_asset_graph().get(dg.AssetKey(["sqldb", "srcorders"]))
-    assert not spec.is_materializable and spec.kinds == {"sqlserver", "table"} and spec.metadata["table"] == "dbo.Orders"
-    # gate 3 expects the dataset dependencies
-    assert next(i for i in result.items if i.source == "Report").expected["deps"] == ["sqldb/stageorders"]
+    assert g["load"] == ["sqldb/srcorders"]                     # a source nothing writes is an external asset upstream of its reader
+    assert g["report"] == ["load"]                              # the reader depends on the pipeline that writes the dataset, not on the dataset
+    assert "sqldb/stageorders" not in g                         # an intermediate dataset is not drawn
+    assert g["sqldb/mart"] == ["report"]                        # a terminal output is an external asset downstream of its writer
+    ag = mod.defs().resolve_asset_graph()
+    assert not any(ag.get(dg.AssetKey(k)).is_materializable for k in (["sqldb", "srcorders"], ["sqldb", "mart"]))
+    src = ag.get(dg.AssetKey(["sqldb", "srcorders"]))
+    assert src.kinds == {"sqlserver", "table"} and src.metadata["table"] == "dbo.Orders"
+    assert result.meta["datasets"] == {"outputs": ["sqldb/mart"], "sources": ["sqldb/srcorders"], "resources": ["adf_sqldb"], "notes": []}
+    assert next(i for i in result.items if i.source == "Report").expected["deps"] == ["load"]       # gate 3 expects it
 
 
-def test_the_sink_is_materialized_when_the_copy_succeeds_and_resources_carry_the_connection(tmp_path, monkeypatch):
+def test_a_terminal_output_is_reported_when_the_copy_succeeds_and_resources_carry_the_connection(tmp_path, monkeypatch):
     monkeypatch.setenv("ADF_DRY_RUN", "1")
     _, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")]}, [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "S")])
     assert isinstance(mod.ADF_RESOURCES["adf_sqldb"], mod.AdfSqlConnection)
@@ -73,7 +75,7 @@ def test_the_sink_is_materialized_when_the_copy_succeeds_and_resources_carry_the
     assert {"/".join(e.asset_key.path) for e in r.get_asset_materialization_events()} == {"load", "sqldb/stageorders"}
 
 
-def test_a_sink_whose_copy_did_not_run_is_not_materialized(tmp_path, monkeypatch):
+def test_a_terminal_output_whose_copy_did_not_run_is_not_reported(tmp_path, monkeypatch):
     monkeypatch.setenv("ADF_DRY_RUN", "1")
     copy = _copy("CopyOrders", "SrcOrders", "StageOrders")
     copy["typeProperties"]["expression"]["value"] = "@equals(1, 2)"
@@ -94,9 +96,8 @@ def test_a_pipeline_that_reads_what_it_writes_has_no_self_dependency_and_a_two_p
         "B": [_copy("BtoA", "T2", "T1"), _lookup("Peek", "T1")],
     }, [_sql_ds("T1", "t1"), _sql_ds("T2", "t2")])
     g = _graph(mod)                                             # loading the definitions at all proves there is no cycle
-    assert g["sqldb/t2"] == ["a"] and g["sqldb/t1"] == ["b"]
-    assert g["a"] == ["sqldb/t1"]                               # A reads T1 (written by B)
-    assert g["b"] == []                                         # B reading T2 would close the loop B -> T2 -> A -> T1 -> B; its Peek at T1 is its own output
+    assert g["a"] == ["b"]                                      # A reads T1, which B writes
+    assert g["b"] == []                                         # B reading T2 (A writes it) would close the loop; its Peek at T1 is its own write
     assert any(n.startswith("B: reads dataset T2") and "no dependency is drawn" in n for n in result.meta["datasets"]["notes"])
     from adf_to_dagster.convert import render_report
     assert "## Datasets and connections" in render_report(result) and "no dependency is drawn" in render_report(result)
@@ -107,6 +108,8 @@ def test_literal_dataset_parameters_name_the_table_and_expressions_keep_the_plai
     result, mod = _factory(tmp_path, {
         "L": [_copy("C1", "Generic", "Out1", src_params={"t": "Customers"}), _copy("C2", "Generic", "Out2", src_params={"t": "@pipeline().parameters.x"})],
     }, [ds, _sql_ds("Out1", "o1"), _sql_ds("Out2", "o2")])
-    assert sorted(_graph(mod)["l"]) == ["sqldb/generic", "sqldb/generic/customers"]
+    g = _graph(mod)
+    assert sorted(g["l"]) == ["sqldb/generic", "sqldb/generic/customers"]
+    assert g["sqldb/out1"] == ["l"] and g["sqldb/out2"] == ["l"]
     spec = mod.defs().resolve_asset_graph().get(dg.AssetKey(["sqldb", "generic"]))
     assert "every table" in spec.metadata["adf_note"]

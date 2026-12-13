@@ -1522,7 +1522,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         return "/".join(k)
 
     from . import datasets as dsets
-    ds_owner: dict[str, str] = {}                      # dataset key -> the python asset that writes it (the first pipeline that does)
+    ds_writers: dict[str, list[str]] = {}              # dataset key -> the python assets that write it
     ds_info: dict[str, tuple[list[str], str, bool]] = {}   # dataset key -> (key parts, dataset name, read through an expression)
     ds_comp_writers: dict[str, list[str]] = {}         # dataset key -> registry component assets that write it
     py_units: list[dict] = []                          # python assets: {nm, pipeline, deps, reads, expected}
@@ -1724,22 +1724,21 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                                       "limit its runs with a run tag concurrency limit if overlapping runs matter")
             asset_args.append(f"deps=__ADF_DEPS_{nm}__")
             use = dsets.usage(factory, u["acts"])
-            owned: dict[str, list[str]] = {}            # dataset key -> the activities of this asset that write it
+            writes: dict[str, list[str]] = {}           # dataset key -> the activities of this asset that write it
             for r in use.writes:
                 k = keystr(r.key)
                 ds_info.setdefault(k, (r.key, r.dataset, r.dynamic))
-                if ds_owner.get(k, nm) != nm:
-                    ds_notes.append(f"{p.name}: {r.activity} also writes dataset {r.dataset} ({k}); the asset {ds_owner[k]} materializes it, so it is not an output of {nm}")
-                    continue
-                ds_owner[k] = nm
-                owned.setdefault(k, [])
-                if r.activity not in owned[k]:
-                    owned[k].append(r.activity)
+                ds_writers.setdefault(k, [])
+                if nm not in ds_writers[k]:
+                    ds_writers[k].append(nm)
+                writes.setdefault(k, [])
+                if r.activity not in writes[k]:
+                    writes[k].append(r.activity)
             reads = []
             for r in use.reads:
                 k = keystr(r.key)
                 ds_info.setdefault(k, (r.key, r.dataset, r.dynamic))
-                if k not in owned and k not in reads:
+                if k not in writes and k not in reads:
                     reads.append(k)
             conns = {}
             for ls_name in sorted(g.used_ls):
@@ -1775,35 +1774,14 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             head = (f"    params = {{{body_params}}}\n"
                     f"    trigger = window_trigger({p.name!r}, context) if context.has_partition_key else schedule_trigger({p.name!r}, context)\n"
                     f"{trig_apply}{use_conns}")
-            if not owned:
-                code.append(
-                    f"@dg.asset({', '.join(asset_args)})\n"
-                    f"def {nm}(context: dg.AssetExecutionContext, config: {cls}) -> None:\n"
-                    f"{head}"
-                    f"    run_{nm}(params, trigger=trigger, log=context.log.info)\n")
-            else:
-                spec_keys = ("name=", "group_name=", "description=", "kinds=", "deps=")
-                spec_args = [("key=" + a[5:]) if a.startswith("name=") else a for a in asset_args if a.startswith(spec_keys)]
-                op_args = [f"name={nm!r}"] + [a for a in asset_args if not a.startswith(spec_keys)]
-                grp = next(a for a in asset_args if a.startswith("group_name="))
-                specs = [f"dg.AssetSpec({', '.join(spec_args)})"]
-                emit = [f"    yield dg.MaterializeResult(asset_key={nm!r})\n"]
-                for k, acts_w in owned.items():
-                    kp, dname, dyn = ds_info[k]
-                    md = dsets.metadata(factory, dname)
-                    if dyn:
-                        md["adf_note"] = "written through an expression: this asset stands for every table or file the dataset reaches"
-                    md["adf_written_by"] = ", ".join(acts_w)
-                    specs.append(f"dg.AssetSpec({kp!r}, {grp}, description={('ADF dataset ' + dname)!r}, kinds={set(dsets.kinds(factory, dname)) or {'table'}!r}, "
-                                 f"metadata={md!r}, deps=[dg.AssetKey({nm!r})], skippable=True)")
-                    emit.append(f"    if adf_wrote(ctx, {acts_w!r}):\n        yield dg.MaterializeResult(asset_key=dg.AssetKey({kp!r}))\n")
-                code.append(
-                    f"@dg.multi_asset({', '.join(op_args)}, specs=[\n    " + ",\n    ".join(specs) + "])\n"
-                    f"def {nm}(context: dg.AssetExecutionContext, config: {cls}):\n"
-                    f"{head}"
-                    f"    ctx = run_{nm}(params, trigger=trigger, log=context.log.info)\n" + "".join(emit))
+            code.append(
+                f"@dg.asset({', '.join(asset_args)})\n"
+                f"def {nm}(context: dg.AssetExecutionContext, config: {cls}) -> None:\n"
+                f"{head}"
+                f"    ctx = run_{nm}(params, trigger=trigger, log=context.log.info)\n"
+                f"__ADF_OUT_{nm}__")
             py_units.append({"nm": nm, "pipeline": p.name, "deps": [keystr(k) for k in u["deps"]], "dep_keys": {keystr(k): list(k) for k in u["deps"]},
-                             "reads": reads, "split": nodes is not None})
+                             "reads": reads, "writes": writes, "split": nodes is not None})
             defs_names.append(nm)
             asset_keys.append(u["key"])
             unit_assets.append({"asset": nm, "deps": sorted(keystr(k) for k in u["deps"])})
@@ -2071,32 +2049,40 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             reason += ": the export has no script; rewrite in SQL or Spark, or keep it in ADF"
         items.append(Item("data_flow", name, "none", UNMAPPED, [reason + ". Rewrite it in SQL or Spark, or keep running it in ADF"], "stub"))
 
-    # datasets: a pipeline that reads a dataset depends on it; one that would close a cycle (it reads what it, or an asset downstream of it, writes) does not
+    # datasets. A pipeline that reads a dataset another asset writes depends on that asset (not on the dataset), so automation conditions run from pipeline to
+    # pipeline. Datasets show only at the edges, as external assets: a source nothing translated writes, upstream of its readers, and a terminal output nothing
+    # reads, downstream of its writers (the writing pipeline reports a materialization of it when the activity that writes it succeeds). A dependency that would
+    # close a cycle is left out; a pipeline never depends on itself.
     edges: dict[str, set[str]] = {}
     for it in pipe_items.values():
         for a in it.expected.get("assets", []):
             edges.setdefault(a["asset"], set()).update(a["deps"])
     for pu in py_units:
         edges.setdefault(pu["nm"], set()).update(pu["deps"])
-    for k, owner in ds_owner.items():
-        edges.setdefault(k, set()).add(owner)
-    for k, writers in ds_comp_writers.items():
-        if k not in ds_owner:
-            edges.setdefault(k, set()).update(writers)
+    read_keys = {k for pu in py_units for k in pu["reads"]}
     sources: set[str] = set()
     for pu in py_units:
         added = []
         for k in pu["reads"]:
-            if dsets.reachable(edges, k, pu["nm"]):
-                ds_notes.append(f"{pu['pipeline']}: reads dataset {ds_info[k][1]} ({k}), which is written downstream of {pu['nm']}; "
-                                "no dependency is drawn, so the asset graph has no cycle")
+            ups = [w for w in ds_writers.get(k, []) + ds_comp_writers.get(k, []) if w != pu["nm"]]
+            if not ups:
+                if k not in ds_writers:                # read and written only by this pipeline: nothing outside it
+                    sources.add(k)
+                    if k not in added:
+                        added.append(k)
                 continue
-            edges[pu["nm"]].add(k)
-            added.append(k)
-            if k not in ds_owner:
-                sources.add(k)
+            for w in dict.fromkeys(ups):
+                if w in added or w in pu["deps"]:
+                    continue
+                if dsets.reachable(edges, w, pu["nm"]):
+                    ds_notes.append(f"{pu['pipeline']}: reads dataset {ds_info[k][1]} ({k}), which {w} writes downstream of {pu['nm']}; "
+                                    "no dependency is drawn, so the asset graph has no cycle")
+                    continue
+                edges[pu["nm"]].add(w)
+                added.append(w)
         final = pu["deps"] + added
-        rendered = ("[" + ", ".join(f"dg.AssetKey({pu['dep_keys'].get(k) or ds_info[k][0]!r})" for k in final) + "]") if final else ""
+        keyparts = {**{w: w.split("/") for w in added if w not in ds_info}, **{k: ds_info[k][0] for k in added if k in ds_info}, **pu["dep_keys"]}
+        rendered = ("[" + ", ".join(f"dg.AssetKey({keyparts.get(k, [k])!r})" for k in final) + "]") if final else ""
         tok = f"__ADF_DEPS_{pu['nm']}__"
         code[:] = [c.replace(f", deps={tok}", "") if not rendered else c.replace(tok, rendered) for c in code]
         exp = pipe_items[pu["pipeline"]].expected
@@ -2105,20 +2091,27 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         for a in exp.get("assets", []):
             if a["asset"] == pu["nm"]:
                 a["deps"] = sorted(final)
-    sources |= {k for k in ds_comp_writers if k not in ds_owner}
+    terminal = sorted(k for k in set(ds_writers) | set(ds_comp_writers) if k not in read_keys)
+    for pu in py_units:
+        out = "".join(f"    if adf_wrote(ctx, {acts!r}):\n        context.log_event(dg.AssetMaterialization(asset_key=dg.AssetKey({ds_info[k][0]!r})))\n"
+                      for k, acts in pu["writes"].items() if k in terminal)
+        code[:] = [c.replace(f"__ADF_OUT_{pu['nm']}__", out) for c in code]
     src_specs = []
-    for k in sorted(sources):
+    for k in sorted(sources | set(terminal)):
         kp, dname, dyn = ds_info[k]
         md = dsets.metadata(factory, dname)
+        writers = list(dict.fromkeys(ds_writers.get(k, []) + ds_comp_writers.get(k, [])))
         if dyn:
-            md["adf_note"] = "read through an expression: this asset stands for every table or file the dataset reaches"
-        writers = sorted(set(ds_comp_writers.get(k, [])))
-        args = [repr(kp), "group_name='adf_sources'", f"description={('ADF dataset ' + dname + ('' if writers else ' (nothing in this project writes it)'))!r}",
+            md["adf_note"] = "reached through an expression: this asset stands for every table or file the dataset reaches"
+        if writers:
+            md["adf_written_by"] = ", ".join(writers)
+        args = [repr(kp), f"group_name={'adf_outputs' if writers else 'adf_sources'!r}",
+                f"description={('ADF dataset ' + dname + (' (written by ' + ', '.join(writers) + ')' if writers else ' (nothing in this project writes it)'))!r}",
                 f"kinds={set(dsets.kinds(factory, dname)) or {'table'}!r}", f"metadata={md!r}"]
         if writers:
             args.append("deps=[" + ", ".join(f"dg.AssetKey({w!r})" for w in writers) + "]")
         src_specs.append(f"    dg.AssetSpec({', '.join(args)}),\n")
-    meta["datasets"] = {"outputs": sorted(ds_owner), "sources": sorted(sources), "resources": sorted(resources), "notes": ds_notes}
+    meta["datasets"] = {"outputs": terminal, "sources": sorted(sources), "resources": sorted(resources), "notes": ds_notes}
 
     header = textwrap.dedent('''\
         """Generated by adf-to-dagster. One asset per ADF pipeline; see MIGRATION.md for what was translated and what was not."""
@@ -2276,10 +2269,11 @@ def render_report(result: Result) -> str:
     ds = result.meta.get("datasets") or {}
     if ds.get("outputs") or ds.get("sources") or ds.get("resources"):
         lines += ["", "## Datasets and connections", "",
-                  f"ADF datasets are assets keyed `<linked service>/<dataset>`: **{len(ds.get('outputs', []))}** are outputs of the pipeline asset that writes them "
-                  "(materialized when a writing activity succeeds) and **{0}** are source assets (`ADF_SOURCES`: nothing translated writes them, or a registry "
-                  "component does). A pipeline that reads a dataset depends on it, so pipelines ADF chained only with triggers are linked in the asset graph. "
-                  "Registry component assets do not declare the datasets they read yet.".format(len(ds.get("sources", []))), "",
+                  "A pipeline that reads a dataset another pipeline (or a registry component) writes depends on that asset, so pipelines ADF chained only with "
+                  "triggers are linked in the asset graph and automation conditions run from one to the next. Datasets show only at the edges, as external "
+                  f"assets keyed `<linked service>/<dataset>` (`ADF_SOURCES`): **{len(ds.get('sources', []))}** sources nothing translated writes, and "
+                  f"**{len(ds.get('outputs', []))}** terminal outputs nothing reads, whose writing pipeline reports a materialization when the activity that "
+                  "writes them succeeds. Registry component assets do not declare the datasets they read yet.", "",
                   "Linked services used by the generated Python are Dagster resources (`ADF_RESOURCES`), each bound to the environment variable named in the "
                   "table above; set them in Dagster+ (Deployment > Environment variables) or in the shell before `dg dev`."
                   + (f" Resources: {', '.join(f'`{r}`' for r in ds.get('resources', []))}." if ds.get("resources") else "")]
