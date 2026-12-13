@@ -294,10 +294,8 @@ def read_url(url: str, s3=None, http=None, sftp=None) -> Blob:
 
 
 def _raw_get(http, url: str) -> bytes:
-    """Bytes of a GET through the registry HTTP resource's authenticated session (request() keeps only text, which would corrupt binary files)."""
-    r = http.get_session().get(url, timeout=900)
-    r.raise_for_status()
-    return r.content
+    """Bytes of a GET through the registry HTTP resource's request(): `content` is the raw response body (a non-2xx raises)."""
+    return http.request("GET", url, timeout_seconds=900).content
 
 
 def write_url(blob: Blob, url: str, create_dir: bool, s3=None, sftp=None) -> None:
@@ -398,6 +396,38 @@ def http_pages(res, method: str, url: str, headers: dict, params: dict, doc: Any
     return out
 
 
+def _path(page: dict, path: str) -> Any:
+    """`$entity.<path>` on a page document, with the same strict member access as the translated expressions in `http_pages` (a missing field is a caveat)."""
+    cur = member(page, "entity")
+    for part in path.split("."):
+        cur = member(cur, part)
+    return cur
+
+
+def page_docs(pages, doc: Any, method: str, url: str, *, next_field: str, has_field: str, max_pages: int | None, wrap: str, fail_non2xx: bool) -> list[dict]:
+    """Output documents of a registry HTTPResource.paginate(raise_on_failure=False, flatten=False): one per page, each with that page's status code. A non-2xx
+    page stops paginate() and is kept on `.pages`: it becomes a document, or fails the op when `fail_non2xx`. Has next is read on every page as `http_pages`
+    evaluates it (a missing field, or a value that is not a boolean or null, is a caveat), and where paginate() stopped the same checks apply: a true Has next
+    needs a Next URL, pagination never continues past a non-2xx page here, and without a page limit reaching 1000 pages stops with a caveat."""
+    out: list[dict] = []
+    for p in pages.pages:
+        _check(p, method, p.url or url, fail_non2xx)
+        page = _wrap(p, doc, wrap)
+        out.append(page)
+        more = _path(page, has_field)
+        if more is not None and not isinstance(more, bool):
+            caveat(f"pagination Has next evaluated to {more!r}, not a boolean (truthiness rules are unverified)")
+    if out and _path(out[-1], has_field) is True:
+        if not pages.pages[-1].success:
+            caveat(f"pagination Has next is true on an HTTP {pages.pages[-1].status_code} page: paginating past a non-2xx page is not converted")
+        nxt = _path(out[-1], next_field)
+        if not isinstance(nxt, str) or not nxt:
+            caveat(f"pagination Next URL evaluated to {nxt!r}")
+        if not max_pages:
+            caveat("pagination did not stop after 1000 pages (set the snap's page limit, or check Has next)")
+    return out
+
+
 # ---- Salesforce and SQL helpers ----------------------------------------------------------------------------------------------------------
 def with_original(rows: list[dict], doc: Any, pass_through: bool, ignore_empty: bool) -> list[dict]:
     """Documented for Salesforce Read/SOQL and the SQL Select snaps: with Pass through the input document goes under 'original'; with no result and Ignore
@@ -407,6 +437,13 @@ def with_original(rows: list[dict], doc: Any, pass_through: bool, ignore_empty: 
             return []
         return [{"original": doc}] if pass_through else [{}]
     return [{**r, "original": doc} for r in rows] if pass_through else list(rows)
+
+
+def check_bulk_job(job: dict, sobject: str) -> None:
+    """A Bulk API 2.0 ingest job summary from the registry SalesforceResource: anything but JobComplete with no failed record fails the op."""
+    if job.get("state") != "JobComplete" or job.get("records_failed"):
+        raise RuntimeError(f"Salesforce Bulk insert into {sobject!r}: job {job.get('job_id')} ended {job.get('state')} with {job.get('records_failed')} failed "
+                           "record(s) (SnapLogic sends failed records to the error view, which is not converted)")
 
 
 def soql_all_fields(sf, sobject: str) -> str:
@@ -439,18 +476,6 @@ def select_sql(schema: str | None, table: str, where: str | None, limit: Any = N
 
 def delete_sql(schema: str | None, table: str, where: str | None) -> str:
     return f"DELETE FROM {_table_ref(schema, table)}" + (f" WHERE {where}" if where not in (None, "") else "")
-
-
-def rs_rows(redshift, sql: str) -> list[dict]:
-    """Rows keyed by column name, through the registry RedshiftResourceComponent's get_connection() (execute_query(fetch_results=True) returns bare tuples)."""
-    with redshift.get_connection() as conn:
-        cur = conn.cursor()
-        try:
-            cur.execute(sql)
-            cols = [d[0] for d in (cur.description or [])]
-            return [dict(zip(cols, row)) for row in cur.fetchall()] if cols else []
-        finally:
-            cur.close()
 
 
 def sa_rows(engine, sql: str) -> list[dict]:

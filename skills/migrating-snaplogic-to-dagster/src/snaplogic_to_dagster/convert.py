@@ -550,15 +550,20 @@ def _expr_lambda(c: Ctx, raw: Any) -> str:
 
 def _paged(c: Ctx, res: str, method: str, uri: str, headers: str, params: str, has_next: Any, next_url: Any, max_pages: Any, reuse_params: bool,
            wrap: str, entity: str | None, fail_non2xx: bool, timeout: Any) -> None:
-    """Emit the pagination loop: `$entity.<path>` pairs go to the registry paginate(); any other translatable expressions run per page through request()."""
+    """Emit the pagination: `$entity.<path>` pairs on a request with no body and no reused parameters go to the registry paginate(raise_on_failure=False,
+    flatten=False) (one document per page, with its status code); any other translatable expressions run per page through request() in sl.http_pages."""
     fields = _page_fields({"nextUrl": {"value": next_url}, "hasNext": {"value": has_next}})
-    if fields and entity is None and fail_non2xx and not reuse_params and wrap == "http":
+    if fields and entity is None and not reuse_params:
         nxt, has = fields
-        c.w(f"    pages = {res}.paginate({method}, {uri}, next_url_field={nxt!r}, has_next_field={has!r}, headers={headers} or None, params={params} or None"
-            + (f", max_pages={int(max_pages)}" if max_pages else "") + ")")
-        c.w("    OUT.extend({'entity': page, 'original': doc, 'statusCode': 200} for page in pages)")
-        c.todo("pagination runs through the registry paginate(): one output document per page (a page whose body is a JSON list is flattened into one document per "
-               "element), any non-2xx raises" + ("" if max_pages else ", at most 100 pages") + "; SnapLogic's per-page status codes were not compared")
+        cap = int(max_pages) if max_pages else 1000
+        c.w(f"    pages = {res}.paginate({method}, {uri}, next_url_field={nxt!r}, has_next_field={has!r}, headers={headers} or None, params={params} or None, "
+            f"max_pages={cap}, timeout_seconds={int(timeout) if timeout else None!r}, raise_on_failure=False, flatten=False)")
+        c.w(f"    OUT.extend(sl.page_docs(pages, doc, {method}, {uri}, next_field={nxt!r}, has_field={has!r}, max_pages={int(max_pages) if max_pages else None}, "
+            f"wrap={wrap!r}, fail_non2xx={fail_non2xx}))")
+        c.todo("pagination runs through the registry paginate(raise_on_failure=False, flatten=False): one output document per page with that page's status code; "
+               "a non-2xx page stops it and " + ("fails the op" if fail_non2xx else "is the last document") + "; Has next and Next URL are read as dotted paths "
+               "of the response body (documented: pagination stops when Has next is false or null)"
+               + ("" if max_pages else "; without a page limit the op stops with SNAPLOGIC-CAVEAT after 1000 pages instead of looping on"))
         return
     c.w(f"    OUT.extend(sl.http_pages({res}, {method}, {uri}, {headers}, {params}, doc, has_next={_expr_lambda(c, has_next)}, next_url={_expr_lambda(c, next_url)}, "
         f"max_pages={int(max_pages) if max_pages else None}, reuse_params={reuse_params}, wrap={wrap!r}, entity={entity or 'sl.NO_BODY'}, "
@@ -689,11 +694,15 @@ def _unconfirmed(c: Ctx, what: str, keep: set) -> None:
         c.w(f"sl.caveat({(what + ' settings not converted (unconfirmed keys): ' + ', '.join(extra))!r})")
 
 
-def _sf_common(c: Ctx, what: str) -> tuple[bool, bool]:
+def _bulk(api: Any) -> bool:
+    return isinstance(api, str) and "bulk" in api.lower()
+
+
+def _sf_common(c: Ctx, what: str, default_api: str = "REST API") -> tuple[bool, bool]:
     c.consumed.update(_SF_KNOWN)
-    api = c.val("salesforceApi", "REST API")
-    if api and api != "REST API":
-        c.todo(f"{what}: Salesforce API {api!r} is converted to the REST API through the registry resource (it has no Bulk API query or insert)")
+    api = c.val("salesforceApi", default_api)
+    if api and api != "REST API" and not _bulk(api):
+        c.todo(f"{what}: Salesforce API {api!r} is converted to the REST API through the registry resource")
     if c.val("processDateTime", False):
         c.todo(f"{what}: Process date/time is selected; date/time fields stay strings here")
         c.w(f"sl.caveat('{what}: Process date/time is not converted')")
@@ -701,12 +710,18 @@ def _sf_common(c: Ctx, what: str) -> tuple[bool, bool]:
 
 
 def _sf_query_loop(c: Ctx, res: str, query_py: str, pass_through: bool, ignore_empty: bool) -> None:
+    bulk = _bulk(c.val("salesforceApi", "REST API"))
     c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
     c.w("OUT = []")
     c.w("for doc in X:")
-    c.w(f"    recs = list({res}.soql({query_py}))")
+    if bulk:
+        c.w(f"    recs = {res}.bulk_query({query_py})")
+        c.todo("Salesforce query with the Bulk API runs as a Bulk API 2.0 query job through the registry resource's bulk_query() (every CSV results page): every "
+               "value is a string ('' for an empty field) and records have no `attributes` key; SnapLogic's output document shape was not compared")
+    else:
+        c.w(f"    recs = list({res}.soql({query_py}))")
+        c.todo("Salesforce records keep the REST API's `attributes` key and Salesforce's field names; SnapLogic's output document shape was not compared")
     c.w(f"    OUT.extend(sl.with_original(recs, doc, pass_through={pass_through and c.need_input()}, ignore_empty={ignore_empty}))")
-    c.todo("Salesforce records keep the REST API's `attributes` key and Salesforce's field names; SnapLogic's output document shape was not compared")
     _all_views(c, "OUT")
 
 
@@ -752,22 +767,31 @@ def _sf_create(c: Ctx):
     if res is None:
         return
     obj = c.req("objectType")
-    pass_through, _ = _sf_common(c, "Salesforce Create")
+    pass_through, _ = _sf_common(c, "Salesforce Create", "Bulk API")
     api = c.val("salesforceApi", "Bulk API")
     c.w("ns = False")
     _unconfirmed(c, "Salesforce Create", _SF_KNOWN)
     c.w(f"X = sl.docs({c.inp()})")
     c.w("OUT = []")
+    if _bulk(api):
+        c.w("if X:")
+        c.w(f"    job = {res}.bulk_insert({obj}, X)")
+        c.w(f"    sl.check_bulk_job(job, {obj})")
+        c.w("    OUT.append(job)")
+        c.notes.append("Bulk API: one Bulk API 2.0 insert job for all input documents through the registry resource's bulk_insert(); a job that does not complete, "
+                       "or has any failed record, fails the op (SnapLogic sends failed records to the error view, which is not converted)")
+        if c.linked:
+            c.todo("Salesforce Create output with the Bulk API is SnapLogic's job/batch document; here it is the registry's job summary "
+                   "({job_id, state, records_processed, records_failed, ...}): not the same shape")
+            c.w("sl.caveat('Salesforce Create (Bulk API) output view is not converted')")
+        _all_views(c, "OUT")
+        return
     c.w("for doc in X:")
     c.w(f"    r = {res}.create_record({obj}, doc)")
     c.w(f"    OUT.append({{**r, 'original': doc}} if {pass_through} else r)")
     c.notes.append("one REST create per document through create_record(); a failed create fails the op (SnapLogic sends it to the error view, which is not converted)")
     if c.linked:
-        if api != "REST API":
-            c.todo("Salesforce Create output with the Bulk API is a job/batch document; here it is the REST result per record ({id, success, errors}): not the same shape")
-            c.w("sl.caveat('Salesforce Create (Bulk API) output view is not converted')")
-        else:
-            c.todo("Salesforce Create output is the REST result {id, success, errors} (+ original); SnapLogic's documented 'ID of the created record and the input data' was not compared field by field")
+        c.todo("Salesforce Create output is the REST result {id, success, errors} (+ original); SnapLogic's documented 'ID of the created record and the input data' was not compared field by field")
     _all_views(c, "OUT")
 
 
@@ -813,7 +837,7 @@ def _select(c: Ctx, comp: str, redshift: bool):
     c.w("for doc in X:")
     c.w(f"    q = sl.select_sql({c.py(c.s('schemaName'))}, {c.req('tableName')}, {c.py(c.s('whereClause'))}, {limit}, {offset})")
     if redshift:
-        c.w(f"    rows = sl.rs_rows({res}, q)")
+        c.w(f"    rows = {res}.execute_query(q, None, fetch_results=True, fetch_dicts=True)")
         c.pip.update({"dagster-aws", "psycopg2-binary"})
     else:
         c.w(f"    rows = sl.sa_rows({res}.get_engine(), q)")
@@ -872,7 +896,7 @@ def _rs_execute(c: Ctx):
     c.w("OUT = []")
     c.w("for doc in X:")
     if is_query:
-        c.w(f"    OUT.extend(sl.with_original(sl.rs_rows({res}, {sql}), doc, pass_through={bool(c.val('passThrough', True)) and c.need_input()}, "
+        c.w(f"    OUT.extend(sl.with_original({res}.execute_query({sql}, None, fetch_results=True, fetch_dicts=True), doc, pass_through={bool(c.val('passThrough', True)) and c.need_input()}, "
             f"ignore_empty={bool(c.val('ignoreEmptyResult', False))}))")
         c.todo("Redshift Execute of a query: one document per row keyed by column name; SnapLogic's output shape for Execute was not compared")
     else:
@@ -904,24 +928,56 @@ def _pipeexec(c: Ctx):
         c.produce({v: "[]" for v in c.outs})
         return
     env = "SL_TASK_" + slug(child, 40).upper() + "_INVOKE_URL"
-    c.bridge = {"name": child, "asset_name": slug(child, 48) + "_task", "env": env, "dep": c.pipe_slug, "project_path": st.value if "/" in st.value else None}
+    path = st.value.strip()
+    parts = [x for x in path.split("/") if x]
+    # an absolute path /org/project_space/project/pipeline names the project, so the task's invoke URL can be derived (registry SnapLogicProjectComponent)
+    space, project = (parts[1], parts[2]) if path.startswith("/") and len(parts) == 4 and ".." not in parts else (None, None)
     params = [r for r in (c.val("params", []) or []) if isinstance(r, dict) and ((r.get("paramName") or {}).get("value"))]
+    per_row = bool(params) or c.need_input()
+    c.bridge = {"name": child, "asset_name": slug(child, 48) + "_task", "env": env, "dep": c.pipe_slug, "project_path": path if "/" in path else None,
+                "project_space": space, "project": project,
+                "rows_asset": f"{c.pipe_slug}__{slug(c.snap.label or child, 24)}_params" if per_row else None}
+    task = "SnapLogic task asset snaplogic/" + c.bridge["asset_name"]
     why = []
-    if params:
-        why.append("pipeline parameters (" + ", ".join(str(r["paramName"]["value"]) for r in params) + ") are not passed")
     if c.linked:
         why.append("the child's output documents do not come back into this graph")
-    if c.need_input():
-        why.append("the child runs once, not once per input document")
-    c.todo(f"Pipeline Execute: child {child!r} is not in the export; it is bridged to the SnapLogic task asset snaplogic/{c.bridge['asset_name']} "
-           f"(SnapLogicProjectComponent, defs/snaplogic_tasks), which SnapLogic still runs, after this pipeline's asset; set {env} to the task's invoke URL (not in the export)"
-           + ("; " + "; ".join(why) if why else ""))
+    if space:
+        url = (f"its invoke URL is derived from the export's path {path!r} (org from SNAPLOGIC_ORG, project space {space!r}, project {project!r}) with the "
+               f"registry's triggered-task pattern, which upstream documents as inferred, and assumes the task is named {child!r} like the pipeline: check it on the "
+               "org, or set the task's invoke_url in defs/snaplogic_tasks/defs.yaml")
+    else:
+        url = f"set {env} to the task's invoke URL (not in the export: the pipeline path does not name the org, project space and project)"
+    if per_row:
+        rows = c.bridge["rows_asset"]
+        names = [str(r["paramName"]["value"]) for r in params]
+        cells = []
+        for r in params:
+            v = r.get("paramValue") or {}
+            cells.append(f"{str(r['paramName']['value'])!r}: {c.py(Setting(v.get('value'), bool(v.get('expression'))), 'None')}")
+        c.outs.append("task_rows")
+        c.w("ns = False")
+        c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+        c.w("ROWS = []")
+        c.w("for doc in X:")
+        c.w("    ROWS.append({" + ", ".join(cells) + "})")
+        c.w(f"context.log.info(f'child pipeline {child}: {{len(ROWS)}} invocation(s) of {task}, one per row of asset {rows}')")
+        c.produce({**{v: "[]" for v in c.outs if v != "task_rows"}, "task_rows": "ROWS"})
+        c.todo(f"Pipeline Execute: child {child!r} is not in the export; it is bridged to the {task} (SnapLogicProjectComponent, defs/snaplogic_tasks) with "
+               f"for_each_upstream_row: one invocation per input document, in order, fail_fast (the first failed invocation fails the asset), sending that document's "
+               f"pipeline parameters ({', '.join(names) or 'none'}) from the asset {rows} this op writes; the input document itself is not sent to the child; "
+               f"the invocations run one at a time (poll mode); {url}")
+        if c.val("reuse", False):
+            c.todo("Pipeline Execute 'Reuse executions' is selected: here every input document gets its own task invocation instead of one reused child execution")
+    else:
+        c.todo(f"Pipeline Execute: child {child!r} is not in the export; it is bridged to the {task} (SnapLogicProjectComponent, defs/snaplogic_tasks), which "
+               f"SnapLogic still runs, after this pipeline's asset; {url}")
+        c.produce({v: "[]" for v in c.outs})
     if why:
         c.stub = True
-        c.w(f"sl.caveat({('Pipeline Execute ' + child + ': bridged to SnapLogic task asset snaplogic/' + c.bridge['asset_name'] + ', but ' + '; '.join(why))!r})")
-    else:
-        c.w(f"context.log.info({('child pipeline ' + child + ' runs as SnapLogic task asset snaplogic/' + c.bridge['asset_name'] + ' after this asset')!r})")
-    c.produce({v: "[]" for v in c.outs})
+        c.todo("Pipeline Execute: " + "; ".join(why))
+        c.lines.insert(0, f"sl.caveat({('Pipeline Execute ' + child + ': bridged to ' + task + ', but ' + '; '.join(why))!r})")
+    elif not per_row:
+        c.lines.insert(0, f"context.log.info({('child pipeline ' + child + ' runs as ' + task + ' after this asset')!r})")
 
 
 def _insert(c: Ctx, redshift: bool):
@@ -1086,6 +1142,7 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
     outcomes: list[SnapOutcome] = []
     codes: list[str] = []
     handles: dict[str, tuple[str, list[str]]] = {}
+    rows_outs: dict[str, str] = {}          # Pipeline Execute per-row bridges: rows asset name -> graph handle
     graph: list[str] = []
     used_accounts: dict[str, Account] = {}
     has_out = set()
@@ -1127,6 +1184,8 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
         outcomes.append(outcome)
         opname = f"s{n:02d}_{slug(s.label or short(s.class_id), 24)}"
         var = f"r{n:02d}"
+        if outcome.bridge and outcome.bridge.get("rows_asset"):
+            rows_outs[outcome.bridge["rows_asset"]] = f"{var}.task_rows"
         handles[s.instance_id] = (var, outs)
         graph.append(f"    {var} = {opname}({', '.join(call_args)})")
     sinks = [f"{handles[s.instance_id][0]}" + ("" if len(handles[s.instance_id][1]) == 1 else f".{handles[s.instance_id][1][0]}") for s in snaps if s.instance_id not in has_out]
@@ -1152,8 +1211,17 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
 
         ''').replace("from ... import", "from .. import")
     mod += "\n\n".join(codes) + "\n\n" + done + "\n\n"
-    mod += (f"@dg.graph_asset(name={slug_!r}, group_name='snaplogic', description={desc!r})\n"
-            f"def {slug_}_asset():\n" + ("\n".join(graph) if graph else "    pass") + "\n" + f"    return {slug_}_done({', '.join(sinks)})\n\n\n")
+    if rows_outs:
+        # Pipeline Execute bridged per input document: the parameter rows are a second asset of this graph, read by the SnapLogic task asset
+        outs_decl = ", ".join([f"{slug_!r}: dg.AssetOut(description={desc!r})"] + [
+            f"{k!r}: dg.AssetOut(description={('Pipeline Execute parameter rows (one per input document) for a SnapLogic task asset; from ' + slug_)!r})"
+            for k in rows_outs])
+        mod += (f"@dg.graph_multi_asset(name={slug_!r}, group_name='snaplogic', outs={{{outs_decl}}})\n"
+                f"def {slug_}_asset():\n" + "\n".join(graph) + "\n"
+                + f"    return {{{', '.join([f'{slug_!r}: {slug_}_done({chr(44).join(sinks)})'] + [f'{k!r}: {v}' for k, v in rows_outs.items()])}}}\n\n\n")
+    else:
+        mod += (f"@dg.graph_asset(name={slug_!r}, group_name='snaplogic', description={desc!r})\n"
+                f"def {slug_}_asset():\n" + ("\n".join(graph) if graph else "    pass") + "\n" + f"    return {slug_}_done({', '.join(sinks)})\n\n\n")
     mod += ("@dg.definitions\ndef defs() -> dg.Definitions:\n"
             f"    return dg.Definitions(assets=[{slug_}_asset], resources={{{params_key!r}: sl.ParamsResource(values_json=PARAM_DEFAULTS)}})\n")
     res = PipelineResult(pipe.name or slug_, pipe.source_path, slug_, f"defs/{slug_}.py", outcomes,
@@ -1286,7 +1354,7 @@ def project_deps(results: list[PipelineResult], emitted: dict[str, Account], has
     """The generated project's dependencies: exactly what its code imports. dagster and the registry always; each emitted resource's packages; and the
     packages the generated ops reach through snaplogic_rt.py (boto3 for s3:// without an S3 account, sqlalchemy for SQL Server, ...). snaplogic_rt.py
     itself imports only the standard library at module level (tested)."""
-    out = ["dagster>=1.11", "dagster-community-components>=0.10.206"]
+    out = ["dagster>=1.11", "dagster-community-components>=0.10.227"]
     extra = {d for r in results for d in r.pip}
     for a in emitted.values():
         extra.update(COMPONENT_DEPS.get(a.component or "", []))
@@ -1296,20 +1364,34 @@ def project_deps(results: list[PipelineResult], emitted: dict[str, Account], has
 
 
 def _write_tasks(results: list[PipelineResult], root: Path) -> list[dict]:
-    """One SnapLogicProjectComponent declaring a task for every Pipeline Execute child that is not in the export (defs/snaplogic_tasks/defs.yaml)."""
-    by: dict[str, dict] = {}
+    """One SnapLogicProjectComponent declaring a task for every Pipeline Execute child that is not in the export (defs/snaplogic_tasks/defs.yaml). A bridge
+    that runs the child once per input document gets a task of its own (for_each_upstream_row over its rows asset); the others share one task per child."""
+    by: dict[tuple, dict] = {}
     for r in results:
         for t in r.tasks:
-            cur = by.setdefault(t["name"], {**t, "deps": []})
+            cur = by.setdefault((t["name"], t.get("rows_asset")), {**t, "deps": []})
             if t["dep"] not in cur["deps"]:
                 cur["deps"].append(t["dep"])
     if not by:
         return []
-    tasks = []
-    for name, t in sorted(by.items()):
-        task = {"name": name, "invoke_url": _tmpl(t["env"]), "asset_name": t["asset_name"], "deps": sorted(t["deps"])}
+    per_name: dict[str, int] = {}
+    for name, _ in by:
+        per_name[name] = per_name.get(name, 0) + 1
+    tasks, envs = [], []
+    for (name, rows), t in sorted(by.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
+        asset_name = t["asset_name"] if per_name[name] == 1 or not rows else slug(rows, 60) + "_task"
+        task: dict[str, Any] = {"name": name}
+        if t.get("project_space"):
+            task.update(project_space=t["project_space"], project=t["project"], task_type="triggered")
+            envs.append(None)
+        else:
+            task["invoke_url"] = _tmpl(t["env"])
+            envs.append(t["env"])
+        task.update(asset_name=asset_name, deps=sorted(t["deps"]))
         if t.get("project_path"):
             task["project_path"] = t["project_path"]
+        if rows:
+            task.update(for_each_upstream_row=True, upstream_asset_key=rows, max_concurrency=1, fail_fast=True)
         tasks.append(task)
     doc = {"type": "dagster_community_components.SnapLogicProjectComponent",
            "attributes": {"demo_mode": False, "org": _tmpl("SNAPLOGIC_ORG"), "auth_mode": "basic", "email_env_var": "SNAPLOGIC_EMAIL",
@@ -1317,9 +1399,13 @@ def _write_tasks(results: list[PipelineResult], root: Path) -> list[dict]:
     d = root / "defs" / "snaplogic_tasks"
     d.mkdir(exist_ok=True)
     (d / "defs.yaml").write_text("# Pipeline Execute children that are not in the export: SnapLogic still runs them, Dagster invokes them as triggered tasks and polls to a\n"
-                                 "# terminal state. Each invoke_url is NOT in the export: copy it from the task's details page in SnapLogic into the named variable.\n"
+                                 "# terminal state. A task with invoke_url names a variable to copy the URL into, from the task's details page in SnapLogic (not in the\n"
+                                 "# export). A task with project_space + project has its URL derived from the org, project space, project and task name (the registry's\n"
+                                 "# triggered-task pattern, inferred upstream: check it, or set invoke_url). A task with for_each_upstream_row runs once per input document\n"
+                                 "# of the Pipeline Execute snap, sending that document's pipeline parameters. Extra parameters for one run: run config\n"
+                                 "# {ops: {<task op>: {config: {params: {name: value}}}}} (a document's own parameters win over them).\n"
                                  + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    return [{**task, "env": by[task["name"]]["env"]} for task in tasks]
+    return [{**task, "env": env} for task, env in zip(tasks, envs)]
 
 
 def manifest_of(proj: ProjectResult) -> dict:
