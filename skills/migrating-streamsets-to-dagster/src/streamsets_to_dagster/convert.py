@@ -17,8 +17,7 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
 # elasticsearch_reader basic auth, query_mode substitute and offset_type; initial_offset taken as written; dataframe_to_table operation; database_query
 # offset_column; dataframe_to_snowflake / mongodb_writer / elasticsearch_asset / dataframe_to_s3 fields; sql_url_resource no_parameters; salesforce_resource
 # auth_mode soap). Everything else pins REGISTRY_BASE.
-REGISTRY_BASE, REGISTRY_NEXT = "0.10.206", "0.10.227"
-KEY_PLACEHOLDER = "SET_PRIMARY_KEY"
+REGISTRY_BASE, REGISTRY_NEXT = "0.10.206", "0.10.228"
 
 # The frame column a CDC-capable sink reads the record header `sdc.operation.type` from (rt.frame_sink writes it; the component strips it).
 OP_COLUMN = "__sdc_operation_type"
@@ -772,7 +771,7 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
         raise _Stub("JDBC Query Consumer runs only as the registry's database_query (the pipeline's only origin): " + (why if attrs is None else "the pipeline has more than one origin"))
     if cls in ("MongoDBDTarget", "AmazonS3DTarget"):
         raise _Stub(f"{cls} runs only as a registry sink (mongodb_writer / dataframe_to_s3) when it is the pipeline's only destination with static settings "
-                    "(literal database, collection and a top-level unique key; literal bucket, a partition template of record fields, JSON or CSV with a header)")
+                    "(literal database, collection and a top-level unique key; literal bucket, a partition template of record fields, JSON or CSV with a header, gzip or none, a literal http(s) endpoint if any)")
     raise _Stub(f"stage type {cls} ({s.library}) has no translation yet")
 
 
@@ -1006,13 +1005,16 @@ def _split_sink_227(s: Stage):
         acct, db, sch, wh = (c.get(f"config.snowflake.{k}") for k in ("snowflakeConnection.account", "database", "schema", "warehouse"))
         if not table or not acct or any(_dyn(x) for x in (table, db, sch, wh)) or "." in str(table):
             return None
-        if c.get("config.data.dataDriftEnabled"):
-            return None                                   # write_pandas / MERGE do not add columns; the record graph does
+        drift = bool(c.get("config.data.dataDriftEnabled"))
         e = re.sub(r"[^A-Za-z0-9]", "_", s.instance).upper()
         attrs = {"table": table, **({"database": db} if db else {}), **({"schema": sch} if sch else {}), **({"warehouse": wh} if wh else {}),
-                 "account_env_var": f"SDC_SNOWFLAKE_ACCOUNT_{e}", "user_env_var": f"SDC_SNOWFLAKE_USER_{e}", "password_env_var": _stage_env(s, "PASSWORD"), "if_exists": "append"}
+                 "account_env_var": f"SDC_SNOWFLAKE_ACCOUNT_{e}", "user_env_var": f"SDC_SNOWFLAKE_USER_{e}", "password_env_var": _stage_env(s, "PASSWORD"), "if_exists": "append",
+                 **({"merge_schema": True} if drift else {})}
         notes = base + [f"set SDC_SNOWFLAKE_ACCOUNT_{e} ({acct!r} in the export), SDC_SNOWFLAKE_USER_{e} and {_stage_env(s, 'PASSWORD')}: the component reads the connection from the environment",
-                        "rows go in with write_pandas (a missing table is created from the DataFrame); data drift is off in the stage, and a field the table lacks fails the sink asset",
+                        "rows go in with write_pandas (a missing table is created from the DataFrame); " + (
+                            "data drift: a frame column the table lacks is added first (merge_schema, registry 0.10.228; ALTER TABLE ADD COLUMN typed from the pandas dtype, "
+                            "where StreamSets types it from the field type; the column lookup is by table name in the connection's database and schema)" if drift else
+                            "data drift is off in the stage, and a field the table lacks fails the sink asset"),
                         "NOT run against a Snowflake account (a faked connector only)"]
         cols = {}
         if c.get("config.data.cdcData"):
@@ -1042,7 +1044,8 @@ def _split_sink_227(s: Stage):
         return s, "MongodbWriterComponent", attrs, notes, {OP_COLUMN: _HEADER_OP}
     if s.cls in ("ElasticSearchDTarget", "ElasticsearchDTarget"):
         tmpl, idt = str(c.get("indexTemplate") or ""), str(c.get("docIdTemplate") or "")
-        if not tmpl or c.get("useSecurity") or any(c.get(k) for k in ("parentIdTemplate", "routingTemplate")):
+        secured = bool(_pick(c, "useSecurity"))
+        if not tmpl or (secured and str(_pick(c, "securityMode") or "BASIC") != "BASIC") or any(c.get(k) for k in ("parentIdTemplate", "routingTemplate")):
             return None
         idm = _FIELD_EL.fullmatch(idt.strip()) if idt else None
         if idt and not idm:
@@ -1052,9 +1055,12 @@ def _split_sink_227(s: Stage):
             return None
         dyn = _dyn(tmpl)
         attrs = {"elasticsearch_url_env_var": "SDC_ES_URL", "index_name": "unrouted" if dyn else tmpl, "mode": "index", **({"id_field": idm.group(1)} if idm else {}),
-                 **({"index_column": "__sdc_es_index"} if dyn else {}), "op_type_column": OP_COLUMN, "default_op_type": dop, "drop_routing_columns": True}
+                 **({"index_column": "__sdc_es_index"} if dyn else {}), "op_type_column": OP_COLUMN, "default_op_type": dop, "drop_routing_columns": True,
+                 **({"username_env_var": _stage_env(s, "USERNAME"), "password_env_var": _stage_env(s, "PASSWORD")} if secured else {})}
         cols = {**({"__sdc_es_index": _el(tmpl)} if dyn else {}), OP_COLUMN: _HEADER_OP}
-        notes = base + ["set SDC_ES_URL to the HTTP endpoint (the stage speaks the transport protocol on 9300); no credentials are sent (add api_key_env_var if the cluster needs one)",
+        notes = base + ["set SDC_ES_URL to the HTTP endpoint (the stage speaks the transport protocol on 9300); " + (
+                            f"basic auth: set {_stage_env(s, 'USERNAME')} and {_stage_env(s, 'PASSWORD')} (registry 0.10.228; the export does not carry the credentials)" if secured
+                            else "no credentials are sent (add api_key_env_var if the cluster needs one)"),
                         ("the index template is evaluated per record into the frame column __sdc_es_index, the component's index_column (templates PR #147); " if dyn else "")
                         + f"sdc.operation.type, when a record has it, is the bulk operation (1 create, 2 delete, 3 update, 4 upsert), otherwise the stage's default ({dop}); the "
                         "routing columns are not indexed (drop_routing_columns)",
@@ -1066,7 +1072,10 @@ def _split_sink_227(s: Stage):
         bucket = str(_pick(c, "bucketTemplate") or _pick(c, "bucket") or "")
         fmt, part = _pick(c, "dataFormat") or "JSON", _row_template(str(_pick(c, "partitionTemplate") or ""))
         common, prefix, suffix = str(_pick(c, "commonPrefix") or ""), str(_pick(c, "fileNamePrefix") or "sdc"), str(_pick(c, "fileNameSuffix") or "")
-        if not bucket or _dyn(bucket) or part is None or any(_dyn(x) for x in (common, prefix, suffix)) or _pick(c, "compress") or _pick(c, "endpoint"):
+        if not bucket or _dyn(bucket) or part is None or any(_dyn(x) for x in (common, prefix, suffix)):
+            return None
+        endpoint = str(_pick(c, "endpoint") or "")
+        if endpoint and (_dyn(endpoint) or not re.match(r"https?://", endpoint)):
             return None
         if fmt == "JSON" and (_pick(c, "jsonMode") or "MULTIPLE_OBJECTS") == "MULTIPLE_OBJECTS":
             kind = "json"
@@ -1076,7 +1085,10 @@ def _split_sink_227(s: Stage):
             return None
         key = "/".join(x.strip("/") for x in (common, part) if x.strip("/"))
         key = (key + "/" if key else "") + f"{prefix}-{{run_id}}" + (f".{suffix}" if suffix else "")
-        attrs = {"bucket": bucket, "key": key, "format": kind}
+        gz = bool(_pick(c, "compress"))
+        if gz:
+            key += ".gz"
+        attrs = {"bucket": bucket, "key": key, "format": kind, **({"compression": "gzip"} if gz else {}), **({"endpoint_url": endpoint} if endpoint else {})}
         k, sec = _pick(c, "awsAccessKeyId"), _pick(c, "awsSecretAccessKey")
         if k:
             attrs.update(aws_access_key_env_var=_stage_env(s, "KEY"), aws_secret_key_env_var=_stage_env(s, "SECRET"))
@@ -1084,7 +1096,8 @@ def _split_sink_227(s: Stage):
             attrs["aws_region"] = str(_pick(c, "region")).lower().replace("_", "-")
         notes = base + [f"objects: s3://{bucket}/{key} (templates PR #146: a literal bucket and one object per distinct {{row.<column>}} value); StreamSets names each object "
                         "<prefix>-<uuid>, here the run id stands in for the uuid. Property names are the Data Collector S3 destination's (not checked against an export)",
-                        ("JSON: one object per line" if kind == "json" else "CSV with a header row") + "; the partition fields stay in the written rows, as in StreamSets",
+                        ("JSON: one object per line" if kind == "json" else "CSV with a header row") + "; the partition fields stay in the written rows, as in StreamSets (drop_routing_columns is left off)" + ("; gzip-compressed, the key ends in .gz (StreamSets' compress option)" if gz else "")
+                        + (f"; custom endpoint {endpoint} (endpoint_url, registry 0.10.228)" if endpoint else ""),
                         "run against a faked writer only"]
         if k:
             notes.append(f"set {_stage_env(s, 'KEY')} and {_stage_env(s, 'SECRET')} (the export does not carry the keys)")
@@ -1147,13 +1160,16 @@ def _split_sink(p: Pipeline, order: list) -> tuple | None:
         notes.append("error records and per-batch commits are not reproduced: a failed insert fails the sink asset")
         attrs = {"table": tbl, **({"schema_name": schema} if schema else {}), "database_url_env_var": url_env, "if_exists": "append", "match_table_columns": True}
         if op != "INSERT":
-            attrs.update(operation=op.lower(), key_columns=[KEY_PLACEHOLDER])
-            notes[-2] = (f"rows are written with operation: {op.lower()} by key_columns (dataframe_to_table, templates PR #138): SET key_columns in the sink's defs.yaml to the table's "
-                         f"primary key. StreamSets reads the primary key from the table at run time; the export does not carry it, so the converter writes {KEY_PLACEHOLDER!r} and "
-                         "the sink fails until it is replaced")
-            notes.append("every row uses the stage's default operation; a record carrying its own sdc.operation.type header is not applied per record. update and delete "
-                         "skip a key with no row; upsert inserts it (a missing table is created on the first upsert). match_table_columns applies to inserts only: every "
-                         "frame column must be a table column")
+            code = {"INSERT": "1", "DELETE": "2", "UPDATE": "3", "UPSERT": "4"}[op]
+            attrs.update(operation=op.lower(), key_columns="auto", operation_column=OP_COLUMN, strip_delete_column=True)
+            notes[-2] = ("rows are applied by the table's primary key (dataframe_to_table key_columns: auto, registry 0.10.228), read from the table at run time as the JDBC "
+                         "Producer does; the table must exist and have a primary key. match_table_columns drops a frame column with no column in the table, for inserts and updates")
+            notes.append(f"each record's sdc.operation.type crosses as {OP_COLUMN} ({code}, the stage's default {op}, when a record has none) and is applied per row "
+                         "(operation_column): 1 inserts, 2 deletes by key, 3 updates a matching row only, 4 updates or inserts; another code fails the sink asset, where "
+                         "StreamSets applies its unsupported-operation handling")
+            return s, "DataframeToTableComponent", attrs, notes, {OP_COLUMN: _HEADER_OP.replace("')", f"', '{code}')")}
+        notes.append("default operation INSERT: a record's own sdc.operation.type header is not applied (the plain insert path keeps creating a missing table and needs "
+                     "no primary key); a pipeline fed by a CDC origin should set the stage's default operation, or edit the sink to key_columns: auto + operation_column")
         return s, "DataframeToTableComponent", attrs, notes
     if s.cls == "DatabricksDeltaLakeDTarget":
         attrs, more = _databricks_target(s)
@@ -1306,6 +1322,36 @@ def _split_origin(p: Pipeline, order: list) -> tuple | None:
     return s, "ElasticsearchReaderComponent", attrs, notes
 
 
+def _xml_split(p: Pipeline, order: list, split: tuple | None):
+    """An XML Flattener that feeds the split destination directly, run as the registry xml_parser (flatten_style: xml_flattener, registry 0.10.228) between the
+    record graph and the sink component, as (stage, attributes, notes); None when it stays in the record graph. Only when its output is the same as rt.xml_flatten's
+    for well-formed input: a top-level source field, original fields kept, no output field, and no frame column computed from the fields it adds."""
+    if not split or len(split[0].inputs) != 1:
+        return None
+    lane = split[0].inputs[0]
+    f = next((x for x in order if lane in (x.outputs or [])), None)
+    if f is None or f.cls != "XMLFlatteningDProcessor" or f.outputs != [lane] or f.events or f.preconditions or len(f.inputs) != 1:
+        return None
+    if any(lane in (x.inputs or []) for x in order if x is not split[0]):
+        return None
+    c = f.conf
+    src = str(c.get("fromField") or "")
+    if not re.fullmatch(r"/[A-Za-z0-9_]+", src) or not c.get("keepOriginalFields") or str(c.get("outputField") or "").strip("/"):
+        return None
+    if any(k != OP_COLUMN for k in (split[4] if len(split) > 4 else {})):
+        return None                                       # e.g. an Elasticsearch index template evaluated per record could read a field the flattener adds
+    attrs = {"xml_column": src[1:], "streamsets_flatten": True, "flatten_style": "xml_flattener", "flatten_field_delimiter": c.get("fieldDelimiter") or ".",
+             "flatten_attribute_delimiter": c.get("attrDelimiter") or "#", **({"flatten_record_delimiter": c["recordDelimiter"]} if c.get("recordDelimiter") else {}),
+             **({"flatten_ignore_attributes": True} if c.get("ignoreAttributes") else {})}
+    notes = [f"runs as the registry's xml_parser (flatten_style: xml_flattener{', flatten_record_delimiter' if c.get('recordDelimiter') else ''}; needs "
+             f"dagster-community-components>={REGISTRY_NEXT}), an asset between the record graph and the sink: the same names as the record runtime (root or record tag first, "
+             "an index only on repeated siblings, attributes after the attribute delimiter, namespaces dropped), checked in tests/test_registry_0_10_228_routes.py",
+             "a record whose XML does not parse, has no record-delimiter element, or lacks the field becomes a row with empty flatten columns, where StreamSets sends it to "
+             "error; a flattened name that is already a field overwrites it" + ("" if c.get("newFieldOverwrites") else " (the stage would send the record to error)"),
+             "the flattened fields are DataFrame columns: a field one record lacks is null for that row, not absent"]
+    return f, attrs, notes
+
+
 def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = None, files: dict | None = None) -> tuple[str, str, dict]:
     """(asset source, asset name, meta)"""
     name = "ss_" + slug(p.title)
@@ -1313,8 +1359,22 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
     order = p.topo()
     split = _split_sink(p, order) if not any(t == p.title for t, _ in (overrides or {})) else None
     osplit = _split_origin(p, order) if not any(t == p.title for t, _ in (overrides or {})) else None
-    sink_asset = origin_asset = ""
+    sink_asset = origin_asset = xml_asset = ""
+    xsplit = _xml_split(p, order, split)
+    cols = (split[4] if split and len(split) > 4 else {}) or {}
+    colsrc = (", cols={" + ", ".join(f"{k!r}: {v}" for k, v in cols.items()) + "}") if cols else ""
     for s in order:
+        if xsplit and s is xsplit[0]:
+            xml_asset = f"{name}_{slug(s.instance)}"
+            import yaml
+            files[f"defs/{slug(p.title)}/{xml_asset}/defs.yaml"] = yaml.safe_dump(
+                {"type": "dagster_community_components.XmlParser", "attributes": {"asset_name": xml_asset, "upstream_asset_key": name, "group_name": "streamsets", **xsplit[1]}},
+                sort_keys=False, width=140)
+            translated += 1
+            for t in xsplit[2]:
+                caveats.append(f"{s.instance}: {t}")
+            lines.append(f"    rt.frame_sink(run, {s.instance!r}, inputs={s.inputs!r}{colsrc})")
+            continue
         if osplit and s is osplit[0]:
             origin_asset = f"{name}_{slug(s.instance)}"
             import yaml
@@ -1328,15 +1388,14 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
             continue
         if split and s is split[0]:
             sink_asset = f"{name}_{slug(s.instance)}"
-            attrs = {"asset_name": sink_asset, "upstream_asset_key": name, "group_name": "streamsets", **split[2]}
+            attrs = {"asset_name": sink_asset, "upstream_asset_key": xml_asset or name, "group_name": "streamsets", **split[2]}
             import yaml
             files[f"defs/{slug(p.title)}/{sink_asset}/defs.yaml"] = yaml.safe_dump({"type": f"dagster_community_components.{split[1]}", "attributes": attrs}, sort_keys=False, width=140)
             translated += 1
             for t in split[3]:
                 caveats.append(f"{s.instance}: {t}")
-            cols = split[4] if len(split) > 4 else {}
-            colsrc = (", cols={" + ", ".join(f"{k!r}: {v}" for k, v in cols.items()) + "}") if cols else ""
-            lines.append(f"    rt.frame_sink(run, {s.instance!r}, inputs={s.inputs!r}{colsrc})")
+            if not xml_asset:                             # with an xml_parser in between, the flattener's input is the frame
+                lines.append(f"    rt.frame_sink(run, {s.instance!r}, inputs={s.inputs!r}{colsrc})")
             continue
         src = (overrides or {}).get((p.title, s.instance))
         if src is not None:
@@ -1414,10 +1473,11 @@ def {name}(context: dg.AssetExecutionContext""" + (", sdc_origin" if origin_asse
     items.insert(next((i for i, x in enumerate(items) if x.kind == "stage" and x.artifact == name), len(items)),
                  Item("pipeline", p.title, name, status, "stubs" if stubs else ("caveats" if caveats else ""), notes + caveats + [caveats_cp],
                       {"asset": name, "deps": [origin_asset] if origin_asset else [],
-                       **({"assets": [{"asset": name, "deps": [origin_asset] if origin_asset else []}] + ([{"asset": sink_asset, "deps": [name]}] if sink_asset else [])
+                       **({"assets": [{"asset": name, "deps": [origin_asset] if origin_asset else []}] + ([{"asset": xml_asset, "deps": [name]}] if xml_asset else [])
+                           + ([{"asset": sink_asset, "deps": [xml_asset or name]}] if sink_asset else [])
                            + ([{"asset": origin_asset, "deps": []}] if origin_asset else [])} if (sink_asset or origin_asset) else {})}))
-    return code, name, {"sink_component": sink_asset, "origin_component": origin_asset, "component_plan": cp, "shape": shape, "translated": translated, "stages": stage_count, "stubs": [(s.instance, w) for s, w in stubs], "caveats": caveats,
-                        "coverage": coverage(stage_count, (1 if sink_asset else 0) + (1 if origin_asset else 0), len(stubs)),
+    return code, name, {"sink_component": sink_asset, "origin_component": origin_asset, "transform_component": xml_asset, "component_plan": cp, "shape": shape, "translated": translated, "stages": stage_count, "stubs": [(s.instance, w) for s, w in stubs], "caveats": caveats,
+                        "coverage": coverage(stage_count, (1 if sink_asset else 0) + (1 if origin_asset else 0) + (1 if xml_asset else 0), len(stubs)),
                         "streaming": streaming, "secrets": secrets, "constants": list(consts), "status": status}
 
 
@@ -1514,6 +1574,7 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     pipes = result.meta.get("pipelines", {}).values()
     deps = ['"dagster>=1.11"', '"sqlalchemy>=2"']
     sinks = [m["sink_component"] for m in pipes if m.get("sink_component")]
+    xmls = [m["transform_component"] for m in pipes if m.get("transform_component")]          # an xml_parser between graph and sink: not run in dry mode either
     yamls = "".join(v for k, v in result.files.items() if k.endswith("defs.yaml"))
     if sinks:
         deps += ['"dagster-community-components>=0.10.206"', '"pandas"', '"requests"']
@@ -1560,7 +1621,7 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
         if "rt.s3_origin(" in result.code:
             deps += [f'"dagster-community-components>={REGISTRY_NEXT}"', '"dagster-aws"', '"boto3"']          # the registry's aws_s3_resource (addressing_style)
     if any(x in yamls for x in ("DataframeToDatabricksComponent", "MongodbReaderComponent", "ElasticsearchReaderComponent", "DatabaseQueryComponent", "DataframeToSnowflakeComponent",
-                                "MongodbWriterComponent", "ElasticsearchAssetComponent", "DataframeToS3Component", "operation:")):
+                                "MongodbWriterComponent", "ElasticsearchAssetComponent", "DataframeToS3Component", "operation:", "XmlParser")):
         deps += [f'"dagster-community-components>={REGISTRY_NEXT}"']          # templates PR #135 fields and behaviour (see REGISTRY_NEXT)
     # one dagster-community-components requirement, at the highest version any route needs; no duplicates
     pins = [d for d in deps if d.startswith('"dagster-community-components')]
@@ -1620,7 +1681,7 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     from .manifest import build_manifest
     if sinks:
         import json as _json
-        (out_dir / "sink_components.json").write_text(_json.dumps(sinks), encoding="utf-8")
+        (out_dir / "sink_components.json").write_text(_json.dumps(sinks + xmls), encoding="utf-8")
     readers = {m["origin_component"]: m["asset"] for m in pipes if m.get("origin_component")}
     if readers:
         import json as _json
