@@ -167,3 +167,19 @@ def test_the_table_check_counts_rows(tmp_path, monkeypatch):
         c.execute("insert into t values (1)")
     res = adf_table_check(url, "[main].[t]", "postgres")
     assert res.passed and res.metadata["dagster/row_count"].value == 1
+
+
+def test_a_scheduled_pipeline_gets_a_freshness_policy_from_its_trigger(tmp_path):
+    import datetime
+    trig = tmp_path / "f" / "trigger"
+    trig.mkdir(parents=True)
+    (trig / "Daily.json").write_text(json.dumps({"name": "Daily", "properties": {
+        "type": "ScheduleTrigger", "pipelines": [{"pipelineReference": {"referenceName": "Load", "type": "PipelineReference"}}],
+        "typeProperties": {"recurrence": {"frequency": "Day", "interval": 1, "startTime": "2024-01-01T06:00:00Z", "timeZone": "UTC"}}}}))
+    result, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")], "Adhoc": [_lookup("L", "SrcOrders")]},
+                           [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "S")])
+    assert "__ADF_" not in result.code
+    g = mod.defs().resolve_asset_graph()
+    fp = g.get(dg.AssetKey("load")).freshness_policy
+    assert fp.fail_window.to_timedelta() == datetime.timedelta(days=2) and fp.warn_window.to_timedelta() == datetime.timedelta(hours=36)
+    assert g.get(dg.AssetKey("adhoc")).freshness_policy is None        # no trigger, no expectation
