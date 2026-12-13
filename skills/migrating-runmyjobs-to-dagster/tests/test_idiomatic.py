@@ -232,11 +232,13 @@ def test_a_partitioned_run_passes_its_date_to_the_step(tmp_path, output):
 
 @POSIX
 def test_the_env_var_carries_the_partition_key_too(tmp_path):
-    proj = _project(tmp_path, _partitioned("echo pull=${run_date} env=$RMJ_PARAM_RUN_DATE"), "components")
-    out = _run(proj, LOGS + "r = job.execute_in_process(partition_key='2025-03-04', raise_on_error=False, instance=inst,\n"
+    # the task chain writes a step's stdout to the process, not to the run log: the step writes its env var to a file instead
+    seen = tmp_path / "env.txt"
+    proj = _project(tmp_path, _partitioned(f"echo env=$RMJ_PARAM_RUN_DATE > {seen.as_posix()}"), "components")
+    out = _run(proj, "r = job.execute_in_process(partition_key='2025-03-04', raise_on_error=False,\n"
                      "    asset_selection=[dg.AssetKey('fin_mixed_retry__pull')])\n"
-                     "print('OUT', r.success, any('env=2025-03-04' in m for m in logs(r)))\n")
-    assert out == ["True True"]
+                     "print('OUT', r.success)\n")
+    assert out == ["True"] and seen.read_text().strip() == "env=2025-03-04"
 
 
 # ---- 7. Key paths (opt-in) and the full source in metadata -----------------------------------------------------------------------------------------------
