@@ -56,7 +56,7 @@ FAMILIES: dict[str, dict[str, Any]] = {
                  call="`send_email(to: str, subject, body, from_addr='', cc, bcc, html_body, reply_to, attachments=[(name, bytes, mime)], timeout_seconds=30)`",
                  config="`host` (required); `port` 587; `use_tls` true; `username` + `password_env_var` (both or neither)",
                  gap="`to` is ONE string; `from_addr` defaults to the username (empty without a login)",
-                 component="`email_send_asset` (`provider: smtp`, `resource_key`, `to` list, `subject`, `body` (required, non-empty), `html_body`, `template_vars`; `partition_*` from 0.10.228)"),
+                 component="`email_send_asset` (`provider: smtp`, `resource_key`, `to` list, `subject`, `body` and/or `html_body` (`html_body` alone from 0.10.229), `template_vars`; `partition_*` from 0.10.228)"),
     "slack": dict(label="Slack", ops=r"^Slack\w*Operator$", hook=r"\bSlack\w*Hook\b", resource="slack_resource",
                   call="`post_message(channel=None, text=None, blocks=None, webhook_url=None, **kw) -> dict`; `get_client()` (token only)",
                   config="`token_env_var` (bot token) or `webhook_url_env_var`; at least one",
