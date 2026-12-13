@@ -67,6 +67,20 @@ Prints each pipeline's coverage and writes the project, `coverage.json`, `CUTOVE
 ### Phase 4 onward
 Resolve every row of `DEFERRED.md` (owner and decision), run side by side with the SnapLogic task, then cut over one pipeline at a time per `CUTOVER.md` and only with explicit approval. Tier 1 (`SnapLogicProjectComponent`) can observe or invoke the existing task meanwhile; it needs the task's `invoke_url`, which is not in the export.
 
+## Progress reporting
+
+Every step reports progress two ways, so whatever runs the skill (a Dagster job, CI, a person) sees it in either place:
+- **stderr**: one line per update, `MIGRATION_STATUS {"skill": "snaplogic", "state": "running", "phase": "convert", "units_done": 5, "units_total": 10, "percent": 50.0, "message": "convert: 5/10 complete", ...}`. This line always appears, even when no file is set.
+- **a file**: set `MIGRATION_STATUS_FILE=/path/status.json`. The same JSON is rewritten atomically on each update.
+
+`convert` reports each pipeline on its own (units are pipelines; one with a stub or unsupported snap counts as stubbed). A long step is re-sent every 30 s (`MIGRATION_STATUS_INTERVAL`). The last line says `state` `done`, or `failed` with the error. Fields: `skill`, `state` (running/done/failed), `phase` (inventory/convert/validate/run/report), `phase_index`/`phase_total`, `units_total`, `units_done`, `units_deferred`, `units_stubbed`, `percent`, `current`, `message`, `started_at`, `updated_at`. `MIGRATION_STATUS=off` turns off the stderr lines; the file is still written.
+
+**Report your own steps too.** Between the commands, when you are working through units by hand (writing judgment code, reviewing stubs, running a unit's tests), call:
+
+    python src/snaplogic_to_dagster/migration_status.py set --skill snaplogic --phase <phase> --done <n> --total <m> [--current "<unit>"] [--message "<text>"]
+
+At the end, call it with `--state done`, or with `--state failed --message "<why>"`. The command merges into the current file and prints the stderr line. Use the same unit count as the manifest (`status summary` reports it) so the numbers stay consistent.
+
 ## Files
 
 | Path | What |

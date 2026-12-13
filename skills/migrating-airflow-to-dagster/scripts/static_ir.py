@@ -2435,11 +2435,14 @@ def main(argv: list[str] | None = None) -> int:
     a.pythonpath = [*a.pythonpath, *src_layout_roots([p_.resolve() for p_ in a.pythonpath])]
     global EXPAND
     EXPAND = not a.no_expand
+    import migration_status as MS
+    MS.current().phase("inventory", done=0, units_total=None, stubbed=0, deferred=0, current="reading DAG files without executing them")
     ir = extract(a.folders, a.airflow_major, a.pythonpath)
     if a.merge_runtime:
         ir = merge_runtime(ir, json.loads(a.merge_runtime.read_text()))
     a.out.write_text(json.dumps(ir, indent=1, default=str) + "\n")
     n_tasks = sum(len(d["tasks"]) for d in ir["dags"])
+    MS.current().update(total=len(ir["dags"]), done=len(ir["dags"]), deferred=len(ir["needs_execution"]), current=None)
     print(f"static IR: {len(ir['dags'])} DAGs, {n_tasks} tasks read without executing anything; {len(ir['needs_execution'])} item(s) need execution; {len(ir['import_errors'])} file(s) did not parse")
     for n in ir["needs_execution"][:10]:
         print(f"  needs_execution: {n.get('dag_id') or n['file']}: {n['reasons'][0][:140]}")
@@ -2452,4 +2455,5 @@ if __name__ == "__main__":
     if os.name == "nt" and not sys.flags.utf8_mode:      # Windows: DAG files and generated code are UTF-8, but open() defaults to the ANSI code page
         import subprocess
         raise SystemExit(subprocess.call([sys.executable, "-X", "utf8", *sys.argv]))
-    raise SystemExit(main())
+    import migration_status as MS                            # MIGRATION_STATUS lines on stderr; status.json when MIGRATION_STATUS_FILE is set
+    raise SystemExit(MS.run_main("airflow", main))

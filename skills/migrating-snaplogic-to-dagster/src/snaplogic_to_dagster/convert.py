@@ -1189,7 +1189,8 @@ class ProjectResult:
                 "native_pct": round(100 * tot[NATIVE] / n, 1), "converted_pct": round(100 * (tot[NATIVE] + tot[TODO]) / n, 1)}
 
 
-def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_project") -> ProjectResult:
+def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_project", status=None) -> ProjectResult:
+    """`status`: a migration_status.Status to report each pipeline on (units = pipelines; a pipeline with a stub or unsupported snap counts as stubbed)."""
     from . import cutover
     out_dir.mkdir(parents=True, exist_ok=True)
     root = out_dir / "src" / pkg
@@ -1209,6 +1210,8 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
             skipped.append({"source": str(p), "reason": "pipeline has no snaps"})
             continue
         loaded.append((p, pipe))
+    if status is not None:
+        status.phase("convert", total=len(loaded), done=0, stubbed=0, deferred=len(skipped))
     # Pipeline Execute names its child by pipeline name (or path): a child is "in the export" when a loaded pipeline has that name or file stem
     export_names = {x for p, pipe in loaded for x in (pipe.name, Path(p).stem, slug(Path(p).stem, 48)) if x}
     for p, pipe in loaded:
@@ -1220,6 +1223,9 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
         src, res = convert_pipeline(pipe, s, accounts, export_names)
         (root / "defs" / f"{s}.py").write_text(src, encoding="utf-8")
         results.append(res)
+        if status is not None:
+            c = res.coverage()
+            status.advance(current=s, stubbed=1 if (c["stub"] or c["unsupported"]) else 0)
     emitted = {a.key: a for r in results for a in r.accounts}
     for key, a in emitted.items():
         d = root / "defs" / f"res_{key}"

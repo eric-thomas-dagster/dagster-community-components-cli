@@ -15,6 +15,42 @@ from .loader import ModelError, load_model
 from .model import Model
 
 
+
+import functools
+
+from .migration_status import Status, from_manifest
+
+SKILL = "runmyjobs"
+_ST: list[Status] = []          # the status of the command running now (MIGRATION_STATUS lines on stderr; status.json when MIGRATION_STATUS_FILE is set)
+
+
+def _reported(phase: str, fresh: bool = True):
+    """Report the command as a phase: started, then done (or failed on an error or a nonzero exit). `fresh` starts the counts at zero;
+    otherwise they carry on from the previous command that wrote the same status file (validate keeps convert's stub count)."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            with Status(SKILL) as st:
+                _ST.append(st)
+                st.phase(phase, **({"done": 0, "units_total": None, "stubbed": 0, "deferred": 0} if fresh else {"done": 0}))
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    _ST.pop()
+        return wrapper
+    return deco
+
+
+def _report_units(path, all_done: bool = False, **fields) -> None:
+    """Report a manifest's unit counts on the running command's status."""
+    if not _ST:
+        return
+    units = mf.load(Path(path))["units"]
+    _ST[-1].update(total=len(units), done=len(units) if all_done else sum(u.get("status") in ("complete", "deferred") for u in units),
+                   stubbed=sum(1 for u in units if u.get("caveat") == "stub" or u.get("classification") == "NONE"),
+                   deferred=sum(1 for u in units if u.get("status") == "deferred"), **fields)
+
+
 @click.group()
 def main() -> None:
     """Convert RunMyJobs definitions into a Dagster project."""
@@ -31,6 +67,7 @@ def main() -> None:
 @click.option("--dbt-jobs", "dbt_jobs_file", default=None, type=click.Path(exists=True, dir_okay=False),
               help="JSON from fetch-dbt-jobs (components output): a dbt Cloud step whose job id is in it becomes the mirrored, executable job asset instead of a generated Python step")
 @click.option("--dbt-model-jobs", default="", help="dbt Cloud job ids (comma separated) that also get per-model assets; default is one asset per job (or set \"models\": true in the --dbt-jobs file)")
+@_reported("convert")
 def convert_cmd(model_file: str, out_dir: str | None, pkg: str, output: str, chains: str, dbt_jobs_file: str | None, dbt_model_jobs: str) -> None:
     """Convert MODEL_FILE (intermediate YAML model) into a Dagster project plus MIGRATION.md."""
     try:
@@ -47,6 +84,7 @@ def convert_cmd(model_file: str, out_dir: str | None, pkg: str, output: str, cha
     out = Path(out_dir or pkg)
     write_project(result, out, pkg)
     mf.save(mf.build_manifest(result), out / "migration_manifest.json")
+    _report_units(out / "migration_manifest.json", all_done=True)
     counts: dict[str, int] = {}
     for i in result.items:
         counts[i.status] = counts.get(i.status, 0) + 1
@@ -67,6 +105,7 @@ def sample_cmd(dest: str) -> None:
 @main.command("inventory")
 @click.argument("model_file", type=click.Path(exists=True, dir_okay=False))
 @click.option("--out", "out_file", default="migration_manifest.json", help="Manifest path to write")
+@_reported("inventory")
 def inventory_cmd(model_file: str, out_file: str) -> None:
     """Read-only: enumerate every source object of a model YAML into a manifest (nothing is generated). For an HTML job listing use `inventory-html`."""
     if Path(model_file).suffix.lower() in (".html", ".htm"):
@@ -77,6 +116,7 @@ def inventory_cmd(model_file: str, out_file: str) -> None:
         raise click.ClickException(f"invalid model:\n{e}")
     manifest = mf.build_manifest(convert(model))
     mf.save(manifest, Path(out_file))
+    _report_units(out_file, all_done=True)
     click.echo(f"wrote {out_file}: {len(manifest['units'])} units")
 
 
@@ -85,11 +125,14 @@ def inventory_cmd(model_file: str, out_file: str) -> None:
 @click.option("--manifest", "manifest_file", default=None, help="Manifest (default: <project>/migration_manifest.json)")
 @click.option("--advance", is_flag=True, help="Mark passing MECH units complete")
 @click.option("--execute", "do_execute", is_flag=True, help="Gate 4: run every asset once in dry-run mode (commands and SQL rendered, not executed)")
+@_reported("validate", fresh=False)
 def validate_cmd(project: str, manifest_file: str | None, advance: bool, do_execute: bool) -> None:
     """Run gates 1-3 (and with --execute gate 4) on a generated project and compare against the manifest."""
     mpath = Path(manifest_file or Path(project) / "migration_manifest.json")
     manifest = mf.load(mpath)
     res = run_validate(Path(project), manifest)
+    if _ST:
+        _ST[-1].update(total=len(manifest["units"]), done=len(res.passed_units), current="gates 1-3")
     for e in res.errors:
         click.echo(e)
     for uid, problems in res.failed_units.items():
@@ -98,6 +141,8 @@ def validate_cmd(project: str, manifest_file: str | None, advance: bool, do_exec
                f"gate3: {len(res.passed_units)} units match, {len(res.failed_units)} mismatch")
     ex = None
     if do_execute and res.ok:
+        if _ST:
+            _ST[-1].update(current="gate 4: a dry run of every asset")
         ex = run_execute(Path(project))
         if ex.problem:
             click.echo(ex.problem)
@@ -118,6 +163,7 @@ def validate_cmd(project: str, manifest_file: str | None, advance: bool, do_exec
                 mf.advance(manifest, uid, "gates 1-3 passed (structure matches manifest)" + ("; gate 4 dry run passed" if ex is not None else ""))
                 n += 1
         mf.save(manifest, mpath)
+        _report_units(mpath)
         click.echo(f"advanced {n} MECH unit(s) to complete")
     raise SystemExit(0 if res.ok and gate4_ok else 1)
 
@@ -132,6 +178,7 @@ def status_grp() -> None:
 def status_summary(manifest_file: str) -> None:
     """Exit nonzero while any unit is still pending."""
     text, ok = mf.summary(mf.load(Path(manifest_file)))
+    from_manifest(SKILL, mf.load(Path(manifest_file))["units"])
     click.echo(text)
     raise SystemExit(0 if ok else 1)
 
@@ -141,7 +188,7 @@ def status_summary(manifest_file: str) -> None:
 @click.argument("unit_id")
 @click.option("--evidence", required=True, help="What shows this unit is done")
 def status_advance(manifest_file: str, unit_id: str, evidence: str) -> None:
-    p = Path(manifest_file); m = mf.load(p); mf.advance(m, unit_id, evidence); mf.save(m, p)
+    p = Path(manifest_file); m = mf.load(p); mf.advance(m, unit_id, evidence); mf.save(m, p); from_manifest(SKILL, m["units"])
     click.echo(f"{unit_id} complete")
 
 
@@ -150,7 +197,7 @@ def status_advance(manifest_file: str, unit_id: str, evidence: str) -> None:
 @click.argument("unit_id")
 @click.option("--reason", required=True)
 def status_defer(manifest_file: str, unit_id: str, reason: str) -> None:
-    p = Path(manifest_file); m = mf.load(p); mf.defer(m, unit_id, reason); mf.save(m, p)
+    p = Path(manifest_file); m = mf.load(p); mf.defer(m, unit_id, reason); mf.save(m, p); from_manifest(SKILL, m["units"])
     click.echo(f"{unit_id} deferred")
 
 
@@ -159,7 +206,7 @@ def status_defer(manifest_file: str, unit_id: str, reason: str) -> None:
 @click.argument("unit_id")
 @click.option("--reason", required=True)
 def status_reopen(manifest_file: str, unit_id: str, reason: str) -> None:
-    p = Path(manifest_file); m = mf.load(p); mf.reopen(m, unit_id, reason); mf.save(m, p)
+    p = Path(manifest_file); m = mf.load(p); mf.reopen(m, unit_id, reason); mf.save(m, p); from_manifest(SKILL, m["units"])
     click.echo(f"{unit_id} reopened")
 
 
@@ -402,6 +449,7 @@ def accept_cmd(spec_file: str, project: str, pkg: str | None, manifest_file: str
         m = mf.load(Path(manifest_file))
         st = record(m, spec["unit"], results)
         mf.save(m, Path(manifest_file))
+        from_manifest(SKILL, m["units"])
         click.echo("manifest: " + ", ".join(f"{k}={v}" for k, v in st.items()))
     click.echo(f"unit {spec['unit']}: " + ("ACCEPTED (route: rewrite)" if ok else "NOT accepted: the converter's output remains the fallback"))
     raise SystemExit(0 if ok else 1)

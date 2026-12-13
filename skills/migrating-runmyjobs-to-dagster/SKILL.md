@@ -150,6 +150,20 @@ runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-project ou
 
 The spec holds only facts (inferred statements are marked *inferred*): every call with its type, resolved parameters and the command or SQL verbatim, parameters and defaults, the order graph, schedules (with the cron the converter derives and the elements it cannot), queues and what is shared, preconditions, status handlers, wait events, notification targets, connection names (never values), time zones, what must be preserved, what differences are acceptable, and what the converter does with the unit today. `ESTATE.md` relates the units (chains calling chains, shared queues and definitions, events) so asset boundaries can be chosen across units. The gates are in `reference/rewrite-route.md`; the loud-stub rule applies: a rewrite that still contains an `RMJ-CAVEAT` stub fails the gate and the unit stays deferred.
 
+## Progress reporting
+
+Every step reports progress two ways, so whatever runs the skill (a Dagster job, CI, a person) sees it in either place:
+- **stderr**: one line per update, `MIGRATION_STATUS {"skill": "runmyjobs", "state": "running", "phase": "convert", "units_done": 5, "units_total": 10, "percent": 50.0, "message": "convert: 5/10 complete", ...}`. This line always appears, even when no file is set.
+- **a file**: set `MIGRATION_STATUS_FILE=/path/status.json`. The same JSON is rewritten atomically on each update.
+
+`convert`, `inventory`, `validate`, `accept` and every `status` command report on their own. A long step is re-sent every 30 s (`MIGRATION_STATUS_INTERVAL`). The last line says `state` `done`, or `failed` with the error. Fields: `skill`, `state` (running/done/failed), `phase` (inventory/convert/validate/run/report), `phase_index`/`phase_total`, `units_total`, `units_done`, `units_deferred`, `units_stubbed`, `percent`, `current`, `message`, `started_at`, `updated_at`. `MIGRATION_STATUS=off` turns off the stderr lines; the file is still written.
+
+**Report your own steps too.** Between the commands, when you are working through units by hand (writing judgment code, reviewing stubs, running a unit's tests), call:
+
+    python src/runmyjobs_to_dagster/migration_status.py set --skill runmyjobs --phase <phase> --done <n> --total <m> [--current "<unit>"] [--message "<text>"]
+
+At the end, call it with `--state done`, or with `--state failed --message "<why>"`. The command merges into the current file and prints the stderr line. Use the same unit count as the manifest (`status summary` reports it) so the numbers stay consistent.
+
 ## Scripts and commands
 
 | Command | Purpose |

@@ -8469,7 +8469,10 @@ def main(argv: list[str] | None = None) -> int:
     sf_resources: set[str] = set()
     prov_conns: dict[str, str] = {}
     external: set[str] = set()
-    for dag in ir["dags"]:
+    import migration_status as MS
+    _st = MS.current().phase("convert", total=len(ir["dags"]), done=0, stubbed=0, deferred=0)
+    for _i, dag in enumerate(ir["dags"]):
+        _st.update(done=_i, current=dag["dag_id"])
         name = safe(dag["dag_id"])
         try:
             dag = fold_databricks_workflows(dag)
@@ -8680,6 +8683,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"WARNING: {len(failed_imports)} file(s)/DAG(s) did not import in Airflow and are NOT converted (report `import_failed`: static operator list and the error; route {IMF.ROUTE}): " + ", ".join(str(r_["file"] or r_["dag_ids"][0]) for r_ in failed_imports[:5]), file=sys.stderr)
     broken = [] if a.no_smoke_import else smoke_import(a.out_dir, report)
     a.report.write_text(json.dumps(report, indent=1) + "\n")
+    _st.update(done=len(ir["dags"]), current=None, stubbed=sum(1 for r in report["dags"].values() if any(c.get("kind") == "stub" for c in r.get("caveats", []))),
+               deferred=sum(1 for r in report["dags"].values() if r.get("status") != "converted"))
     c = Counter(v["status"] for v in report["dags"].values())
     print(f"{c['converted']} converted, {c['deferred']} deferred of {len(report['dags'])} DAGs; resources {sorted(resources | sf_resources)}; external assets {len(ext)}")
     if OUTPUT == "components":
@@ -8713,4 +8718,5 @@ if __name__ == "__main__":
     if os.name == "nt" and not sys.flags.utf8_mode:      # Windows: DAG files and generated code are UTF-8, but open() defaults to the ANSI code page
         import subprocess
         raise SystemExit(subprocess.call([sys.executable, "-X", "utf8", *sys.argv]))
-    raise SystemExit(main())
+    import migration_status as MS                            # MIGRATION_STATUS lines on stderr; status.json when MIGRATION_STATUS_FILE is set
+    raise SystemExit(MS.run_main("airflow", main))
