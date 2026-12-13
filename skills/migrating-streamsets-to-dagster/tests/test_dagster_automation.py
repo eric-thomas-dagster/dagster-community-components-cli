@@ -8,6 +8,7 @@ import types
 import dagster as dg
 import pytest
 import sqlalchemy as sa
+import yaml
 
 from streamsets_to_dagster import idioms
 from streamsets_to_dagster import runtime as rt
@@ -33,14 +34,16 @@ def _pipe(title, stages, consts):
 
 
 def _chain() -> Estate:
-    """Load writes table `staging` (record graph: a hand-written processor keeps the destination off the registry route); Mart reads it and writes `mart`."""
+    """Load writes table `staging` (record graph: a hand-written processor keeps the destination off the registry route); Mart reads it and the
+    external table `customers` (no pipeline writes it) and writes `mart`."""
     c = {"URI": "jdbc:postgresql://db/x", "USER": "u"}
     load_ = _pipe("Load", [_st("Raw_01", "RawDataDSource", [], ["l1"], {"rawData": '{"id": 1}\n', "dataFormat": "JSON"}),
                            _st("Fix_01", "ExpressionDProcessor", ["l1"], ["l2"], {}),
                            _st("Jdbc_01", "JdbcDTarget", ["l2"], [], {"hikariConfigBean.connectionString": "${URI}", "hikariConfigBean.username": "${USER}",
                                                                       "tableNameTemplate": "staging", "defaultOperation": "INSERT"})], c)
     mart = _pipe("Mart", [_st("Tbl_01", "TableJdbcDSource", [], ["l1"], {"hikariConfigBean.connectionString": "${URI}", "hikariConfigBean.username": "${USER}",
-                                                                        "tableJdbcConfigBean.tableConfigs": [{"tablePattern": "staging", "schema": ""}]}),
+                                                                        "tableJdbcConfigBean.tableConfigs": [{"tablePattern": "staging", "schema": ""},
+                                                                                                                {"tablePattern": "customers", "schema": ""}]}),
                           _st("Fix_02", "ExpressionDProcessor", ["l1"], ["l2"], {}),
                           _st("Jdbc_02", "JdbcDTarget", ["l2"], [], {"hikariConfigBean.connectionString": "${URI}", "hikariConfigBean.username": "${USER}",
                                                                      "tableNameTemplate": "mart", "defaultOperation": "INSERT"})], c)
@@ -66,12 +69,32 @@ def test_a_downstream_pipeline_runs_on_eager_automation_not_a_schedule(built):
     res, defs = built
     g = defs.resolve_asset_graph()
     mart, load_ = g.get(dg.AssetKey("ss_mart")), g.get(dg.AssetKey("ss_load"))
-    assert mart.parent_keys == {dg.AssetKey("ss_load")}                                  # the staging table is not an asset
-    assert mart.automation_condition is not None and load_.automation_condition is None
+    assert mart.parent_keys == {dg.AssetKey("ss_load"), dg.AssetKey(["postgres", "customers"])}   # the staging table is not an asset; customers is external
+    assert mart.automation_condition is not None and load_.automation_condition is None             # set by the applicator rule (defs_with_automation_rules)
+    rule = yaml.safe_load(res.files["defs/streamsets_automation/defs.yaml"])["attributes"]["rules"][0]
+    assert rule == {"name": "ss_mart_after_upstream", "selection": 'key:"ss_mart"', "preset": "eager", "allow_selection": 'key:"ss_load"'}
     assert {s.name for s in defs.schedules} == {"ss_load_schedule"}
     assert res.meta["pipelines"]["Mart"]["trigger"] == "automation" and res.meta["pipelines"]["Mart"]["upstream_pipelines"] == ["ss_load"]
     assert g.get(dg.AssetKey(["postgres", "mart"])).parent_keys == {dg.AssetKey("ss_mart")}  # terminal output
     assert dg.AssetKey(["postgres", "staging"]) not in g.get_all_asset_keys()
+
+
+def test_downstream_pipeline_is_requested_after_its_upstream_materializes_despite_an_external_input(built):
+    """Run proof: the external `customers` table never materializes, which keeps bare eager() blocked (any_deps_missing); the rule's allow_selection
+    limits eager to the upstream pipeline, so one materialization of ss_load requests ss_mart."""
+    _, defs = built
+    inst = dg.DagsterInstance.ephemeral()
+    first = dg.evaluate_automation_conditions(defs=defs, instance=inst)
+    assert first.get_num_requested(dg.AssetKey("ss_mart")) == 0
+    inst.report_runless_asset_event(dg.AssetMaterialization(asset_key="ss_load"))
+    second = dg.evaluate_automation_conditions(defs=defs, instance=inst, cursor=first.cursor)
+    assert second.get_num_requested(dg.AssetKey("ss_mart")) == 1
+    bare = defs.map_resolved_asset_specs(func=lambda spec: spec.replace_attributes(automation_condition=dg.AutomationCondition.eager()),
+                                selection="ss_mart")          # control: the old Python eager() on the same graph
+    inst2 = dg.DagsterInstance.ephemeral()
+    f2 = dg.evaluate_automation_conditions(defs=bare, instance=inst2)
+    inst2.report_runless_asset_event(dg.AssetMaterialization(asset_key="ss_load"))
+    assert dg.evaluate_automation_conditions(defs=bare, instance=inst2, cursor=f2.cursor).get_num_requested(dg.AssetKey("ss_mart")) == 0
 
 
 def test_freshness_follows_the_schedule_and_flows_downstream(built):

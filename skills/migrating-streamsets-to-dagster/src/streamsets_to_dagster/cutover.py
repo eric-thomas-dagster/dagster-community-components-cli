@@ -121,7 +121,7 @@ def checklist(title: str, manifest: dict) -> str:
               if meta.get("trigger") == "schedule" and meta.get("schedule") else
               f"`{meta.get('asset')}_sensor` was generated STOPPED (one run when new input lands after the stored offset); turn it on only after approval"
               if meta.get("trigger") == "sensor" else
-              f"it runs when {', '.join(meta.get('upstream_pipelines') or [])} materialize (AutomationCondition.eager); the automation condition sensor must be on"
+              f"it runs when {', '.join(meta.get('upstream_pipelines') or [])} materialize (eager, the rule in defs/streamsets_automation/defs.yaml); the automation condition sensor must be on"
               if meta.get("trigger") == "automation" else "no trigger was generated; add one only after approval")),
           "- [ ] Stored offsets do not carry over. Decide the first Dagster read: from the beginning / from a bound / from a date: ______",
           "- [ ] Behaviour changes in MIGRATION.md (offsets, error destinations, event handlers, batch size, execution mode) were read by the owner", ""]
