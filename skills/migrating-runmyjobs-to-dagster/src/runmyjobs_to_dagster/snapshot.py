@@ -14,7 +14,7 @@ from .extract_rest import load_rest
 from .loader import load_model
 from .manifest import build_manifest
 
-FIXTURES = ["car", "car_chains", "car_dm", "car_isu", "car_plan_to_produce", "rest_json", "linear_chain.yaml"]
+FIXTURES = ["car", "car_chains", "car_dm", "car_isu", "car_plan_to_produce", "car_types", "rest_json", "linear_chain.yaml"]
 CAVEAT_RANK = {"": 2, "degraded": 1, "stub": 0}
 CLASS_RANK = {"MECH": 2, "JUDG": 1, "NONE": 0}
 

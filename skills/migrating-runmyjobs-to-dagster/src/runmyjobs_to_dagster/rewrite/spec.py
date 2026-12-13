@@ -271,7 +271,7 @@ ACCEPTABLE = [
     "queues become Dagster pools (the limit is configured on the instance, not in code); schedules become Dagster schedules with an explicit time zone",
     "status handlers, preconditions and notifications may become hooks, sensors, asset checks, automation conditions or alerts instead of steps",
     "RunMyJobs-only constructs with no Dagster counterpart (run_as user, process server, priority) may be dropped if the header docstring says so",
-    "'last day of month' and minute-level time windows have no exact cron form: a schedule function or an in-asset window check is acceptable, a silent change is not",
+    "'last day of month' and first/last business day are a candidate-day cron plus cron_schedule's calendar_condition; minute-level time windows have no exact cron form: a schedule function or an in-asset window check is acceptable, a silent change is not",
 ]
 
 
@@ -371,7 +371,7 @@ def build_unit(model: Model, result: Result, manifest: dict, kind: str, name: st
         "untranslatable_schedule_elements": [e for s in scheds for e in s["untranslatable"]],
         "pools": sorted({q["pool"] for q in queues}),
         "commands": [{"call": c["id"], "type": c["type"], "normalized": c["command_normalized"], "rendered": norm_command(_render(c["command"], c["parameters"])) if not c["command_redacted"] else ""}
-                     for c in calls if c["command_normalized"] and c["type"] in ("os", "python", "sql", "redwoodscript")],
+                     for c in calls if c["command_normalized"] and c["type"] in ("os", "python", "sql", "redwoodscript", "perl", "csh", "powershell", "cmd", "jdbc", "sqlplus")],
         "notification_targets": sorted({a.strip().lower() for n in notifications for a in re.split(r"[,;]", f"{n['to']},{n['cc']},{n['bcc']}") if a.strip() and "$" not in a}),
         "retries": {c["id"]: _retries(c) for c in calls},
         "file_events": [f["name"] for f in fes],

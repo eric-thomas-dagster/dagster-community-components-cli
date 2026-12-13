@@ -24,7 +24,7 @@ Keeping an intermediate model means a customer can run the extractor themselves 
 | Process definition, OS type | `ShellCommandAssetComponent` (or asset + subprocess) | built |
 | Process definition, SQL type | `SqlAssetComponent` (resource named after the connection) or asset + SQLAlchemy (env var) | built; the shell path was run, the SQL path only loaded and dry-run |
 | Process definition, RedwoodScript | loud stub (`RMJ-CAVEAT`), source kept as comments | built (flagged) |
-| Process definition, SAP_AbapRun / SAP_BW_ProcessChain | components output: `SapJobTriggerAssetComponent` (needs review, untested against SAP); python output: loud stub that keeps the parameters | built |
+| Process definition, SAP_AbapRun / SAP_BW_ProcessChain | `SapJobTriggerAssetComponent` in both outputs (job name, program, ABAP variant; needs review, untested against SAP); python output writes it under `defs/components/` | built |
 | Process definition, System_Mail_Send | components output: `EmailSendAssetComponent` (a recipient, subject or body the caller supplies comes from run config or an env var; a body with a `$placeholder` stays a generated SMTP step); attachments not sent | built |
 | Process definition, other connector types | loud stub, flagged unmapped | built |
 | Chain (steps, calls) | assets with deps between steps; parallel within a step; one job per chain | built |

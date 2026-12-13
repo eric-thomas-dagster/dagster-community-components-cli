@@ -95,4 +95,5 @@ def test_chain_and_process_units_carry_a_component_coverage_score():
         assert c["component"] + c["python"] + c["stub"] == c["calls"]
     assert "## Component coverage per chain" in render_report(man)
     py = build_manifest(convert(load_model(FIX / "linear_chain.yaml"), output="python"))
-    assert all(u["coverage"]["component"] == 0 for u in py["units"] if u.get("coverage"))      # python output has no component form
+    py_comp = {u["source"]: u["coverage"]["component"] for u in py["units"] if u.get("coverage") and u["coverage"]["component"]}
+    assert py_comp == {"FIN_MIXED_RETRY": 1}           # python output: only the call with a run_window is a registry component (so the window is enforced)

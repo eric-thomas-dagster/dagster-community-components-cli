@@ -1,0 +1,15 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- Synthetic sample (not from a real export): one definition per script type the converter maps; element names follow the real JobDefinition sample in tests/fixtures/car -->
+<JobDefinition>
+  <Description>Synthetic JDBC definition</Description>
+  <Name>Jdbc_Purge</Name>
+  <Partition type="Partition" path="GLOBAL" />
+  <ParentApplication type="Application" path="GLOBAL.Types_Demo" />
+  <HoldOnSubmit>false</HoldOnSubmit>
+  <JobDefinitionType type="JobDefinitionType" path="System.JDBC" />
+  <DefaultQueue type="Queue" path="GLOBAL.System" />
+  <Script>
+    <Source><![CDATA[delete from staging_orders where loaded = 1]]></Source>
+    <RunAsUser />
+  </Script>
+</JobDefinition>

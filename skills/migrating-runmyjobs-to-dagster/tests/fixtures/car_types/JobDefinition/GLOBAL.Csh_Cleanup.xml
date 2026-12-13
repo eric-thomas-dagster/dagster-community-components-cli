@@ -1,0 +1,22 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- Synthetic sample (not from a real export): one definition per script type the converter maps; element names follow the real JobDefinition sample in tests/fixtures/car -->
+<JobDefinition>
+  <Description>Synthetic CSH definition</Description>
+  <Name>Csh_Cleanup</Name>
+  <Partition type="Partition" path="GLOBAL" />
+  <ParentApplication type="Application" path="GLOBAL.Types_Demo" />
+  <HoldOnSubmit>false</HoldOnSubmit>
+  <JobDefinitionType type="JobDefinitionType" path="System.CSH" />
+  <DefaultQueue type="Queue" path="GLOBAL.System" />
+  <JobDefinitionParameter>
+    <Name>OUTFILE</Name>
+    <Direction>In</Direction>
+    <DataType>String</DataType>
+    <DefaultExpression>/tmp/rmj_types_demo.txt</DefaultExpression>
+    <Nullable>true</Nullable>
+  </JobDefinitionParameter>
+  <Script>
+    <Source><![CDATA[echo "csh ran" > $OUTFILE]]></Source>
+    <RunAsUser />
+  </Script>
+</JobDefinition>
