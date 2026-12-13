@@ -197,20 +197,62 @@ RETRYABLE = {"binary-simpleread", "redshift-select", "sqlserver-select", "salesf
 
 @dataclass
 class ProjectLineage:
-    """Keys every pipeline writes, found before any pipeline is converted: a key written by two pipelines is prefixed by each pipeline's slug (one asset per
-    key), and a source some pipeline writes is a real upstream asset rather than an external one."""
+    """What every pipeline reads and writes, found before any pipeline is converted.
+
+    A pipeline that reads what another pipeline writes depends on THAT PIPELINE's asset, not on the location in between: the intermediate file or table is
+    not an asset of its own (so automation conditions see pipeline -> pipeline). Only a terminal target (no other pipeline reads it) is an asset, and a
+    source no pipeline writes is an external asset. A key written by two pipelines is prefixed by each pipeline's slug. Pipeline -> pipeline edges that would
+    close a cycle are dropped (Dagster cannot load a cyclic asset graph) and reported."""
     writers: dict[tuple, set] = field(default_factory=dict)
+    readers: dict[tuple, set] = field(default_factory=dict)
+    edges: dict[str, set] = field(default_factory=dict)          # reader pipeline -> writer pipelines it depends on (cycles broken)
+    dropped: dict[str, set] = field(default_factory=dict)        # reader pipeline -> writer pipelines whose edge was dropped to break a cycle
 
     def add(self, pipe_slug: str, snaps: list[Snap], params: dict | None = None) -> None:
         for s in snaps:
-            _, sink = snap_io(s, params)
+            srcs, sink = snap_io(s, params)
             if sink is not None and sink.literal:
                 self.writers.setdefault(sink.key, set()).add(pipe_slug)
+            for src in srcs:
+                self.readers.setdefault(src.key, set()).add(pipe_slug)
 
-    def sink_key(self, pipe_slug: str, snap: Snap, io: Io) -> tuple[str, ...]:
+    def finalize(self) -> None:
+        want: dict[str, set] = {}
+        for key, rs in self.readers.items():
+            for r in rs:
+                want.setdefault(r, set()).update(w for w in self.writers.get(key, ()) if w != r)
+        self.edges = {r: set() for r in want}
+        state: dict[str, int] = {}
+
+        def visit(n):                                    # DFS in sorted order: an edge to a pipeline still on the stack closes a cycle
+            state[n] = 1
+            for w in sorted(want.get(n, ())):
+                if state.get(w) == 1:
+                    self.dropped.setdefault(n, set()).add(w)
+                    continue
+                self.edges.setdefault(n, set()).add(w)
+                if w not in state:
+                    visit(w)
+            state[n] = 2
+
+        for n in sorted(want):
+            if n not in state:
+                visit(n)
+
+    def upstream(self, pipe_slug: str, key: tuple) -> list[str]:
+        """The pipelines whose asset `pipe_slug` depends on for reading `key`."""
+        return sorted(w for w in self.writers.get(key, ()) if w in self.edges.get(pipe_slug, ()))
+
+    def dropped_for(self, pipe_slug: str, key: tuple) -> list[str]:
+        return sorted(w for w in self.writers.get(key, ()) if w in self.dropped.get(pipe_slug, ()))
+
+    def sink_key(self, pipe_slug: str, snap: Snap, io: Io) -> tuple[str, ...] | None:
+        """The target's asset key, or None when another pipeline reads it (it depends on this pipeline's asset instead)."""
         if not io.literal:
             return (pipe_slug, _seg(snap.label or snap.class_id))
+        if any(pipe_slug in self.edges.get(r, ()) for r in self.readers.get(io.key, ())):
+            return None
         return (pipe_slug, *io.key) if len(self.writers.get(io.key, ())) > 1 else io.key
 
     def produced(self, key: tuple) -> bool:
-        return len(self.writers.get(key, ())) == 1
+        return bool(self.writers.get(key))

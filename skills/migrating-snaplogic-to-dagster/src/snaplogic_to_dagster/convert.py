@@ -1067,8 +1067,9 @@ def _retry_policy(c: Ctx, key: str) -> str:
 
 
 def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[str, list[str]], params_key: str, account: Account | None, linked: bool = False,
-             prefix: str = "", export_names: set | None = None, src_in: bool = False, sink: dict | None = None) -> tuple[str, SnapOutcome, set, Account | None]:
-    """`src_in`: the op reads an upstream asset (a Nothing input wired from the graph's asset input, for lineage only). `sink`: the op writes a target asset
+             prefix: str = "", export_names: set | None = None, src_in: int = 0, sink: dict | None = None,
+             extra_todos: list[str] | None = None) -> tuple[str, SnapOutcome, set, Account | None]:
+    """`src_in`: how many upstream assets the op reads (Nothing inputs src0.. wired from the graph's asset inputs, for lineage only). `sink`: the op writes a target asset
     ({key, target}): it yields a `sink_asset` output carrying how much it wrote."""
     """The op's source, its outcome, the resource keys it needs, and the account it ended up using (an HTTP snap without one gets the anonymous HTTP resource)."""
     key = short(snap.class_id)
@@ -1088,6 +1089,9 @@ def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[st
         if err and err != "fail":
             c.todos.append(f"error behavior {err!r}: SnapLogic would not fail the run here; this op fails on error")
             status = STUB if c.stub else TODO
+        if extra_todos:
+            c.todos.extend(extra_todos)
+            status = STUB if c.stub else TODO
         # settings read by no part of the converter and holding a non-default value
         extra = sorted(k for k, v in snap.settings.items() if k not in c.consumed and k not in IGNORED and not _blank(v.value))
         if extra:
@@ -1101,7 +1105,7 @@ def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[st
         outs.append("sink_asset")
     out_decl = ", ".join(f"{v!r}: dg.Out(dg.Nothing)" if v == "sink_asset" else f"{v!r}: dg.Out()" for v in outs)
     sig = ", ".join(["context"] + ins_params)
-    in_decl = [f"{p!r}: dg.In()" for p in ins_params] + (["'src': dg.In(dg.Nothing)"] if src_in else [])
+    in_decl = [f"{p!r}: dg.In()" for p in ins_params] + [f"'src{i}': dg.In(dg.Nothing)" for i in range(src_in)]
     retry = _retry_policy(c, key) if h is not None else ""
     head = [f"@dg.op(name={prefix + name!r}, required_resource_keys={sorted(needs)!r}, ins={{{', '.join(in_decl)}}}, out={{{out_decl}}}{retry})",
             f"def {name}({sig}):",
@@ -1178,6 +1182,7 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
     if lin is None:
         lin = ProjectLineage()
         lin.add(slug_, pipe.snaps, {p.key: p.default for p in pipe.parameters})
+        lin.finalize()
     params_key = f"sl_params_{slug_}"
     order = _topo(pipe.snaps, pipe.links)
     cyclic = order is None
@@ -1193,7 +1198,7 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
     asset_ins: dict[tuple, str] = {}        # upstream asset key -> graph parameter name
     externals: list[dict] = []              # sources no pipeline of the export writes: declared as external assets
     io = {s.instance_id: snap_io(s, {p.key: p.default for p in pipe.parameters}) for s in pipe.snaps}
-    own = {lin.sink_key(slug_, s, io[s.instance_id][1]) for s in pipe.snaps if io[s.instance_id][1] is not None}
+    own = {io[s.instance_id][1].key for s in pipe.snaps if io[s.instance_id][1] is not None and io[s.instance_id][1].literal}
     graph: list[str] = []
     used_accounts: dict[str, Account] = {}
     has_out = set()
@@ -1223,27 +1228,37 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
             acct = acct_registry.setdefault(a.key, a)
             acct.used_by.add(pipe.name or slug_)
         srcs, snk = io[s.instance_id]
-        src_param = None
+        src_params: list[str] = []
+        cycle_notes: list[str] = []
         for src in srcs:
             if src.key in own:
                 continue                     # the pipeline reads what it writes itself: no edge (it would be a cycle)
-            if src.key not in asset_ins:
-                asset_ins[src.key] = f"a{len(asset_ins)}"
-                if not lin.produced(src.key):
+            if lin.produced(src.key):
+                # written by another pipeline: depend on that pipeline's asset (the location in between is not an asset of its own)
+                deps = [(w,) for w in lin.upstream(slug_, src.key)]
+                cycle_notes += [f"reads {src.target!r}, which pipeline {w!r} writes, but that dependency would close a cycle between pipelines: order the two "
+                                "runs yourself" for w in lin.dropped_for(slug_, src.key)]
+            else:
+                deps = [src.key]
+                if src.key not in asset_ins:
                     externals.append({"key": "/".join(src.key), "kind": src.kind, "target": src.target, "pipeline": pipe.name or slug_})
-            src_param = asset_ins[src.key]
+            for d in deps:
+                if d not in asset_ins:
+                    asset_ins[d] = f"a{len(asset_ins)}"
+                if asset_ins[d] not in src_params:
+                    src_params.append(asset_ins[d])
         sink = None
         if snk is not None and not cyclic:
             k = lin.sink_key(slug_, s, snk)
-            if k not in {v[0] for v in sink_outs.values()}:
+            if k is not None and k not in {v[0] for v in sink_outs.values()}:
                 sink = {"key": k, "kind": snk.kind, "target": snk.target}
         if cyclic:
             code, outcome, res, used = _cyclic_stub(s, n, params_key, outs, slug_), SnapOutcome(s.instance_id, s.label or short(s.class_id), s.class_id, UNSUPPORTED, [],
                                                                                     ["pipeline graph has a cycle (goto links): not converted"]), set(), None
         else:
-            code, outcome, res, used = build_op(pipe, s, n, outs, ins, params_key, acct, linked, slug_ + '__', export_names, src_param is not None, sink)
-        if src_param is not None and not cyclic:
-            call_args.append(f"src={src_param}")
+            code, outcome, res, used = build_op(pipe, s, n, outs, ins, params_key, acct, linked, slug_ + '__', export_names, len(src_params), sink, cycle_notes)
+        if not cyclic:
+            call_args += [f"src{i}={p}" for i, p in enumerate(src_params)]
         if sink is not None and "sink_asset" in outs:
             sink_outs[f"sink_{n:02d}"] = (sink["key"], sink["kind"], sink["target"], f"r{n:02d}.sink_asset")
         if used is not None and res and used.yaml_doc:
@@ -1421,6 +1436,7 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
     lin = ProjectLineage()
     for s, (p, pipe) in zip(slugs, loaded):
         lin.add(s, pipe.snaps, {p.key: p.default for p in pipe.parameters})
+    lin.finalize()
     for s, (p, pipe) in zip(slugs, loaded):
         src, res = convert_pipeline(pipe, s, accounts, export_names, lin)
         d = root / "defs" / s                      # one folder per pipeline: its module, and its own YAML (schedule) beside it
