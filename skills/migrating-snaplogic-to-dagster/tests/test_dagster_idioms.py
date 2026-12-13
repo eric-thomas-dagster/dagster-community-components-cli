@@ -50,15 +50,19 @@ def test_each_pipeline_has_its_own_folder_and_yaml_carries_sources_and_schedules
     defs = out / "src/snaplogic_project/defs"
     assert sorted(p.name for p in defs.iterdir() if p.is_dir()) == ["a", "b", "c", "d", "external_sources"]
     for s in ("a", "b", "c", "d"):
-        assert (defs / s / f"{s}.py").exists() and (defs / s / "schedule" / "defs.yaml").exists()
+        assert (defs / s / f"{s}.py").exists()
+        # a schedule only for root pipelines; b and d run when their upstream pipeline updates
+        assert (defs / s / "schedule" / "defs.yaml").exists() == (s in "ac")
     assert not list(defs.glob("*.py"))[1:] and [p.name for p in defs.glob("*.py")] == ["__init__.py"]
     src = yaml.safe_load((defs / "external_sources/defs.yaml").read_text(encoding="utf-8"))
     assert src["type"] == "dagster_community_components.ExternalAssetCatalogComponent"
     assert [e["key"] for e in src["attributes"]["assets"]] == ["s3/bkt/in_json"]           # files/out/data_json is written by pipeline a: not external
-    sch = yaml.safe_load((defs / "b/schedule/defs.yaml").read_text(encoding="utf-8"))["attributes"]
-    assert sch["default_status"] == "STOPPED" and sch["asset_keys"] == ["b"] and "PLACEHOLDER" in sch["description"]
+    sch = yaml.safe_load((defs / "c/schedule/defs.yaml").read_text(encoding="utf-8"))["attributes"]
+    assert sch["default_status"] == "STOPPED" and sch["asset_keys"] == ["c", "c/write"] and "PLACEHOLDER" in sch["description"]
     bsrc = (defs / "b/b.py").read_text(encoding="utf-8")
     assert "class BParams(dg.ConfigurableResource):" in bsrc and "day: str | None = Field(default='mon', description='Day of the week to export')" in bsrc
+    assert "AUTOMATION = dg.AutomationCondition.eager().allow(dg.AssetSelection.assets(['a']))" in bsrc and "automation_condition=AUTOMATION" in bsrc
+    assert "AUTOMATION" not in (defs / "a/a.py").read_text(encoding="utf-8")
     assert "group_name='sales_ops'" in bsrc and "owners=['pat@example.com']" in bsrc and "'migrated_from': '/acme/Shared/Sales Ops/b'" in bsrc
     assert "dg.AssetIn(key=['a'], dagster_type=dg.Nothing)" in bsrc and "files" not in bsrc.split("def b_asset")[0].split("graph_multi_asset")[1] and "'snaplogic'" not in bsrc   # no snaplogic kind
     assert "group_name='default'" in (defs / "a/a.py").read_text(encoding="utf-8")
@@ -112,13 +116,16 @@ def test_project_loads_with_lineage_kinds_checks_and_schedules_and_reports_rows_
     assert r["groups"] == {"a": "default", "b": "sales_ops", "d": "default", "s3/bkt/in_json": "external"}
     assert r["owners"] == ["pat@example.com"]
     assert r["checks"] == [f"{x}:written_bounds_check" for x in ("c/write", "files/out/copy_day_json")]
-    assert r["schedules"] == {f"{x}_schedule": "STOPPED" for x in "abcd"}
+    assert r["schedules"] == {"a_schedule": "STOPPED", "c_schedule": "STOPPED"}
     assert "s3/bkt/in_json" in r["external"]
     assert r["success"], p.stdout[-4000:]
     # the expression-named terminal asset records the template and the path it resolved this run
     m = r["mats"]["files/out/copy_day_json"]
     assert m["written"] == 1 and m["target"] == "out/copy_{day}.json" and m["paths"] == ["out/copy_mon.json"]
     assert r["evals"] == [["written_bounds_check", True, "AssetCheckSeverity.WARN"]]
+    # writes to locations another pipeline reads are not assets: they are reported on the writing pipeline's own materialization
+    assert r["mats"]["a"]["writes"] == [{"paths": ["out/data.json"], "written": 1, "target": "out/data.json", "source_snap": "Write"}] and r["mats"]["a"]["written"] == 1
+    assert r["mats"]["b"]["writes"][0]["target"] == "out/{day}.json" and r["mats"]["b"]["writes"][0]["paths"] == ["out/mon.json"]
     assert all((tmp_path / "files/out" / f).exists() for f in ("data.json", "mon.json", "copy_mon.json"))
 
 
@@ -138,3 +145,39 @@ def test_pipelines_that_read_each_others_output_drop_one_edge_to_stay_acyclic(tm
     assert "AssetOut(key=['files', 'y_json']" in e                               # y.json: its reader's edge (f -> e) was dropped, so it stays a terminal asset
     todos = [t for o in proj.pipelines[1].outcomes for t in o.todos]
     assert any("would close a cycle" in t and "'e'" in t for t in todos)
+
+
+_AUTO = '''
+import json, warnings
+warnings.filterwarnings("ignore")
+import dagster as dg
+from snaplogic_project.definitions import defs
+d = defs()
+inst = dg.DagsterInstance.ephemeral()
+r = dg.evaluate_automation_conditions(defs=d, instance=inst)
+before = r.total_requested
+d.resolve_implicit_global_asset_job_def().execute_in_process(asset_selection=[dg.AssetKey(["p"])], instance=inst)
+r = dg.evaluate_automation_conditions(defs=d, instance=inst, cursor=r.cursor)
+print("RESULT" + json.dumps({"before": before, "after": sorted("/".join(x.key.path) for x in r.results if x.true_subset.size)}))
+'''
+
+
+@needs_dagster
+def test_downstream_pipeline_runs_when_its_upstream_pipeline_updates_even_with_an_external_source(tmp_path):
+    # p writes x.json; q reads x.json AND s3://bkt/ext.json (external: never materialized), so a plain eager() would wait on it forever
+    gen = _snap("g", "transform-jsongenerator", "Gen", {"editable_content": _lit(json.dumps([{"id": 1}])), "arrayElementsAsDocuments": _lit(True)})
+    p = {"g": gen, "f": _fmt("f"), "w": _snap("w", "binary-write", "Write", {"filename": _lit("x.json"), "fileAction": _lit("OVERWRITE"), "createDir": _lit(True)}, ins=("input0",), outs=())}
+    q = {"r": _snap("r", "binary-simpleread", "Read", {"filePath": _lit("x.json")}), "e": _snap("e", "binary-simpleread", "Ext", {"filePath": _lit("s3://bkt/ext.json")})}
+    files = []
+    for name, snaps, links in (("p", p, [("g", "output0", "f", "input0"), ("f", "output0", "w", "input0")]), ("q", q, [])):
+        (tmp_path / f"{name}.slp").write_text(json.dumps(_slp(snaps, links)), encoding="utf-8")
+        files.append(tmp_path / f"{name}.slp")
+    out = tmp_path / "out"
+    convert_files(files, out)
+    home = tmp_path / "home"
+    home.mkdir()
+    e = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(tmp_path / "files"), "DAGSTER_HOME": str(home)}
+    r = subprocess.run([str(REG_PY), "-c", _AUTO], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600)
+    assert r.returncode == 0, r.stderr[-3000:]
+    res = json.loads(r.stdout.split("RESULT", 1)[1])
+    assert res == {"before": 0, "after": ["q"]}
