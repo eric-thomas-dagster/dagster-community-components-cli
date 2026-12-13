@@ -1,4 +1,4 @@
-"""The other five sample pipelines, converted and run for real: sources and sinks are SQLite, an in-memory S3, a fake Salesforce client and local files."""
+"""The other five sample pipelines, converted and run for real: sources and sinks are SQLite, an in-memory S3 (behind the registry's aws_s3_resource), a fake Salesforce client and local files."""
 import importlib
 import json
 import sys
@@ -6,12 +6,12 @@ import types
 from pathlib import Path
 
 import dagster as dg
-import fsspec
 import pytest
 import sqlalchemy as sa
 
 from streamsets_to_dagster.convert import convert, write_project
 from streamsets_to_dagster.loader import load
+from fake_s3 import FakeS3
 
 OV = Path(__file__).parent / "overrides"
 
@@ -59,15 +59,13 @@ def test_aws_marketplace_data_runs_with_the_groovy_stage_rewritten_by_hand(tmp_p
                           "settlement_period_end_date TEXT, amount REAL, effective_date TEXT, current INTEGER)"))
         c.execute(sa.text("INSERT INTO aws_disbursed_amount_by_customer_geo VALUES ('OLD','2019-12-31T00:00:00','x','y',1.0,'2019-12-31',1)"))
         c.execute(sa.text("CREATE TABLE aws_other (a TEXT, b REAL, effective_date TEXT, current INTEGER)"))
-    mem = fsspec.filesystem("memory")
-    base = "/aws-marketplace-cas-bucket/aws-marketplace-cas"
-    mem.pipe_file(f"{base}/disbursed_amount_by_customer_geo_2020-01-02.csv",
+    s3 = FakeS3().install(monkeypatch)
+    base = "aws-marketplace-cas"
+    s3.put("aws-marketplace-cas-bucket", f"{base}/disbursed_amount_by_customer_geo_2020-01-02.csv",
                   b"Settlement ID,Deposit Date,Settlement Period Start Date,Settlement Period End Date,Amount\n"
                   b"S1,2020-01-02T10:00:00Z,2020-01-01T00:00:00Z,2020-01-02T00:00:00Z,10.5\n"
                   b",,,,4.25\n")
-    mem.pipe_file(f"{base}/other_2020-01-02.csv", b"A,B\nx,3.50\n")
-    monkeypatch.setattr(mem, "info", lambda p, **kw: {"LastModified": "2020-01-02T00:00:00"})
-    monkeypatch.setattr(fsspec, "filesystem", lambda proto, **kw: mem)
+    s3.put("aws-marketplace-cas-bucket", f"{base}/other_2020-01-02.csv", b"A,B\nx,3.50\n")
     for stage in ("JDBCQUERY_01", "JDBCPRODUCER_01"):
         monkeypatch.setenv(f"SDC_SQLALCHEMY_URL_{stage}", db)
     r = dg.materialize([asset_of(mod)], instance=dg.DagsterInstance.ephemeral())

@@ -816,50 +816,78 @@ def _like(pattern: str, name: str) -> bool:
     return re.fullmatch("".join(".*" if c == "%" else "." if c == "_" else re.escape(c) for c in pattern), name, re.I) is not None
 
 
+def s3_client(inst: str, key: str = "", secret: str = "", region: str = "", endpoint: str = "", path_style: bool = False):
+    """A boto3 S3 client from the registry's aws_s3_resource (resources/aws_s3_resource, a dagster-aws S3Resource). A custom endpoint (MinIO, Ceph, ...) or
+    the stage's path-style setting uses `addressing_style: path`, which needs dagster-community-components 0.10.227. The resource takes credentials only
+    from environment variables, so a key given in the pipeline is handed over in this process's environment (SDC_S3_KEY_<STAGE>, never written to disk)."""
+    from dagster_community_components.resources.aws_s3_resource.component import S3ResourceComponent
+    kw: dict = {"resource_key": "s3"}
+    if key:
+        env = re.sub(r"[^A-Za-z0-9]", "_", inst).upper()
+        os.environ[f"SDC_S3_KEY_{env}"], os.environ[f"SDC_S3_SECRET_{env}"] = key, secret or ""
+        kw.update(aws_access_key_id_env_var=f"SDC_S3_KEY_{env}", aws_secret_access_key_env_var=f"SDC_S3_SECRET_{env}")
+    if region:
+        kw["region_name"] = region
+    if endpoint:
+        kw["endpoint_url"] = endpoint
+    if endpoint or path_style:
+        if "addressing_style" not in S3ResourceComponent.model_fields:
+            raise SdcCaveat(f"SDC-CAVEAT: {inst}: path-style S3 addressing needs dagster-community-components>=0.10.227 (aws_s3_resource addressing_style)")
+        kw["addressing_style"] = "path"
+    res = S3ResourceComponent(**kw).build_defs(None).resources["s3"]
+    import dagster as dg
+    with dg.build_resources({"s3": res}) as built:          # resolves the EnvVar credentials; dagster-aws's S3Resource builds to the boto3 client itself
+        client = built.s3
+    return client.get_client() if hasattr(client, "get_client") else client
+
+
 def s3_origin(run: Run, inst: str, bucket_fn, prefix_fn, pattern: str, fmt: str, *, header: bool, delimiter: str, outputs, events, batch: int = 1000,
               key_fn=None, secret_fn=None, region: str = "", endpoint_fn=None, path_style: bool = False):
-    """Amazon S3 origin for DELIMITED (CSV) and JSON: lists `<bucket>/<prefix>` matching `pattern`, emits batches, and a finished-file event per object."""
+    """Amazon S3 origin for DELIMITED (CSV) and JSON: lists `<bucket>/<prefix>` matching `pattern`, emits batches, and a finished-file event per object.
+    The client comes from the registry's aws_s3_resource (`s3_client`)."""
     def gen():
         if run.dry:
             run.log(f"[dry run] {inst}: would read s3://{bucket_fn()}{prefix_fn()} matching {pattern}")
             return
-        import fsspec
-        kw = {}
-        if key_fn and key_fn():
-            kw = {"key": key_fn(), "secret": secret_fn()}
+        import io
+        key = key_fn() if key_fn else ""
         ep = os.environ.get("SDC_S3_ENDPOINT") or (endpoint_fn() if endpoint_fn else "")
-        if ep:                                          # an S3-compatible store (MinIO, Ceph, ...): custom endpoint, path-style addressing
-            kw["client_kwargs"] = {"endpoint_url": ep}
-        if ep or path_style:
-            kw["config_kwargs"] = {"s3": {"addressing_style": "path"}}
-        fs = fsspec.filesystem("s3", **kw)
-        base = f"{bucket_fn()}/{prefix_fn().strip('/')}"
+        client = s3_client(inst, key or "", (secret_fn() if (key and secret_fn) else ""), region, ep or "", path_style)
+        bucket, prefix = bucket_fn(), prefix_fn().strip("/")
+        found = []
+        for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+            for o in page.get("Contents") or []:
+                k = o["Key"]
+                if prefix and k != prefix and not k.startswith(prefix + "/"):          # a prefix names a folder, as the stage reads it
+                    continue
+                if k.endswith("/") or not fnmatch.fnmatch(k.rsplit("/", 1)[-1], pattern):
+                    continue
+                found.append((str(o.get("LastModified", "")), k, o))
         mark = run.offsets_in.get(inst, "")
-        found = [(str(fs.info(p).get("LastModified", "")), p) for p in fs.find(base) if fnmatch.fnmatch(p.rsplit("/", 1)[-1], pattern)]
-        for stamp, path in sorted(x for x in found if x[0] > mark or not mark):
+        for stamp, key_name, o in sorted((x for x in found if x[0] > mark or not mark), key=lambda x: (x[0], x[1])):
             run.offsets_out[inst] = max(run.offsets_out.get(inst, ""), stamp)
             n = 0
-            key = path.lstrip("/").split("/", 1)[-1]          # the object key (prefix included), which is what SDC reports as `Name`
-            info = fs.info(path)
-            lm = info.get("LastModified")
-            meta = {"Name": key, "ETag": str(info.get("ETag") or "").strip('"'), "Content-Length": str(info.get("size", "")), "Content-Type": str(info.get("ContentType") or "binary/octet-stream")}
+            obj = client.get_object(Bucket=bucket, Key=key_name)
+            lm = o.get("LastModified")
+            meta = {"Name": key_name, "ETag": str(o.get("ETag") or "").strip('"'), "Content-Length": str(o.get("Size", "")),
+                    "Content-Type": str(obj.get("ContentType") or "binary/octet-stream")}
             if lm is not None and hasattr(lm, "strftime"):
                 meta["Last-Modified"] = lm.strftime("%a %b %d %H:%M:%S GMT %Y")        # java.util.Date.toString, as Data Collector reports it
             if events:
-                yield {events[0]: [Record({"filepath": key}, {"sdc.event.type": "new-file"}, "new-file")]}
-            with fs.open(path, "rt", newline="") as fh:
-                rows = _parse(fh, fmt, header, delimiter)
-                buf = []
-                for row in rows:
-                    buf.append(Record(row, dict(meta)))
-                    n += 1
-                    if len(buf) >= batch:
-                        yield {outputs[0]: buf}
-                        buf = []
-                if buf:
+                yield {events[0]: [Record({"filepath": key_name}, {"sdc.event.type": "new-file"}, "new-file")]}
+            fh = io.StringIO(obj["Body"].read().decode("utf-8"), newline="")
+            rows = _parse(fh, fmt, header, delimiter)
+            buf = []
+            for row in rows:
+                buf.append(Record(row, dict(meta)))
+                n += 1
+                if len(buf) >= batch:
                     yield {outputs[0]: buf}
+                    buf = []
+            if buf:
+                yield {outputs[0]: buf}
             if events:
-                yield {events[0]: [Record({"filepath": key, "error-count": 0, "record-count": n}, {"sdc.event.type": "finished-file"}, "finished-file")]}
+                yield {events[0]: [Record({"filepath": key_name, "error-count": 0, "record-count": n}, {"sdc.event.type": "finished-file"}, "finished-file")]}
     run.add(Stage(inst, gen=gen, outputs=outputs, events=events))
 
 
@@ -1648,16 +1676,29 @@ def frame_origin(run: Run, inst: str, df, *, outputs, drop=(), batch: int = 1000
         if not len(d):
             return
         rows = d.astype(object).where(d.notna(), None).to_dict("records")
+        for r in rows:                              # an ObjectId the reader left in a field (it converts only _id) is a string, as the record graph gives it
+            for k, v in r.items():
+                if type(v).__name__ == "ObjectId":
+                    r[k] = str(v)
         for i in range(0, len(rows), batch):
             yield {outputs[0]: [Record(dict(r)) for r in rows[i:i + batch]]}
     run.add(Stage(inst, gen=gen, outputs=outputs))
 
 
-def frame(run: Run):
-    """The DataFrame for `frame_sink`. A key a record lacks becomes null (not NaN), so a component writing JSON never emits `NaN`."""
+def frame(run: Run, typed: bool = False):
+    """The DataFrame for `frame_sink`. A key a record lacks becomes null (not NaN), so a component writing JSON never emits `NaN`.
+    typed: a column with no nulls gets its inferred dtype back (int64, float64, bool, datetime64), for a sink that creates a table from the dtypes
+    (dataframe_to_databricks); a column with a null stays object, so its nulls stay None."""
     import pandas as pd
     df = pd.DataFrame(run.__dict__.get("frame_rows", []))
-    return df.astype(object).where(df.notna(), None) if len(df) else df
+    if not len(df):
+        return df
+    df = df.astype(object).where(df.notna(), None)
+    if typed:
+        for c in df.columns:
+            if df[c].notna().all():
+                df[c] = df[c].infer_objects()
+    return df
 
 
 def kafka_target(run: Run, inst: str, brokers: str, topic_fn, *, inputs, on_error="TO_ERROR", pre=(), req=()):
