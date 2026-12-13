@@ -1,8 +1,12 @@
-"""What a snap reads and writes, as Dagster asset keys, from its class and LITERAL settings only (an expression path is unknown until run time).
+"""What a snap reads and writes, as Dagster asset keys, from its class and settings.
+
+A literal path names its asset directly. An expression path is resolved only at run time, but the asset it writes is still known: the key comes from the
+expression's template, its string literals kept and each variable part named (`'out/' + _day + '.json'` -> `out/{day}.json` -> files/out/day_json), and a
+path that is a single pipeline parameter uses that parameter's default. So the same template written by one pipeline and read by another links them too.
 
 Sources become external assets (the registry ExternalAssetCatalogComponent, YAML) that the pipeline's graph depends on; sinks become outputs of the
 pipeline's `graph_multi_asset`, so the asset graph reads source -> pipeline -> target instead of one opaque box per pipeline. A sink whose target is an
-expression still becomes an asset, keyed by the pipeline and the snap's label, so the write stays visible."""
+expression with no literal part at all is keyed by the pipeline and the snap's label, so the write stays visible."""
 from __future__ import annotations
 
 import re
@@ -23,8 +27,9 @@ def _seg(s: str) -> str:
 class Io:
     key: tuple[str, ...]
     kind: str
-    target: str               # what SnapLogic names (a URL, a table, an object), for metadata and descriptions
-    literal: bool = True      # False: a sink whose target is an expression (keyed by pipeline and snap)
+    target: str               # the location (a URL, a table, an object; a template such as out/{day}.json for an expression), for metadata and descriptions
+    literal: bool = True      # False: nothing of the location is known (keyed by pipeline and snap)
+    templated: bool = False   # True: keyed by the template of an expression
 
 
 def url_key(url: str) -> tuple[tuple[str, ...], str]:
@@ -38,6 +43,78 @@ def url_key(url: str) -> tuple[tuple[str, ...], str]:
         return (scheme, _seg(u.hostname or "host"), *[_seg(p) for p in u.path.split("/") if p]), scheme
     path = re.sub(r"^(file|sldb|plexfs):/*", "", url)
     return ("files", *[_seg(p) for p in path.split("/") if p and p != ".."]), "file"
+
+
+def _split_plus(expr: str) -> list[str]:
+    """Top-level `+` operands of an expression (outside quotes, parentheses and brackets)."""
+    parts, cur, depth, q, i = [], "", 0, None, 0
+    while i < len(expr):
+        ch = expr[i]
+        if q:
+            cur += ch
+            if ch == "\\" and i + 1 < len(expr):
+                cur += expr[i + 1]
+                i += 1
+            elif ch == q:
+                q = None
+        elif ch in "'\"":
+            q, cur = ch, cur + ch
+        elif ch in "([{":
+            depth, cur = depth + 1, cur + ch
+        elif ch in ")]}":
+            depth, cur = depth - 1, cur + ch
+        elif ch == "+" and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+        i += 1
+    parts.append(cur.strip())
+    return [p for p in parts if p]
+
+
+_STR = re.compile(r"""^(['"])(.*)\1$""", re.S)
+_PARAM = re.compile(r"^_([A-Za-z]\w*)$")
+_FIELD = re.compile(r"^\$[\w.\[\]'\"]*?([A-Za-z_]\w*)['\"\]]*$")
+_WORD = re.compile(r"[A-Za-z_]\w*")
+
+
+def template(expr: str, params: dict | None = None) -> str | None:
+    """The location an expression builds, with each variable part named: string literals kept, `_param` -> {param} (or its default when that is a base URL such as s3://bucket),
+    `$a.b` -> {b}, anything else -> {its first word}. A lone `_param` with a string default resolves to that default. None when the expression has no literal part (nothing to name)."""
+    parts = _split_plus(expr.strip())
+    if len(parts) == 1 and (m := _PARAM.match(parts[0])):
+        d = (params or {}).get(m.group(1))
+        return d.strip() if isinstance(d, str) and d.strip() else None
+    out, lit = [], False
+    for p in parts:
+        if (m := _STR.match(p)):
+            out.append(m.group(2))
+            lit = lit or bool(m.group(2).strip("/ "))
+        elif (m := _PARAM.match(p)):
+            d = (params or {}).get(m.group(1))
+            if isinstance(d, str) and "://" in d:          # a base location (bucket, host) set once per environment: part of the asset's name
+                out.append(d.strip())
+                lit = True
+            else:
+                out.append("{" + m.group(1) + "}")
+        elif (m := _FIELD.match(p)):
+            out.append("{" + m.group(1) + "}")
+        else:
+            w = _WORD.search(p)
+            out.append("{" + (w.group(0).lower() if w else "value") + "}")
+    return "".join(out) if lit else None
+
+
+def _loc(snap: Snap, key: str, params: dict | None) -> tuple[str, bool] | None:
+    """(location, templated) of a setting: its literal value, or the template of its expression."""
+    st = snap.settings.get(key)
+    if st is None or not isinstance(st.value, str) or not st.value.strip():
+        return None
+    if not st.expression:
+        return st.value.strip(), False
+    t = template(st.value, params)
+    return (t, "{" in t) if t else None
 
 
 def _lit(snap: Snap, key: str) -> str | None:
@@ -55,37 +132,41 @@ def _table(system: str, schema: str | None, table: str) -> tuple[str, ...]:
 _SOQL_FROM = re.compile(r"\bfrom\s+([A-Za-z_][\w]*)", re.I)
 
 
-def snap_io(snap: Snap) -> tuple[list[Io], Io | None]:
-    """(sources, sink) for one snap. Unknown classes and expression-valued sources give nothing."""
+def snap_io(snap: Snap, params: dict | None = None) -> tuple[list[Io], Io | None]:
+    """(sources, sink) for one snap; `params`: the pipeline's parameter defaults. Unknown classes, and a source whose location has no literal part, give
+    nothing."""
     cls = snap.class_id[len(PREFIX):] if snap.class_id.startswith(PREFIX) else snap.class_id
     sources: list[Io] = []
     sink: Io | None = None
+
+    def at(key):
+        return _loc(snap, key, params)
+
     if cls == "binary-simpleread":
-        if (u := _lit(snap, "filePath")):
-            k, kind = url_key(u)
-            sources.append(Io(k, kind, u))
+        if (u := at("filePath")):
+            k, kind = url_key(u[0])
+            sources.append(Io(k, kind, u[0], templated=u[1]))
     elif cls == "binary-write":
-        u = _lit(snap, "filename")
-        if u:
-            k, kind = url_key(u)
-            sink = Io(k, kind, u)
+        if (u := at("filename")):
+            k, kind = url_key(u[0])
+            sink = Io(k, kind, u[0], templated=u[1])
         else:
-            sink = Io((), "file", "an expression path", literal=False)
+            sink = Io((), "file", "a path built at run time", literal=False)
     elif cls in ("apisuite-httpclient", "rest-get"):
-        uri = _lit(snap, "uri" if cls == "apisuite-httpclient" else "serviceUrl")
+        uri = at("uri" if cls == "apisuite-httpclient" else "serviceUrl")
         method = (_lit(snap, "httpMethod") or "GET").upper() if cls == "apisuite-httpclient" else "GET"
+        if uri:
+            k, kind = url_key(uri[0].split("?")[0])
         if method == "GET":
             if uri:
-                k, kind = url_key(uri.split("?")[0])
-                sources.append(Io(k, kind, uri))
+                sources.append(Io(k, kind, uri[0], templated=uri[1]))
         elif uri:
-            k, kind = url_key(uri.split("?")[0])
-            sink = Io(k, kind, f"{method} {uri}")
+            sink = Io(k, kind, f"{method} {uri[0]}", templated=uri[1])
         else:
-            sink = Io((), "http", f"{method} to an expression URL", literal=False)
+            sink = Io((), "http", f"{method} to a URL built at run time", literal=False)
     elif cls == "salesforce-read":
-        if (o := _lit(snap, "objectType")):
-            sources.append(Io(("salesforce", _seg(o)), "salesforce", f"Salesforce {o}"))
+        if (o := at("objectType")):
+            sources.append(Io(("salesforce", _seg(o[0])), "salesforce", f"Salesforce {o[0]}", templated=o[1]))
     elif cls == "salesforce-query":
         for st in snap.settings.values():
             if not st.expression and isinstance(st.value, str) and re.search(r"\bselect\b.+\bfrom\b", st.value, re.I | re.S):
@@ -93,16 +174,18 @@ def snap_io(snap: Snap) -> tuple[list[Io], Io | None]:
                     sources.append(Io(("salesforce", _seg(m.group(1))), "salesforce", f"Salesforce {m.group(1)}"))
                 break
     elif cls == "salesforce-create":
-        o = _lit(snap, "objectType")
-        sink = Io(("salesforce", _seg(o)), "salesforce", f"Salesforce {o}") if o else Io((), "salesforce", "an expression object", literal=False)
-    elif cls in ("redshift-select", "sqlserver-select"):
+        o = at("objectType")
+        sink = Io(("salesforce", _seg(o[0])), "salesforce", f"Salesforce {o[0]}", templated=o[1]) if o else Io((), "salesforce", "an object named at run time", literal=False)
+    elif cls in ("redshift-select", "sqlserver-select", "redshift-insert", "sqlserver-insert"):
         system = "redshift" if cls.startswith("redshift") else "sqlserver"
-        if (t := _lit(snap, "tableName")):
-            sources.append(Io(_table(system, _lit(snap, "schemaName"), t), system, t))
-    elif cls in ("redshift-insert", "sqlserver-insert"):
-        system = "redshift" if cls.startswith("redshift") else "sqlserver"
-        t = _lit(snap, "tableName")
-        sink = Io(_table(system, _lit(snap, "schemaName"), t), system, t) if t else Io((), system, "an expression table", literal=False)
+        t, sch = at("tableName"), at("schemaName")
+        io = Io(_table(system, sch[0] if sch else None, t[0]), system, (f"{sch[0]}." if sch and "." not in t[0] else "") + t[0],
+                templated=t[1] or bool(sch and sch[1])) if t else None
+        if cls.endswith("select"):
+            if io:
+                sources.append(io)
+        else:
+            sink = io or Io((), system, "a table named at run time", literal=False)
     return sources, sink
 
 
@@ -118,9 +201,9 @@ class ProjectLineage:
     key), and a source some pipeline writes is a real upstream asset rather than an external one."""
     writers: dict[tuple, set] = field(default_factory=dict)
 
-    def add(self, pipe_slug: str, snaps: list[Snap]) -> None:
+    def add(self, pipe_slug: str, snaps: list[Snap], params: dict | None = None) -> None:
         for s in snaps:
-            _, sink = snap_io(s)
+            _, sink = snap_io(s, params)
             if sink is not None and sink.literal:
                 self.writers.setdefault(sink.key, set()).add(pipe_slug)
 

@@ -31,7 +31,7 @@ def test_http_account_has_no_base_url_and_oauth2_uses_the_refresh_token_grant(tm
     snaps = {"a": _with_account(_snap("a", "apisuite-httpclient", "Call", {"httpMethod": _lit("GET"), "uri": _lit("https://x.invalid/items")}), "Api", "com-snaplogic-snaps-apisuite-httpoauth2account"),
              "b": _with_account(_snap("b", "apisuite-httpclient", "Call2", {"httpMethod": _lit("GET"), "uri": _lit("https://x.invalid/items")}), "Basic", "com-snaplogic-snaps-apisuite-basicauthaccount")}
     out = _convert(tmp_path, snaps, [])
-    docs = {yaml.safe_load(p.read_text())["attributes"]["resource_key"]: yaml.safe_load(p.read_text())["attributes"] for p in (out / "src").rglob("snaplogic_resources/*/defs.yaml")}
+    docs = {yaml.safe_load(p.read_text())["attributes"]["resource_key"]: yaml.safe_load(p.read_text())["attributes"] for p in (out / "src").rglob("resources/*/defs.yaml")}
     oa, bs = docs["sl_http_api"], docs["sl_http_basic"]
     assert "base_url" not in oa and "base_url" not in bs
     assert oa["auth_type"] == "oauth2_refresh_token" and oa["oauth2_refresh_token_env_var"] == "SL_HTTP_API_REFRESH_TOKEN" and "auth_header_env_var" not in oa
