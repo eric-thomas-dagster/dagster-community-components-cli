@@ -807,6 +807,17 @@ def _strip_asset_watchers(node: ast.AST) -> str | None:
     return ast.unparse(node)
 
 
+def named_kwargs(kws: dict[str, Any], meta: dict[str, Any], n_pos: int = 0) -> dict[str, Any]:
+    """PythonOperator's rule for a callable without **kwargs: op_kwargs are merged into the context and only the parameters the callable
+    names are passed, so a key it does not name (or one op_args already filled) is dropped, not an error. Airflow runs
+    `def f(): ...` with `op_kwargs={"x": 1}`; calling it as f(x=1) raises TypeError."""
+    if meta.get("var_kw") or "kw_params" not in meta:
+        return kws
+    params = meta["kw_params"]
+    filled = set(params[:min(meta.get("n_args", 0), max(0, n_pos - meta.get("n_posonly", 0)))])      # op_args fill the positional parameters first
+    return {k: v for k, v in kws.items() if k in params and k not in filled}
+
+
 def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None, meta: dict[str, Any] | None = None,
                      context_arg: bool = False) -> tuple[str, list[str]]:
     """(function source without decorators, support blocks in source order). Raises Defer with the reason.
@@ -865,6 +876,9 @@ def resolve_callable(info: dict[str, Any] | None, shims: set[str] | None = None,
     meta["conds"] = conds[::-1]                                  # decorators apply bottom up
     meta["skips"] = "AirflowSkipException" in info["source"] or bool(conds)
     meta["var_kw"] = fn.args.kwarg.arg if fn.args.kwarg else None
+    meta["kw_params"] = [a.arg for a in [*fn.args.args, *fn.args.kwonlyargs]]       # the names a keyword argument can fill (not positional-only)
+    meta["n_posonly"] = len(fn.args.posonlyargs)
+    meta["n_args"] = len(fn.args.args)
     meta["ctx_named"] = ctx_named
     meta["needs_ti"] = bool({"ti", "task_instance"} & set(ctx_named)) or bool(re.search(r"\bxcom_pull\b|\bti\b|\btask_instance\b", body_text))
     _no_pull = re.sub(r"\b(?:ti|task_instance)\.(?:id|map_index|dag_id|task_id|run_id|try_number|xcom_push)\b", "", body_text)
@@ -3941,6 +3955,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                         if isinstance((t.get("template_fields") or {}).get("templates_dict"), dict) and ("templates_dict" in str((t.get("callable") or {}).get("params", "")) or "templates_dict" in str((t.get("callable") or {}).get("source", ""))):
                             kws["templates_dict"] = expr(t["template_fields"]["templates_dict"], params, ctxn)      # rendered templates handed to the callable
                         asset_fn_kwargs(t, kws)
+                        if not meta.get("needs_ctx"):
+                            kws = named_kwargs(kws, meta, len(pos))
                         inner = (f"call_with_context({pyname}, [{', '.join(pos)}], {{{', '.join(f'{k!r}: {v}' for k, v in kws.items())}}}, ctx)"
                                  if meta.get("needs_ctx") else
                                  f"af_pipes_run(context, _AF_PIPES_{safe(tid)}, [{', '.join(pos)}], {{{', '.join(f'{k!r}: {v}' for k, v in kws.items())}}}, op=True)" if iso and iso["spec"] is not None
@@ -4454,6 +4470,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 inner = (f"af_pipes_run(context, _AF_PIPES_{safe(tid)}, [{', '.join(pos)}], {{{', '.join(f'{k!r}: {v}' for k, v in kws.items())}}}"
                          + ("" if (tid in consumed or RETURN_ALL) else ", keep=False") + ")")
             else:
+                kws = named_kwargs(kws, meta, len(pos))
                 inner = f"{pyname}(" + ", ".join(pos + [f"{k}={v}" for k, v in kws.items()]) + ")"
             if arg_caveat:
                 inner = f"af_caveat({arg_caveat[:300]!r}, skip={CAVEATS == 'skip'})"
