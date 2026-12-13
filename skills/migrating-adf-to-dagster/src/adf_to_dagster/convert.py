@@ -293,6 +293,66 @@ def blob_trigger_sensor(t: Trigger, ref: dict, params: dict, types: dict, ops_co
     return attrs, notes
 
 
+_EVENT_FIELDS = {"subject": "{subject}", "eventtype": "{event_type}", "id": "{id}", "eventtime": "{event_time}", "topic": "{topic}", "dataversion": "{data_version}",
+                 "data": "{data}"}
+
+
+def _event_placeholder(raw) -> str | None:
+    """@triggerBody().event.<field> (and .data.<path>) as an event_grid_sensor run-config placeholder, or None."""
+    m = re.fullmatch(r"@triggerbody\(\)\.event\.([A-Za-z]+)((?:\.[A-Za-z0-9_\-]+)*)", str(raw).strip(), re.I)
+    if not m:
+        return None
+    field_, path = m.group(1).lower(), m.group(2)
+    if field_ == "data" and path:
+        return "{data" + path + "}"
+    return None if path else _EVENT_FIELDS.get(field_)
+
+
+def custom_event_sensor(t: Trigger, ref: dict, params: dict, types: dict, ops_configs: dict) -> tuple[dict | None, list[str]]:
+    """A CustomEventsTrigger as EventGridSensorComponent attributes, or (None, why). ADF subscribes to the custom Event Grid topic itself; the sensor reads an
+    Event Grid subscription that delivers the topic's events to an Azure Storage Queue, filtered on the trigger's event types and subject. @triggerBody().event
+    fields become the run config's {subject}, {event_type}, {id}, {event_time}, {topic} and {data.<path>} placeholders."""
+    tp = t.props or {}
+    if is_dynamic(tp):
+        return None, ["the trigger's settings use expressions"]
+    events = [str(e) for e in (tp.get("events") or []) if isinstance(e, str)]
+    if not events:
+        return None, ["the trigger names no event types"]
+    topic = str(tp.get("scope") or "").rstrip("/").rsplit("/", 1)[-1] or t.name
+    qname = re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", ("adf-" + t.name).lower())).strip("-")[:63]
+    env = "ADF_EVENTS_" + re.sub(r"\W", "_", t.name).upper() + "_CONNECTION"
+    attrs: dict = {"sensor_name": "", "job_name": "", "source": "storage_queue", "queue_name": qname, "connection_string_env_var": env, "event_types": events}
+    if tp.get("subjectBeginsWith"):
+        attrs["subject_begins_with"] = str(tp["subjectBeginsWith"])
+    if tp.get("subjectEndsWith"):
+        attrs["subject_ends_with"] = str(tp["subjectEndsWith"])
+    attrs.update({"default_status": "stopped", "minimum_interval_seconds": 30})
+    notes = []
+    pvals = {}
+    for k, v in (ref.get("parameters") or {}).items():
+        raw = v.get("value") if isinstance(v, dict) and "value" in v else v
+        if k not in params:
+            continue
+        ph = _event_placeholder(raw) if isinstance(raw, str) else None
+        if ph:
+            pvals[k] = ph
+        elif not is_dynamic(raw):
+            pvals[k] = _coerce(types.get(k), raw)
+        else:
+            notes.append(f"trigger parameter {k} ({raw!r}) is an expression other than @triggerBody().event.<field>, so the run takes the pipeline default")
+    ops = {}
+    for nm, mapping in ops_configs.items():
+        cfg_ = {mapping[k]: v for k, v in pvals.items() if k in mapping}
+        if cfg_:
+            ops[nm] = {"config": cfg_}
+    if ops:
+        attrs["run_config_template"] = {"ops": ops}
+    notes += [f"runs as event_grid_sensor: create an Event Grid subscription on topic {topic} that delivers to the Storage Queue {qname}, and set {env} to that "
+              "storage account's connection string (ADF subscribes to the topic itself)",
+              "the sensor polls the queue every 30s, deletes the messages it reads, and starts stopped"]
+    return attrs, notes
+
+
 def coverage(total: int, components: int, stubs: int) -> dict:
     """Per-pipeline emission mix over its activities: registry-component assets, generated Python (runtime helpers, control flow) and loud stubs.
     `component_share` is components / total, so a pipeline of control flow and inline copies scores 0.0 even when it is fully translated: it measures how much
@@ -1530,6 +1590,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     rest_calls: list[dict] = []                        # REST to a JSON file on a file server, as RestApiIngestionComponent (0.10.229)
     validations: list[dict] = []                       # Validation over blob or ADLS Gen2, as WaitUntilAssetComponent
     blob_sensors: list[dict] = []                      # BlobEventsTrigger, as ADLSMonitorSensorComponent
+    event_sensors: list[dict] = []                     # CustomEventsTrigger, as EventGridSensorComponent
     livy_batches: list[dict] = []                      # HDInsightSpark on an existing cluster, as SparkLivyBatchAssetComponent
     scripts: list[dict] = []                           # Script activities whose output nothing reads, as SqlAssetComponent
     flow_comps: list[dict] = []
@@ -1864,6 +1925,22 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 blob_sensors.append(attrs_)
                 meta["triggers"][t.name] = {"sensor": nmx, "notes": sn}
                 trig_notes += [f"trigger {t.name}: {x}" for x in sn]
+            elif t.type == "CustomEventsTrigger":
+                nmx = slug(t.name) if len(t.pipelines) == 1 else f"{slug(t.name)}__{asset}"
+                if has_part:
+                    meta["triggers"].setdefault(t.name, {})["why"] = ["the pipeline is partitioned by a tumbling window trigger, which an event sensor cannot also start"]
+                    continue
+                attrs_, sn = custom_event_sensor(t, ref, p.parameters, types, ops_configs)
+                if attrs_ is None:
+                    meta["triggers"].setdefault(t.name, {})["why"] = sn
+                    continue
+                job = f"{nmx}_job"
+                attrs_.update({"sensor_name": nmx, "job_name": job})
+                sched_code.append(f"{job} = dg.define_asset_job({job!r}, selection={select})\n")
+                job_names.append(job)
+                event_sensors.append(attrs_)
+                meta["triggers"][t.name] = {"event_sensor": nmx, "notes": sn}
+                trig_notes += [f"trigger {t.name}: {x}" for x in sn]
             elif t.type == "ScheduleTrigger":
                 cron, sn = recurrence_to_cron(t.props.get("recurrence") or {})
                 if cron is None or has_part:
@@ -2001,6 +2078,9 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     for attrs in blob_sensors:
         files[f"defs/adf_blobtrigger_{attrs['sensor_name']}/defs.yaml"] = yaml.safe_dump(
             {"type": "dagster_community_components.ADLSMonitorSensorComponent", "attributes": attrs}, sort_keys=False, default_flow_style=False)
+    for attrs in event_sensors:
+        files[f"defs/adf_eventtrigger_{attrs['sensor_name']}/defs.yaml"] = yaml.safe_dump(
+            {"type": "dagster_community_components.EventGridSensorComponent", "attributes": attrs}, sort_keys=False, default_flow_style=False)
     for attrs in sql_files:
         files[_home(attrs['asset_key'], f"adf_sqlfile_{attrs['asset_key']}")] = registry_doc("SqlToFileAssetComponent", attrs)
     for ls_name, inst in sorted(sprocs.items()):
@@ -2016,7 +2096,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[_home(attrs['asset_name'], f"adf_flow_{attrs['asset_name']}")] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
     meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "adlscopy_excel": any(a.get("file_format") == "excel" for a in adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
-                    "delete": bool(deletes), "rest": bool(rest_calls), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+                    "delete": bool(deletes), "rest": bool(rest_calls), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -2032,7 +2112,9 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                                "window dependencies, delay, retries and max concurrency are not enforced"], "degraded"))
         elif t.type == "BlobEventsTrigger" and m.get("sensor"):
             items.append(Item("trigger", t.name, f"sensor {m['sensor']} (adls_monitor, polling)", REVIEW, list(m.get("notes") or []), "degraded"))
-        elif t.type == "BlobEventsTrigger":
+        elif t.type == "CustomEventsTrigger" and m.get("event_sensor"):
+            items.append(Item("trigger", t.name, f"sensor {m['event_sensor']} (event_grid_sensor, from a Storage Queue)", REVIEW, list(m.get("notes") or []), "degraded"))
+        elif t.type in ("BlobEventsTrigger", "CustomEventsTrigger"):
             items.append(Item("trigger", t.name, "none", UNMAPPED, [f"for {refs}: " + w for w in (m.get("why") or ["the pipeline was not translated"])], "stub"))
         else:
             why = (m.get("why") or ["no translation for this trigger type"]) if t.type in ("ScheduleTrigger", "TumblingWindowTrigger") else \
@@ -2355,6 +2437,8 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             deps += ', "requests"' + (', "pandas"' if uses.get("rest") else "")
         if uses.get("blobsensor"):
             deps += ', "azure-storage-file-datalake", "azure-identity"'
+        if uses.get("eventsensor"):
+            deps += ', "azure-storage-queue", "azure-identity"'
         if uses.get("sqlfile"):
             deps += ', "pandas", "pyarrow", "fsspec", "adlfs"'
         if uses.get("fabric") or uses.get("pbi"):
