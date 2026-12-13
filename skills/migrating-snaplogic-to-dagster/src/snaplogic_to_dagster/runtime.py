@@ -554,3 +554,79 @@ try:                                                   # the generated project h
             return json.loads(self.values_json)
 except ImportError:                                    # pragma: no cover
     pass
+
+
+# ---- Data Validator --------------------------------------------------------------------------------------------------------------------
+_MISSING = object()
+_TYPES = {"string": (str,), "boolean": (bool,), "array": (list,), "object": (dict,)}
+
+
+def _lookup(doc: Any, path: list[str]):
+    cur = doc
+    for p in path:
+        if not isinstance(cur, dict) or p not in cur:
+            return _MISSING
+        cur = cur[p]
+    return cur
+
+
+def _type_ok(v: Any, want: str) -> bool:
+    w = want.strip().lower()
+    if w in _TYPES:
+        return isinstance(v, _TYPES[w])
+    if w == "number":
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+    if w == "integer":
+        return isinstance(v, int) and not isinstance(v, bool)
+    if w == "null":
+        return v is None
+    caveat(f"Data Validator: type {want!r} is not converted")
+
+
+def validate(doc_list: list[dict], rules: list[tuple]) -> tuple[list[dict], list[dict]]:
+    """(valid, invalid) for the Data Validator's Required and Type constraints; an invalid document is {'error', 'reason', 'original'} (what goes to the
+    error view). Required 'true': the path exists and is not null. Type: the value (when present) has that JSON type."""
+    valid, invalid = [], []
+    for doc in doc_list:
+        errs = []
+        for path, constraint, value in rules:
+            v = _lookup(doc, path)
+            name = "$" + ".".join(path)
+            if constraint == "Required":
+                if str(value).strip().lower() == "true" and (v is _MISSING or v is None):
+                    errs.append(f"{name} is required")
+            elif constraint == "Type":
+                if v is not _MISSING and not _type_ok(v, str(value)):
+                    errs.append(f"{name} is not of type {value}")
+        (invalid if errs else valid).append({"error": "Data validation failed", "reason": "; ".join(errs), "original": doc} if errs else doc)
+    return valid, invalid
+
+
+# ---- run metadata ----------------------------------------------------------------------------------------------------------------------
+def step_documents(context, prefix: str, key: str = "documents") -> dict:
+    """{op name: {output view: documents}} for this run's ops of one pipeline (each op records `documents` on its outputs), read back from the run's
+    event log so the pipeline's materialization shows how many documents went through each snap, as SnapLogic's run statistics do."""
+    from dagster import DagsterEventType
+    out: dict = {}
+    for e in context.instance.all_logs(context.run_id, of_type=DagsterEventType.STEP_OUTPUT):
+        de = e.dagster_event
+        data = de.event_specific_data
+        md = getattr(data, "metadata", None) or {}
+        n = md.get(key)
+        op = (de.step_key or "").rsplit(".", 1)[-1]
+        if n is None or not op.startswith(prefix):
+            continue
+        out.setdefault(op[len(prefix):], {})[data.step_output_handle.output_name] = n.value
+    return dict(sorted(out.items()))
+
+
+def partitioned(context, P: dict, name: str) -> dict:
+    """The pipeline's parameters with `name` set to the run's partition key (the date being processed), when the run has one."""
+    return {**P, name: context.partition_key} if context.has_partition_key else P
+
+
+def pipeline_failed(context, prefix: str) -> bool:
+    """Run-failure sensor: did a step of this pipeline (an op named <prefix>...) fail in the failed run?"""
+    from dagster import DagsterEventType
+    return any((e.dagster_event.step_key or "").rsplit(".", 1)[-1].startswith(prefix)
+               for e in context.instance.all_logs(context.dagster_run.run_id, of_type=DagsterEventType.STEP_FAILURE))
