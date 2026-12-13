@@ -2558,7 +2558,8 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             + (f', "{REGISTRY_PIN}", "requests"' if any(m.get("uses_http") for m in pipes) else "")
             + (', "pandas"' if any(m.get("uses_pandas") for m in pipes) and not result.meta.get("uses", {}).get("sqlcopy") and not result.meta.get("uses", {}).get("adlscopy") else "")
             + (', "pyarrow"' if any(m.get("uses_parquet") for m in pipes) else "") + (', "openpyxl"' if any(m.get("uses_excel") for m in pipes) else "")
-            + (', "fsspec"' if protos else "") + (', "adlfs"' if "abfs" in protos else "") + (', "s3fs"' if "s3" in protos else ""))
+            + (', "fsspec"' if protos else "") + (', "adlfs"' if "abfs" in protos else "") + (', "s3fs"' if "s3" in protos else "")
+            + (f', "{REGISTRY_PIN}", "azure-keyvault-secrets", "azure-identity"' if "adf_key_vault(" in result.code else ""))
     uses = result.meta.get("uses", {})
     comp = any(uses.values())
     if comp:
