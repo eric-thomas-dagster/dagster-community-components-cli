@@ -63,6 +63,7 @@ import import_failures as IMF
 import script_files as SF
 import jinja_safety as JS
 import registry_map as RM
+import dagster_idioms as DI
 import bteq as BQ
 import elision as EL
 import template_vars as TV
@@ -242,26 +243,37 @@ def asset_meta_kwargs(dag: dict[str, Any], t: dict[str, Any]) -> list[str]:
         out.append(f"tags={tags!r}")
     if desc:
         out.append(f"description={desc!r}")
+    if t.get("type"):                                              # dagster_idioms.py: a digest of what the task runs, and the schedule's freshness (no runtime effect)
+        out.append(f"code_version={DI.code_version(t)!r}")
+        fr = DI.freshness_expr(dag.get("timetable"), t.get("sla_s"))
+        if fr:
+            out.append(fr)
     return out
 
 
 # What the registry components (0.10.210) take as catalog metadata, from each component's schema.json: field -> kind. A component that lacks a field gets nothing (never an invented attribute);
 # the gaps are rows in reference/component-wishlist-open.md. Pinned by a test against the installed registry's schemas.
 COMPONENT_META_FIELDS: dict[str, set[str]] = {
-    "ShellCommandAssetComponent": {"owners", "asset_tags", "description"},
-    "PythonCallableAssetComponent": {"owners", "asset_tags", "description"},
-    "WaitUntilAssetComponent": {"owners", "asset_tags", "description"},
-    "K8sJobAssetComponent": {"owners", "asset_tags", "description"},            # 0.10.217: description added (owners, asset_tags since 0.10.210)
+    "ShellCommandAssetComponent": {"owners", "asset_tags", "description", "kinds", "freshness_max_lag_minutes"},
+    "PythonCallableAssetComponent": {"owners", "asset_tags", "description", "kinds", "freshness_max_lag_minutes"},
+    "WaitUntilAssetComponent": {"owners", "asset_tags", "description", "kinds"},
+    "K8sJobAssetComponent": {"owners", "asset_tags", "description", "kinds", "freshness_max_lag_minutes"},            # 0.10.217: description added (owners, asset_tags since 0.10.210)
     "DockerContainerAssetComponent": {"owners", "asset_tags", "description"},   # 0.10.217: all three added
     "SodaCheckComponent": {"description"},                                      # 0.10.217: description added (checks have no owners or tags in Dagster)
     "CronScheduleComponent": {"description"},                                   # 0.10.217: description added (a schedule has no owners; `tags` are run tags)
-    "TriggerJobAssetComponent": {"owners", "asset_tags", "description"},        # TriggerDagRunOperator (checked in 0.10.226)
-    "SqlAssetComponent": {"owners", "asset_tags", "description"},               # 0.10.227: SQL operators (template_vars, autocommit)
-    "EmailSendAssetComponent": {"owners", "asset_tags", "description"},         # 0.10.227: EmailOperator (template_vars)
-    "DbtCommandAssetComponent": {"owners", "asset_tags", "description"},        # 0.10.227: one dbt command in a BashOperator
-    "SparkSubmitAssetComponent": {"owners", "asset_tags", "description"},       # 0.10.227: SparkSubmitOperator without templates
-    "HiveQueryAssetComponent": {"owners", "asset_tags", "description"},         # 0.10.227: HiveOperator without templates
+    "TriggerJobAssetComponent": {"owners", "asset_tags", "description", "kinds"},        # TriggerDagRunOperator (checked in 0.10.226)
+    "SqlAssetComponent": {"owners", "asset_tags", "description", "kinds"},               # 0.10.227: SQL operators (template_vars, autocommit)
+    "EmailSendAssetComponent": {"owners", "asset_tags", "description", "kinds"},         # 0.10.227: EmailOperator (template_vars)
+    "DbtCommandAssetComponent": {"owners", "asset_tags", "description", "kinds"},        # 0.10.227: one dbt command in a BashOperator
+    "SparkSubmitAssetComponent": {"owners", "asset_tags", "description", "kinds"},       # 0.10.227: SparkSubmitOperator without templates
+    "HiveQueryAssetComponent": {"owners", "asset_tags", "description", "kinds"},         # 0.10.227: HiveOperator without templates
 }
+
+
+# How each registry component runs, as its execution kind (after the systems the operator names; dagster_idioms.kinds_for).
+COMPONENT_EXEC_KIND = {"ShellCommandAssetComponent": "shell", "PythonCallableAssetComponent": "python", "WaitUntilAssetComponent": "sensor", "K8sJobAssetComponent": "kubernetes",
+                       "TriggerJobAssetComponent": "dagster", "SqlAssetComponent": "sql", "EmailSendAssetComponent": "email", "DbtCommandAssetComponent": "dbt",
+                       "SparkSubmitAssetComponent": "spark", "HiveQueryAssetComponent": "hive"}
 
 
 def component_meta_attrs(typ: str, dag: dict[str, Any], t: dict[str, Any] | None) -> dict[str, Any]:
@@ -277,6 +289,14 @@ def component_meta_attrs(typ: str, dag: dict[str, Any], t: dict[str, Any] | None
         out["asset_tags"] = asset_tags(dag)
     if "description" in fields and asset_description(dag, t):
         out["description"] = asset_description(dag, t)
+    if "kinds" in fields:                                          # dagster_idioms.py: the systems the operator names, then how the component runs
+        ks = DI.kinds_for(str(t.get("orig_type") or t.get("type") or ""), {COMPONENT_EXEC_KIND[typ]} if typ in COMPONENT_EXEC_KIND else set())
+        if ks:
+            out["kinds"] = ks
+    if "freshness_max_lag_minutes" in fields:
+        fm = DI.freshness_minutes(dag.get("timetable"), t.get("sla_s"))
+        if fm:
+            out["freshness_max_lag_minutes"] = fm
     return out
 
 
@@ -3135,8 +3155,14 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
                 retry = (f", retry_policy=dg.RetryPolicy(max_retries={int(t['retries'])}, delay={retry_delay_s(t)}, "
                          f"backoff=dg.Backoff.{'EXPONENTIAL' if t.get('retry_exponential_backoff') else 'LINEAR'})")
             step_fns.append(f"@dg.asset(key=dg.AssetKey({aname[tid]!r}), group_name={name!r}, deps=[{', '.join(f'dg.AssetKey({u!r})' for u in ups)}], "
-                            f"required_resource_keys={('{' + ', '.join(repr(k) for k in sorted(keys_)) + '}') if keys_ else 'set()'}, kinds={{{kind_!r}}}{retry}" + "".join(", " + x_ for x_ in asset_meta_kwargs(dag, t)) + ")\n"
+                            f"required_resource_keys={('{' + ', '.join(repr(k) for k in sorted(keys_)) + '}') if keys_ else 'set()'}, kinds={{{', '.join(repr(k_) for k_ in DI.kinds_for(str(t.get("orig_type") or ty), {kind_}))}}}{retry}" + "".join(", " + x_ for x_ in asset_meta_kwargs(dag, t)) + ")\n"
                             f"def {safe(aname[tid])}(context: dg.AssetExecutionContext):\n" + "".join(f"    {ln}\n" for ln in stmt.split("\n")) + "    return None\n")
+            if DI.is_sql_check(str(t.get("orig_type") or ty)):          # dagster_idioms.py: the SQL check also reports an asset check result (the step still fails the run on a failed check)
+                _head, _sep, _rest = step_fns[-1].partition(")\ndef ")
+                _fn, _sep2, _body = _rest.partition(":\n")
+                _body = _body[: -len("    return None\n")]
+                step_fns[-1] = (_head + ", " + DI.check_spec_expr(aname[tid], str(t.get("orig_type") or ty)) + ")\ndef " + _fn + ":\n"
+                                + DI.check_wrap(_body.rstrip("\n"), str(t.get("orig_type") or ty)) + "\n")
         elif ty == "TriggerDagRunOperator":                      # trigger_job_asset: launches the converted target DAG's job through the project's definitions
             tgt = a.get("trigger_dag_id")
             extra_ = sorted(k for k in a if k not in ("trigger_dag_id", "wait_for_completion", "poke_interval", "conf", "task_id") and a.get(k) not in (None, False, [], {}))
@@ -3222,6 +3248,9 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
     files = {f"defs/{name}/components/defs.yaml": "\n---\n".join(docs) + "\n"} if docs else {}
     if len(callables) > 2:
         files[f"callables/{name}.py"] = "\n".join([callables[0], "", *[s_ for s_, _ in sorted(support.items(), key=lambda kv: kv[1])], "", *callables[1:]])
+    fsens_ = DI.failure_email_sensor(dag_id, name, dag.get("default_args"))      # dagster_idioms.py: email_on_failure as a run-failure sensor (STOPPED)
+    if fsens_:
+        step_fns.append(fsens_.strip("\n") + "\n")
     if step_fns:
         body_ = "\n\n".join(step_fns)
         if dsp is not None:                                  # every Python asset of the DAG shares the components' daily partitions (one partitioned job)
@@ -3926,6 +3955,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     shims_used: set[str] = set()
     support: dict[str, int] = {}
     blocks: list[str] = []
+    cfg_used = False                                     # some asset takes the DAG's params as launchpad config
+    ext_writes: dict[str, list[list[str]]] = {}          # external object or table -> the assets that write it (dagster_idioms.external_lineage)
     roots = [t["task_id"] for t in real if not eff_up(t["task_id"])]
     gates = trigger_gates(real, roots, tt, continuous, pplan, ppart, max_failed) if SENSOR_TRIGGERS in ("auto", "split") else {}
     split, split_before, split_after = split_gates(real, eff_up, tt, continuous, pplan, ppart, max_failed) if SENSOR_TRIGGERS == "split" and not gates else ({}, [], [])
@@ -4109,6 +4140,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     if pplan and (uses_ctx or any(resolved[x][2].get("needs_ti") for x in pplan["args"] if x in resolved)):
         raise Defer("dynamic task mapping where a callable uses the task context or pulls XComs (not converted yet)")
     dag_params = dict(dag.get("params") or {})
+    cfg_ = DI.params_config(dag_id, dag_params)                  # dagster_idioms.py: the DAG's params as launchpad config (unset fields keep the DAG's defaults)
     if tt.get("cron") and any("following_schedule" in str((t_.get("callable") or {}).get("source") or "") for t_ in tasks.values()):      # `dag.following_schedule(...)` in a callable: the cron expression travels to the context under a reserved key
         dag_params["__schedule__"] = {"cron": tt["cron"], "timezone": tt.get("timezone") or "UTC"}
     if USER_MACROS:                                              # `user_defined_macros={"my_json": ...}`: names a template may use, carried to af_context under a reserved key
@@ -4759,11 +4791,14 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             for x_ in [x for tt_ in [t, *[tasks[f] for f in chain_]] for x in xdag_pulls(tt_, dag_id)]:
                 if x_ in XDAG_TARGETS and TASK_KEYS[x_] != keyparts[tid]:
                     xpulls.setdefault(x_, TASK_KEYS[x_])
-        ctx_line = (f"    ctx = af_context(context, {dag_id!r}, {tid!r}, {({**dag_params, **(t.get('params') or {})})!r}, "
+        _pl = repr({**dag_params, **(t.get('params') or {})})
+        _cfg_on = bool(ctxn and cfg_ and not (pplan or ppart))
+        ctx_line = (f"    ctx = af_context(context, {dag_id!r}, {tid!r}, {('af_params(' + _pl + ', config)') if _cfg_on else _pl}, "
                     "{" + ", ".join(f"{u!r}: {params[u]}" for u in ordered if u in data) + "}"
                     + (", keys=" + repr({u: keyparts[u] for u in ti_inputs[tid]}) if ti_inputs.get(tid) else "")
                     + (", xdag=" + repr(xpulls) if xpulls else "") + ")\n") if ctxn else ""
-        args = ["    context: dg.AssetExecutionContext"] + [f"    {params[u]}" for u in ordered if u in data]
+        args = ["    context: dg.AssetExecutionContext"] + [f"    {params[u]}" for u in ordered if u in data] + ([f"    config: {cfg_[0]}"] if _cfg_on else [])
+        cfg_used = cfg_used or _cfg_on
         deco = [f"key={keyparts[tid]!r}", f"group_name={safe(dag_id)!r}", *asset_meta_kwargs(dag, t)]
         if tid in per_run_limits:
             deco.append(f"op_tags={{'airflow/task': {dag_id + '.' + tid!r}}}")
@@ -4781,6 +4816,14 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             if "/".join(k) not in own_keys:
                 external.add(tuple(k))
             deps.append(k)
+        _lr, _lw = DI.external_lineage(t)                      # dagster_idioms.py: objects and tables named by literal arguments (lineage only; nothing is read through them)
+        for k in _lr:
+            if "/".join(k) not in own_keys and k != keyparts[tid] and k not in deps:
+                external.add(tuple(k))
+                deps.append(k)
+        for k in _lw:
+            if "/".join(k) not in own_keys and k != keyparts[tid]:
+                ext_writes.setdefault("/".join(k), []).append(keyparts[tid])
         if triggers and tid in roots:
             for a in triggers:
                 k = key_from_asset(a)
@@ -4806,6 +4849,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
             deco.append(f"partitions_def={safe(dag_id)}_items")
         elif ppart:
             deco.append(f"partitions_def={part_var}")
+            deco.append(DI.BACKFILL_EXPR)                     # one partition per run, as Airflow's catchup runs one DAG run per interval
         if t["retries"]:
             deco.append(f"retry_policy=dg.RetryPolicy(max_retries={t['retries']}, delay={retry_delay_s(t)}{', backoff=dg.Backoff.EXPONENTIAL' if t.get('retry_exponential_backoff') else ''})")
         if t["pool"]:
@@ -5069,6 +5113,14 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
         if tid in rt_outlets:
             inner_ = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
             body = f"    def _run():\n{inner_}\n    _result = _run()\n    af_runtime_partition_tag(context, {rt_outlets[tid]!r})\n    return _result"
+        deco = DI.rewrite_kinds(deco, str(t.get("orig_type") or ty))                       # dagster_idioms.py: kinds name the systems the operator talks to
+        if DI.is_sql_check(str(t.get("orig_type") or ty)) and ret_none and tid not in consumed and "yield" not in body:     # the SQL check also reports an asset check result
+            deco.append(DI.check_spec_expr(keyparts[tid], str(t.get("orig_type") or ty)))
+            body = DI.check_wrap(body, str(t.get("orig_type") or ty))
+            sig = sig.replace(" -> None", "")
+        elif not ret_none and "yield" not in body:              # row count and schema of the returned value as materialization metadata (never the value)
+            inner_ = "\n".join(("    " + ln if ln.strip() else ln) for ln in body.split("\n"))
+            body = f"    def _run_out():\n{inner_}\n    return af_output_metadata(context, _run_out())"
         blocks.append(pre + "@dg.asset(\n    " + ",\n    ".join(deco) + ",\n)\n" + hook_deco + "def " + fname + sig + ":\n" + body + "\n")
         pool_name = t["pool"] or (f"{safe(dag_id)}__{safe(tid)}" if t.get("max_active_tis_per_dag") and f"{safe(dag_id)}__{safe(tid)}" in pool_limits else None)
         task_info[tid] = {"deps": sorted({"/".join(d) for d in deps} | {"/".join(keyparts[u]) for u in ordered if u in data}), "pool": pool_name, "retries": int(t["retries"] or 0)}
@@ -5105,6 +5157,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     imports = (["import itertools"] if gplan else []) + ["import dagster as dg"] + (["from dagster_community_components import on_hooks"] if not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_) else []) \
         + (["from dagster_community_components import PartitionWindowSensorComponent"] if ppart and ppart.get("via") else []) + ["", "from ..runtime import *  # noqa: F401,F403"]
     mod = [f'"""Converted from Airflow DAG `{dag_id}` ({str(dag["file"]).replace(chr(92), "/")}) by convert_ir.py.', "", note, '"""', *imports, ""]
+    if cfg_used and cfg_:
+        mod += [DI.CONFIG_IMPORTS, "", cfg_[1], ""]
     if support:
         mod += [s for s, _ in sorted(support.items(), key=lambda kv: kv[1])] + [""]
     if map_blocks:
@@ -5248,6 +5302,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     out += (f"\n{safe(dag_id)}_job = dg.define_asset_job({safe(dag_id)!r}, selection=[dg.AssetKey(k) for k in {job_keys!r}]{pd_arg}"
             + (f", tags={job_tags!r}" if job_tags else "")
             + (f", executor_def=dg.multiprocess_executor.configured({exec_cfg!r})" if exec_cfg else "") + ")\n")
+    out += DI.failure_email_sensor(dag_id, safe(dag_id), dag.get("default_args")) or ""
     if split_ok:                                       # the tasks from the sensors on: a second job, started by a sensor once the first run succeeded and the sensors are met
         out += (f"\n{safe(dag_id)}_after_job = dg.define_asset_job({safe(dag_id) + '_after_sensors'!r}, selection=[dg.AssetKey(k) for k in {ak_!r}]"
                 + (f", tags={job_tags!r}" if job_tags else "") + (f", executor_def=dg.multiprocess_executor.configured({exec_cfg!r})" if exec_cfg else "") + ")\n")
@@ -5401,7 +5456,7 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
     return out, {"assets": len(real), "elided": len(tasks) - len(real), "schedule": tt.get("cron"), "schedule_kind": tt.get("kind"), "dag_params": {k_: v_ for k_, v_ in dag_params.items() if k_ != "__macros__"},
                  "timezone": tz_name(tt["timezone"]) if tt.get("cron") else None, "triggers": triggers,
                  "resources": sorted(resources), "snowflake_resources": sorted(sf_resources), "provider_connections": dict(sorted(prov_conns.items())), "registry_connections": dict(sorted(reg_conns.items())), "shims": sorted(shims_used), "notes": notes, "caveats": caveats, "catalog_keys": [list(v) for v in rt_outlets.values()], "local_modules": sorted(local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")})), "local_module_files": {k: str(v) for k, v in lm_vendor.items()},
-                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")}) - set(off_path)) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params or (gates and tt["kind"] != "manual") else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if (not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_)) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "keys": keys,
+                 "requirements": sorted((third_party(support) - local_modules(third_party(support), {t["callable"].get("file") for t in real if t.get("callable")}) - set(off_path)) | {r_ for v_ in iso_reqs.values() for r_ in v_} | {r_ for v_ in isolation.values() for r_ in v_.get("extra_requirements", [])} | ({"croniter"} if (uses_ctx and tt["kind"] == "cron_data_interval") or "__schedule__" in dag_params or (gates and tt["kind"] != "manual") else set()) | ({"babel"} if any("ds_format_locale" in json.dumps(task_templates(t), default=str) for t in tasks.values()) else set()) | ({"dagster-aws", "boto3"} if "SecretsManagerBackend" in shims_used else set()) | ({RM.DCC_REQUIREMENT, "sqlalchemy"} if shims_used & SQL_BASES else set()) | ({"sqlparse"} if shims_used & SQL_BASES and any("split_statements" in str((t_.get("operator_class") or {}).get("source") or "") + json.dumps(t_.get("sql_args") or {}, default=str) for t_ in tasks.values()) else set()) | ({"universal-pathlib"} if "ObjectStoragePath" in shims_used or any("object_storage_path" in json.dumps(t, default=str) for t in tasks.values()) else set()) | prov_reqs | cosmos_reqs | ({RM.DCC_REQUIREMENT} if any(dbt_step_call(t_) is not None for t_ in tasks.values()) else set()) | ({"dagster-community-components"} if (not gplan and any(k not in HOOK_KINDS and k not in ("on_execute_callback", "on_skipped_callback") for v_ in cb_code.values() for k, _ in v_)) or (ppart and ppart.get("via")) else set())), "external": sorted("/".join(e) for e in external), "external_writes": {k_: sorted(v_) for k_, v_ in sorted(ext_writes.items())}, "keys": keys,
                  "cosmos": cosmos_out, "cosmos_steps": cosmos_steps, "cosmos_files": cosmos_files,
                  "isolated": {k_: {"kind": v_["kind"], "requirements": v_["requirements"], **({"python_env": v_["spec"].get("python_env"), "python": v_["spec"].get("python")} if v_["spec"] and v_["spec"]["kind"] == "external" else {}),
                                    **({"script": v_["script"][0]} if v_["script"] else {})} for k_, v_ in isolation.items()},
@@ -8608,6 +8663,7 @@ import inspect as _inspect                 # noqa: E402 (the BTEQ control-flow l
 RUNTIME += "\n\n" + _inspect.getsource(BQ.run_program).replace("def run_program(", "def bteq_run(", 1)
 RUNTIME += K.RUNTIME
 RUNTIME += IS.RUNTIME
+RUNTIME += DI.RUNTIME
 # depends_on_past: the library's VERIFIED step-event check, embedded from reference/rewrite-patterns/depends_on_past.py (index.json is read now, so a refined library is picked up);
 # `previous_run_failed` is the library's own function, the wrapper only turns it into Airflow's wording.
 DOP_GUARD = PE.status("depends_on_past", "STEP_FAILURE") == "VERIFIED"      # emitted only while the library still says VERIFIED; otherwise the old degraded caveat
@@ -8949,6 +9005,7 @@ def main(argv: list[str] | None = None) -> int:
     sf_resources: set[str] = set()
     prov_conns: dict[str, str] = {}
     external: set[str] = set()
+    ext_writes: dict[str, list[list[str]]] = {}                # external object or table -> the converted assets that write it (lineage only)
     import migration_status as MS
     _st = MS.current().phase("convert", total=len(ir["dags"]), done=0, stubbed=0, deferred=0)
     for _i, dag in enumerate(ir["dags"]):
@@ -9051,6 +9108,8 @@ def main(argv: list[str] | None = None) -> int:
                 if not (prov_conns.get(c_) in P.RESOURCE_KINDS and k_ not in P.RESOURCE_KINDS):
                     prov_conns[c_] = k_
             external |= set(summary["external"])
+            for k_, v_ in (summary.get("external_writes") or {}).items():
+                ext_writes.setdefault(k_, []).extend(v_)
         except Defer as e:
             report["dags"][dag["dag_id"]] = {"status": "deferred", "reason": str(e)}
         except SyntaxError as e:
@@ -9091,11 +9150,17 @@ def main(argv: list[str] | None = None) -> int:
         report.setdefault("connections", {}).update({c: {"kind": k, "environment": (P.RESOURCE_KINDS[k]["env"](c) if k in P.RESOURCE_KINDS else P.ENV_KINDS[k](c)),
                                                          "read_by": "resource in resources.py" if k in P.RESOURCE_KINDS else "the step, when it runs"}
                                                      for c, k in sorted(prov_conns.items()) if k in P.RESOURCE_KINDS or k in P.ENV_KINDS})
-    if ext:
+    w_ext = {k_: sorted({tuple(x) for x in v_}) for k_, v_ in sorted(ext_writes.items()) if k_ not in owned}      # written by a converted DAG, produced by no converted asset
+    if ext or w_ext:
+        def _spec(e: str) -> str:
+            if e in w_ext:                                   # the converted assets that write it are its upstream: lineage from them to the object or table
+                return (f"        dg.AssetSpec(key={e.split('/')!r}, deps=[{', '.join(f'dg.AssetKey({list(d)!r})' for d in w_ext[e])}], "
+                        f"description='Written by converted Airflow tasks (named in their arguments); not materialized by Dagster'),\n")
+            return f"        dg.AssetSpec(key={e.split('/')!r}),\n"
         (a.out_dir / "sources.py").write_text(
-            '"""Assets that converted DAGs read or are triggered by but that no converted DAG produces."""\n'
+            '"""Assets that converted DAGs read, write or are triggered by but that no converted DAG produces."""\n'
             "import dagster as dg\n\n\n@dg.definitions\ndef sources() -> dg.Definitions:\n    return dg.Definitions(assets=[\n" +
-            "".join(f"        dg.AssetSpec(key={e.split('/')!r}),\n" for e in ext) + "    ])\n")
+            "".join(_spec(e) for e in sorted(set(ext) | set(w_ext))) + "    ])\n")
     conv = {k: v for k, v in report["dags"].items() if v["status"] == "converted"}
     report["generated"] = {"test_files": sum(1 for v in conv.values() if v.get("generated_tests")), "test_functions": sum(v["generated_tests"]["functions"] for v in conv.values() if v.get("generated_tests")),
                            "materialize_tests": sum(1 for v in conv.values() if (v.get("generated_tests") or {}).get("materializes")),

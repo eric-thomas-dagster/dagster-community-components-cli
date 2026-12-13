@@ -405,7 +405,8 @@ def test_dates_make_the_dag_use_a_tagged_schedule_and_render_literal_templates_o
     d["params"] = {"k": "v"}
     code, s = convert(d)
     compile(code, "x", "exec")
-    assert s["uses_context"] and "ctx = af_context(context, 'd1', 'b', {'k': 'v'}, {})" in code
+    assert s["uses_context"] and "ctx = af_context(context, 'd1', 'b', af_params({'k': 'v'}, config), {})" in code     # DAG params: launchpad config over the defaults (dagster_idioms.py)
+    assert "class D1Params(dg.Config)" in code and "config: D1Params" in code
     assert "render(ctx, 'echo {{ ds }} {{ params.k }}')" in code and "{'D': render(ctx, '{{ ds_nodash }}')}" in code
     assert "airflow_schedule('d1_schedule', d1_job, '0 6 * * *', 'America/Chicago', 'data_interval')" in code
     code2, s2 = convert(dag([task("b", "BashOperator", template_fields={"bash_command": "echo {{ ds }}"})], kind="cron_trigger"))

@@ -34,7 +34,7 @@ def test_the_pinned_field_table_equals_what_each_registry_schema_declares():
     if _reg207_pkg() is None:
         pytest.skip("registry is not installed")
     for comp, fields in C.COMPONENT_META_FIELDS.items():
-        assert fields == _schema_attrs(comp) & {"owners", "asset_tags", "description"}, comp
+        assert fields == _schema_attrs(comp) & {"owners", "asset_tags", "description", "kinds", "freshness_max_lag_minutes"}, comp
     assert set(C.COMPONENT_META_FIELDS) == set(COMPONENT_DIRS)
 
 
@@ -43,14 +43,16 @@ def test_component_meta_attrs_emits_only_what_the_component_has():
     d.update(tags=["finance", "bad tag!"], description="Nightly load")
     t = task("a", "BashOperator", owner="data-eng", template_fields={"bash_command": "true"})
     want = {"owners": ["team:data-eng"], "asset_tags": {"finance": "", "bad_tag": ""}, "description": "Nightly load"}
-    assert C.component_meta_attrs("ShellCommandAssetComponent", d, t) == want
-    for full in ("K8sJobAssetComponent", "DockerContainerAssetComponent"):                    # 0.10.217: owners, asset_tags and description
-        assert C.component_meta_attrs(full, d, t) == want, full
+    lag = {}                                                                                              # an unscheduled (`once`) DAG: no freshness (dagster_idioms.py)
+    assert C.component_meta_attrs("ShellCommandAssetComponent", d, t) == {**want, "kinds": ["shell"], **lag}      # kinds and freshness where the schema has the field
+    assert C.component_meta_attrs("K8sJobAssetComponent", d, t) == {**want, "kinds": ["kubernetes"], **lag}
+    assert C.component_meta_attrs("DockerContainerAssetComponent", d, t) == want                          # 0.10.217: owners, asset_tags and description; no kinds field
     assert C.component_meta_attrs("SodaCheckComponent", d, t) == {"description": "Nightly load"}      # 0.10.217: description only (checks have no owners or tags)
     assert C.component_meta_attrs("CronScheduleComponent", d, None) == {"description": "Nightly load"}    # a schedule has no task: the DAG's description
     assert C.component_meta_attrs("CronScheduleComponent", dag([], kind="once"), None) == {}
     assert C.component_meta_attrs("SomethingElse", d, t) == {}
-    assert C.component_meta_attrs("ShellCommandAssetComponent", dag([], kind="once"), task("b", "BashOperator", owner="airflow")) == {}     # nothing to say: nothing emitted
+    assert C.component_meta_attrs("ShellCommandAssetComponent", dag([], kind="once"), task("b", "BashOperator", owner="airflow")) == {"kinds": ["shell"]}     # nothing else to say
+    assert C.component_meta_attrs("ShellCommandAssetComponent", dag([]), t)["freshness_max_lag_minutes"] == 2880                                       # a daily cron: one missed run
 
 
 def _ir():
