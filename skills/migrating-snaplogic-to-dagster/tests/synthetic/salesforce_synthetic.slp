@@ -1,0 +1,315 @@
+{
+ "class_id": "com-snaplogic-pipeline",
+ "class_version": 1,
+ "snap_map": {
+  "r": {
+   "class_id": "com-snaplogic-snaps-salesforce-read",
+   "class_version": 1,
+   "instance_id": "r",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Read Accounts"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "batchSize": {
+      "value": 2000
+     },
+     "contentType": {
+      "value": "XML"
+     },
+     "execution_mode": {
+      "value": "Validate & Execute"
+     },
+     "ignoreEmptyResult": {
+      "value": true
+     },
+     "numberOfRetries": {
+      "value": 1
+     },
+     "objectType": {
+      "value": "Account"
+     },
+     "passThrough": {
+      "value": true
+     },
+     "pollingInterval": {
+      "value": 5
+     },
+     "pollingTimeout": {
+      "value": 3000
+     },
+     "processDateTime": {
+      "value": false
+     },
+     "retryInterval": {
+      "value": 1
+     },
+     "salesforceApi": {
+      "value": "REST API"
+     },
+     "serviceVersion": {
+      "value": "52.0"
+     }
+    },
+    "input": {},
+    "output": {
+     "output0": {}
+    },
+    "account": {
+     "account_ref": {
+      "value": {
+       "label": {
+        "value": "SF Prod"
+       },
+       "ref_class_id": {
+        "value": "com-snaplogic-snaps-salesforce-salesforceoauth2account"
+       },
+       "ref_id": {
+        "value": null
+       }
+      }
+     }
+    }
+   }
+  },
+  "m": {
+   "class_id": "com-snaplogic-snaps-transform-datatransform",
+   "class_version": 1,
+   "instance_id": "m",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "To Contact"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "transformations": {
+      "mappingRoot": {
+       "value": "$"
+      },
+      "mappingTable": {
+       "value": [
+        {
+         "expression": {
+          "expression": true,
+          "value": "$Name"
+         },
+         "targetPath": {
+          "value": "$LastName"
+         }
+        }
+       ]
+      }
+     },
+     "passThrough": {
+      "value": false,
+      "expression": false
+     },
+     "nullSafeAccess": {
+      "value": false,
+      "expression": false
+     }
+    },
+    "input": {
+     "input0": {}
+    },
+    "output": {
+     "output0": {}
+    }
+   }
+  },
+  "c": {
+   "class_id": "com-snaplogic-snaps-salesforce-create",
+   "class_version": 1,
+   "instance_id": "c",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Create Contacts"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "batchSize": {
+      "value": 200
+     },
+     "bulkAPISerialMode": {
+      "value": false
+     },
+     "executable_during_suggest": {
+      "value": false
+     },
+     "execution_mode": {
+      "value": "Execute only"
+     },
+     "objectType": {
+      "value": "Contact"
+     },
+     "passThrough": {
+      "value": true
+     },
+     "salesforceApi": {
+      "value": "REST API"
+     },
+     "serviceVersion": {
+      "value": "52.0"
+     },
+     "standardizeErrorOutput": {
+      "value": false
+     }
+    },
+    "input": {
+     "input0": {}
+    },
+    "output": {
+     "output0": {}
+    },
+    "account": {
+     "account_ref": {
+      "value": {
+       "label": {
+        "value": "SF Prod"
+       },
+       "ref_class_id": {
+        "value": "com-snaplogic-snaps-salesforce-salesforceoauth2account"
+       },
+       "ref_id": {
+        "value": null
+       }
+      }
+     }
+    }
+   }
+  },
+  "f": {
+   "class_id": "com-snaplogic-snaps-transform-jsonformatter",
+   "class_version": 1,
+   "instance_id": "f",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Fmt"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "formatSingleDocument": {
+      "value": false,
+      "expression": false
+     },
+     "jsonLines": {
+      "value": false,
+      "expression": false
+     },
+     "prettyPrint": {
+      "value": false,
+      "expression": false
+     },
+     "contentPath": {
+      "value": "$",
+      "expression": false
+     }
+    },
+    "input": {
+     "input0": {}
+    },
+    "output": {
+     "output0": {}
+    }
+   }
+  },
+  "w": {
+   "class_id": "com-snaplogic-snaps-binary-write",
+   "class_version": 1,
+   "instance_id": "w",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Write"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "filename": {
+      "value": "created.json",
+      "expression": false
+     },
+     "fileAction": {
+      "value": "OVERWRITE",
+      "expression": false
+     },
+     "createDir": {
+      "value": true,
+      "expression": false
+     }
+    },
+    "input": {
+     "input0": {}
+    },
+    "output": {}
+   }
+  }
+ },
+ "link_map": {
+  "l0": {
+   "src_id": "r",
+   "src_view_id": "output0",
+   "dst_id": "m",
+   "dst_view_id": "input0"
+  },
+  "l1": {
+   "src_id": "m",
+   "src_view_id": "output0",
+   "dst_id": "c",
+   "dst_view_id": "input0"
+  },
+  "l2": {
+   "src_id": "c",
+   "src_view_id": "output0",
+   "dst_id": "f",
+   "dst_view_id": "input0"
+  },
+  "l3": {
+   "src_id": "f",
+   "src_view_id": "output0",
+   "dst_id": "w",
+   "dst_view_id": "input0"
+  }
+ },
+ "property_map": {
+  "info": {
+   "label": {
+    "value": "salesforce synthetic"
+   }
+  },
+  "settings": {
+   "param_table": {
+    "value": []
+   }
+  }
+ }
+}

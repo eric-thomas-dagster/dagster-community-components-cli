@@ -11,16 +11,16 @@ What exists:
 - `tools/verdict_snapshot.py` and `reference/verdict-snapshot.json`: regression guard over the corpus with coverage numbers.
 
 ```bash
-uv run --extra dev pytest -q                                              # tests; load/run tests need SNAPLOGIC_TEST_PY (default: ~/airflow-eval-scratch/venvs/reg200/bin/python)
+uv run --extra dev pytest -q                                              # tests; load/run tests need SNAPLOGIC_TEST_PY (default: ~/airflow-eval-scratch/venvs/reg206, Scripts/python.exe on Windows, bin/python elsewhere)
 uv run snaplogic-to-dagster show path/to/pipeline.slp
 uv run snaplogic-to-dagster convert path/to/exports --out build/project   # prints per-pipeline component coverage
 uv run snaplogic-to-dagster inventory ~/snaplogic-corpus/files --out reference/snap-frequency.md
 uv run python tools/verdict_snapshot.py check ~/snaplogic-corpus/files    # exit 1 on a regression
 ```
 
-Coverage statuses per snap: **native**, **native-with-todo**, **stub**, **unsupported** (definitions in `reference/mapping.md`). Corpus result (63 convertible pipelines, 487 snaps; public demo data that the mapper was built from, so these are training-set numbers): 20.3% native, 54.8% native or native-with-todo, 114 stubs, 106 unsupported. All 63 generated pipelines load with `dagster-community-components` 0.10.206 (run: the corpus test loads them in the reg206 venv, which has no `dagster-aws`; before 0.10.206 the two Redshift pipelines needed it to load). A real Redshift call still needs `dagster-aws` and `psycopg2`.
+Coverage statuses per snap: **native**, **native-with-todo**, **stub**, **unsupported** (definitions in `reference/mapping.md`). Corpus result (63 convertible pipelines, 487 snaps; public demo data that the mapper was built from, so these are training-set numbers): 20.3% native, 54.8% native or native-with-todo, 114 stubs, 106 unsupported. All 63 generated pipelines load with `dagster-community-components` 0.10.206 (run: the corpus test loads them in the reg206 venv, which has no `dagster-aws`; before 0.10.206 the two Redshift pipelines needed it to load). A real Redshift call still needs `dagster-aws` and `psycopg2`. Those corpus numbers predate the HTTP Client / REST Get / Salesforce / SQL select / Pipeline Execute handlers (the corpus is not on the machine that added them, so the corpus run and `reference/verdict-snapshot.json` were not refreshed; rerun `tools/verdict_snapshot.py save` on the corpus). The generated `pyproject.toml` lists exactly what the generated code imports (tested).
 
-The corpus is NOT in this directory (most sources declare no license); `docs/corpus.md` says how it was gathered. Two Apache-2.0 exports and one synthetic file are committed under `tests/fixtures`.
+The corpus is NOT in this directory (most sources declare no license); `docs/corpus.md` says how it was gathered. Two Apache-2.0 exports and one synthetic file are committed under `tests/fixtures`; `tests/synthetic` holds two hand-written pipelines whose setting keys are copied from public exports (Salesforce, Redshift, SQL Server; see `tests/fixtures/NOTICE.md`).
 
 ## Layout
 

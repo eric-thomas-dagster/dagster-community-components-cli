@@ -1,11 +1,12 @@
 """Converter tests. Everything asserted is "converted and tested against documented behavior only": no SnapLogic engine exists locally.
 
-The load and run tests need a Python with dagster and dagster-community-components (SNAPLOGIC_TEST_PY, default: the reg200 venv) and are skipped without one.
+The load and run tests need a Python with dagster and dagster-community-components (SNAPLOGIC_TEST_PY; default: ~/airflow-eval-scratch/venvs/reg206, Scripts/python.exe on Windows, bin/python elsewhere) and are skipped without one.
 The corpus test needs ~/snaplogic-corpus (local only, not redistributable) and is skipped without it.
 """
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,9 @@ from snaplogic_to_dagster.convert import convert_files
 
 FIX = Path(__file__).parent / "fixtures"
 CORPUS = Path.home() / "snaplogic-corpus" / "files"
-REG_PY = Path(os.environ.get("SNAPLOGIC_TEST_PY", Path.home() / "airflow-eval-scratch/venvs/reg206/bin/python"))
+# default: a local registry venv, in the Windows (Scripts/python.exe) or POSIX (bin/python) layout; CI sets SNAPLOGIC_TEST_PY
+_VENV = Path.home() / "airflow-eval-scratch" / "venvs" / "reg206"
+REG_PY = Path(os.environ.get("SNAPLOGIC_TEST_PY") or (_VENV / "Scripts" / "python.exe" if sys.platform == "win32" else _VENV / "bin" / "python"))
 
 
 def _has(mod: str) -> bool:

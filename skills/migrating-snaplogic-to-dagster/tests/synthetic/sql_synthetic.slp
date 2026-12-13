@@ -1,0 +1,470 @@
+{
+ "class_id": "com-snaplogic-pipeline",
+ "class_version": 1,
+ "snap_map": {
+  "a": {
+   "class_id": "com-snaplogic-snaps-redshift-select",
+   "class_version": 1,
+   "instance_id": "a",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Redshift Select"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "autoCommit": {
+      "value": "False"
+     },
+     "execution_mode": {
+      "value": "Validate & Execute"
+     },
+     "fetchOutputFieldsInSchema": {
+      "value": false
+     },
+     "ignoreEmptyResult": {
+      "value": false
+     },
+     "limitOffset": {
+      "value": null,
+      "expression": false
+     },
+     "limitRows": {
+      "value": null,
+      "expression": false
+     },
+     "matchDataTypes": {
+      "value": false
+     },
+     "maxRetryProp": {
+      "value": 0,
+      "expression": false
+     },
+     "orderBy": {
+      "value": []
+     },
+     "outputFields": {
+      "value": []
+     },
+     "passThrough": {
+      "value": true
+     },
+     "retryIntervalProp": {
+      "value": 1,
+      "expression": false
+     },
+     "schemaName": {
+      "value": "\"snappod\" ",
+      "expression": false
+     },
+     "stagingMode": {
+      "value": "In memory"
+     },
+     "tableName": {
+      "value": "\"snappod\".\"employee_data\"",
+      "expression": false
+     },
+     "whereClause": {
+      "value": "\"employee_code = '\" + _employee_code + \"'\"",
+      "expression": true
+     }
+    },
+    "input": {},
+    "output": {
+     "outputRows": {}
+    },
+    "account": {
+     "account_ref": {
+      "value": {
+       "label": {
+        "value": "Redshift DW"
+       },
+       "ref_class_id": {
+        "value": "com-snaplogic-snap-api-sql-accounts-redshiftdatabaseaccount"
+       },
+       "ref_id": {
+        "value": null
+       }
+      }
+     }
+    }
+   }
+  },
+  "b": {
+   "class_id": "com-snaplogic-snaps-transform-jsonformatter",
+   "class_version": 1,
+   "instance_id": "b",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Fmt RS"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "formatSingleDocument": {
+      "value": false,
+      "expression": false
+     },
+     "jsonLines": {
+      "value": false,
+      "expression": false
+     },
+     "prettyPrint": {
+      "value": false,
+      "expression": false
+     },
+     "contentPath": {
+      "value": "$",
+      "expression": false
+     }
+    },
+    "input": {
+     "input0": {}
+    },
+    "output": {
+     "output0": {}
+    }
+   }
+  },
+  "c": {
+   "class_id": "com-snaplogic-snaps-binary-write",
+   "class_version": 1,
+   "instance_id": "c",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Write RS"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "filename": {
+      "value": "redshift.json",
+      "expression": false
+     },
+     "fileAction": {
+      "value": "OVERWRITE",
+      "expression": false
+     },
+     "createDir": {
+      "value": true,
+      "expression": false
+     }
+    },
+    "input": {
+     "input0": {}
+    },
+    "output": {}
+   }
+  },
+  "d": {
+   "class_id": "com-snaplogic-snaps-redshift-execute",
+   "class_version": 1,
+   "instance_id": "d",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Redshift Execute"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "advancedSnapProperties": {
+      "value": []
+     },
+     "autoCommit": {
+      "value": "Use account setting"
+     },
+     "execution_mode": {
+      "value": "Validate & Execute"
+     },
+     "ignoreEmptyResult": {
+      "value": false
+     },
+     "maxRetryProp": {
+      "value": 0,
+      "expression": false
+     },
+     "passThrough": {
+      "value": true
+     },
+     "retryIntervalProp": {
+      "value": 1,
+      "expression": false
+     },
+     "sqlStatement": {
+      "value": "delete from snappod.staging where loaded = true",
+      "expression": false
+     }
+    },
+    "input": {},
+    "output": {},
+    "account": {
+     "account_ref": {
+      "value": {
+       "label": {
+        "value": "Redshift DW"
+       },
+       "ref_class_id": {
+        "value": "com-snaplogic-snap-api-sql-accounts-redshiftdatabaseaccount"
+       },
+       "ref_id": {
+        "value": null
+       }
+      }
+     }
+    }
+   }
+  },
+  "e": {
+   "class_id": "com-snaplogic-snaps-sqlserver-select",
+   "class_version": 1,
+   "instance_id": "e",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "SQL Server Select"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "autoCommit": {
+      "value": "False"
+     },
+     "execution_mode": {
+      "value": "Validate & Execute"
+     },
+     "fetchOutputFieldsInSchema": {
+      "value": false
+     },
+     "ignoreEmptyResult": {
+      "value": false
+     },
+     "limitOffset": {
+      "value": null,
+      "expression": false
+     },
+     "limitRows": {
+      "value": null,
+      "expression": false
+     },
+     "matchDataTypes": {
+      "value": false
+     },
+     "maxRetryProp": {
+      "value": 0,
+      "expression": false
+     },
+     "orderBy": {
+      "value": []
+     },
+     "outputFields": {
+      "value": []
+     },
+     "passThrough": {
+      "value": true
+     },
+     "retryIntervalProp": {
+      "value": 1,
+      "expression": false
+     },
+     "schemaName": {
+      "value": null,
+      "expression": false
+     },
+     "stagingMode": {
+      "value": "In memory"
+     },
+     "tableName": {
+      "value": "\"employees\"",
+      "expression": false
+     },
+     "whereClause": {
+      "value": null,
+      "expression": false
+     },
+     "queryHints": {
+      "value": null,
+      "expression": false
+     },
+     "rowversion": {
+      "value": false
+     },
+     "unique_identifier_column_option": {
+      "value": "Convert to lower case (default)"
+     }
+    },
+    "input": {},
+    "output": {
+     "outputRows": {}
+    },
+    "account": {
+     "account_ref": {
+      "value": {
+       "label": {
+        "value": "SQL Server"
+       },
+       "ref_class_id": {
+        "value": "com-snaplogic-snap-api-sql-accounts-sqlserverdatabaseaccount"
+       },
+       "ref_id": {
+        "value": null
+       }
+      }
+     }
+    }
+   }
+  },
+  "g": {
+   "class_id": "com-snaplogic-snaps-transform-jsonformatter",
+   "class_version": 1,
+   "instance_id": "g",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Fmt MS"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "formatSingleDocument": {
+      "value": false,
+      "expression": false
+     },
+     "jsonLines": {
+      "value": false,
+      "expression": false
+     },
+     "prettyPrint": {
+      "value": false,
+      "expression": false
+     },
+     "contentPath": {
+      "value": "$",
+      "expression": false
+     }
+    },
+    "input": {
+     "input0": {}
+    },
+    "output": {
+     "output0": {}
+    }
+   }
+  },
+  "h": {
+   "class_id": "com-snaplogic-snaps-binary-write",
+   "class_version": 1,
+   "instance_id": "h",
+   "property_map": {
+    "info": {
+     "label": {
+      "value": "Write MS"
+     }
+    },
+    "error": {
+     "error_behavior": {
+      "value": "fail"
+     }
+    },
+    "settings": {
+     "filename": {
+      "value": "mssql.json",
+      "expression": false
+     },
+     "fileAction": {
+      "value": "OVERWRITE",
+      "expression": false
+     },
+     "createDir": {
+      "value": true,
+      "expression": false
+     }
+    },
+    "input": {
+     "input0": {}
+    },
+    "output": {}
+   }
+  }
+ },
+ "link_map": {
+  "l0": {
+   "src_id": "a",
+   "src_view_id": "outputRows",
+   "dst_id": "b",
+   "dst_view_id": "input0"
+  },
+  "l1": {
+   "src_id": "b",
+   "src_view_id": "output0",
+   "dst_id": "c",
+   "dst_view_id": "input0"
+  },
+  "l2": {
+   "src_id": "e",
+   "src_view_id": "outputRows",
+   "dst_id": "g",
+   "dst_view_id": "input0"
+  },
+  "l3": {
+   "src_id": "g",
+   "src_view_id": "output0",
+   "dst_id": "h",
+   "dst_view_id": "input0"
+  }
+ },
+ "property_map": {
+  "info": {
+   "label": {
+    "value": "sql synthetic"
+   }
+  },
+  "settings": {
+   "param_table": {
+    "value": [
+     {
+      "key": {
+       "value": "employee_code"
+      },
+      "value": {
+       "value": "E7"
+      },
+      "data_type": {
+       "value": "string"
+      },
+      "required": {
+       "value": false
+      }
+     }
+    ]
+   }
+  }
+ }
+}

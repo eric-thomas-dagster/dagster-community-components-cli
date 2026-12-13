@@ -259,28 +259,71 @@ def cat(streams: list[list]) -> list:
     return out
 
 
-def read_url(url: str, s3=None, http=None) -> Blob:
-    """Read one file. s3:// uses the registry S3 resource's client when given, else boto3's default credentials; http(s):// uses the HTTP resource's session when
-    given, else plain requests; anything else is a local or SnapLogic-file-store path (see `local_path`)."""
+def _sftp_path(url: str) -> str:
+    from urllib.parse import unquote, urlsplit
+    return unquote(urlsplit(url).path) or "/"
+
+
+def read_url(url: str, s3=None, http=None, sftp=None) -> Blob:
+    """Read one file. s3:// uses the registry S3 resource's client when given, else boto3's default credentials; http(s):// uses the registry HTTP resource
+    when given, else plain requests; sftp:// needs the registry SFTP resource (the URL's host is the account's; its path is opened); anything else is a local or
+    SnapLogic-file-store path (see `local_path`)."""
     if url.startswith("s3://"):
         bucket, _, key = url[5:].partition("/")
         client = s3.get_client() if s3 is not None else __import__("boto3").client("s3")
         return Blob(client.get_object(Bucket=bucket, Key=key)["Body"].read(), url)
     if url.startswith(("http://", "https://")):
+        if http is not None:
+            return Blob(_raw_get(http, url), url)
         import requests
-        r = (http.get_session() if http is not None else requests).get(url, timeout=60)
+        r = requests.get(url, timeout=60)
         r.raise_for_status()
         return Blob(r.content, url)
+    if url.startswith("sftp://"):
+        if sftp is None:
+            caveat("sftp:// path but the snap has no SFTP account (wire an SFTPResourceComponent)")
+        client = sftp.get_client()
+        try:
+            with client.open(_sftp_path(url), "rb") as f:
+                return Blob(f.read(), url)
+        finally:
+            client.close()
     if "://" in url and not url.startswith(("file:", "sldb:", "plexfs:")):
         caveat(f"File Reader scheme not converted: {url.split('://')[0]}://")
     return Blob(local_path(url).read_bytes(), url)
 
 
-def write_url(blob: Blob, url: str, create_dir: bool, s3=None) -> None:
+def _raw_get(http, url: str) -> bytes:
+    """Bytes of a GET through the registry HTTP resource's authenticated session (request() keeps only text, which would corrupt binary files)."""
+    r = http.get_session().get(url, timeout=900)
+    r.raise_for_status()
+    return r.content
+
+
+def write_url(blob: Blob, url: str, create_dir: bool, s3=None, sftp=None) -> None:
     if url.startswith("s3://"):
         bucket, _, key = url[5:].partition("/")
         client = s3.get_client() if s3 is not None else __import__("boto3").client("s3")
         client.put_object(Bucket=bucket, Key=key, Body=blob.data)
+        return
+    if url.startswith("sftp://"):
+        if sftp is None:
+            caveat("sftp:// path but the snap has no SFTP account (wire an SFTPResourceComponent)")
+        client = sftp.get_client()
+        try:
+            path = _sftp_path(url)
+            if create_dir:
+                parts, cur = [p for p in path.rsplit("/", 1)[0].split("/") if p], ""
+                for part in parts:
+                    cur += "/" + part
+                    try:
+                        client.stat(cur)
+                    except OSError:
+                        client.mkdir(cur)
+            with client.open(path, "wb") as f:
+                f.write(blob.data)
+        finally:
+            client.close()
         return
     if "://" in url and not url.startswith(("file:", "sldb:", "plexfs:")):
         caveat(f"File Writer scheme not converted: {url.split('://')[0]}://")
@@ -290,14 +333,131 @@ def write_url(blob: Blob, url: str, create_dir: bool, s3=None) -> None:
     p.write_bytes(blob.data)
 
 
-def request(session, method: str, url: str, headers: dict, params: dict, doc: Any) -> dict:
-    r = session.request(method, url, headers=headers or None, params=params or None, timeout=900)
-    r.raise_for_status()
-    try:
-        entity = r.json()
-    except ValueError:
-        entity = r.text
+# ---- HTTP through the registry HTTPResource ---------------------------------------------------------------------------------------------
+NO_BODY = object()          # the request has no entity (distinct from a null entity value)
+
+
+def _send(res, method: str, url: str, headers: dict, params: dict | None, entity: Any, timeout: Any):
+    kw: dict = {}
+    if entity is not NO_BODY:
+        if isinstance(entity, (dict, list)):
+            kw["json_body"] = entity            # documented: a raw entity taken from a document is converted into JSON
+        elif isinstance(entity, str):
+            kw["body"] = entity
+        elif entity is not None:
+            caveat(f"HTTP request entity of type {type(entity).__name__} (its serialization is unverified)")
+    r = res.request(method, url, headers=headers or None, params=params or None, raise_on_failure=False, timeout_seconds=int(timeout) if timeout else None, **kw)
+    if r.status_code == -1:
+        raise RuntimeError(f"{method} {url}: {r.body}")
+    return r
+
+
+def _wrap(r, doc: Any, wrap: str, text: bool = False) -> dict:
+    entity = r.body if text or r.json is None else r.json
+    if wrap == "rest":
+        return {"entity": entity, "statusLine": {"statusCode": r.status_code}, "headers": dict(r.headers), "original": doc}
     return {"entity": entity, "original": doc, "statusCode": r.status_code}
+
+
+def _check(r, method: str, url: str, fail_non2xx: bool) -> None:
+    if fail_non2xx and not r.success:
+        raise RuntimeError(f"{method} {url} returned HTTP {r.status_code} (SnapLogic would write it to the error view; error views are not converted): {r.body[:500]}")
+
+
+def http_call(res, method: str, url: str, headers: dict, params: dict, entity: Any, doc: Any, *, fail_non2xx: bool, timeout: Any = None, wrap: str = "http",
+              text: bool = False) -> dict:
+    """One HTTP Client / REST Get request through the registry HTTPResource.request(raise_on_failure=False), as an output document."""
+    r = _send(res, method, url, headers, params, entity, timeout)
+    _check(r, method, url, fail_non2xx)
+    return _wrap(r, doc, wrap, text)
+
+
+def http_pages(res, method: str, url: str, headers: dict, params: dict, doc: Any, *, has_next, next_url, max_pages: int | None, reuse_params: bool, wrap: str,
+               entity: Any, fail_non2xx: bool, timeout: Any = None) -> list[dict]:
+    """Response-driven pagination: after each page, `has_next(page_doc)` (stop when false or null: documented) and `next_url(page_doc)` give the next request.
+    Without a page limit, stop with a caveat after 1000 pages rather than loop forever."""
+    out: list[dict] = []
+    cap = max_pages or 1000
+    cur, cur_params = url, params
+    for _ in range(cap):
+        r = _send(res, method, cur, headers, cur_params, entity, timeout)
+        _check(r, method, cur, fail_non2xx)
+        page = _wrap(r, doc, wrap)
+        out.append(page)
+        more = has_next(page)
+        if more is None or more is False:
+            return out
+        if not isinstance(more, bool):
+            caveat(f"pagination Has next evaluated to {more!r}, not a boolean (truthiness rules are unverified)")
+        nxt = next_url(page)
+        if not isinstance(nxt, str) or not nxt:
+            caveat(f"pagination Next URL evaluated to {nxt!r}")
+        cur, cur_params = nxt, (params if reuse_params else None)
+    if not max_pages:
+        caveat("pagination did not stop after 1000 pages (set the snap's page limit, or check Has next)")
+    return out
+
+
+# ---- Salesforce and SQL helpers ----------------------------------------------------------------------------------------------------------
+def with_original(rows: list[dict], doc: Any, pass_through: bool, ignore_empty: bool) -> list[dict]:
+    """Documented for Salesforce Read/SOQL and the SQL Select snaps: with Pass through the input document goes under 'original'; with no result and Ignore
+    empty result cleared, the input passes through (Pass through) or one empty document is written."""
+    if not rows:
+        if ignore_empty:
+            return []
+        return [{"original": doc}] if pass_through else [{}]
+    return [{**r, "original": doc} for r in rows] if pass_through else list(rows)
+
+
+def soql_all_fields(sf, sobject: str) -> str:
+    """SELECT every field of an object (Salesforce Read with no output fields), from the registry resource's describe_sobject()."""
+    names = [f["name"] for f in (sf.describe_sobject(sobject) or {}).get("fields", [])]
+    if not names:
+        caveat(f"describe of Salesforce object {sobject!r} returned no fields")
+    return f"SELECT {', '.join(names)} FROM {sobject}"
+
+
+def _table_ref(schema: str | None, table: str) -> str:
+    """SnapLogic's table setting is SQL text (it may already be schema-qualified and quoted, e.g. "s"."t"): used as given; schema is prefixed only when the table is bare."""
+    table = table.strip()
+    if "." in table or not schema or not schema.strip():
+        return table
+    return f"{schema.strip()}.{table}"
+
+
+def select_sql(schema: str | None, table: str, where: str | None, limit: Any = None, offset: Any = None) -> str:
+    q = f"SELECT * FROM {_table_ref(schema, table)}"
+    if where not in (None, ""):
+        q += f" WHERE {where}"
+    for kw, v in (("LIMIT", limit), ("OFFSET", offset)):
+        if v not in (None, ""):
+            if not str(v).isdigit():
+                caveat(f"{kw} {v!r} is not a whole number")
+            q += f" {kw} {int(v)}"
+    return q
+
+
+def delete_sql(schema: str | None, table: str, where: str | None) -> str:
+    return f"DELETE FROM {_table_ref(schema, table)}" + (f" WHERE {where}" if where not in (None, "") else "")
+
+
+def rs_rows(redshift, sql: str) -> list[dict]:
+    """Rows keyed by column name, through the registry RedshiftResourceComponent's get_connection() (execute_query(fetch_results=True) returns bare tuples)."""
+    with redshift.get_connection() as conn:
+        cur = conn.cursor()
+        try:
+            cur.execute(sql)
+            cols = [d[0] for d in (cur.description or [])]
+            return [dict(zip(cols, row)) for row in cur.fetchall()] if cols else []
+        finally:
+            cur.close()
+
+
+def sa_rows(engine, sql: str) -> list[dict]:
+    """Rows keyed by column name, through a SQLAlchemy engine (the registry MssqlResourceComponent's get_engine())."""
+    from sqlalchemy import text
+    with engine.connect() as conn:
+        return [dict(r._mapping) for r in conn.execute(text(sql))]
 
 
 def _ident(name: str) -> str:

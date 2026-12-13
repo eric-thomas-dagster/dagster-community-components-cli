@@ -39,7 +39,7 @@ IGNORED = {"execution_mode", "executable_during_suggest", "executeDuringPreview"
 
 KNOWN_STUB = {"flow-pipeexec", "flow-pipeloop", "transform-multijoin", "transform-jsonsplitter", "transform-excelparser", "transform-excelformatter",
               "transform-structuraltransform", "transform-groupbyn", "transform-conditional", "transform-documenttobinary", "transform-recordreplay",
-              "flow-head", "flow-gate", "rest-get", "elt-eltload", "elt-eltscd2", "salesforce-read", "salesforce-create"}
+              "flow-head", "flow-gate", "elt-eltload", "elt-eltscd2"}
 
 
 def slug(s: str, limit: int = 40) -> str:
@@ -112,10 +112,25 @@ def account_for(label: str | None, ref_class: str | None) -> Account:
                        _doc("SnowflakeResourceComponent", attrs), "no converted snap uses it yet (ELT snaps are stubs); key-pair auth is also available on the component")
     if "salesforce" in cls:
         key, pre = f"sl_salesforce_{base}", f"SL_SALESFORCE_{base.upper()}"
-        attrs = {"resource_key": key, "username": _tmpl(pre + "_USER"), "consumer_key_env_var": pre + "_CONSUMER_KEY", "password_env_var": pre + "_PASSWORD",
-                 "security_token_env_var": pre + "_SECURITY_TOKEN"}
-        return Account(key, label or tail, cls, "SalesforceResourceComponent", [pre + "_USER", pre + "_CONSUMER_KEY", pre + "_PASSWORD", pre + "_SECURITY_TOKEN"],
-                       _doc("SalesforceResourceComponent", attrs), "OAuth2 account in SnapLogic; the registry resource also supports auth_mode for JWT or OAuth: choose per org")
+        # consumer_secret_env_var is required by the registry component for auth_mode password (its build_defs raises without it)
+        attrs = {"resource_key": key, "username": _tmpl(pre + "_USER"), "consumer_key_env_var": pre + "_CONSUMER_KEY", "consumer_secret_env_var": pre + "_CONSUMER_SECRET",
+                 "password_env_var": pre + "_PASSWORD", "security_token_env_var": pre + "_SECURITY_TOKEN"}
+        return Account(key, label or tail, cls, "SalesforceResourceComponent",
+                       [pre + "_USER", pre + "_CONSUMER_KEY", pre + "_CONSUMER_SECRET", pre + "_PASSWORD", pre + "_SECURITY_TOKEN"],
+                       _doc("SalesforceResourceComponent", attrs), "SnapLogic's account keeps no credentials in the export: set a Connected App's key and secret and the user's "
+                       "password and security token (password grant, domain login; set domain: test for a sandbox). auth_mode jwt_bearer is also available on the component: choose per org")
+    if re.search(r"sftp|ssh", cls):
+        key, pre = f"sl_sftp_{base}", f"SL_SFTP_{base.upper()}"
+        attrs = {"resource_key": key, "host": _tmpl(pre + "_HOST"), "username": _tmpl(pre + "_USER"), "password_env_var": pre + "_PASSWORD"}
+        return Account(key, label or tail, cls, "SFTPResourceComponent", [pre + "_HOST", pre + "_USER", pre + "_PASSWORD"], _doc("SFTPResourceComponent", attrs),
+                       "SnapLogic SFTP account class matched by name (no corpus sample); host, user and password are not in the export: set them. A key-based account needs "
+                       "private_key_env_var instead of password_env_var. Unknown host keys are rejected (the component's default): add the host to known_hosts. A real call needs paramiko")
+    if re.search(r"(^|-)s3|awsaccount|aws-s3", cls) and "bedrock" not in cls:
+        key, pre = f"sl_s3_{base}", f"SL_S3_{base.upper()}"
+        attrs = {"resource_key": key, "aws_access_key_id_env_var": pre + "_ACCESS_KEY_ID", "aws_secret_access_key_env_var": pre + "_SECRET_ACCESS_KEY"}
+        return Account(key, label or tail, cls, "S3ResourceComponent", [pre + "_ACCESS_KEY_ID", pre + "_SECRET_ACCESS_KEY"], _doc("S3ResourceComponent", attrs),
+                       "SnapLogic AWS/S3 account class matched by name (no corpus sample); keys are not in the export: set them (or switch to role_arn / profile_name on the component). "
+                       "The component needs dagster-aws (and boto3) to load")
     if "smtp" in cls:
         return Account(f"sl_smtp_{base}", label or tail, cls, "SMTPResourceComponent", [], None, "not emitted: no converted snap uses it")
     if "slack" in cls:
@@ -126,6 +141,12 @@ def account_for(label: str | None, ref_class: str | None) -> Account:
         comp = "AzureOpenAIResourceComponent" if "azure" in cls else "OpenAIResourceComponent"
         return Account(f"sl_llm_{base}", label or tail, cls, comp, [], None, "not emitted: no converted snap uses it")
     return Account(f"sl_acct_{base}", label or tail, cls, None, [], None, "no registry resource identified: write a small shim or keep the dependent snap a loud stub")
+
+
+def anonymous_http() -> Account:
+    """An HTTP resource with no auth, for HTTP snaps that have no HTTP account (a public API). Using the registry resource keeps one call path for every HTTP snap."""
+    return Account("sl_http_anonymous", "(no account)", "-", "HTTPResourceComponent", [], _doc("HTTPResourceComponent", {"resource_key": "sl_http_anonymous"}),
+                   "HTTP snaps without an account: no auth, the snap's uri is used as given")
 
 
 def _doc(typ: str, attrs: dict) -> str:
@@ -147,6 +168,11 @@ class Ctx:
     consumed: set = field(default_factory=set)
     account: Account | None = None
     linked: bool = False              # True when the output views come from real links
+    pip: set = field(default_factory=set)        # pip requirements the generated code for this snap needs beyond dagster and the registry package
+    export_names: set = field(default_factory=set)   # pipeline names and file stems in this export (Pipeline Execute: is the child here?)
+    bridge: dict | None = None        # Pipeline Execute: the SnapLogicProjectComponent task this snap is bridged to
+    pipe_slug: str = ""
+    stub: bool = False                # the handler's op fails unconditionally (a precondition is missing): reported as stub, not native-with-todo
 
     def w(self, line: str = ""):
         self.lines.append(line)
@@ -404,27 +430,52 @@ def _csvfmt(c: Ctx):
     _all_views(c, "OUT")
 
 
-def _file_resource(c: Ctx) -> tuple[str, str]:
-    s3 = http = "None"
-    if c.account and c.account.component == "HTTPResourceComponent":
+def _file_resource(c: Ctx) -> tuple[str, str, str]:
+    """(s3, http, sftp) resource expressions for the File Reader/Writer, from the snap's account; "None" where the account is not of that kind."""
+    s3 = http = sftp = "None"
+    comp = c.account.component if c.account else None
+    if comp in ("HTTPResourceComponent", "S3ResourceComponent", "SFTPResourceComponent"):
         c.res.add(c.account.key)
-        http = f"context.resources.{c.account.key}"
-    return s3, http
+        ref = f"context.resources.{c.account.key}"
+        if comp == "HTTPResourceComponent":
+            http = ref
+        elif comp == "S3ResourceComponent":
+            s3 = ref
+        else:
+            sftp = ref
+            c.pip.add("paramiko")
+    elif c.account is not None:
+        c.todo(f"the snap's account {c.account.label!r} ({c.account.ref_class}) is not an HTTP, S3 or SFTP account: the file is read or written without it")
+    return s3, http, sftp
+
+
+def _file_scheme_deps(c: Ctx, key: str, s3: str, http: str) -> None:
+    """pip requirements for the schemes this path can reach: a literal path says which; an expression could be any."""
+    st = c.snap.settings.get(key)
+    lit = st.value if st is not None and not st.expression and isinstance(st.value, str) else None
+    if s3 == "None" and (lit is None or lit.startswith("s3://")):
+        c.pip.add("boto3")                        # read_url/write_url fall back to boto3's default credentials for s3:// without an S3 account
+    if http == "None" and (lit is None or lit.startswith(("http://", "https://"))):
+        c.pip.add("requests")
+    if lit is not None and lit.startswith("sftp://") and "paramiko" not in c.pip:
+        c.todo("sftp:// path but the snap has no SFTP account: the op fails with SNAPLOGIC-CAVEAT until an SFTPResourceComponent is wired to it")
 
 
 @handler("binary-simpleread")
 def _fread(c: Ctx):
     py = c.req("filePath")
-    _, http = _file_resource(c)
+    s3, http, sftp = _file_resource(c)
+    _file_scheme_deps(c, "filePath", s3, http)
+    call = f"sl.read_url({py}, {s3}, {http}, sftp={sftp})"
     if c.need_input():
         c.w(f"X = sl.docs({c.inp()})")
         c.w("ns = False")
         c.w("OUT = []")
         c.w("for doc in X:")
-        c.w(f"    OUT.append(sl.read_url({py}, None, {http}))")
+        c.w(f"    OUT.append({call})")
     else:
         c.w("doc, ns = {}, False")
-        c.w(f"OUT = [sl.read_url({py}, None, {http})]")
+        c.w(f"OUT = [{call}]")
     c.consumed.add("retries")
     lit = c.val("filePath", "")
     fp = c.snap.settings.get("filePath")
@@ -439,11 +490,15 @@ def _fwrite(c: Ctx):
     if c.val("fileAction", "OVERWRITE") != "OVERWRITE":
         c.todo(f"File Writer fileAction {c.val('fileAction')!r} is not converted (only OVERWRITE)")
         c.w("sl.caveat('File Writer fileAction is not OVERWRITE')")
+    s3, http, sftp = _file_resource(c)
+    if http != "None":
+        c.todo("File Writer with an HTTP account: writing over HTTP is not converted (the op fails for http(s):// paths)")
+    _file_scheme_deps(c, "filename", s3, "x")
     c.consumed.update({"createDir", "writeHeader"})
     c.w("doc, ns = {}, False")
     c.w(f"blobs = sl.blobs({c.inp()})")
     c.w("for blob in blobs:")
-    c.w(f"    sl.write_url(blob, {py}, {bool(c.val('createDir', False))})")
+    c.w(f"    sl.write_url(blob, {py}, {bool(c.val('createDir', False))}, {s3}, sftp={sftp})")
     lit = c.snap.settings.get("filename")
     if lit is not None and not lit.expression and isinstance(lit.value, str) and "://" not in lit.value:
         c.todo(f"File Writer path {lit.value!r} has no scheme: mapped to a directory named by SNAPLOGIC_FILE_ROOT (a migration decision)")
@@ -457,18 +512,15 @@ _ENTITY_PATH = re.compile(r"^\$entity((?:\.[A-Za-z_]\w*)+)$")
 
 
 def _page_fields(pag: dict) -> tuple[str | None, str | None] | None:
-    """(next_url_field, has_next_field) for paginate(), from `$entity.a.b` expressions (the response body's dotted path), or None when an expression is anything else."""
+    """(next_url_field, has_next_field) for paginate(), when BOTH are `$entity.a.b` expressions (the response body's dotted path), else None."""
     out = []
     for k in ("nextUrl", "hasNext"):
         v = (pag.get(k) or {}).get("value")
-        if not v:
-            out.append(None)
-            continue
-        m = _ENTITY_PATH.match(str(v).strip())
+        m = _ENTITY_PATH.match(str(v).strip()) if v else None
         if not m:
             return None
         out.append(m.group(1)[1:])
-    return (out[0], out[1]) if any(out) else None
+    return out[0], out[1]
 
 
 def _kv(rows: Any, k: str, v: str, c: Ctx) -> str:
@@ -481,6 +533,40 @@ def _kv(rows: Any, k: str, v: str, c: Ctx) -> str:
     return "{" + ", ".join(items) + "}"
 
 
+def _http_resource(c: Ctx) -> str:
+    """The registry HTTP resource for an HTTP snap: the snap's HTTP account, or an unauthenticated one when it has none."""
+    if not (c.account and c.account.component == "HTTPResourceComponent"):
+        if c.account is not None:
+            c.todo(f"the snap's account {c.account.label!r} ({c.account.ref_class}) is not mapped to an HTTP resource: the request is sent without its auth")
+        c.account = anonymous_http()
+    c.res.add(c.account.key)
+    return f"context.resources.{c.account.key}"
+
+
+def _expr_lambda(c: Ctx, raw: Any) -> str:
+    """`lambda doc: <python>` for a pagination expression evaluated on each response document ($entity, $statusCode, $original)."""
+    return "lambda doc: " + c.py(Setting(raw, True), "None")
+
+
+def _paged(c: Ctx, res: str, method: str, uri: str, headers: str, params: str, has_next: Any, next_url: Any, max_pages: Any, reuse_params: bool,
+           wrap: str, entity: str | None, fail_non2xx: bool, timeout: Any) -> None:
+    """Emit the pagination loop: `$entity.<path>` pairs go to the registry paginate(); any other translatable expressions run per page through request()."""
+    fields = _page_fields({"nextUrl": {"value": next_url}, "hasNext": {"value": has_next}})
+    if fields and entity is None and fail_non2xx and not reuse_params and wrap == "http":
+        nxt, has = fields
+        c.w(f"    pages = {res}.paginate({method}, {uri}, next_url_field={nxt!r}, has_next_field={has!r}, headers={headers} or None, params={params} or None"
+            + (f", max_pages={int(max_pages)}" if max_pages else "") + ")")
+        c.w("    OUT.extend({'entity': page, 'original': doc, 'statusCode': 200} for page in pages)")
+        c.todo("pagination runs through the registry paginate(): one output document per page (a page whose body is a JSON list is flattened into one document per "
+               "element), any non-2xx raises" + ("" if max_pages else ", at most 100 pages") + "; SnapLogic's per-page status codes were not compared")
+        return
+    c.w(f"    OUT.extend(sl.http_pages({res}, {method}, {uri}, {headers}, {params}, doc, has_next={_expr_lambda(c, has_next)}, next_url={_expr_lambda(c, next_url)}, "
+        f"max_pages={int(max_pages) if max_pages else None}, reuse_params={reuse_params}, wrap={wrap!r}, entity={entity or 'sl.NO_BODY'}, "
+        f"fail_non2xx={fail_non2xx}, timeout={timeout!r}))")
+    c.todo("pagination: Has next and Next URL are evaluated on each response document ({entity, original, statusCode}) and pages are fetched through the registry "
+           "resource's request() until Has next is false or null (documented); without a page limit the op stops with SNAPLOGIC-CAVEAT after 1000 pages instead of looping on")
+
+
 @handler("apisuite-httpclient")
 def _http(c: Ctx):
     method = c.py(c.s("httpMethod"), "'GET'")
@@ -488,40 +574,354 @@ def _http(c: Ctx):
     ent = c.val("httpEntity", {}) or {}
     etype = (ent.get("entityType") or {}).get("value") if isinstance(ent, dict) else None
     pag = c.val("pagination", {}) or {}
+    cp = c.val("clientProperties", {}) or {}
+    conn = ((cp.get("connection") or {}).get("value") or {}) if isinstance(cp, dict) else {}
+    outp = ((cp.get("outputProps") or {}).get("value") or {}) if isinstance(cp, dict) else {}
+    timeout = (conn.get("readTimeout") or {}).get("value") or 900
+    # "Write unsuccessful response to Error View" (documented default: deselected). Error views are not converted, so selected = a non-2xx fails the op
+    to_error_view = bool((outp.get("errorRespToErrorview") or {}).get("value", False))
     c.consumed.update({"clientProperties", "enableDebug", "formEncodeSpace"})
     c.w("ns = False")
-    if etype not in (None, "none"):
-        c.todo(f"HTTP Client request entity type {etype!r} is not converted (only requests without a body)")
-        c.w("sl.caveat('HTTP Client request body is not converted')")
-    paged = isinstance(pag, dict) and any((pag.get(k) or {}).get("value") for k in ("nextUrl", "hasNext"))
-    fields = _page_fields(pag) if paged else None
-    has_res = bool(c.account and c.account.component == "HTTPResourceComponent")
-    if paged and not (fields and has_res):
-        c.todo("HTTP Client pagination is not converted" + ("" if has_res else " (no HTTP account on the snap: the registry paginate() belongs to the HTTP resource)")
-               + ("" if fields else " (only `$entity.<dotted path>` expressions for nextUrl and hasNext are translated)"))
-        c.w("sl.caveat('HTTP Client pagination is not converted')")
-    if has_res:
-        c.res.add(c.account.key)
-        c.w(f"session = context.resources.{c.account.key}.get_session()")
+    entity = None
+    if etype in (None, "none"):
+        pass
+    elif str(etype).lower() == "raw":
+        raw = ent.get("rawEntity") or {}
+        entity = c.py(Setting(raw.get("value"), bool(raw.get("expression"))), "None")
+        c.todo("HTTP Client raw entity: an object or array is sent as JSON (documented: 'the document is converted into JSON'), a string as is; the Content-Type for a "
+               "string body comes only from the snap's headers. The exported option string 'raw' was matched case-insensitively (no corpus sample)")
     else:
-        c.w("import requests")
-        c.w("session = requests.Session()")
+        c.todo(f"HTTP Client request entity type {etype!r} is not converted (only none and raw)")
+        c.w(f"sl.caveat({('HTTP Client request entity type ' + str(etype) + ' is not converted')!r})")
+    res = _http_resource(c)
+    headers = _kv(c.val("header", []), "headerNameProp", "headerValProp", c)
+    params = _kv(c.val("queryParam", []), "paramKeyProp", "paramValProp", c)
+    has_next = (pag.get("hasNext") or {}).get("value") if isinstance(pag, dict) else None
+    next_url = (pag.get("nextUrl") or {}).get("value") if isinstance(pag, dict) else None
     c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
     c.w("OUT = []")
     c.w("for doc in X:")
-    if paged and fields and has_res:
-        nxt, has = fields
-        c.w(f"    pages = context.resources.{c.account.key}.paginate({method}, {uri}, next_url_field={nxt!r}, has_next_field={has!r}, "
-            f"headers={_kv(c.val('header', []), 'headerNameProp', 'headerValProp', c)} or None, params={_kv(c.val('queryParam', []), 'paramKeyProp', 'paramValProp', c)} or None)")
-        c.w("    OUT.extend({'entity': page, 'original': doc, 'statusCode': 200} for page in pages)")
-        c.todo("HTTP Client pagination follows the response's next URL through the registry resource's paginate(): one output document per page (a page whose body is a JSON list is "
-               "flattened into one document per element), at most 100 pages, any non-2xx raises; SnapLogic's own stop rules and per-page status codes were not compared")
+    if has_next:
+        if not next_url:
+            c.todo("HTTP Client Has next is set but Next URL is empty: not converted")
+            c.w("    sl.caveat('HTTP Client pagination without a Next URL is not converted')")
+        overrides = [r for k in ("overrideHeaders", "overrideParams") for r in ((pag.get(k) or {}).get("value") or [])
+                     if any((v or {}).get("value") for v in r.values())]
+        if overrides or (pag.get("overrideURI") or {}).get("value") or (pag.get("paginationInterval") or {}).get("value"):
+            c.todo("HTTP Client pagination override headers/params/URI or a pagination interval is not converted")
+            c.w("    sl.caveat('HTTP Client pagination overrides are not converted')")
+        _paged(c, res, method, uri, headers, params, has_next, next_url, (pag.get("maxPage") or {}).get("value"),
+               bool((pag.get("reuseParamsForPagination") or {}).get("value", False)), "http", entity, to_error_view, timeout)
     else:
-        c.w(f"    OUT.append(sl.request(session, {method}, {uri}, {_kv(c.val('header', []), 'headerNameProp', 'headerValProp', c)}, "
-            f"{_kv(c.val('queryParam', []), 'paramKeyProp', 'paramValProp', c)}, doc))")
+        if next_url:
+            c.notes.append("Next URL without Has next: SnapLogic stops after the first page (documented: no Has next value stops pagination), so one request is made")
+        c.w(f"    OUT.append(sl.http_call({res}, {method}, {uri}, {headers}, {params}, {entity or 'sl.NO_BODY'}, doc, fail_non2xx={to_error_view}, timeout={timeout!r}))")
     c.todo("HTTP Client output document is {entity, original, statusCode}, inferred from how the corpus's expressions use $entity and $original; other fields were not verified")
-    c.notes.append("non-2xx responses fail the op (SnapLogic can route them to an error view; not converted)")
+    c.notes.append("request through the registry HTTP resource's request(raise_on_failure=False): " + (
+        "a non-2xx fails the op ('Write unsuccessful response to Error View' is selected; error views are not converted)" if to_error_view
+        else "a non-2xx response becomes an output document with its statusCode (the snap does not send it to the error view)") + "; the entity is parsed JSON when the "
+        "response's content type is JSON, else text; SnapLogic's own retry settings are not applied")
     _all_views(c, "OUT")
+
+
+@handler("rest-get")
+def _rest_get(c: Ctx):
+    """REST Get (the older REST Snap Pack). Setting keys confirmed from public exports: serviceUrl, header[headerKey, headerValue], hasNext, nextUrl, timeout,
+    processArray, rawData, responseEntityType, followRedirects."""
+    uri = c.req("serviceUrl")
+    timeout = c.val("timeout", 900) or 900
+    c.consumed.update({"connTimeout", "followRedirects", "showAllHeaders", "trustAllCerts", "paginationInterval"})
+    c.w("ns = False")
+    if c.val("processArray", False) or c.val("rawData", False):
+        c.todo("REST Get processArray / rawData is not converted")
+        c.w("sl.caveat('REST Get processArray or rawData is not converted')")
+    rtype = str(c.val("responseEntityType", "DEFAULT") or "DEFAULT").upper()
+    if rtype not in ("DEFAULT", "JSON", "TEXT"):
+        c.todo(f"REST Get responseEntityType {rtype!r} is not converted")
+        c.w(f"sl.caveat({('REST Get responseEntityType ' + rtype + ' is not converted')!r})")
+    qp = c.val("queryParams", []) or []
+    if any(any((v or {}).get("value") for v in r.values()) for r in qp if isinstance(r, dict)):
+        c.todo("REST Get queryParams rows are not converted: their row keys are not confirmed from an export (put the query string in the URL or confirm the keys)")
+        c.w("sl.caveat('REST Get query parameters are not converted (row keys unconfirmed)')")
+    res = _http_resource(c)
+    headers = _kv(c.val("header", []), "headerKey", "headerValue", c)
+    hn, nu = c.s("hasNext"), c.s("nextUrl")
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    if hn is not None and hn.value:
+        if not (nu is not None and nu.value):
+            c.todo("REST Get hasNext is set but nextUrl is empty: not converted")
+            c.w("    sl.caveat('REST Get pagination without a nextUrl is not converted')")
+        _paged(c, res, "'GET'", uri, headers, "{}", hn.value, nu.value if nu is not None else None, None, False,
+               "rest", None, True, timeout)
+    else:
+        c.w(f"    OUT.append(sl.http_call({res}, 'GET', {uri}, {headers}, {{}}, sl.NO_BODY, doc, fail_non2xx=True, timeout={timeout!r}, wrap='rest', text={rtype == 'TEXT'}))")
+    c.todo("REST Get output document is assumed to be {entity, statusLine: {statusCode}, headers, original} (not compared with SnapLogic); a non-2xx fails the op "
+           "(SnapLogic sends it to the error view, which is not converted)")
+    _all_views(c, "OUT")
+
+
+# ---- Salesforce (SalesforceResourceComponent) --------------------------------------------------------------------------------------------
+# Setting keys confirmed from a public export (cward-snaplogic/git-workflow-demo First_Pipeline.slp) and SnapLogic's Salesforce Read/SOQL/Create docs.
+_SF_KNOWN = {"objectType", "salesforceApi", "batchSize", "passThrough", "ignoreEmptyResult", "processDateTime", "serviceVersion", "contentType", "numberOfRetries",
+             "pollingInterval", "pollingTimeout", "bulkAPISerialMode", "standardizeErrorOutput"}
+
+
+def _sf_resource(c: Ctx) -> str | None:
+    if not (c.account and c.account.component == "SalesforceResourceComponent"):
+        c.stub = True
+        c.todo("no Salesforce account on the snap: no SalesforceResourceComponent to call")
+        c.w("sl.caveat('Salesforce snap has no Salesforce account')")
+        c.produce({v: "[]" for v in c.outs})
+        return None
+    c.res.add(c.account.key)
+    return f"context.resources.{c.account.key}"
+
+
+def _unconfirmed(c: Ctx, what: str, keep: set) -> None:
+    """Any other setting with a value: its .slp key is not confirmed, so the op refuses to run rather than ignore it."""
+    extra = sorted(k for k, v in c.snap.settings.items() if k not in keep and k not in IGNORED and not _blank(v.value) and not k.startswith("execution"))
+    c.consumed.update(extra)
+    if extra:
+        c.stub = True
+        c.todo(f"{what} settings {', '.join(extra)} are not converted: their .slp keys are not confirmed from SnapLogic's docs or a public export")
+        c.w(f"sl.caveat({(what + ' settings not converted (unconfirmed keys): ' + ', '.join(extra))!r})")
+
+
+def _sf_common(c: Ctx, what: str) -> tuple[bool, bool]:
+    c.consumed.update(_SF_KNOWN)
+    api = c.val("salesforceApi", "REST API")
+    if api and api != "REST API":
+        c.todo(f"{what}: Salesforce API {api!r} is converted to the REST API through the registry resource (it has no Bulk API query or insert)")
+    if c.val("processDateTime", False):
+        c.todo(f"{what}: Process date/time is selected; date/time fields stay strings here")
+        c.w(f"sl.caveat('{what}: Process date/time is not converted')")
+    return bool(c.val("passThrough", True)), bool(c.val("ignoreEmptyResult", True))
+
+
+def _sf_query_loop(c: Ctx, res: str, query_py: str, pass_through: bool, ignore_empty: bool) -> None:
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w(f"    recs = list({res}.soql({query_py}))")
+    c.w(f"    OUT.extend(sl.with_original(recs, doc, pass_through={pass_through and c.need_input()}, ignore_empty={ignore_empty}))")
+    c.todo("Salesforce records keep the REST API's `attributes` key and Salesforce's field names; SnapLogic's output document shape was not compared")
+    _all_views(c, "OUT")
+
+
+@handler("salesforce-read")
+def _sf_read(c: Ctx):
+    res = _sf_resource(c)
+    if res is None:
+        return
+    obj = c.req("objectType")
+    pass_through, ignore_empty = _sf_common(c, "Salesforce Read")
+    c.w("ns = False")
+    _unconfirmed(c, "Salesforce Read", _SF_KNOWN)
+    c.notes.append("Salesforce Read with no output fields: SELECT every field from describe_sobject() (documented: an empty Output Fields selects all fields)")
+    _sf_query_loop(c, res, f"sl.soql_all_fields({res}, {obj})", pass_through, ignore_empty)
+
+
+_SOQL = re.compile(r"\bselect\b.+\bfrom\b", re.I | re.S)
+
+
+@handler("salesforce-query")
+def _sf_query(c: Ctx):
+    res = _sf_resource(c)
+    if res is None:
+        return
+    pass_through, ignore_empty = _sf_common(c, "Salesforce SOQL")
+    c.w("ns = False")
+    cands = [k for k, v in c.snap.settings.items() if k not in _SF_KNOWN and isinstance(v.value, str) and _SOQL.search(v.value)]
+    if len(cands) != 1:
+        c.stub = True
+        c.todo("Salesforce SOQL: the query setting was not found (its .slp key is not confirmed; looked for exactly one setting holding SELECT ... FROM)")
+        c.w("sl.caveat('Salesforce SOQL query setting not found (key unconfirmed)')")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    query = c.py(c.s(cands[0]))
+    c.todo(f"Salesforce SOQL: setting {cands[0]!r} was taken as the SOQL Query because it is the only one holding SELECT ... FROM (the key is not confirmed from an export)")
+    _unconfirmed(c, "Salesforce SOQL", _SF_KNOWN | {cands[0]})
+    _sf_query_loop(c, res, query, pass_through, ignore_empty)
+
+
+@handler("salesforce-create")
+def _sf_create(c: Ctx):
+    res = _sf_resource(c)
+    if res is None:
+        return
+    obj = c.req("objectType")
+    pass_through, _ = _sf_common(c, "Salesforce Create")
+    api = c.val("salesforceApi", "Bulk API")
+    c.w("ns = False")
+    _unconfirmed(c, "Salesforce Create", _SF_KNOWN)
+    c.w(f"X = sl.docs({c.inp()})")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w(f"    r = {res}.create_record({obj}, doc)")
+    c.w(f"    OUT.append({{**r, 'original': doc}} if {pass_through} else r)")
+    c.notes.append("one REST create per document through create_record(); a failed create fails the op (SnapLogic sends it to the error view, which is not converted)")
+    if c.linked:
+        if api != "REST API":
+            c.todo("Salesforce Create output with the Bulk API is a job/batch document; here it is the REST result per record ({id, success, errors}): not the same shape")
+            c.w("sl.caveat('Salesforce Create (Bulk API) output view is not converted')")
+        else:
+            c.todo("Salesforce Create output is the REST result {id, success, errors} (+ original); SnapLogic's documented 'ID of the created record and the input data' was not compared field by field")
+    _all_views(c, "OUT")
+
+
+# ---- SQL select / delete / execute (RedshiftResourceComponent, MssqlResourceComponent) ---------------------------------------------------
+# Keys confirmed from public exports (JohnSamuels/CICD_Demo): schemaName, tableName, whereClause, orderBy, outputFields, limitRows, limitOffset, passThrough,
+# ignoreEmptyResult, matchDataTypes (Select); sqlStatement, passThrough, autoCommit (Redshift Execute).
+_SQL_KNOWN = {"schemaName", "tableName", "whereClause", "orderBy", "outputFields", "limitRows", "limitOffset", "passThrough", "ignoreEmptyResult", "matchDataTypes",
+              "autoCommit", "stagingMode", "fetchOutputFieldsInSchema", "advancedSnapProperties", "queryHints", "rowversion", "unique_identifier_column_option",
+              "sqlStatement"}
+
+
+def _db(c: Ctx, comp: str) -> str | None:
+    if not (c.account and c.account.component == comp):
+        c.stub = True
+        c.todo(f"no {comp.replace('ResourceComponent', '')} account on the snap: no connection to query with")
+        c.w("sl.caveat('database snap has no account')")
+        c.produce({v: "[]" for v in c.outs})
+        return None
+    c.res.add(c.account.key)
+    return f"context.resources.{c.account.key}"
+
+
+def _select(c: Ctx, comp: str, redshift: bool):
+    res = _db(c, comp)
+    if res is None:
+        return
+    c.consumed.update(_SQL_KNOWN)
+    c.w("ns = False")
+    for k in ("outputFields", "orderBy"):
+        if c.val(k, []):
+            c.todo(f"Select {k} is not converted (its row keys are not confirmed from an export)")
+            c.w(f"sl.caveat('Select {k} is not converted')")
+    if c.val("matchDataTypes", False):
+        c.todo("Select matchDataTypes is not converted")
+    _unconfirmed(c, "Select", _SQL_KNOWN)
+    limit, offset = c.py(c.s("limitRows")), c.py(c.s("limitOffset"))
+    if not redshift and (limit != "None" or offset != "None"):
+        c.todo("SQL Server Select limit/offset is not converted (OFFSET/FETCH needs an ORDER BY)")
+        c.w("sl.caveat('SQL Server Select limit/offset is not converted')")
+        limit = offset = "None"
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w(f"    q = sl.select_sql({c.py(c.s('schemaName'))}, {c.req('tableName')}, {c.py(c.s('whereClause'))}, {limit}, {offset})")
+    if redshift:
+        c.w(f"    rows = sl.rs_rows({res}, q)")
+        c.pip.update({"dagster-aws", "psycopg2-binary"})
+    else:
+        c.w(f"    rows = sl.sa_rows({res}.get_engine(), q)")
+        c.pip.update({"sqlalchemy>=2", "pymssql"})
+    c.w(f"    OUT.extend(sl.with_original(rows, doc, pass_through={bool(c.val('passThrough', True)) and c.need_input()}, ignore_empty={bool(c.val('ignoreEmptyResult', False))}))")
+    c.todo("Select: the WHERE clause is SQL text inlined as SnapLogic does (no bind parameters); rows are keyed by the driver's column names and values keep the driver's "
+           "types (Decimal, datetime); pass-through (input under 'original') and the empty-result document follow the documented settings, not a comparison")
+    _all_views(c, "OUT")
+
+
+@handler("redshift-select")
+def _rs_select(c: Ctx):
+    _select(c, "RedshiftResourceComponent", True)
+
+
+@handler("sqlserver-select")
+def _ms_select(c: Ctx):
+    _select(c, "MssqlResourceComponent", False)
+
+
+@handler("redshift-delete")
+def _rs_delete(c: Ctx):
+    res = _db(c, "RedshiftResourceComponent")
+    if res is None:
+        return
+    c.consumed.update(_SQL_KNOWN)
+    c.w("ns = False")
+    # the delete condition's .slp key is not confirmed: any unrecognized setting with a value stops the op BEFORE anything is deleted
+    _unconfirmed(c, "Redshift Delete", _SQL_KNOWN)
+    where = c.py(c.s("whereClause"))
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("for doc in X:")
+    c.w(f"    {res}.execute_query(sl.delete_sql({c.py(c.s('schemaName'))}, {c.req('tableName')}, {where}))")
+    c.pip.update({"dagster-aws", "psycopg2-binary"})
+    c.todo("Redshift Delete: the delete-condition setting's key is not confirmed from an export ('whereClause' is read, as on Select); with no condition every row is "
+           "deleted (documented). Any other setting with a value makes the op fail before deleting")
+    if c.linked:
+        c.todo("Redshift Delete output view is not converted")
+        c.w("sl.caveat('Redshift Delete output view is not converted')")
+    c.produce({v: "[]" for v in c.outs})
+
+
+@handler("redshift-execute")
+def _rs_execute(c: Ctx):
+    res = _db(c, "RedshiftResourceComponent")
+    if res is None:
+        return
+    c.consumed.update(_SQL_KNOWN)
+    c.w("ns = False")
+    _unconfirmed(c, "Redshift Execute", _SQL_KNOWN)
+    st = c.snap.settings.get("sqlStatement")
+    sql = c.req("sqlStatement")
+    is_query = st is not None and not st.expression and isinstance(st.value, str) and re.match(r"\s*(select|with)\b", st.value, re.I)
+    c.pip.update({"dagster-aws", "psycopg2-binary"})
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    if is_query:
+        c.w(f"    OUT.extend(sl.with_original(sl.rs_rows({res}, {sql}), doc, pass_through={bool(c.val('passThrough', True)) and c.need_input()}, "
+            f"ignore_empty={bool(c.val('ignoreEmptyResult', False))}))")
+        c.todo("Redshift Execute of a query: one document per row keyed by column name; SnapLogic's output shape for Execute was not compared")
+    else:
+        c.w(f"    {res}.execute_query({sql})")
+        if c.linked:
+            c.todo("Redshift Execute output document for a non-query statement is not converted")
+            c.w("    sl.caveat('Redshift Execute output for a non-query statement is not converted')")
+    if c.val("autoCommit", "Use account setting") not in ("Use account setting", "False", False):
+        c.notes.append("autoCommit setting ignored: execute_query commits each statement (dagster-aws's cursor)")
+    _all_views(c, "OUT")
+
+
+# ---- Pipeline Execute -> SnapLogicProjectComponent task (child not in the export) ------------------------------------------------------
+@handler("flow-pipeexec")
+def _pipeexec(c: Ctx):
+    st = c.s("pipeline")
+    c.consumed.update({"params", "execLabel", "loopDocument", "poolSize", "reuse", "snaplex", "snaplexGovernor", "batchSize", "timeout", "retryLimit", "retryInterval"})
+    if st is None or st.expression or not isinstance(st.value, str) or not st.value.strip():
+        c.stub = True
+        c.todo("Pipeline Execute: the child pipeline is chosen by an expression at run time (or not set): not converted")
+        c.w("sl.caveat('Pipeline Execute with a run-time child pipeline is not converted')")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    child = st.value.strip().rstrip("/").rsplit("/", 1)[-1]
+    if child in c.export_names or slug(child, 48) in c.export_names:
+        c.stub = True
+        c.todo(f"Pipeline Execute: child {child!r} is in this export; calling its graph from this one is not converted yet")
+        c.w(f"sl.caveat({('Pipeline Execute of ' + child + ' (in this export) is not converted')!r})")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    env = "SL_TASK_" + slug(child, 40).upper() + "_INVOKE_URL"
+    c.bridge = {"name": child, "asset_name": slug(child, 48) + "_task", "env": env, "dep": c.pipe_slug, "project_path": st.value if "/" in st.value else None}
+    params = [r for r in (c.val("params", []) or []) if isinstance(r, dict) and ((r.get("paramName") or {}).get("value"))]
+    why = []
+    if params:
+        why.append("pipeline parameters (" + ", ".join(str(r["paramName"]["value"]) for r in params) + ") are not passed")
+    if c.linked:
+        why.append("the child's output documents do not come back into this graph")
+    if c.need_input():
+        why.append("the child runs once, not once per input document")
+    c.todo(f"Pipeline Execute: child {child!r} is not in the export; it is bridged to the SnapLogic task asset snaplogic/{c.bridge['asset_name']} "
+           f"(SnapLogicProjectComponent, defs/snaplogic_tasks), which SnapLogic still runs, after this pipeline's asset; set {env} to the task's invoke URL (not in the export)"
+           + ("; " + "; ".join(why) if why else ""))
+    if why:
+        c.stub = True
+        c.w(f"sl.caveat({('Pipeline Execute ' + child + ': bridged to SnapLogic task asset snaplogic/' + c.bridge['asset_name'] + ', but ' + '; '.join(why))!r})")
+    else:
+        c.w(f"context.log.info({('child pipeline ' + child + ' runs as SnapLogic task asset snaplogic/' + c.bridge['asset_name'] + ' after this asset')!r})")
+    c.produce({v: "[]" for v in c.outs})
 
 
 def _insert(c: Ctx, redshift: bool):
@@ -542,9 +942,11 @@ def _insert(c: Ctx, redshift: bool):
     if redshift:
         c.w("q = sl.insert_params(schema, table, rows)")
         c.w(f"if q: context.resources.{c.account.key}.execute_query(q[0], q[1])")
+        c.pip.update({"dagster-aws", "psycopg2-binary"})
         c.notes.append("Redshift insert: one parameterized INSERT through the resource's execute_query (psycopg2 binds the values); the table must exist")
     else:
         c.w(f"sl.insert_rows(context.resources.{c.account.key}.get_engine(), schema, table, rows)")
+        c.pip.update({"sqlalchemy>=2", "pymssql"})
     if c.val("createTable", False):
         c.todo("createTable is set in SnapLogic; here the table must already exist (creating it would guess column types)")
     if c.linked:
@@ -573,15 +975,19 @@ class SnapOutcome:
     notes: list[str]
     todos: list[str]
     component: str | None = None
+    pip: set = field(default_factory=set)
+    bridge: dict | None = None
 
 
 def _blank(v: Any) -> bool:
     return v in (None, "", [], {}, False, 0)
 
 
-def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[str, list[str]], params_key: str, account: Account | None, linked: bool = False, prefix: str = "") -> tuple[str, SnapOutcome, set]:
+def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[str, list[str]], params_key: str, account: Account | None, linked: bool = False,
+             prefix: str = "", export_names: set | None = None) -> tuple[str, SnapOutcome, set, Account | None]:
+    """The op's source, its outcome, the resource keys it needs, and the account it ended up using (an HTTP snap without one gets the anonymous HTTP resource)."""
     key = short(snap.class_id)
-    c = Ctx(pipe, snap, outs, ins, account=account, linked=linked)
+    c = Ctx(pipe, snap, outs, ins, account=account, linked=linked, export_names=export_names or set(), pipe_slug=prefix[:-2] if prefix.endswith("__") else prefix)
     label = re.sub(r"[\"\\\n\r]", "'", snap.label or key)
     h = HANDLERS.get(key)
     if h is None:
@@ -592,11 +998,11 @@ def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[st
         c.todos.append(why)
     else:
         h(c)
-        status = TODO if c.todos else NATIVE
+        status = STUB if c.stub else TODO if c.todos else NATIVE
         err = snap.error_behavior
         if err and err != "fail":
             c.todos.append(f"error behavior {err!r}: SnapLogic would not fail the run here; this op fails on error")
-            status = TODO
+            status = STUB if c.stub else TODO
         # settings read by no part of the converter and holding a non-default value
         extra = sorted(k for k, v in snap.settings.items() if k not in c.consumed and k not in IGNORED and not _blank(v.value))
         if extra:
@@ -617,8 +1023,8 @@ def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[st
         body.insert(0, "    # TODO(SNAPLOGIC): " + t.replace("\n", " "))
     code = "\n".join(head + body + tail) + "\n"
     # a handler's own `import` lines may appear after use; hoist them
-    outcome = SnapOutcome(snap.instance_id, label, snap.class_id, status, c.notes, c.todos, account.component if account and c.res else None)
-    return code, outcome, c.res
+    outcome = SnapOutcome(snap.instance_id, label, snap.class_id, status, c.notes, c.todos, c.account.component if c.account and c.res else None, c.pip, c.bridge)
+    return code, outcome, c.res, c.account
 
 
 def _topo(snaps: list[Snap], links) -> list[Snap] | None:
@@ -654,6 +1060,8 @@ class PipelineResult:
     accounts: list[Account]
     warnings: list[str]
     cyclic: bool = False
+    pip: set = field(default_factory=set)
+    tasks: list[dict] = field(default_factory=list)
 
     def counts(self) -> dict[str, int]:
         c = {NATIVE: 0, TODO: 0, STUB: 0, UNSUPPORTED: 0}
@@ -666,7 +1074,7 @@ class PipelineResult:
         return {"snaps": len(self.outcomes), **c, "native_pct": round(100 * c[NATIVE] / n, 1), "converted_pct": round(100 * (c[NATIVE] + c[TODO]) / n, 1)}
 
 
-def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Account]) -> tuple[str, PipelineResult]:
+def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Account], export_names: set | None = None) -> tuple[str, PipelineResult]:
     """The pipeline's Python module source and its result record."""
     params_key = f"sl_params_{slug_}"
     order = _topo(pipe.snaps, pipe.links)
@@ -707,12 +1115,14 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
             acct = acct_registry.setdefault(a.key, a)
             acct.used_by.add(pipe.name or slug_)
         if cyclic:
-            code, outcome, res = _cyclic_stub(s, n, params_key, outs, slug_), SnapOutcome(s.instance_id, s.label or short(s.class_id), s.class_id, UNSUPPORTED, [],
-                                                                                    ["pipeline graph has a cycle (goto links): not converted"]), set()
+            code, outcome, res, used = _cyclic_stub(s, n, params_key, outs, slug_), SnapOutcome(s.instance_id, s.label or short(s.class_id), s.class_id, UNSUPPORTED, [],
+                                                                                    ["pipeline graph has a cycle (goto links): not converted"]), set(), None
         else:
-            code, outcome, res = build_op(pipe, s, n, outs, ins, params_key, acct, linked, slug_ + '__')
-        if acct is not None and res and acct.yaml_doc:
-            used_accounts[acct.key] = acct
+            code, outcome, res, used = build_op(pipe, s, n, outs, ins, params_key, acct, linked, slug_ + '__', export_names)
+        if used is not None and res and used.yaml_doc:
+            used = acct_registry.setdefault(used.key, used)
+            used.used_by.add(pipe.name or slug_)
+            used_accounts[used.key] = used
         codes.append(code)
         outcomes.append(outcome)
         opname = f"s{n:02d}_{slug(s.label or short(s.class_id), 24)}"
@@ -748,7 +1158,8 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
             f"    return dg.Definitions(assets=[{slug_}_asset], resources={{{params_key!r}: sl.ParamsResource(values_json=PARAM_DEFAULTS)}})\n")
     res = PipelineResult(pipe.name or slug_, pipe.source_path, slug_, f"defs/{slug_}.py", outcomes,
                          [{"key": p.key, "default": p.default, "type": p.data_type, "required": p.required} for p in pipe.parameters],
-                         list(used_accounts.values()), list(pipe.warnings), cyclic)
+                         list(used_accounts.values()), list(pipe.warnings), cyclic,
+                         {d for o in outcomes for d in o.pip}, [o.bridge for o in outcomes if o.bridge])
     return mod, res
 
 
@@ -766,6 +1177,7 @@ class ProjectResult:
     pipelines: list[PipelineResult]
     accounts: dict[str, Account]
     skipped: list[dict]
+    tasks: list[dict] = field(default_factory=list)
 
     def coverage(self) -> dict:
         tot = {NATIVE: 0, TODO: 0, STUB: 0, UNSUPPORTED: 0}
@@ -786,6 +1198,7 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
     results: list[PipelineResult] = []
     skipped: list[dict] = []
     seen: set[str] = set()
+    loaded = []
     for p in sorted(paths):
         try:
             pipe = load(p)
@@ -795,12 +1208,16 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
         if not pipe.snaps:
             skipped.append({"source": str(p), "reason": "pipeline has no snaps"})
             continue
+        loaded.append((p, pipe))
+    # Pipeline Execute names its child by pipeline name (or path): a child is "in the export" when a loaded pipeline has that name or file stem
+    export_names = {x for p, pipe in loaded for x in (pipe.name, Path(p).stem, slug(Path(p).stem, 48)) if x}
+    for p, pipe in loaded:
         base = slug(Path(p).stem, 48)
         s, n = base, 2
         while s in seen:
             s, n = f"{base}_{n}", n + 1
         seen.add(s)
-        src, res = convert_pipeline(pipe, s, accounts)
+        src, res = convert_pipeline(pipe, s, accounts, export_names)
         (root / "defs" / f"{s}.py").write_text(src, encoding="utf-8")
         results.append(res)
     emitted = {a.key: a for r in results for a in r.accounts}
@@ -821,20 +1238,14 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
         def defs():
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
         '''), encoding="utf-8")
-    deps = ['"dagster>=1.11"', '"dagster-community-components>=0.10.206"', '"requests"']
-    kinds = {a.component for a in emitted.values()}
-    if "MssqlResourceComponent" in kinds:
-        deps += ['"sqlalchemy>=2"', '"pymssql"']
-    if "RedshiftResourceComponent" in kinds:
-        deps += ['"dagster-aws"', '"psycopg2-binary"']
-    if "SnowflakeResourceComponent" in kinds:
-        deps.append('"dagster-snowflake"')
+    tasks = _write_tasks(results, root)
+    deps = ", ".join(f'"{d}"' for d in project_deps(results, emitted, bool(tasks)))
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\
         [project]
         name = "{pkg}"
         version = "0.1.0"
         requires-python = ">=3.10"
-        dependencies = [{', '.join(deps)}, "boto3"]
+        dependencies = [{deps}]
 
         [dependency-groups]
         dev = ["dagster-webserver", "dagster-dg-cli"]
@@ -852,11 +1263,57 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
         [tool.dg.project]
         root_module = "{pkg}"
         '''), encoding="utf-8")
-    proj = ProjectResult(pkg, results, accounts, skipped)
+    proj = ProjectResult(pkg, results, accounts, skipped, tasks)
     manifest = manifest_of(proj)
     (out_dir / "coverage.json").write_text(json.dumps(manifest, indent=1, default=str) + "\n", encoding="utf-8")
     cutover.write_all(proj, manifest, out_dir)
     return proj
+
+
+# pip requirements each emitted registry resource needs to load or to make a real call (beyond dagster-community-components itself)
+COMPONENT_DEPS = {"HTTPResourceComponent": ["requests"], "MssqlResourceComponent": ["sqlalchemy>=2", "pymssql"], "RedshiftResourceComponent": ["dagster-aws", "psycopg2-binary"],
+                  "SnowflakeResourceComponent": ["dagster-snowflake"], "SalesforceResourceComponent": ["requests"], "S3ResourceComponent": ["dagster-aws", "boto3"],
+                  "SFTPResourceComponent": ["paramiko"]}
+
+
+def project_deps(results: list[PipelineResult], emitted: dict[str, Account], has_tasks: bool = False) -> list[str]:
+    """The generated project's dependencies: exactly what its code imports. dagster and the registry always; each emitted resource's packages; and the
+    packages the generated ops reach through snaplogic_rt.py (boto3 for s3:// without an S3 account, sqlalchemy for SQL Server, ...). snaplogic_rt.py
+    itself imports only the standard library at module level (tested)."""
+    out = ["dagster>=1.11", "dagster-community-components>=0.10.206"]
+    extra = {d for r in results for d in r.pip}
+    for a in emitted.values():
+        extra.update(COMPONENT_DEPS.get(a.component or "", []))
+    if has_tasks:
+        extra.add("requests")                   # SnapLogicProjectComponent invokes tasks with requests
+    return out + sorted(extra)
+
+
+def _write_tasks(results: list[PipelineResult], root: Path) -> list[dict]:
+    """One SnapLogicProjectComponent declaring a task for every Pipeline Execute child that is not in the export (defs/snaplogic_tasks/defs.yaml)."""
+    by: dict[str, dict] = {}
+    for r in results:
+        for t in r.tasks:
+            cur = by.setdefault(t["name"], {**t, "deps": []})
+            if t["dep"] not in cur["deps"]:
+                cur["deps"].append(t["dep"])
+    if not by:
+        return []
+    tasks = []
+    for name, t in sorted(by.items()):
+        task = {"name": name, "invoke_url": _tmpl(t["env"]), "asset_name": t["asset_name"], "deps": sorted(t["deps"])}
+        if t.get("project_path"):
+            task["project_path"] = t["project_path"]
+        tasks.append(task)
+    doc = {"type": "dagster_community_components.SnapLogicProjectComponent",
+           "attributes": {"demo_mode": False, "org": _tmpl("SNAPLOGIC_ORG"), "auth_mode": "basic", "email_env_var": "SNAPLOGIC_EMAIL",
+                          "password_env_var": "SNAPLOGIC_PASSWORD", "default_execution_mode": "poll", "group_name": "snaplogic", "tasks": tasks}}
+    d = root / "defs" / "snaplogic_tasks"
+    d.mkdir(exist_ok=True)
+    (d / "defs.yaml").write_text("# Pipeline Execute children that are not in the export: SnapLogic still runs them, Dagster invokes them as triggered tasks and polls to a\n"
+                                 "# terminal state. Each invoke_url is NOT in the export: copy it from the task's details page in SnapLogic into the named variable.\n"
+                                 + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return [{**task, "env": by[task["name"]]["env"]} for task in tasks]
 
 
 def manifest_of(proj: ProjectResult) -> dict:
