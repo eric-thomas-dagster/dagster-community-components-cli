@@ -828,10 +828,12 @@ def test_sql_to_csv_and_json_stay_inline_because_the_component_writes_them_with_
         assert not result.files and ("adf_copy_sql_to_csv(" in result.code or "adf_copy_sql_to_json(" in result.code)
 
 
-def test_sql_to_csv_on_sql_to_file_asset_now_matches_integers_and_crlf_but_decimals_still_differ_so_it_stays_inline(tmp_path, monkeypatch):
-    """Registry adoption row 2 is still left on 0.10.228, for a narrower reason. `nullable_integers: true` writes 5 (0.10.227 wrote 5.0) and
-    `csv_line_terminator: crlf` survives YAML (0.10.227 dropped "\\r\\n"), so integers, text, NULLs and CRLF give the inline copy's bytes. But the frame is still
-    built with coerce_float=True, so a DECIMAL / NUMERIC / MONEY value is written as a float: 10.50 becomes 10.5, where ADF and the inline copy write 10.50."""
+def test_sql_to_csv_and_json_on_sql_to_file_asset_now_keep_decimals_but_datetimes_still_differ_so_they_stay_inline(tmp_path, monkeypatch):
+    """Registry adoption row 2 is still left on 0.10.229, for a narrower reason again. `nullable_integers` (5, not 5.0), `csv_line_terminator: crlf` and,
+    since 0.10.229, `preserve_decimals` (10.50 stays 10.50) give the inline copy's CSV bytes. But pandas formats a datetime column as a whole: when one
+    value has fractional seconds every value gets them (03:04:05.000, 03:04:06.500), where adf_copy_sql_to_csv writes each value's str() (03:04:05,
+    03:04:06.500000). JSON differs in the records themselves: the inline copy writes a decimal as text ("10.50") and a datetime as str(), the component a
+    number (10.50) and epoch milliseconds or ISO with a T. The converter cannot see the query's column types, so both stay inline."""
     from adf_to_dagster import runtime as rt
     db = tmp_path / "src.db"
     with sqlite3.connect(db) as c:
@@ -859,14 +861,25 @@ def test_sql_to_csv_on_sql_to_file_asset_now_matches_integers_and_crlf_but_decim
     assert (tmp_path / "inline.csv").read_bytes() == b"id,qty,name\r\n1,5,Ann\r\n2,,Bob\r\n"
     assert (tmp_path / "comp.csv").read_bytes() == (tmp_path / "inline.csv").read_bytes()      # 0.10.228: the same bytes, on any OS
     import csv as _csv
+    import datetime as _dt
     import io as _io
     from decimal import Decimal
-    from dagster_community_components.assets.ingestion.sql_to_file_asset.component import _frame_with_nullable_ints
-    rows = [(1, Decimal("10.50")), (2, Decimal("3.00"))]                                   # what pyodbc returns for a DECIMAL(10,2) column
-    assert _frame_with_nullable_ints(rows, ["id", "amt"]).to_csv(index=False, lineterminator="\r\n") == "id,amt\r\n1,10.5\r\n2,3.0\r\n"
+    from dagster_community_components.assets.ingestion.sql_to_file_asset import component as sf
+    rows = [(1, Decimal("10.50"), _dt.datetime(2024, 1, 2, 3, 4, 5)), (2, Decimal("3.00"), _dt.datetime(2024, 1, 2, 3, 4, 6, 500000))]   # DECIMAL(10,2), DATETIME2
+    comp = sf._frame_with_nullable_ints([r[:2] for r in rows], ["id", "amt"], coerce_float=False).to_csv(index=False, lineterminator="\r\n")
     buf = _io.StringIO()
-    _csv.writer(buf, lineterminator="\r\n").writerows([("id", "amt"), *rows])                # adf_copy_sql_to_csv's writer
-    assert buf.getvalue() == "id,amt\r\n1,10.50\r\n2,3.00\r\n"
+    _csv.writer(buf, lineterminator="\r\n").writerows([("id", "amt"), *[r[:2] for r in rows]])         # adf_copy_sql_to_csv's writer
+    assert comp == buf.getvalue() == "id,amt\r\n1,10.50\r\n2,3.00\r\n"                                 # 0.10.229 preserve_decimals: the same
+    comp = sf._frame_with_nullable_ints([(r[2],) for r in rows], ["ts"], coerce_float=False).to_csv(index=False, lineterminator="\r\n")
+    buf = _io.StringIO()
+    _csv.writer(buf, lineterminator="\r\n").writerows([("ts",), *[(r[2],) for r in rows]])
+    assert comp == "ts\r\n2024-01-02 03:04:05.000\r\n2024-01-02 03:04:06.500\r\n"
+    assert buf.getvalue() == "ts\r\n2024-01-02 03:04:05\r\n2024-01-02 03:04:06.500000\r\n"                # still differs
+    df = sf._frame_with_nullable_ints(rows, ["id", "amt", "ts"], coerce_float=False)
+    out = tmp_path / "comp.json"
+    sf._write_json_records(df, out.as_posix(), lines=True, date_format="iso", force_ascii=True, escape_slashes=False)
+    assert out.read_text().splitlines()[0] == '{"id":1,"amt":10.50,"ts":"2024-01-02T03:04:05.000"}'
+    assert json.dumps(dict(zip(["id", "amt", "ts"], rows[0])), default=str) == '{"id": 1, "amt": "10.50", "ts": "2024-01-02 03:04:05"}'   # adf_copy_sql_to_json
 
 
 def test_json_lines_and_excel_to_sql_run_on_adls_to_database_asset_and_keep_adf_s_values(tmp_path, monkeypatch):
@@ -879,8 +892,12 @@ def test_json_lines_and_excel_to_sql_run_on_adls_to_database_asset_and_keep_adf_
     env = {"ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}
     jl = b'{"id":1,"zip":"001","n":null,"tags":["a"]}\n{"id":2,"zip":"002","n":3,"tags":[]}\n'
     text, rows, cols = _run_adls(tmp_path / "j", monkeypatch, {"daily/f.jsonl": jl}, env, {}, fmt="Json", file="f.jsonl")
-    assert "file_format: json" in text and "json_lines: true" in text and "json_native_types: true" in text
+    assert "file_format: json" in text and "json_lines: auto" in text and "json_native_types: true" in text
     assert cols == ["id", "zip", "n", "tags"] and rows == [(1, "001", None, '["a"]'), (2, "002", 3, "[]")]
+    arr = b'[{"id": 1, "zip": "001"},\n {"id": 2, "zip": "002"}]'                 # 0.10.229 json_lines: auto: one array in a .json file, as ADF detects it
+    _, rows, _ = _run_adls(tmp_path / "a", monkeypatch, {"daily/f.json": arr}, env, {}, fmt="Json", file="f.json")
+    assert rows == [(1, "001"), (2, "002")]
+    assert _read_frame(io.BytesIO(arr), "Json", {})["zip"].tolist() == ["001", "002"]
     inline = _read_frame(io.BytesIO(jl), "Json", {})
     assert inline["zip"].tolist() == ["001", "002"] and inline["id"].tolist() == [1, 2]
     xb = io.BytesIO()
@@ -894,7 +911,6 @@ def test_json_lines_and_excel_to_sql_run_on_adls_to_database_asset_and_keep_adf_
 def test_json_and_excel_to_sql_cases_the_component_does_not_cover_stay_inline(tmp_path):
     from adf_to_dagster import split
     for i, (kw, why) in enumerate([
-        (dict(fmt="Json", file="f.json"), "jsonl"),
         (dict(fmt="Excel", file="f.xlsx", ds={"range": "A1:B9"}), "range"),
         (dict(fmt="Excel", file="f.xlsx", ds={"firstRowAsHeader": False}), "header row"),
     ]):
@@ -963,6 +979,9 @@ _CSV_IN_OPTS = {"delimiter": ";", "quote": '"', "header": True, "encoding": "utf
     ("wildcard", "DelimitedText", "Parquet", dict(ds_in=_CSV_IN, src={"storeSettings": {"type": "AzureBlobStorageReadSettings", "recursive": True, "wildcardFileName": "*.csv"}}),
      _CSV_IN_OPTS, {}, {"in/daily/a.csv": b"id;zip;note\r\n1;001;x\r\n", "in/daily/sub/b.csv": b"id;zip;note\r\n2;002;\\N\r\n", "in/daily/c.txt": b"skip"},
      ["wildcard: '*.csv'", "recursive: true", "source_path: abfs://in/daily\n"]),
+    ("wildcard_jsonl", "DelimitedText", "Json", dict(ds_in=_CSV_IN, src={"storeSettings": {"type": "AzureBlobStorageReadSettings", "recursive": True, "wildcardFileName": "*.csv"}}),
+     _CSV_IN_OPTS, {}, {"in/daily/a.csv": b"id;zip;note\r\n1;001;x\r\n", "in/daily/sub/b.csv": b"id;zip;note\r\n2;002;\\N\r\n"},
+     ["sink_format: jsonl", "sink_file_naming: .json"]),                                   # 0.10.229: <stem>.json, as adf_copy_convert names it
     ("parquet_to_csv", "Parquet", "DelimitedText", dict(src_loc={"fileName": "p.parquet"}, ds_out={"firstRowAsHeader": True}), {},
      {"delimiter": ",", "quote": '"', "header": True, "encoding": "utf-8", "null_value": "", "row_delimiter": "\r\n"}, None, ["source_format: parquet", "sink_format: csv"]),
 ])
@@ -988,9 +1007,9 @@ def test_format_conversions_run_on_cloud_storage_copy_asset_and_match_adf_copy_c
     text, _ = _materialize(tmp_path, monkeypatch, pkg, result, {"ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}, "adf_filecopy_*/defs.yaml")
     assert "copy_mode: dataframe" in text and all(x in text for x in want_yaml), text
     monkeypatch.setenv("ADF_FS_LAKE", "{}")
-    src = "abfs://in/daily" + ("" if case == "wildcard" else "/" + kw["src_loc"]["fileName"])
+    src = "abfs://in/daily" + ("" if case.startswith("wildcard") else "/" + kw["src_loc"]["fileName"])
     rt.adf_copy_convert(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "Move", src, "ADF_FS_LAKE", in_fmt, in_opts, "abfs://inline/landing", "ADF_FS_LAKE", out_fmt, out_opts,
-                        "", True, "*.csv" if case == "wildcard" else "")
+                        "", True, "*.csv" if case.startswith("wildcard") else "")
     comp, inline = _files(store / "out"), _files(store / "inline")
     assert comp == inline and comp, (comp, inline)                                        # the same output files
     for rel in comp:
@@ -1016,93 +1035,53 @@ def test_csv_to_parquet_cases_the_component_does_not_cover_stay_inline(tmp_path,
     assert "CloudStorageCopyAssetComponent" not in "".join(convert(f, pkg="p").files.values())
 
 
-def test_dynamics_upsert_component_now_keeps_adf_s_values_but_its_dry_run_reads_dataverse_so_it_stays_inline(tmp_path, monkeypatch):
-    """Registry adoption row 5 is still left on 0.10.228, for a different reason. The values now match ADF and adf_copy_to_dynamics: an integer with a NULL
-    elsewhere is sent as 5 (0.10.227 sent 5.0), and with fail_on_row_error a NULL alternate key fails the run (0.10.227 skipped the row). But the export names
-    the alternate key and the table's logical name, not the key's columns or the entity set, so the converter would set alternate_key_name +
-    entity_logical_name, and the component's dry_run still looks both up in Dataverse: the migration gate (ADF_DRY_RUN=1, offline) would need a live
-    Dataverse login. The inline copy does nothing in a dry run."""
+def test_dynamics_upsert_dry_run_is_offline_since_0_10_229_but_a_datetime_column_fails_the_real_run_so_it_stays_inline(tmp_path, monkeypatch):
+    """Registry adoption row 5 is still left on 0.10.229, for a third reason. The values match ADF and adf_copy_to_dynamics (5, not 5.0; a NULL alternate key
+    fails the run with fail_on_row_error), and since 0.10.229 the dry run is offline: no resource, nothing looked up, the unresolved entity set and key
+    reported in `dry_run_unresolved`. But the row body goes to the resource as the frame holds it, and the resource posts it with requests' json=, which
+    cannot encode a datetime (nor a Decimal, a GUID or bytes): a datetime column fails the real run. adf_copy_to_dynamics sends ISO 8601 text, a number,
+    the GUID's text and base64. The converter cannot see the query's column types, so the copy stays inline."""
+    import datetime as _dt
+    import requests
     import dagster_community_components as dcc
     from dagster.components.testing import create_defs_folder_sandbox
+    from adf_to_dagster import runtime as rt
     db = tmp_path / "s.db"
     with sqlite3.connect(db) as c:
         c.execute("create table a (code text, qty integer)")
         c.executemany("insert into a values (?,?)", [("A1", 5), ("A2", None), (None, 7)])
     monkeypatch.setenv("T_DB", f"sqlite:///{db}")
-    sent, meta = [], []
+    sent = []
 
     class Dyn(dg.ConfigurableResource):
         def upsert_by_key(self, entity_set, key, value, body, prefer_representation=False):
+            requests.Request("PATCH", "http://dataverse/x", json=body).prepare()       # what DynamicsCrmResource._request does with the body
             sent.append((value, body))
             return {"action": "created"}
-
-        def get_entity_set_name(self, logical_name):
-            meta.append(("entity_set", logical_name))
-            return "accounts"
-
-        def get_alternate_key_attributes(self, logical_name, key_name):
-            meta.append(("key", logical_name, key_name))
-            return ["code"]
 
     cls = dcc._load_real_class("DynamicsCrmRecordUpsertComponent")
     base = {"source": {"kind": "sql", "database_url_env_var": "T_DB", "query": "select code, qty from a order by rowid"},
             "fields_map": {"code": "code", "qty": "qty"}, "send_nulls": True, "fail_on_row_error": True}
-    for n, extra, ok in (("live", {"entity_set_name": "accounts", "alternate_key_field": "code"}, False),
-                         ("dry", {"entity_logical_name": "account", "alternate_key_name": "code_key", "dry_run": True}, False)):
+    runs = {}
+    for n, extra, res in (("live", {"entity_set_name": "accounts", "alternate_key_field": "code"}, {"dynamics_crm": Dyn()}),
+                          ("dry", {"entity_logical_name": "account", "alternate_key_name": "code_key", "dry_run": True}, {}),
+                          ("dated", {"entity_set_name": "accounts", "alternate_key_field": "code", "fields_map": {"code": "code", "qty": "qty", "when": "when"}},
+                           {"dynamics_crm": Dyn()})):
         attrs = {"asset_name": n, **base, **extra}
+        if n == "dated":                                       # a DATETIME column, as pyodbc / psycopg return it (sqlite returns text)
+            mod = sys.modules[cls.__module__]
+            read = mod._read_sql_nullable_ints
+            monkeypatch.setattr(mod, "_read_sql_nullable_ints", lambda *a, **k: read(*a, **k).head(1).assign(when=[_dt.datetime(2024, 1, 2, 3, 4, 5)]))
         with create_defs_folder_sandbox() as sb:
             path = sb.scaffold_component(component_cls=cls, defs_yaml_contents={"type": f"{cls.__module__}.{cls.__name__}", "attributes": attrs})
             with sb.load_component_and_build_defs(defs_path=path) as (_, defs):
-                assert dg.materialize(list(defs.assets), resources={"dynamics_crm": Dyn()}, raise_on_error=False).success is ok   # the NULL key fails the run
-    assert sent == [("A1", {"qty": 5}), ("A2", {"qty": None})] and isinstance(sent[0][1]["qty"], int)                         # 5, not 5.0
-    assert ("key", "account", "code_key") in meta                                                                             # the dry run read Dataverse metadata
-
-
-def test_rest_file_copy_on_rest_api_ingestion_now_pages_and_writes_like_adf_but_has_no_dry_run_so_it_stays_inline(tmp_path, monkeypatch):
-    """Registry adoption row 10 is still left on 0.10.228. `pagination.rules` takes ADF's paginationRules as written (RANGE + EndCondition here) and a
-    `kind: file` sink with `as_received` writes the records as the API returned them (a missing key stays missing, 2 stays 2; 0.10.227 went through a
-    DataFrame). The records are the inline copy's. But rest_api_ingestion has no dry_run, so the migration gate (ADF_DRY_RUN=1, offline) would call the
-    API, and it has no request interval (ADF waits requestInterval, 1 s by default, between pages)."""
-    import http.server
-    import threading
-    import dagster_community_components as dcc
-    from dagster.components.testing import create_defs_folder_sandbox
-    from adf_to_dagster import runtime as rt
-
-    class H(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            page = int(self.path.split("page=")[1].split("&")[0]) if "page=" in self.path else 1
-            items = {1: [{"id": 1, "n": 2}], 2: [{"id": 2}], 3: []}[page]
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(json.dumps({"items": items}).encode())
-
-        def log_message(self, *a):
-            pass
-
-    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    rules = {"AbsoluteUrl.{page}": "RANGE:1::1", "EndCondition:$.items": "Empty"}           # the documented RANGE form: {page} in the url
-    try:
-        url = f"http://127.0.0.1:{srv.server_port}/x?page={{page}}"
-        cls = dcc._load_real_class("RestApiIngestionComponent")
-        assert "dry_run" not in cls.model_fields and not any("interval" in k for k in cls.model_fields)
-        with pytest.raises(Exception, match="unknown rule key"):
-            cls(asset_name="x", api_url=url, pagination={"rules": rules})                     # ADF's <target>.{variable} key form, as the inline copy takes it
-        comp_rules = {"{page}": rules["AbsoluteUrl.{page}"], "EndCondition:$.items": "Empty"}      # the component takes {page}; it rejects AbsoluteUrl.{page}
-        attrs = {"asset_name": "orders", "api_url": url, "json_path": "items", "pagination": {"rules": comp_rules},
-                 "sinks": [{"kind": "file", "path": (tmp_path / "comp.jsonl").as_posix(), "format": "jsonl", "as_received": "records"}]}
-        with create_defs_folder_sandbox() as sb:
-            path = sb.scaffold_component(component_cls=cls, defs_yaml_contents={"type": f"{cls.__module__}.{cls.__name__}", "attributes": attrs})
-            with sb.load_component_and_build_defs(defs_path=path) as (_, defs):
-                assert dg.materialize(list(defs.assets), raise_on_error=True).success
-        rt.adf_copy_rest(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "r", url, "GET", {}, None, str(tmp_path), "", "inline.json", pagination=rules,
-                         collection="$.items")
-    finally:
-        srv.shutdown()
-    comp = [json.loads(x) for x in (tmp_path / "comp.jsonl").read_text().splitlines() if x.strip()]
-    inline = [json.loads(x) for x in (tmp_path / "inline.json").read_text().splitlines() if x.strip()]
-    assert comp == inline == [{"id": 1, "n": 2}, {"id": 2}]                       # same records: no null for the missing key, no 2.0
+                runs[n] = dg.materialize(list(defs.assets), resources=res, raise_on_error=False)
+    assert runs["live"].success is False and sent[:2] == [("A1", {"qty": 5}), ("A2", {"qty": None})] and len(sent) == 2 and isinstance(sent[0][1]["qty"], int)
+    assert runs["dry"].success is True                                                               # 0.10.229: no resource, nothing looked up
+    meta = runs["dry"].asset_materializations_for_node("dry")[0].metadata
+    assert set(meta["dry_run_unresolved"].value) == {"entity_set", "alternate_key_name"}                    # reported, not looked up
+    assert runs["dated"].success is False and "not JSON serializable" in str(runs["dated"].all_events)
+    assert rt._dyn_value(_dt.datetime(2024, 1, 2, 3, 4, 5)) == "2024-01-02T03:04:05"                   # what the inline copy sends
 
 
 # ---- Delete on fsspec_delete_asset, Validation on wait_until_asset, BlobEventsTrigger on adls_monitor (registry 0.10.227) ------------------------------
@@ -1720,3 +1699,98 @@ def test_gate4_runs_the_livy_asset_because_spark_livy_batch_asset_has_dry_run_si
     assert json.loads(got["skip"]) == [] and ex.skipped == [] and ex.ok
     (d / "defs.yaml").write_text("type: dagster_community_components.SparkLivyBatchAssetComponent\nattributes:\n  asset_name: sync_crunch\n  livy_url: https://c/livy\n  file: x.py\n")
     assert "without `dry_run`" in validate.execute(tmp_path / "proj").problem                 # a Livy YAML without dry_run is refused, like the other components
+
+
+# ---- REST to a JSON file on rest_api_ingestion (registry 0.10.229) -----------------------------------------------------------------------------------------
+
+def _rest_server():
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = dict(p.split("=") for p in self.path.split("?", 1)[1].split("&")) if "?" in self.path else {}
+            page = int(q.get("page", 1))
+            items = {1: [{"id": 1, "n": 2, "s": "é/x"}], 2: [{"id": 2}], 3: []}.get(page, [])
+            doc = {"items": items, "meta": {"page": page}}
+            if page < 3:
+                doc["next"] = f"http://127.0.0.1:{self.server.server_port}/x?page={page + 1}"
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(doc).encode())
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _rest_factory(root, port, out_dir, *, rules, coll="$.items", rel="x", auth=None, sink_loc="FileServerLocation", extra_src=None):
+    for d in ("linkedService", "dataset", "pipeline"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    (root / "linkedService" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"type": "RestService", "typeProperties": {
+        "url": f"http://127.0.0.1:{port}/", "authenticationType": auth or "Anonymous"}}}))
+    (root / "linkedService" / "Share.json").write_text(json.dumps({"name": "Share", "properties": {"type": "FileServer", "typeProperties": {"host": "\\\\srv\\share"}}}))
+    (root / "dataset" / "ApiDs.json").write_text(json.dumps({"name": "ApiDs", "properties": {"linkedServiceName": _ref("Api", "LinkedServiceReference"), "type": "RestResource",
+                                                                                         "typeProperties": {"relativeUrl": rel}}}))
+    loc = {"type": sink_loc, "folderPath": out_dir, "fileName": "out.json"}
+    if sink_loc != "FileServerLocation":
+        loc["container"] = "out"
+    (root / "dataset" / "OutDs.json").write_text(json.dumps({"name": "OutDs", "properties": {"linkedServiceName": _ref("Share", "LinkedServiceReference"), "type": "Json",
+                                                                                         "typeProperties": {"location": loc}}}))
+    src = {"type": "RestSource", "requestMethod": "GET", "requestInterval": "00:00:00", **({"paginationRules": rules} if rules else {}), **(extra_src or {})}
+    act = {"name": "Pull", "type": "Copy", "inputs": [_ref("ApiDs")], "outputs": [_ref("OutDs")],
+           "typeProperties": {"source": src, "sink": {"type": "JsonSink", "storeSettings": {"type": "FileServerWriteSettings"}},
+                              **({"translator": {"type": "TabularTranslator", "collectionReference": coll}} if coll else {})}}
+    (root / "pipeline" / "Land.json").write_text(json.dumps({"name": "Land", "properties": {"activities": [act]}}))
+
+
+_REST_CASES = [
+    ("range_url", "x?page={page}", {"AbsoluteUrl.{page}": "RANGE:1::1", "EndCondition:$.items": "Empty"}, "$.items"),
+    ("range_query", "x?page={page}", {"QueryParameters.{page}": "RANGE:1::1", "EndCondition:$.items": "Empty"}, "$.items"),
+    ("next_link", "x?page=1", {"AbsoluteUrl": "$.next"}, "$.items"),
+    ("pages_no_collection", "x?page=1", {"AbsoluteUrl": "$.next", "MaxRequestNumber": "2"}, None),
+]
+
+
+@pytest.mark.parametrize("case,rel,rules,coll", _REST_CASES, ids=[c[0] for c in _REST_CASES])
+def test_rest_to_a_json_file_runs_on_rest_api_ingestion_and_writes_the_inline_copy_s_records(tmp_path, monkeypatch, case, rel, rules, coll):
+    """Registry adoption row 10 (0.10.229, templates #163): ADF's `<target>.{variable}` rule keys are taken as written, `request_interval_seconds` waits
+    between pages and `dry_run` sends nothing, so a REST copy to a file-server JSON file is a component asset. Its records are the inline copy's."""
+    from adf_to_dagster import runtime as rt
+    srv = _rest_server()
+    try:
+        out_dir = (tmp_path / "share").as_posix()
+        _n[0] += 1
+        pkg = f"restpkg{_n[0]}"
+        _rest_factory(tmp_path / "f", srv.server_port, out_dir, rules=rules, coll=coll, rel=rel)
+        result = convert(load(tmp_path / "f"), pkg=pkg)
+        assert "adf_copy_rest(" not in result.code
+        monkeypatch.setenv("ADF_DRY_RUN", "1")
+        text, _ = _materialize(tmp_path, monkeypatch, pkg, result, {}, "adf_rest_*/defs.yaml", suffix="pull")
+        assert "RestApiIngestionComponent" in text and "dry_run: '{{ env.ADF_DRY_RUN == ''1'' }}'" in text and "as_received: records" in text
+        assert not (tmp_path / "share").exists()                                   # the dry run sent nothing and wrote nothing
+        monkeypatch.delenv("ADF_DRY_RUN")
+        _materialize(tmp_path / "run", monkeypatch, pkg, result, {}, "adf_rest_*/defs.yaml", suffix="pull")
+        comp = [json.loads(x) for x in (tmp_path / "share" / "out.json").read_text(encoding="utf-8").splitlines() if x.strip()]
+        rt.adf_copy_rest(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "r", f"http://127.0.0.1:{srv.server_port}/{rel}", "GET", {}, None, str(tmp_path), "",
+                         "inline.json", pagination=rules, collection=coll or "")
+    finally:
+        srv.shutdown()
+    inline = [json.loads(x) for x in (tmp_path / "inline.json").read_text(encoding="utf-8").splitlines() if x.strip()]
+    assert comp == inline and len(comp) >= 2
+
+
+@pytest.mark.parametrize("why,kw", [
+    ("authentication", dict(auth="Basic")),
+    ("blob sink", dict(sink_loc="AzureBlobStorageLocation")),
+    ("header rule", dict(rules={"Headers.{page}": "RANGE:1::1"})),
+    ("no pagination or collection", dict(rules=None, coll=None)),
+], ids=lambda x: x if isinstance(x, str) else "")
+def test_rest_copies_the_component_does_not_cover_stay_inline(tmp_path, why, kw):
+    kw = {"rules": {"AbsoluteUrl": "$.next"}, **kw}
+    _rest_factory(tmp_path / "f", 1, (tmp_path / "share").as_posix(), **kw)
+    result = convert(load(tmp_path / "f"), pkg="p")
+    assert not any("adf_rest_" in str(k) for k in result.files)

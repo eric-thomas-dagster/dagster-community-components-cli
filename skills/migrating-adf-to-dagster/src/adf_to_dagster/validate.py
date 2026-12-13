@@ -161,7 +161,7 @@ def execute(project: Path) -> ExecResult:
     res = ExecResult()
     import re
     plain = [str(f.relative_to(project)) for f in (project / "src").rglob("defs.yaml")
-             if (re.search(r"type:\s*dagster_community_components\.(SsisWorkspaceComponent|AzureSynapseComponent|FabricWorkspaceComponent|SQLToDatabaseAssetComponent|WarehousePipelineComponent|SqlServerStoredProcedureWorkspaceComponent|ADLSToDatabaseAssetComponent|CloudStorageCopyAssetComponent|SqlToFileAssetComponent|SparkLivyBatchAssetComponent)\b", f.read_text(encoding="utf-8-sig"))
+             if (re.search(r"type:\s*dagster_community_components\.(SsisWorkspaceComponent|AzureSynapseComponent|FabricWorkspaceComponent|SQLToDatabaseAssetComponent|WarehousePipelineComponent|SqlServerStoredProcedureWorkspaceComponent|ADLSToDatabaseAssetComponent|CloudStorageCopyAssetComponent|SqlToFileAssetComponent|SparkLivyBatchAssetComponent|RestApiIngestionComponent)\b", f.read_text(encoding="utf-8-sig"))
                  and "dry_run:" not in f.read_text(encoding="utf-8-sig"))]
     if plain:
         res.problem = (f"gate 4 refused: {', '.join(plain)} use a registry component without `dry_run`, which would connect to the real service. "

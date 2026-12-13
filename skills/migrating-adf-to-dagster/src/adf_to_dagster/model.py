@@ -68,6 +68,16 @@ class Factory:
     warnings: list[str] = field(default_factory=list)
 
 
+# ADF matches activity type names without regard to case (Microsoft's own Filter sample writes "type": "filter"); the converter compares exact names,
+# so a known type is spelled the canonical way when the export is read.
+_ACTIVITY_TYPES = {t.lower(): t for t in (
+    "AppendVariable", "AzureFunctionActivity", "Copy", "Custom", "DatabricksNotebook", "DatabricksSparkJar", "DatabricksSparkPython", "Delete",
+    "ExecuteDataFlow", "ExecutePipeline", "ExecuteSSISPackage", "ExecuteWranglingDataflow", "Fail", "Filter", "ForEach", "GetMetadata", "HDInsightHive",
+    "HDInsightMapReduce", "HDInsightPig", "HDInsightSpark", "HDInsightStreaming", "IfCondition", "Lookup", "PBISemanticModelRefresh", "RefreshDataflow",
+    "Script", "SetVariable", "SparkJob", "SqlServerStoredProcedure", "Switch", "SynapseNotebook", "TridentNotebook", "Until", "Validation", "Wait",
+    "WebActivity", "WebHook")}
+
+
 def parse_activity(d: dict) -> Activity:
     deps = []
     for dep in d.get("dependsOn") or []:
@@ -75,7 +85,7 @@ def parse_activity(d: dict) -> Activity:
             deps.append((dep["activity"], list(dep.get("dependencyConditions") or ["Succeeded"])))
     ls = d.get("linkedServiceName") or {}
     return Activity(
-        name=d.get("name", ""), type=d.get("type", ""), depends_on=deps, props=d.get("typeProperties", {}),
+        name=d.get("name", ""), type=_ACTIVITY_TYPES.get(str(d.get("type", "")).lower(), d.get("type", "")), depends_on=deps, props=d.get("typeProperties", {}),
         policy=d.get("policy") if isinstance(d.get("policy"), dict) else {}, description=d.get("description", ""),
         linked_service=ls.get("referenceName", "") if isinstance(ls, dict) else "",
         inputs=[x for x in d.get("inputs") or [] if isinstance(x, dict)],

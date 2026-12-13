@@ -1128,6 +1128,27 @@ def test_filter_output_names_and_the_page_example():
     assert rt.fx.get(out, "value") == [4, 5, 6]                                    # the page reads output.value in lower case: names are matched ignoring case
 
 
+
+def test_activity_types_are_matched_ignoring_case_as_in_the_filter_page_sample(tmp_path):
+    """Microsoft's Filter + ForEach sample writes "type": "filter"; ADF accepts it. It used to become an 'unknown activity type' caveat."""
+    import types
+    fx = tmp_path / "doc"
+    (fx / "pipeline").mkdir(parents=True)
+    (fx / "pipeline" / "PipelineName.json").write_text(json.dumps({"name": "PipelineName", "properties": {"activities": [
+        {"name": "MyFilterActivity", "type": "filter", "typeProperties": {"condition": "@greater(item(),3)", "items": "@pipeline().parameters.inputs"}},
+        {"name": "MyForEach", "type": "ForEach", "dependsOn": [{"activity": "MyFilterActivity", "dependencyConditions": ["Succeeded"]}],
+         "typeProperties": {"items": {"value": "@activity('MyFilterActivity').output.value", "type": "Expression"}, "isSequential": "false", "batchCount": 1,
+                            "activities": [{"name": "Set Variable1", "type": "SetVariable", "typeProperties": {"variableName": "test",
+                                                                                                               "value": {"value": "@string(item())", "type": "Expression"}}}]}}],
+        "parameters": {"inputs": {"type": "Array", "defaultValue": [1, 2, 3, 4, 5, 6]}}, "variables": {"test": {"type": "String"}}}}))
+    result = convert(load(fx), pkg="p")
+    assert "unknown activity type" not in result.code and "adf_filter(" in result.code
+    from adf_to_dagster import runtime as rt
+    mod = types.ModuleType("gen")
+    exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
+    ctx = mod.run_pipelinename(log=lambda m: None)
+    assert rt.fx.get(ctx.out("MyFilterActivity"), "value") == [4, 5, 6] and ctx.vars["test"] == "6"         # batchCount 1: the items run in order
+
 def test_a_web_response_must_be_a_json_object(monkeypatch):
     from adf_to_dagster import runtime as rt
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
