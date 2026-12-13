@@ -12,6 +12,11 @@ from .model import Estate, Pipeline, Stage, slug
 
 CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
 
+# The registry release a generated project pins when it uses a field or behaviour added in templates PR #135 (dataframe_to_databricks insert by name,
+# merge_schema and create-on-append; aws_s3_resource addressing_style; mongodb_reader offset_type; a plain YAML number as the readers' initial_offset).
+# Everything else pins REGISTRY_BASE.
+REGISTRY_BASE, REGISTRY_NEXT = "0.10.206", "0.10.227"
+
 # origins that never finish on their own: the pipeline is a continuous stream, not a batch
 STREAMING_ORIGINS = {
     "MysqlDSource": "MySQL binary-log CDC", "OracleCDCDSource": "Oracle CDC", "PostgreSQLCDCDSource": "PostgreSQL CDC",
@@ -244,8 +249,10 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
             n.append("post-processing (archive/delete after reading) is not performed")
         n.append("objects are read in LastModified order and each run continues after the last object of the previous run (stored as asset metadata)")
         ep = _pick(c, "nonRegionalEndpoint") or _pick(c, "regionalEndpoint") or c.get("s3ConfigBean.s3Config.endpoint")
-        if ep:
-            n.append("custom S3 endpoint with path-style addressing (checked against MinIO)")
+        n.append("the S3 client comes from the registry's aws_s3_resource (a dagster-aws S3Resource; needs dagster-community-components>=" + REGISTRY_NEXT + ")")
+        if ep or _pick(c, "usePathAddressModel"):
+            n.append("custom S3 endpoint or path-style addressing: the resource's addressing_style: path (checked against MinIO through fsspec before the move to the resource; "
+                     "the resource path is run against a fake S3 client only)")
         key, sec = _pick(c, "awsAccessKeyId"), _pick(c, "awsSecretAccessKey")
         keyfn = f", key_fn={_el(key)}, secret_fn={_el(sec)}" if key and key != "<redacted>" and sec else ""
         if key == "<redacted>" or (sec == "<redacted>"):
@@ -686,6 +693,9 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
         n.append("null-value defaults, newline replacement and space trimming are not applied")
         if cdc:
             n.append("CDC operations are applied by key as delete then insert (the stage uses MERGE INTO)")
+        why = _databricks_blocker(s)
+        if why:
+            n.append(f"not the registry's dataframe_to_databricks: {why}")
         tok = c.get("config.destinationConfig.connection.password") or c.get("config.destinationConfig.password")
         return (f"rt.delta_target(run, {I}, lambda: rt.delta_url({I}, ({translate(d)}), ({translate(tok) if tok else repr('')})), {_el(c.get('config.destinationConfig.table'))}, "
                 f"auto_create={bool(c.get('config.destinationConfig.tableAutoCreate'))}, drift={bool(c.get('config.data.dataDriftEnabled'))}, keys_fn={keys}, cdc={cdc}, "
@@ -720,7 +730,7 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
         n.append("a MongoDB origin polls forever in StreamSets; here one run reads documents after the stored offset until none are left")
         n.append(("the connection string was removed from the export: set SDC_SECRET_" + re.sub(r"[^A-Za-z0-9]", "_", s.instance).upper() + "_CONNECTION_STRING; "
                   if "stage_secret" in cfn else "") + "connection through the registry's MongoDBResource")
-        n.append("not the registry's mongodb_reader: its offset is numeric only, and this stage's offset types (OBJECTID, STRING, DATE) are not numeric")
+        n.append("not the registry's mongodb_reader: " + (_mongo_blocker(s) or "the pipeline has more than one origin"))
         return (f"rt.mongo_origin(run, {I}, {cfn}, {c.get('configBean.mongoConfig.database')!r}, {c.get('configBean.mongoConfig.collection')!r}, "
                 f"{c.get('configBean.offsetField') or '_id'!r}, {otype!r}, {str(c.get('configBean.initialOffset') or '')!r}, {int(c.get('configBean.batchSize') or 1000)}, "
                 f"outputs={s.outputs!r}, events={s.events!r})"), n
@@ -785,6 +795,131 @@ def _override_call(s: Stage, mod: str) -> str:
             f"{_err(s)}{_pre(s)})")
 
 
+def _dyn(v) -> bool:
+    return v is not None and ("${" in str(v) or "#{" in str(v))
+
+
+def _stage_env(s: Stage, name: str) -> str:
+    return "SDC_SECRET_" + re.sub(r"[^A-Za-z0-9]", "_", s.instance).upper() + "_" + name
+
+
+def _databricks_target(s: Stage) -> tuple:
+    """(dataframe_to_databricks attributes, notes) for a Delta Lake destination, or (None, why it stays on rt.delta_target). Needs registry 0.10.227
+    (templates PR #135): rows inserted by column name, merge_schema adds missing columns on append, append creates the table on its first write.
+    The connection is never in the export (the loader redacts a literal JDBC URL; otherwise it is a parameter), so host, warehouse and token come from
+    environment variables: the warehouse id through a `{{ env.* }}` template, read when the code location loads."""
+    c = s.conf
+    table = c.get("config.destinationConfig.table") or ""
+    if c.get("config.data.cdcData"):
+        return None, ("CDC mode: the component cannot apply sdc.operation.type per record (insert, update, delete), and its delete_column is written into the "
+                      "target table, which a table StreamSets created does not have")
+    if not isinstance(table, str) or not table or _dyn(table):
+        return None, "the table name is an expression; one component instance writes one literal table"
+    if not c.get("config.data.dataDriftEnabled"):
+        return None, "data drift is off: the component (merge_schema: false) fails the sink on a field the table lacks, where this path drops that field"
+    parts = [x.strip("`").lower() for x in table.split(".")]
+    if len(parts) > 3:
+        return None, f"table name {table!r} has more than three parts"
+    catalog = parts[0] if len(parts) == 3 else "main"
+    schema = parts[-2] if len(parts) >= 2 else "default"
+    if catalog == "hive_metastore":
+        return None, "the hive_metastore catalog: the component looks tables up in information_schema, which hive_metastore does not have"
+    e = re.sub(r"[^A-Za-z0-9]", "_", s.instance).upper()
+    host_env, wh_env = f"SDC_DATABRICKS_HOST_{e}", f"SDC_DATABRICKS_WAREHOUSE_{e}"
+    attrs = {"catalog": catalog, "schema": schema, "table": parts[-1], "host_env_var": host_env, "token_env_var": _stage_env(s, "TOKEN"),
+             "cluster_id": "{{ env." + wh_env + " or 'SET_" + wh_env + "' }}", "mode": "append", "merge_schema": True}
+    notes = [f"needs dagster-community-components>={REGISTRY_NEXT} (templates PR #135: rows inserted by column name, merge_schema adds the columns a new field needs, "
+             "append creates a missing table)",
+             f"set {host_env} (the workspace host from the stage's JDBC URL), {wh_env} (the SQL warehouse id from its httpPath=/sql/1.0/warehouses/<id>; read when the "
+             f"code location loads) and {_stage_env(s, 'TOKEN')} (an access token). The component reaches SQL warehouses only: a JDBC URL pointing at an all-purpose "
+             "cluster (httpPath=sql/protocolv1/...) needs a databricks_sql_resource and resource_key instead",
+             "StreamSets stages files and runs COPY INTO; the component inserts rows with parameterized INSERT statements in batches of 1000 (fine for modest volumes, slow for bulk loads)",
+             "data drift: a field the table lacks is added as a column (merge_schema: true); a table the component creates takes its column types from the DataFrame, "
+             "and a column holding a null is created as STRING",
+             "null-value defaults, newline replacement and space trimming are not applied; a failed insert fails the sink asset (no error records)"]
+    if len(parts) < 3:
+        notes.append("catalog 'main' is assumed (the table name has no catalog): StreamSets wrote to the connection's default catalog, so check it")
+    if not c.get("config.destinationConfig.tableAutoCreate"):
+        notes.append("table auto create is off in the stage, but the component creates a missing table on its first write instead of failing")
+    return attrs, notes
+
+
+def _survives_templating(text: str) -> bool:
+    """Whether a string attribute reaches a registry reader as written. Dagster renders component attributes with Jinja's NativeTemplate, which runs
+    `ast.literal_eval` on the result: '1' arrives as the int 1 and '5e0123450000000000000000' (a real ObjectId hex) as the float inf. Since registry 0.10.227
+    (templates PR #135) the readers turn a number back into text, which restores '1' but not 'inf'. Checked against templates main and Dagster 1.13."""
+    import ast
+    try:
+        v = ast.literal_eval(text)
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return True
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and str(v) == text
+
+
+def _offset_text(text: str) -> str:
+    """The offset for a reader that strips it (elasticsearch_reader's int()/float(), mongodb_reader's objectid and date types): as written when it survives
+    templating, else with one leading space, which literal_eval rejects (so Dagster leaves the string alone) and the reader strips."""
+    return text if _survives_templating(text) else " " + text
+
+
+def _objectid_hex(when: str) -> str:
+    """The ObjectId StreamSets builds from a date (`yyyy-MM-dd HH:mm:ss`, UTC): the epoch seconds as 4 bytes and 8 zero bytes, as 24 hex characters."""
+    import calendar
+    import datetime as dt
+    return f"{calendar.timegm(dt.datetime.strptime(when, '%Y-%m-%d %H:%M:%S').timetuple()):08x}" + "0" * 16
+
+
+def _mongo_reader(s: Stage) -> tuple:
+    """(mongodb_reader attributes, notes) for a MongoDB origin, or (None, why it stays on rt.mongo_origin). Needs registry 0.10.227 (offset_type)."""
+    c = s.conf
+    otype = c.get("configBean.offsetType") or "OBJECTID"
+    conn = c.get("configBean.mongoConfig.connectionString")
+    db, coll, field = c.get("configBean.mongoConfig.database"), c.get("configBean.mongoConfig.collection"), c.get("configBean.offsetField") or "_id"
+    init = str(c.get("configBean.initialOffset") or "").strip()
+    if (c.get("configBean.mongoConfig.authenticationType") or "NONE") != "NONE":
+        return None, "separate authentication settings"
+    if otype not in ("OBJECTID", "STRING", "DATE"):
+        return None, f"offset type {otype}"
+    if conn and conn != "<redacted>":
+        return None, "the connection string is in the pipeline (a parameter); the reader takes it from an environment variable"
+    if s.events:
+        return None, "the stage's event lane is used, and the reader has none"
+    if not db or not coll or any(_dyn(x) for x in (db, coll, field)):
+        return None, "the database, collection or offset field is an expression"
+    if otype == "STRING" and init and not _survives_templating(init):
+        return None, (f"initial offset {init!r} would reach the reader changed (Dagster's attribute templating reads it as a Python literal), and the reader's "
+                      "string offset type does not strip a protective leading space")
+    try:
+        start = {"OBJECTID": lambda: _objectid_hex(init), "DATE": lambda: __import__("datetime").datetime.strptime(init, "%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "STRING": lambda: init}[otype]()
+    except ValueError:
+        return None, f"initial offset {init!r} is not a date (yyyy-MM-dd HH:mm:ss)"
+    env = _stage_env(s, "CONNECTION_STRING")
+    attrs = {"connection_string_env_var": env, "database": db, "collection": coll, "offset_field": field, "offset_type": otype.lower(),
+             **({"initial_offset": _offset_text(start) if otype != "STRING" else start} if start else {}), "page_size": int(c.get("configBean.batchSize") or 1000)}
+    notes = [f"runs as the registry's mongodb_reader (a second asset, upstream of the pipeline; needs dagster-community-components>={REGISTRY_NEXT} for offset_type): it reads every "
+             f"document whose {field} is greater than the stored offset, in pages sorted by {field}, and stores the new offset in its own materialization "
+             "(an ObjectId as hex, a date as ISO 8601); the record graph reads its DataFrame",
+             f"set {env} to the connection string (credentials included); the export does not carry it",
+             ("the initial offset date became the ObjectId StreamSets builds from it (" + start + ")") if otype == "OBJECTID" else
+             (f"the initial offset is read as UTC ({start})" if otype == "DATE" else "string offsets are compared as strings"),
+             "documents cross as a DataFrame: an ObjectId becomes its hex string (as before), a field one document lacks is null in that record, an integer field some "
+             "documents lack arrives as a float, and a date arrives as a pandas Timestamp",
+             "if the pipeline asset fails after the reader materialized, re-run only the pipeline asset (it reloads the stored DataFrame); re-running the reader moves past those documents",
+             "capped-collection tailing and read preference are not applied. Run against mongomock, not a real MongoDB"]
+    return attrs, notes
+
+
+def _databricks_blocker(s: Stage) -> str:
+    attrs, why = _databricks_target(s)
+    return why if attrs is None else "the stage is not the pipeline's only destination, or it has event lanes, outputs or preconditions"
+
+
+def _mongo_blocker(s: Stage) -> str:
+    attrs, why = _mongo_reader(s)
+    return why if attrs is None else ""
+
+
 def _split_sink(p: Pipeline, order: list) -> tuple | None:
     """The one destination a registry component can run on the pipeline's output DataFrame (HTTP Client, Kafka Producer, or JDBC Producer INSERT into a literal table; static settings), as
     (stage, component class, attributes, notes), or None when the stage must stay in the record graph."""
@@ -836,6 +971,11 @@ def _split_sink(p: Pipeline, order: list) -> tuple | None:
         notes.append("error records and per-batch commits are not reproduced: a failed insert fails the sink asset")
         return s, "DataframeToTableComponent", {"table": tbl, **({"schema_name": schema} if schema else {}), "database_url_env_var": url_env,
                                                 "if_exists": "append", "match_table_columns": True}, notes
+    if s.cls == "DatabricksDeltaLakeDTarget":
+        attrs, more = _databricks_target(s)
+        if attrs is None:
+            return None
+        return s, "DataframeToDatabricksComponent", attrs, notes[:1] + more
     return None
 
 
@@ -882,11 +1022,17 @@ def _es_reader_query(query: str, field: str):
 
 def _split_origin(p: Pipeline, order: list) -> tuple | None:
     """The one origin a registry reader component can run, as (stage, component class, attributes, notes), or None when it stays in the record graph.
-    Today: an Elasticsearch origin in incremental mode whose offset is numeric and whose query `_es_reader_query` can rewrite (elasticsearch_reader)."""
+    Today: an Elasticsearch origin in incremental mode whose offset is numeric and whose query `_es_reader_query` can rewrite (elasticsearch_reader), and a
+    MongoDB origin with an OBJECTID, STRING or DATE offset whose connection string comes from the environment (mongodb_reader with offset_type)."""
     origins = [x for x in order if x.role == "origin"]
-    if len(origins) != 1 or origins[0].cls != "ElasticsearchDSource":
+    if len(origins) != 1:
         return None
     s = origins[0]
+    if s.cls == "MongoDBDSource":
+        attrs, notes = _mongo_reader(s)
+        return (s, "MongodbReaderComponent", attrs, notes) if attrs else None
+    if s.cls != "ElasticsearchDSource":
+        return None
     c = s.conf
     uris = [u for u in (c.get("conf.httpUris") or []) if isinstance(u, str)]
     field, index, query, init = c.get("conf.offsetField") or "", c.get("conf.index"), c.get("conf.query"), str(c.get("conf.initialOffset") or "").strip()
@@ -899,16 +1045,18 @@ def _split_origin(p: Pipeline, order: list) -> tuple | None:
         base = _es_reader_query(str(query), field)
     except ValueError:
         return None
-    # " 1", not "1": Dagster resolves a numeric-looking YAML string to a number and the reader's initial_offset (a str field) then fails validation
-    # (registry 0.10.226 and main); the reader's own int()/float() coercion ignores the space
-    attrs = {"index_name": index, "host": uris[0], **({"query": base} if base else {}), "offset_field": field, "initial_offset": " " + init,
+    # the offset as written ('1', which yaml.safe_dump quotes): since registry 0.10.227 (templates PR #135) the reader turns the number Dagster's templating
+    # makes of it back into text; 0.10.226 rejected it, hence the old " 1" on every offset. An unquoted YAML number still fails Dagster's schema check of the
+    # attributes (run against main), so this stays a string, and only a value the round trip would change (1e3, 1_000) keeps the leading space (_offset_text)
+    attrs = {"index_name": index, "host": uris[0], **({"query": base} if base else {}), "offset_field": field, "initial_offset": _offset_text(init),
              "page_size": int(c.get("conf.maxBatchSize") or 1000)}
     notes = ["runs as the registry's elasticsearch_reader (a second asset, upstream of the pipeline): it reads every document whose offset field is greater than the stored offset, "
              "paging with search_after sorted by the offset field and _id, and stores the new offset in its own materialization; the record graph reads its DataFrame",
              "the reader's _id and _score columns are dropped (the record holds the document source, as the stage gives it); documents cross as a DataFrame, so a field one document lacks "
              "is null in that record and an integer field some documents lack arrives as a float",
              "if the pipeline asset fails after the reader materialized, re-run only the pipeline asset (it reloads the stored DataFrame); re-running the reader moves past those documents",
-             "only the first URI is used; no credentials are sent (add api_key_env_var to the reader's defs.yaml if the cluster needs an API key). Not run against a real Elasticsearch"]
+             "only the first URI is used; no credentials are sent (add api_key_env_var to the reader's defs.yaml if the cluster needs an API key). Not run against a real Elasticsearch",
+             f"needs dagster-community-components>={REGISTRY_NEXT} (a numeric-looking initial_offset without the old leading-space workaround)"]
     return s, "ElasticsearchReaderComponent", attrs, notes
 
 
@@ -929,7 +1077,8 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
             translated += 1
             for t in osplit[3]:
                 caveats.append(f"{s.instance}: {t}")
-            lines.append(f"    rt.frame_origin(run, {s.instance!r}, sdc_origin, outputs={s.outputs!r}, drop=['_id', '_score'])")
+            drop = ['_id', '_score'] if osplit[1] == "ElasticsearchReaderComponent" else []          # the reader's own columns; MongoDB's _id is part of the document
+            lines.append(f"    rt.frame_origin(run, {s.instance!r}, sdc_origin, outputs={s.outputs!r}, drop={drop!r})")
             continue
         if split and s is split[0]:
             sink_asset = f"{name}_{slug(s.instance)}"
@@ -995,7 +1144,7 @@ def {name}(context: dg.AssetExecutionContext""" + (", sdc_origin" if origin_asse
     run = rt.Run(context, {p.title!r}, C, rt.load_offsets(context, dg.AssetKey({name!r})), pid={p.id!r})
 """ + body + """
     stats = run.execute()
-""" + ("""    return dg.Output(rt.frame(run), metadata={"stats": dg.MetadataValue.json(stats), "sdc_offsets": dg.MetadataValue.json(run.offsets_out)})
+""" + ("""    return dg.Output(rt.frame(run""" + (", typed=True" if split and split[1] == "DataframeToDatabricksComponent" else "") + """), metadata={"stats": dg.MetadataValue.json(stats), "sdc_offsets": dg.MetadataValue.json(run.offsets_out)})
 """ if sink_asset else """    return dg.MaterializeResult(metadata={"stats": dg.MetadataValue.json(stats), "sdc_offsets": dg.MetadataValue.json(run.offsets_out)})
 """))
     status = CONVERTED
@@ -1117,16 +1266,21 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
     pipes = result.meta.get("pipelines", {}).values()
     deps = ['"dagster>=1.11"', '"sqlalchemy>=2"']
     sinks = [m["sink_component"] for m in pipes if m.get("sink_component")]
+    yamls = "".join(v for k, v in result.files.items() if k.endswith("defs.yaml"))
     if sinks:
         deps += ['"dagster-community-components>=0.10.206"', '"pandas"', '"requests"']
         if any("dataframe_to_kafka" in k or "DataframeToKafka" in v for k, v in result.files.items() for v in [v]):
             deps += ['"kafka-python"']
+        if "DataframeToDatabricksComponent" in yamls:
+            deps += ['"databricks-sql-connector"']
     if any(m.get("origin_component") for m in pipes):
-        deps += ['"dagster-community-components>=0.10.206"', '"pandas"', '"elasticsearch"']
+        deps += ['"dagster-community-components>=0.10.206"', '"pandas"']
+        deps += ['"elasticsearch"'] if "ElasticsearchReaderComponent" in yamls else []
+        deps += ['"pymongo"'] if "MongodbReaderComponent" in yamls else []
     if any(m.get("components") for m in pipes) or result.meta.get("engine_tier1"):
         deps += ['"dagster-community-components>=0.10.206"', '"polars"', '"pandas"', '"pyarrow"']
     if any(m["translated"] for m in pipes if not m.get("components")):
-        deps += ['"fsspec"', '"s3fs"', '"pymysql"', '"simple-salesforce"', '"databricks-sqlalchemy"', '"requests"']
+        deps += ['"pymysql"', '"simple-salesforce"', '"databricks-sqlalchemy"', '"requests"']
         if "rt.js_processor" in result.code:
             deps += ['"quickjs"']
         if "rt.kafka_" in result.code:
@@ -1143,6 +1297,16 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
             deps += ['"snowflake-sqlalchemy"']
         if "rt.geolocation" in result.code:
             deps += ['"maxminddb"']
+        if "rt.s3_origin(" in result.code:
+            deps += [f'"dagster-community-components>={REGISTRY_NEXT}"', '"dagster-aws"', '"boto3"']          # the registry's aws_s3_resource (addressing_style)
+    if any(x in yamls for x in ("DataframeToDatabricksComponent", "MongodbReaderComponent", "ElasticsearchReaderComponent")):
+        deps += [f'"dagster-community-components>={REGISTRY_NEXT}"']          # templates PR #135 fields and behaviour (see REGISTRY_NEXT)
+    # one dagster-community-components requirement, at the highest version any route needs; no duplicates
+    pins = [d for d in deps if d.startswith('"dagster-community-components')]
+    deps = list(dict.fromkeys(d for d in deps if d not in pins))
+    if pins:
+        top = max(pins, key=lambda d: tuple(int(x) for x in d.split(">=")[1].strip('"').split(".")))
+        deps.insert(2, top)
     root = out_dir / "src" / pkg
     (root / "defs").mkdir(parents=True, exist_ok=True)
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\

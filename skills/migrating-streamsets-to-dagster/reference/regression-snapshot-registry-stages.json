@@ -21,7 +21,7 @@
    "stubs": []
   },
   "MongoDB origin": {
-   "components": 0,
+   "components": 1,
    "shape": "polling",
    "stubs": []
   }

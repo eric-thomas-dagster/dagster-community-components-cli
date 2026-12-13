@@ -15,12 +15,12 @@ from .model import Estate, slug
 KINDS: list[tuple[str, str, str | None, tuple[str, ...], tuple[str, ...]]] = [
     (r"^(Jdbc|TableJdbc|Mysql)", "JDBC database", "sql_url_resource", ("PASSWORD",), ("SDC_SQLALCHEMY_URL_{STAGE}",)),
     (r"^Snowflake", "Snowflake", "snowflake_resource", ("PASSWORD",), ("SDC_SQLALCHEMY_URL_{STAGE}",)),
-    (r"^DatabricksDeltaLake", "Databricks (Delta Lake)", "databricks_sql_resource", (), ("SDC_SQLALCHEMY_URL_{STAGE}",)),
+    (r"^DatabricksDeltaLake", "Databricks (Delta Lake)", "databricks_sql_resource", ("TOKEN",), ("SDC_SQLALCHEMY_URL_{STAGE}", "SDC_DATABRICKS_HOST_{STAGE}")),   # TOKEN, HOST: dataframe_to_databricks route
     (r"^AmazonS3", "Amazon S3", "aws_s3_resource", ("KEY", "SECRET"), ("SDC_S3_ENDPOINT",)),
     (r"^(Http|RestService)", "HTTP endpoint", "http_resource", ("PASSWORD",), ()),
     (r"^Elastic[sS]earch", "Elasticsearch", "elasticsearch_resource", ("API_KEY", "USERNAME", "PASSWORD"), ("SDC_ES_URL",)),
     (r"^(Kafka|MultiKafka)", "Kafka", "kafka_resource", (), ()),
-    (r"^Mongo", "MongoDB", "mongodb_resource", (), ()),
+    (r"^Mongo", "MongoDB", "mongodb_resource", ("CONNECTION_STRING",), ()),
     (r"^Force", "Salesforce", "salesforce_resource", (), ()),
     (r"^(Hdfs|Hive)", "Hadoop / Hive", None, (), ()),
 ]

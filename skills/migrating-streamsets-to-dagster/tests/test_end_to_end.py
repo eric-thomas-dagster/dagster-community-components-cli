@@ -1,14 +1,14 @@
-"""Run a generated pipeline for real: S3 (in-memory filesystem) -> field mapping -> expressions -> JDBC (SQLite)."""
+"""Run a generated pipeline for real: S3 (the registry's aws_s3_resource over a fake boto3 session) -> field mapping -> expressions -> JDBC (SQLite)."""
 import importlib
 import sys
 
 import dagster as dg
-import fsspec
 import pytest
 import sqlalchemy as sa
 
 from streamsets_to_dagster.convert import convert, write_project
 from streamsets_to_dagster.loader import load
+from fake_s3 import FakeS3
 
 
 @pytest.fixture
@@ -31,10 +31,8 @@ def test_disbursed_pipeline_moves_the_data_and_retires_older_rows(project, tmp_p
     with eng.begin() as c:
         c.execute(sa.text("CREATE TABLE aws_sales (line_item_number TEXT, amount REAL, effective_date TEXT, current INTEGER)"))
         c.execute(sa.text("INSERT INTO aws_sales VALUES ('old', 1.5, '2020-01-01', 1)"))
-    mem = fsspec.filesystem("memory")
-    mem.pipe_file("/aws-marketplace-cas-bucket/aws-marketplace-cas/sales_2020-01-02.csv", b"Line Item #,Amount\nA1,12.50\nA2,7\n")
-    monkeypatch.setattr(mem, "info", lambda p, **kw: {"LastModified": "2020-01-02T00:00:00"})     # what S3 reports and the memory filesystem does not
-    monkeypatch.setattr(fsspec, "filesystem", lambda proto, **kw: mem)
+    s3 = FakeS3().install(monkeypatch)
+    s3.put("aws-marketplace-cas-bucket", "aws-marketplace-cas/sales_2020-01-02.csv", b"Line Item #,Amount\nA1,12.50\nA2,7\n")
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCQUERY_01", url)
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCPRODUCER_01", url)
 

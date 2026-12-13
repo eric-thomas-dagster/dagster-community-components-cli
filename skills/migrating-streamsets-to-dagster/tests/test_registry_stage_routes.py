@@ -17,6 +17,8 @@ from streamsets_to_dagster import snapshot
 from streamsets_to_dagster.loader import load, parse_pipeline
 from streamsets_to_dagster.model import Estate
 
+import registry_features
+
 HERE = Path(__file__).parent
 REG_FIX = HERE / "fixtures" / "registry_stages"
 REG_SNAP = HERE.parent / "reference" / "regression-snapshot-registry-stages.json"
@@ -52,12 +54,13 @@ def test_the_snapshot_catches_a_deleted_branch_and_a_lost_component_route(monkey
             raise cv._Stub(f"stage type {s.cls} ({s.library}) has no translation yet")
         return real(p, s, files)
     monkeypatch.setattr(cv, "emit", without_es)
+    monkeypatch.setattr(cv, "_split_origin", lambda p, order: None)          # the reader-routed origins fall back to their record-graph branch
     text, ok = snapshot.check(REG_FIX, REG_SNAP)
     assert not ok and "new stub Elasticsearch_01" in text and "new stub MongoDB_01" in text and "new stub HTTPClient_01" in text and "new stub Elasticsearch_02" in text
     monkeypatch.setattr(cv, "emit", real)
     monkeypatch.setattr(cv, "_split_origin", lambda p, order: None)
     text, ok = snapshot.check(REG_FIX, REG_SNAP)
-    assert not ok and "registry components 1 -> 0" in text
+    assert not ok and "Elasticsearch origin (registry reader): registry components 1 -> 0" in text and "MongoDB origin: registry components 1 -> 0" in text
 
 
 @pytest.mark.parametrize("query, base", [
@@ -135,6 +138,7 @@ class _FakeES:
         return {"hits": {"hits": [{"_id": f"id{d['ts']}", "_score": 1.0, "_source": d, "sort": [d["ts"], f"id{d['ts']}"]} for d in hits]}}
 
 
+@pytest.mark.skipif(not registry_features.es_numeric_initial_offset(), reason="the installed registry rejects a numeric-looking initial_offset (needs 0.10.227, templates PR #135)")
 def test_elasticsearch_origin_runs_as_the_registry_reader_and_the_graph_reads_its_frame(project, tmp_path, monkeypatch):
     import elasticsearch
     monkeypatch.setattr(elasticsearch, "Elasticsearch", _FakeES)
@@ -145,12 +149,12 @@ def test_elasticsearch_origin_runs_as_the_registry_reader_and_the_graph_reads_it
     doc = yaml.safe_load(next((root / "defs").rglob("defs.yaml")).read_text())
     assert doc["type"] == "dagster_community_components.ElasticsearchReaderComponent"
     a = doc["attributes"]
-    assert (a["index_name"], a["host"], a["offset_field"], a["initial_offset"], a["page_size"]) == ("events", "http://es.example:9200", "ts", " 1", 2)
+    assert (a["index_name"], a["host"], a["offset_field"], a["initial_offset"], a["page_size"]) == ("events", "http://es.example:9200", "ts", "1", 2)          # as written (registry 0.10.227), no " 1" workaround
     assert a["query"] == {"query": {"bool": {"must": [{"term": {"kind": "a"}}]}}}
     code = (root / "defs" / "streamsets.py").read_text()
     assert "rt.frame_origin(" in code and "rt.es_origin(" not in code and "dg.AssetIn" in code
     assert json.loads((out / "origin_components.json").read_text()) == {"ss_es_reader_elasticsearch_01": "ss_es_reader"}
-    assert '"elasticsearch"' in (out / "pyproject.toml").read_text()
+    assert '"elasticsearch"' in (out / "pyproject.toml").read_text() and '"dagster-community-components>=0.10.227"' in (out / "pyproject.toml").read_text()
     defs = importlib.import_module("ss_rr_es.definitions").defs()
     deps = {k.to_user_string(): {d.to_user_string() for d in a.asset_deps[k]} for a in defs.assets for k in a.keys}
     assert deps["ss_es_reader"] == {"ss_es_reader_elasticsearch_01"}
@@ -169,6 +173,7 @@ def test_elasticsearch_origin_runs_as_the_registry_reader_and_the_graph_reads_it
     assert [c[2]["query"]["bool"]["filter"][0]["range"]["ts"]["gt"] for c in _FakeES.calls if c[0] == "search"] == [5]
 
 
+@pytest.mark.skipif(not registry_features.es_numeric_initial_offset(), reason="the generated reader's initial_offset '1' fails to load on this registry (needs 0.10.227, templates PR #135)")
 def test_dry_run_gate_skips_the_reader_and_runs_the_pipeline_asset_without_its_input(project, tmp_path):
     from streamsets_to_dagster.validate import _EXEC_SCRIPT
     out = project(_es_reader_pipeline(tmp_path / "w"), "ss_rr_dry")
@@ -190,10 +195,17 @@ def test_reader_route_is_not_taken_for_security_dates_or_events():
         o.conf[k] = old
 
 
-def test_mongodb_origin_says_why_it_is_not_on_the_reader():
+def test_mongodb_origin_on_the_record_graph_says_why_it_is_not_on_the_reader():
     p, s = _stages()[("MongoDB origin", "MongoDBDSource")]
+    assert cv._split_origin(p, p.topo())[1] == "MongodbReaderComponent"          # the fixture stage is routed to the reader (registry 0.10.227)
+    s.conf["configBean.mongoConfig.connectionString"] = "${MONGO_URI}"
+    try:
+        assert cv._split_origin(p, p.topo()) is None
+        code, notes = cv.emit(p, s, {})
+        assert code.startswith("rt.mongo_origin(") and any("mongodb_reader" in n and "environment variable" in n for n in notes)
+    finally:
+        s.conf["configBean.mongoConfig.connectionString"] = "<redacted>"
     _, notes = cv.emit(p, s, {})
-    assert any("mongodb_reader" in n and "numeric" in n for n in notes)
     assert any("SDC_SECRET_MONGODB_01_CONNECTION_STRING" in n for n in notes)     # the loader drops a literal connection string
     assert "rt.stage_secret('MongoDB_01', 'CONNECTION_STRING')" in cv.emit(p, s, {})[0]
 
