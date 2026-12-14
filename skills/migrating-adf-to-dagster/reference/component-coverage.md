@@ -48,6 +48,18 @@ Why Python is the default: a pipeline is one run with shared state (variables, `
 | BlobEventsTrigger | 1 | sensor (`adls_monitor`) when the trigger names its storage account, container and a plain path filter; else UNMAPPED (the fixture names no scope) | `adls_monitor` (`file_pattern`, `run_config_template` with `{file_name}` / `{directory}` / `{container}`, `ignore_empty_files`, `event_mode`, `start_from`): ADOPTED (0.10.227; `start_from: now` 0.10.228) | RUN with a faked listing: the RunRequest carries `@triggerBody().fileName` / `folderPath` as the pipeline parameters. Differences: it polls (every 30s) where ADF is pushed Event Grid events; it authenticates with DefaultAzureCredential; `start_from: now`: the first tick records a baseline, so files already there are not re-run. |
 | CustomEventsTrigger | 0 | sensor (`event_grid_sensor`) reading a Storage Queue the topic's Event Grid subscription delivers to; UNMAPPED when it names no event types | `event_grid_sensor` (`source: storage_queue`, `event_types`, `subject_begins_with` / `subject_ends_with`, `run_config_template` with `{subject}` / `{event_type}` / `{data.<path>}`): ADOPTED (0.10.229) | RUN with a faked queue: the matching event's RunRequest carries `@triggerBody().event.subject` and `.data.<path>` as the pipeline parameters, and a non-matching event is filtered out. Difference: ADF subscribes to the topic itself; here an Event Grid subscription must deliver to the queue |
 
+## What the 0.10.232 adoption changed
+
+1. The generated project pins `dagster-community-components>=0.10.232`.
+2. SQL to Dynamics / Dataverse: the dry run no longer swaps in an empty inline source. 0.10.232 (templates #184) reads nothing in a dry run, and it matches the alternate key name without regard to case, as ADF does.
+3. JSON in blob or ADLS Gen2 with path mappings into SQL runs on `adls_to_database_asset` (`json_path_mappings`, `collection_reference`, templates #207).
+   - A path relative to the collection's element is written dotted (`sku`, `price.amount`). Dagster renders every string attribute as a native Jinja template, and that would turn `"['sku']"` into a list.
+   - A key that dotted form cannot spell stays inline.
+4. An anonymous HTTP file copied byte for byte to blob or ADLS Gen2 runs on `http_file_download_asset` (templates #210).
+5. 0.10.232 also changed four defaults. None of them touches the generated projects, which were re-run on 0.10.232:
+   - `wait_until_asset`'s op name: nothing selects that op by name.
+   - `controlm_integration`, `sort` and `cross_tab`: not used.
+
 ## What the 0.10.230 adoption changed
 
 1. SQL to delimited text in blob / ADLS runs on `sql_to_file_asset` (`csv_datetime_format: str` writes each datetime's `str()`; with `nullable_integers`, `preserve_decimals` and the dataset's CSV settings the bytes equal the inline copy's).

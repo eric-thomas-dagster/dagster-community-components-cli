@@ -24,7 +24,7 @@ from .questions import pipeline_questions, render_questions
 from .split import plan as plan_split
 
 CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
-REGISTRY_PIN = "dagster-community-components>=0.10.230"       # the release the converter's emitted fields and resource calls were run against (0.10.230: csv_datetime_format, applicator allow_selection, REST file sink credentials)
+REGISTRY_PIN = "dagster-community-components>=0.10.232"       # the release the converter's emitted fields and resource calls were run against (0.10.232: the Dynamics upsert's dry run reads no source)
 
 RUNTIME_SOURCE = (resources.files("adf_to_dagster") / "runtime.py").read_text(encoding="utf-8-sig")
 DFLOW_SOURCE = (resources.files("adf_to_dagster") / "dflow.py").read_text(encoding="utf-8-sig")
@@ -1963,6 +1963,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     sql_files: list[dict] = []                         # SQL to one Parquet file, as SqlToFileAssetComponent
     deletes: list[dict] = []                           # Delete over blob or ADLS Gen2, as FsspecDeleteAssetComponent
     rest_calls: list[dict] = []                        # REST to a JSON file on a file server, as RestApiIngestionComponent (0.10.229)
+    http_downloads: list[dict] = []                    # an HTTP file copied byte for byte to blob / ADLS Gen2, as HttpFileDownloadAssetComponent (0.10.232)
     dyn_upserts: list[dict] = []                       # SQL to Dynamics / Dataverse, as DynamicsCrmRecordUpsertComponent (0.10.230)
     dyn_resources: dict[str, dict] = {}                # its DynamicsCrmResourceComponent, one per Dynamics linked service
     validations: list[dict] = []                       # Validation over blob or ADLS Gen2, as WaitUntilAssetComponent
@@ -2126,12 +2127,12 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     if dep_strs:
                         attrs["deps"] = dep_strs
                     adls_copies.append(attrs)
-                elif c.kind in ("delete", "validate", "livy", "rest", "dynamics"):
+                elif c.kind in ("delete", "validate", "livy", "rest", "dynamics", "http_download"):
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_name": keystr(c.key), "group_name": "adf"})
                     if dep_strs:
                         attrs["deps"] = dep_strs
-                    {"delete": deletes, "validate": validations, "livy": livy_batches, "rest": rest_calls, "dynamics": dyn_upserts}[c.kind].append(attrs)
+                    {"delete": deletes, "validate": validations, "livy": livy_batches, "rest": rest_calls, "dynamics": dyn_upserts, "http_download": http_downloads}[c.kind].append(attrs)
                     if c.kind == "dynamics":
                         dyn_resources[c.spec["resource"]["resource_key"]] = c.spec["resource"]
                 elif c.kind == "script":
@@ -2520,6 +2521,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[_home(attrs['asset_name'], f"adf_spark_{attrs['asset_name']}")] = registry_doc("SparkLivyBatchAssetComponent", attrs)
     for attrs in rest_calls:
         files[_home(attrs['asset_name'], f"adf_rest_{attrs['asset_name']}")] = registry_doc("RestApiIngestionComponent", attrs)
+    for attrs in http_downloads:
+        files[_home(attrs['asset_name'], f"adf_httpdl_{attrs['asset_name']}")] = registry_doc("HttpFileDownloadAssetComponent", attrs)
     for attrs in dyn_upserts:
         files[_home(attrs['asset_name'], f"adf_dynamics_{attrs['asset_name']}")] = registry_doc("DynamicsCrmRecordUpsertComponent", attrs)
     for rk, attrs in sorted(dyn_resources.items()):
@@ -2549,7 +2552,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[_home(attrs['asset_name'], f"adf_flow_{attrs['asset_name']}")] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
     meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "adlscopy_excel": any(a.get("file_format") == "excel" for a in adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
-                    "delete": bool(deletes), "rest": bool(rest_calls), "dynamics": bool(dyn_upserts), "dynamics_identity": any(r.get("auth_type") for r in dyn_resources.values()), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+                    "delete": bool(deletes), "rest": bool(rest_calls), "httpdl": bool(http_downloads), "dynamics": bool(dyn_upserts), "dynamics_identity": any(r.get("auth_type") for r in dyn_resources.values()), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -2937,6 +2940,8 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             deps += ', "fsspec", "adlfs"' + (', "s3fs"' if uses.get("delete_s3") else "")
         if uses.get("validate"):
             deps += ', "azure-storage-blob", "azure-identity"'
+        if uses.get("httpdl"):
+            deps += ', "requests", "fsspec", "adlfs"'
         if uses.get("livy") or uses.get("rest") or uses.get("dynamics"):
             deps += ', "requests"' + (', "pandas"' if uses.get("rest") or uses.get("dynamics") else "") + (', "azure-identity"' if uses.get("dynamics_identity") else "")
         if uses.get("blobsensor"):

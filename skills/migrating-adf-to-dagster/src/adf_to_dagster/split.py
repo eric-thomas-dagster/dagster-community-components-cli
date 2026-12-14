@@ -147,6 +147,58 @@ def _column_mapping(tr) -> dict:
     return out
 
 
+_JSON_KEY = re.compile(r"^[A-Za-z_][\w-]*$")
+_JSON_TOKEN = re.compile(r"""\[\s*'([^']*)'\s*\]|\[\s*"([^"]*)"\s*\]|\[\s*(-?\d+)\s*\]|\.?([^.\[\]]+)""")
+
+
+def _yaml_safe_json_path(path: str) -> str:
+    """The path as the component's YAML can carry it. Dagster renders every string attribute as a native Jinja template, which turns a string that reads as a
+    Python literal ("['sku']", "1") into that value, so a path relative to the collection element is written dotted ('sku', 'price.amount', 'a[0].b'), which the
+    component parses the same way; a key that dotted form cannot spell (a dot, a space, a quote) is not eligible."""
+    import ast
+    p = path.strip()
+    if p.startswith("$"):
+        out = p
+    else:
+        tokens, i = [], 0
+        while i < len(p):
+            m = _JSON_TOKEN.match(p, i)
+            if not m or m.end() == i:
+                raise NotEligible(f"JSON path {path!r} is not one the component reads")
+            tokens.append(int(m.group(3)) if m.group(3) is not None else next(g for g in (m.group(1), m.group(2), m.group(4)) if g is not None))
+            i = m.end()
+        if not tokens or not isinstance(tokens[0], str) or not all(isinstance(t, int) or _JSON_KEY.match(t) for t in tokens):
+            raise NotEligible(f"JSON path {path!r} has a key the component's YAML cannot carry (a dot, a space, a quote, or a leading index)")
+        out = "".join((f"[{t}]" if isinstance(t, int) else (t if k == 0 else "." + t)) for k, t in enumerate(tokens))
+    try:
+        ast.literal_eval(out)
+    except (ValueError, SyntaxError):
+        return out
+    raise NotEligible(f"JSON path {path!r} reads as a literal when Dagster renders the YAML")
+
+
+def _json_path_mapping(tr) -> tuple[list, str | None]:
+    """([{path, column}], collectionReference) of a TabularTranslator whose every mapping reads a JSON path into a named sink column (registry 0.10.232,
+    `json_path_mappings` + `collection_reference`, templates #207). Anything else (names, ordinals, sink types other than the name, expressions) is not eligible."""
+    if not (isinstance(tr, dict) and tr.get("type") == "TabularTranslator") or is_dynamic(tr) or set(tr) - {"type", "mappings", "collectionReference", "mapComplexValuesToString"}:
+        raise NotEligible("only a TabularTranslator with literal path mappings is translated for this component")
+    coll = tr.get("collectionReference")
+    if coll is not None and (not isinstance(coll, str) or not coll.strip()):
+        raise NotEligible("the collection reference is not a literal path")
+    out = []
+    for m in tr.get("mappings") or []:
+        src, snk = (m or {}).get("source") or {}, (m or {}).get("sink") or {}
+        path, col = src.get("path"), snk.get("name")
+        if not isinstance(path, str) or not path or not isinstance(col, str) or not col or "ordinal" in snk or "path" in snk:
+            raise NotEligible("a JSON mapping that is not a path into a named column is not covered by the component")
+        out.append({"path": _yaml_safe_json_path(path), "column": col})
+    if not out:
+        raise NotEligible("a translator with no mappings")
+    if len({m["column"] for m in out}) != len(out):
+        raise NotEligible("two paths map to one sink column")
+    return out, _yaml_safe_json_path(coll) if coll else None
+
+
 def _sqlcopy(f: Factory, a: Activity) -> Comp:
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source"), tp.get("sink")
@@ -285,8 +337,11 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
     pr = dsi.props
     if dsi.type != "Json" and pr.get("firstRowAsHeader") is not True:
         raise NotEligible("a file without a header row needs a column mapping by ordinal, which the component cannot take")
+    json_paths = None
     if tp.get("translator"):
-        raise NotEligible("an explicit column mapping copies only the mapped columns; the component renames columns but cannot drop the others")
+        if dsi.type != "Json":
+            raise NotEligible("an explicit column mapping copies only the mapped columns; the component renames columns but cannot drop the others")
+        json_paths = _json_path_mapping(tp["translator"])                        # 0.10.232: path mappings over a JSON file, one row per document or element
     if str(snk.get("writeBehavior", "insert")).lower() != "insert" or snk.get("sqlWriterStoredProcedureName"):
         raise NotEligible("only insert into a table is covered (upsert and stored-procedure sinks stay inline)")
     pre = snk.get("preCopyScript")
@@ -310,7 +365,7 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
     if pre:
         attrs["pre_copy_script"] = pre
     if dsi.type in ("Json", "Excel"):
-        return _adls_json_excel(a, dsi, attrs, cred_note, dso)
+        return _adls_json_excel(a, dsi, attrs, cred_note, dso, json_paths)
     delim = pr.get("columnDelimiter", ",")
     if not isinstance(delim, str) or len(delim) != 1:
         raise NotEligible("the column delimiter is not one character")
@@ -350,8 +405,8 @@ def _adlscopy(f: Factory, a: Activity) -> Comp:
     return Comp("adls_copy", a.name, [], {"attrs": attrs}, notes, [dso.linked_service])
 
 
-def _adls_json_excel(a: Activity, dsi, attrs: dict, cred_note: str, dso) -> Comp:
-    """The JSON and Excel cases of _adlscopy (registry 0.10.228; `json_lines: auto` 0.10.229)."""
+def _adls_json_excel(a: Activity, dsi, attrs: dict, cred_note: str, dso, json_paths=None) -> Comp:
+    """The JSON and Excel cases of _adlscopy (registry 0.10.228; `json_lines: auto` 0.10.229; JSON path mappings 0.10.232)."""
     import codecs
     pr = dsi.props
     attrs = {k: v for k, v in attrs.items() if k not in ("read_as_text", "null_value", "header_row")}
@@ -371,6 +426,14 @@ def _adls_json_excel(a: Activity, dsi, attrs: dict, cred_note: str, dso) -> Comp
             attrs["encoding"] = enc
         what = ("one JSON array or one object per line (detected per file, as ADF does), with JSON's own types (json_native_types: '001' stays text, an integer stays an integer when another row has null); "
                 "nested objects become parent.child columns and lists their JSON text")
+        if json_paths:
+            mappings, coll = json_paths
+            attrs["json_path_mappings"] = mappings
+            if coll:
+                attrs["collection_reference"] = coll
+            what = (f"one JSON array, one object or one object per line (detected per file), only the {len(mappings)} mapped paths, "
+                    + (f"one row per element of {coll} (a path starting with $ read from the document)" if coll else "one row per document")
+                    + ", with JSON's own types; objects and arrays are written as their JSON text and the sink columns' types in the mapping are not applied")
     else:
         if pr.get("range"):
             raise NotEligible("an Excel range is not covered by the component")
@@ -594,6 +657,91 @@ def _file_copy(f: Factory, a: Activity) -> Comp:
 
 
 _DELETE_STORE_OK = {"type", "recursive", "wildcardFileName", "modifiedDatetimeStart", "modifiedDatetimeEnd", "maxConcurrentConnections", "disableMetricsCollection"}
+
+
+_ADLFS_OPTION = {"azure_account_name_env_var": "account_name", "azure_account_key_env_var": "account_key", "azure_sas_token_env_var": "sas_token",
+                 "azure_connection_string_env_var": "connection_string", "azure_tenant_id_env_var": "tenant_id", "azure_client_id_env_var": "client_id",
+                 "azure_client_secret_env_var": "client_secret"}
+
+
+def _http_download(f: Factory, a: Activity) -> Comp:
+    """Copy, a file an HTTP server serves (HttpServerLocation) -> the same format in blob or ADLS Gen2, byte for byte, as HttpFileDownloadAssetComponent (registry
+    0.10.232, templates #210). Covered: a literal url (the linked service's url joined with the dataset's relativeUrl), anonymous authentication, the source's
+    request method, headers, body and timeout, the server certificate check, and a literal sink folder and file name (the url's last path segment when the sink
+    names no file, as the inline copy does). Both datasets must have the same format settings, so ADF copies the bytes unchanged. Parameterized urls,
+    authentication, authHeaders, compression changes and reformats stay inline (`adf_http_source`)."""
+    import posixpath
+    import urllib.parse
+    tp = a.props if isinstance(a.props, dict) else {}
+    src, snk = tp.get("source") or {}, tp.get("sink") or {}
+    if not a.inputs or not a.outputs:
+        raise NotEligible("no input or output dataset")
+    dsi, dso = f.datasets.get(_ref_name(a.inputs[0])), f.datasets.get(_ref_name(a.outputs[0]))
+    if dsi is None or dso is None:
+        raise NotEligible("an input or output dataset is not in the export")
+    if is_dynamic(a.inputs[0].get("parameters")) or is_dynamic(a.outputs[0].get("parameters")) or is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src) or is_dynamic(snk):
+        raise NotEligible("the url, path or settings come from expressions, which a component's configuration cannot take")
+    fam = str(src.get("type"))[:-6]
+    if dsi.type != fam or dso.type != fam or str(snk.get("type"))[:-4] != fam:
+        raise NotEligible("an HTTP download that changes format stays inline")
+    if _fmt_sig(dsi) != _fmt_sig(dso):
+        raise NotEligible("the two datasets' format settings differ, so ADF rewrites the file instead of copying its bytes")
+    if src.get("additionalColumns") or (src.get("formatSettings") or {}).get("skipLineCount"):
+        raise NotEligible("additional columns and skipLineCount rewrite the file")
+    ls = f.linked_services.get(dsi.linked_service)
+    if ls is None or ls.type != "HttpServer":
+        raise NotEligible(f"linked service {dsi.linked_service!r} is not an HttpServer linked service in the export")
+    lp = ls.props
+    if str(lp.get("authenticationType", "Anonymous")) != "Anonymous" or lp.get("authHeaders"):
+        raise NotEligible("HTTP authentication and authHeaders stay inline")
+    base, rel = lp.get("url"), (dsi.props.get("location") or {}).get("relativeUrl") or ""
+    if not isinstance(base, str) or not base.startswith(("http://", "https://")) or not isinstance(rel, str) or is_dynamic(lp):
+        raise NotEligible("the HTTP linked service's url is not a literal http(s) url")
+    url = base + rel
+    st = src.get("storeSettings") if isinstance(src.get("storeSettings"), dict) else {}
+    extra = sorted(k for k in st if k not in ("type", "requestMethod", "additionalHeaders", "requestBody", "httpRequestTimeout", "requestTimeout", "maxConcurrentConnections"))
+    if st.get("type") not in (None, "HttpReadSettings") or extra:
+        raise NotEligible(f"HTTP read settings {extra or [st.get('type')]} are not covered")
+    ks = snk.get("storeSettings") if isinstance(snk.get("storeSettings"), dict) else {}
+    if sorted(k for k in ks if k not in _COPY_SNK_STORE_OK) or str(ks.get("copyBehavior", "PreserveHierarchy")) == "MergeFiles":
+        raise NotEligible("sink store settings beyond the copy behavior are not covered")
+    dls, container, folder, fname, _ = _blob_location(f, dso, "sink")
+    cred, cred_note = _blob_credentials(dls)
+    opts = {_ADLFS_OPTION[k]: v for k, v in cred.items()}
+    fname = fname or posixpath.basename(urllib.parse.urlsplit(url).path) or "data"
+    attrs: dict = {"url": url, "dest_url": "abfs://" + "/".join(x for x in (container, folder, fname) if x), "dest_storage_options_env_vars": opts}
+    method = str(st.get("requestMethod") or "GET").upper()
+    if method not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
+        raise NotEligible(f"request method {method!r}")
+    if method != "GET":
+        attrs["method"] = method
+    hdrs = st.get("additionalHeaders")
+    if hdrs:
+        if isinstance(hdrs, dict):
+            pairs = list(hdrs.items())
+        elif isinstance(hdrs, str):
+            pairs = [ln.split(":", 1) for ln in hdrs.replace("\r", "").split("\n") if ln.strip()]
+            if any(len(p) != 2 for p in pairs):
+                raise NotEligible("additionalHeaders is not 'Name: value' lines")
+        else:
+            raise NotEligible("additionalHeaders is not text or a mapping")
+        attrs["headers"] = {str(k).strip(): str(v).strip() for k, v in pairs}
+    if st.get("requestBody") is not None:
+        if not isinstance(st["requestBody"], str):
+            raise NotEligible("the request body is not text")
+        attrs["body"] = st["requestBody"]
+    tmo = st.get("httpRequestTimeout") or st.get("requestTimeout")
+    from .convert import _dur_seconds
+    attrs["timeout_seconds"] = _dur_seconds(tmo, 100) if isinstance(tmo, str) else 100            # ADF's default HTTP timeout is 100 seconds
+    if lp.get("enableServerCertificateValidation", True) in (False, "false", "False"):
+        attrs["verify_ssl"] = False
+    notes = [f"runs as http_file_download_asset: {method} {url}, the response written byte for byte to {attrs['dest_url']} (both datasets have the same format settings, so ADF copies the bytes); "
+             "any 2xx status succeeds and anything else fails the run with nothing written",
+             f"credentials: set {cred_note}; an ADLS Gen2 account is reached through its blob endpoint",
+             "with ADF_DRY_RUN=1 nothing is requested and nothing is written"]
+    if attrs.get("verify_ssl") is False:
+        notes.append("the HTTP linked service disables server certificate validation, so the download does too")
+    return Comp("http_download", a.name, [], {"attrs": attrs}, notes, [dsi.linked_service, dso.linked_service])
 
 
 def _storage_dataset(f: Factory, a: Activity):
@@ -1128,15 +1276,15 @@ def _dynamics(f: Factory, a: Activity) -> Comp:
         # the bypass headers go on every request of a resource, and they are a sink setting: copies that differ get resources of their own
         rk += "_bypass_" + _slug((res_kw.get("bypass_business_logic") or "").replace(",", "_") + ("_flows" if res_kw.get("bypass_power_automate_flows") else "")).strip("_")
     ignore = snk.get("ignoreNullValues") is True or str(snk.get("ignoreNullValues")).lower() == "true"
-    # the component's dry run writes nothing but still reads the source (0.10.230), so a dry run reads an empty inline source instead: nothing connects
-    attrs: dict = {"source": {"kind": "{{ 'inline' if env.ADF_DRY_RUN == '1' else 'sql' }}", "database_url_env_var": "ADF_CONN_" + re.sub(r"\W", "_", sls.name).upper(), "query": q},
+    # the component's dry run reads nothing and connects to nothing (0.10.232, templates #184); dry_run follows ADF_DRY_RUN
+    attrs: dict = {"source": {"kind": "sql", "database_url_env_var": "ADF_CONN_" + re.sub(r"\W", "_", sls.name).upper(), "query": q},
                    "resource_key": rk, "entity_logical_name": dso.props["entityName"], "alternate_key_name": snk["alternateKeyName"],
                    "send_nulls": not ignore, "fail_on_row_error": True, "page_batches": True}
     if mapping:
         attrs["fields_map"] = mapping
     resource = {"resource_key": rk, "org_url": org, **({"tenant_id": "{{ env." + base + "_TENANT_ID or 'SET_" + base + "_TENANT_ID' }}"} if need_tenant else {}), **res_kw}
     notes = [f"runs as dynamics_crm_record_upsert through resource {rk} (dynamics_crm_resource): rows are upserted one by one, every row is sent (page_batches); "
-             "the table's entity set and the alternate key's columns are read from the Dataverse metadata at run time (the key name is matched exactly); "
+             "the table's entity set and the alternate key's columns are read from the Dataverse metadata at run time (the key name is matched without regard to case, as ADF does); "
              + ("null values are left unchanged (ignoreNullValues)" if ignore else "null values clear the field (ignoreNullValues false, the default)")
              + "; a null key or a failed row fails the copy",
              *auth_notes, "set " + ("" if org.startswith("https://") else f"{base}_URL and ") + "the source's ADF_CONN_* URL"]
@@ -1398,6 +1546,8 @@ def component_for(f: Factory, a: Activity, pipe_slug: str, shared: dict) -> Comp
         c = _csv_to_parquet(f, a)
     elif kt in _DYNAMICS_SINKS and st in SQL_SOURCES:
         c = _dynamics(f, a)
+    elif kt not in SQL_SINKS and str(((a.props.get("source") or {}).get("storeSettings") or {}).get("type")) == "HttpReadSettings":
+        c = _http_download(f, a)
     elif kt not in SQL_SINKS:
         c = _file_copy(f, a)
     else:
