@@ -20,7 +20,7 @@ import cosmos_ops as K  # noqa: E402
 
 FIX = HERE / "fixtures_cosmos"
 # the committed IR names the DAG file as /opt/airflow/dags/...; the converter reads the callable's module from that path, so point it at the real file
-IR = json.loads((FIX / "ir.json").read_text().replace("/opt/airflow/dags/", f"{FIX}/dags/").replace("shop_dbt_dag", "shop_zdbt_dag"))
+IR = json.loads((FIX / "ir.json").read_text().replace("/opt/airflow/dags/", f"{FIX.as_posix()}/dags/").replace("shop_dbt_dag", "shop_zdbt_dag"))
 IR["dags"].sort(key=lambda d: ["shop_mixed", "shop_operators", "shop_zdbt_dag"].index(d["dag_id"]))       # the converter orders DAGs by id, and the first DAG to use a dbt project keeps the plain asset keys: shop_mixed sorts first (shop_dbt_dag was renamed shop_zdbt_dag for that)
 
 

@@ -275,9 +275,15 @@ def test_spark_submit_builds_the_command_line_and_runs_it(tmp_path, monkeypatch)
     bindir = tmp_path / "bin"
     bindir.mkdir()
     out = tmp_path / "argv.txt"
-    script = bindir / "spark-submit"
-    script.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {out}\nenv | grep '^MYVAR=' >> {out}\n")
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    recorder = ("import os, sys\n"           # the stand-in spark-submit: one argument per line, then MYVAR from its environment
+                f"with open({str(out)!r}, 'w') as f:\n    f.write('\\n'.join(sys.argv[1:] + ['MYVAR=' + os.environ.get('MYVAR', '')]) + '\\n')\n")
+    if os.name == "nt":                           # CreateProcess cannot run a shebang script; Spark on Windows ships spark-submit.cmd, found through PATHEXT
+        (bindir / "recorder.py").write_text(recorder)
+        (bindir / "spark-submit.cmd").write_text(f'@"{sys.executable}" "{bindir / "recorder.py"}" %*\r\n')
+    else:
+        script = bindir / "spark-submit"
+        script.write_text(f"#!{sys.executable}\n" + recorder)
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("SPARK_DEFAULT_MASTER", "spark://m:7077")
     rep, res, _ = run(tmp_path, "SparkSubmitOperator", {"application": "/jobs/etl.py", "conn_id": "spark_default", "conf": {"spark.x": "1"}, "executor_memory": "2g", "num_executors": 3, "name": "etl",
