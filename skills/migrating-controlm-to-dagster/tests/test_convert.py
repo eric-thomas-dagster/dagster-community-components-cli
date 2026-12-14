@@ -49,12 +49,14 @@ def test_json_job_types_map_to_components(json_project):
     assert a["interpreter"] == "bash" and a["success_exit_codes"] == [4] and a["pool"] == "ctm_lock_ledgerlock"
     t, a = _asset(p, "fin_eod", "fin_eod__sendtopartner")
     assert t == "ObjectStoreCopyAssetComponent" and a["dest_url"] == "sftp://sftp.partner.example.com/incoming/balances.csv"
-    assert a["dest_storage_options"]["password"] == "{{ env.CTM_CP_PARTNER_SFTP_PASSWORD }}"
+    # credentials read at run time by env var NAME (0.10.232 dest_storage_options_env_vars), never resolved into the YAML
+    assert a["dest_storage_options_env_vars"] == {"username": "CTM_CP_PARTNER_SFTP_USER", "password": "CTM_CP_PARTNER_SFTP_PASSWORD"}
+    assert a["dest_storage_options"] == {"port": 22}
     t, a = _asset(p, "fin_reporting", "fin_reporting__buildriskcube")
     assert t == "SparkSubmitAssetComponent" and a["application_args"] == ["--date", "{ds_nodash}"]
     assert a["deps"] == ["fin_eod__sendtopartner", "ctm_condition/market_data_ready"]   # Dummy EodComplete removed, rewired
     t, a = _asset(p, "fin_reporting", "fin_reporting__publishreport")
-    assert "CTM-CAVEAT" in a["command"] and "%%RUNCOUNT" in a["command"]          # loud stub, never a silent drop
+    assert "CTM-CAVEAT" in a["command"] and "%%$PREV" in a["command"]            # loud stub, never a silent drop
     bridge = _docs(p, "controlm_bridge")[0]["attributes"]
     assert bridge["jobs"][0]["job_name"] == "RefreshBO" and bridge["jobs"][0]["ctm_server"] == "ctm-prod" and bridge["jobs"][0]["host"] == "fin-agent-01"
     assert bridge["verify_ssl"] is True and bridge["partition_type"] == "none" and bridge["odate_format"] == "%Y%m%d"
@@ -104,7 +106,11 @@ def test_xml_conversion(xml_project):
     u = _units(p)
     assert u["job:OPS_DAILY/ops_end"]["status"] == "removed"
     assert u["job:OPS_DAILY/ops_sap_close"]["status"] == "bridged"
-    assert any("OR between conditions" in n for n in u["job:OPS_DAILY/ops_weekly_backup"]["notes"])
+    assert any("Control-M OR" in n for n in u["job:OPS_DAILY/ops_weekly_backup"]["notes"])
+    rules = [r for d in _docs(p, "ctm_conditions") for r in d["attributes"].get("rules", [])]
+    orr = next(r for r in rules if "ops_daily__ops_weekly_backup" in r["selection"])
+    assert orr["any_deps_updated_since_cron"] and orr["cron_timezone"]       # OR in-conditions: any dependency since the tick
+    assert orr.get("calendar_condition") == "holiday" and orr["holidays"]   # DAYSCAL run dates checked on the tick
 
 
 def test_report_lists_every_job_with_component_and_differences(json_project):
@@ -159,3 +165,47 @@ def test_month_days_and_weekdays_gate_the_first_job(tmp_path):
     assert a["run_window_only_on"] == ["mon"] and a["run_window"] == "00:00-24:00 UTC"
     sched = [d["attributes"] for d in _docs(p, "f") if "schedule_name" in d["attributes"]][0]
     assert sched["cron_expression"] == "0 5 1,2,3 * *"
+
+
+def test_fields_adopted_from_0_10_232(tmp_path):
+    """Each Control-M feature that was a stub or a caveat on 0.10.231 now lands in a registry field."""
+    from controlm_to_dagster.convert import Converter
+    data = {
+        "Defaults": {"RunAs": "batch"},
+        "DB": {"Type": "ConnectionProfile:Database:Oracle", "Host": "db"},
+        "FS": {"Type": "ConnectionProfile:FileTransfer:Local"},
+        "HD": {"Type": "ConnectionProfile:Hadoop"},
+        "SAPX": {"Type": "ConnectionProfile:SAP", "User": "RFC", "SapClient": "200",
+                 "GroupLogon": {"SystemID": "PRD", "MessageServerHostName": "sapms", "GroupName": "PUBLIC"}},
+        "F": {"Type": "Folder",
+              "Sql": {"Type": "Job:Database:SQLScript", "ConnectionProfile": "DB", "SQLScript": "/sql/load.sql",
+                      "Parameters": [{"schema": "SALES"}, {"run_date": "%%$ODATE"}]},
+              "Out": {"Type": "Job:Command", "Command": "run.sh %%$CALCDATE %%$DATE -2 try %%RUNCOUNT",
+                      "IfWarn": {"Type": "If:Output", "Code": "*WARNING*", "Ok": {"Type": "Action:SetToOK"}}},
+              "Watch": {"Type": "Job:FileWatcher:Create", "Path": "/in/feed_%%$ODATE.csv", "MinimalAge": "5Min", "MaximalAge": "1D"},
+              "Ship": {"Type": "Job:FileTransfer", "ConnectionProfileSrc": "FS", "ConnectionProfileDest": "FS",
+                       "FileTransfers": [{"Src": "/out/a_%%$ODATE.txt", "Dest": "/sent/a.txt", "TransferType": "Ascii",
+                                          "PreCommandSrc": "mkdir -p /sent", "PostCommandDest": "chmod 640 /sent/a.txt"}]},
+              "Spark": {"Type": "Job:Hadoop:Spark:Python", "ConnectionProfile": "HD", "SparkScript": "/apps/x.py",
+                        "PreCommands": {"FailJobOnCommandFailure": True, "Commands": [{"rm": "-r -f /out/%%$ODATE"}]}},
+              "Chain": {"Type": "Job:SAP:R3:COPY", "ConnectionProfile": "SAPX", "SapJobName": "ZT",
+                        "JobCount": "SpecificJob", "JobCountSpecificName": "12345678", "NewJobName": "ZT_RUN"},
+              "Flow": {"Type": "Flow", "Sequence": ["Sql", "Out", "Watch", "Ship", "Spark", "Chain"]}}}
+    src = tmp_path / "f.json"
+    src.write_text(json.dumps(data), encoding="utf-8")
+    c = Converter(load([src]), run_as="sudo")
+    c.run()
+    a = c.attrs_by_asset
+    assert a["f__sql"]["script_variables"] == {"schema": "SALES", "run_date": "{ds_nodash}"} and a["f__sql"]["template_vars"]
+    assert a["f__out"]["command"] == "run.sh {ts:-2d:%Y%m%d} try {try_number}"
+    assert a["f__out"]["succeed_on_output_pattern"] and a["f__out"]["run_as_user"] == "batch"
+    w = a["f__watch"]
+    assert w["template_vars"] and w["file_pattern"] == "/in/feed_{ds_nodash}.csv" and (w["min_age_seconds"], w["max_age_seconds"]) == (300, 86400)
+    s = a["f__ship"]
+    assert s["template_vars"] and s["text_mode"] and s["pre_command"] == "mkdir -p /sent" and s["post_command"] == "chmod 640 /sent/a.txt"
+    assert a["f__spark"]["pre_commands"] == ["hdfs dfs -rm -r -f /out/{ds_nodash}"]
+    sap = a["f__chain"]
+    assert (sap["copy_job"], sap["job_count"], sap["copy_target_job_name"], sap["sap_rfc_resource_key"]) == (True, "12345678", "ZT_RUN", "sapx")
+    res = c.sap_profiles["SAPX"][1]
+    assert (res["mshost"], res["sysid"], res["group"], res["client"], res["passwd_env_var"]) == ("sapms", "PRD", "PUBLIC", "200", "CTM_CP_SAPX_PASSWORD")
+    assert not [i for i in c.r.items if i.status == "stub"]

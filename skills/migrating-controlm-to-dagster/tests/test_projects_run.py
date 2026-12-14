@@ -40,7 +40,8 @@ def test_dry_run_materializes_the_sample_and_only_the_stub_fails(json_project):
     assert "REST_OK True" in out, out          # the steps after them, run on their own, all render
     done = out.split("DONE ", 1)[1]
     for k in ("fin_eod__waitforglextract", "fin_reporting__refreshbo", "fin_eod__aggregatedaily", "fin_eod__reconcilebalances", "fin_eod__sendtopartner", "fin_eod__loadgl", "fin_eod__pollprices", "fin_eod__monthendclose",
-              "fin_reporting__buildriskcube", "fin_recovery__restorelastreport", "fin_recovery__notifyfinance"):
+              "fin_reporting__buildriskcube", "fin_recovery__restorelastreport", "fin_recovery__notifyfinance",
+              "fin_sap__closeperiod", "fin_sap__loadbw", "fin_sap__archivespool"):   # SAP: sap_job_trigger_asset dry runs, no pyrfc needed
         assert k in done, (k, out)
 
 

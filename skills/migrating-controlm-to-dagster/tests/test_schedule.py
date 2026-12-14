@@ -32,7 +32,7 @@ def test_and_or_relations():
 def test_named_calendar_runs_only_on_its_dates():
     cal = Calendar(name="WORK", dates=["2026-01-02", "2026-01-05"])
     crons, r = _crons(When(month_days_calendar="WORK", from_time="2300"), calendars={"WORK": cal})
-    assert crons == [("0 23 * * *", "holiday")] and r.specs[0].holidays == cal.dates
+    assert crons == [("0 23 * * *", "")] and r.specs[0].only_on_dates == cal.dates   # cron_schedule only_on_dates (0.10.232)
     crons, r = _crons(When(month_days_calendar="MISSING"))
     assert not r.exact and any("not supplied" in c for c in r.caveats)
 

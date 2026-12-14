@@ -43,7 +43,10 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 import dagster as dg
 pkg = sys.argv[1]
-defs = dg.load_from_defs_folder(path_within_project=Path("src") / pkg)
+import importlib, importlib.util
+# the project's own definitions.py (defs_with_automation_rules) is what deploys; plain folder loading is the fallback
+defs = (importlib.import_module(pkg + ".definitions").defs if importlib.util.find_spec(pkg + ".definitions")
+        else dg.load_from_defs_folder(path_within_project=Path("src") / pkg))
 g = defs.resolve_asset_graph()
 pools, retries, parts = {}, {}, {}
 for a in defs.assets or []:
@@ -74,7 +77,10 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 import dagster as dg
 pkg, keys = sys.argv[1], json.loads(sys.argv[2])
-defs = dg.load_from_defs_folder(path_within_project=Path("src") / pkg)
+import importlib, importlib.util
+# the project's own definitions.py (defs_with_automation_rules) is what deploys; plain folder loading is the fallback
+defs = (importlib.import_module(pkg + ".definitions").defs if importlib.util.find_spec(pkg + ".definitions")
+        else dg.load_from_defs_folder(path_within_project=Path("src") / pkg))
 job = defs.resolve_implicit_global_asset_job_def()
 out = {}
 for k in keys:

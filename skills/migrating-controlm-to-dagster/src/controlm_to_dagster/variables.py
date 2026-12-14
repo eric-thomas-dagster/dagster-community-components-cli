@@ -8,8 +8,11 @@
 * Global (%%\\NAME) and pool (%%\\\\POOL\\NAME) variables, and user variables nothing in the export defines, are read
   at run time from an environment variable `CTM_VAR_<NAME>`; in a shell command the reference is
   `${CTM_VAR_<NAME>:?...}`, so an unset variable fails the step loudly instead of running with an empty value.
-* Variables with no run-time equivalent (%%RUNCOUNT, %%ORDERID formats, functions other than the ±1-day %%$CALCDATE)
-  are reported; in a shell command they become a loud `CTM-CAVEAT` failure.
+* %%$CALCDATE %%$ODATE ±N becomes `{ds_nodash:±Nd}` (%%$DATE base: `{ts:±Nd:%Y%m%d}`); %%RUNCOUNT becomes `{try_number}` (1-based attempt of the step in the
+  run) and %%RERUN_OCCUR / %%TOTAL_RERUN_OCCUR `{retry_number}` (registry >= 0.10.232). Control-M counts runs of the order,
+  manual reruns included; Dagster counts attempts of the step in one run (noted on the job).
+* Variables with no run-time equivalent (%%AVG_TIME, %%NODEID, other functions) are reported; in a shell command they
+  become a loud `CTM-CAVEAT` failure.
 """
 
 import re
@@ -22,13 +25,15 @@ SYSTEM = {
     "DAY": "{ts:%d}", "WDAY": "{ts:%w}", "TIME": "{ts:%H%M%S}", "JULDAY": "{ts:%j}",
     "RDATE": "{ts:%y%m%d}", "$RDATE": "{ts:%Y%m%d}",
     "ORDERID": "{run_id}",
+    "RUNCOUNT": "{try_number}", "RERUN_OCCUR": "{retry_number}", "TOTAL_RERUN_OCCUR": "{retry_number}",
 }
+COUNTERS = {"RUNCOUNT", "RERUN_OCCUR", "TOTAL_RERUN_OCCUR"}
 CURRENT_DATE_VARS = {"DATE", "$DATE", "YEAR", "$YEAR", "MONTH", "DAY", "WDAY", "TIME", "JULDAY", "RDATE", "$RDATE"}
-NO_EQUIVALENT = {"RUNCOUNT", "AVG_TIME", "SD_TIME", "NODEID", "TOTAL_RERUN_OCCUR", "RERUN_OCCUR", "CYCLIC", "OWNER",
+NO_EQUIVALENT = {"AVG_TIME", "SD_TIME", "NODEID", "CYCLIC", "OWNER",
                  "BLANK", "TIMEZONE", "GROUP_ORDID", "NEXT", "PREV", "$NEXT", "$PREV", "CALCDATE"}
 
 VAR_RE = re.compile(r"%%(\\\\[A-Za-z0-9_#@$]+\\[A-Za-z0-9_#@$]+|\\[A-Za-z0-9_#@$]+|\$?[A-Za-z_][A-Za-z0-9_#@]*)")
-CALC_RE = re.compile(r"%%\$CALCDATE\s+%%\$ODATE\s+([+-]\d+)")
+CALC_RE = re.compile(r"%%\$CALCDATE\s+%%\$(ODATE|DATE)\s+([+-]?\d+)")
 
 
 def env_name(name: str) -> str:
@@ -53,14 +58,17 @@ def render(text: str, job, *, shell: bool) -> Rendered:
     s = str(text)
 
     def calc(mt):
-        n = int(mt.group(1))
-        r.template = r.odate = True
+        n = int(mt.group(2))
+        r.template = True
+        if mt.group(1) == "DATE":
+            r.notes.append("%%$DATE is the run date in Control-M; here it is the schedule tick (or now)")
+            return "{ts:%+dd:%%Y%%m%%d}" % n
+        r.odate = True
         if n == -1:
             return "{prev_ds_nodash}"
         if n == 1:
             return "{next_ds_nodash}"
-        r.unresolved.append(f"%%$CALCDATE %%$ODATE {mt.group(1)}")
-        return mt.group(0)
+        return "{ds_nodash:%+dd}" % n
 
     s = CALC_RE.sub(calc, s)
     for _ in range(10):                       # user variables may refer to each other
@@ -93,15 +101,17 @@ def render(text: str, job, *, shell: bool) -> Rendered:
             return job.sub_application
         if upper in SYSTEM:
             r.template = True
-            if upper in CURRENT_DATE_VARS:
+            if upper in COUNTERS:
+                r.notes.append(f"%%{name} counts attempts of this step in one Dagster run (retry policy); Control-M counts runs of the order, manual reruns included")
+            elif upper in CURRENT_DATE_VARS:
                 r.notes.append(f"%%{name} is the run date in Control-M; here it is the schedule tick (or now)")
-            else:
+            elif upper != "ORDERID":
                 r.odate = True
             return SYSTEM[upper]
         if re.match(r"^PARM\d+$", upper):
             r.unresolved.append(f"%%{name}")
             return mt.group(0)
-        if name.startswith("\\") or upper not in NO_EQUIVALENT:
+        if name.startswith("\\") or (upper not in NO_EQUIVALENT and upper.lstrip("$") not in NO_EQUIVALENT):
             ev = env_name(name.split("\\")[-1] if name.startswith("\\") else name)
             r.env[ev] = name
             if shell:
