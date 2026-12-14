@@ -5,7 +5,7 @@ on:FIN_REPORTING/BuildRiskCube#1: replaced by `fin_reporting_buildriskcube_mail_
 job:FIN_REPORTING/RefreshBO: replaced by `fin_reporting__refreshbo` (kept on the Control-M bridge in defs/controlm_bridge: no registry component runs BusinessObjects reports)
 on:FIN_REPORTING/RefreshBO#1: replaced by `fin_reporting_refreshbo_mail_8` (shared event_automation mail)
 notify:FIN_REPORTING/RefreshBO#1: replaced by `fin_reporting__refreshbo` (its freshness policy from the converter; alerting on it is a Dagster+ alert policy)
-job:FIN_REPORTING/PublishReport: replaced by `fin_reporting__publishreport` (Python asset below; %%RUNCOUNT is the Dagster attempt number)
+job:FIN_REPORTING/PublishReport: replaced by `fin_reporting__publishreport` (Python asset below; %%RUNCOUNT is the Dagster attempt number, %%$PREV the previous weekday)
 on:FIN_REPORTING/PublishReport#1: replaced by `fin_reporting_publishreport_mail_9` (shared event_automation mail on failure)
 on:FIN_REPORTING/PublishReport#2: replaced by `fin_reporting_publishreport_mail_10` (shared event_automation mail on materialization)
 on:FIN_REPORTING/PublishReport#3: replaced by `fin_recovery_restorelastreport_after_fin_reporting_publishreport` (event_automation launches FIN_RECOVERY/RestoreLastReport on failure)
@@ -19,9 +19,11 @@ Registry components: spark_submit_asset (tier unit: caveat, only its dry-run pat
 automation rule on_cron(`0 21 * * 1,2,3,4,5`) in defs/ctm_conditions, which targets these asset keys (kept identical on purpose).
 Not preserved or not verified: Run-As finops and agent host fin-agent-01 (everything runs on the code location); the folder variable
 %%\\REPORT_BUCKET is read from CTM_VAR_REPORT_BUCKET; %%RUNCOUNT counts Dagster attempts of this step in one run (Control-M counts reruns
-of the order, also across manual reruns).
+of the order, also across manual reruns); %%$PREV (the job's previous order date in its calendar) is computed as the previous
+weekday Mon-Fri of the run's logical date, which matches the folder's WeekDays schedule but not a holiday calendar.
 """
 
+import datetime as dt
 import os
 import subprocess
 
@@ -33,12 +35,15 @@ import dagster as dg
     deps=["fin_reporting__refreshbo"],
     group_name="fin_reporting",
     kinds={"controlm", "shell"},
-    description="Control-M FIN_REPORTING/PublishReport (Job:Command), rewritten: %%RUNCOUNT is the attempt number",
+    description="Control-M FIN_REPORTING/PublishReport (Job:Command), rewritten: %%RUNCOUNT is the attempt number, %%$PREV the previous weekday",
 )
 def fin_reporting__publishreport(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
     runcount = context.retry_number + 1
     bucket = os.environ.get("CTM_VAR_REPORT_BUCKET", "")
-    command = f"/apps/risk/publish.sh {bucket} {runcount}"
+    run_date = dt.date.fromisoformat(context.run.tags.get("dagster/scheduled_execution_time", dt.datetime.now().isoformat())[:10])
+    prev = run_date - dt.timedelta(days=3 if run_date.weekday() == 0 else 1)   # previous Mon-Fri order date
+    prev_odate = prev.strftime("%Y%m%d")
+    command = f"/apps/risk/publish.sh {bucket} {runcount} {prev_odate}"
     if os.environ.get("CTM_DRY_RUN") == "1":
         context.log.info(f"dry run: {command}")
         return dg.MaterializeResult(metadata={"command": command, "dry_run": True})

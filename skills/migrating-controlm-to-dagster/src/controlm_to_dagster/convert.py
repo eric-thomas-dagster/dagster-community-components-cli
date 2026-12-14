@@ -14,6 +14,7 @@ There is no generated Python step: what no component covers is a loud stub (a sh
 `CTM-CAVEAT: <reason>`) that keeps its place in the graph, and the report says what is missing.
 """
 
+import copy
 import json
 import re
 from collections import OrderedDict, defaultdict
@@ -26,6 +27,11 @@ from .variables import render
 
 MIN_REGISTRY = "0.10.232"
 DRY = "{{ env.CTM_DRY_RUN == '1' }}"
+# notes that describe a faithful conversion (they do not make the job a caveat)
+INFO_NOTES = ("runs on the Dagster code location", "ODATE variables", "%%", "runs the SAP job over RFC",
+              "the watched path is rendered at run time", "transfer paths are rendered at run time",
+              "source credentials are read at run time", "destination credentials are read at run time",
+              "SQL script parameters", "On output pattern -> Set-To-OK", "exit codes ", "MinimalAge", "MaximalAge")
 FIELDS = json.loads((Path(__file__).parent / "registry_fields.json").read_text(encoding="utf-8"))
 
 CONVERTED, CAVEAT, STUB, BRIDGED, REMOVED, MANUAL = "converted", "converted with caveats", "stub", "bridged", "removed", "converted (manual)"
@@ -90,8 +96,10 @@ def _yaml_docs(docs) -> str:
 
 
 class Converter:
-    def __init__(self, model: Model, *, pkg="ctm_migrated", timezone="UTC", new_day="0000", partition_start="2026-01-01"):
+    def __init__(self, model: Model, *, pkg="ctm_migrated", timezone="UTC", new_day="0000", partition_start="2026-01-01", run_as="none"):
         self.m, self.pkg, self.tz, self.new_day, self.partition_start = model, pkg, timezone, new_day, partition_start
+        self.run_as = run_as
+        self.sap_profiles = OrderedDict()   # Control-M SAP connection profile -> resource key
         self.r = Result(warnings=list(model.warnings))
         self.asset = {}            # job key -> asset name (None for removed dummies)
         self.items = {}            # job key -> Item
@@ -262,9 +270,9 @@ class Converter:
         tz, tz_note = self.job_tz(j)
         if tz_note:
             it.notes.append(tz_note)
-        if j.host or j.run_as:
+        if (j.host or j.run_as) and j.type != "plugin" and not (self.run_as == "sudo" and j.run_as and j.type in ("command", "script", "embedded", "hdfs")):
             it.notes.append(f"runs on the Dagster code location as its user, not on Control-M agent host {j.host or '?'} as {j.run_as or '?'} "
-                            "(Run-As and agent host have no Dagster equivalent; the ssh_asset component lacks template_vars, run_window and pool, see the wishlist)")
+                            "(convert with --run-as sudo to run shell jobs as the Run-As user through sudo; a remote agent host needs ssh_asset or a remote executor)")
         common = OrderedDict()
         common["group_name"] = slug("__".join(j.path))
         desc = (j.description + " " if j.description else "") + f"[Control-M: {'/'.join(j.path)}/{j.name}, {j.raw_type}]"
@@ -292,7 +300,7 @@ class Converter:
             "command": self.c_shell, "script": self.c_shell, "embedded": self.c_shell, "hdfs": self.c_shell,
             "filewatcher_create": self.c_watch, "filewatcher_delete": self.c_watch,
             "sql_script": self.c_sql, "stored_procedure": self.c_sql, "embedded_query": self.c_sql,
-            "file_transfer": self.c_transfer, "spark": self.c_spark, "plugin": self.c_bridge,
+            "file_transfer": self.c_transfer, "spark": self.c_spark, "plugin": self.c_plugin,
         }.get(j.type)
         if handler is None:
             self.stub(j, it, common, out, f"job type {j.raw_type!r} is not recognised")
@@ -357,6 +365,10 @@ class Converter:
             it.component = "ShellCommandAssetComponent"
         if r.template:
             attrs["template_vars"] = True
+        if self.run_as == "sudo" and j.run_as:
+            attrs["run_as_user"] = j.run_as
+            it.notes.append(f"runs as OS user {j.run_as} through `sudo -n -u` (run_as_user: sudoers must allow it without a password; POSIX only)"
+                            + (f"; on the code location, not on agent host {j.host}" if j.host else ""))
         attrs.update(common)
         attrs.update(self.exit_handling(j, it))
         self.put(it, "ShellCommandAssetComponent", attrs, out)
@@ -364,7 +376,7 @@ class Converter:
 
     def exit_handling(self, j, it):
         extra = OrderedDict()
-        codes, patterns_fail = [], []
+        codes, patterns_fail, patterns_ok = [], [], []
         for st in j.on:
             kinds = {a.kind for a in st.actions}
             if "set_ok" in kinds:
@@ -375,9 +387,7 @@ class Converter:
                 elif re.match(r"^\d+$", st.status or ""):
                     codes.append(int(st.status))
                 elif st.output:
-                    it.notes.append(f"output {st.output!r} -> Set-To-OK has no equivalent (a matching output does not turn a failure into success): not converted")
-                    self.gap("ShellCommandAssetComponent", "succeed_on_output_pattern", "Control-M On-Do 'output matches -> set OK'")
-                    it.status = CAVEAT
+                    patterns_ok.append(_glob_to_re(st.output))
                 elif st.status:
                     it.notes.append(f"On {st.status} Set-To-OK is not converted")
                     it.status = CAVEAT
@@ -390,6 +400,9 @@ class Converter:
         if codes:
             extra["success_exit_codes"] = sorted(set(codes))
             it.notes.append(f"exit codes {sorted(set(codes))} are a success (On <code> Set-To-OK)")
+        if patterns_ok:
+            extra["succeed_on_output_pattern"] = "|".join(patterns_ok)
+            it.notes.append("On output pattern -> Set-To-OK: succeed_on_output_pattern (a match makes a nonzero exit a success)")
         if patterns_fail:
             extra["fail_on_output_pattern"] = "|".join(patterns_fail)
             it.notes.append("On output pattern -> Set-To-NOTOK: fail_on_output_pattern")
@@ -418,9 +431,12 @@ class Converter:
         else:
             fields = f
         r = render(str(fields.get("Path", "")), j, shell=False)
-        if r.unresolved or r.template:
-            return self.stub(j, it, common, out, f"file watcher path {fields.get('Path')!r} needs run-time variables; wait_until_asset has no template_vars")
+        if r.unresolved:
+            return self.stub(j, it, common, out, f"file watcher path {fields.get('Path')!r} uses variables with no equivalent: {r.unresolved}")
         attrs = OrderedDict([("asset_name", self.asset[j.key])])
+        if r.template:
+            attrs["template_vars"] = True
+            it.notes.append("the watched path is rendered at run time (template_vars): ODATE is the run's logical date")
         if j.type == "filewatcher_create":
             attrs["condition"] = "file_exists"
             attrs["file_pattern"] = r.text
@@ -440,7 +456,16 @@ class Converter:
         else:
             attrs["timeout_seconds"] = 86400
             it.notes.append("no TimeLimit: waits up to 24 h (Control-M waits until the job leaves Active Jobs)")
-        for k in ("MinimalAge", "MaximalAge", "StartTime", "StopTime"):
+        for k, field_name in (("MinimalAge", "min_age_seconds"), ("MaximalAge", "max_age_seconds")):
+            if fields.get(k):
+                secs = _age_seconds(str(fields[k]))
+                if secs is None:
+                    it.notes.append(f"file watcher {k}={fields[k]!r} could not be read (expected forms like 3Min, 2H, 1D): not enforced")
+                    it.status = CAVEAT
+                elif j.type == "filewatcher_create":
+                    attrs[field_name] = secs
+                    it.notes.append(f"{k} {fields[k]} -> {field_name}: {secs}")
+        for k in ("StartTime", "StopTime"):
             if fields.get(k):
                 it.notes.append(f"file watcher {k}={fields[k]!r} is not enforced")
                 self.gap("WaitUntilAssetComponent", f"file_exists {k}", f"Control-M file watcher {k}")
@@ -488,9 +513,17 @@ class Converter:
             it.status = CAVEAT
             it.component = "SqlAssetComponent (CALL)"
         if f.get("Parameters") and j.type == "sql_script":
-            it.notes.append(f"SQL script parameters {f['Parameters']} are not passed: Control-M substitutes them into the script text; sql_asset binds parameters but cannot substitute text")
-            self.gap("SqlAssetComponent", "script_variables", "Control-M SQLScript Parameters substituted into the script text (sqlplus &var style)")
-            it.status = CAVEAT
+            sv = OrderedDict()
+            for p_ in f["Parameters"]:
+                for k, v in (p_.items() if isinstance(p_, dict) else []):
+                    rv = render(str(v), j, shell=False)
+                    if rv.unresolved:
+                        return self.stub(j, it, common, out, f"SQL script parameter {k} uses variables with no equivalent: {rv.unresolved}")
+                    if rv.template:
+                        attrs["template_vars"] = True
+                    sv[k] = rv.text
+            attrs["script_variables"] = dict(sv)
+            it.notes.append(f"SQL script parameters {list(sv)} are substituted into the script text (script_variables: `&name` / `${{name}}`)")
         if str(f.get("Autocommit", "")).upper() in ("Y", "YES", "TRUE"):
             attrs["autocommit"] = True
         if str(f.get("OutputSQLOutput", "")).upper() in ("Y", "YES", "TRUE"):
@@ -514,11 +547,10 @@ class Converter:
             port = p.fields.get("Port", "")
             self.r.env[f"{envp}_USER"] = f"user for connection profile {prof_name}"
             self.r.env[f"{envp}_PASSWORD"] = f"password for connection profile {prof_name}"
-            opts = OrderedDict([("username", "{{ env." + envp + "_USER }}"), ("password", "{{ env." + envp + "_PASSWORD }}")])
+            opts = OrderedDict([("username", envp + "_USER"), ("password", envp + "_PASSWORD")])
             if port:
                 opts["port"] = int(port)
-            it.notes.append(f"{side} credentials come from {envp}_USER / {envp}_PASSWORD, read when the definitions load (object_store_copy_asset has no *_env_var credential fields)")
-            self.gap("ObjectStoreCopyAssetComponent", "source/dest credential env vars", "credentials resolved at run time, like sql_asset's connection_string_env_var")
+            it.notes.append(f"{side} credentials are read at run time from {envp}_USER / {envp}_PASSWORD (*_storage_options_env_vars)")
             return f"{scheme}://{host}{'' if path.startswith('/') else '/'}{path}", opts, None
         if ":s3" in t or "amazon" in t:
             return None, None, f"S3 connection profile {prof_name!r}: bucket handling not converted"
@@ -535,9 +567,8 @@ class Converter:
         if str(t.get("TransferOption", "SrcToDest")).lower() == "desttosrc":
             src_p, dst_p, src, dst = dst_p, src_p, dst, src
         rs, rd = render(src, j, shell=False), render(dst, j, shell=False)
-        if rs.unresolved or rd.unresolved or rs.template or rd.template:
-            self.gap("ObjectStoreCopyAssetComponent", "template_vars", "file paths with %%ODATE-style variables")
-            return self.stub(j, it, common, out, "transfer paths need run-time variables; object_store_copy_asset has no template_vars")
+        if rs.unresolved or rd.unresolved:
+            return self.stub(j, it, common, out, f"transfer paths use variables with no equivalent: {sorted(set(rs.unresolved + rd.unresolved))}")
         su, so, err1 = self._url(src_p, rs.text, it, "source")
         du, do, err2 = self._url(dst_p, rd.text, it, "destination")
         if err1 or err2:
@@ -548,18 +579,41 @@ class Converter:
             attrs["source_url"], attrs["dest_url"], attrs["wildcard"] = base, du.rsplit("/", 1)[0] if any(ch in du for ch in "*?") else du, pat
         else:
             attrs["source_url"], attrs["dest_url"] = su, du
+        if rs.template or rd.template:
+            attrs["template_vars"] = True
+            it.notes.append("transfer paths are rendered at run time (template_vars): ODATE is the run's logical date")
         if so:
-            attrs["source_storage_options"] = so
+            attrs["source_storage_options"] = {k: v for k, v in so.items() if k == "port"} or None
+            attrs["source_storage_options_env_vars"] = {k: v for k, v in so.items() if k != "port"}
         if do:
-            attrs["dest_storage_options"] = do
+            attrs["dest_storage_options"] = {k: v for k, v in do.items() if k == "port"} or None
+            attrs["dest_storage_options_env_vars"] = {k: v for k, v in do.items() if k != "port"}
         if str(t.get("TransferType", "Binary")).lower() == "ascii":
-            it.notes.append("ASCII transfer type: line endings are not converted (the copy is binary)")
-            it.status = CAVEAT
-        for k in ("PreCommandSrc", "PostCommandSrc", "PreCommandDest", "PostCommandDest"):
-            if t.get(k):
-                it.notes.append(f"{k} {t[k]} is not run")
-                self.gap("ObjectStoreCopyAssetComponent", "pre/post commands", "Control-M file transfer pre/post commands (rm, chmod, mkdir, rename)")
-                it.status = CAVEAT
+            attrs["text_mode"] = True
+            attrs["newline"] = "lf"
+            it.notes.append("ASCII transfer: text_mode converts line endings to LF (Control-M converts to the destination host's convention; set newline: crlf for a Windows destination)")
+        local = {side: (self.m.profiles.get(pn).type.lower().endswith(":local") if self.m.profiles.get(pn) else False)
+                 for side, pn in (("Src", src_p), ("Dest", dst_p))}
+        for when in ("Pre", "Post"):
+            cmds = []
+            for side in ("Src", "Dest"):
+                v = t.get(f"{when}Command{side}")
+                if not v:
+                    continue
+                text = _ft_command(v)
+                if text is None:
+                    it.notes.append(f"{when}Command{side} {v!r}: unrecognised form, not run")
+                    it.status = CAVEAT
+                    continue
+                rc = render(text, j, shell=True)
+                if rc.template:
+                    attrs["template_vars"] = True
+                cmds.append(rc.text)
+                if not local[side]:
+                    it.notes.append(f"{when}Command{side} runs on the Dagster code location, not on the {side.lower()} host (Control-M runs it there)")
+                    it.status = CAVEAT
+            if cmds:
+                attrs[f"{when.lower()}_command"] = jinja_safe(" && ".join(cmds))
         it.component = "ObjectStoreCopyAssetComponent"
         attrs.update(common)
         self.put(it, "ObjectStoreCopyAssetComponent", attrs, out)
@@ -582,23 +636,154 @@ class Converter:
             attrs["template_vars"] = True
         attrs["master_env_var"] = "CTM_SPARK_MASTER"
         self.r.env["CTM_SPARK_MASTER"] = "spark-submit --master for jobs from Control-M Hadoop connection profiles"
-        if f.get("PreCommands") or f.get("PostCommands"):
-            it.notes.append("Hadoop Pre/PostCommands are not run")
-            self.gap("SparkSubmitAssetComponent", "pre/post HDFS commands", "Control-M Hadoop job PreCommands / PostCommands")
-            it.status = CAVEAT
+        for k, field_name in (("PreCommands", "pre_commands"), ("PostCommands", "post_commands")):
+            block = f.get(k)
+            if not block:
+                continue
+            cmds = []
+            for c in (block.get("Commands", []) if isinstance(block, dict) else block) or []:
+                if isinstance(c, dict):
+                    cmds += [f"hdfs dfs -{op} {arg}" for op, arg in c.items()]
+                else:
+                    cmds.append(str(c))
+            rr = [render(c, j, shell=True) for c in cmds]
+            if any(x.template for x in rr):
+                attrs["template_vars"] = True
+            attrs[field_name] = [jinja_safe(x.text) for x in rr]
+            if isinstance(block, dict) and str(block.get("FailJobOnCommandFailure", "true")).lower() in ("false", "n", "no"):
+                it.notes.append(f"{k}: FailJobOnCommandFailure is false in Control-M; here a failing command fails the step")
+                it.status = CAVEAT
+            it.notes.append(f"Hadoop {k} run through the `hdfs dfs` CLI on the code location ({field_name})")
         it.notes.append(f"Hadoop connection profile {f.get('ConnectionProfile', '?')!r}: set CTM_SPARK_MASTER and HADOOP_CONF_DIR for the code location")
         it.component = "SparkSubmitAssetComponent"
         attrs.update(common)
         self.put(it, "SparkSubmitAssetComponent", attrs, out)
         self.finish(it)
 
+    # -- application plug-ins: convert when a registry component runs the job, else bridge -----------------------
+    def c_plugin(self, j, it, common, out):
+        if j.raw_type.lower().startswith("job:sap:") and j.source == "json":
+            why = self.c_sap(j, it, common, out)
+            if why is None:
+                return
+            it.notes.append(f"not converted to sap_job_trigger_asset: {why}")
+        elif j.source == "xml" and "SAP" in j.raw_type.upper():
+            it.notes.append("DEFTABLE SAP job: its %%SAPR3-* parameters are not read yet; export the folder as Automation API JSON "
+                            "to convert it to sap_job_trigger_asset")
+        self.c_bridge(j, it, common, out)
+
+    def _sap_resource(self, prof_name):
+        """Control-M SAP connection profile -> one SapRFCResourceComponent (shared by every job that uses it)."""
+        if prof_name in self.sap_profiles:
+            return self.sap_profiles[prof_name][0], None
+        p = self.m.profiles.get(prof_name)
+        if p is None or not p.type.lower().startswith("connectionprofile:sap"):
+            return None, f"SAP connection profile {prof_name!r} is not in the export (it holds the host, client and user)"
+        f = p.fields
+        envp = "CTM_CP_" + re.sub(r"[^A-Za-z0-9]", "_", prof_name).upper()
+        key = slug(prof_name) if slug(prof_name).startswith("sap") else "sap_" + slug(prof_name)
+        attrs = OrderedDict([("resource_key", key)])
+        asl, grp, snc = f.get("ApplicationServerLogon") or {}, f.get("GroupLogon") or {}, f.get("SecuredNetworkConnection") or {}
+        if asl.get("Host"):
+            attrs["ashost"], attrs["sysnr"] = asl["Host"], str(asl.get("SystemNumber", "00"))
+        elif grp.get("MessageServerHostName"):
+            attrs["mshost"], attrs["sysid"], attrs["group"] = grp["MessageServerHostName"], grp.get("SystemID"), grp.get("GroupName")
+        else:
+            return None, f"SAP connection profile {prof_name!r} has neither ApplicationServerLogon nor GroupLogon"
+        if not f.get("SapClient") or not f.get("User"):
+            return None, f"SAP connection profile {prof_name!r} has no SapClient or User"
+        attrs["client"], attrs["user"] = str(f["SapClient"]), f["User"]
+        attrs["passwd_env_var"] = f"{envp}_PASSWORD"
+        attrs["lang"] = (f.get("Language") or "EN").strip() or "EN"
+        for src, dst in (("SncLib", "snc_lib"), ("SncPartnerName", "snc_partnername"), ("SncMyName", "snc_myname"), ("QualityOfProtection", "snc_qop")):
+            if str(snc.get(src, "")).strip() and (snc.get("SncPartnerName") or "").strip():
+                attrs[dst] = str(snc[src]).strip()
+        self.r.env[f"{envp}_PASSWORD"] = f"password of SAP user {f['User']} (Control-M connection profile {prof_name})"
+        self.sap_profiles[prof_name] = (key, attrs)
+        return key, None
+
+    def c_sap(self, j, it, common, out):
+        """SAP R/3 and BW jobs -> SapJobTriggerAssetComponent (XBP / process chains over RFC). Returns None when converted,
+        else the reason the job stays bridged."""
+        f, t = j.fields, j.raw_type.lower()
+        attrs = OrderedDict([("asset_key", self.asset[j.key])])
+        notes = []
+        if t == "job:sap:bw:processchain":
+            if not f.get("Id"):
+                return "the process chain has no Id"
+            attrs["target_type"], attrs["process_chain_id"] = "process_chain", str(f["Id"])
+            if f.get("RerunOption") and "fail" in str(f["RerunOption"]).lower():
+                notes.append(f"RerunOption {f['RerunOption']}: a Dagster retry starts the chain again from the beginning")
+            comp = "SapJobTriggerAssetComponent (process_chain)"
+        elif t == "job:sap:r3:copy":
+            jc = str(f.get("JobCount", ""))
+            if jc != "SpecificJob" or not f.get("JobCountSpecificName"):
+                self.gap("SapJobTriggerAssetComponent", "job_count FirstScheduled/LastScheduled/First/Last",
+                         "Control-M R3 COPY resolves the template job's count by name at run time; the component needs a fixed job_count")
+                return f"JobCount {jc or '(unset)'} is resolved by name at run time; the component needs a fixed job count"
+            attrs["job_name"], attrs["job_count"], attrs["copy_job"] = f.get("SapJobName"), str(f["JobCountSpecificName"]), True
+            if f.get("NewJobName"):
+                attrs["copy_target_job_name"] = f["NewJobName"]
+            if f.get("CopyFromStep") and str(f["CopyFromStep"]) not in ("1", ""):
+                return f"CopyFromStep {f['CopyFromStep']}: the component copies the whole job"
+            comp = "SapJobTriggerAssetComponent (copy_job)"
+        elif t == "job:sap:r3:create":
+            steps = f.get("Steps") or []
+            if len(steps) != 1 or str(steps[0].get("StepType", "ABAP")).upper() != "ABAP":
+                self.gap("SapJobTriggerAssetComponent", "multi-step / external-command job creation",
+                         "Control-M R3 CREATE jobs with several steps or ExternalCommand / ExternalProgram steps")
+                return f"{len(steps)} step(s) ({', '.join(str(s_.get('StepType')) for s_ in steps)}): the component creates one-ABAP-step jobs"
+            st = steps[0]
+            if st.get("VariantParameters") or st.get("TemporaryVariantParameters"):
+                self.gap("SapJobTriggerAssetComponent", "variant parameters", "Control-M R3 CREATE (Temporary)VariantParameters")
+                return "the step sets variant parameters at run time; the component runs a saved variant"
+            if not st.get("ProgramName"):
+                return "the ABAP step has no ProgramName"
+            attrs["job_name"], attrs["program_name"] = f.get("SapJobName") or j.name, st["ProgramName"]
+            if st.get("VariantName"):
+                attrs["variant_name"] = st["VariantName"]
+            if f.get("JobClass"):
+                attrs["job_class"] = str(f["JobClass"])[:1]
+            print_keys = sorted(k for k in st if k not in ("StepType", "ProgramName", "VariantName", "UserName", "Language"))
+            if print_keys:
+                notes.append(f"step print/archive settings {print_keys} are not set (SAP uses the user's defaults)")
+            if st.get("UserName"):
+                notes.append(f"step user {st['UserName']}: the step runs as the RFC user")
+            comp = "SapJobTriggerAssetComponent (background_job)"
+        else:
+            self.gap("SapJobTriggerAssetComponent", j.raw_type, f"Control-M {j.raw_type} jobs")
+            return f"{j.raw_type} has no sap_job_trigger_asset mode"
+        if t.startswith("job:sap:r3:"):
+            if f.get("Target"):
+                attrs["target_server"] = f["Target"]
+            sc = str(f.get("StartCondition", "Immediate"))
+            if sc not in ("Immediate", "ASAP", ""):
+                return f"StartCondition {sc}: the component starts the job immediately"
+        key, err = self._sap_resource(f.get("ConnectionProfile", ""))
+        if err:
+            return err
+        attrs["sap_rfc_resource_key"] = key
+        for k in ("PostJobAction", "DetectSpawnedJob", "SpoolListRecipient"):
+            if f.get(k):
+                notes.append(f"{k} is not converted (spool/job log copies, spawned-job detection and spool recipients stay in SAP)")
+        it.status, it.component = CONVERTED, comp
+        it.notes.extend(notes)
+        if notes:
+            it.status = CAVEAT
+        it.notes.append(f"runs the SAP job over RFC (needs pyrfc and the SAP NW RFC SDK on the code location); connection profile "
+                        f"{f.get('ConnectionProfile')} -> resource {key}")
+        attrs.update(common)
+        self.put(it, "SapJobTriggerAssetComponent", attrs, out)
+        self.finish(it)
+        return None
+
     # -- bridge -------------------------------------------------------------------------------------------------
     def c_bridge(self, j, it, common, out):
         it.status = BRIDGED
         it.component = "ControlMIntegrationComponent (bridge)"
         it.artifact = f"asset {self.asset[j.key]} (job stays in Control-M; Dagster orders it and waits)"
-        it.notes.append(f"application plug-in {j.raw_type}: no registry component converts it, so the job stays defined in Control-M and "
-                        "Dagster orders it through the Automation API (POST /run/order) and waits for it; port it later")
+        it.notes.append(f"FALLBACK: application plug-in {j.raw_type} is not converted, so the job stays defined in Control-M and "
+                        "Dagster orders it through the Automation API (POST /run/order) and waits for it; port it, then retire the Control-M job")
         it.notes.append("the bridge asset is unpartitioned (partition_type: none): it orders with the run's logical date as ODATE (YYYYMMDD), "
                         "i.e. the schedule tick, else today when an automation rule or a person starts it")
         spec = OrderedDict([("job_name", j.name), ("asset_name", self.asset[j.key]),
@@ -624,7 +809,7 @@ class Converter:
 
     def finish(self, it):
         if it.status == CONVERTED and it.notes:
-            if any(not n.startswith(("runs on the Dagster code location", "ODATE variables", "%%")) for n in it.notes):
+            if any(not n.startswith(INFO_NOTES) for n in it.notes):
                 it.status = CAVEAT
 
     # ---------------------------------------------------------------------------------------------------- common pieces
@@ -712,10 +897,14 @@ class Converter:
                     for k in ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD"):
                         self.r.env[k] = "SMTP server for Control-M On-Do mail actions"
                     self.r.env["CTM_MAIL_FROM"] = "sender address for Control-M On-Do mail actions"
-                    subj = render(str(a.fields.get("Subject") or f"{j.name} ended {st.status or 'status'}"), j, shell=False)
-                    body = render(str(a.fields.get("Message", "")), j, shell=False)
+                    # %%JOBNAME -> the event's {asset_key} (0.10.232), so one mail defined in Defaults stays ONE automation over every job
+                    mj = copy.copy(j)
+                    mj.name = "\x00AK\x00"
+                    subj = render(str(a.fields.get("Subject") or f"%%JOBNAME ended {st.status or 'status'}"), mj, shell=False)
+                    body = render(str(a.fields.get("Message", "")), mj, shell=False)
+                    ak = lambda t: _tokens(t).replace("\x00AK\x00", "{asset_key}")
                     action = OrderedDict([("type", "email"), *smtp.items(), ("to", to + cc),
-                                          ("subject_template", _tokens(subj.text)), ("body_template", _tokens(body.text) + "\n\nRun {run_id}: {url}")])
+                                          ("subject_template", ak(subj.text)), ("body_template", ak(body.text) + "\n\nRun {run_id}: {url}")])
                     self.automation(f"{name}__mail_{len(self.automations)}", trig, [action], j, it,
                                     f"On {st.status or st.output} mail {', '.join(to)}")
                     if a.fields.get("AttachOutput"):
@@ -869,6 +1058,10 @@ class Converter:
                     attrs["holidays"] = spec.holidays
                 if spec.end_date:
                     attrs["end_date"] = spec.end_date
+                if spec.only_on_dates:
+                    attrs["only_on_dates"] = spec.only_on_dates
+                if spec.start_date:
+                    attrs["start_date"] = spec.start_date
                 item = Item("schedule", f"{folder_name} days of {', '.join(jobs[k].name for k in roots)}" + (f" ({spec.label})" if spec.label else ""),
                             artifact=f"schedule {sname}: `{spec.cron}` {tz}" + (f" + calendar_condition {spec.calendar_condition}" if spec.calendar_condition else ""),
                             component="CronScheduleComponent", folder=folder_name)
@@ -898,26 +1091,33 @@ class Converter:
                 cron = res.specs[0].cron if res and res.specs else None
                 ignore = [key for key, _, date in self.ext_deps.get(k, []) if str(date).upper() not in ("ODAT", "")]
                 ignore += [self.asset[u] for u, _, date in self.deps.get(k, []) if str(date).upper() not in ("ODAT", "") and self.asset.get(u)]
+                ors = [c for c in j.wait_for if c.op == "OR"]
+                pure_or = bool(ors) and all(c.op == "OR" for c in j.wait_for[1:]) and not any(c.group for c in j.wait_for)
+                tz = self.job_tz(j)[0]
+                spec0 = res.specs[0] if res and res.specs else None
+                cal = ("holiday", tuple(spec0.only_on_dates)) if spec0 and spec0.only_on_dates else (
+                    (spec0.calendar_condition, tuple(spec0.holidays)) if spec0 and spec0.calendar_condition else ("", ()))
                 if cron:
-                    by_cond[("cron", cron, tuple(sorted(set(ignore))))].append(self.asset[k])
-                    it.notes.append(f"waits for its conditions from its order time: automation rule on_cron(`{cron}`) (runs once every dependency updated since that tick)")
+                    by_cond[("any" if pure_or else "cron", cron, tuple(sorted(set(ignore))), tz, cal)].append(self.asset[k])
+                    it.notes.append(f"waits for its conditions from its order time: automation rule "
+                                    + (f"any_deps_updated_since_cron(`{cron}`) (Control-M OR: runs once ANY dependency updated since that tick)" if pure_or
+                                       else f"on_cron(`{cron}`) (runs once every dependency updated since that tick)"))
+                    if cal[0]:
+                        it.notes.append("the rule checks the job's order days too (calendar_condition on the cron tick)")
                     if res and len(res.specs) > 1:
                         it.notes.append("only the first of its schedules is used for the rule (" + "; ".join(s.cron for s in res.specs) + ")")
                         it.status = CAVEAT if it.status == CONVERTED else it.status
-                    if res and (res.gate_weekdays or any(s.calendar_condition for s in res.specs)):
-                        it.notes.append("its calendar condition is not part of the automation rule (cron only)")
-                        self.gap("AutomationConditionApplicatorComponent", "calendar_condition on cron rules", "Control-M jobs that wait for conditions on calendar days")
-                        it.status = CAVEAT if it.status == CONVERTED else it.status
+                    if res and res.gate_weekdays:
+                        it.notes.append("its weekday gate (month days AND weekdays) is not part of the automation rule; the step's run_window_only_on still applies")
                 else:
-                    by_cond[("eager", "", tuple(sorted(set(ignore))))].append(self.asset[k])
-                    it.notes.append("runs when its dependencies update: automation rule preset eager")
+                    by_cond[("any_of" if pure_or else "eager", "", tuple(sorted(set(ignore))), tz, ("", ()))].append(self.asset[k])
+                    it.notes.append("runs when its dependencies update: automation rule preset " + ("any_of_updated (Control-M OR)" if pure_or else "eager"))
                 if ignore:
                     it.notes.append(f"PREV / any-date conditions {sorted(set(ignore))} are not checked (the rule ignores them)")
                     it.status = CAVEAT if it.status == CONVERTED else it.status
-                ors = [c for c in j.wait_for if c.op == "OR"]
-                if ors:
-                    it.notes.append(f"OR between conditions ({', '.join(c.name for c in j.wait_for)}): Dagster waits for all of them")
-                    self.gap("AutomationConditionApplicatorComponent", "any_deps_updated_since_cron", "Control-M OR between in-conditions on a scheduled job")
+                if ors and not pure_or:
+                    it.notes.append(f"OR between conditions ({', '.join(c.name for c in j.wait_for)}), mixed with AND or grouped: Dagster waits for all of them")
+                    self.gap("AutomationConditionApplicatorComponent", "mixed AND/OR condition groups", "Control-M (A AND B) OR C in-conditions")
                     it.status = CAVEAT if it.status == CONVERTED else it.status
             elif m == "manual":
                 if j.confirm:
@@ -930,13 +1130,18 @@ class Converter:
                 self.cyclic_schedule(j, it)
             elif m == "event":
                 self.event_start(j, it)
-        for i, ((kind, cron, ignore), assets) in enumerate(by_cond.items(), 1):
+        for i, ((kind, cron, ignore, tz, cal), assets) in enumerate(by_cond.items(), 1):
             sel = " or ".join(f'key:"{a}"' for a in sorted(assets))
             rule = OrderedDict([("name", f"controlm_wait_{i}"), ("selection", sel)])
-            if kind == "cron":
-                rule["cron"] = cron
+            if kind in ("cron", "any"):
+                rule["cron" if kind == "cron" else "any_deps_updated_since_cron"] = cron
+                rule["cron_timezone"] = tz
+                if cal[0]:
+                    rule["calendar_condition"] = cal[0]
+                    if cal[1]:
+                        rule["holidays"] = list(cal[1])
             else:
-                rule["preset"] = "eager"
+                rule["preset"] = "any_of_updated" if kind == "any_of" else "eager"
             if ignore:
                 rule["ignore_selection"] = " or ".join(f'key:"{a}"' for a in ignore)
             self.rules.append(rule)
@@ -1112,13 +1317,16 @@ class Converter:
                                          status=CAVEAT, notes=[d + "; whoever adds it in Control-M must report the asset's materialization to Dagster"]))
         if self.rules:
             cond_docs.append(_Doc("dagster_community_components.AutomationConditionApplicatorComponent",
-                                  OrderedDict([("rules", self.rules)]),
+                                  OrderedDict([("if_not_applied", "error"), ("rules", self.rules)]),
                                   "Jobs that wait for conditions from another folder, an external condition, or a job that does not run on a schedule.\n"
                                   "Applied by defs_with_automation_rules(__file__) in definitions.py; turn on the automation condition sensor."))
         if cond_docs:
             self.docs["ctm_conditions"] = cond_docs
         if self.automations:
             self.docs["ctm_actions"] = _merge_automations(self.automations)
+        if self.sap_profiles:
+            self.docs["sap_connections"] = [_Doc("dagster_community_components.SapRFCResourceComponent", a,
+                                                 f"Control-M SAP connection profile {pn}") for pn, (_, a) in self.sap_profiles.items()]
         if self.bridge_jobs:
             self.docs["controlm_bridge"] = [_Doc("dagster_community_components.ControlMIntegrationComponent", OrderedDict([
                 ("demo_mode", DRY), ("verify_ssl", True), ("endpoint", "{{ env.CTM_AAPI_ENDPOINT or '' }}"), ("group_name", "controlm_bridge"),
@@ -1145,7 +1353,8 @@ class Converter:
 name = "{pkg}"
 version = "0.1.0"
 requires-python = ">=3.10"
-dependencies = ["dagster>=1.11", "sqlalchemy>=2", "sqlparse", "fsspec", "paramiko", "dagster-community-components>={MIN_REGISTRY}"]
+dependencies = ["dagster>=1.11", "dagster-community-components[sql-asset,object-store-copy-asset,sftp]>={MIN_REGISTRY}"]
+# SAP jobs (sap_job_trigger_asset) also need pyrfc, which builds against the SAP NW RFC SDK: install both on the code location
 
 [dependency-groups]
 dev = ["dagster-webserver", "dagster-dg-cli"]
@@ -1191,6 +1400,32 @@ def _interpreter(script: str, file_name: str):
             ".bat": "cmd", ".cmd": "cmd"}.get(ext, "bash"), None
 
 
+def _age_seconds(v: str):
+    """Control-M file watcher age (e.g. 3Min, 2H, 1D, 1Y2M3D4H5Min) -> seconds; None when unreadable."""
+    t = v.strip()
+    if t.isdigit():
+        return int(t) * 60
+    units = {"y": 365 * 86400, "m": 30 * 86400, "d": 86400, "h": 3600, "min": 60}
+    total, pos = 0, 0
+    for mt in re.finditer(r"(\d+)\s*(min|y|m|d|h)", t, re.I):
+        if mt.start() != pos:
+            return None
+        total += int(mt.group(1)) * units[mt.group(2).lower()]
+        pos = mt.end()
+    return total if pos == len(t) and pos else None
+
+
+def _ft_command(v):
+    """A file transfer pre/post command: a string, or {action, arg1, arg2} (form not seen in a public sample)."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict):
+        act = v.get("action") or v.get("Action")
+        if act:
+            return " ".join(str(x) for x in [act, v.get("arg1") or v.get("Arg1"), v.get("arg2") or v.get("Arg2")] if x)
+    return None
+
+
 def _size(v: str) -> int:
     m = re.match(r"^\s*(\d+)\s*([KMGT]?B?)\s*$", str(v or "").upper())
     if not m:
@@ -1209,7 +1444,7 @@ def _tokens(s: str) -> str:
 
 def _days(res):
     """The day part of a job's schedule (cron day fields + calendar), without the time of day."""
-    return tuple((tuple(s.cron.split()[2:]), s.calendar_condition, tuple(s.holidays), s.end_date) for s in res.specs) + (tuple(res.gate_weekdays), res.manual)
+    return tuple((tuple(s.cron.split()[2:]), s.calendar_condition, tuple(s.holidays), s.end_date, tuple(s.only_on_dates), s.start_date) for s in res.specs) + (tuple(res.gate_weekdays), res.manual)
 
 
 def _merge_automations(docs):

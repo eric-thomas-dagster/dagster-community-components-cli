@@ -48,7 +48,7 @@ One session, no repetition.
 |---|---|---|
 | BuildRiskCube (Spark) | `spark_submit_asset` | the same component (no better fit found: `dagster-component search "spark submit"`) |
 | RefreshBO (BusinessObjects plug-in) | bridged through `controlm_integration` | still bridged: `search "business objects"`, `"sap bo"`, `"report refresh"` found no component |
-| PublishReport (`/apps/risk/publish.sh %%\REPORT_BUCKET %%RUNCOUNT`) | **loud stub** (`%%RUNCOUNT` has no `template_vars` token) | a Python asset: `%%RUNCOUNT` = attempt number (`context.retry_number + 1`), `%%\REPORT_BUCKET` from `CTM_VAR_REPORT_BUCKET`, honours `CTM_DRY_RUN` |
+| PublishReport (`/apps/risk/publish.sh %%\REPORT_BUCKET %%RUNCOUNT %%$PREV`) | **loud stub** (`%%$PREV`, the job's previous order date in its calendar, has no token; `%%RUNCOUNT` alone would convert to `{try_number}` since 0.10.232) | a Python asset: `%%RUNCOUNT` = attempt number (`context.retry_number + 1`), `%%$PREV` = the previous Mon-Fri date (the folder's WeekDays), `%%\REPORT_BUCKET` from `CTM_VAR_REPORT_BUCKET`, honours `CTM_DRY_RUN` |
 | gates | **rejected**: `no_stub_left` and `completeness` fail (the converter writes no header) | **accepted**: 8 of 8 gates pass; with `--run-commands` and `CTM_DRY_RUN=1` all 3 assets materialize (dry run) |
 
 `tests/test_rewrite.py` runs this end to end (convert, analyze, prompt, swap the folder in, accept with `--manifest`) and checks the
@@ -56,7 +56,7 @@ manifest: the 4 FIN_REPORTING units become `complete` / `rewrite`, FIN_EOD stays
 
 Not run: rewrites of FIN_EOD, FIN_RECOVERY or any XML folder; the estate prompt is generated but was never followed; there is no
 `equivalence` command (the RunMyJobs skill has one) comparing the two routes' definitions; PublishReport's real command was not run (no
-agent). `%%RUNCOUNT` as an attempt counter is a semantic change, stated in the rewrite's header: Control-M counts runs of the order,
+agent). `%%$PREV` as the previous weekday ignores holidays, and `%%RUNCOUNT` as an attempt counter is a semantic change, stated in the rewrite's header: Control-M counts runs of the order,
 including manual reruns.
 
 ## Failure patterns found while building it

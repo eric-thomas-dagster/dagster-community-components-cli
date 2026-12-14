@@ -33,9 +33,11 @@ class ScheduleSpec:
     holidays: list = field(default_factory=list)
     end_date: str = ""
     label: str = ""
+    only_on_dates: list = field(default_factory=list)   # a named calendar's run dates (cron_schedule only_on_dates, 0.10.232)
+    start_date: str = ""
 
     def signature(self):
-        return (self.cron, self.calendar_condition, tuple(self.holidays), self.end_date)
+        return (self.cron, self.calendar_condition, tuple(self.holidays), self.end_date, tuple(self.only_on_dates), self.start_date)
 
 
 @dataclass
@@ -108,7 +110,7 @@ def _monthdays(values, caveats):
             nums.append(int(u[1:]))
         elif re.match(r"^D(\d{1,2})$", u) and int(u[1:]) == 1:
             ends.append("first_business_day")
-            caveats.append(f"month-day rule {v!r} (1st working day of the calendar) uses the registry's first business day (Mon-Fri, minus the calendar's holidays when supplied)")
+            caveats.append(f"month-day rule {v!r} (1st working day of the calendar) uses the registry's first business day (Mon-Fri; a named calendar is checked as well, with only_on_dates)")
         else:
             caveats.append(f"month-day rule {v!r} (calendar-relative: D<n>, -<n>, ><n>, <<n> or a periodic form) is not enforced")
             lossy = True
@@ -164,8 +166,11 @@ def specs_for(when: When, *, calendars: dict, rbcs: dict, new_day: str = "0000",
     end = ""
     if when.end_date and re.match(r"^\d{8}$", when.end_date):
         end = f"{when.end_date[:4]}-{when.end_date[4:6]}-{when.end_date[6:]}"
-    if when.start_date:
-        res.caveats.append(f"StartDate {when.start_date}: the schedule is not held back until then (cron_schedule has no start_date); turn it on that day")
+    start = ""
+    if when.start_date and re.match(r"^\d{8}$", when.start_date):
+        start = f"{when.start_date[:4]}-{when.start_date[4:6]}-{when.start_date[6:]}"
+    elif when.start_date:
+        res.caveats.append(f"StartDate {when.start_date!r} is not a YYYYMMDD date: not applied; turn the schedule on that day")
         res.exact = False
     if when.confirmation_calendar:
         res.caveats.append(f"confirmation calendar {when.confirmation_calendar!r} ({when.confirmation_policy or 'shift policy'}) is not enforced")
@@ -178,7 +183,7 @@ def specs_for(when: When, *, calendars: dict, rbcs: dict, new_day: str = "0000",
             if mm.isdigit() and dd.isdigit():
                 by_month.setdefault(int(mm), []).append(int(dd))
         for mm, dds in sorted(by_month.items()):
-            res.specs.append(ScheduleSpec(cron=f"{m} {h} {_compress(sorted(dds))} {mm} *", end_date=end, label=label or "specific dates"))
+            res.specs.append(ScheduleSpec(cron=f"{m} {h} {_compress(sorted(dds))} {mm} *", end_date=end, label=label or "specific dates", start_date=start))
         return res
 
     wds, wrule = _weekdays(when.week_days, res.caveats)
@@ -187,7 +192,7 @@ def specs_for(when: When, *, calendars: dict, rbcs: dict, new_day: str = "0000",
     has_w = bool(when.week_days) and any(str(x).upper() not in ("NONE", "") for x in when.week_days)
     has_m = bool(when.month_days) and any(str(x).upper() not in ("NONE", "") for x in when.month_days)
     cal_name = when.month_days_calendar or when.week_days_calendar
-    holidays, cal_cond = [], ""
+    run_dates = []
     if when.month_days_calendar and when.week_days_calendar and when.month_days_calendar != when.week_days_calendar:
         res.caveats.append(f"two calendars ({when.month_days_calendar}, {when.week_days_calendar}): only {when.month_days_calendar} is enforced")
         res.exact = False
@@ -197,10 +202,9 @@ def specs_for(when: When, *, calendars: dict, rbcs: dict, new_day: str = "0000",
             res.caveats.append(f"calendar {cal_name!r} was not supplied (export it with the DEFCAL / calendars file): its days are not enforced")
             res.exact = False
         else:
-            holidays, cal_cond = cal.dates, "holiday"
-            res.caveats.append(f"calendar {cal_name!r} ({len(cal.dates)} dates, {cal.dates[0][:4]}-{cal.dates[-1][:4]}) is enforced as the schedule's "
-                               "calendar_condition 'holiday' over its dates (the registry has no 'run only on these dates' field yet); "
-                               "extend the dates every year, as in Control-M")
+            run_dates = list(cal.dates)
+            res.caveats.append(f"calendar {cal_name!r} ({len(cal.dates)} dates, {cal.dates[0][:4]}-{cal.dates[-1][:4]}) is enforced with the schedule's "
+                               "only_on_dates; extend the dates every year, as in Control-M")
 
     dow = "*" if (not has_w or len(wds) == 7) else _compress(wds)
     if not has_w and not has_m:                       # no days: every day (of the calendar, when one is named)
@@ -210,13 +214,9 @@ def specs_for(when: When, *, calendars: dict, rbcs: dict, new_day: str = "0000",
         res.caveats.append("DaysRelation not set with both month days and weekdays: read as AND (verify against the source definition)")
 
     def add(cron, cond=""):
-        c = cond or cal_cond
-        if cond and cal_cond:
-            res.caveats.append(f"calendar condition {cond!r} and calendar {cal_name!r} both apply: only {cond!r} is enforced")
-            res.exact = False
-            c = cond
-        res.specs.append(ScheduleSpec(cron=cron, calendar_condition=c, holidays=holidays if c == "holiday" else [],
-                                      end_date=end, label=label))
+        # a calendar condition (e.g. first working day) and a named calendar both apply: only_on_dates combines with it
+        res.specs.append(ScheduleSpec(cron=cron, calendar_condition=cond, end_date=end, label=label,
+                                      only_on_dates=run_dates, start_date=start))
 
     if every_day or (not has_m and has_w):
         if every_day and has_m and has_w and relation == "OR":
@@ -241,7 +241,7 @@ def specs_for(when: When, *, calendars: dict, rbcs: dict, new_day: str = "0000",
             add(f"{m} {h} 22-31 {months} *", e)
         return res
     # AND
-    if wds == [1, 2, 3, 4, 5] and not cal_cond and not ends:
+    if wds == [1, 2, 3, 4, 5] and not ends:
         add(f"{m} {h} {_compress(nums) or '*'} {months} *", "business_day")
         return res
     for spec_days in ([_compress(nums)] if nums else []):

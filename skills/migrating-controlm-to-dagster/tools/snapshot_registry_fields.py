@@ -16,6 +16,7 @@ WANT = {
     "SparkSubmitAssetComponent", "ControlMIntegrationComponent", "CronScheduleComponent", "IntervalScheduleComponent",
     "AutomationConditionApplicatorComponent", "ExternalAssetCatalogComponent", "EventAutomationComponent",
     "EmailSendAssetComponent", "SSHAssetComponent", "HumanApprovalGateComponent",
+    "SapJobTriggerAssetComponent", "SapRFCResourceComponent",
 }
 root = Path(dcc.__file__).parent
 out = {"_registry_version": md.version("dagster-community-components")}

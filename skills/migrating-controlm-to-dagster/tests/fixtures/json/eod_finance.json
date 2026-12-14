@@ -146,7 +146,7 @@
     },
     "PublishReport": {
       "Type": "Job:Command",
-      "Command": "/apps/risk/publish.sh %%\\REPORT_BUCKET %%RUNCOUNT",
+      "Command": "/apps/risk/publish.sh %%\\REPORT_BUCKET %%RUNCOUNT %%$PREV",
       "IfOk": {
         "Type": "If",
         "CompletionStatus": "OK",
@@ -173,5 +173,47 @@
       "When": {"Schedule": "Never"}
     },
     "Flow": {"Type": "Flow", "Sequence": ["RestoreLastReport", "NotifyFinance"]}
+  },
+  "SAP_PRD": {
+    "Type": "ConnectionProfile:SAP",
+    "User": "CTM_RFC",
+    "SapClient": "100",
+    "Language": "EN",
+    "XBPVersion": "XBP3.0",
+    "AppVersion": "R3",
+    "ApplicationServerLogon": {"Host": "sapprd01.example.com", "SystemNumber": "00"},
+    "TargetAgent": "fin-agent-01",
+    "TargetCTM": "ctm-prod"
+  },
+  "FIN_SAP": {
+    "Type": "Folder",
+    "Description": "SAP period close",
+    "SubApplication": "SAP",
+    "When": {"WeekDays": ["MON", "TUE", "WED", "THU", "FRI"], "FromTime": "2200"},
+    "ClosePeriod": {
+      "Type": "Job:SAP:R3:CREATE",
+      "ConnectionProfile": "SAP_PRD",
+      "SapJobName": "ZFI_CLOSE",
+      "StartCondition": "Immediate",
+      "Target": "sapprd01_PRD_00",
+      "CreatedBy": "finops",
+      "Steps": [{"StepType": "ABAP", "ProgramName": "ZFI_PERIOD_CLOSE", "VariantName": "DAILY", "Language": "E"}],
+      "WaitForEvents": {"Type": "WaitForEvents", "Events": [{"Event": "FIN_EOD_COMPLETE"}]}
+    },
+    "LoadBW": {
+      "Type": "Job:SAP:BW:ProcessChain",
+      "ConnectionProfile": "SAP_PRD",
+      "ProcessChainDescription": "Finance daily load",
+      "Id": "ZFI_DAILY_LOAD",
+      "RerunOption": "RestartFromFailiurePoint"
+    },
+    "ArchiveSpool": {
+      "Type": "Job:SAP:R3:COPY",
+      "ConnectionProfile": "SAP_PRD",
+      "SapJobName": "ZFI_SPOOL_ARCHIVE",
+      "JobCount": "LastScheduled",
+      "StartCondition": "Immediate"
+    },
+    "Flow": {"Type": "Flow", "Sequence": ["ClosePeriod", "LoadBW", "ArchiveSpool"]}
   }
 }

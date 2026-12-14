@@ -44,7 +44,9 @@ def extract(inputs):
 @click.option("--new-day", default="0000", show_default=True, help="Control-M New Day time HHMM (jobs without FromTime fire then).")
 @click.option("--partition-start", default="2026-01-01", show_default=True, help="First partition of the bridge assets.")
 @click.option("--force", is_flag=True, help="Replace an existing output directory.")
-def convert(inputs, out, package, timezone, new_day, partition_start, force):
+@click.option("--run-as", "run_as", type=click.Choice(["none", "sudo"]), default="none", show_default=True,
+              help="sudo: shell jobs run as their Control-M Run-As user (shell_command_asset run_as_user; needs sudoers NOPASSWD, POSIX).")
+def convert(inputs, out, package, timezone, new_day, partition_start, force, run_as):
     """Write a Dagster project made of registry components, plus MIGRATION.md and migration_manifest.json."""
     out = Path(out)
     if out.exists() and any(out.iterdir()):
@@ -52,7 +54,7 @@ def convert(inputs, out, package, timezone, new_day, partition_start, force):
             raise click.ClickException(f"{out} is not empty (use --force to replace it)")
         shutil.rmtree(out)
     m = load(inputs)
-    r = do_convert(m, pkg=package, timezone=timezone, new_day=new_day, partition_start=partition_start)
+    r = do_convert(m, pkg=package, timezone=timezone, new_day=new_day, partition_start=partition_start, run_as=run_as)
     report.write(r, m.sources, package)
     for rel, text in r.files.items():
         p = out / rel
