@@ -488,6 +488,14 @@ def sa_rows(engine, sql: str) -> list[dict]:
         return [dict(r._mapping) for r in conn.execute(text(sql))]
 
 
+def sa_execute(engine, sql: str) -> tuple[list[dict], bool]:
+    """Run one statement in a transaction (committed): (rows keyed by column name, whether the statement returned rows)."""
+    from sqlalchemy import text
+    with engine.begin() as conn:
+        r = conn.execute(text(sql))
+        return ([dict(x._mapping) for x in r], True) if r.returns_rows else ([], False)
+
+
 def _ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
@@ -794,3 +802,167 @@ def excel_format(doc_list: list[dict], sheet_name: Any, header: bool, numeric_st
     buf = io.BytesIO()
     wb.save(buf)
     return [Blob(buf.getvalue())]
+
+
+# ---- Pipeline Execute of a pipeline converted in the same project ------------------------------------------------------------------------
+_CHILD_JOBS: dict = {}
+
+
+def run_child(pkg: str, child: str, params: dict, outputs: list[str], known: list[str], typed: bool) -> list:
+    """Run the child pipeline's asset in-process (a nested execution of the project's own definitions) with `params`, and return the documents of its ops
+    whose output views no link takes (what SnapLogic hands back to the parent's Pipeline Execute)."""
+    import importlib
+    import dagster as dg
+    job = _CHILD_JOBS.get((pkg, child))
+    if job is None:
+        name = f"sl_child_{child}"
+        d = importlib.import_module(pkg + ".definitions").defs()
+        sel = dg.AssetSelection.assets(child).required_multi_asset_neighbors()
+        job = _CHILD_JOBS[(pkg, child)] = dg.Definitions.merge(d, dg.Definitions(jobs=[dg.define_asset_job(name, selection=sel)])).resolve_job_def(name)
+    vals = {k: (v if isinstance(v, str) or v is None else json.dumps(v) if isinstance(v, (dict, list)) else js_str(v)) for k, v in params.items() if k in known}
+    if typed:
+        cfg = vals
+    else:
+        defaults = getattr(importlib.import_module(f"{pkg}.defs.{child}.{child}"), "PARAM_DEFAULTS", "{}")
+        defaults = json.loads(defaults) if isinstance(defaults, str) else defaults
+        cfg = {"values_json": json.dumps({**defaults, **vals})}
+    r = job.execute_in_process(run_config={"resources": {f"sl_params_{child}": {"config": cfg}}} if cfg else None)
+    out: list = []
+    for op in outputs:
+        out.extend(r.output_for_node(f"{child}.{op}", "output0") or [])
+    return out
+
+
+# ---- sort, aggregate, group, binary, files, email ----------------------------------------------------------------------------------------
+def sort_docs(doc_list: list[dict], keys: list[tuple], null_greater: bool) -> list[dict]:
+    """Sort: stable, by each (path, descending) key in turn; nulls first unless null_greater."""
+    out = list(doc_list)
+    for path, desc in reversed(keys):
+        nulls = [d for d in out if get_path(d, path, True) is None]
+        vals = [d for d in out if get_path(d, path, True) is not None]
+        kinds = {_kind(get_path(d, path, True)) for d in vals}
+        if len(kinds) > 1:
+            caveat(f"Sort: values of different types under ${'.'.join(path)} ({', '.join(sorted(kinds))})")
+        vals.sort(key=lambda d: get_path(d, path, True), reverse=desc)
+        first, last = (vals, nulls) if null_greater else (nulls, vals)
+        out = (last + first) if desc else (first + last)
+    return out
+
+
+def aggregate(doc_list: list[dict], groups: list[tuple], aggs: list[tuple], integer_mode: bool) -> list[dict]:
+    order: list = []
+    buckets: dict = {}
+    for d in doc_list:
+        k = tuple(_key(get_path(d, p, True)) for _, p in groups)
+        if k not in buckets:
+            buckets[k] = []
+            order.append(k)
+        buckets[k].append(d)
+    if not groups and not order:
+        order, buckets = [()], {(): []}
+    out = []
+    for k in order:
+        ds = buckets[k]
+        o = {name: copy.deepcopy(get_path(ds[0], p, True)) for name, p in groups} if ds else {}
+        for res, fn, p in aggs:
+            vals = [get_path(d, p, True) for d in ds]
+            nn = [v for v in vals if v is not None]
+            if fn == "COUNT":
+                r: Any = len(nn)
+            elif fn == "COUNT_DISTINCT":
+                r = len({_key(v) for v in nn})
+            elif fn == "FIRST":
+                r = vals[0] if vals else None
+            elif fn == "LAST":
+                r = vals[-1] if vals else None
+            elif fn in ("CONCAT", "UNIQUE_CONCAT"):
+                seen, parts = set(), []
+                for v in nn:
+                    if fn == "UNIQUE_CONCAT" and _key(v) in seen:
+                        continue
+                    seen.add(_key(v))
+                    parts.append(js_str(v))
+                r = ",".join(parts)
+            else:
+                nums = []
+                for v in nn:
+                    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+                        caveat(f"Aggregate {fn}: a {type(v).__name__} value")
+                    try:
+                        nums.append(v if isinstance(v, (int, float)) else float(v))
+                    except ValueError:
+                        caveat(f"Aggregate {fn}: {v!r} is not a number")
+                if fn == "SUM":
+                    r = sum(nums)
+                    r = int(r) if integer_mode else r
+                elif fn == "AVG":
+                    r = sum(nums) / len(nums) if nums else None
+                elif fn == "MIN":
+                    r = min(nums) if nums else None
+                else:
+                    r = max(nums) if nums else None
+            set_path(o, [res], r)
+        out.append(o)
+    return out
+
+
+def group_by_fields(doc_list: list[dict], paths: list[list[str]], target: str) -> list[dict]:
+    order: list = []
+    buckets: dict = {}
+    for d in doc_list:
+        k = tuple(_key(get_path(d, p, True)) for p in paths)
+        if k not in buckets:
+            buckets[k] = {"groupBy": {p[-1]: copy.deepcopy(get_path(d, p, True)) for p in paths}, target: []}
+            order.append(k)
+        buckets[k][target].append(d)
+    return [buckets[k] for k in order]
+
+
+def binary_to_doc(blob_list: list["Blob"], codec: str) -> list[dict]:
+    import base64
+    out = []
+    for b in blob_list:
+        if codec == "ENCODE_BASE64":
+            out.append({"content": base64.b64encode(b.data).decode("ascii")})
+        elif codec == "BYTE_ARRAY":
+            out.append({"content": b.data})
+        elif codec == "DOCUMENT":
+            v = json.loads(b.data.decode("utf-8"))
+            out.extend(v if isinstance(v, list) else [v])
+        else:
+            out.append({"content": b.data.decode("utf-8")})
+    return out
+
+
+def _local_only(url: str, what: str) -> Path:
+    if "://" in url and not url.startswith(("file:", "sldb:", "plexfs:")):
+        caveat(f"{what}: {url.split('://', 1)[0]}:// paths are not converted (local paths only)")
+    return local_path(url)
+
+
+def delete_url(url: str, missing_ok: bool) -> None:
+    p = _local_only(str(url), "File Delete")
+    if not p.exists():
+        if missing_ok:
+            return
+        raise FileNotFoundError(f"File Delete: {url} not found")
+    p.unlink()
+
+
+def browse(directory: str, pattern: str) -> list[dict]:
+    import datetime
+    d = _local_only(str(directory), "Directory Browser")
+    base = str(directory).rstrip("/")
+    out = []
+    for p in sorted(d.glob(str(pattern or "*"))):
+        st = p.stat()
+        out.append({"Path": f"{base}/{p.name}", "Name": p.name, "Type": "dir" if p.is_dir() else "file", "Size": st.st_size,
+                    "Update date": datetime.datetime.fromtimestamp(st.st_mtime, datetime.timezone.utc).isoformat()})
+    return out
+
+
+def addresses(v: Any) -> list[str] | None:
+    if v in (None, ""):
+        return None
+    items = v if isinstance(v, list) else str(v).split(",")
+    return [str(a).strip() for a in items if str(a).strip()] or None

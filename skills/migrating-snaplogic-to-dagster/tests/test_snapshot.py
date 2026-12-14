@@ -23,4 +23,4 @@ def test_snapshot_roundtrip_and_regression_detection(tmp_path):
 def test_committed_snapshot_is_keyed_by_hash_not_name():
     d = json.loads((ROOT / "reference" / "verdict-snapshot.json").read_text())
     assert all(len(k) == 12 and all(c in "0123456789abcdef" for c in k) for k in d["entries"])
-    assert d["total"]["pipelines"] == 63
+    assert d["total"]["pipelines"] == 226          # the 2026-12-14 corpus (docs/corpus.md)

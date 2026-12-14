@@ -132,7 +132,11 @@ def account_for(label: str | None, ref_class: str | None) -> Account:
                        "SnapLogic AWS/S3 account class matched by name (no corpus sample); keys are not in the export: set them (or switch to role_arn / profile_name on the component). "
                        "The component needs dagster-aws (and boto3) to load")
     if "smtp" in cls:
-        return Account(f"sl_smtp_{base}", label or tail, cls, "SMTPResourceComponent", [], None, "not emitted: no converted snap uses it")
+        key, pre = f"sl_smtp_{base}", f"SL_SMTP_{base.upper()}"
+        attrs = {"resource_key": key, "host": _tmpl(pre + "_HOST"), "username": _tmpl(pre + "_USER"), "password_env_var": pre + "_PASSWORD"}
+        return Account(key, label or tail, cls, "SMTPResourceComponent", [pre + "_HOST", pre + "_USER", pre + "_PASSWORD"], _doc("SMTPResourceComponent", attrs),
+                       "SnapLogic SMTP account: host, user and password are not in the export: set them (port 587 with STARTTLS is the component's default; "
+                       "set port / use_tls for another server). Drop username and password_env_var for a relay that needs no login")
     if "slack" in cls:
         return Account(f"sl_slack_{base}", label or tail, cls, "SlackResourceComponent", [], None, "not emitted: no converted snap uses it")
     if "mongo" in cls:
@@ -174,6 +178,7 @@ class Ctx:
     pipe_slug: str = ""
     stub: bool = False                # the handler's op fails unconditionally (a precondition is missing): reported as stub, not native-with-todo
     validator: bool = False           # Data Validator: the op records how many documents it rejected (INVALID), for the pipeline's documents_valid check
+    children: dict = field(default_factory=dict)  # Pipeline Execute: pipelines of this export a parent can run in-process (ProjectLineage.children)
 
     def w(self, line: str = ""):
         self.lines.append(line)
@@ -395,10 +400,21 @@ def _plain_path(c: Ctx, raw: Any, what: str) -> list[str] | None:
     return path
 
 
+def _list_path(raw: Any) -> Any:
+    """JSON Splitter's path as a plain path: $.a.b[*], $a.b[*] and jsonPath($, "a.b[*]") all name the list at a.b."""
+    if not isinstance(raw, str):
+        return raw
+    t = raw.strip()
+    m = re.fullmatch(r"""jsonPath\(\s*\$\s*,\s*(['"])(.*)\1\s*\)""", t)
+    if m:
+        t = "$" + m.group(2).strip().lstrip("$")
+    return t[:-3] if t.endswith("[*]") else t
+
+
 @handler("transform-jsonsplitter")
 def _splitter(c: Ctx):
     c.consumed.update({"path", "includePaths", "includeParents", "excludeList", "showNullValues", "nullSafeAccess"})
-    path = _plain_path(c, c.val("path"), "JSON Splitter")
+    path = _plain_path(c, _list_path(c.val("path")), "JSON Splitter")
     if path is None:
         c.produce({v: "[]" for v in c.outs})
         return
@@ -628,6 +644,180 @@ def _excelfmt(c: Ctx):
     c.w(f"OUT = sl.excel_format(sl.docs({c.inp()}), {c.val('sheetNameProp')!r}, {bool(c.val('writeHeaderProp', True))}, {bool(c.val('convertNumericString', False))})")
     c.todo("Excel Formatter through openpyxl: one sheet, columns are the first document's keys (includeAllColumns is not applied), objects and lists written as "
            "JSON; date handling (translateDateTimeTypes) not compared")
+    _all_views(c, "OUT")
+
+
+@handler("transform-sort")
+def _sort(c: Ctx):
+    c.consumed.update({"sortPaths", "sortOrder", "nullGreater", "nullSafeAccess", "maxMemoryPercentage", "maxMemoryUnit", "outOfResourceTimeout", "minimumMemory",
+                       "minimumFreeDiskSpace"})
+    keys = []
+    for r in c.val("sortPaths", []) or []:
+        p = _path_of(str((r.get("sortPath") or {}).get("value") or ""))
+        order = str((r.get("sortOrderInd") or {}).get("value") or c.val("sortOrder", "ascending") or "ascending").lower()
+        if p is None:
+            c.stub = True
+            c.todo(f"Sort path {r!r} is not a plain path: not converted")
+            c.w("sl.caveat('Sort path is not converted')")
+            continue
+        keys.append((p, order.startswith("desc")))
+    c.w(f"OUT = sl.sort_docs(sl.docs({c.inp()}), {keys!r}, {bool(c.val('nullGreater', False))})")
+    c.todo("Sort: a stable in-memory sort; a null (or missing) value sorts first unless nullGreater; values of different types in one key fail loudly")
+    _all_views(c, "OUT")
+
+
+_AGG = ("SUM", "COUNT", "MIN", "MAX", "AVG", "FIRST", "LAST", "CONCAT", "COUNT_DISTINCT", "UNIQUE_CONCAT")
+
+
+@handler("transform-aggregate")
+def _aggregate(c: Ctx):
+    c.consumed.update({"aggregateFields", "groupByFields", "integerMode", "sortedStreams", "minimumMemory", "outOfResourceTimeout", "minimumFreeDiskSpace"})
+    groups, aggs = [], []
+    for r in c.val("groupByFields", []) or []:
+        p = _path_of(str((r.get("fieldPath") or {}).get("value") or ""))
+        name = str((r.get("fieldName") or {}).get("value") or (p or ["group"])[-1])
+        if p is None:
+            c.stub = True
+            c.todo(f"Aggregate group-by path {r!r} is not a plain path: not converted")
+            c.w("sl.caveat('Aggregate group-by path is not converted')")
+            continue
+        groups.append((name, p))
+    for r in c.val("aggregateFields", []) or []:
+        p = _path_of(str((r.get("field") or {}).get("value") or ""))
+        fn = str((r.get("function") or {}).get("value") or "").upper()
+        out = str((r.get("resultField") or {}).get("value") or "")
+        if p is None or fn not in _AGG or not out:
+            c.stub = True
+            c.todo(f"Aggregate {fn or '?'} of {r!r} is not converted (plain paths and {', '.join(_AGG)} only)")
+            c.w("sl.caveat('Aggregate function or field is not converted')")
+            continue
+        aggs.append((out, fn, p))
+    c.w(f"OUT = sl.aggregate(sl.docs({c.inp()}), {groups!r}, {aggs!r}, {bool(c.val('integerMode', False))})")
+    c.todo("Aggregate: one document per group (in first-seen order, whatever sortedStreams says) holding the group-by fields and the results; nulls are skipped "
+           "by SUM/MIN/MAX/AVG/COUNT; integerMode keeps SUM integral. Not compared with SnapLogic's output")
+    _all_views(c, "OUT")
+
+
+@handler("transform-groupbyfields")
+def _groupbyfields(c: Ctx):
+    c.consumed.update({"fields", "targetField", "memorySensitivity", "minPartSize"})
+    paths = []
+    for r in c.val("fields", []) or []:
+        p = _path_of(str((r.get("field") or {}).get("value") or ""))
+        if p is None:
+            c.stub = True
+            c.todo(f"Group By Fields field {r!r} is not a plain path: not converted")
+            c.w("sl.caveat('Group By Fields field is not converted')")
+            continue
+        paths.append(p)
+    c.w(f"OUT = sl.group_by_fields(sl.docs({c.inp()}), {paths!r}, {str(c.val('targetField', 'group') or 'group')!r})")
+    c.todo("Group By Fields: one document per distinct key, {'groupBy': {field: value}, <targetField>: [documents]}, in first-seen order; the groupBy shape was "
+           "not compared with SnapLogic's")
+    _all_views(c, "OUT")
+
+
+@handler("transform-binarytodocument")
+def _bin2doc(c: Ctx):
+    codec = str(c.val("codec", "NONE") or "NONE").upper()
+    c.consumed.update({"codec", "ignoreEmptyStream"})
+    if codec not in ("NONE", "ENCODE_BASE64", "DOCUMENT", "BYTE_ARRAY"):
+        c.stub = True
+        c.todo(f"Binary to Document codec {codec!r} is not converted")
+        c.w(f"sl.caveat({('Binary to Document codec ' + codec + ' is not converted')!r})")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    c.w(f"OUT = sl.binary_to_doc(sl.blobs({c.inp()}), {codec!r})")
+    c.todo("Binary to Document: NONE gives {'content': <text, UTF-8>}, ENCODE_BASE64 {'content': <base64>}, BYTE_ARRAY {'content': <bytes>}, DOCUMENT the parsed "
+           "JSON document; binary headers are not carried over")
+    _all_views(c, "OUT")
+
+
+@handler("flow-exit")
+def _exit(c: Ctx):
+    c.consumed.update({"KeyErrorMsg", "KeyThresholdLimit"})
+    n = _int(c.val("KeyThresholdLimit", 0) or 0)
+    if n is None:
+        c.stub = True
+        c.todo("Exit threshold is an expression: not converted")
+        c.w("sl.caveat('Exit with an expression threshold is not converted')")
+    else:
+        c.w(f"X = sl.docs({c.inp()})")
+        c.w(f"if len(X) > {n}:")
+        c.w(f"    raise RuntimeError({str(c.val('KeyErrorMsg', 'Exit snap threshold exceeded') or 'Exit snap threshold exceeded')!r} + f' ({{len(X)}} documents, threshold {n})')")
+    c.produce({v: "[]" for v in c.outs})
+
+
+@handler("com-snaplogic-docconsumer")
+def _consumer(c: Ctx):
+    c.w(f"X = {c.inp()}  # the documents are consumed: nothing comes out")
+    c.produce({v: "[]" for v in c.outs})
+
+
+@handler("binary-delete")
+def _fdelete(c: Ctx):
+    py = c.req("filePath")
+    c.consumed.update({"deleteAction", "validate", "retries", "retryInterval", "advancedProperties"})
+    missing_ok = "ERROR" not in str(c.val("deleteAction", "") or "").upper()
+    c.w("ns = False")
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w(f"    sl.delete_url({py}, {missing_ok})")
+    c.w("    OUT.append(doc)")
+    if c.account is not None:
+        c.todo(f"File Delete account {c.account.label!r}: only local and SnapLogic-file-store paths are deleted; other schemes fail loudly")
+    c.todo("File Delete: local paths (no scheme or file://, the store mapped to SNAPLOGIC_FILE_ROOT); s3://, sftp:// and others fail loudly; the output passes the "
+           "input document through (SnapLogic's own result document was not compared)" + ("" if missing_ok else "; a missing file fails the op (deleteAction)"))
+    _all_views(c, "OUT")
+
+
+@handler("binary-directorybrowser")
+def _dirbrowse(c: Ctx):
+    d = c.req("Directory")
+    flt = c.py(c.s("Filter"), "'*'") if c.s("Filter") is not None else "'*'"
+    c.consumed.update({"ignoreEmptyResult", "s3SubfolderMetadataProp", "retries", "retryInterval", "advancedProperties"})
+    c.w("ns = False")
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w(f"    OUT.extend(sl.browse({d}, {flt}))")
+    if not c.val("ignoreEmptyResult", True):
+        c.w("if not OUT:")
+        c.w("    raise RuntimeError('Directory Browser: no file matched (ignoreEmptyResult is false)')")
+    c.todo("Directory Browser: local directories only (no scheme or file://, the store mapped to SNAPLOGIC_FILE_ROOT), glob filter, not recursive; one document per "
+           "entry with Path, Name, Type, Size and 'Update date' (a subset of SnapLogic's fields; Owner and Permissions are not produced)")
+    _all_views(c, "OUT")
+
+
+@handler("email-emailsender")
+def _email(c: Ctx):
+    c.consumed.update({"to", "cc", "bcc", "from", "subject", "body", "emailType", "attachments", "retries", "batchSize", "passThrough", "tableDataPath"})
+    if not c.account or c.account.component != "SMTPResourceComponent":
+        c.stub = True
+        c.todo("Email Sender has no SMTP account: nothing to send with")
+        c.w("sl.caveat('Email Sender has no SMTP account')")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    if c.val("attachments", []) or c.val("tableDataPath"):
+        c.stub = True
+        c.todo("Email Sender attachments / table data are not converted")
+        c.w("sl.caveat('Email Sender attachments or table data are not converted')")
+    c.res.add(c.account.key)
+    html = "html" in str(c.val("emailType", "") or "").lower()
+    def ex(k):
+        return c.py(c.s(k), "None") if c.s(k) is not None else "None"
+    c.w("ns = False")
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w(f"smtp = context.resources.{c.account.key}")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w(f"    body = sl.js_str({ex('body')} or '')")
+    c.w(f"    smtp.send_email(to=sl.js_str({ex('to')}), subject=sl.js_str({ex('subject')} or ''), " +
+        ("body='', html_body=body, " if html else "body=body, ") +
+        f"from_addr=sl.js_str({ex('from')} or ''), cc=sl.addresses({ex('cc')}), bcc=sl.addresses({ex('bcc')}))")
+    c.w("    OUT.append(doc)")
+    c.todo("Email Sender through the registry SMTPResourceComponent: one email per input document (batchSize not applied), comma-separated to/cc/bcc; the output "
+           "passes the input document through" + (" (passThrough)" if c.val("passThrough", False) else " (SnapLogic's own result document was not compared)"))
     _all_views(c, "OUT")
 
 
@@ -1137,6 +1327,49 @@ def _ms_select(c: Ctx):
     _select(c, "MssqlResourceComponent", False)
 
 
+@handler("sqlserver-execute")
+def _ms_execute(c: Ctx):
+    res = _db(c, "MssqlResourceComponent")
+    if res is None:
+        return
+    c.consumed.update(_SQL_KNOWN | {"queryType", "maxRetryProp", "retryIntervalProp"})
+    c.w("ns = False")
+    _unconfirmed(c, "SQL Server Execute", _SQL_KNOWN | {"queryType", "maxRetryProp", "retryIntervalProp"})
+    c.pip.update({"sqlalchemy>=2", "pymssql"})
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w(f"    rows, returns_rows = sl.sa_execute({res}.get_engine(), {c.req('sqlStatement')})")
+    if c.linked:
+        c.w("    if not returns_rows:")
+        c.w("        sl.caveat('SQL Server Execute output for a statement that returns no rows is not converted')")
+    c.w(f"    OUT.extend(sl.with_original(rows, doc, pass_through={bool(c.val('passThrough', True)) and c.need_input()}, ignore_empty={bool(c.val('ignoreEmptyResult', False))}))")
+    c.todo("SQL Server Execute: the statement is SQL text run as is (no bind parameters) and committed; a statement returning rows gives one document per row keyed by "
+           "column name (pass-through and the empty-result document as on Select); the output of a statement returning no rows is not converted (fails loudly if linked)")
+    _all_views(c, "OUT")
+
+
+@handler("sqlserver-delete")
+def _ms_delete(c: Ctx):
+    res = _db(c, "MssqlResourceComponent")
+    if res is None:
+        return
+    keep = _SQL_KNOWN | {"deleteCondition", "maxRetryProp", "retryIntervalProp"}
+    c.consumed.update(keep)
+    c.w("ns = False")
+    _unconfirmed(c, "SQL Server Delete", keep)
+    c.pip.update({"sqlalchemy>=2", "pymssql"})
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("for doc in X:")
+    c.w(f"    sl.sa_execute({res}.get_engine(), sl.delete_sql({c.py(c.s('schemaName'))}, {c.req('tableName')}, {c.py(c.s('deleteCondition'))}))")
+    c.todo("SQL Server Delete: DELETE FROM the table WHERE the delete condition (SQL text inlined, as SnapLogic does), once per input document; with no condition every "
+           "row is deleted (documented)")
+    if c.linked:
+        c.todo("SQL Server Delete output view is not converted")
+        c.w("sl.caveat('SQL Server Delete output view is not converted')")
+    c.produce({v: "[]" for v in c.outs})
+
+
 @handler("redshift-delete")
 def _rs_delete(c: Ctx):
     res = _db(c, "RedshiftResourceComponent")
@@ -1188,6 +1421,27 @@ def _rs_execute(c: Ctx):
     _all_views(c, "OUT")
 
 
+def child_info(pipe: Pipeline, slug_: str) -> dict:
+    """What a parent's Pipeline Execute needs to run this pipeline in-process: its slug, the ops whose output views no link takes (SnapLogic hands their
+    documents back to the parent), its parameter names, whether its parameters are a typed resource, and why it cannot run so (None when it can)."""
+    order = _topo(pipe.snaps, pipe.links)
+    defaults = {p.key: p.default for p in pipe.parameters}
+    info = {"slug": slug_, "outputs": [], "known": list(defaults), "typed": bool(_params_class(slug_, defaults)) if defaults else True, "why": None}
+    if order is None:
+        info["why"] = "its graph has a cycle (goto links)"
+        return info
+    if date_param(pipe):
+        info["why"] = "it is partitioned by its date parameter"
+        return info
+    src = {l.src_id for l in pipe.links}
+    dst = {l.dst_id for l in pipe.links}
+    if any(s.input_views and s.instance_id not in dst for s in order):
+        info["why"] = "it takes the parent's documents on an open input view (not converted)"
+        return info
+    info["outputs"] = [f"{slug_}__s{n:02d}_{slug(s.label or short(s.class_id), 24)}" for n, s in enumerate(order) if s.output_views and s.instance_id not in src]
+    return info
+
+
 def inline_child(snap: Snap, in_views: set, out_linked: bool) -> bool:
     """A Pipeline Execute that just starts its child: no input documents, no parameters, no output: the child can run after the parent as its own asset."""
     params = [r for r in ((snap.settings.get("params").value if snap.settings.get("params") else None) or []) if isinstance(r, dict)
@@ -1214,11 +1468,34 @@ def _pipeexec(c: Ctx):
         c.produce({v: "[]" for v in c.outs})
         return
     if child in c.export_names or slug(child, 48) in c.export_names:
-        c.stub = True
-        c.todo(f"Pipeline Execute: child {child!r} is in this export, but it is called once per input document, with parameters, or its output comes back: "
-               "running its graph inside this one is not converted")
-        c.w(f"sl.caveat({('Pipeline Execute of ' + child + ' (in this export) is not converted')!r})")
-        c.produce({v: "[]" for v in c.outs})
+        info = c.children.get(child) or c.children.get(slug(child, 48))
+        why = (info or {}).get("why", "its conversion was not found") if not info or info.get("why") or info["slug"] == c.pipe_slug else None
+        if info and info["slug"] == c.pipe_slug:
+            why = "it executes itself"
+        if why:
+            c.stub = True
+            c.todo(f"Pipeline Execute: child {child!r} is in this export, but it cannot run inside this pipeline: {why}")
+            c.w(f"sl.caveat({('Pipeline Execute of ' + child + ' (in this export) is not converted: ' + why)!r})")
+            c.produce({v: "[]" for v in c.outs})
+            return
+        params = [r for r in (c.val("params", []) or []) if isinstance(r, dict) and ((r.get("paramName") or {}).get("value"))]
+        cells = []
+        for r in params:
+            v = r.get("paramValue") or {}
+            cells.append(f"{str(r['paramName']['value'])!r}: {c.py(Setting(v.get('value'), bool(v.get('expression'))), 'None')}")
+        unknown = [str(r["paramName"]["value"]) for r in params if str(r["paramName"]["value"]) not in info["known"]]
+        c.w("ns = False")
+        c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+        c.w("OUT = []")
+        c.w("for doc in X:")
+        c.w(f"    OUT.extend(sl.run_child(__name__.split('.defs.')[0], {info['slug']!r}, {{{', '.join(cells)}}}, {info['outputs']!r}, {info['known']!r}, {info['typed']!r}))")
+        c.w(f"context.log.info(f'child pipeline {child}: {{len(X)}} run(s) in-process, {{len(OUT)}} document(s) back')")
+        _all_views(c, "OUT")
+        c.todo(f"Pipeline Execute: child {child!r} (converted in this project as {info['slug']!r}) runs in-process " +
+               ("once per input document" if c.need_input() else "once") + ", one run at a time, with the parameters from that document; the documents its "
+               "open output views produce come back on this snap's output. The child's runs are nested (an in-process execution: they are not recorded as "
+               "materializations of its asset); the input document itself is not passed to the child; batchSize, poolSize and reuse are not applied" +
+               (f"; parameters the child does not declare are dropped: {unknown}" if unknown else ""))
         return
     env = "SL_TASK_" + slug(child, 40).upper() + "_INVOKE_URL"
     path = st.value.strip()
@@ -1358,12 +1635,13 @@ def _retry_policy(c: Ctx, key: str) -> str:
 
 def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[str, list[str]], params_key: str, account: Account | None, linked: bool = False,
              prefix: str = "", export_names: set | None = None, src_in: int = 0, sink: dict | None = None,
-             extra_todos: list[str] | None = None, part_param: str | None = None) -> tuple[str, SnapOutcome, set, Account | None]:
+             extra_todos: list[str] | None = None, part_param: str | None = None, children: dict | None = None) -> tuple[str, SnapOutcome, set, Account | None]:
     """The op's source, its outcome, the resource keys it needs, and the account it ended up using (an HTTP snap without one gets the anonymous HTTP resource).
     `src_in`: how many upstream assets the op reads (Nothing inputs src0.. wired from the graph's asset inputs, for lineage only). `sink`: the op writes a target
     ({key, kind, target, meta, meta_code}): it yields a `sink_asset` output carrying what it wrote. `part_param`: the parameter the run's partition key sets."""
     key = short(snap.class_id)
-    c = Ctx(pipe, snap, outs, ins, account=account, linked=linked, export_names=export_names or set(), pipe_slug=prefix[:-2] if prefix.endswith("__") else prefix)
+    c = Ctx(pipe, snap, outs, ins, account=account, linked=linked, export_names=export_names or set(), pipe_slug=prefix[:-2] if prefix.endswith("__") else prefix,
+            children=children or {})
     label = re.sub(r"[\"\\\n\r]", "'", snap.label or key)
     h = HANDLERS.get(key)
     if h is None:
@@ -1664,7 +1942,7 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
                                                                                     ["pipeline graph has a cycle (goto links): not converted"]), set(), None
         else:
             code, outcome, res, used = build_op(pipe, s, n, outs, ins, params_key, acct, linked, slug_ + '__', export_names, len(src_params), sink, cycle_notes,
-                                                part_param)
+                                                part_param, lin.children)
         if not cyclic:
             call_args += [f"src{i}={p}" for i, p in enumerate(src_params)]
         if sink is not None and "sink_asset" in outs:
@@ -1898,6 +2176,11 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
         for x in (pipe.name, Path(p).stem, slug(Path(p).stem, 48)):
             if x:
                 by_name.setdefault(x, s)
+    for s, (p, pipe) in zip(slugs, loaded):
+        info = child_info(pipe, s)
+        for x in (pipe.name, Path(p).stem, slug(Path(p).stem, 48)):
+            if x:
+                lin.children.setdefault(x, info)
     for s, (p, pipe) in zip(slugs, loaded):
         for sn in pipe.snaps:
             st = sn.settings.get("pipeline")

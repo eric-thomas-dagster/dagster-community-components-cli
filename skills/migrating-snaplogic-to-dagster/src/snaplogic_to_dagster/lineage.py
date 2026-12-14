@@ -208,6 +208,7 @@ class ProjectLineage:
     edges: dict[str, set] = field(default_factory=dict)          # reader pipeline -> writer pipelines it depends on (cycles broken)
     dropped: dict[str, set] = field(default_factory=dict)        # reader pipeline -> writer pipelines whose edge was dropped to break a cycle
     calls: dict[str, set] = field(default_factory=dict)          # child pipeline -> parents whose Pipeline Execute runs it (the child runs after them)
+    children: dict = field(default_factory=dict)                 # pipeline name / file stem / slug -> what a parent needs to run it in-process (see convert)
 
     def add_call(self, parent: str, child: str) -> None:
         if parent != child:

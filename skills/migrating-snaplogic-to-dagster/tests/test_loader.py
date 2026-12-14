@@ -61,7 +61,7 @@ def test_inventory_on_fixtures():
 
 @pytest.mark.skipif(not CORPUS.is_dir(), reason="local corpus (~/snaplogic-corpus) not present")
 def test_every_corpus_file_loads_or_is_known_bad():
-    """The downloaded real corpus: every file is either parsed or fails with SlpError (one known invalid-JSON file); none crashes."""
+    """The downloaded real corpus: every file is either parsed or fails with SlpError (10 files of the 2026-12-14 corpus are not pipeline exports); none crashes."""
     n_ok = n_bad = 0
     for f in sorted(CORPUS.glob("*.slp")):
         try:
@@ -72,4 +72,4 @@ def test_every_corpus_file_loads_or_is_known_bad():
         n_ok += 1
         assert p.snaps is not None
         assert all(s.class_id != "<unknown>" for s in p.snaps), f.name
-    assert n_ok >= 50 and n_bad <= 3
+    assert n_ok >= 230 and n_bad <= 10
