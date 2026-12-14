@@ -1,0 +1,263 @@
+{
+ "acceptable_differences": [
+  "asset boundaries and names: one asset per data product or job outcome is fine; steps that only prepare an output may fold into the asset that uses it",
+  "a chain may become asset dependencies, a task-chain component, or one asset; it must keep the order above",
+  "queues become Dagster pools (the limit is configured on the instance, not in code); schedules become Dagster schedules with an explicit time zone",
+  "status handlers, preconditions and notifications may become hooks, sensors, asset checks, automation conditions or alerts instead of steps",
+  "RunMyJobs-only constructs with no Dagster counterpart (run_as user, process server, priority) may be dropped if the header docstring says so",
+  "'last day of month' and first/last business day are a candidate-day cron plus cron_schedule's calendar_condition; minute-level time windows have no exact cron form: a schedule function or an in-asset window check is acceptable, a silent change is not"
+ ],
+ "accounting": [
+  {
+   "id": "ScripingIntro_SubmitJobAndWait",
+   "kind": "call",
+   "what": "ScripingIntro_SubmitJobAndWait (redwoodscript)"
+  },
+  {
+   "id": "System",
+   "kind": "queue",
+   "what": "queue (pool system)"
+  }
+ ],
+ "application": "$2",
+ "calls": [
+  {
+   "application": "$2",
+   "call": "ScripingIntro_SubmitJobAndWait",
+   "command": "{\n  JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n  Job aJob = jobDefinition.prepare();\n  JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\");\n  jp.setInValueNumber(new BigDecimal(60000));\n  jcsSession.persist();\n  jcsSession.waitForJob(aJob);\n}",
+   "command_normalized": "{ JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\"); Job aJob = jobDefinition.prepare(); JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\"); jp.setInValueNumber(new BigDecimal(60000)); jcsSession.persist(); jcsSession.waitForJob(aJob); }",
+   "command_redacted": 0,
+   "connection": "",
+   "converter": [
+    {
+     "artifact": "scripingintro_submitjobandwait",
+     "caveat": "stub",
+     "manifest_id": "U014",
+     "notes": [
+      "RedwoodScript is not auto-translated; port the source (kept in the asset body) by hand or with the planned LLM pass"
+     ],
+     "status": "needs review"
+    }
+   ],
+   "definition_wait_events": [],
+   "description": "Submit a Sleep job as a child and wait for the end state",
+   "expression_parameters": [],
+   "extraction_notes": [],
+   "fail_on_output_pattern": "",
+   "id": "ScripingIntro_SubmitJobAndWait",
+   "max_starts": 1,
+   "on_window_closed": "",
+   "outputs": [],
+   "owners": [],
+   "parameters": {},
+   "parameters_taken_from_caller": [],
+   "pool_name_used_by_converter": "system",
+   "precondition": null,
+   "process_definition": "ScripingIntro_SubmitJobAndWait",
+   "queue": "System",
+   "raise_events": [],
+   "redwoodscript": {
+    "looks_up_definitions": [
+     {
+      "builtin": true,
+      "in_export": false,
+      "name": "System_Sleep"
+     }
+    ],
+    "patterns": [
+     {
+      "catalog": "reference/rewrite-patterns/submit-and-wait.md",
+      "evidence": [
+       "waitForJob"
+      ],
+      "pattern": "submit_and_wait",
+      "what": "submits another definition and waits for it (the submitted job is upstream work of this one)"
+     }
+    ]
+   },
+   "report_query": "",
+   "run_as": "",
+   "run_window": "",
+   "run_window_exclude_dates": [],
+   "run_window_holiday_calendar": "",
+   "run_window_holidays": [],
+   "run_window_only_on": [],
+   "step": "",
+   "step_precondition": null,
+   "step_status_handlers": [],
+   "success_exit_codes": [],
+   "time_zone": "",
+   "timeout_seconds": null,
+   "tolerated_failure": false,
+   "type": "redwoodscript",
+   "upstream": [],
+   "wait_events": []
+  }
+ ],
+ "connections": [],
+ "converter": {
+  "assets": [
+   "scripingintro_submitjobandwait"
+  ],
+  "collapsed_to_one_asset": false,
+  "degraded": [],
+  "disposition": "stubbed",
+  "manifest_units": [
+   "U014"
+  ],
+  "reasons": [
+   "RedwoodScript is not auto-translated; port the source (kept in the asset body) by hand or with the planned LLM pass"
+  ],
+  "rows": [
+   {
+    "artifact": "scripingintro_submitjobandwait",
+    "caveat": "stub",
+    "expected": {
+     "asset": "scripingintro_submitjobandwait",
+     "deps": []
+    },
+    "kind": "process_definition",
+    "manifest_id": "U014",
+    "notes": [
+     "RedwoodScript is not auto-translated; port the source (kept in the asset body) by hand or with the planned LLM pass"
+    ],
+    "source": "ScripingIntro_SubmitJobAndWait",
+    "status": "needs review"
+   }
+  ],
+  "status": "needs review",
+  "stubbed": [
+   "ScripingIntro_SubmitJobAndWait"
+  ]
+ },
+ "description": "Submit a Sleep job as a child and wait for the end state",
+ "edges": [],
+ "expected": {
+  "commands": [
+   {
+    "call": "ScripingIntro_SubmitJobAndWait",
+    "normalized": "{ JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\"); Job aJob = jobDefinition.prepare(); JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\"); jp.setInValueNumber(new BigDecimal(60000)); jcsSession.persist(); jcsSession.waitForJob(aJob); }",
+    "rendered": "{ JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\"); Job aJob = jobDefinition.prepare(); JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\"); jp.setInValueNumber(new BigDecimal(60000)); jcsSession.persist(); jcsSession.waitForJob(aJob); }",
+    "type": "redwoodscript"
+   }
+  ],
+  "external_systems": [],
+  "file_events": [],
+  "notification_targets": [],
+  "order_pairs": [],
+  "owners": [],
+  "partitions": null,
+  "pools": [
+   "system"
+  ],
+  "retries": {
+   "ScripingIntro_SubmitJobAndWait": 0
+  },
+  "schedules": [],
+  "structural_checks": [],
+  "untranslatable_schedule_elements": []
+ },
+ "expression_parameters": [],
+ "extractor_notes": [],
+ "file_events": [],
+ "flatten_notes": [],
+ "kind": "process_definition",
+ "manifest_units": [
+  "U014"
+ ],
+ "must_preserve": [
+  "the order of steps and which calls may run in parallel (calls in one step run together; every call waits for all calls of the step before)",
+  "every command, SQL statement and script exactly as given (the spec lists them verbatim), and the parameters passed to them",
+  "the schedule: cron meaning, time zone, and any end date (a submit frame with several elements is a union of cycles)",
+  "the concurrency each queue enforces (queue limits are shared across units, see ESTATE.md)",
+  "retries from restart handlers and from Maximum Starts, timeouts, and which exit codes count as success",
+  "what stops the run (a failing step stops the chain) and what continues (a status handler that marks a step completed on error: the failure is still visible, e.g. a WARN asset check, never silently swallowed)",
+  "partitions (the run date, or the rows of a Table a loop ran over): one partition per key, each key passed to the step as its parameter",
+  "run windows, including excluded dates, only-on dates and holidays: outside the window the step is skipped, not failed, and whether the steps after it still run",
+  "events: what this unit waits for and what it raises for others (another unit may start on it)",
+  "owners, where the model gives them",
+  "notification targets (who is emailed) and connection names; secrets and credentials come from the environment, never from code"
+ ],
+ "notifications": [],
+ "owners": [],
+ "parameters": [],
+ "partition_loop": null,
+ "partitions": {},
+ "preconditions": [],
+ "purpose": [
+  {
+   "inferred": false,
+   "text": "a standalone redwoodscript process definition in application $2"
+  },
+  {
+   "inferred": false,
+   "text": "its own description reads: 'Submit a Sleep job as a child and wait for the end state'"
+  },
+  {
+   "inferred": true,
+   "text": "no submit frame or file event in the export starts it (it may be started by a person, another chain or an event)"
+  }
+ ],
+ "queue_manifest_units": [
+  "U021"
+ ],
+ "queues": [
+  {
+   "declared_in_export": true,
+   "max_concurrency": null,
+   "name": "System",
+   "pool": "system",
+   "process_server": "",
+   "shared_with_units": [
+    "ScripingIntro_CreateChainExample",
+    "ScripingIntro_CreateChainFromCSVExample",
+    "ScripingIntro_CreateDefinitionExample",
+    "ScripingIntro_DuplicateDefinitionExample",
+    "ScripingIntro_MassUpdateDefaultParameters",
+    "ScripingIntro_SubmitJob",
+    "ScripingIntro_SubmitJobAndWaitForChildren",
+    "ScripingIntro_SubmitJobAndWaitWriteStatus",
+    "ScripingIntro_SubmitJobStandalone",
+    "ScripingIntro_SubmitJobStandaloneInTheFuture"
+   ],
+   "used_by_calls": [
+    "ScripingIntro_SubmitJobAndWait"
+   ]
+  }
+ ],
+ "raise_events": [],
+ "redwoodscript": [
+  {
+   "call": "ScripingIntro_SubmitJobAndWait",
+   "looks_up_definitions": [
+    {
+     "builtin": true,
+     "in_export": false,
+     "name": "System_Sleep"
+    }
+   ],
+   "patterns": [
+    {
+     "catalog": "reference/rewrite-patterns/submit-and-wait.md",
+     "evidence": [
+      "waitForJob"
+     ],
+     "pattern": "submit_and_wait",
+     "what": "submits another definition and waits for it (the submitted job is upstream work of this one)"
+    }
+   ]
+  }
+ ],
+ "reports": [],
+ "run_window": "",
+ "schedules": [],
+ "status_handlers": [],
+ "steps": [],
+ "time_zones": [],
+ "tolerated_failures": [],
+ "unit": "ScripingIntro_SubmitJobAndWait",
+ "unit_id": "scripingintro_submitjobandwait",
+ "version": 2,
+ "wait_events": [],
+ "window_rules": {}
+}

@@ -1,0 +1,682 @@
+queues:
+- name: System
+  max_concurrency: null
+  process_server: ''
+process_definitions:
+- name: ScripingIntro_CreateChainExample
+  type: redwoodscript
+  application: $2
+  description: Generate a Chain from a script
+  command: "{\n  jcsOut.println(\"Creating Chain definition ScriptingIntro_CreatedChainDefinition\");\n\
+    \  JobDefinition jd = jcsSession.createJobDefinition();\n  jd.setName(\"ScriptingIntro_CreatedChainDefinition\"\
+    );\n  jd.setDescription(\"Created Chain through a script\");\n  jd.setJobDefinitionType(jcsSession.getJobDefinitionTypeByName(JobDefinitionType.JOB_CHAIN));\n\
+    \n  JobChain jc = jcsSession.createJobChain();\n  jc.setJobDefinition(jd);\n\n  JobChainStep jcs =\
+    \ jc.createJobChainStep();\n  jcs.setName(\"Step 1\");\n  jcs.setSequenceNumber(Long.valueOf(1));\n\
+    \n  JobChainCall jcc = jcs.createJobChainCall();\n  jcc.setJobDefinition(jcsSession.getJobDefinitionByName(\"\
+    System_Sleep\"));\n  jcc.setSequenceNumber(Long.valueOf(1));\n\n  jcsSession.persist();\n}"
+  parameters: []
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingIntro_CreateChainExample.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingIntro_CreateChainFromCSVExample
+  type: redwoodscript
+  application: $2
+  description: Generate a Chain from a CSV
+  command: "{\n  try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(inputFile.getInputStream())))\n\
+    \  {\n    String line = br.readLine();\n    String currentJD = null;\n    String currentStep = null;\n\
+    \    JobChain currentJC = null;\n    JobChainStep currentJCS = null;\n\n    while (line != null)\n\
+    \    {\n      String [] entry = line.split(\",\");\n      if (!entry[0].equals(currentJD))\n     \
+    \ {\n        jcsOut.println(\"Creating Chain definition \" + entry[0]);\n        JobDefinition jd\
+    \ = jcsSession.createJobDefinition();\n        jd.setName(entry[0]);\n        jd.setDescription(\"\
+    Created Chain through a script\");\n        jd.setJobDefinitionType(jcsSession.getJobDefinitionTypeByName(JobDefinitionType.JOB_CHAIN));\n\
+    \      \n        currentJC = jcsSession.createJobChain();\n        currentJC.setJobDefinition(jd);\n\
+    \        currentJD = entry[0];\n        currentStep = null;\n      }\n      if (!entry[1].equals(currentStep))\n\
+    \      {\n        currentJCS = currentJC.createJobChainStep();\n        currentJCS.setName(entry[1]);\n\
+    \        currentJCS.setSequenceNumber(Long.valueOf(entry[2]));\n        currentStep = entry[1];\n\
+    \      }\n      JobChainCall jcc = currentJCS.createJobChainCall();\n      jcc.setJobDefinition(jcsSession.getJobDefinitionByName(entry[3]));\n\
+    \      jcc.setSequenceNumber(Long.valueOf(entry[4]));\n      line = br.readLine();\n    }\n  }\n\n\
+    \  jcsSession.persist();\n}"
+  parameters:
+  - name: inputFile
+    direction: in
+    type: File
+    default: null
+    mandatory: false
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingIntro_CreateChainFromCSVExample.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingIntro_CreateDefinitionExample
+  type: redwoodscript
+  application: $2
+  description: Generate an OS Definition from a script
+  command: "{\n  jcsOut.println(\"Creating OS job definition ScriptingIntro_CreatedOSDefinition\");\n\
+    \  JobDefinition jd = jcsSession.createJobDefinition();\n  jd.setName(\"ScriptingIntro_CreatedOSDefinition\"\
+    );\n  jd.setDescription(\"Created through a script\");\n  jd.setJobDefinitionType(jcsSession.getJobDefinitionTypeByName(JobDefinitionType.CMD));\n\
+    \n  Script jds = jcsSession.createScript();\n  jds.setSource(\"dir\\nset\");\n  jds.setJobDefinition(jd);\n\
+    \  jcsSession.persist();\n}"
+  parameters: []
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingIntro_CreateDefinitionExample.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingIntro_DuplicateDefinitionExample
+  type: redwoodscript
+  application: $2
+  description: Duplicate an SAP Definition from a script
+  command: "{\n  jcsOut.println(\"Creating Job Definition: ScriptingIntro_DuplicatedSAPDefinition\");\n\
+    \  JobDefinition jd = jcsSession.getJobDefinitionByName(\"SAP_AbapRun\").duplicate();\n  jd.setName(\"\
+    ScriptingIntro_DuplicatedSAPDefinition\");\n  jd.setDescription(\"Created through a script\");\n \
+    \ jd.getJobDefinitionParameterByName(\"JOBNAME\").setDefaultExpression(\"ScriptingIntro_DuplicatedSAPDefinition\"\
+    );\n  jd.getJobDefinitionParameterByName(\"ABAP_PROGRAM_NAME\").setDefaultExpression(\"RSUSR000\"\
+    );\n  jcsSession.persist();\n}"
+  parameters: []
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingIntro_DuplicateDefinitionExample.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingIntro_MassUpdateDefaultParameters
+  type: redwoodscript
+  application: $2
+  description: Mass update parameter values
+  command: "{\n  // Select all definitions with a particular parameter and value.\n  String sql = \"select\
+    \ jdp.* from JobDefinition jd, JobDefinitionParameter jdp\"\n             + \" where jdp.JobDefinition\
+    \ = jd.UniqueId and jd.BranchedLLPVersion = -1\"\n             + \" and jdp.Name = ? and jdp.DefaultExpression\
+    \ = ?\";\n  \n  for (JobDefinitionParameter jdp: jcsSession.executeObjectQuery(JobDefinitionParameter.TYPE\n\
+    \                                                                , sql, new Object [] {parameterName,\
+    \ replacingValue}))\n  {\n    jcsOut.println(\"Updating parameter \" + jdp.getName() + \" on definition\
+    \ \" + jdp.getJobDefinition().getName() + \" from \" + jdp.getDefaultExpression() + \" to \" + replacementValue);\n\
+    \    // update the parameter default expression\n    jdp.setDefaultExpression(replacementValue);\n\
+    \  }\n  if (!\"Y\".equals(testRun))\n  {\n    // don\u2019t forget to persist!\n    jcsSession.persist();\n\
+    \  }\n}"
+  parameters:
+  - name: parameterName
+    direction: in
+    type: String
+    default: null
+    mandatory: false
+  - name: replacingValue
+    direction: in
+    type: String
+    default: null
+    mandatory: false
+  - name: replacementValue
+    direction: in
+    type: String
+    default: null
+    mandatory: false
+  - name: testRun
+    direction: in
+    type: String
+    default: Y
+    mandatory: false
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingIntro_MassUpdateDefaultParameters.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingIntro_SubmitJob
+  type: redwoodscript
+  application: $2
+  description: Submit a Sleep job as a child
+  command: "{\n  JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n\
+    \  Job aJob = jobDefinition.prepare();\n  JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\"\
+    );\n  jp.setInValueNumber(new BigDecimal(60000));\n  jcsSession.persist();\n}"
+  parameters: []
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingIntro_SubmitJob.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingIntro_SubmitJobAndWait
+  type: redwoodscript
+  application: $2
+  description: Submit a Sleep job as a child and wait for the end state
+  command: "{\n  JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n\
+    \  Job aJob = jobDefinition.prepare();\n  JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\"\
+    );\n  jp.setInValueNumber(new BigDecimal(60000));\n  jcsSession.persist();\n  jcsSession.waitForJob(aJob);\n\
+    }"
+  parameters: []
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingIntro_SubmitJobAndWait.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingIntro_SubmitJobAndWaitForChildren
+  type: redwoodscript
+  application: $2
+  description: Submit a Sleep job as a child and wait for the end state
+  command: "{\n  JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n\
+    \  Job aJob = jobDefinition.prepare();\n  JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\"\
+    );\n  jp.setInValueNumber(new BigDecimal(-1));\n  jcsSession.persist();\n  jcsJobContext.setCompletionStrategy(CompletionStrategyType.ExternalWaitForChildJobs);\n\
+    \  jcsSession.persist();\n}"
+  parameters: []
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingIntro_SubmitJobAndWaitForChildren.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingIntro_SubmitJobAndWaitWriteStatus
+  type: redwoodscript
+  application: $2
+  description: Submit a Sleep job as a child and wait for the end state
+  command: "{\n  JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n\
+    \  \n  Job job1 = jobDefinition.prepare();\n  JobParameter jp1 = job1.getJobParameterByName(\"MilliSeconds\"\
+    );\n  jp1.setInValueNumber(new BigDecimal(10000));\n  \n  Job job2 = jobDefinition.prepare();\n  JobParameter\
+    \ jp2 = job2.getJobParameterByName(\"MilliSeconds\");\n  jp1.setInValueNumber(new BigDecimal(30000));\n\
+    \  \n  jcsSession.persist();\n  \n  jcsSession.waitForAllChildren(jcsJob);\n  jcsSession.refreshObjects(new\
+    \ SchedulerEntity [] {job1, job2}); // the jobs in the\n                                         \
+    \                         // session have\n                                                      \
+    \            // changed!!\n  jcsOut.println(\"Status job1: \" + job1.getStatus().toString());\n  jcsOut.println(\"\
+    Status job2: \" + job2.getStatus().toString());\n}"
+  parameters: []
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingIntro_SubmitJobAndWaitWriteStatus.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingIntro_SubmitJobStandalone
+  type: redwoodscript
+  application: $2
+  description: Submit a Sleep job as a Standalone job
+  command: "{\n  JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n\
+    \  Job aJob = jobDefinition.prepare();\n  JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\"\
+    );\n  jp.setInValueNumber(new BigDecimal(60000));\n  // set standalone\n  aJob.setParentJob(null);\n\
+    \  aJob.setDescription(\"Submitted as a Standalone Job\");\n  // submit in the System_Maintenance\
+    \ queue\n  aJob.setQueue(jcsSession.getQueueByName(\"System_Maintenance\"));\n  jcsSession.persist();\n\
+    }"
+  parameters: []
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingIntro_SubmitJobStandalone.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingIntro_SubmitJobStandaloneInTheFuture
+  type: redwoodscript
+  application: $2
+  description: Submit a Sleep job as a Standalone job in the future
+  command: "{\n  JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n\
+    \  Job aJob = jobDefinition.prepare();\n  JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\"\
+    );\n  jp.setInValueNumber(new BigDecimal(60000));\n  // set standalone\n  aJob.setParentJob(null);\n\
+    \  aJob.setDescription(\"Submitted as a Standalone Job from \" + jcsJob.getJobId());\n  // submit\
+    \ in the System_Maintenance queue\n  aJob.setQueue(jcsSession.getQueueByName(\"System_Maintenance\"\
+    ));\n  aJob.setRequestedStartTime(DateTimeZone.expressionNow(\"add 1 hour\"));\n  jcsSession.persist();\n\
+    }"
+  parameters: []
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingIntro_SubmitJobStandaloneInTheFuture.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: System_Internal_Chain22949555
+  type: redwoodscript
+  application: $2
+  description: ScriptingIntro_LoopOverSAPJobsTable 1
+  command: "import com.redwood.scheduler.api.rtx.*;\n{\n  try (RTXReader reader = tableParameter.getRTXReader())\n\
+    \  {\n    jcsJobContext.loopOverNextJobChainStep(jcsSession, reader, (row -> jobname.equals(row.getString(\"\
+    jobname\")))\n                                      , \"'Execute SAP Job ' + columns.jobname + '_'\
+    \ + columns.$key + ' abap ' + columns.abap + '/' + columns.variant\");\n  }\n  jcsSession.persist();\n\
+    }"
+  parameters:
+  - name: jobname
+    direction: in
+    type: String
+    default: null
+    mandatory: false
+  - name: tableParameter
+    direction: in
+    type: Table
+    default: Table:REDWOOD.ScriptingIntro_LoopOverSAPJobs
+    mandatory: false
+  queue: ''
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScriptingIntro_LoopOverSAPJobsTable.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: System_Internal_Chain22950217
+  type: redwoodscript
+  application: $2
+  description: ScriptingIntro_LoopOverSAPJobsTable 2
+  command: "import com.redwood.scheduler.api.rtx.*;\n{\n  try (RTXReader reader = tableParameter.getRTXReader())\n\
+    \  {\n    jcsJobContext.loopOverNextJobChainStep(jcsSession, reader, (row -> jobname.equals(row.getString(\"\
+    jobname\")))\n                                      , \"'Execute SAP Job ' + columns.jobname + '_'\
+    \ + columns.$key + ' abap ' + columns.abap + '/' + columns.variant\");\n  }\n  jcsSession.persist();\n\
+    }"
+  parameters:
+  - name: jobname
+    direction: in
+    type: String
+    default: null
+    mandatory: false
+  - name: tableParameter
+    direction: in
+    type: Table
+    default: Table:REDWOOD.ScriptingIntro_LoopOverSAPJobs
+    mandatory: false
+  queue: ''
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScriptingIntro_LoopOverSAPJobsTable.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: System_Internal_Chain22931048
+  type: redwoodscript
+  application: $2
+  description: ScriptingIntro_LoopOverTableParameter 2
+  command: "{\n  jcsOut.println(\"Output from parameter: \" + p1);\n}"
+  parameters:
+  - name: p1
+    direction: in
+    type: String
+    default: null
+    mandatory: false
+  queue: ''
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScriptingIntro_LoopOverTableParameter.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+chains:
+- name: ScriptingIntro_LoopOverSAPJobsTable
+  application: $2
+  description: Loop over a table with SAP jobs
+  steps:
+  - name: Step 1
+    calls:
+    - name: loop driver 1
+      process: System_Internal_Chain22949555
+      params:
+        jobname: demo1
+      param_refs: {}
+      wait_events: []
+      precondition: null
+    precondition: null
+    status_handlers: []
+  - name: Step 2
+    calls:
+    - name: loop over demo 2
+      process: SAP_AbapRun
+      params:
+        ABAP_PROGRAM_NAME: =Loop.getString('abap')
+        ABAP_VARIANT_NAME: =Loop.getString('variant')
+        JOBNAME: =Loop.getString('jobname') + '_' + jobId
+      param_refs:
+        SAP_SYSTEMS: SAP_SYSTEMS
+        CLIENT: CLIENT
+      wait_events: []
+      precondition: null
+    precondition: null
+    status_handlers: []
+  - name: Step 3
+    calls:
+    - name: loop driver 2
+      process: System_Internal_Chain22950217
+      params:
+        jobname: demo2
+      param_refs: {}
+      wait_events: []
+      precondition: null
+    precondition: null
+    status_handlers: []
+  - name: Step 4
+    calls:
+    - name: loop over demo 2
+      process: SAP_AbapRun
+      params:
+        ABAP_PROGRAM_NAME: =Loop.getString('abap')
+        ABAP_VARIANT_NAME: =Loop.getString('variant')
+        JOBNAME: =Loop.getString('jobname') + '_' + jobId
+      param_refs:
+        SAP_SYSTEMS: SAP_SYSTEMS
+        CLIENT: CLIENT
+      wait_events: []
+      precondition: null
+    precondition: null
+    status_handlers: []
+  precondition: null
+  parameters:
+  - name: SAP_SYSTEMS
+    direction: in
+    type: String
+    default: null
+    mandatory: false
+  - name: CLIENT
+    direction: in
+    type: String
+    default: null
+    mandatory: false
+  inline: false
+  notes:
+  - 'step ''Step 1'' loops over the rows of table ScriptingIntro_LoopOverSAPJobs (5 rows) and runs step
+    ''Step 2'' once per row: not converted (the loop runs only the rows a filter in the script selects
+    (`row -> ...`), which the converter does not evaluate); a static partition per row, or a fan-out,
+    is the Dagster form; rows: [{''key'': ''1'', ''jobname'': ''demo1'', ''abap'': ''RSUSR000'', ''variant'':
+    ''''}, {''key'': ''2'', ''jobname'': ''demo1'', ''abap'': ''RSUSR000'', ''variant'': ''''}, {''key'':
+    ''3'', ''jobname'': ''demo2'', ''abap'': ''RSUSR000'', ''variant'': ''''}, {''key'': ''4'', ''jobname'':
+    ''demo2'', ''abap'': ''RSUSR000'', ''variant'': ''''}, {''key'': ''5'', ''jobname'': ''demo2'', ''abap'':
+    ''RSUSR000'', ''variant'': ''''}]'
+  - 'step ''Step 3'' loops over the rows of table ScriptingIntro_LoopOverSAPJobs (5 rows) and runs step
+    ''Step 4'' once per row: not converted (the loop runs only the rows a filter in the script selects
+    (`row -> ...`), which the converter does not evaluate); a static partition per row, or a fan-out,
+    is the Dagster form; rows: [{''key'': ''1'', ''jobname'': ''demo1'', ''abap'': ''RSUSR000'', ''variant'':
+    ''''}, {''key'': ''2'', ''jobname'': ''demo1'', ''abap'': ''RSUSR000'', ''variant'': ''''}, {''key'':
+    ''3'', ''jobname'': ''demo2'', ''abap'': ''RSUSR000'', ''variant'': ''''}, {''key'': ''4'', ''jobname'':
+    ''demo2'', ''abap'': ''RSUSR000'', ''variant'': ''''}, {''key'': ''5'', ''jobname'': ''demo2'', ''abap'':
+    ''RSUSR000'', ''variant'': ''''}]'
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  partitions: {}
+- name: ScriptingIntro_LoopOverTableParameter
+  application: $2
+  description: Loop over Table parameter example chain
+  steps:
+  - name: Step 2
+    calls:
+    - name: loop process
+      process: System_Internal_Chain22931048
+      params: {}
+      param_refs: {}
+      wait_events: []
+      precondition: null
+    precondition: null
+    status_handlers: []
+  precondition: null
+  parameters: []
+  inline: false
+  notes:
+  - 'step ''Step 1'' loops over the rows of table ScriptingIntro_LoopOverTable (3 rows) and runs step
+    ''Step 2'' once per row: converted to static partitions, one per row (the values of column ''value'');
+    parameter p1 of step ''Step 2'' is the partition key; the driver step is gone. A run materializes
+    one row: backfill every partition to run all rows, as the RunMyJobs loop did (the other steps run
+    once per row too)'
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  partitions:
+    type: static
+    values:
+    - entry 1
+    - entry 2
+    - entry 3
+    param: p1
+    loop:
+      table: ScriptingIntro_LoopOverTable
+      column: value
+      step: Step 2
+      driver: Step 1
+schedules: []
+tables:
+  ScriptingIntro_LoopOverSAPJobs:
+  - key: '1'
+    jobname: demo1
+    abap: RSUSR000
+    variant: ''
+  - key: '2'
+    jobname: demo1
+    abap: RSUSR000
+    variant: ''
+  - key: '3'
+    jobname: demo2
+    abap: RSUSR000
+    variant: ''
+  - key: '4'
+    jobname: demo2
+    abap: RSUSR000
+    variant: ''
+  - key: '5'
+    jobname: demo2
+    abap: RSUSR000
+    variant: ''
+  ScriptingIntro_LoopOverTable:
+  - key: '1'
+    value: entry 1
+  - key: '2'
+    value: entry 2
+  - key: '3'
+    value: entry 3
+unparsed_objects:
+  Application:
+  - Webinars
+  - Scripting Introduction
+  Partition:
+  - REDWOOD

@@ -385,14 +385,16 @@ def analyze_cmd(model_file: str, out_dir: str, units: tuple[str, ...], manifest_
         missing = [u for u in units if u not in specs]
         if missing:
             raise click.ClickException(f"unknown unit(s) {missing}; units are: {', '.join(sorted(specs))}")
-        specs = {u: s for u, s in specs.items() if u in units}
+        all_specs, specs = specs, {u: s for u, s in specs.items() if u in units}
+    else:
+        all_specs = specs
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     for name, s in specs.items():
         (out / f"{s['unit_id']}.spec.json").write_text(json.dumps(s, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         (out / f"{s['unit_id']}.spec.md").write_text(render_spec_md(s), encoding="utf-8")
     (out / "estate.json").write_text(json.dumps(estate, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    (out / "ESTATE.md").write_text(render_estate_md(estate, specs), encoding="utf-8")
+    (out / "ESTATE.md").write_text(render_estate_md(estate, all_specs), encoding="utf-8")      # the estate view covers every unit, also with --unit
     click.echo(f"wrote {len(specs)} spec(s), ESTATE.md and estate.json to {out}/")
     for name, s in sorted(specs.items()):
         click.echo(f"  {s['unit_id']}: {s['kind']}, {len(s['calls'])} call(s), converter {s['converter']['disposition']}")

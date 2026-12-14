@@ -1,0 +1,293 @@
+{
+ "acceptable_differences": [
+  "asset boundaries and names: one asset per data product or job outcome is fine; steps that only prepare an output may fold into the asset that uses it",
+  "a chain may become asset dependencies, a task-chain component, or one asset; it must keep the order above",
+  "queues become Dagster pools (the limit is configured on the instance, not in code); schedules become Dagster schedules with an explicit time zone",
+  "status handlers, preconditions and notifications may become hooks, sensors, asset checks, automation conditions or alerts instead of steps",
+  "RunMyJobs-only constructs with no Dagster counterpart (run_as user, process server, priority) may be dropped if the header docstring says so",
+  "'last day of month' and first/last business day are a candidate-day cron plus cron_schedule's calendar_condition; minute-level time windows have no exact cron form: a schedule function or an in-asset window check is acceptable, a silent change is not"
+ ],
+ "accounting": [
+  {
+   "id": "ScriptingIntro_LoopOverTableParameter/loop process",
+   "kind": "call",
+   "what": "System_Internal_Chain22931048 (redwoodscript)"
+  },
+  {
+   "id": "ScriptingIntro_LoopOverTableParameter#partitions",
+   "kind": "partitions",
+   "what": "partitioned by the rows of table ScriptingIntro_LoopOverTable (column value): ['entry 1', 'entry 2', 'entry 3']"
+  },
+  {
+   "id": "ScriptingIntro_LoopOverTableParameter#note1",
+   "kind": "extractor_note",
+   "what": "the extractor saw but did not convert: step 'Step 1' loops over the rows of table ScriptingIntro_LoopOverTable (3 rows) and runs step 'Step 2' once per row: converted to static partitions, one per row (the values of column 'value'); parameter p1 of step 'Step 2' is the partition key; the driver step is gone. A run materializes one row: backfill every partition to run all rows, as the RunMyJobs loop did (the other steps run once per row too)"
+  }
+ ],
+ "application": "$2",
+ "calls": [
+  {
+   "application": "$2",
+   "call": "loop process",
+   "command": "{\n  jcsOut.println(\"Output from parameter: \" + p1);\n}",
+   "command_normalized": "{ jcsOut.println(\"Output from parameter: \" + p1); }",
+   "command_redacted": 0,
+   "connection": "",
+   "converter": [
+    {
+     "artifact": "scriptingintro_loopovertableparameter__loop_process",
+     "caveat": "stub",
+     "manifest_id": "U006",
+     "notes": [
+      "partitioned by the rows of RunMyJobs table 'ScriptingIntro_LoopOverTable' (a loop over its column 'value'): parameter 'p1' is the run's partition key ({partition_key})",
+      "RedwoodScript is not auto-translated; port the source (kept in the asset body) by hand or with the planned LLM pass"
+     ],
+     "status": "needs review"
+    }
+   ],
+   "definition_wait_events": [],
+   "description": "ScriptingIntro_LoopOverTableParameter 2",
+   "expression_parameters": [],
+   "extraction_notes": [],
+   "fail_on_output_pattern": "",
+   "id": "ScriptingIntro_LoopOverTableParameter/loop process",
+   "max_starts": 1,
+   "on_window_closed": "",
+   "outputs": [],
+   "owners": [],
+   "parameters": {
+    "p1": ""
+   },
+   "parameters_taken_from_caller": [],
+   "pool_name_used_by_converter": "",
+   "precondition": null,
+   "process_definition": "System_Internal_Chain22931048",
+   "queue": "",
+   "raise_events": [],
+   "redwoodscript": {
+    "looks_up_definitions": [],
+    "patterns": [
+     {
+      "catalog": "reference/rewrite-patterns/README.md",
+      "evidence": [
+       "jcsOut"
+      ],
+      "pattern": "plain",
+      "what": "no RunMyJobs API beyond output and parameters: plain logic, ported as Python"
+     }
+    ]
+   },
+   "report_query": "",
+   "run_as": "",
+   "run_window": "",
+   "run_window_exclude_dates": [],
+   "run_window_holiday_calendar": "",
+   "run_window_holidays": [],
+   "run_window_only_on": [],
+   "step": "Step 2",
+   "step_precondition": null,
+   "step_status_handlers": [],
+   "success_exit_codes": [],
+   "time_zone": "",
+   "timeout_seconds": null,
+   "tolerated_failure": false,
+   "type": "redwoodscript",
+   "upstream": [],
+   "wait_events": []
+  }
+ ],
+ "connections": [],
+ "converter": {
+  "assets": [
+   "scriptingintro_loopovertableparameter__loop_process"
+  ],
+  "collapsed_to_one_asset": false,
+  "degraded": [
+   "ScriptingIntro_LoopOverTableParameter"
+  ],
+  "disposition": "stubbed",
+  "manifest_units": [
+   "U006",
+   "U007"
+  ],
+  "reasons": [
+   "RedwoodScript is not auto-translated; port the source (kept in the asset body) by hand or with the planned LLM pass",
+   "kept as one asset per call: step 'Step 2' is a stub step (it stays its own asset so it keeps its own lineage)",
+   "partitioned by the rows of RunMyJobs table 'ScriptingIntro_LoopOverTable' (a loop over its column 'value'): parameter 'p1' is the run's partition key ({partition_key})",
+   "step 'Step 1' loops over the rows of table ScriptingIntro_LoopOverTable (3 rows) and runs step 'Step 2' once per row: converted to static partitions, one per row (the values of column 'value'); parameter p1 of step 'Step 2' is the partition key; the driver step is gone. A run materializes one row: backfill every partition to run all rows, as the RunMyJobs loop did (the other steps run once per row too)"
+  ],
+  "rows": [
+   {
+    "artifact": "scriptingintro_loopovertableparameter__loop_process",
+    "caveat": "stub",
+    "expected": {
+     "asset": "scriptingintro_loopovertableparameter__loop_process",
+     "deps": []
+    },
+    "kind": "process_definition",
+    "manifest_id": "U006",
+    "notes": [
+     "partitioned by the rows of RunMyJobs table 'ScriptingIntro_LoopOverTable' (a loop over its column 'value'): parameter 'p1' is the run's partition key ({partition_key})",
+     "RedwoodScript is not auto-translated; port the source (kept in the asset body) by hand or with the planned LLM pass"
+    ],
+    "source": "ScriptingIntro_LoopOverTableParameter/loop process (System_Internal_Chain22931048)",
+    "status": "needs review"
+   },
+   {
+    "artifact": "job scriptingintro_loopovertableparameter",
+    "caveat": "degraded",
+    "expected": {
+     "assets": [
+      "scriptingintro_loopovertableparameter__loop_process"
+     ]
+    },
+    "kind": "chain",
+    "manifest_id": "U007",
+    "notes": [
+     "step 'Step 1' loops over the rows of table ScriptingIntro_LoopOverTable (3 rows) and runs step 'Step 2' once per row: converted to static partitions, one per row (the values of column 'value'); parameter p1 of step 'Step 2' is the partition key; the driver step is gone. A run materializes one row: backfill every partition to run all rows, as the RunMyJobs loop did (the other steps run once per row too)",
+     "kept as one asset per call: step 'Step 2' is a stub step (it stays its own asset so it keeps its own lineage)"
+    ],
+    "source": "ScriptingIntro_LoopOverTableParameter",
+    "status": "needs review"
+   }
+  ],
+  "status": "needs review",
+  "stubbed": [
+   "ScriptingIntro_LoopOverTableParameter/loop process (System_Internal_Chain22931048)"
+  ]
+ },
+ "description": "Loop over Table parameter example chain",
+ "edges": [],
+ "expected": {
+  "commands": [
+   {
+    "call": "ScriptingIntro_LoopOverTableParameter/loop process",
+    "normalized": "{ jcsOut.println(\"Output from parameter: \" + p1); }",
+    "rendered": "{ jcsOut.println(\"Output from parameter: \" + p1); }",
+    "type": "redwoodscript"
+   }
+  ],
+  "external_systems": [],
+  "file_events": [],
+  "notification_targets": [],
+  "order_pairs": [],
+  "owners": [],
+  "partitions": {
+   "start": "",
+   "type": "static",
+   "values": [
+    "entry 1",
+    "entry 2",
+    "entry 3"
+   ]
+  },
+  "pools": [],
+  "retries": {
+   "ScriptingIntro_LoopOverTableParameter/loop process": 0
+  },
+  "schedules": [],
+  "structural_checks": [],
+  "untranslatable_schedule_elements": []
+ },
+ "expression_parameters": [],
+ "extractor_notes": [
+  "step 'Step 1' loops over the rows of table ScriptingIntro_LoopOverTable (3 rows) and runs step 'Step 2' once per row: converted to static partitions, one per row (the values of column 'value'); parameter p1 of step 'Step 2' is the partition key; the driver step is gone. A run materializes one row: backfill every partition to run all rows, as the RunMyJobs loop did (the other steps run once per row too)"
+ ],
+ "file_events": [],
+ "flatten_notes": [],
+ "kind": "chain",
+ "manifest_units": [
+  "U006",
+  "U007"
+ ],
+ "must_preserve": [
+  "the order of steps and which calls may run in parallel (calls in one step run together; every call waits for all calls of the step before)",
+  "every command, SQL statement and script exactly as given (the spec lists them verbatim), and the parameters passed to them",
+  "the schedule: cron meaning, time zone, and any end date (a submit frame with several elements is a union of cycles)",
+  "the concurrency each queue enforces (queue limits are shared across units, see ESTATE.md)",
+  "retries from restart handlers and from Maximum Starts, timeouts, and which exit codes count as success",
+  "what stops the run (a failing step stops the chain) and what continues (a status handler that marks a step completed on error: the failure is still visible, e.g. a WARN asset check, never silently swallowed)",
+  "partitions (the run date, or the rows of a Table a loop ran over): one partition per key, each key passed to the step as its parameter",
+  "run windows, including excluded dates, only-on dates and holidays: outside the window the step is skipped, not failed, and whether the steps after it still run",
+  "events: what this unit waits for and what it raises for others (another unit may start on it)",
+  "owners, where the model gives them",
+  "notification targets (who is emailed) and connection names; secrets and credentials come from the environment, never from code"
+ ],
+ "notifications": [],
+ "owners": [],
+ "parameters": [],
+ "partition_loop": {
+  "column": "value",
+  "driver": "Step 1",
+  "step": "Step 2",
+  "table": "ScriptingIntro_LoopOverTable"
+ },
+ "partitions": {
+  "param": "p1",
+  "type": "static",
+  "values": [
+   "entry 1",
+   "entry 2",
+   "entry 3"
+  ]
+ },
+ "preconditions": [],
+ "purpose": [
+  {
+   "inferred": false,
+   "text": "a chain of 1 step(s) with 1 call(s) of type(s): redwoodscript"
+  },
+  {
+   "inferred": false,
+   "text": "its own description reads: 'Loop over Table parameter example chain'"
+  },
+  {
+   "inferred": false,
+   "text": "its final call(s) are ScriptingIntro_LoopOverTableParameter/loop process (calls nothing else waits for)"
+  },
+  {
+   "inferred": true,
+   "text": "no submit frame or file event in the export starts it (it may be started by a person, another chain or an event)"
+  }
+ ],
+ "queue_manifest_units": [],
+ "queues": [],
+ "raise_events": [],
+ "redwoodscript": [
+  {
+   "call": "ScriptingIntro_LoopOverTableParameter/loop process",
+   "looks_up_definitions": [],
+   "patterns": [
+    {
+     "catalog": "reference/rewrite-patterns/README.md",
+     "evidence": [
+      "jcsOut"
+     ],
+     "pattern": "plain",
+     "what": "no RunMyJobs API beyond output and parameters: plain logic, ported as Python"
+    }
+   ]
+  }
+ ],
+ "reports": [],
+ "run_window": "",
+ "schedules": [],
+ "status_handlers": [],
+ "steps": [
+  {
+   "calls": [
+    "ScriptingIntro_LoopOverTableParameter/loop process"
+   ],
+   "name": "Step 2",
+   "precondition": null,
+   "status_handlers": []
+  }
+ ],
+ "time_zones": [],
+ "tolerated_failures": [],
+ "unit": "ScriptingIntro_LoopOverTableParameter",
+ "unit_id": "scriptingintro_loopovertableparameter",
+ "version": 2,
+ "wait_events": [],
+ "window_rules": {}
+}

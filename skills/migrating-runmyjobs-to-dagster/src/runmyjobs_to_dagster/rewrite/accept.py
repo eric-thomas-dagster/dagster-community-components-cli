@@ -115,6 +115,42 @@ def g_load(ctx: Ctx) -> dict:
     return gate("definitions_load", True, f"{how}; {len(snap['assets'])} asset(s), {len(snap['schedules'])} schedule(s), {len(snap['jobs'])} job(s) in the project")
 
 
+def _cron_kind(cron: str | None) -> str:
+    """The time partition type a TimeWindowPartitionsDefinition's cron stands for (daily / hourly / weekly / monthly), or the cron itself."""
+    f = (cron or "").split()
+    if len(f) != 5:
+        return cron or ""
+    mi, hr, dom, mon, dow = f
+    if hr == "*" and dom == mon == dow == "*":
+        return "hourly"
+    if dom == mon == dow == "*":
+        return "daily"
+    if dom == mon == "*" and dow != "*":
+        return "weekly"
+    if dom != "*" and mon == dow == "*":
+        return "monthly"
+    return cron or ""
+
+
+def _partition_problems(want: dict | None, keys: list[str], assets: dict) -> list[str]:
+    """Every asset holding a call carries the spec's partitions: the same time type, or the same static keys (the rows a Table loop ran over)."""
+    if not want:
+        return []
+    out = []
+    for k in keys:
+        got = assets[k].get("partitions")
+        if not got:
+            out.append(f"asset {k} is not partitioned; the spec's unit is partitioned ({want['type']})")
+        elif want["type"] == "static":
+            if got.get("cron") or sorted(got.get("keys") or []) != sorted(want["values"]):
+                out.append(f"asset {k} partitions {got.get('keys') or got.get('cron')} != the spec's static keys {want['values']}")
+        elif _cron_kind(got.get("cron")) != want["type"]:
+            out.append(f"asset {k} partitions {got.get('class')} ({got.get('cron')}) != the spec's {want['type']} partitions")
+        elif want.get("start") and got.get("start") and got["start"][:10] != want["start"][:10]:
+            out.append(f"asset {k} partitions start {got['start']} != the spec's {want['start']}")
+    return out
+
+
 def g_matches(ctx: Ctx) -> dict:
     if ctx.snapshot is None:
         return gate("matches_spec", False, "the definitions did not load, so nothing can be compared")
@@ -189,8 +225,15 @@ def g_matches(ctx: Ctx) -> dict:
     for k, r in sorted(held.items()):
         if r and assets[k]["retries"] != r:
             problems.append(f"asset {k} retries {assets[k]['retries']} != spec {r} (a restart handler's maximum, or Maximum Starts - 1)")
+    # partitions and owners (spec version 2)
+    exp = spec["expected"]
+    problems += _partition_problems(exp.get("partitions"), sorted(ctx_assets), assets)
+    for k in sorted(ctx_assets):
+        missing = sorted(set(exp.get("owners") or []) - set(assets[k].get("owners") or []))
+        if missing:
+            problems.append(f"asset {k} lacks owner(s) {missing} from the spec")
     return gate("matches_spec", not problems, "; ".join(problems[:8]) if problems else
-                f"{len(call_to_assets)} call(s) mapped to {len(ctx_assets)} asset(s)" + (f" ({len(sensor_calls)} to a sensor)" if sensor_calls else "") + f"; {len(spec['expected']['order_pairs']) - skipped_pairs} order pair(s) kept" + (f", {skipped_pairs} not compared (involve a sensor)" if skipped_pairs else "") + f"; schedules {got or 'none'} and pools {pools or 'none'} equal the spec")
+                f"{len(call_to_assets)} call(s) mapped to {len(ctx_assets)} asset(s)" + (f" ({len(sensor_calls)} to a sensor)" if sensor_calls else "") + f"; {len(spec['expected']['order_pairs']) - skipped_pairs} order pair(s) kept" + (f", {skipped_pairs} not compared (involve a sensor)" if skipped_pairs else "") + f"; schedules {got or 'none'} and pools {pools or 'none'} equal the spec" + (f"; partitions {exp['partitions']['type']} kept" if exp.get('partitions') else "") + (f"; owners {exp['owners']} set" if exp.get('owners') else ""))
 
 
 def g_commands(ctx: Ctx) -> dict:
@@ -367,7 +410,9 @@ def test_materialize_each_asset_without_external_systems(defs, key, tmp_path, mo
     assets = [a for a in defs.assets or [] if isinstance(a, dg.AssetsDefinition)]
     checks = list(defs.asset_checks or [])
     sel = dg.AssetSelection.assets(_key(key)) | dg.AssetSelection.checks_for_assets(_key(key))
-    res = dg.materialize(assets + checks, selection=sel, resources=defs.resources or {{}}, raise_on_error=False)
+    pdef = next((a.partitions_def for a in assets if _key(key) in a.keys and a.partitions_def is not None), None)
+    pk = pdef.get_first_partition_key() if pdef is not None else None          # a partitioned unit runs one partition: its first key
+    res = dg.materialize(assets + checks, selection=sel, resources=defs.resources or {{}}, raise_on_error=False, partition_key=pk)
     errs = [str(e.event_specific_data.error)[-300:] for e in res.get_step_failure_events()]
     assert res.success, errs
     evals = [e.event_specific_data for e in res.all_events if e.event_type_value == "ASSET_CHECK_EVALUATION"]

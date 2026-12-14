@@ -344,6 +344,8 @@ def load_car(path: str | Path) -> tuple[Model, list[str]]:
 
 
 _LOOP_REF = re.compile(r"^=Loop\.getString\('([^']+)'\)$")
+_LOOP_ANY = re.compile(r"Loop\.getString\('([^']+)'\)")
+_LOOP_FILTER = re.compile(r"loopOverNextJobChainStep\s*\([^;]*->")          # a row filter (a lambda) among the call's arguments
 
 
 def _loops(model: Model, scheduled: set[str]) -> None:
@@ -363,9 +365,14 @@ def _loops(model: Model, scheduled: set[str]) -> None:
             nxt = chain.steps[i + 1] if i + 1 < len(chain.steps) else None
             refs = [(c, k, m.group(1)) for c in (nxt.calls if nxt else []) for k, v in c.params.items() if (m := _LOOP_REF.match(str(v)))]
             cols = {col for _, _, col in refs}
+            built = sorted({col for c in (nxt.calls if nxt else []) for v in c.params.values() if not _LOOP_REF.match(str(v)) for col in _LOOP_ANY.findall(str(v))})
+            cols |= set(built)
             said = (f"step {st.name!r} loops over the rows of table {table or '(a Table parameter)'}"
                     + (f" ({len(rows)} rows)" if rows else "") + (f" and runs step {nxt.name!r} once per row" if nxt else ""))
-            why = ("the table is not in the export" if not rows else "the next step reads no row column" if not cols
+            why = ("the table is not in the export" if not rows
+                   else "the loop runs only the rows a filter in the script selects (`row -> ...`), which the converter does not evaluate" if _LOOP_FILTER.search(drv.command)
+                   else f"the next step builds a value from column(s) {', '.join(built)} with an expression" if built
+                   else "the next step reads no row column" if not cols
                    else f"the next step reads several columns ({', '.join(sorted(cols))}), which one partition key cannot carry" if len(cols) > 1
                    else "the chain has a schedule, and a scheduled run cannot pick a row" if chain.name in scheduled else "")
             vals = [r.get(next(iter(cols)), "") for r in rows] if rows and len(cols) == 1 else []

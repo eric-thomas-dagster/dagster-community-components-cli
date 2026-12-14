@@ -1,0 +1,325 @@
+{
+ "acceptable_differences": [
+  "asset boundaries and names: one asset per data product or job outcome is fine; steps that only prepare an output may fold into the asset that uses it",
+  "a chain may become asset dependencies, a task-chain component, or one asset; it must keep the order above",
+  "queues become Dagster pools (the limit is configured on the instance, not in code); schedules become Dagster schedules with an explicit time zone",
+  "status handlers, preconditions and notifications may become hooks, sensors, asset checks, automation conditions or alerts instead of steps",
+  "RunMyJobs-only constructs with no Dagster counterpart (run_as user, process server, priority) may be dropped if the header docstring says so",
+  "'last day of month' and first/last business day are a candidate-day cron plus cron_schedule's calendar_condition; minute-level time windows have no exact cron form: a schedule function or an in-asset window check is acceptable, a silent change is not"
+ ],
+ "accounting": [
+  {
+   "id": "ScripingPartTwo_TemporaryCountedLock",
+   "kind": "call",
+   "what": "ScripingPartTwo_TemporaryCountedLock (redwoodscript)"
+  },
+  {
+   "id": "System",
+   "kind": "queue",
+   "what": "queue (pool system)"
+  }
+ ],
+ "application": "$2",
+ "calls": [
+  {
+   "application": "$2",
+   "call": "ScripingPartTwo_TemporaryCountedLock",
+   "command": "{\n  jcsJobContext.killJobWithParent(jcsJob);\n  jcsSession.persist();\n  JobLock jl = jcsSession.createJobLock();\n  jl.setName(\"Temp_Lock_For_\" + jcsJob.getJobId());\n  jl.setLockType(LockType.Counted);\n  jl.setMaxCount(Long.valueOf(MaxParallel.longValue()));\n  jcsJob.registerAsTemporaryObject(jl);\n  jcsSession.persist();\n  jcsJob.refreshObject();\n  for (int i = 0; i < Iterations.intValue(); i++)\n  {\n    jcsOutLog.info(\"Submitting a sleep, iteration \" + i);\n    JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n    Job aJob = jobDefinition.prepare();\n    aJob.setDescription(\"Running Sleep iteration \" + i);\n    JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\");\n    jp.setInValueNumber(new BigDecimal(SleepTime.intValue() * 1000));\n    JobJobLock jjl = aJob.createJobJobLock(jl);\n    jjl.setRequiredCount(Long.valueOf(1));\n  }\n  jcsSession.persist();\n  jcsJobContext.waitForAllChildJobsExternalCompletionStrategy();\n}",
+   "command_normalized": "{ jcsJobContext.killJobWithParent(jcsJob); jcsSession.persist(); JobLock jl = jcsSession.createJobLock(); jl.setName(\"Temp_Lock_For_\" + jcsJob.getJobId()); jl.setLockType(LockType.Counted); jl.setMaxCount(Long.valueOf(MaxParallel.longValue())); jcsJob.registerAsTemporaryObject(jl); jcsSession.persist(); jcsJob.refreshObject(); for (int i = 0; i < Iterations.intValue(); i++) { jcsOutLog.info(\"Submitting a sleep, iteration \" + i); JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\"); Job aJob = jobDefinition.prepare(); aJob.setDescription(\"Running Sleep iteration \" + i); JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\"); jp.setInValueNumber(new BigDecimal(SleepTime.intValue() * 1000)); JobJobLock jjl = aJob.createJobJobLock(jl); jjl.setRequiredCount(Long.valueOf(1)); } jcsSession.persist(); jcsJobContext.waitForAllChildJobsExternalCompletionStrategy(); }",
+   "command_redacted": 0,
+   "connection": "",
+   "converter": [
+    {
+     "artifact": "scripingparttwo_temporarycountedlock",
+     "caveat": "stub",
+     "manifest_id": "U007",
+     "notes": [
+      "RedwoodScript is not auto-translated; port the source (kept in the asset body) by hand or with the planned LLM pass"
+     ],
+     "status": "needs review"
+    }
+   ],
+   "definition_wait_events": [],
+   "description": "Create a temporary counted lock on parallel processing",
+   "expression_parameters": [],
+   "extraction_notes": [],
+   "fail_on_output_pattern": "",
+   "id": "ScripingPartTwo_TemporaryCountedLock",
+   "max_starts": 1,
+   "on_window_closed": "",
+   "outputs": [],
+   "owners": [],
+   "parameters": {
+    "Iterations": "10",
+    "MaxParallel": "3",
+    "SleepTime": "60"
+   },
+   "parameters_taken_from_caller": [],
+   "pool_name_used_by_converter": "system",
+   "precondition": null,
+   "process_definition": "ScripingPartTwo_TemporaryCountedLock",
+   "queue": "System",
+   "raise_events": [],
+   "redwoodscript": {
+    "looks_up_definitions": [
+     {
+      "builtin": true,
+      "in_export": false,
+      "name": "System_Sleep"
+     }
+    ],
+    "patterns": [
+     {
+      "catalog": "reference/rewrite-patterns/submit.md",
+      "evidence": [
+       "getJobDefinitionByName"
+      ],
+      "pattern": "submit",
+      "what": "submits another definition without waiting (fire and forget, on a queue, or at a future time)"
+     },
+     {
+      "catalog": "reference/rewrite-patterns/wait-for-children.md",
+      "evidence": [
+       "killJobWithParent",
+       "waitForAllChildJobsExternalCompletionStrategy"
+      ],
+      "pattern": "wait_for_children",
+      "what": "waits for the jobs it submitted (children) and may kill them when it fails"
+     },
+     {
+      "catalog": "reference/rewrite-patterns/locks.md",
+      "evidence": [
+       "JobLock",
+       "createJobLock"
+      ],
+      "pattern": "lock",
+      "what": "holds a job lock (one or N at a time) around work"
+     }
+    ]
+   },
+   "report_query": "",
+   "run_as": "",
+   "run_window": "",
+   "run_window_exclude_dates": [],
+   "run_window_holiday_calendar": "",
+   "run_window_holidays": [],
+   "run_window_only_on": [],
+   "step": "",
+   "step_precondition": null,
+   "step_status_handlers": [],
+   "success_exit_codes": [],
+   "time_zone": "",
+   "timeout_seconds": null,
+   "tolerated_failure": false,
+   "type": "redwoodscript",
+   "upstream": [],
+   "wait_events": []
+  }
+ ],
+ "connections": [],
+ "converter": {
+  "assets": [
+   "scripingparttwo_temporarycountedlock"
+  ],
+  "collapsed_to_one_asset": false,
+  "degraded": [],
+  "disposition": "stubbed",
+  "manifest_units": [
+   "U007"
+  ],
+  "reasons": [
+   "RedwoodScript is not auto-translated; port the source (kept in the asset body) by hand or with the planned LLM pass"
+  ],
+  "rows": [
+   {
+    "artifact": "scripingparttwo_temporarycountedlock",
+    "caveat": "stub",
+    "expected": {
+     "asset": "scripingparttwo_temporarycountedlock",
+     "deps": []
+    },
+    "kind": "process_definition",
+    "manifest_id": "U007",
+    "notes": [
+     "RedwoodScript is not auto-translated; port the source (kept in the asset body) by hand or with the planned LLM pass"
+    ],
+    "source": "ScripingPartTwo_TemporaryCountedLock",
+    "status": "needs review"
+   }
+  ],
+  "status": "needs review",
+  "stubbed": [
+   "ScripingPartTwo_TemporaryCountedLock"
+  ]
+ },
+ "description": "Create a temporary counted lock on parallel processing",
+ "edges": [],
+ "expected": {
+  "commands": [
+   {
+    "call": "ScripingPartTwo_TemporaryCountedLock",
+    "normalized": "{ jcsJobContext.killJobWithParent(jcsJob); jcsSession.persist(); JobLock jl = jcsSession.createJobLock(); jl.setName(\"Temp_Lock_For_\" + jcsJob.getJobId()); jl.setLockType(LockType.Counted); jl.setMaxCount(Long.valueOf(MaxParallel.longValue())); jcsJob.registerAsTemporaryObject(jl); jcsSession.persist(); jcsJob.refreshObject(); for (int i = 0; i < Iterations.intValue(); i++) { jcsOutLog.info(\"Submitting a sleep, iteration \" + i); JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\"); Job aJob = jobDefinition.prepare(); aJob.setDescription(\"Running Sleep iteration \" + i); JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\"); jp.setInValueNumber(new BigDecimal(SleepTime.intValue() * 1000)); JobJobLock jjl = aJob.createJobJobLock(jl); jjl.setRequiredCount(Long.valueOf(1)); } jcsSession.persist(); jcsJobContext.waitForAllChildJobsExternalCompletionStrategy(); }",
+    "rendered": "{ jcsJobContext.killJobWithParent(jcsJob); jcsSession.persist(); JobLock jl = jcsSession.createJobLock(); jl.setName(\"Temp_Lock_For_\" + jcsJob.getJobId()); jl.setLockType(LockType.Counted); jl.setMaxCount(Long.valueOf(MaxParallel.longValue())); jcsJob.registerAsTemporaryObject(jl); jcsSession.persist(); jcsJob.refreshObject(); for (int i = 0; i < Iterations.intValue(); i++) { jcsOutLog.info(\"Submitting a sleep, iteration \" + i); JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\"); Job aJob = jobDefinition.prepare(); aJob.setDescription(\"Running Sleep iteration \" + i); JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\"); jp.setInValueNumber(new BigDecimal(SleepTime.intValue() * 1000)); JobJobLock jjl = aJob.createJobJobLock(jl); jjl.setRequiredCount(Long.valueOf(1)); } jcsSession.persist(); jcsJobContext.waitForAllChildJobsExternalCompletionStrategy(); }",
+    "type": "redwoodscript"
+   }
+  ],
+  "external_systems": [],
+  "file_events": [],
+  "notification_targets": [],
+  "order_pairs": [],
+  "owners": [],
+  "partitions": null,
+  "pools": [
+   "system"
+  ],
+  "retries": {
+   "ScripingPartTwo_TemporaryCountedLock": 0
+  },
+  "schedules": [],
+  "structural_checks": [],
+  "untranslatable_schedule_elements": []
+ },
+ "expression_parameters": [],
+ "extractor_notes": [],
+ "file_events": [],
+ "flatten_notes": [],
+ "kind": "process_definition",
+ "manifest_units": [
+  "U007"
+ ],
+ "must_preserve": [
+  "the order of steps and which calls may run in parallel (calls in one step run together; every call waits for all calls of the step before)",
+  "every command, SQL statement and script exactly as given (the spec lists them verbatim), and the parameters passed to them",
+  "the schedule: cron meaning, time zone, and any end date (a submit frame with several elements is a union of cycles)",
+  "the concurrency each queue enforces (queue limits are shared across units, see ESTATE.md)",
+  "retries from restart handlers and from Maximum Starts, timeouts, and which exit codes count as success",
+  "what stops the run (a failing step stops the chain) and what continues (a status handler that marks a step completed on error: the failure is still visible, e.g. a WARN asset check, never silently swallowed)",
+  "partitions (the run date, or the rows of a Table a loop ran over): one partition per key, each key passed to the step as its parameter",
+  "run windows, including excluded dates, only-on dates and holidays: outside the window the step is skipped, not failed, and whether the steps after it still run",
+  "events: what this unit waits for and what it raises for others (another unit may start on it)",
+  "owners, where the model gives them",
+  "notification targets (who is emailed) and connection names; secrets and credentials come from the environment, never from code"
+ ],
+ "notifications": [],
+ "owners": [],
+ "parameters": [
+  {
+   "default": "10",
+   "direction": "in",
+   "has_default": true,
+   "mandatory": false,
+   "name": "Iterations",
+   "type": "Number"
+  },
+  {
+   "default": "60",
+   "direction": "in",
+   "has_default": true,
+   "mandatory": false,
+   "name": "SleepTime",
+   "type": "Number"
+  },
+  {
+   "default": "3",
+   "direction": "in",
+   "has_default": true,
+   "mandatory": false,
+   "name": "MaxParallel",
+   "type": "Number"
+  }
+ ],
+ "partition_loop": null,
+ "partitions": {},
+ "preconditions": [],
+ "purpose": [
+  {
+   "inferred": false,
+   "text": "a standalone redwoodscript process definition in application $2"
+  },
+  {
+   "inferred": false,
+   "text": "its own description reads: 'Create a temporary counted lock on parallel processing'"
+  },
+  {
+   "inferred": true,
+   "text": "no submit frame or file event in the export starts it (it may be started by a person, another chain or an event)"
+  }
+ ],
+ "queue_manifest_units": [
+  "U015"
+ ],
+ "queues": [
+  {
+   "declared_in_export": true,
+   "max_concurrency": null,
+   "name": "System",
+   "pool": "system",
+   "process_server": "",
+   "shared_with_units": [
+    "Audit_UserLastLoginTimes",
+    "ScripingPartTwo_ResilientProcess",
+    "ScripingPartTwo_ResilientProcessAutodiscover",
+    "ScripingPartTwo_ResilientProcessAutodiscoverWait",
+    "ScripingPartTwo_ResilientProcessAutodiscoverWaitKillChildren",
+    "ScripingPartTwo_ResilientProcessTrack",
+    "ScripingPartTwo_TemporaryLock"
+   ],
+   "used_by_calls": [
+    "ScripingPartTwo_TemporaryCountedLock"
+   ]
+  }
+ ],
+ "raise_events": [],
+ "redwoodscript": [
+  {
+   "call": "ScripingPartTwo_TemporaryCountedLock",
+   "looks_up_definitions": [
+    {
+     "builtin": true,
+     "in_export": false,
+     "name": "System_Sleep"
+    }
+   ],
+   "patterns": [
+    {
+     "catalog": "reference/rewrite-patterns/submit.md",
+     "evidence": [
+      "getJobDefinitionByName"
+     ],
+     "pattern": "submit",
+     "what": "submits another definition without waiting (fire and forget, on a queue, or at a future time)"
+    },
+    {
+     "catalog": "reference/rewrite-patterns/wait-for-children.md",
+     "evidence": [
+      "killJobWithParent",
+      "waitForAllChildJobsExternalCompletionStrategy"
+     ],
+     "pattern": "wait_for_children",
+     "what": "waits for the jobs it submitted (children) and may kill them when it fails"
+    },
+    {
+     "catalog": "reference/rewrite-patterns/locks.md",
+     "evidence": [
+      "JobLock",
+      "createJobLock"
+     ],
+     "pattern": "lock",
+     "what": "holds a job lock (one or N at a time) around work"
+    }
+   ]
+  }
+ ],
+ "reports": [],
+ "run_window": "",
+ "schedules": [],
+ "status_handlers": [],
+ "steps": [],
+ "time_zones": [],
+ "tolerated_failures": [],
+ "unit": "ScripingPartTwo_TemporaryCountedLock",
+ "unit_id": "scripingparttwo_temporarycountedlock",
+ "version": 2,
+ "wait_events": [],
+ "window_rules": {}
+}

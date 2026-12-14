@@ -34,8 +34,26 @@ IDIOMS = """- **One asset per data product or job outcome.** A data product is a
   secret, a password, a token or a URL with credentials into code, YAML, tests or the header.
 - **Keep commands and SQL exactly as given** (they are verbatim in the spec) unless you reimplement the step, in which case the header line for that call says `reimplemented` and why.
 - **Structural checks only where the facts show something checkable** (the output is non-empty, the command exited with an allowed code). Do not invent business rules or thresholds.
-- **A loud stub is the only acceptable placeholder.** A step you cannot port (RedwoodScript, an SAP connector with no component, a missing definition) fails with `RMJ-CAVEAT: <reason>` in the
-  right place in the graph, with its source kept in a comment. A body that returns success is never acceptable, and neither is silently leaving the step out."""
+- **Partitions stay partitions.** A unit with partitions in the spec gets the same partitions on every asset that holds a call: a run date becomes a daily (hourly, weekly, monthly)
+  partitions definition with the spec's start; the rows of a Table a loop ran over become static partitions with exactly those keys, and the step reads its value from the partition key
+  (`context.partition_key`, or `{partition_key}` in a component's command). The loop driver is not a step.
+- **A tolerated failure stays visible.** A step RunMyJobs marks completed on Error records the failure and lets the chain carry on: `continue_on_failure: true` with
+  `failure_check: warn` on the shell or task-chain component, or in Python catch the error, put it in the materialization's metadata and add a WARN asset check named
+  `tolerated_failure`. Never swallow it.
+- **Run windows skip, they do not fail.** Use the components' `run_window` fields (with `run_window_exclude_dates`, `run_window_only_on`, holidays and `on_window_closed` as the spec's
+  rules say), or the same check at the top of a Python asset. A closed window with `on_window_closed: skip_downstream` skips what follows; the default lets it run.
+- **Events between units are asset lineage.** An event this unit raises becomes an asset (or the materialization of an existing one) that the waiting unit depends on or watches with
+  an automation condition or sensor; an event it waits for is the other way round. Name the event in the header.
+- **Owners** in the spec go on every asset of the unit (`owners=[...]`, or the component's `owners` field).
+- **Expression parameters** (`=...`, `${...}`) were evaluated by RunMyJobs at run time: translate each one to Python (a date expression becomes the partition key or `datetime`; a
+  `Loop.getString(...)` becomes the partition key). Never pass the expression text through as a literal.
+- **RedwoodScript is ported, not stubbed.** For each pattern the spec lists under a call (submit, submit and wait, wait for children, output parameters, locks, table loops, job history,
+  plain logic), read its entry in `reference/rewrite-patterns/` of the RunMyJobs skill and build that Dagster shape: a submitted definition becomes an asset this one depends on (or
+  that depends on it), waiting is lineage, locks are pools, output parameters are asset values or metadata. The script's text is not kept verbatim, so its header line says
+  `reimplemented` and names what was dropped (a RunMyJobs API call with no counterpart). A script that administers RunMyJobs itself (`repository_admin`: creates or edits
+  definitions, queues or process servers) has nothing to port: leave the converter's stub, say so, and the unit stays deferred for a person to retire it.
+- **A loud stub is the only acceptable placeholder.** A step you cannot port (an SAP connector with no component, a missing definition, a repository-admin script) fails with
+  `RMJ-CAVEAT: <reason>` in the right place in the graph, with its source kept in a comment. A body that returns success is never acceptable, and neither is silently leaving the step out."""
 
 HEADER_RULE = """- The first lines of **every module you write** (and of `src/<pkg>/defs/<unit_slug>/__init__.py` when the unit is components-only YAML) are a docstring that accounts for every object under
   "Objects the header docstring must account for" in the spec: one line per object, `<id>: replaced by `<asset key>`` / `folded into `<asset key>`` / `merged into `<asset key>`` /
@@ -52,7 +70,9 @@ passes every gate (a gate that cannot run fails; it is never skipped silently):
 2. **definitions match the spec**: `dg list defs --json` and the loaded definitions show, for this unit: every RunMyJobs call accounted for in the header maps to an existing asset; each earlier-to-later
    pair in the spec's graph ({len(ex['order_pairs'])} here) is kept (the later asset is downstream of the earlier one, or both are folded into one asset); schedules equal the spec's
    (cron and time zone: {', '.join(f"`{s['cron']}` {s['time_zone']}" for s in ex['schedules']) or 'none'}); pools equal {', '.join(f'`{p}`' for p in ex['pools']) or 'none'}; retries match
-   the spec's per-call retries on the asset that holds the call.
+   the spec's per-call retries on the asset that holds the call; every asset that holds a call carries the spec's partitions
+   ({(ex.get('partitions') or {}).get('type') or 'none'}{(': ' + ', '.join(ex['partitions']['values'])) if ex.get('partitions') and ex['partitions'].get('values') else ''}) and owners
+   ({', '.join(ex.get('owners') or []) or 'none'}).
 3. **commands preserved**: each command or SQL text in the spec ({len(ex['commands'])} here) appears in your code or YAML after normalising whitespace and parameter references, or its header line
    says `reimplemented`.
 4. **completeness**: every object in the spec's accounting list ({len(spec['accounting'])} here) is named in a header docstring with what happened to it.
@@ -119,7 +139,7 @@ degrades the unit; the converter stays the default for what it translates cleanl
 
 def render_estate(estate: dict, estate_md: str, specs: dict[str, dict], project: str = "my_project", package: str = "my_pkg") -> str:
     units = estate["units"]
-    lines = "\n".join(f"- `{u}` ({estate['unit_kinds'][u]}): spec `{specs[u]['unit_id']}.spec.md`, gates `runmyjobs-to-dagster accept rewrite/{specs[u]['unit_id']}.spec.json ...`" for u in units)
+    lines = "\n".join(f"- `{u}` ({estate['unit_kinds'][u]}): spec `{specs[u]['unit_id']}.spec.md`, gates `runmyjobs-to-dagster accept rewrite/{specs[u]['unit_id']}.spec.json ...`" for u in units if u in specs)
     return f"""# Rewrite a coherent Dagster project from a RunMyJobs estate
 
 You are writing ONE Dagster project for several RunMyJobs units from scratch. Use the estate view below to choose asset boundaries across units (a chain that runs another chain, a queue

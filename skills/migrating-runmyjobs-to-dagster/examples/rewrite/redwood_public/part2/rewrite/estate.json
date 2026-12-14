@@ -1,0 +1,85 @@
+{
+ "candidate_boundaries": [
+  {
+   "inferred": true,
+   "text": "queue System is used by Audit_UserLastLoginTimes, ScripingPartTwo_ResilientProcess, ScripingPartTwo_ResilientProcessAutodiscover, ScripingPartTwo_ResilientProcessAutodiscoverWait, ScripingPartTwo_ResilientProcessAutodiscoverWaitKillChildren, ScripingPartTwo_ResilientProcessTrack, ScripingPartTwo_TemporaryCountedLock, ScripingPartTwo_TemporaryLock: one pool `system` with one limit shared by all of them (not one pool per unit)"
+  },
+  {
+   "inferred": true,
+   "text": "event ScriptingPartTwo_FileEvent gates ScriptingPartTwo_HandleFiles; the export does not show what raises it"
+  }
+ ],
+ "chains_called_by": {},
+ "chains_calling_chains": {},
+ "converter_dispositions": {
+  "Audit_UserLastLoginTimes": "stubbed",
+  "ScripingPartTwo_ResilientProcess": "stubbed",
+  "ScripingPartTwo_ResilientProcessAutodiscover": "stubbed",
+  "ScripingPartTwo_ResilientProcessAutodiscoverWait": "stubbed",
+  "ScripingPartTwo_ResilientProcessAutodiscoverWaitKillChildren": "stubbed",
+  "ScripingPartTwo_ResilientProcessTrack": "stubbed",
+  "ScripingPartTwo_TemporaryCountedLock": "stubbed",
+  "ScripingPartTwo_TemporaryLock": "stubbed",
+  "ScriptingPartTwo_HandleFiles": "degraded"
+ },
+ "declared_events": [
+  "ScriptingPartTwo_FileEvent"
+ ],
+ "events_waited_for": {
+  "ScriptingPartTwo_FileEvent": [
+   "ScriptingPartTwo_HandleFiles"
+  ]
+ },
+ "inline_wrapper_chains": [],
+ "integrations": [],
+ "queue_units": [
+  {
+   "manifest_id": "U015",
+   "source": "System"
+  }
+ ],
+ "queues": {
+  "System": {
+   "max_concurrency": null,
+   "pool": "system",
+   "units": [
+    "Audit_UserLastLoginTimes",
+    "ScripingPartTwo_ResilientProcess",
+    "ScripingPartTwo_ResilientProcessAutodiscover",
+    "ScripingPartTwo_ResilientProcessAutodiscoverWait",
+    "ScripingPartTwo_ResilientProcessAutodiscoverWaitKillChildren",
+    "ScripingPartTwo_ResilientProcessTrack",
+    "ScripingPartTwo_TemporaryCountedLock",
+    "ScripingPartTwo_TemporaryLock"
+   ]
+  }
+ },
+ "schedules_by_target": {},
+ "shared_declared_outputs": {},
+ "shared_process_definitions": {},
+ "top_level_chains": [],
+ "unit_kinds": {
+  "Audit_UserLastLoginTimes": "process_definition",
+  "ScripingPartTwo_ResilientProcess": "process_definition",
+  "ScripingPartTwo_ResilientProcessAutodiscover": "process_definition",
+  "ScripingPartTwo_ResilientProcessAutodiscoverWait": "process_definition",
+  "ScripingPartTwo_ResilientProcessAutodiscoverWaitKillChildren": "process_definition",
+  "ScripingPartTwo_ResilientProcessTrack": "process_definition",
+  "ScripingPartTwo_TemporaryCountedLock": "process_definition",
+  "ScripingPartTwo_TemporaryLock": "process_definition",
+  "ScriptingPartTwo_HandleFiles": "process_definition"
+ },
+ "units": [
+  "Audit_UserLastLoginTimes",
+  "ScripingPartTwo_ResilientProcess",
+  "ScripingPartTwo_ResilientProcessAutodiscover",
+  "ScripingPartTwo_ResilientProcessAutodiscoverWait",
+  "ScripingPartTwo_ResilientProcessAutodiscoverWaitKillChildren",
+  "ScripingPartTwo_ResilientProcessTrack",
+  "ScripingPartTwo_TemporaryCountedLock",
+  "ScripingPartTwo_TemporaryLock",
+  "ScriptingPartTwo_HandleFiles"
+ ],
+ "unused_queues": [],
+ "version": 2
+}

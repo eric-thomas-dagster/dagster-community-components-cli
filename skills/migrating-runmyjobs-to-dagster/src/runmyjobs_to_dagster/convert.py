@@ -457,7 +457,8 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
         notes.append(plan.stub_reason)
     elif kind == "redwoodscript":
         plan.status = REVIEW
-        plan.stub_reason = "RedwoodScript is not auto-translated; port the source (kept in the asset body) by hand or with the planned LLM pass"
+        plan.stub_reason = ("RedwoodScript is not auto-translated; port the source (kept in the asset body) with the rewrite route "
+                            "(runmyjobs-to-dagster analyze / prompt / accept; its patterns are in reference/rewrite-patterns/) or by hand")
         plan.stub_source = proc.command
         notes.append(plan.stub_reason)
     else:

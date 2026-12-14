@@ -70,6 +70,34 @@ Reading it: on 6 of 8 units the two routes agree on every machine-checked dimens
 
 What the machine did not compare: timeouts, run windows, success exit codes, sensor poll and size settings, and what replaced a precondition or status handler (the report prints the two statements side by side).
 
+## Real RedwoodScript: four units of Redwood's public exports (2026-12-14, spec version 2)
+
+The units above held one synthetic RedwoodScript step. These four come from Redwood Software's public exports (`tests/fixtures/redwood_public`, Apache-2.0),
+and three of them are RedwoodScript that the converter stubs. Each was analyzed, prompted, written by Claude in this session following its prompt and the
+pattern catalog (`reference/rewrite-patterns/`), and gated: `examples/rewrite/redwood_public/` (models, specs, prompts, `<unit>.accept.txt`, `<unit>.gates.json`,
+the project in `rewrite_project/`). One session and one author, so there is no variance estimate.
+
+| Unit | Patterns in the spec | Converter | Rewrite | Gates |
+|---|---|---|---|---|
+| ScriptingIntro_LoopOverTableParameter (chain) | table loop (converted to static partitions), plain | 1 asset, RedwoodScript step stubbed | `loop_process`, static partitions `entry 1..3`, logs the row's value | accepted; the new partitions check passed; 1 of 1 asset materialized |
+| ScripingIntro_SubmitJobAndWait | submit and wait (System_Sleep, a built-in) | stub | the sleep as an upstream asset with run config (60000 ms), the script downstream on pool `system` | accepted; 1 of 1 materialized (the script's asset; the sleep is upstream) |
+| ScripingPartTwo_TemporaryCountedLock | submit, wait for children, lock | stub | a graph asset: fan-out of 10 sleeps of 60 s, collected; MaxParallel 3 as the job executor's `max_concurrent`; pool `system` on the step that starts them | accepted; materialized for real (10 x 60 s, 10.5 min) |
+| ScripingPartTwo_ResilientProcessTrack | submit and wait, wait for children, output parameters | stub | a graph asset: 10 mapped sleeps run one at a time (`max_concurrent` 1), RanIterations as the value and metadata; restart = re-execution from failure | accepted; materialized for real (10.5 min) |
+
+What the gates did not show: the generated test materializes in process, so the executor limits (3 at once, 1 at a time) were not exercised; they are
+checked only as configuration in `tests/test_rewrite_patterns.py`. Resuming after a restart (re-execution from failure) was not run. MaxParallel became a
+constant: an executor limit is fixed when the job is defined, which the header says.
+
+Found and fixed on the way:
+- **`analyze --unit` crashed** writing `ESTATE.md` (and `prompt` writing `ESTATE.prompt.md`) because the estate names every unit and only the chosen specs
+  were passed. Both now cover the whole estate. Test: `tests/test_rewrite_spec_v2.py`.
+- **A table loop with a row filter would have been converted wrongly.** The SAP loop's drivers keep only the rows whose `jobname` matches
+  (`row -> jobname.equals(row.getString("jobname"))`); a one-column loop with such a filter would have become one partition per row of the whole table. The
+  extractor now leaves a loop with a filter, or with a column used inside an expression, as a note. Test: `tests/test_redwood_public.py`.
+
+Not run: the 21 other RedwoodScript sources in the exports (11 match patterns that have examples, 8 administer RunMyJobs and have nothing to port, 2 are the SAP loop's drivers), the
+SAP loop (needs an SAP system), and the equivalence report for these four (the converter stubs three of them, so there is nothing to compare).
+
 ## Failure patterns and the fixes
 
 Fixes went into the generator or the gate, not into the unit:
@@ -86,4 +114,4 @@ Measured: the generated prompt is 15 to 22 KB for the six small units here (roug
 
 ## Not run
 
-The estate prompt followed end to end; the rewrite on the 12 other units; any rewrite of real RedwoodScript; the BW process chain and any SAP job against a live system; a parallel run against RunMyJobs results; a second author (a person) following the prompts; repeat runs for variance; Python output (`--output python`) as the reference draft.
+The estate prompt followed end to end; the rewrite on the 12 other units; real RedwoodScript beyond the four units above; the BW process chain and any SAP job against a live system; a parallel run against RunMyJobs results; a second author (a person) following the prompts; repeat runs for variance; Python output (`--output python`) as the reference draft.

@@ -34,12 +34,24 @@ for a in defs.assets or []:
     for k in a.keys:
         pools[k.to_user_string()] = pool
         retries[k.to_user_string()] = max((r.max_retries for r in rp), default=0)
+def _parts(pd):
+    if pd is None:
+        return None
+    out = {"class": type(pd).__name__, "cron": getattr(pd, "cron_schedule", None)}
+    try:
+        out["keys"] = list(pd.get_partition_keys())[:200] if out["cron"] is None else []
+    except Exception:
+        out["keys"] = []
+    st = getattr(pd, "start", None)
+    out["start"] = st.strftime("%Y-%m-%d") if hasattr(st, "strftime") else (str(st) if st else "")
+    return out
 assets = []
 for k in sorted(g.get_all_asset_keys(), key=lambda x: x.to_user_string()):
     n = g.get(k)
     s = k.to_user_string()
     assets.append({"key": s, "parents": sorted(p.to_user_string() for p in n.parent_keys), "pool": pools.get(s, []), "retries": retries.get(s, 0),
-                   "kinds": sorted(n.kinds or []), "group": n.group_name, "executable": bool(n.is_executable)})
+                   "kinds": sorted(n.kinds or []), "group": n.group_name, "executable": bool(n.is_executable),
+                   "partitions": _parts(getattr(n, "partitions_def", None)), "owners": sorted(getattr(n, "owners", None) or [])})
 jobs = []
 for j in defs.jobs or []:
     name = j.name
