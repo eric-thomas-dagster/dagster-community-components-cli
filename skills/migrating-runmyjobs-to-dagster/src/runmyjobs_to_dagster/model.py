@@ -45,6 +45,7 @@ class ProcessDef:
     raise_events: list[dict[str, Any]] = field(default_factory=list)  # hand-written [{"event", "on": "Completed"}]: the definition raises the event when it ends so
     owners: list[str] = field(default_factory=list)   # hand-written asset owners ('team:x' or an email): not in a CAR export
     on_window_closed: str = ""     # hand-written: skip_downstream makes a closed run_window skip the steps after it (default continue, as in RunMyJobs)
+    report_query: str = ""         # type report: the query of the RunMyJobs Report object it renders (from the export's Report object)
 
 
 @dataclass
@@ -133,6 +134,7 @@ class Model:
     file_events: list[FileEvent] = field(default_factory=list)
     events: dict[str, str] = field(default_factory=dict)         # RunMyJobs event definitions in the export: name -> description
     unparsed: dict[str, list[str]] = field(default_factory=dict)  # object types present in the export that no extractor reads: type -> object names (each becomes a manifest unit)
+    tables: dict[str, list[dict[str, str]]] = field(default_factory=dict)   # RunMyJobs Table objects: name -> rows ({"key": ..., <column>: value})
 
 
 NAMED_EXCLUDE_RULES = frozenset({"last_business_day", "first_business_day", "month_end", "month_start", "weekend"})   # the registry components' recurring rules (0.10.210)
@@ -173,6 +175,7 @@ def check_holiday_calendar(name: str) -> str | None:
         return f"{name!r}: unknown subdivision {sub!r} for {code}"
     return None
 PARTITION_TYPES = ("daily", "hourly", "weekly", "monthly")     # Chain.partitions "type": the registry components' time-based partition_type values
+# plus "static" with "values" (a list of keys): what a loop over the rows of a RunMyJobs Table becomes (see extract_car._loops)
 
 RUN_WINDOW_RE = r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}( [A-Za-z_]+/[A-Za-z_]+| UTC)?( (mon|tue|wed|thu|fri|sat|sun)(,(mon|tue|wed|thu|fri|sat|sun))*)?$"
 
