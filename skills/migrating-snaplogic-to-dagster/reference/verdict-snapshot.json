@@ -3,15 +3,15 @@
   "007026203c61": {
    "snaps": 23,
    "native": 5,
-   "native-with-todo": 15,
+   "native-with-todo": 16,
    "stub": 0,
-   "unsupported": 3
+   "unsupported": 2
   },
   "02c363647af2": {
    "snaps": 7,
    "native": 0,
-   "native-with-todo": 4,
-   "stub": 1,
+   "native-with-todo": 5,
+   "stub": 0,
    "unsupported": 2
   },
   "033c172b8a1a": {
@@ -38,16 +38,16 @@
   "0536b311ee89": {
    "snaps": 2,
    "native": 1,
-   "native-with-todo": 0,
-   "stub": 1,
+   "native-with-todo": 1,
+   "stub": 0,
    "unsupported": 0
   },
   "074ecd9aaac6": {
    "snaps": 23,
    "native": 5,
-   "native-with-todo": 15,
+   "native-with-todo": 16,
    "stub": 0,
-   "unsupported": 3
+   "unsupported": 2
   },
   "07cfa6d534e5": {
    "snaps": 5,
@@ -97,9 +97,9 @@
   "0ca61245a1ec": {
    "snaps": 23,
    "native": 5,
-   "native-with-todo": 15,
+   "native-with-todo": 16,
    "stub": 0,
-   "unsupported": 3
+   "unsupported": 2
   },
   "0e61d77b2dcf": {
    "snaps": 8,
@@ -125,8 +125,8 @@
   "10df1ae27cd7": {
    "snaps": 6,
    "native": 1,
-   "native-with-todo": 4,
-   "stub": 1,
+   "native-with-todo": 5,
+   "stub": 0,
    "unsupported": 0
   },
   "115b50d13fb9": {
@@ -174,9 +174,9 @@
   "15226995ba9d": {
    "snaps": 23,
    "native": 4,
-   "native-with-todo": 15,
+   "native-with-todo": 16,
    "stub": 0,
-   "unsupported": 4
+   "unsupported": 3
   },
   "184d88685239": {
    "snaps": 4,
@@ -288,8 +288,8 @@
   },
   "317f590a1213": {
    "snaps": 9,
-   "native": 0,
-   "native-with-todo": 4,
+   "native": 1,
+   "native-with-todo": 3,
    "stub": 0,
    "unsupported": 5
   },
@@ -393,8 +393,8 @@
   "454316d4dd56": {
    "snaps": 14,
    "native": 6,
-   "native-with-todo": 6,
-   "stub": 1,
+   "native-with-todo": 7,
+   "stub": 0,
    "unsupported": 1
   },
   "462adc05653a": {
@@ -526,8 +526,8 @@
   "5c73c6bbc858": {
    "snaps": 3,
    "native": 1,
-   "native-with-todo": 0,
-   "stub": 1,
+   "native-with-todo": 1,
+   "stub": 0,
    "unsupported": 1
   },
   "5ef924a2419f": {
@@ -581,8 +581,8 @@
   "6813b03e16b6": {
    "snaps": 10,
    "native": 2,
-   "native-with-todo": 7,
-   "stub": 1,
+   "native-with-todo": 8,
+   "stub": 0,
    "unsupported": 0
   },
   "68f5679aae59": {
@@ -772,8 +772,8 @@
   "86b6f33f1fe1": {
    "snaps": 11,
    "native": 0,
-   "native-with-todo": 8,
-   "stub": 1,
+   "native-with-todo": 9,
+   "stub": 0,
    "unsupported": 2
   },
   "87e84da2eb06": {
@@ -1141,8 +1141,8 @@
   "b36bf76f4ac2": {
    "snaps": 4,
    "native": 1,
-   "native-with-todo": 0,
-   "stub": 1,
+   "native-with-todo": 1,
+   "stub": 0,
    "unsupported": 2
   },
   "b3aac196dd41": {
@@ -1211,8 +1211,8 @@
   "c1f11ab2dce2": {
    "snaps": 7,
    "native": 0,
-   "native-with-todo": 4,
-   "stub": 1,
+   "native-with-todo": 5,
+   "stub": 0,
    "unsupported": 2
   },
   "c2cfc6832d51": {
@@ -1270,8 +1270,8 @@
   "cb5efd0b8a5b": {
    "snaps": 11,
    "native": 3,
-   "native-with-todo": 7,
-   "stub": 1,
+   "native-with-todo": 8,
+   "stub": 0,
    "unsupported": 0
   },
   "cbf1152400e1": {
@@ -1398,8 +1398,8 @@
   "e2cdefb99066": {
    "snaps": 17,
    "native": 6,
-   "native-with-todo": 9,
-   "stub": 1,
+   "native-with-todo": 10,
+   "stub": 0,
    "unsupported": 1
   },
   "e2feebd86f07": {
@@ -1593,8 +1593,8 @@
   "fa13c0d64280": {
    "snaps": 11,
    "native": 2,
-   "native-with-todo": 6,
-   "stub": 2,
+   "native-with-todo": 7,
+   "stub": 1,
    "unsupported": 1
   },
   "faba3a96d66e": {
@@ -1644,12 +1644,12 @@
   "pipelines": 226,
   "skipped": 19,
   "snaps": 1658,
-  "native": 396,
-  "native-with-todo": 992,
-  "stub": 74,
-  "unsupported": 196,
+  "native": 397,
+  "native-with-todo": 1007,
+  "stub": 62,
+  "unsupported": 192,
   "native_pct": 23.9,
-  "converted_pct": 83.7
+  "converted_pct": 84.7
  },
  "project_loads": null,
  "label": "converted and tested against documented behavior only; training-set numbers (the mapper was built from this corpus)"

@@ -445,7 +445,13 @@ def _list_path(raw: Any) -> Any:
 @handler("transform-jsonsplitter")
 def _splitter(c: Ctx):
     c.consumed.update({"path", "includePaths", "includeParents", "excludeList", "showNullValues", "nullSafeAccess"})
-    path = _plain_path(c, _list_path(c.val("path")), "JSON Splitter")
+    raw = _list_path(c.val("path"))
+    outer = None
+    if isinstance(raw, str) and raw.count("[*]") == 1 and not raw.endswith("[*]"):
+        o, i = raw.split("[*]", 1)
+        if _path_of(o) is not None and _path_of("$" + i.lstrip(".")) is not None:
+            outer, raw = _path_of(o), "$" + i.lstrip(".")
+    path = _plain_path(c, raw, "JSON Splitter")
     if path is None:
         c.produce({v: "[]" for v in c.outs})
         return
@@ -458,14 +464,99 @@ def _splitter(c: Ctx):
             c.w("sl.caveat('JSON Splitter include path is not converted')")
             continue
         inc.append((p[-1], p))
-    for k in ("includeParents", "showNullValues"):
+    parents = bool(c.val("includeParents", False))
+    if parents:
+        c.todo("JSON Splitter: Include scalar parents copies the scalar fields (not objects or lists) of every object on the path from the document root "
+               "to the list into each output document, with the element's own fields winning on a name clash; SnapLogic documents only the root case (the "
+               "list at the top level), so the nested-ancestor and clash behaviour are assumptions")
+    for k in ("showNullValues",):
         if c.val(k, False):
             c.stub = True
             c.todo(f"JSON Splitter {k} is not converted")
             c.w(f"sl.caveat('JSON Splitter {k} is not converted')")
-    c.w(f"OUT = sl.split(sl.docs({c.inp()}), {path!r}, {inc!r}, {bool(c.val('nullSafeAccess', False))})")
+    if outer is not None:
+        c.w(f"OUT = sl.split_nested(sl.docs({c.inp()}), {outer!r}, {path!r}, {inc!r}, {bool(c.val('nullSafeAccess', False))}, {parents})")
+        c.todo("JSON Splitter: a path with [*] in the middle splits every inner list of each outer element, as in SnapLogic's documented nested example "
+               "($orders[*].orderlines); an inner object (not a list) becomes one document, and an inner scalar fails the op: both undocumented")
+    else:
+        c.w(f"OUT = sl.split(sl.docs({c.inp()}), {path!r}, {inc!r}, {bool(c.val('nullSafeAccess', False))}" + (", parents=True)" if parents else ")"))
     c.todo("JSON Splitter: each list element (an object) becomes a document, include paths are copied in under their last path segment; a missing list is "
            "skipped only with null-safe access. Not compared with SnapLogic's output")
+    _all_views(c, "OUT")
+
+
+@handler("grouper", "transform-grouper")
+def _group_by_n(c: Ctx):
+    c.consumed.update({"group_size", "target_field", "groupSize", "targetField"})
+    n = _int(c.val("group_size", c.val("groupSize", 10)))
+    target = _path_of(str(c.val("target_field", c.val("targetField", "group")) or "group"))
+    if n is None or n < 0 or not target:
+        c.stub = True
+        c.todo("Group By N: group size or target field is an expression or invalid: not converted")
+        c.w("sl.caveat('Group By N with an expression setting is not converted')")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    c.w(f"OUT = sl.group_n(sl.docs({c.inp()}), {n}, {target!r})")
+    c.todo("Group By N: consecutive documents in groups of the group size (0: all in one), each group an array at the target field; the last partial group is "
+           "emitted (documented); memory-sensitivity and flush-timeout options are not applied")
+    _all_views(c, "OUT")
+
+
+@handler("flow-pipeloop")
+def _pipeloop(c: Ctx):
+    st = c.s("pipeline")
+    c.consumed.update({"params", "loopOptions", "executionOptions"})
+    child = st.value.strip().rstrip("/").rsplit("/", 1)[-1] if st is not None and not st.expression and isinstance(st.value, str) and st.value.strip() else None
+    info = (c.children.get(child) or c.children.get(slug(child, 48))) if child else None
+    why = None if child else "the child pipeline is chosen by an expression at run time (or not set)"
+    if child and (not info or info.get("why")):
+        why = (info or {}).get("why") or f"child {child!r} is not in this export"
+    elif info and info["slug"] == c.pipe_slug:
+        why = "it loops over itself"
+    elif info and not info.get("takes_input"):
+        why = f"child {child!r} has no open input view to feed"
+    if why:
+        c.stub = True
+        c.todo(f"Pipeline Loop: {why}: not converted")
+        c.w(f"sl.caveat({('Pipeline Loop is not converted: ' + why)!r})")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    lo = c.val("loopOptions", {}) or {}
+    limit = _int((lo.get("iterationLimit") or {}).get("value", 10))
+    stop = lo.get("stopCondition") or {}
+    if limit is None or (lo.get("iterationLimit") or {}).get("expression"):
+        c.stub = True
+        c.todo("Pipeline Loop: the iteration limit is an expression: not converted")
+        c.w("sl.caveat('Pipeline Loop with an expression iteration limit is not converted')")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    stop_py = c.py(Setting(stop.get("value"), bool(stop.get("expression"))), "False")
+    params = [r for r in (c.val("params", []) or []) if isinstance(r, dict) and ((r.get("paramName") or {}).get("value"))]
+    cells = []
+    for r in params:
+        v = r.get("paramValue") or {}
+        cells.append(f"{str(r['paramName']['value'])!r}: {c.py(Setting(v.get('value'), bool(v.get('expression'))), 'None')}")
+    debug = bool((lo.get("debugIterationOutput") or {}).get("value"))
+    pkg = "__name__.split('.defs.')[0]"
+    c.w("ns = False")
+    c.w("OUT = []")
+    c.w(f"for doc in sl.docs({c.inp()}):")
+    c.w("    trace = []")
+    c.w(f"    for it in range({limit}):")
+    c.w(f"        got = sl.run_child({pkg}, {info['slug']!r}, {{{', '.join(cells)}}}, {info['outputs']!r}, {info['known']!r}, {info['typed']!r}, [doc])")
+    c.w("        if not got:")
+    c.w("            raise RuntimeError('Pipeline Loop: the child pipeline produced no output document')")
+    c.w("        doc = got[0]")
+    c.w(f"        done = bool({stop_py})")
+    if debug:
+        c.w("        trace.append({'iteration': it, 'child_pipeline_output': doc, 'stop_condition_evaluation': done})")
+    c.w("        if done:")
+    c.w("            break")
+    c.w("    OUT.append({**doc, '_iteration_documents': trace})" if debug else "    OUT.append(doc)")
+    c.todo(f"Pipeline Loop: child {child!r} runs in-process up to {limit} times per input document; each run's first output document feeds the next run and the "
+           "stop condition is checked on it (documented; further output documents are dropped, as documented); only the last iteration's document is emitted "
+           "(the docs do not say whether every iteration is), also when the limit is reached" + ("; debug iteration output adds _iteration_documents" if debug else "")
+           + "; executeOn / Snaplex options are not applied")
     _all_views(c, "OUT")
 
 
@@ -2545,7 +2636,7 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
             st = sn.settings.get("pipeline")
             if st is not None and st.expression and isinstance(st.value, str) and re.fullmatch(r"_\w+", st.value.strip()):
                 st = Setting(next((q.default for q in pipe.parameters if q.key == st.value.strip()[1:]), None), False)     # as the handler resolves it
-            if short(sn.class_id) != "flow-pipeexec" or st is None or st.expression or not isinstance(st.value, str) or not st.value.strip():
+            if short(sn.class_id) not in ("flow-pipeexec", "flow-pipeloop") or st is None or st.expression or not isinstance(st.value, str) or not st.value.strip():
                 continue
             child = st.value.strip().rstrip("/").rsplit("/", 1)[-1]
             target = by_name.get(child) or by_name.get(slug(child, 48))

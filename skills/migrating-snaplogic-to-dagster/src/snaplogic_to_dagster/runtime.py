@@ -690,10 +690,25 @@ def pipeline_failed(context, prefix: str) -> bool:
 
 
 # ---- more flow and transform snaps -----------------------------------------------------------------------------------------------------
-def split(doc_list: list[dict], path: list[str], include: list[tuple], null_safe: bool) -> list[dict]:
-    """JSON Splitter: one document per element of the list at `path`; each `include` (output name, parent path) copies a parent field into it."""
+def _scalar_parents(doc: Any, path: list[str]) -> dict:
+    """The scalar fields of each object on the way from `doc` to the list at `path` (outer first, so nearer parents win)."""
+    found: dict = {}
+    node = doc
+    for key in [None] + list(path[:-1]):
+        if key is not None:
+            node = node.get(key) if isinstance(node, dict) else None
+        if not isinstance(node, dict):
+            break
+        found.update({k: v for k, v in node.items() if not isinstance(v, (dict, list))})
+    return found
+
+
+def split(doc_list: list[dict], path: list[str], include: list[tuple], null_safe: bool, parents: bool = False) -> list[dict]:
+    """JSON Splitter: one document per element of the list at `path`; each `include` (output name, parent path) copies a parent field into it;
+    `parents` (Include scalar parents) adds the scalar fields of the objects above the list, the element's own fields winning."""
     out = []
     for doc in doc_list:
+        up = _scalar_parents(doc, path) if parents else {}
         lst = get_path(doc, path, null_safe)
         if lst is None and null_safe:
             continue
@@ -702,10 +717,51 @@ def split(doc_list: list[dict], path: list[str], include: list[tuple], null_safe
         for el in lst:
             if not isinstance(el, dict):
                 caveat("JSON Splitter: a list element that is not an object (its output shape is not converted)")
-            d = copy.deepcopy(el)
+            d = {**copy.deepcopy(up), **copy.deepcopy(el)} if up and isinstance(el, dict) else copy.deepcopy(el)
             for name, p in include:
                 d[name] = copy.deepcopy(get_path(doc, p, True))
             out.append(d)
+    return out
+
+
+def split_nested(doc_list: list[dict], outer: list[str], inner: list[str], include: list[tuple], null_safe: bool, parents: bool) -> list[dict]:
+    """JSON Splitter on a path with [*] in the middle (outer[*].inner): every element of the list at `outer` is split on `inner`."""
+    out = []
+    for doc in doc_list:
+        lst = get_path(doc, outer, null_safe)
+        if lst is None and null_safe:
+            continue
+        if not isinstance(lst, list):
+            caveat(f"JSON Splitter: ${'.'.join(outer)} is not a list")
+        up = _scalar_parents(doc, outer) if parents else {}
+        for el in lst:
+            sub = get_path(el, inner, True) if isinstance(el, dict) else None
+            if isinstance(sub, list):
+                rows = split([el], inner, [], True, parents)
+            elif isinstance(sub, dict):
+                rows = [copy.deepcopy(sub)]
+            elif sub is None and null_safe:
+                continue
+            else:
+                caveat(f"JSON Splitter: ${'.'.join(inner)} in an element of ${'.'.join(outer)} is not a list or an object")
+            for r in rows:
+                d = {**up, **r} if up and isinstance(r, dict) else r
+                for name, p in include:
+                    d[name] = copy.deepcopy(get_path(doc, p, True))
+                out.append(d)
+    return out
+
+
+def group_n(doc_list: list, n: int, target: list[str]) -> list[dict]:
+    """Group By N: consecutive documents in groups of n (0: one group of all), each output document holding its group at `target`."""
+    if not doc_list:
+        return []
+    size = n or len(doc_list)
+    out = []
+    for i in range(0, len(doc_list), size):
+        d: dict = {}
+        set_path(d, target, list(doc_list[i:i + size]))
+        out.append(d)
     return out
 
 
