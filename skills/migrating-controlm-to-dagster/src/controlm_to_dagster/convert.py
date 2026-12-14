@@ -1,0 +1,1248 @@
+"""Normalized Control-M model -> a Dagster project made of dagster-community-components registry components.
+
+Output layout (`write_project`):
+
+    pyproject.toml, .env.example, MIGRATION.md, migration_manifest.json
+    src/<pkg>/definitions.py                  defs_with_automation_rules(__file__): applies the applicator's rules
+    src/<pkg>/defs/<folder>/defs.yaml         one asset component per job, plus the folder's schedules
+    src/<pkg>/defs/ctm_conditions/defs.yaml   conditions nothing in the export adds (external assets) + the
+                                              AutomationConditionApplicatorComponent rules (cross-folder waits)
+    src/<pkg>/defs/ctm_actions/defs.yaml      On-Do actions and notifications (EventAutomationComponent)
+    src/<pkg>/defs/controlm_bridge/defs.yaml  plug-in jobs left in Control-M and ordered from Dagster
+
+There is no generated Python step: what no component covers is a loud stub (a shell component that fails with
+`CTM-CAVEAT: <reason>`) that keeps its place in the graph, and the report says what is missing.
+"""
+
+import json
+import re
+from collections import OrderedDict, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import schedule as sch
+from .model import Job, Model
+from .variables import render
+
+MIN_REGISTRY = "0.10.232"
+DRY = "{{ env.CTM_DRY_RUN == '1' }}"
+FIELDS = json.loads((Path(__file__).parent / "registry_fields.json").read_text(encoding="utf-8"))
+
+CONVERTED, CAVEAT, STUB, BRIDGED, REMOVED, MANUAL = "converted", "converted with caveats", "stub", "bridged", "removed", "converted (manual)"
+
+
+def slug(s: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9]+", "_", str(s)).strip("_").lower()
+    return ("j_" + s) if (not s or s[0].isdigit()) else s
+
+
+def jinja_safe(s):
+    """Dagster renders component strings through Jinja when the YAML loads; keep shell text such as `${#a}` literal."""
+    if isinstance(s, str) and re.search(r"\{\{|\{%|\{#", s):
+        return "{% raw %}" + s + "{% endraw %}"
+    return s
+
+
+@dataclass
+class Item:
+    kind: str                 # job | folder | schedule | condition | resource | calendar | action
+    source: str
+    artifact: str = ""
+    component: str = ""
+    status: str = CONVERTED
+    notes: list = field(default_factory=list)
+    folder: str = ""
+    job_type: str = ""
+
+    @property
+    def classification(self):
+        return {CONVERTED: "MECH", MANUAL: "MECH", REMOVED: "MECH", CAVEAT: "JUDG", BRIDGED: "JUDG"}.get(self.status, "NONE")
+
+
+@dataclass
+class Result:
+    files: dict = field(default_factory=dict)
+    items: list = field(default_factory=list)
+    gaps: list = field(default_factory=list)          # (component, field-or-feature, why) seen on this export
+    needs_input: list = field(default_factory=list)
+    pools: dict = field(default_factory=dict)          # pool -> limit text
+    env: dict = field(default_factory=dict)            # env var -> what it is
+    warnings: list = field(default_factory=list)
+
+
+class _Doc:
+    def __init__(self, typ, attrs, comment=""):
+        self.typ, self.attrs, self.comment = typ, attrs, comment
+
+
+def _yaml_docs(docs) -> str:
+    import yaml
+
+    class _D(yaml.SafeDumper):
+        pass
+
+    _D.add_representer(OrderedDict, lambda d, data: d.represent_dict(data.items()))
+    out = []
+    for d in docs:
+        body = yaml.dump({"type": d.typ, "attributes": d.attrs}, Dumper=_D, sort_keys=False, allow_unicode=True, width=1000)
+        out.append(("".join(f"# {ln}\n" for ln in d.comment.splitlines()) if d.comment else "") + body)
+    return "---\n".join(out)
+
+
+class Converter:
+    def __init__(self, model: Model, *, pkg="ctm_migrated", timezone="UTC", new_day="0000", partition_start="2026-01-01"):
+        self.m, self.pkg, self.tz, self.new_day, self.partition_start = model, pkg, timezone, new_day, partition_start
+        self.r = Result(warnings=list(model.warnings))
+        self.asset = {}            # job key -> asset name (None for removed dummies)
+        self.items = {}            # job key -> Item
+        self.deps = defaultdict(list)       # job key -> [(upstream job key, condition, date)]
+        self.ext_deps = defaultdict(list)   # job key -> [(external asset key, condition, date)]
+        self.fail_paths = defaultdict(list)  # job key -> [(trigger job key, status, what)]
+        self.docs = defaultdict(list)       # file -> [_Doc]
+        self.rules = []                      # applicator rules
+        self.automations = []                # EventAutomation docs
+        self.bridge_jobs = []
+        self.externals = OrderedDict()       # external asset key -> description
+        self.mode = {}                       # job key -> scheduled | automation | manual | cyclic | event | removed
+        self.attrs_by_asset = {}
+        self.gates = defaultdict(list)       # job key -> time-gate asset names             # asset name -> its component attributes (to add time gates)
+
+    # ---------------------------------------------------------------------------------------------------- helpers
+    def gap(self, component, feature, why):
+        g = (component, feature, why)
+        if g not in self.r.gaps:
+            self.r.gaps.append(g)
+
+    def put(self, item: Item, typ: str, attrs: dict, out: list, comment=""):
+        """Keep only the attributes the installed registry has; every dropped attribute is a named caveat + gap."""
+        known = set(FIELDS.get(typ, []))
+        clean = OrderedDict()
+        for k, v in attrs.items():
+            if v is None or v == [] or v == {}:
+                continue
+            if known and k not in known:
+                why = {"run_window": "the Control-M time window (FromTime/ToTime) or weekday gate is not enforced on this step",
+                       "template_vars": "%%ODATE-style variables cannot be rendered at run time",
+                       "retry_policy_max_retries": "the Control-M rerun limit is not applied",
+                       "pool": "the Control-M resource is not enforced",
+                       "freshness_cron": "the late-end notification is not converted",
+                       "dry_run": "the dry-run switch is not available (gate refuses to run it)"}.get(k, f"{k} is dropped")
+                item.notes.append(f"{typ} has no `{k}` field: {why}")
+                self.gap(typ, k, why)
+                if k == "template_vars":
+                    item.status = STUB if item.status != STUB else item.status
+                elif item.status == CONVERTED:
+                    item.status = CAVEAT
+                continue
+            clean[k] = v
+        out.append(_Doc(f"dagster_community_components.{typ}", clean, comment))
+        name = clean.get("asset_name") or clean.get("asset_key")
+        if name:
+            self.attrs_by_asset[name] = clean
+        return clean
+
+    def job_tz(self, job):
+        tz, note = sch.iana(job.timezone, self.tz)
+        return tz, note
+
+    # ---------------------------------------------------------------------------------------------------- graph
+    def build_graph(self):
+        producers = defaultdict(list)       # condition name -> [job key] (added on OK)
+        fail_producers = defaultdict(list)  # condition name -> [(job key, status)]
+        for j in self.m.jobs:
+            for c in j.add_events:
+                producers[c.name].append(j.key)
+            for st in j.on:
+                for a in st.actions:
+                    if a.kind == "add_cond" and a.fields.get("Event"):
+                        if st.status in ("OK",):
+                            producers[a.fields["Event"]].append(j.key)
+                        else:
+                            fail_producers[a.fields["Event"]].append((j.key, st.status or st.output or "status"))
+        by_name = {}
+        for j in self.m.jobs:
+            by_name.setdefault((j.folder, j.name), j)
+        for j in self.m.jobs:
+            for prev in j.flow_after:
+                f, n = (prev.split(":", 1) if ":" in prev else (j.folder, prev))
+                up = by_name.get((f, n))
+                if up:
+                    self.deps[j.key].append((up.key, f"Flow {n} -> {j.name}", "ODAT"))
+            for c in j.wait_for:
+                ups = [k for k in producers.get(c.name, []) if k != j.key]
+                if ups:
+                    for k in ups:
+                        self.deps[j.key].append((k, c.name, c.date))
+                    if len(ups) > 1:
+                        self.items_note(j, f"condition {c.name!r} is added by {len(ups)} jobs ({', '.join(ups)}); Control-M needs any one, Dagster waits for all")
+                elif c.name in fail_producers:
+                    for k, st in fail_producers[c.name]:
+                        self.fail_paths[j.key].append((k, st, f"condition {c.name}"))
+                else:
+                    key = f"ctm_condition/{slug(c.name)}"
+                    self.externals[key] = f"Control-M condition {c.name} (no job in the export adds it)"
+                    self.ext_deps[j.key].append((key, c.name, c.date))
+        for j in self.m.jobs:
+            for st in j.on:
+                for a in st.actions:
+                    if a.kind != "run":
+                        continue
+                    folder, jobname = a.fields.get("Folder", ""), a.fields.get("Job", "")
+                    targets = [t for t in self.m.jobs if t.folder == folder and (not jobname or t.name == jobname)]
+                    if not targets:
+                        self.items_note(j, f"{a.fields.get('_type')} orders {folder}/{jobname or '*'}, which is not in the export (not converted)")
+                    for t in targets:
+                        if not jobname and any(self._in_folder_dep(t, o) for o in targets):
+                            continue            # forcing a folder: start from its first jobs, the rest follow by dependency
+                        self.fail_paths[t.key].append((j.key, st.status or st.output or "status", f"{a.fields.get('_type')} of {j.name}"))
+
+    def _in_folder_dep(self, t, others):
+        keys = {o.key for o in others}
+        return any(k in keys for k, _, _ in self.deps.get(t.key, []))
+
+    def items_note(self, job, note):
+        self.items.setdefault(job.key, Item("job", job.key, folder=job.folder, job_type=job.raw_type)).notes.append(note)
+
+    def resolve_dummies(self):
+        """Dummy jobs are join points: no asset; jobs after a dummy depend on the jobs before it."""
+        for j in self.m.jobs:
+            if j.type == "dummy" or j.run_as_dummy:
+                self.asset[j.key] = None
+        changed = True
+        while changed:
+            changed = False
+            for k, ups in list(self.deps.items()):
+                new = []
+                for up, cond, date in ups:
+                    if up in self.asset and self.asset[up] is None:
+                        new.extend((u2, f"{cond} (via Dummy {up})", d2) for u2, _, d2 in self.deps.get(up, []))
+                        for e in self.ext_deps.get(up, []):
+                            if e not in self.ext_deps[k]:
+                                self.ext_deps[k].append(e)
+                        changed = True
+                    else:
+                        new.append((up, cond, date))
+                self.deps[k] = new
+
+    # ---------------------------------------------------------------------------------------------------- jobs
+    def name_assets(self):
+        seen = set()
+        for j in self.m.jobs:
+            if j.key in self.asset:
+                continue
+            base = f"{slug(j.folder)}__{slug(j.name)}"
+            if base in seen:
+                base = f"{slug('_'.join(j.path))}__{slug(j.name)}"
+            seen.add(base)
+            self.asset[j.key] = base
+
+    def upstream_assets(self, j):
+        ups = []
+        for k, _, _ in self.deps.get(j.key, []):
+            a = self.asset.get(k)
+            if a and a not in ups:
+                ups.append(a)
+        for key, _, _ in self.ext_deps.get(j.key, []):
+            if key not in ups:
+                ups.append(key)
+        return ups
+
+    def convert_job(self, j: Job, out: list):
+        it = self.items.setdefault(j.key, Item("job", j.key, folder=j.folder, job_type=j.raw_type))
+        it.folder, it.job_type = j.folder, j.raw_type
+        if self.asset.get(j.key) is None:
+            it.status, it.artifact = REMOVED, "(none: Dummy job removed; the jobs after it depend on the jobs before it)"
+            if j.run_as_dummy and j.type != "dummy":
+                it.notes.append("RunAsDummy is set: the job is neutralised in Control-M, so it is removed here too; convert it when it is re-enabled")
+            if j.add_events and not self.deps.get(j.key) and not self.ext_deps.get(j.key):
+                it.notes.append("a Dummy with no predecessor that only adds conditions: the jobs waiting for them now start with their own schedule")
+            return
+        name = self.asset[j.key]
+        it.artifact = f"asset {name}"
+        tz, tz_note = self.job_tz(j)
+        if tz_note:
+            it.notes.append(tz_note)
+        if j.host or j.run_as:
+            it.notes.append(f"runs on the Dagster code location as its user, not on Control-M agent host {j.host or '?'} as {j.run_as or '?'} "
+                            "(Run-As and agent host have no Dagster equivalent; the ssh_asset component lacks template_vars, run_window and pool, see the wishlist)")
+        common = OrderedDict()
+        common["group_name"] = slug("__".join(j.path))
+        desc = (j.description + " " if j.description else "") + f"[Control-M: {'/'.join(j.path)}/{j.name}, {j.raw_type}]"
+        common["description"] = desc
+        common["deps"] = self.upstream_assets(j) or None
+        tags = OrderedDict([("controlm_folder", slug(j.folder)), ("controlm_job", slug(j.name)[:63])])
+        if j.application:
+            tags["controlm_application"] = slug(j.application)[:63]
+        if j.sub_application:
+            tags["controlm_sub_application"] = slug(j.sub_application)[:63]
+        common["asset_tags"] = tags
+        common["kinds"] = ["controlm"]
+        pool = self.pool_for(j, it)
+        if pool:
+            common["pool"] = pool
+        retry = self.retry_for(j, it)
+        common.update(retry)
+        window = self.window_for(j, tz, it)
+        common.update(window)
+        fresh = self.freshness_for(j, it)
+        common.update(fresh)
+        common["dry_run"] = DRY
+
+        handler = {
+            "command": self.c_shell, "script": self.c_shell, "embedded": self.c_shell, "hdfs": self.c_shell,
+            "filewatcher_create": self.c_watch, "filewatcher_delete": self.c_watch,
+            "sql_script": self.c_sql, "stored_procedure": self.c_sql, "embedded_query": self.c_sql,
+            "file_transfer": self.c_transfer, "spark": self.c_spark, "plugin": self.c_bridge,
+        }.get(j.type)
+        if handler is None:
+            self.stub(j, it, common, out, f"job type {j.raw_type!r} is not recognised")
+        else:
+            handler(j, it, common, out)
+        self.on_do(j, it, name)
+
+    # -- shell -----------------------------------------------------------------------------------------------
+    def shell_text(self, j, it):
+        f = j.fields
+        if j.source == "xml":
+            if j.type == "command":
+                return f.get("CMDLINE", ""), None
+            if j.type == "embedded":
+                return None, f.get("INSTREAM", "")
+            path = (f.get("MEMLIB", "").rstrip("/") + "/" if f.get("MEMLIB") else "") + f.get("MEMNAME", "")
+            parms = [j.variables[k] for k in sorted((k for k in j.variables if re.match(r"^PARM\d+$", k)), key=lambda x: int(x[4:]))]
+            return " ".join([path] + [_q(p) for p in parms]), None
+        if j.type == "command":
+            cmd = f.get("Command", "")
+        elif j.type == "script":
+            path = (str(f.get("FilePath", "")).rstrip("/\\") + "/" if f.get("FilePath") else "") + str(f.get("FileName", ""))
+            args = f.get("Arguments", []) or []
+            cmd = " ".join([path] + [_q(str(a)) for a in args])
+        elif j.type == "hdfs":
+            cmds = []
+            for c in f.get("Commands", []) or []:
+                for k, v in c.items():
+                    cmds.append(f"hdfs dfs -{k} {v}")
+            it.notes.append("HDFS commands run through the `hdfs dfs` CLI on the code location (needs the Hadoop client and its config)")
+            return " && ".join(cmds), None
+        else:
+            script = str(f.get("Script", "")).replace("\\n", "\n")
+            return None, script
+        pre, post = f.get("PreCommand"), f.get("PostCommand")
+        if pre or post:
+            it.notes.append("PreCommand / PostCommand run in the same shell before / after the command; the job's status is the command's")
+            cmd = "\n".join(x for x in [str(pre) if pre else "", cmd, "rc=$?" if post else "", str(post) if post else "", "exit $rc" if post else ""] if x)
+        return cmd, None
+
+    def c_shell(self, j, it, common, out):
+        cmd, script = self.shell_text(j, it)
+        attrs = OrderedDict([("asset_name", self.asset[j.key])])
+        text = script if script is not None else cmd
+        r = render(text, j, shell=True)
+        if r.unresolved:
+            return self.stub(j, it, common, out, f"variables with no Dagster equivalent: {', '.join(sorted(set(r.unresolved)))}", source_text=text)
+        for ev, src in r.env.items():
+            self.r.env[ev] = f"value of Control-M variable %%{src} (read at run time; the step fails if it is unset)"
+            it.notes.append(f"%%{src} is read from env var {ev} at run time (unset: the step fails)")
+        it.notes.extend(r.notes)
+        if r.odate:
+            it.notes.append("ODATE variables use the run's logical date (the schedule tick in the schedule's time zone); a manual run takes today, a run after midnight the new day")
+        if script is not None:
+            interp, body = _interpreter(script, j.fields.get("FileName") or j.fields.get("SCRIPT_FILE_NAME") or "")
+            attrs["script"] = jinja_safe(r.text if body is None else render(body, j, shell=True).text)
+            if interp:
+                attrs["interpreter"] = interp
+            it.component = "ShellCommandAssetComponent (script)"
+        else:
+            attrs["command"] = jinja_safe(r.text)
+            it.component = "ShellCommandAssetComponent"
+        if r.template:
+            attrs["template_vars"] = True
+        attrs.update(common)
+        attrs.update(self.exit_handling(j, it))
+        self.put(it, "ShellCommandAssetComponent", attrs, out)
+        self.finish(it)
+
+    def exit_handling(self, j, it):
+        extra = OrderedDict()
+        codes, patterns_fail = [], []
+        for st in j.on:
+            kinds = {a.kind for a in st.actions}
+            if "set_ok" in kinds:
+                if st.status == "NOTOK":
+                    extra["continue_on_failure"] = True
+                    extra["failure_check"] = "warn"
+                    it.notes.append("On NOTOK Set-To-OK: the asset still materializes after a failure (continue_on_failure) and a WARN asset check records it")
+                elif re.match(r"^\d+$", st.status or ""):
+                    codes.append(int(st.status))
+                elif st.output:
+                    it.notes.append(f"output {st.output!r} -> Set-To-OK has no equivalent (a matching output does not turn a failure into success): not converted")
+                    self.gap("ShellCommandAssetComponent", "succeed_on_output_pattern", "Control-M On-Do 'output matches -> set OK'")
+                    it.status = CAVEAT
+                elif st.status:
+                    it.notes.append(f"On {st.status} Set-To-OK is not converted")
+                    it.status = CAVEAT
+            if "set_notok" in kinds:
+                if st.output:
+                    patterns_fail.append(_glob_to_re(st.output))
+                elif st.status == "OK":
+                    it.notes.append("On OK Set-To-NOTOK is not converted (the job always fails in Control-M?)")
+                    it.status = CAVEAT
+        if codes:
+            extra["success_exit_codes"] = sorted(set(codes))
+            it.notes.append(f"exit codes {sorted(set(codes))} are a success (On <code> Set-To-OK)")
+        if patterns_fail:
+            extra["fail_on_output_pattern"] = "|".join(patterns_fail)
+            it.notes.append("On output pattern -> Set-To-NOTOK: fail_on_output_pattern")
+        return extra
+
+    # -- stubs ------------------------------------------------------------------------------------------------
+    def stub(self, j, it, common, out, reason, source_text=None):
+        it.status = STUB
+        it.component = "ShellCommandAssetComponent (loud stub)"
+        msg = f"CTM-CAVEAT: {reason}"
+        it.notes.append(f"stub: {reason}")
+        attrs = OrderedDict([("asset_name", self.asset[j.key]),
+                             ("command", "echo " + _q(msg) + " >&2; exit 1")])
+        attrs.update({k: v for k, v in common.items() if k not in ("dry_run",)})
+        attrs["description"] = (common.get("description", "") + f" STUB ({reason}). Source: " + (source_text or json.dumps(j.raw, default=str))[:1500])
+        self.put(it, "ShellCommandAssetComponent", attrs, out)
+
+    # -- file watcher -----------------------------------------------------------------------------------------
+    def c_watch(self, j, it, common, out):
+        f = j.fields
+        if j.source == "xml":
+            parts = f.get("CMDLINE", "").split()
+            path = parts[1] if len(parts) > 1 else ""
+            fields = {"Path": path}
+            it.notes.append("ctmfw command line: only the path and mode are read; check its size, interval and iteration arguments")
+        else:
+            fields = f
+        r = render(str(fields.get("Path", "")), j, shell=False)
+        if r.unresolved or r.template:
+            return self.stub(j, it, common, out, f"file watcher path {fields.get('Path')!r} needs run-time variables; wait_until_asset has no template_vars")
+        attrs = OrderedDict([("asset_name", self.asset[j.key])])
+        if j.type == "filewatcher_create":
+            attrs["condition"] = "file_exists"
+            attrs["file_pattern"] = r.text
+            size = _size(fields.get("MinimumSize", ""))
+            if size:
+                attrs["minimum_size"] = size
+            it.component = "WaitUntilAssetComponent (file_exists)"
+        else:
+            attrs["condition"] = "shell_exit_zero"
+            attrs["command"] = f"! ls {r.text} >/dev/null 2>&1"
+            it.component = "WaitUntilAssetComponent (shell_exit_zero: file gone)"
+        interval = str(fields.get("SearchInterval", "") or "")
+        attrs["poll_seconds"] = int(interval) if interval.isdigit() else 60
+        limit = str(fields.get("TimeLimit", "") or "")
+        if limit.isdigit() and int(limit) > 0:
+            attrs["timeout_seconds"] = int(limit) * 60
+        else:
+            attrs["timeout_seconds"] = 86400
+            it.notes.append("no TimeLimit: waits up to 24 h (Control-M waits until the job leaves Active Jobs)")
+        for k in ("MinimalAge", "MaximalAge", "StartTime", "StopTime"):
+            if fields.get(k):
+                it.notes.append(f"file watcher {k}={fields[k]!r} is not enforced")
+                self.gap("WaitUntilAssetComponent", f"file_exists {k}", f"Control-M file watcher {k}")
+                it.status = CAVEAT
+        it.notes.append("the watcher holds a run slot while it waits (it is a step of the scheduled run, as in Control-M); "
+                        "an event-driven alternative is filesystem_monitor (a sensor), which starts a run per file instead")
+        attrs.update(common)
+        self.put(it, "WaitUntilAssetComponent", attrs, out)
+        self.finish(it)
+
+    # -- SQL ----------------------------------------------------------------------------------------------------
+    def c_sql(self, j, it, common, out):
+        f = j.fields
+        prof = f.get("ConnectionProfile", "")
+        env = "CTM_CONN_" + re.sub(r"[^A-Za-z0-9]", "_", prof or "DEFAULT").upper()
+        ptype = self.m.profiles.get(prof).type if prof in self.m.profiles else "not in the export"
+        self.r.env[env] = f"SQLAlchemy URL for Control-M connection profile {prof or '?'} ({ptype})"
+        attrs = OrderedDict([("asset_key", self.asset[j.key]), ("connection_string_env_var", env)])
+        if j.type == "sql_script":
+            path = render(str(f.get("SQLScript", "")), j, shell=False)
+            if path.unresolved or path.template:
+                return self.stub(j, it, common, out, f"SQL script path {f.get('SQLScript')!r} needs run-time variables (sql_asset's sql_file has no template_vars)")
+            attrs["sql_file"] = path.text
+            attrs["split_statements"] = True
+            it.notes.append(f"the SQL script is read from {path.text} on the code location (Control-M reads it on the agent); copy it into the project")
+            it.component = "SqlAssetComponent (sql_file)"
+        elif j.type == "embedded_query":
+            q = render(str(f.get("Query", f.get("SQLQuery", ""))), j, shell=False)
+            if q.unresolved:
+                return self.stub(j, it, common, out, f"query uses variables with no equivalent: {q.unresolved}")
+            attrs["sql"] = jinja_safe(q.text)
+            if q.template:
+                attrs["template_vars"] = True
+            it.component = "SqlAssetComponent (sql)"
+        else:
+            proc = f.get("StoredProcedure") or f.get("Procedure") or f.get("SPName") or ""
+            schema = f.get("Schema", "")
+            params = f.get("Parameters", []) or []
+            names = [list(p.keys())[0] for p in params if isinstance(p, dict) and p]
+            attrs["sql"] = f"CALL {schema + '.' if schema else ''}{proc}({', '.join(':' + slug(n) for n in names)})"
+            if names:
+                attrs["parameters"] = {slug(n): str(list(p.values())[0]) for n, p in zip(names, params)}
+                attrs["named_parameters"] = True
+            it.notes.append("stored procedure: written as CALL with named parameters; the CALL syntax and OUT parameters differ by database (verify)")
+            it.status = CAVEAT
+            it.component = "SqlAssetComponent (CALL)"
+        if f.get("Parameters") and j.type == "sql_script":
+            it.notes.append(f"SQL script parameters {f['Parameters']} are not passed: Control-M substitutes them into the script text; sql_asset binds parameters but cannot substitute text")
+            self.gap("SqlAssetComponent", "script_variables", "Control-M SQLScript Parameters substituted into the script text (sqlplus &var style)")
+            it.status = CAVEAT
+        if str(f.get("Autocommit", "")).upper() in ("Y", "YES", "TRUE"):
+            attrs["autocommit"] = True
+        if str(f.get("OutputSQLOutput", "")).upper() in ("Y", "YES", "TRUE"):
+            attrs["fetch_last_statement_rows"] = True
+        attrs.update(common)
+        self.put(it, "SqlAssetComponent", attrs, out)
+        self.finish(it)
+
+    # -- file transfer -----------------------------------------------------------------------------------------
+    def _url(self, prof_name, path, it, side):
+        p = self.m.profiles.get(prof_name)
+        if p is None:
+            return None, None, f"connection profile {prof_name!r} is not in the export"
+        t = p.type.lower()
+        envp = "CTM_CP_" + re.sub(r"[^A-Za-z0-9]", "_", prof_name).upper()
+        if t.endswith(":local"):
+            return path, None, None
+        if t.endswith(":sftp") or t.endswith(":ftp") or t.endswith(":ftps"):
+            scheme = "sftp" if t.endswith(":sftp") else "ftp"
+            host = p.fields.get("HostName", "")
+            port = p.fields.get("Port", "")
+            self.r.env[f"{envp}_USER"] = f"user for connection profile {prof_name}"
+            self.r.env[f"{envp}_PASSWORD"] = f"password for connection profile {prof_name}"
+            opts = OrderedDict([("username", "{{ env." + envp + "_USER }}"), ("password", "{{ env." + envp + "_PASSWORD }}")])
+            if port:
+                opts["port"] = int(port)
+            it.notes.append(f"{side} credentials come from {envp}_USER / {envp}_PASSWORD, read when the definitions load (object_store_copy_asset has no *_env_var credential fields)")
+            self.gap("ObjectStoreCopyAssetComponent", "source/dest credential env vars", "credentials resolved at run time, like sql_asset's connection_string_env_var")
+            return f"{scheme}://{host}{'' if path.startswith('/') else '/'}{path}", opts, None
+        if ":s3" in t or "amazon" in t:
+            return None, None, f"S3 connection profile {prof_name!r}: bucket handling not converted"
+        return None, None, f"connection profile type {p.type!r} is not converted"
+
+    def c_transfer(self, j, it, common, out):
+        f = j.fields
+        transfers = f.get("FileTransfers", []) or []
+        if not transfers or len(transfers) > 1:
+            return self.stub(j, it, common, out, f"{len(transfers)} transfers in one job: object_store_copy_asset copies one source per asset")
+        t = transfers[0]
+        src_p, dst_p = f.get("ConnectionProfileSrc", ""), f.get("ConnectionProfileDest", "")
+        src, dst = str(t.get("Src", "")), str(t.get("Dest", ""))
+        if str(t.get("TransferOption", "SrcToDest")).lower() == "desttosrc":
+            src_p, dst_p, src, dst = dst_p, src_p, dst, src
+        rs, rd = render(src, j, shell=False), render(dst, j, shell=False)
+        if rs.unresolved or rd.unresolved or rs.template or rd.template:
+            self.gap("ObjectStoreCopyAssetComponent", "template_vars", "file paths with %%ODATE-style variables")
+            return self.stub(j, it, common, out, "transfer paths need run-time variables; object_store_copy_asset has no template_vars")
+        su, so, err1 = self._url(src_p, rs.text, it, "source")
+        du, do, err2 = self._url(dst_p, rd.text, it, "destination")
+        if err1 or err2:
+            return self.stub(j, it, common, out, err1 or err2)
+        attrs = OrderedDict([("asset_name", self.asset[j.key])])
+        if any(ch in su for ch in "*?"):
+            base, pat = su.rsplit("/", 1)
+            attrs["source_url"], attrs["dest_url"], attrs["wildcard"] = base, du.rsplit("/", 1)[0] if any(ch in du for ch in "*?") else du, pat
+        else:
+            attrs["source_url"], attrs["dest_url"] = su, du
+        if so:
+            attrs["source_storage_options"] = so
+        if do:
+            attrs["dest_storage_options"] = do
+        if str(t.get("TransferType", "Binary")).lower() == "ascii":
+            it.notes.append("ASCII transfer type: line endings are not converted (the copy is binary)")
+            it.status = CAVEAT
+        for k in ("PreCommandSrc", "PostCommandSrc", "PreCommandDest", "PostCommandDest"):
+            if t.get(k):
+                it.notes.append(f"{k} {t[k]} is not run")
+                self.gap("ObjectStoreCopyAssetComponent", "pre/post commands", "Control-M file transfer pre/post commands (rm, chmod, mkdir, rename)")
+                it.status = CAVEAT
+        it.component = "ObjectStoreCopyAssetComponent"
+        attrs.update(common)
+        self.put(it, "ObjectStoreCopyAssetComponent", attrs, out)
+        self.finish(it)
+
+    # -- spark --------------------------------------------------------------------------------------------------
+    def c_spark(self, j, it, common, out):
+        f = j.fields
+        app = f.get("SparkScript") or f.get("ProgramJar") or ""
+        args = [str(a) for a in f.get("Arguments", []) or []]
+        rendered = [render(a, j, shell=False) for a in [app] + args]
+        if any(r.unresolved for r in rendered):
+            return self.stub(j, it, common, out, "spark arguments use variables with no equivalent")
+        attrs = OrderedDict([("asset_name", self.asset[j.key]), ("application", rendered[0].text)])
+        if rendered[1:]:
+            attrs["application_args"] = [r.text for r in rendered[1:]]
+        if f.get("MainClass"):
+            attrs["class_name"] = f["MainClass"]
+        if any(r.template for r in rendered):
+            attrs["template_vars"] = True
+        attrs["master_env_var"] = "CTM_SPARK_MASTER"
+        self.r.env["CTM_SPARK_MASTER"] = "spark-submit --master for jobs from Control-M Hadoop connection profiles"
+        if f.get("PreCommands") or f.get("PostCommands"):
+            it.notes.append("Hadoop Pre/PostCommands are not run")
+            self.gap("SparkSubmitAssetComponent", "pre/post HDFS commands", "Control-M Hadoop job PreCommands / PostCommands")
+            it.status = CAVEAT
+        it.notes.append(f"Hadoop connection profile {f.get('ConnectionProfile', '?')!r}: set CTM_SPARK_MASTER and HADOOP_CONF_DIR for the code location")
+        it.component = "SparkSubmitAssetComponent"
+        attrs.update(common)
+        self.put(it, "SparkSubmitAssetComponent", attrs, out)
+        self.finish(it)
+
+    # -- bridge -------------------------------------------------------------------------------------------------
+    def c_bridge(self, j, it, common, out):
+        it.status = BRIDGED
+        it.component = "ControlMIntegrationComponent (bridge)"
+        it.artifact = f"asset {self.asset[j.key]} (job stays in Control-M; Dagster orders it and waits)"
+        it.notes.append(f"application plug-in {j.raw_type}: no registry component converts it, so the job stays defined in Control-M and "
+                        "Dagster orders it through the Automation API (POST /run/order) and waits for it; port it later")
+        it.notes.append("the bridge asset is unpartitioned (partition_type: none): it orders with the run's logical date as ODATE (YYYYMMDD), "
+                        "i.e. the schedule tick, else today when an automation rule or a person starts it")
+        spec = OrderedDict([("job_name", j.name), ("asset_name", self.asset[j.key]),
+                            ("description", common["description"]), ("folder", "/".join(j.path)),
+                            ("application", j.application), ("sub_application", j.sub_application),
+                            ("host", j.host or self._ctm_server(j)), ("ctm_server", self._ctm_server(j)), ("run_as", j.run_as or "svc_dagster")])
+        if common.get("deps"):
+            spec["deps"] = common["deps"]
+        self.bridge_jobs.append(spec)
+        self.mode[j.key] = "automation"
+
+    def _ctm_server(self, j):
+        """The bridge sends `host` as the order's `ctm` (the Control-M server), so give it the server, not the agent."""
+        f = self.m.folders.get(j.folder)
+        server = f.server if f and f.server else ""
+        it = self.items[j.key]
+        if server:
+            it.notes.append(f"the bridge orders it on Control-M server {server} (`ctm_server`, sent as the order's `ctm`); agent {j.host or '?'} is set in Control-M")
+        else:
+            it.notes.append("no Control-M server in the export: set the bridge job's `ctm_server` to the server name (it is sent as the order's `ctm`)")
+            it.status = STUB
+        return server or j.host
+
+    def finish(self, it):
+        if it.status == CONVERTED and it.notes:
+            if any(not n.startswith(("runs on the Dagster code location", "ODATE variables", "%%")) for n in it.notes):
+                it.status = CAVEAT
+
+    # ---------------------------------------------------------------------------------------------------- common pieces
+    def pool_for(self, j, it):
+        excl = [n for n, t in j.locks if t.lower().startswith("excl")]
+        shared = [n for n, t in j.locks if not t.lower().startswith("excl")]
+        pools = list(j.pools)
+        chosen = None
+        if excl:
+            chosen = f"ctm_lock_{slug(excl[0])}"
+            self.r.pools[chosen] = "1 (Control-M exclusive control resource)"
+        elif pools:
+            chosen = f"ctm_{slug(pools[0][0])}"
+            self.r.pools.setdefault(chosen, f"the maximum of Control-M quantitative resource {pools[0][0]} (from `ctm run resources::get`)")
+            if pools[0][1] > 1:
+                it.notes.append(f"resource {pools[0][0]} quantity {pools[0][1]}: a Dagster pool slot is 1 per step; set the pool limit to max/{pools[0][1]} if every user takes {pools[0][1]}")
+                it.status = CAVEAT if it.status == CONVERTED else it.status
+        rest = excl[1:] + [n for n, _ in pools[1:] if not excl] + ([pools[0][0]] if excl and pools else [])
+        if rest:
+            it.notes.append(f"resources {rest} are not enforced (one pool per step)")
+            self.gap("(Dagster core)", "several pools per step", "Control-M jobs that take several resources at once")
+        if shared:
+            it.notes.append(f"shared control resources {shared} have no Dagster equivalent (a shared lock only excludes exclusive holders); not enforced")
+            self.gap("(Dagster core) / rpa_queue_concurrency_lock", "shared/exclusive lock", "Control-M control resources of type Shared")
+        return chosen
+
+    def retry_for(self, j, it):
+        out = OrderedDict()
+        rl = j.rerun_limit
+        has_rerun_action = any(a.kind == "rerun" for st in j.on if st.status in ("NOTOK", "") for a in st.actions)
+        if rl and (rl.get("times") or "").isdigit() and int(rl["times"]) > 0:
+            out["retry_policy_max_retries"] = int(rl["times"])
+            every = rl.get("every") or ""
+            if every.isdigit():
+                mult = {"minutes": 60, "hours": 3600, "days": 86400}.get(str(rl.get("units", "Minutes")).lower(), 60)
+                out["retry_policy_delay_seconds"] = int(every) * mult
+        elif has_rerun_action:
+            out["retry_policy_max_retries"] = 1
+            it.notes.append("On NOTOK Rerun without a rerun limit: one retry")
+        return out
+
+    def window_for(self, j, tz, it):
+        out = OrderedDict()
+        w = j.when
+        to = w.to_time if w.to_time and w.to_time != ">" else ""
+        if to:
+            fh, fm = sch.hhmm(w.from_time, "0000")
+            th, tm = sch.hhmm(to)
+            days = ""
+            out["run_window"] = f"{fh:02d}:{fm:02d}-{th:02d}:{tm:02d} {tz}{days}"
+            if (th, tm) < (fh, fm):
+                it.notes.append("time window crosses midnight: check that run_window handles a window that wraps")
+            it.notes.append(f"ToTime {to}: after it the step is skipped (and the jobs after it); Control-M keeps the job waiting in Active Jobs until it leaves (DaysKeepActive)")
+        return out
+
+    def freshness_for(self, j, it):
+        out = OrderedDict()
+        for n in j.notify:
+            t = str(n.get("type", ""))
+            by = n.get("By") or n.get("Time") or ""
+            if t in ("DoesNotEnd", "Shout:LATETIME", "Shout:LATESUB", "DoesNotStart") and by:
+                h, m = sch.hhmm(by)
+                out["freshness_cron"] = f"{m} {h} * * *"
+                fh, fm = sch.hhmm(j.when.from_time, self.new_day)
+                lag = max(15, (h * 60 + m) - (fh * 60 + fm)) if (h * 60 + m) > (fh * 60 + fm) else 60
+                out["freshness_max_lag_minutes"] = lag
+                it.notes.append(f"{t} by {by}: a freshness policy (stale if not materialized within {lag} min before {h:02d}:{m:02d}); alerting on it is a Dagster+ alert policy")
+        return out
+
+    # ---------------------------------------------------------------------------------------------------- On-Do
+    def on_do(self, j, it, name):
+        smtp = OrderedDict([("smtp_host_env_var", "SMTP_HOST"), ("smtp_port_env_var", "SMTP_PORT"),
+                            ("smtp_user_env_var", "SMTP_USER"), ("smtp_password_env_var", "SMTP_PASSWORD"),
+                            ("from_addr", "{{ env.CTM_MAIL_FROM or 'dagster@localhost' }}")])
+        for st in j.on:
+            for a in st.actions:
+                if a.kind in ("set_ok", "set_notok", "rerun", "add_cond", "del_cond", "run"):
+                    continue            # handled with the step, the graph or the fail paths
+                trig = self._trigger(st, name, it)
+                if trig is None:
+                    continue
+                if a.kind == "mail":
+                    to = [x.strip() for x in re.split(r"[;,]", str(a.fields.get("To", ""))) if x.strip()]
+                    cc = [x.strip() for x in re.split(r"[;,]", str(a.fields.get("CC", ""))) if x.strip()]
+                    for k in ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD"):
+                        self.r.env[k] = "SMTP server for Control-M On-Do mail actions"
+                    self.r.env["CTM_MAIL_FROM"] = "sender address for Control-M On-Do mail actions"
+                    subj = render(str(a.fields.get("Subject") or f"{j.name} ended {st.status or 'status'}"), j, shell=False)
+                    body = render(str(a.fields.get("Message", "")), j, shell=False)
+                    action = OrderedDict([("type", "email"), *smtp.items(), ("to", to + cc),
+                                          ("subject_template", _tokens(subj.text)), ("body_template", _tokens(body.text) + "\n\nRun {run_id}: {url}")])
+                    self.automation(f"{name}__mail_{len(self.automations)}", trig, [action], j, it,
+                                    f"On {st.status or st.output} mail {', '.join(to)}")
+                    if a.fields.get("AttachOutput"):
+                        it.notes.append("mail AttachOutput: the job output is not attached (the mail links to the run instead)")
+                    if cc:
+                        it.notes.append("mail CC recipients are sent as To")
+                elif a.kind == "notify":
+                    action = OrderedDict([("type", "log"), ("level", "error" if st.status == "NOTOK" else "info"),
+                                          ("message", f"[{a.fields.get('Destination', 'shout')}] " + _tokens(render(str(a.fields.get('Message', '')), j, shell=False).text))])
+                    self.automation(f"{name}__notify_{len(self.automations)}", trig, [action], j, it,
+                                    f"On {st.status} shout to {a.fields.get('Destination', '?')} (logged; route it with a Dagster+ alert policy)")
+                elif a.kind == "set_var":
+                    it.notes.append(f"On {st.status} set variable {a.fields.get('Variable')}={a.fields.get('Value')}: not converted (no run-to-run variable store)")
+                    it.status = CAVEAT if it.status in (CONVERTED,) else it.status
+                elif a.kind in ("output", "capture", "stop_cyclic", "other"):
+                    it.notes.append(f"On {st.status or st.output} {a.fields.get('_type')}: not converted")
+                    it.status = CAVEAT if it.status in (CONVERTED,) else it.status
+        for n in j.notify:
+            t = str(n.get("type", ""))
+            if t in ("NotOK", "Shout:NOTOK"):
+                self.automation(f"{name}__notify_{len(self.automations)}", self._trigger_status("NOTOK", name), [
+                    OrderedDict([("type", "log"), ("level", "error"), ("message", f"[{n.get('Destination', 'shout')}] " + _tokens(str(n.get('Message', ''))))])],
+                    j, it, f"{t}: logged")
+            elif t in ("OK", "Shout:OK"):
+                self.automation(f"{name}__notify_{len(self.automations)}", self._trigger_status("OK", name), [
+                    OrderedDict([("type", "log"), ("level", "info"), ("message", _tokens(str(n.get('Message', ''))))])], j, it, f"{t}: logged")
+            elif t in ("ExecutionTime", "Shout:EXECTIME"):
+                it.notes.append(f"{t} notification ({n.get('Criteria', '')} {n.get('Value', n.get('Time', ''))}): not converted; use a Dagster+ alert policy on run duration")
+                it.status = CAVEAT if it.status == CONVERTED else it.status
+            elif t in ("DoesNotEnd", "DoesNotStart", "Shout:LATETIME", "Shout:LATESUB"):
+                pass   # freshness_for
+            else:
+                it.notes.append(f"notification {t}: not converted")
+                it.status = CAVEAT if it.status == CONVERTED else it.status
+
+    def _trigger_status(self, status, name):
+        if status == "OK":
+            return OrderedDict([("type", "asset_materialized"), ("asset_keys", [name])])
+        prefix = ""                    # every component's op is named after its asset (wait_until_asset too, since 0.10.232)
+        return OrderedDict([("type", "step_error"), ("step_key_pattern", f"^{prefix}{re.escape(name)}$"), ("only_final_failures", True)])
+
+    def _trigger(self, st, name, it):
+        if st.status in ("OK", "NOTOK"):
+            return self._trigger_status(st.status, name)
+        if st.status == "ANY":
+            it.notes.append("On ANY: converted as two triggers would be needed; only failures (NOTOK) trigger it")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+            return self._trigger_status("NOTOK", name)
+        if st.output:
+            it.notes.append(f"On output {st.output!r} actions are not converted (no event on step output)")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+            return None
+        it.notes.append(f"On {st.status or st.raw_type} actions are not converted")
+        it.status = CAVEAT if it.status == CONVERTED else it.status
+        return None
+
+    def automation(self, name, trigger, actions, j, it, what):
+        self.automations.append(_Doc("dagster_community_components.EventAutomationComponent", OrderedDict([
+            ("name", slug(name)), ("description", f"Control-M {'/'.join(j.path)}/{j.name}: {what}"),
+            ("default_status", "STOPPED"), ("when", [trigger]), ("then", actions)])))
+        it.notes.append(f"{what}: EventAutomationComponent {slug(name)} (starts stopped)")
+
+    # ---------------------------------------------------------------------------------------------------- scheduling
+    def plan_schedules(self):
+        """Decide per job how it starts: in a folder's scheduled run, from an automation rule, manually, cyclically,
+        or from an event automation (failure paths / forced jobs)."""
+        live = [j for j in self.m.jobs if self.asset.get(j.key)]
+        down = defaultdict(set)
+        for j in live:
+            for up, _, _ in self.deps.get(j.key, []):
+                down[up].add(j.key)
+        jobs = {j.key: j for j in live}
+        sched = {}
+        for j in live:
+            folder = self.m.folders.get(j.folder)
+            rbcs = folder.rbcs if folder else {}
+            sched[j.key] = sch.specs_for(j.when, calendars=self.m.calendars, rbcs=rbcs, new_day=self.new_day)
+        mode = self.mode
+        for j in live:
+            if j.key in mode:
+                continue
+            if self.fail_paths.get(j.key):
+                mode[j.key] = "event"
+            elif j.confirm:
+                mode[j.key] = "manual"
+            elif j.cyclic:
+                mode[j.key] = "cyclic"
+            elif (j.order_method or "").lower() == "manual":
+                mode[j.key] = "manual_folder"
+            elif sched[j.key].manual and not self.deps.get(j.key):
+                mode[j.key] = "manual"
+        # anything waiting on a job outside its folder, an external condition, or a non-scheduled job is rule-driven
+        changed = True
+        while changed:
+            changed = False
+            for j in live:
+                if j.key in mode:
+                    continue
+                ups = [u for u, _, _ in self.deps.get(j.key, []) if u in jobs]
+                cross = any(jobs[u].folder != j.folder for u in ups)
+                if self.ext_deps.get(j.key) or cross or any(mode.get(u) in ("automation", "manual", "cyclic", "event", "manual_folder", "auto_follow") for u in ups):
+                    mode[j.key] = "automation"
+                    changed = True
+        for j in live:
+            mode.setdefault(j.key, "scheduled")
+        self.sched = sched
+        return jobs, down, sched
+
+    def emit_schedules(self, folder_name, jobs, down, sched, docs):
+        live = [j for j in self.m.jobs if j.folder == folder_name and self.asset.get(j.key)]
+        groups = OrderedDict()   # signature -> [job keys]
+        for j in live:
+            if self.mode[j.key] != "scheduled":
+                continue
+            ups_sched = [u for u, _, _ in self.deps.get(j.key, []) if self.mode.get(u) == "scheduled"]
+            if ups_sched:
+                same = all(_days(sched[u]) == _days(sched[j.key]) for u in ups_sched)
+                if same:
+                    continue                    # rides in its upstream's run
+                self.mode[j.key] = "automation"  # different days than its upstream: waits from its own order time
+                continue
+            groups.setdefault((sched[j.key].signature(), sch.hhmm(j.when.from_time, self.new_day)), []).append(j.key)
+        n = 0
+        for sig, roots in groups.items():
+            res = sched[roots[0]]
+            members = []
+            stack = list(roots)
+            while stack:
+                k = stack.pop()
+                if k in members:
+                    continue
+                members.append(k)
+                for d in down.get(k, ()):
+                    if self.mode.get(d) == "scheduled" and _days(sched[d]) == _days(res) and all(
+                            self.mode.get(u) == "scheduled" for u, _, _ in self.deps.get(d, []) if u in jobs):
+                        stack.append(d)
+            tz = self.job_tz(jobs[roots[0]])[0]
+            start = sch.hhmm(jobs[roots[0]].when.from_time, self.new_day)
+            for k in members:
+                if k not in roots:
+                    self.time_gate(jobs[k], start, tz)
+            assets = [self.asset[k] for k in members if self.asset.get(k)] + [g for k in members for g in self.gates.get(k, [])]
+            for spec in res.specs:
+                n += 1
+                sname = f"{slug(folder_name)}_schedule_{n}"
+                attrs = OrderedDict([("schedule_name", sname), ("cron_expression", spec.cron), ("asset_keys", sorted(assets)),
+                                     ("execution_timezone", tz), ("default_status", "STOPPED")])
+                if spec.calendar_condition:
+                    attrs["calendar_condition"] = spec.calendar_condition
+                if spec.holidays:
+                    attrs["holidays"] = spec.holidays
+                if spec.end_date:
+                    attrs["end_date"] = spec.end_date
+                item = Item("schedule", f"{folder_name} days of {', '.join(jobs[k].name for k in roots)}" + (f" ({spec.label})" if spec.label else ""),
+                            artifact=f"schedule {sname}: `{spec.cron}` {tz}" + (f" + calendar_condition {spec.calendar_condition}" if spec.calendar_condition else ""),
+                            component="CronScheduleComponent", folder=folder_name)
+                item.notes.extend(res.caveats)
+                if not res.exact:
+                    item.status = CAVEAT
+                self.put(item, "CronScheduleComponent", attrs, docs)
+                self.r.items.append(item)
+            if res.gate_weekdays:
+                names = [["sun", "mon", "tue", "wed", "thu", "fri", "sat"][d] for d in res.gate_weekdays]
+                for k in roots:
+                    self.weekday_gate(jobs[k], names, tz)
+            for k in members:
+                it = self.items.get(k)
+                if it:
+                    it.notes.append(f"starts in the scheduled run of {', '.join(jobs[r].name for r in roots)} ({'; '.join(s.cron for s in res.specs) or 'no schedule'})")
+
+    def emit_rules(self, jobs, sched):
+        by_cond = defaultdict(list)
+        for k, m in self.mode.items():
+            j = jobs.get(k)
+            if j is None:
+                continue
+            it = self.items[k]
+            if m == "automation":
+                res = sched.get(k)
+                cron = res.specs[0].cron if res and res.specs else None
+                ignore = [key for key, _, date in self.ext_deps.get(k, []) if str(date).upper() not in ("ODAT", "")]
+                ignore += [self.asset[u] for u, _, date in self.deps.get(k, []) if str(date).upper() not in ("ODAT", "") and self.asset.get(u)]
+                if cron:
+                    by_cond[("cron", cron, tuple(sorted(set(ignore))))].append(self.asset[k])
+                    it.notes.append(f"waits for its conditions from its order time: automation rule on_cron(`{cron}`) (runs once every dependency updated since that tick)")
+                    if res and len(res.specs) > 1:
+                        it.notes.append("only the first of its schedules is used for the rule (" + "; ".join(s.cron for s in res.specs) + ")")
+                        it.status = CAVEAT if it.status == CONVERTED else it.status
+                    if res and (res.gate_weekdays or any(s.calendar_condition for s in res.specs)):
+                        it.notes.append("its calendar condition is not part of the automation rule (cron only)")
+                        self.gap("AutomationConditionApplicatorComponent", "calendar_condition on cron rules", "Control-M jobs that wait for conditions on calendar days")
+                        it.status = CAVEAT if it.status == CONVERTED else it.status
+                else:
+                    by_cond[("eager", "", tuple(sorted(set(ignore))))].append(self.asset[k])
+                    it.notes.append("runs when its dependencies update: automation rule preset eager")
+                if ignore:
+                    it.notes.append(f"PREV / any-date conditions {sorted(set(ignore))} are not checked (the rule ignores them)")
+                    it.status = CAVEAT if it.status == CONVERTED else it.status
+                ors = [c for c in j.wait_for if c.op == "OR"]
+                if ors:
+                    it.notes.append(f"OR between conditions ({', '.join(c.name for c in j.wait_for)}): Dagster waits for all of them")
+                    self.gap("AutomationConditionApplicatorComponent", "any_deps_updated_since_cron", "Control-M OR between in-conditions on a scheduled job")
+                    it.status = CAVEAT if it.status == CONVERTED else it.status
+            elif m == "manual":
+                if j.confirm:
+                    it.notes.append("Confirm: not scheduled; an operator starts it (and the jobs after it follow by their rules), which is the confirmation")
+                else:
+                    it.notes.append("not scheduled (no order days): run it from the UI or an API call")
+            elif m == "manual_folder":
+                it.notes.append("folder OrderMethod Manual: not scheduled; run it from the UI or an API call (Control-M: ctm run order)")
+            elif m == "cyclic":
+                self.cyclic_schedule(j, it)
+            elif m == "event":
+                self.event_start(j, it)
+        for i, ((kind, cron, ignore), assets) in enumerate(by_cond.items(), 1):
+            sel = " or ".join(f'key:"{a}"' for a in sorted(assets))
+            rule = OrderedDict([("name", f"controlm_wait_{i}"), ("selection", sel)])
+            if kind == "cron":
+                rule["cron"] = cron
+            else:
+                rule["preset"] = "eager"
+            if ignore:
+                rule["ignore_selection"] = " or ".join(f'key:"{a}"' for a in ignore)
+            self.rules.append(rule)
+
+    def weekday_gate(self, j, names, tz):
+        """Month days AND weekdays: the cron holds the month days, `run_window_only_on` the weekdays (a closed window
+        skips the job and the jobs after it in the run, as Control-M would not order them that day)."""
+        it = self.items[j.key]
+        attrs = self.attrs_by_asset.get(self.asset[j.key])
+        typ = it.component.split(" (")[0]
+        if attrs is None or "run_window_only_on" not in FIELDS.get(typ, []):
+            it.notes.append(f"weekdays {names} AND month days: {typ or 'this component'} has no run_window_only_on, so the weekdays are not enforced")
+            self.gap(typ or "(component)", "run_window_only_on", "Control-M month days AND weekdays on this job type")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+            return
+        attrs.setdefault("run_window", f"00:00-24:00 {tz}")
+        attrs["run_window_only_on"] = names
+        it.notes.append(f"weekdays {names} AND month days: the schedule holds the month days, run_window_only_on the weekdays "
+                        "(on other days the run starts and this step and its downstream are skipped)")
+
+    def time_gate(self, j, start, tz):
+        """A job that rides in its upstream's run but has a later FromTime waits for it in a WaitUntil time_of_day asset."""
+        if not j.when.from_time:
+            return
+        own = sch.hhmm(j.when.from_time)
+        it = self.items[j.key]
+        if own <= start:
+            if own < start:
+                it.notes.append(f"FromTime {j.when.from_time} is earlier than the run's start {start[0]:02d}:{start[1]:02d}: "
+                                "it starts after its dependencies (if this is the next morning, the gate is not converted)")
+                it.status = CAVEAT if it.status == CONVERTED else it.status
+            return
+        name = self.asset[j.key]
+        gate = f"{name}__not_before_{own[0]:02d}{own[1]:02d}"
+        attrs = self.attrs_by_asset.get(name)
+        if attrs is None:
+            return
+        g = OrderedDict([("asset_name", gate), ("condition", "time_of_day"), ("time_of_day", f"{own[0]:02d}:{own[1]:02d}"),
+                         ("timezone", tz), ("poll_seconds", 60), ("timeout_seconds", 86400),
+                         ("group_name", attrs.get("group_name")), ("description", f"Control-M FromTime {j.when.from_time} of {j.name}"),
+                         ("deps", attrs.get("deps")), ("kinds", ["controlm"])])
+        gitem = Item("job", j.key + " (FromTime gate)")
+        self.put(gitem, "WaitUntilAssetComponent", g, self.docs[slug(j.folder)])
+        attrs["deps"] = [gate]
+        self.gates[j.key].append(gate)
+        it.notes.append(f"FromTime {j.when.from_time} later than the run's start: waits in asset {gate} (WaitUntilAssetComponent time_of_day)")
+
+    def cyclic_schedule(self, j, it):
+        c = j.cyclic or {}
+        tz = self.job_tz(j)[0]
+        name = self.asset[j.key]
+        every, units = c.get("every", ""), str(c.get("units", "Minutes")).lower()
+        if c.get("at"):
+            times = [sch.hhmm(t) for t in c["at"]]
+            hours = sorted({h for h, _ in times})
+            mins = sorted({m for _, m in times})
+            res = self.sched.get(j.key)
+            days = " ".join(res.specs[0].cron.split()[2:]) if res and res.specs else "* * *"
+            cron = f"{','.join(map(str, mins))} {','.join(map(str, hours))} {days}"
+            if len(mins) > 1 and len(hours) > 1:
+                it.notes.append("specific times with different minutes per hour: the cron fires on every combination")
+                it.status = CAVEAT if it.status == CONVERTED else it.status
+            self._sched_doc(j, it, name, cron, tz, "cyclic (specific times)")
+            return
+        if c.get("intervals"):
+            it.notes.append(f"cyclic interval sequence {c['intervals']}: scheduled at the first interval only")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+            m = re.match(r"^\+?(\d+)([mhd]?)", str(c["intervals"][0]).lower())
+            every, units = (m.group(1), {"h": "hours", "d": "days"}.get(m.group(2), "minutes")) if m else ("60", "minutes")
+        if not str(every).isdigit():
+            it.notes.append("cyclic job without an interval: not scheduled")
+            it.status = CAVEAT
+            return
+        n = int(every)
+        fh, fm = sch.hhmm(j.when.from_time, "0000")
+        th, tm = sch.hhmm(j.when.to_time, "2359") if j.when.to_time and j.when.to_time != ">" else (23, 59)
+        if tm == 0 and th > fh:
+            th -= 1
+        hours = f"{fh}-{th}" if (fh, th) != (0, 23) else "*"
+        res = self.sched.get(j.key)
+        days, cond = "* * *", None
+        if res and res.specs:
+            days = " ".join(res.specs[0].cron.split()[2:])
+            cond = res.specs[0]
+            if len(res.specs) > 1 or res.gate_weekdays:
+                it.notes.append("the cyclic schedule uses the job's first day rule only")
+                it.status = CAVEAT if it.status == CONVERTED else it.status
+        if units.startswith("min") and 60 % n == 0:
+            cron = f"{fm % n if fm else 0}/{n} {hours} {days}" if n > 1 else f"* {hours} {days}"
+            cron = cron.replace("0/", "*/") if cron.startswith("0/") else cron
+        elif units.startswith("hour") and 24 % n == 0:
+            cron = f"{fm} {fh}-{th}/{n} {days}" if hours != "*" else f"{fm} */{n} {days}"
+        else:
+            cron = None
+        if cron is None:
+            attrs = OrderedDict([("schedule_name", f"{name}_cyclic"), ("every", f"{n}{'m' if units.startswith('min') else 'h' if units.startswith('hour') else 'd'}"),
+                                 ("asset_keys", [name]), ("execution_timezone", tz), ("default_status", "STOPPED")])
+            item = Item("schedule", f"{j.key} cyclic every {n} {units}", artifact=f"schedule {name}_cyclic every {n} {units}", component="IntervalScheduleComponent", folder=j.folder)
+            self.put(item, "IntervalScheduleComponent", attrs, self.docs[slug(j.folder)])
+            self.r.items.append(item)
+            it.notes.append(f"cyclic every {n} {units}: interval schedule (the time window is not part of it)")
+        else:
+            self._sched_doc(j, it, name, cron, tz, f"cyclic every {n} {units}", cond)
+        frm = str(c.get("from", "Start")).lower()
+        if frm.startswith("end") or frm.startswith("e"):
+            it.notes.append("cyclic From End (interval counted from the end of the previous run): the schedule counts from the start; a run longer than the interval skips a tick")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+        if str(c.get("times", "0")) not in ("", "0"):
+            it.notes.append(f"cyclic maximum of {c['times']} runs a day is not enforced")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+        it.notes.append("a cyclic run keeps one ODATE across midnight in Control-M; each Dagster tick has its own date")
+        if self.deps.get(j.key) or self.ext_deps.get(j.key):
+            it.notes.append("the cyclic schedule does not wait for the job's conditions before its first cycle (Control-M does)")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+
+    def _sched_doc(self, j, it, name, cron, tz, label, spec=None):
+        attrs = OrderedDict([("schedule_name", f"{name}_cyclic"), ("cron_expression", cron), ("asset_keys", [name]),
+                             ("execution_timezone", tz), ("default_status", "STOPPED")])
+        if spec is not None and spec.calendar_condition:
+            attrs["calendar_condition"] = spec.calendar_condition
+            if spec.holidays:
+                attrs["holidays"] = spec.holidays
+        item = Item("schedule", f"{j.key} {label}", artifact=f"schedule {name}_cyclic: `{cron}` {tz}", component="CronScheduleComponent", folder=j.folder)
+        self.put(item, "CronScheduleComponent", attrs, self.docs[slug(j.folder)])
+        self.r.items.append(item)
+        it.notes.append(f"{label}: its own schedule `{cron}`")
+
+    def event_start(self, j, it):
+        name = self.asset[j.key]
+        for trig_key, status, what in self.fail_paths[j.key]:
+            src = self.asset.get(trig_key)
+            if not src:
+                continue
+            trig = self._trigger_status("OK" if status == "OK" else "NOTOK", src)
+            self.automations.append(_Doc("dagster_community_components.EventAutomationComponent", OrderedDict([
+                ("name", slug(f"{name}__after_{src}")), ("description", f"Control-M: {what} when {trig_key} ends {status}"),
+                ("default_status", "STOPPED"), ("when", [trig]), ("then", [OrderedDict([("type", "materialize"), ("asset_keys", [name])])])])))
+            it.notes.append(f"starts when {trig_key} ends {status} ({what}): EventAutomationComponent materialize (starts stopped)")
+            if status not in ("OK", "NOTOK"):
+                it.notes.append(f"trigger status {status!r} is read as NOTOK")
+                it.status = CAVEAT if it.status == CONVERTED else it.status
+
+    # ---------------------------------------------------------------------------------------------------- run
+    def run(self) -> Result:
+        self.build_graph()
+        self.resolve_dummies()
+        self.name_assets()
+        for j in self.m.jobs:
+            self.convert_job(j, self.docs[slug(j.folder)])
+        jobs, down, sched = self.plan_schedules()
+        for fname in self.m.folders:
+            self.emit_schedules(fname, jobs, down, sched, self.docs[slug(fname)])
+        self.emit_rules(jobs, sched)
+        # follow-on assets of rule-driven ones inside a folder that are still "scheduled" were already promoted
+        self.r.items = [self.items[j.key] for j in self.m.jobs if j.key in self.items] + self.r.items
+        for fname, f in self.m.folders.items():
+            self.r.items.append(Item("folder", fname, artifact=f"group(s) {slug(fname)}*, defs/{slug(fname)}/", component="(folder of components)",
+                                     notes=[f"{f.kind}, order method {f.order_method or 'Automatic'}" + (f", sub-folders {['/'.join(p) for p in f.sub_folders]}" if f.sub_folders else "")],
+                                     folder=fname))
+        self.wire_shared()
+        self.r.files.update(self.project_files())
+        return self.r
+
+    def wire_shared(self):
+        cond_docs = []
+        if self.externals:
+            assets = [OrderedDict([("key", k), ("description", d + ". Report a materialization when it is added: POST /report_asset_materialization/" + k),
+                                   ("group_name", "controlm_conditions")]) for k, d in self.externals.items()]
+            cond_docs.append(_Doc("dagster_community_components.ExternalAssetCatalogComponent", OrderedDict([("assets", assets)]),
+                                  "Control-M conditions that no job in the export adds (another folder, another tool, an operator, ctmcontb)."))
+            for k, d in self.externals.items():
+                self.r.items.append(Item("condition", k.split("/", 1)[1], artifact=f"external asset {k}", component="ExternalAssetCatalogComponent",
+                                         status=CAVEAT, notes=[d + "; whoever adds it in Control-M must report the asset's materialization to Dagster"]))
+        if self.rules:
+            cond_docs.append(_Doc("dagster_community_components.AutomationConditionApplicatorComponent",
+                                  OrderedDict([("rules", self.rules)]),
+                                  "Jobs that wait for conditions from another folder, an external condition, or a job that does not run on a schedule.\n"
+                                  "Applied by defs_with_automation_rules(__file__) in definitions.py; turn on the automation condition sensor."))
+        if cond_docs:
+            self.docs["ctm_conditions"] = cond_docs
+        if self.automations:
+            self.docs["ctm_actions"] = _merge_automations(self.automations)
+        if self.bridge_jobs:
+            self.docs["controlm_bridge"] = [_Doc("dagster_community_components.ControlMIntegrationComponent", OrderedDict([
+                ("demo_mode", DRY), ("verify_ssl", True), ("endpoint", "{{ env.CTM_AAPI_ENDPOINT or '' }}"), ("group_name", "controlm_bridge"),
+                ("partition_type", "none"), ("odate_format", "%Y%m%d"),
+                ("controlm_user_env", "CTM_AAPI_USER"), ("controlm_password_env", "CTM_AAPI_PASSWORD"),
+                ("max_retries", 0), ("partition_start_date", self.partition_start), ("jobs", self.bridge_jobs)]),
+                "Application plug-in jobs that stay in Control-M: materializing one orders it (POST /run/order) and waits.")]
+            for k in ("CTM_AAPI_ENDPOINT", "CTM_AAPI_USER", "CTM_AAPI_PASSWORD"):
+                self.r.env[k] = "Control-M Automation API endpoint and credentials for the bridge"
+
+    def project_files(self):
+        files = {}
+        pkg = self.pkg
+        for d, docs in self.docs.items():
+            if docs:
+                files[f"src/{pkg}/defs/{d}/defs.yaml"] = _yaml_docs(docs)
+        files[f"src/{pkg}/__init__.py"] = ""
+        files[f"src/{pkg}/defs/__init__.py"] = ""
+        files[f"src/{pkg}/definitions.py"] = (
+            '"""Loads every defs.yaml under defs/ and applies the Control-M wait rules (AutomationConditionApplicatorComponent)."""\n'
+            "from dagster_community_components import defs_with_automation_rules\n\n"
+            "defs = defs_with_automation_rules(__file__)\n")
+        files["pyproject.toml"] = f'''[project]
+name = "{pkg}"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["dagster>=1.11", "sqlalchemy>=2", "sqlparse", "fsspec", "paramiko", "dagster-community-components>={MIN_REGISTRY}"]
+
+[dependency-groups]
+dev = ["dagster-webserver", "dagster-dg-cli"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/{pkg}"]
+
+[tool.dg]
+directory_type = "project"
+
+[tool.dg.project]
+root_module = "{pkg}"
+code_location_target_module = "{pkg}.definitions"
+'''
+        env_lines = ["# Names only, never values. Set these in your deployment's environment or secret store.",
+                     "# CTM_DRY_RUN=1 renders commands, SQL and copies without running them (registry dry_run).", "CTM_DRY_RUN="]
+        for k in sorted(self.r.env):
+            env_lines.append(f"# {self.r.env[k]}\n{k}=")
+        files[".env.example"] = "\n".join(env_lines) + "\n"
+        return files
+
+
+# -------------------------------------------------------------------------------------------------------- small helpers
+
+def _q(s: str) -> str:
+    if re.match(r"^[A-Za-z0-9_./:=@%+,{}$-]+$", s or ""):
+        return s
+    return "'" + str(s).replace("'", "'\\''") + "'"
+
+
+def _interpreter(script: str, file_name: str):
+    first = script.lstrip().splitlines()[0] if script.strip() else ""
+    ext = Path(file_name).suffix.lower()
+    if first.startswith("#!"):
+        for name in ("bash", "ksh", "csh", "tcsh", "zsh", "perl", "python", "pwsh", "sh"):
+            if re.search(rf"\b{name}\d*\b", first):
+                return ("python" if name == "python" else name), None
+    return {".sh": "bash", ".ksh": "ksh", ".csh": "csh", ".pl": "perl", ".py": "python", ".ps1": "powershell",
+            ".bat": "cmd", ".cmd": "cmd"}.get(ext, "bash"), None
+
+
+def _size(v: str) -> int:
+    m = re.match(r"^\s*(\d+)\s*([KMGT]?B?)\s*$", str(v or "").upper())
+    if not m:
+        return 0
+    return int(m.group(1)) * {"": 1, "B": 1, "K": 1024, "KB": 1024, "M": 1024 ** 2, "MB": 1024 ** 2, "G": 1024 ** 3, "GB": 1024 ** 3}.get(m.group(2), 1)
+
+
+def _glob_to_re(p: str) -> str:
+    return re.escape(p).replace(r"\*", ".*").replace(r"\?", ".")
+
+
+def _tokens(s: str) -> str:
+    """Event-automation templates substitute {tokens}; keep registry date tokens out of them."""
+    return re.sub(r"\{(ds|ts|run_id|prev_ds_nodash|next_ds_nodash|ds_nodash)(:[^}]*)?\}", "{timestamp}", s)
+
+
+def _days(res):
+    """The day part of a job's schedule (cron day fields + calendar), without the time of day."""
+    return tuple((tuple(s.cron.split()[2:]), s.calendar_condition, tuple(s.holidays), s.end_date) for s in res.specs) + (tuple(res.gate_weekdays), res.manual)
+
+
+def _merge_automations(docs):
+    """One EventAutomation per distinct action: the same On-Do mail on many jobs becomes one automation over all of them."""
+    merged = OrderedDict()
+    for d in docs:
+        a = d.attrs
+        trig = dict(a["when"][0])
+        key_t = {k: v for k, v in trig.items() if k not in ("step_key_pattern", "asset_keys")}
+        key = json.dumps([key_t, a["then"]], sort_keys=True, default=str)
+        if key not in merged:
+            merged[key] = (d, [trig], [a["description"]])
+        else:
+            merged[key][1].append(trig)
+            merged[key][2].append(a["description"])
+    out = []
+    for d, trigs, descs in merged.values():
+        if len(trigs) == 1:
+            out.append(d)
+            continue
+        t = dict(trigs[0])
+        if "step_key_pattern" in t:
+            names = [re.sub(r"^\^|\$$", "", x["step_key_pattern"]) for x in trigs]
+            t["step_key_pattern"] = "^(" + "|".join(names) + ")$"
+        if "asset_keys" in t:
+            t["asset_keys"] = sorted({k for x in trigs for k in x["asset_keys"]})
+        attrs = OrderedDict(d.attrs)
+        attrs["name"] = f"controlm_{d.attrs['then'][0]['type']}_on_{t['type']}_{len(out) + 1}"
+        attrs["description"] = f"Same On-Do action on {len(trigs)} jobs: " + " | ".join(descs)
+        attrs["when"] = [t]
+        out.append(_Doc(d.typ, attrs, d.comment))
+    return out
+
+
+def convert(model: Model, **kw) -> Result:
+    return Converter(model, **kw).run()

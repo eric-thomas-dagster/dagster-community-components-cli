@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Written for this skill's tests (not a customer export). Element and attribute names follow the DEFTABLE
+     format as documented for Control-M/EM exportdeffolder; see tests/fixtures/SOURCES.md. -->
+<DEFTABLE xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="Folder.xsd">
+  <SMART_FOLDER DATACENTER="ctm-prod" FOLDER_NAME="OPS_DAILY" FOLDER_ORDER_METHOD="SYSTEM" APPLICATION="OPS"
+                SUB_APPLICATION="DAILY" NODEID="ops-agent" RUN_AS="opsbatch" TIMEZONE="UTC">
+    <RULE_BASED_CALENDAR NAME="OPS_WEEKDAYS" WEEKDAYS="1,2,3,4,5" DAYS="ALL" DAYS_AND_OR="A"/>
+    <RULE_BASED_CALENDARS NAME="OPS_WEEKDAYS"/>
+    <VARIABLE NAME="%%LOGDIR" VALUE="/var/log/ops"/>
+
+    <JOB JOBNAME="ops_wait_feed" TASKTYPE="Command" CMDLINE="ctmfw /data/ops/in/feed.done CREATE 0 60 10 3 0"
+         DESCRIPTION="Wait for the nightly feed" TIMEFROM="0100">
+      <OUTCOND NAME="ops_wait_feed-TO-ops_load" ODATE="ODAT" SIGN="+"/>
+    </JOB>
+
+    <JOB JOBNAME="ops_load" TASKTYPE="Job" MEMLIB="/opt/ops/bin" MEMNAME="load_feed.sh" MAXRERUN="3" INTERVAL="00005M">
+      <VARIABLE NAME="%%PARM1" VALUE="%%$ODATE"/>
+      <VARIABLE NAME="%%PARM2" VALUE="%%LOGDIR"/>
+      <INCOND NAME="ops_wait_feed-TO-ops_load" ODATE="ODAT" AND_OR="A"/>
+      <OUTCOND NAME="ops_wait_feed-TO-ops_load" ODATE="ODAT" SIGN="-"/>
+      <OUTCOND NAME="ops_load-TO-ops_index" ODATE="ODAT" SIGN="+"/>
+      <QUANTITATIVE NAME="DB_CONN" QUANT="2"/>
+      <ON STMT="*" CODE="NOTOK">
+        <DOACTION ACTION="RERUN"/>
+      </ON>
+    </JOB>
+
+    <JOB JOBNAME="ops_index" TASKTYPE="Command" CMDLINE="/opt/ops/bin/rebuild_index.sh %%ODATE">
+      <INCOND NAME="ops_load-TO-ops_index" ODATE="ODAT" AND_OR="A"/>
+      <OUTCOND NAME="ops_index-TO-ops_purge" ODATE="ODAT" SIGN="+"/>
+      <CONTROL NAME="OPS_INDEX_LOCK" TYPE="E"/>
+      <ON STMT="*" CODE="COMPSTAT=3">
+        <DOACTION ACTION="OK"/>
+      </ON>
+      <ON STMT="*" CODE="*ORA-00060*">
+        <DOACTION ACTION="NOTOK"/>
+      </ON>
+    </JOB>
+
+    <JOB JOBNAME="ops_purge" TASKTYPE="Job" USE_INSTREAM_JCL="Y" SCRIPT_FILE_NAME="purge.sh"
+         INSTREAM_JCL="#!/bin/sh&#10;find %%LOGDIR -name '*.log' -mtime +14 -delete&#10;">
+      <INCOND NAME="ops_index-TO-ops_purge" ODATE="ODAT" AND_OR="A"/>
+      <OUTCOND NAME="OPS_DAILY_DONE" ODATE="ODAT" SIGN="+"/>
+      <ON STMT="*" CODE="NOTOK">
+        <DOMAIL DEST="ops-oncall@example.com" SUBJECT="ops_purge failed" MESSAGE="purge failed on %%ODATE" URGENCY="U"/>
+        <DOFORCEJOB TABLE_NAME="OPS_RECOVER" NAME="ops_cleanup" ODATE="ODAT"/>
+      </ON>
+    </JOB>
+
+    <JOB JOBNAME="ops_month_report" TASKTYPE="Command" CMDLINE="/opt/ops/bin/month_report.sh"
+         DAYS="1,15,L1" CONFIRM="1" TIMEFROM="0600">
+      <INCOND NAME="OPS_DAILY_DONE" ODATE="PREV" AND_OR="A"/>
+      <SHOUT WHEN="LATETIME" TIME="0800" URGENCY="R" DEST="EM" MESSAGE="month report late"/>
+    </JOB>
+
+    <JOB JOBNAME="ops_heartbeat" TASKTYPE="Command" CMDLINE="/opt/ops/bin/heartbeat.sh"
+         CYCLIC="1" INTERVAL="00010M" IND_CYCLIC="S" TIMEFROM="0000" TIMETO="2359"/>
+
+    <JOB JOBNAME="ops_sap_close" TASKTYPE="Job" APPL_TYPE="SAP" APPL_VER="R3" APPL_FORM="SAP R3"
+         DESCRIPTION="SAP period-close job" >
+      <INCOND NAME="OPS_DAILY_DONE" ODATE="ODAT" AND_OR="A"/>
+      <OUTCOND NAME="OPS_SAP_DONE" ODATE="ODAT" SIGN="+"/>
+    </JOB>
+
+    <JOB JOBNAME="ops_end" TASKTYPE="Dummy">
+      <INCOND NAME="OPS_SAP_DONE" ODATE="ODAT" AND_OR="A"/>
+      <OUTCOND NAME="OPS_ALL_DONE" ODATE="ODAT" SIGN="+"/>
+    </JOB>
+
+    <SUB_FOLDER JOBNAME="WEEKLY" DAYSCAL="OPS_HOLIDAYS">
+      <JOB JOBNAME="ops_weekly_backup" TASKTYPE="Command" CMDLINE="/opt/ops/bin/backup.sh --full"
+           WEEKDAYS="6" DAYSCAL="OPS_WORKCAL" TIMEFROM="2300">
+        <INCOND NAME="OPS_ALL_DONE" ODATE="ODAT" AND_OR="A"/>
+        <INCOND NAME="STORAGE_READY" ODATE="ODAT" AND_OR="O"/>
+      </JOB>
+    </SUB_FOLDER>
+  </SMART_FOLDER>
+
+  <SMART_FOLDER DATACENTER="ctm-prod" FOLDER_NAME="OPS_RECOVER" FOLDER_ORDER_METHOD="" APPLICATION="OPS"
+                SUB_APPLICATION="RECOVER" NODEID="ops-agent" RUN_AS="opsbatch">
+    <JOB JOBNAME="ops_cleanup" TASKTYPE="Command" CMDLINE="/opt/ops/bin/cleanup.sh"/>
+  </SMART_FOLDER>
+</DEFTABLE>

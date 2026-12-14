@@ -1,0 +1,59 @@
+{
+  "Defaults": {
+    "ControlmServer": "ctm-test",
+    "Host": "localhost",
+    "RunAs": "batch",
+    "Application": "DEMO",
+    "Variables": [{"WORK": "__WORK__"}]
+  },
+  "LOCAL_DB": {"Type": "ConnectionProfile:Database:SQLite", "TargetAgent": "localhost"},
+  "LOCAL_FS": {"Type": "ConnectionProfile:FileTransfer:Local", "TargetAgent": "localhost"},
+  "RUN_LOCAL": {
+    "Type": "Folder",
+    "When": {"WeekDays": ["MON", "TUE", "WED", "THU", "FRI"], "FromTime": "0600"},
+    "WaitInput": {
+      "Type": "Job:FileWatcher:Create",
+      "Path": "%%WORK/in/input.csv",
+      "SearchInterval": "1",
+      "TimeLimit": "1"
+    },
+    "Transform": {
+      "Type": "Job:Command",
+      "Command": "mkdir -p %%WORK/out && cp %%WORK/in/input.csv %%WORK/out/data_%%$ODATE.csv && cp %%WORK/in/input.csv %%WORK/out/fixed.csv"
+    },
+    "LoadDb": {
+      "Type": "Job:Database:SQLScript",
+      "ConnectionProfile": "LOCAL_DB",
+      "SQLScript": "%%WORK/sql/load.sql",
+      "Autocommit": "Y"
+    },
+    "CheckRows": {
+      "Type": "Job:EmbeddedScript",
+      "FileName": "check.sh",
+      "Script": "#!/bin/bash\\necho checked %%ODATE > %%WORK/check.txt\\nexit 4",
+      "IfWarn": {"Type": "If", "CompletionStatus": "4", "Ok": {"Type": "Action:SetToOK"}}
+    },
+    "Ship": {
+      "Type": "Job:FileTransfer",
+      "ConnectionProfileSrc": "LOCAL_FS",
+      "ConnectionProfileDest": "LOCAL_FS",
+      "FileTransfers": [{"Src": "%%WORK/out/fixed.csv", "Dest": "%%WORK/sent/fixed.csv", "TransferOption": "SrcToDest"}]
+    },
+    "Done": {"Type": "Job:Dummy", "AddEvents": {"Type": "AddEvents", "Events": [{"Event": "RUN_LOCAL_DONE"}]}},
+    "Flow": {"Type": "Flow", "Sequence": ["WaitInput", "Transform", "LoadDb", "CheckRows", "Ship", "Done"]}
+  },
+  "RUN_REPORT": {
+    "Type": "Folder",
+    "When": {"WeekDays": ["MON", "TUE", "WED", "THU", "FRI"], "FromTime": "0700"},
+    "Report": {
+      "Type": "Job:Command",
+      "Command": "test -f %%WORK/sent/fixed.csv && echo report-ok > %%WORK/report.txt",
+      "WaitForEvents": {"Type": "WaitForEvents", "Events": [{"Event": "RUN_LOCAL_DONE"}]}
+    },
+    "SapClose": {
+      "Type": "Job:SAP:R3:CREATE",
+      "SapJobName": "ZCLOSE",
+      "WaitForEvents": {"Type": "WaitForEvents", "Events": [{"Event": "RUN_LOCAL_DONE"}]}
+    }
+  }
+}
