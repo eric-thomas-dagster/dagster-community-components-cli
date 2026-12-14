@@ -851,6 +851,8 @@ def _http_resource(auth: dict | None, timeout: float, *, poll: bool = False):
                   oauth2_scope=str(a["resource"]).rstrip("/") + "/.default")
     elif a.get("type") == "MSI":
         kw.update(auth_type="azure_managed_identity", azure_scope=str(a["resource"]))
+        if a.get("client_id_env"):
+            kw.update(azure_managed_identity_client_id=_mi_client(a)["managed_identity_client_id"])
     elif a.get("type") == "ClientCertificate":
         pfx = os.environ.get(a["pfx_env"])
         if not pfx:
@@ -1035,10 +1037,31 @@ def rest_auth_headers(auth: dict | None) -> dict:
         from azure.identity import CertificateCredential
         cred = CertificateCredential(a["tenant"], cid, certificate_data=_pfx_bytes(cert), password=_conn_url(a.get("password_env") or "") or None)
         return {"Authorization": "Bearer " + cred.get_token(scope).token}
+    if t == "OAuth2ClientCredential":
+        cid = a.get("client_id") or _conn_url(a.get("client_id_env") or "")
+        secret = _conn_url(a["secret_env"])
+        if not cid or not secret:
+            raise AdfExprError(f"set {a['secret_env']}" + (f" and {a['client_id_env']}" if a.get("client_id_env") else "") + " (the REST linked service's OAuth2 client credentials)")
+        import urllib.request
+        form = {"grant_type": "client_credentials", "client_id": cid, "client_secret": secret, **{k: a[k] for k in ("scope", "resource") if a.get(k)}}
+        req = urllib.request.Request(a["token_url"], data=urllib.parse.urlencode(form).encode(), method="POST",
+                                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return {"Authorization": "Bearer " + _json.loads(r.read())["access_token"]}
     if t == "MSI":
         from azure.identity import DefaultAzureCredential
-        return {"Authorization": "Bearer " + DefaultAzureCredential().get_token(scope).token}
+        return {"Authorization": "Bearer " + DefaultAzureCredential(**_mi_client(a)).get_token(scope).token}
     raise AdfExprError(f"REST authentication {t!r} is not translated")
+
+
+def _mi_client(a: dict) -> dict:
+    """DefaultAzureCredential's arguments for a user-assigned managed identity: its client id from the environment variable the auth dict names."""
+    if not a.get("client_id_env"):
+        return {}
+    cid = _conn_url(a["client_id_env"])
+    if not cid:
+        raise AdfExprError(f"set {a['client_id_env']} to the user-assigned managed identity's client id (the export names its credential, not its client id)")
+    return {"managed_identity_client_id": cid}
 
 
 def _pfx_bytes(value: str) -> bytes:
@@ -2162,7 +2185,7 @@ def _dyn_value(v):
 
 def adf_copy_to_dynamics(ctx: Ctx, name: str, conn_env: str, query: str, entity, alt_key: str, *, tenant_env: str, client_id_env: str, secret_env: str,
                          org_url: str = "", url_env: str = "", mapping: dict | None = None, ignore_nulls: bool = False, params: dict | None = None,
-                         isolation: str = "") -> Out:
+                         isolation: str = "", res_kw: dict | None = None) -> Out:
     """Copy, SQL rows -> a Dynamics 365 / Dataverse table, upserted by an alternate key through the registry's DynamicsCrmResource (dynamics_crm_resource:
     Entra ID client credentials, retries on 429 and 5xx). ADF names the alternate key, not its columns, and the entity's logical name, not its entity set,
     so both are read from the table's metadata (EntityDefinitions: EntitySetName, Keys/KeyAttributes) when the copy runs. A null non-key value clears the
@@ -2174,9 +2197,9 @@ def adf_copy_to_dynamics(ctx: Ctx, name: str, conn_env: str, query: str, entity,
     if not url:
         raise AdfExprError(f"set {conn_env} to a SQLAlchemy URL for this linked service")
     org = org_url or os.environ.get(url_env, "")
-    tenant = os.environ.get(tenant_env, "")
-    if not org or not tenant:
-        raise AdfExprError(f"set {url_env + ' and ' if not org_url else ''}{tenant_env} (the Dynamics organization url and the Entra ID tenant of its service principal)")
+    tenant = os.environ.get(tenant_env, "") if tenant_env else ""
+    if not org or (tenant_env and not tenant):
+        raise AdfExprError(f"set {' and '.join(v for v in (url_env if not org_url else '', tenant_env) if v)} (the Dynamics organization url and the Entra ID tenant of its service principal)")
     from sqlalchemy import create_engine, text
     with _read_conn(create_engine(url), isolation) as con:
         rows = [dict(r._mapping) for r in con.execute(text(query), params or {})]
@@ -2186,7 +2209,8 @@ def adf_copy_to_dynamics(ctx: Ctx, name: str, conn_env: str, query: str, entity,
             raise AdfExprError(f"{name}: the mapping names source column(s) the query does not return: {missing}")
         rows = [{mapping[k]: v for k, v in r.items() if k in mapping} for r in rows]
     from dagster_community_components.resources.dynamics_crm_resource.component import DynamicsCrmResource
-    dyn = DynamicsCrmResource(org_url=org, tenant_id=tenant, client_id_env_var=client_id_env, client_secret_env_var=secret_env)
+    # res_kw: certificate or managed identity auth and the bypass headers (split.dynamics_resource_kw); without it, a service principal with a secret
+    dyn = DynamicsCrmResource(org_url=org, tenant_id=tenant or None, **((res_kw or {}) if (res_kw or {}).get("auth_type") else {"client_id_env_var": client_id_env, "client_secret_env_var": secret_env, **(res_kw or {})}))
     ent = str(entity).replace("'", "''")
     es = (dyn.get(f"EntityDefinitions(LogicalName='{ent}')", params={"$select": "EntitySetName"}) or {}).get("EntitySetName")
     if not es:

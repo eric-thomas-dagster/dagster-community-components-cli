@@ -632,3 +632,59 @@ def test_http_authentication_that_is_not_translated_stays_a_stub_with_the_reason
     result = _http_factory(tmp_path, 1, props)
     item = next(i for i in result.items if i.source == "Pull")
     assert item.status == "unmapped" and reason in " ".join(item.notes)
+
+
+
+def test_rest_oauth2_client_credentials_posts_to_the_token_endpoint(tmp_path, monkeypatch):
+    import io
+    import adf_to_dagster.runtime as rt
+    result = _rest_factory(tmp_path, 1, {"authenticationType": "OAuth2ClientCredential", "tokenEndpoint": "https://id.example.com/token", "clientId": "app",
+                                         "clientSecret": {"type": "SecureString", "value": "x"}, "scope": "api.read"})
+    assert ("auth={'type': 'OAuth2ClientCredential', 'token_url': 'https://id.example.com/token', 'client_id': 'app', "
+            "'secret_env': 'ADF_REST_REST_CLIENT_SECRET', 'scope': 'api.read'}") in result.code
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setenv("ADF_REST_REST_CLIENT_SECRET", "sec")
+    calls = []
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: calls.append((req.full_url, req.data.decode())) or io.BytesIO(b'{"access_token": "tok"}'))
+    h = rt.rest_auth_headers({"type": "OAuth2ClientCredential", "token_url": "https://id.example.com/token", "client_id": "app", "secret_env": "ADF_REST_REST_CLIENT_SECRET", "scope": "api.read"})
+    assert h == {"Authorization": "Bearer tok"}
+    assert calls == [("https://id.example.com/token", "grant_type=client_credentials&client_id=app&client_secret=sec&scope=api.read")]
+
+
+def test_rest_user_assigned_managed_identity_reads_its_client_id(tmp_path, monkeypatch):
+    import sys
+    import types
+    import adf_to_dagster.runtime as rt
+    result = _rest_factory(tmp_path, 1, {"authenticationType": "ManagedServiceIdentity", "aadResourceId": "https://api.example.com",
+                                         "credential": {"referenceName": "uami", "type": "CredentialReference"}})
+    assert "auth={'type': 'MSI', 'resource': 'https://api.example.com', 'client_id_env': 'ADF_REST_REST_MI_CLIENT_ID'}" in result.code
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    seen = {}
+
+    class DefaultAzureCredential:
+        def __init__(self, **kw):
+            seen.update(kw)
+
+        def get_token(self, scope):
+            seen["scope"] = scope
+            return types.SimpleNamespace(token="tok")
+
+    monkeypatch.setitem(sys.modules, "azure.identity", types.SimpleNamespace(DefaultAzureCredential=DefaultAzureCredential))
+    auth = {"type": "MSI", "resource": "https://api.example.com", "client_id_env": "ADF_REST_REST_MI_CLIENT_ID"}
+    monkeypatch.delenv("ADF_REST_REST_MI_CLIENT_ID", raising=False)
+    with pytest.raises(Exception, match="ADF_REST_REST_MI_CLIENT_ID"):
+        rt.rest_auth_headers(auth)
+    monkeypatch.setenv("ADF_REST_REST_MI_CLIENT_ID", "uami-client")
+    assert rt.rest_auth_headers(auth) == {"Authorization": "Bearer tok"}
+    assert seen == {"managed_identity_client_id": "uami-client", "scope": "https://api.example.com/.default"}
+
+
+def test_web_activity_user_assigned_identity_is_the_http_resource_s_managed_identity_with_its_client_id(tmp_path, monkeypatch):
+    import adf_to_dagster.runtime as rt
+    act = {"name": "Call", "type": "WebActivity", "typeProperties": {"url": "https://api.example.com/x", "method": "GET", "authentication": {
+        "type": "UserAssignedManagedIdentity", "resource": "https://api.example.com", "credential": {"referenceName": "uami", "type": "CredentialReference"}}}}
+    result = _fx(tmp_path, [act])
+    assert "auth={'type': 'MSI', 'resource': 'https://api.example.com', 'client_id_env': 'ADF_WEB_P_CALL_MI_CLIENT_ID'}" in result.code
+    monkeypatch.setenv("ADF_WEB_P_CALL_MI_CLIENT_ID", "uami-client")
+    res = rt._http_resource({"type": "MSI", "resource": "https://api.example.com", "client_id_env": "ADF_WEB_P_CALL_MI_CLIENT_ID"}, 30)
+    assert res.auth_type == "azure_managed_identity" and res.azure_managed_identity_client_id == "uami-client"

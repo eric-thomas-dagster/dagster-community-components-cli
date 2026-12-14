@@ -644,9 +644,15 @@ class PipeGen:
                             f"'client_id_env': {base + '_CLIENT_ID'!r}, 'secret_env': {base + '_CLIENT_SECRET'!r}}}")
                     self.notes.append(f"{a.name}: service principal authentication is the registry HTTPResource's OAuth2 client-credentials auth against the tenant's Entra ID "
                                       f"token endpoint (scope <resource>/.default); the client id and secret are read from {base}_CLIENT_ID and {base}_CLIENT_SECRET")
+                elif at == "UserAssignedManagedIdentity" and (tp["authentication"] or {}).get("resource"):
+                    base = self._web_env(a)
+                    auth = f", auth={{'type': 'MSI', 'resource': {self._tr(tp['authentication']['resource'])}, 'client_id_env': {base + '_MI_CLIENT_ID'!r}}}"
+                    self.uses_identity = True
+                    self.notes.append(f"{a.name}: user-assigned managed identity is the registry HTTPResource's azure_managed_identity auth with the identity's client id from "
+                                      f"{base}_MI_CLIENT_ID (the export names the identity's credential, not its client id)")
                 else:
                     self.web_auth.append(a.name)
-                    raise _Stub(f"authentication type {at} is not carried over (credentials are never copied; a user-assigned identity is a credential reference whose client id the export does not carry)")
+                    raise _Stub(f"authentication type {at} is not carried over (credentials are never copied)")
             if not isinstance(tp.get("url"), (str, dict)):
                 raise _Stub("no url")
             extra = ""
@@ -1425,9 +1431,6 @@ class PipeGen:
                         "(the registry upsert takes an alternate key)")
         if not isinstance(alt, str) or is_dynamic(alt):
             raise _Stub("alternateKeyName is an expression")
-        bypass = [k for k in ("bypassBusinessLogicExecution", "bypassPowerAutomateFlows") if snk.get(k)]
-        if bypass:
-            raise _Stub(f"{', '.join(bypass)}: the registry dynamics_crm_resource sends no bypass headers (registry gap)")
         dsi, dso = self._ds(a.inputs[0], "ds_in", lines), self._ds(a.outputs[0], "ds_out", lines)
         if dso.type not in ("DynamicsEntity", "DynamicsCrmEntity", "CommonDataServiceForAppsEntity") or not dso.props.get("entityName"):
             raise _Stub("the sink dataset is not a Dynamics entity with an entityName")
@@ -1435,11 +1438,14 @@ class PipeGen:
         if ls is None or ls.type not in ("Dynamics", "DynamicsCrm", "CommonDataServiceForApps"):
             raise _Stub(f"linked service {dso.linked_service!r} is not a Dynamics linked service in the export")
         lp = ls.props
-        if str(lp.get("deploymentType", "Online")).lower() != "online":
-            raise _Stub(f"deployment type {lp.get('deploymentType')!r}: only Dynamics online is reached by the registry resource")
-        if str(lp.get("authenticationType", "")) != "AADServicePrincipal" or str(lp.get("servicePrincipalCredentialType", "ServicePrincipalKey")) != "ServicePrincipalKey":
-            raise _Stub(f"authentication {lp.get('authenticationType')!r} ({lp.get('servicePrincipalCredentialType', '')}): the registry dynamics_crm_resource takes a "
-                        "service principal with a client secret only (registry gap: Office365 user, managed identity and certificate auth)")
+        from .split import dynamics_resource_kw
+        base = "ADF_DYNAMICS_" + re.sub(r"\W", "_", ls.name).upper()
+        try:
+            res_kw, need_tenant, auth_notes = dynamics_resource_kw(lp, snk, base)
+        except ValueError as e:
+            raise _Stub(str(e))
+        if res_kw.get("auth_type"):
+            self.uses_identity = True             # certificate and managed identity auth go through azure-identity
         mapping = self._mapping(tp)
         if mapping.startswith("fx."):
             raise _Stub("the column mapping is an expression")
@@ -1448,18 +1454,16 @@ class PipeGen:
             raise _Stub("a mapping to a lookup's @EntityReference column is not translated")
         env = self._conn(dsi.linked_service, a)
         q, qparams, iso = self._sql_source(src, dsi, "ds_in", stype in MSSQL_SOURCES)
-        base = "ADF_DYNAMICS_" + re.sub(r"\W", "_", ls.name).upper()
         uri = lp.get("serviceUri")
         org = f"org_url={uri!r}" if isinstance(uri, str) and uri.startswith("https://") else f"url_env={base + '_URL'!r}"
         ignore = snk.get("ignoreNullValues") is True or str(snk.get("ignoreNullValues")).lower() == "true"
         self.uses_http = True                     # the registry resource (and requests) are dependencies of the generated project
-        self.notes.append(f"{a.name}: rows are upserted one by one through the registry's dynamics_crm_resource (service principal: {base}_TENANT_ID, {base}_CLIENT_ID, "
-                          f"{base}_CLIENT_SECRET); the alternate key's columns and the table's entity set are read from the Dataverse metadata at run time; "
+        self.notes.append(f"{a.name}: rows are upserted one by one through the registry's dynamics_crm_resource ({'; '.join(auth_notes)}); the alternate key's columns and the table's entity set are read from the Dataverse metadata at run time; "
                           + ("null values are left unchanged (ignoreNullValues)" if ignore else "null values clear the field (ignoreNullValues false, the default)")
                           + "; writeBatchSize and parallel batches are not used, and a failed row fails the copy")
         return [f"return adf_copy_to_dynamics(ctx, {a.name!r}, {env!r}, {q}, {self._tr(dso.props['entityName'], 'ds_out')}, {alt!r}, "
-                f"tenant_env={base + '_TENANT_ID'!r}, client_id_env={base + '_CLIENT_ID'!r}, secret_env={base + '_CLIENT_SECRET'!r}, {org}, mapping={mapping}, "
-                f"ignore_nulls={ignore}" + (f", params={qparams}" if qparams != "None" else "") + iso + ")"]
+                f"tenant_env={base + '_TENANT_ID' if need_tenant else ''!r}, client_id_env={base + '_CLIENT_ID'!r}, secret_env={base + '_CLIENT_SECRET'!r}, {org}, mapping={mapping}, "
+                f"ignore_nulls={ignore}" + (f", res_kw={res_kw!r}" if res_kw.get("auth_type") or len(res_kw) > 2 else "") + (f", params={qparams}" if qparams != "None" else "") + iso + ")"]
 
     _DBX_TASK = {"DatabricksNotebook": ("notebook", "notebookPath", "notebook_path"), "DatabricksSparkJar": ("jar", "mainClassName", "main_class_name"),
                  "DatabricksSparkPython": ("python", "pythonFile", "python_file")}
@@ -1637,11 +1641,26 @@ class PipeGen:
             if not lit(lp.get("aadResourceId")):
                 raise _Stub("REST managed identity authentication names no aadResourceId")
             self.uses_identity = True
+            if lp.get("credential"):
+                self.notes.append(f"{a.name}: the REST linked service's user-assigned managed identity is azure-identity's DefaultAzureCredential with the identity's client id "
+                                  f"from {base}_MI_CLIENT_ID (the export names its credential, not its client id), with a token for {lp['aadResourceId']}")
+                return f"{{'type': 'MSI', 'resource': {lp['aadResourceId']!r}, 'client_id_env': {base + '_MI_CLIENT_ID'!r}}}"
             self.notes.append(f"{a.name}: the REST linked service's managed identity is azure-identity's DefaultAzureCredential (the managed identity on Azure, else "
                               f"AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_CLIENT_SECRET), with a token for {lp['aadResourceId']}")
             return f"{{'type': 'MSI', 'resource': {lp['aadResourceId']!r}}}"
+        if at == "OAuth2ClientCredential":
+            if not lit(lp.get("tokenEndpoint")):
+                raise _Stub("REST OAuth2 client credential authentication names no literal tokenEndpoint")
+            if lp.get("scope") is not None and not lit(lp.get("scope")) or lp.get("resource") is not None and not lit(lp.get("resource")):
+                raise _Stub("REST OAuth2 scope or resource is not a literal")
+            self.used_secrets.append((ls.name, base + "_CLIENT_SECRET", "clientSecret"))
+            cid = f"'client_id': {lp['clientId']!r}" if lit(lp.get("clientId")) else f"'client_id_env': {base + '_CLIENT_ID'!r}"
+            extra = "".join(f", {k!r}: {lp[k]!r}" for k in ("scope", "resource") if lit(lp.get(k)))
+            self.notes.append(f"{a.name}: the REST linked service's OAuth2 client credentials: a token from {lp['tokenEndpoint']} (client id and secret in the form body), "
+                              f"its secret read from {base}_CLIENT_SECRET (or Key Vault, when ADF keeps it there)")
+            return f"{{'type': 'OAuth2ClientCredential', 'token_url': {lp['tokenEndpoint']!r}, {cid}, 'secret_env': {base + '_CLIENT_SECRET'!r}{extra}}}"
         self.web_auth.append(a.name)
-        raise _Stub(f"REST authentication {at} is not carried over (Basic, AadServicePrincipal with a secret or certificate and ManagedServiceIdentity are)")
+        raise _Stub(f"REST authentication {at} is not carried over (Basic, AadServicePrincipal with a secret or certificate, OAuth2ClientCredential and ManagedServiceIdentity are)")
 
     def _stub_reason(self, a: Activity) -> str:
         t, tp = a.type, a.props if isinstance(a.props, dict) else {}
@@ -2374,7 +2393,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[_home(attrs['asset_name'], f"adf_flow_{attrs['asset_name']}")] = registry_doc("WarehousePipelineComponent", attrs)
     meta["component_files"] = sorted(files)
     meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "adlscopy_excel": any(a.get("file_format") == "excel" for a in adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
-                    "delete": bool(deletes), "rest": bool(rest_calls), "dynamics": bool(dyn_upserts), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+                    "delete": bool(deletes), "rest": bool(rest_calls), "dynamics": bool(dyn_upserts), "dynamics_identity": any(r.get("auth_type") for r in dyn_resources.values()), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -2761,7 +2780,7 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
         if uses.get("validate"):
             deps += ', "azure-storage-blob", "azure-identity"'
         if uses.get("livy") or uses.get("rest") or uses.get("dynamics"):
-            deps += ', "requests"' + (', "pandas"' if uses.get("rest") or uses.get("dynamics") else "")
+            deps += ', "requests"' + (', "pandas"' if uses.get("rest") or uses.get("dynamics") else "") + (', "azure-identity"' if uses.get("dynamics_identity") else "")
         if uses.get("blobsensor"):
             deps += ', "azure-storage-file-datalake", "azure-identity"'
         if uses.get("eventsensor"):

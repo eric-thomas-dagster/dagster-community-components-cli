@@ -533,7 +533,7 @@ def _fake_dataverse(monkeypatch, fail_on=None):
         return resp(200, {"access_token": "tok", "expires_in": 3600})
 
     def request(method, url, headers=None, params=None, json=None, timeout=None, **kw):
-        calls.append((method, url, params, json, (headers or {}).get("Authorization")))
+        calls.append((method, url, params, json, (headers or {}).get("Authorization"), dict(headers or {})))
         if "EntityDefinitions(LogicalName='contact')/Keys" in url:
             return resp(200, {"value": [{"LogicalName": "contact_extid_key", "SchemaName": "Contact_ExtId_Key", "KeyAttributes": ["new_extid"]}]})
         if "EntityDefinitions(LogicalName='contact')" in url:
@@ -670,9 +670,9 @@ def test_dynamics_with_an_isolation_level_stays_on_the_inline_copy_which_sends_t
 
 @pytest.mark.parametrize("kw,why", [
     ({"sink": {"alternateKeyName": None}}, "without alternateKeyName"),
-    ({"sink": {"bypassPowerAutomateFlows": True}}, "bypass"),
+    ({"sink": {"bypassBusinessLogicExecution": "All"}}, "bypassBusinessLogicExecution 'All'"),
     ({"ls_props": {"deploymentType": "Online", "serviceUri": "https://o.crm.dynamics.com", "authenticationType": "Office365", "username": "u"}}, "Office365"),
-    ({"ls_props": {"deploymentType": "Online", "serviceUri": "https://o.crm.dynamics.com", "authenticationType": "AADServicePrincipal", "servicePrincipalCredentialType": "ServicePrincipalCert"}}, "certificate"),
+    ({"ls_props": {"deploymentType": "OnPremisesWithIfd", "hostName": "crm.local", "authenticationType": "Ifd"}}, "only Dynamics online"),
     ({"translator": {"type": "TabularTranslator", "mappings": [{"source": {"name": "o"}, "sink": {"name": "ownerid@EntityReference"}}]}}, "EntityReference"),
 ])
 def test_dynamics_copies_outside_the_registry_resource_stay_stubs_that_name_the_gap(tmp_path, kw, why):
@@ -682,3 +682,75 @@ def test_dynamics_copies_outside_the_registry_resource_stay_stubs_that_name_the_
     assert len(stubs) == 1 and re.search(why, stubs[0][2], re.I), stubs
 
 
+
+
+_DYN_BYPASS = {"bypassBusinessLogicExecution": "CustomSync,CustomAsync", "bypassPowerAutomateFlows": True}
+
+
+def test_dynamics_bypass_settings_send_the_bypass_headers_from_a_resource_of_their_own(tmp_path, monkeypatch):
+    """bypassBusinessLogicExecution and bypassPowerAutomateFlows are the registry resource's bypass_business_logic and bypass_power_automate_flows: the
+    MSCRM.BypassBusinessLogicExecution and MSCRM.SuppressCallbackRegistrationExpanderJob headers go on every request. They are a sink setting and the
+    resource sends them on every call, so the copy gets a resource of its own."""
+    import sqlite3
+    _dyn_factory(tmp_path / "f", translator=_DYN_MAP, sink=_DYN_BYPASS)
+    db = tmp_path / "s.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table people (ext text, first text, born text)")
+        c.execute("insert into people values ('A1', 'Ann', '1990-01-02')")
+    calls = _fake_dataverse(monkeypatch)
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    result, out, defs = _dyn_defs(tmp_path, monkeypatch, "dynpkg5", tmp_path / "f", {"ADF_CONN_SQL": f"sqlite:///{db}", **_DYN_ENV})
+    res = next((out / "src").rglob("adf_dynamics_crm_bypass_*_resource/defs.yaml")).read_text()
+    assert "bypass_business_logic: CustomSync,CustomAsync" in res and "bypass_power_automate_flows: true" in res
+    assert defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=True).success
+    patch = [c for c in calls if c[0] == "PATCH"][0]
+    assert patch[5]["MSCRM.BypassBusinessLogicExecution"] == "CustomSync,CustomAsync" and patch[5]["MSCRM.SuppressCallbackRegistrationExpanderJob"] == "true"
+
+
+def test_dynamics_managed_identity_on_the_inline_copy_takes_its_token_from_azure_identity_and_sends_the_bypass_headers(tmp_path, monkeypatch):
+    import sqlite3
+    import types
+    import azure.identity
+    _dyn_factory(tmp_path / "f", translator=_DYN_MAP, src={"isolationLevel": "ReadUncommitted"}, sink={"bypassPowerAutomateFlows": True}, ls_props={
+        "deploymentType": "Online", "serviceUri": "https://org.crm.dynamics.com", "authenticationType": "ManagedIdentity",
+        "credential": {"referenceName": "uami", "type": "CredentialReference"}})
+    mod, result = _load(tmp_path, "dynpkg6", tmp_path / "f")
+    assert "res_kw={'auth_type': 'managed_identity', 'client_id_env_var': 'ADF_DYNAMICS_CRM_MI_CLIENT_ID', 'bypass_power_automate_flows': True}" in result.code
+    assert "tenant_env=''" in result.code
+    db = tmp_path / "s.db"
+    with sqlite3.connect(db) as c:
+        c.execute("create table people (ext text, first text, born text)")
+        c.execute("insert into people values ('A1', 'Ann', '1990-01-02')")
+    calls = _fake_dataverse(monkeypatch)
+    got = []
+
+    class Cred:
+        def __init__(self, client_id=None):
+            got.append(client_id)
+
+        def get_token(self, scope):
+            got.append(scope)
+            return types.SimpleNamespace(token="mitok", expires_on=4102444800)
+
+    monkeypatch.setattr(azure.identity, "ManagedIdentityCredential", Cred)
+    monkeypatch.setenv("ADF_CONN_SQL", f"sqlite:///{db}")
+    monkeypatch.setenv("ADF_DYNAMICS_CRM_MI_CLIENT_ID", "uami-client")
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    ctx = mod.run_crm({}, log=lambda m: None)
+    patch = [c for c in calls if c[0] == "PATCH"][0]
+    assert ctx.outputs["ToCrm"]["rowsCopied"] == 1 and got == ["uami-client", "https://org.crm.dynamics.com/.default"]
+    assert not [c for c in calls if c[0] == "TOKEN"] and patch[4] == "Bearer mitok" and patch[5]["MSCRM.SuppressCallbackRegistrationExpanderJob"] == "true"
+
+
+def test_dynamics_service_principal_certificate_is_the_resource_s_certificate_auth(tmp_path):
+    from adf_to_dagster.convert import write_project
+    _dyn_factory(tmp_path / "f", ls_props={"deploymentType": "Online", "serviceUri": "https://o.crm.dynamics.com", "authenticationType": "AADServicePrincipal",
+                                           "servicePrincipalId": "cid", "servicePrincipalCredentialType": "ServicePrincipalCert",
+                                           "servicePrincipalCredential": {"type": "AzureKeyVaultSecret", "secretName": "crm-cert"}})
+    result = convert(load(tmp_path / "f"), pkg="dyncert")
+    write_project(result, tmp_path / "o", "dyncert")
+    res = next((tmp_path / "o" / "src").rglob("adf_dynamics_crm_resource/defs.yaml")).read_text()
+    for want in ("auth_type: certificate", "certificate_path_env_var: ADF_DYNAMICS_CRM_CERT_PATH", "certificate_password_env_var: ADF_DYNAMICS_CRM_CERT_PASSWORD",
+                 "client_id_env_var: ADF_DYNAMICS_CRM_CLIENT_ID", "tenant_id:"):
+        assert want in res, want
+    assert "client_secret_env_var" not in res and '"azure-identity"' in (tmp_path / "o" / "pyproject.toml").read_text()
