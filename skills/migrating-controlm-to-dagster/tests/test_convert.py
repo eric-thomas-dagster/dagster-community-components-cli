@@ -134,3 +134,17 @@ def test_conversion_is_deterministic(tmp_path):
     for f in a.rglob("*"):
         if f.is_file():
             assert f.read_bytes() == (b / f.relative_to(a)).read_bytes(), f
+
+
+def test_month_days_and_weekdays_gate_the_first_job(tmp_path):
+    import json as _j
+    from conftest import convert_to
+    data = {"F": {"Type": "Folder", "J": {"Type": "Job:Command", "Command": "echo hi",
+                                          "When": {"MonthDays": ["1", "2", "3"], "WeekDays": ["MON"], "DaysRelation": "AND", "FromTime": "0500"}}}}
+    src = tmp_path / "g.json"
+    src.write_text(_j.dumps(data), encoding="utf-8")
+    p = convert_to(tmp_path / "p", src)
+    t, a = _asset(p, "f", "f__j")
+    assert a["run_window_only_on"] == ["mon"] and a["run_window"] == "00:00-24:00 UTC"
+    sched = [d["attributes"] for d in _docs(p, "f") if "schedule_name" in d["attributes"]][0]
+    assert sched["cron_expression"] == "0 5 1,2,3 * *"

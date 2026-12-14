@@ -249,7 +249,7 @@ def specs_for(when: When, *, calendars: dict, rbcs: dict, new_day: str = "0000",
     for e in ends:
         add(f"{m} {h} 22-31 {months} *", e)
     res.gate_weekdays = wds
-    res.caveats.append(f"month days AND weekdays {wds}: the cron holds the month days; the weekdays are enforced on the job's asset (run_window days), so on other days the run starts and the asset skips")
+    res.caveats.append(f"month days AND weekdays {wds}: the cron holds the month days; the weekdays are enforced on the job's asset (run_window_only_on), so on other days the run starts and the asset skips")
     return res
 
 

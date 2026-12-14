@@ -3,7 +3,7 @@
 **2026-12-14, on `dagster-community-components` 0.10.231** (installed from PyPI; the converter's tests run on it).
 Found while converting the samples in `tests/fixtures/`. "Run" means seen in a generated project executed by the
 tests (stand-ins, no live Control-M); "read" means checked in the component's `component.py` / `schema.json`.
-Each row was searched first with `dagster-component search "<words>" --json` (the searches are named) so none is
+Rows 1-15 come from the converter's gap list; rows 16-22 from running the generated projects. Each row was searched first with `dagster-component search "<words>" --json` (the searches are named) so none is
 a component that already exists under another id. Components do not share helpers, so each ask is per component.
 
 Every row is also written per job into the generated `MIGRATION.md` ("Registry gaps hit by this export"),
@@ -28,13 +28,31 @@ from the converter's own list, so a real export shows which of these it hits.
 | 13 | (Dagster core / no component) | A pool slot is one per step: no quantity per step, no shared vs exclusive locks, one pool per step | Quantitative resources with `Quantity > 1`, shared control resources and jobs with several resources are not enforced (noted). Searched: `"semaphore lock concurrency"` -> nothing | A resource-gate component (acquire N units of named counters / shared-exclusive locks before the step, e.g. backed by the instance's concurrency table) | **read** |
 | 14 | (no component) | No Run-As (run a step as another OS user). Searched: `"run as user impersonate"` -> nothing | Every step runs as the code location's user (noted on every job with Run-As) | `run_as_user` on `shell_command_asset` (sudo/su wrapper) or a dedicated component | search |
 | 15 | `spark_submit_asset`, `sql_asset` | `dry_run` still needs run-time inputs: spark reads `master_env_var` (fails when unset), sql reads `sql_file` from disk | A dry run of a converted project fails on Spark jobs until `CTM_SPARK_MASTER` is set, and on SQL scripts until they are copied from the agent | `dry_run` renders without the master env var / reports a missing `sql_file` as a warning | **run**: `tests/test_projects_run.py::test_dry_run_materializes_the_sample_and_only_the_stub_fails` |
+| 16 | `event_automation` | Email/log templates take run tokens only (`{run_id}`, `{job_name}`, `{status}`, `{timestamp}`, `{url}`, ...); on a `step_error` trigger there is no `{asset_key}` / `{step_key}` / `{partition_key}` / logical-date token | `%%JOBNAME` / `%%ODATE` in an On-Do mail can't be carried over (ODATE becomes `{timestamp}`), and the same mail on many jobs with the job name in the subject needs one automation per job: 14 automations for the JSON sample's 13 jobs, where one would do | `{asset_key}`, `{step_key}`, `{partition_key}` and the run's logical date as template tokens on step/asset triggers | **read**; the generated `ctm_actions/defs.yaml` |
+| 17 | `wait_until_asset` / `event_automation` | `wait_until_asset` names its op `_wait_until_<asset>`, every other component uses the asset name; `step_error` matches step keys only | An On-Do action on a file watcher needs a component-specific pattern (the converter special-cases it); any other component that renames its op would silently never fire | `step_error` accepting `asset_keys` (resolved to the step keys), or the op named after the asset | **run**: the dry-run test shows the step key `_wait_until_fin_eod__waitforglextract` |
+| 18 | package metadata | The wheel declares only `dagster` and `pandas`; per-component requirements (`sqlalchemy` and `sqlparse` for `sql_asset`, `fsspec` and `paramiko` for `sftp://` copies) live in each component's `requirements.txt` and are not installed with the package | A converted project passes `dg check defs` and then fails at run time: the SQL step failed with "split_statements=True requires the `sqlparse` package". The converter now writes these into the generated `pyproject.toml` by hand | Per-component extras (`dagster-community-components[sql_asset]`) or declare the light ones; at least fail in `dg check defs` | **run**: `tests/test_projects_run.py::test_real_run_with_local_stand_ins` before the fix |
+| 19 | `template_vars` (all components carrying it) | No retry/attempt token; day offsets only ±1 (`prev_ds` / `next_ds`); the business date of a manual rerun can only be pinned with the `dagster/scheduled_execution_time` tag | `%%RUNCOUNT` / `%%RERUN_OCCUR` become stubs; `%%$CALCDATE %%$ODATE -3` and similar become stubs; rerunning yesterday's ODATE needs the operator to set that tag | `{retry_number}`, a date-offset form (`{ds:-3d:%Y%m%d}` or `{ds_offset_-3}`), a documented run tag / config key for the logical date | **read** (`_run_template_vars`) |
+| 20 | `automation_condition_applicator` | Rules apply only when `definitions.py` calls `defs_with_automation_rules(__file__)`; with the plain autoloader they are silently ignored and `dg check defs` still passes | A project assembled without that line loses every cross-folder wait without a warning | Warn (or fail) at load when an applicator's rules are not applied | **read**; the converter always writes that `definitions.py`, and the run test loads the project through it |
+| 21 | `cron_schedule` | With daily partitions the cron must be `M H * * *`; restricted-day crons (`* * 1-5`, month days) are rejected | Partitioning a converted project by ODATE (the way to pin business dates) is blocked for every job with order days | Accept restricted crons with daily partitions (target the tick's day) | **read** |
+| 22 | `object_store_copy_asset` | No ASCII / text transfer mode (line-ending conversion) | `TransferType: Ascii` transfers copy bytes unchanged (noted) | `text_mode: true` with `newline` | **read** |
+
+## Converter follow-ups (the registry already has the piece; not asks)
+
+Found while building this skill; they need converter work here, not registry work:
+
+- **SAP R/3 and BW jobs -> `sap_job_trigger_asset`** (search `"sap job"`): `Job:SAP:R3:COPY` -> `copy_job`, BW process
+  chains -> `process_chain_id`, instead of the bridge. Not mapped yet because the Control-M SAP job field names could
+  not be checked against a public sample.
+- **`Notify:ExecutionTime` / `Shout EXECTIME` -> `event_automation` `run_duration` trigger**, and **`Notify:DoesNotStart`
+  / `Shout LATESUB` -> `absence` trigger**. Today they are notes (late end already becomes a freshness policy).
+- **Event-driven file watchers -> `filesystem_monitor` / `s3_monitor` sensors** as an opt-in alternative to the
+  blocking `wait_until_asset` step (one run per file instead of a slot held while waiting).
+- **Run-As / agent host -> `ssh_asset`** as an opt-in mode once row 10 is closed.
 
 ## Not gaps (checked)
 
-- **SAP R/3 and BW jobs**: `sap_job_trigger_asset` exists (search `"sap job"`) and could replace the bridge for
-  Control-M SAP jobs (`Job:SAP:R3:COPY` -> `copy_job`, BW process chains -> `process_chain_id`). The converter does
-  not map them yet because the Control-M SAP job field names could not be checked against a public sample;
-  they go through the bridge. A follow-up for the converter, not the registry.
 - **Mail and shout on job end**: `event_automation` (`step_error` / `asset_materialized` -> `email` / `log`) covers
-  them; its templates take run tokens (`{run_id}`, `{url}`, `{timestamp}`), not the asset's date, so `%%ODATE` in a
-  mail subject becomes `{timestamp}` (noted).
+  them (template tokens: row 16).
+- **Month days AND weekdays**: `cron_schedule` holds the month days and `run_window_only_on` (shell / SQL components)
+  the weekdays; components without `run_window_only_on` get a note and a gap row in the generated report.
+- **Business-day and last-day rules**: `calendar_condition` (`business_day`, `day_of_month:-n`, `first_business_day`).

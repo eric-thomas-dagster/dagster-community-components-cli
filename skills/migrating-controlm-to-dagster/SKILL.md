@@ -17,7 +17,7 @@ uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxm
 | `validate`, running the generated project, the tests | the `dev` extra (dagster, `dg`, the registry) |
 | SQL, transfer, mail and bridge steps in the generated project | `CTM_CONN_<PROFILE>`, `CTM_CP_<PROFILE>_USER/_PASSWORD`, `SMTP_*`, `CTM_AAPI_*` in the deployment's environment or secret store; the generated `.env.example` lists the names (never values) |
 
-Tests: `uv run --extra dev pytest -q` (20 tests, about 3.5 minutes on Windows with registry 0.10.231; one test waits a minute for a file watcher to time out). They convert the samples, run `dg check defs` on each generated project, and materialize a sample with local stand-ins: files for the watcher and the transfer, SQLite for the database, a fake Automation API for the bridge.
+Tests: `uv run --extra dev pytest -q` (21 tests, about 3.5 minutes on Windows with registry 0.10.231; one test waits a minute for a file watcher to time out). They convert the samples, run `dg check defs` on each generated project, and materialize a sample with local stand-ins: files for the watcher and the transfer, SQLite for the database, a fake Automation API for the bridge.
 
 Control-M stays authoritative until a folder shows parity. Every job gets an explicit disposition and every semantic difference is written down, never papered over. The CLI enumerates and converts deterministically; you handle the judgment calls it flags.
 

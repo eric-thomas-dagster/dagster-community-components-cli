@@ -881,8 +881,9 @@ class Converter:
                 self.put(item, "CronScheduleComponent", attrs, docs)
                 self.r.items.append(item)
             if res.gate_weekdays:
+                names = [["sun", "mon", "tue", "wed", "thu", "fri", "sat"][d] for d in res.gate_weekdays]
                 for k in roots:
-                    self.items_note(jobs[k], f"weekdays {res.gate_weekdays} AND month days: enforced on the asset only where it has run_window")
+                    self.weekday_gate(jobs[k], names, tz)
             for k in members:
                 it = self.items.get(k)
                 if it:
@@ -942,6 +943,22 @@ class Converter:
             if ignore:
                 rule["ignore_selection"] = " or ".join(f'key:"{a}"' for a in ignore)
             self.rules.append(rule)
+
+    def weekday_gate(self, j, names, tz):
+        """Month days AND weekdays: the cron holds the month days, `run_window_only_on` the weekdays (a closed window
+        skips the job and the jobs after it in the run, as Control-M would not order them that day)."""
+        it = self.items[j.key]
+        attrs = self.attrs_by_asset.get(self.asset[j.key])
+        typ = it.component.split(" (")[0]
+        if attrs is None or "run_window_only_on" not in FIELDS.get(typ, []):
+            it.notes.append(f"weekdays {names} AND month days: {typ or 'this component'} has no run_window_only_on, so the weekdays are not enforced")
+            self.gap(typ or "(component)", "run_window_only_on", "Control-M month days AND weekdays on this job type")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
+            return
+        attrs.setdefault("run_window", f"00:00-24:00 {tz}")
+        attrs["run_window_only_on"] = names
+        it.notes.append(f"weekdays {names} AND month days: the schedule holds the month days, run_window_only_on the weekdays "
+                        "(on other days the run starts and this step and its downstream are skipped)")
 
     def time_gate(self, j, start, tz):
         """A job that rides in its upstream's run but has a later FromTime waits for it in a WaitUntil time_of_day asset."""
