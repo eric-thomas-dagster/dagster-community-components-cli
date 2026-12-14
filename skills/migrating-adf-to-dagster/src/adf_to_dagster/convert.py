@@ -28,6 +28,7 @@ REGISTRY_PIN = "dagster-community-components>=0.10.230"       # the release the 
 
 RUNTIME_SOURCE = (resources.files("adf_to_dagster") / "runtime.py").read_text(encoding="utf-8-sig")
 DFLOW_SOURCE = (resources.files("adf_to_dagster") / "dflow.py").read_text(encoding="utf-8-sig")
+TZMAP_SOURCE = (resources.files("adf_to_dagster") / "tzmap.py").read_text(encoding="utf-8-sig")   # runtime._zone imports it (convertTimeZone and friends)
 
 _ADF_TYPES = {"int": "int_", "integer": "int_", "float": "float_", "double": "float_", "bool": "bool_", "boolean": "bool_"}
 FILE_FAMILY = {"Binary": "Binary", "DelimitedText": "DelimitedText", "Json": "Json", "Parquet": "Parquet", "Avro": "Avro", "Orc": "Orc", "Xml": "Xml"}
@@ -580,6 +581,10 @@ class PipeGen:
             return [f"return adf_wait(ctx, {self._tr(tp.get('waitTimeInSeconds', 0))})"]
         if t == "Fail":
             return [f"adf_fail({self._tr(tp.get('message', ''))}, {self._tr(tp.get('errorCode', ''))})"]
+        need = {"Filter": ("items", "condition"), "IfCondition": ("expression",), "Switch": ("on",), "ForEach": ("items",), "Until": ("expression",)}.get(t, ())
+        missing = [k for k in need if tp.get(k) in (None, "")]
+        if missing:
+            raise _Stub(f"the activity has no {' or '.join(missing)} (an unfinished activity: ADF would not publish it)")
         if t == "Filter":
             return [f"return adf_filter({self._tr(tp['items'])}, lambda item: {self._tr(tp['condition'])})"]
         if t == "IfCondition":
@@ -1261,6 +1266,9 @@ class PipeGen:
         # REST to a JSON file
         if stype == "RestSource" and ktype in ("JsonSink", "BinarySink", "DelimitedTextSink"):
             rules = src.get("paginationRules")
+            if isinstance(rules, dict):
+                # ADF's own editor writes supportRFC5988 (lower-case s); the documentation spells it SupportRFC5988
+                rules = {{"supportrfc5988": "SupportRFC5988", "maxrequestnumber": "MaxRequestNumber"}.get(k.lower(), k): v for k, v in rules.items()}
             interval = 1                                          # the documented default is 00:00:01
             if src.get("requestInterval"):
                 ri = src["requestInterval"]
@@ -2041,9 +2049,9 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 else:
                     trig_notes.append(f"concurrency {min(limits)} is not applied: the pipeline was split into several assets; "
                                       "limit its runs with a run tag concurrency limit if overlapping runs matter")
-            asset_args.append(f"deps=__ADF_DEPS_{nm}__")
-            asset_args.append(f"freshness_policy=__ADF_FRESH_{asset}__")
-            asset_args.append(f"automation_condition=__ADF_AUTO_{nm}__")
+            asset_args.append(f"deps=__ADF_DEPS_{nm}__$")
+            asset_args.append(f"freshness_policy=__ADF_FRESH_{asset}__$")
+            asset_args.append(f"automation_condition=__ADF_AUTO_{nm}__$")
             use = dsets.usage(factory, u["acts"])
             # kinds: the stores the asset reads and writes (sqlserver, azure, snowflake, ...), then python; Dagster shows at most three
             store = list(dict.fromkeys(k for r in use.reads + use.writes for k in dsets.kinds(factory, r.dataset)[:1] if k in set(dsets.LS_KIND.values())))
@@ -2127,7 +2135,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 f"    {top}(ctx, None)\n    return ctx\n")
             head = (f"    params = {{{body_params}}}\n"
                     f"    trigger = window_trigger({p.name!r}, context) if context.has_partition_key else schedule_trigger({p.name!r}, context)\n"
-                    f"{trig_apply}{use_conns}" + (f"__ADF_TWGATE_{nm}__" if tw_deps and has_part and nodes is None else ""))
+                    f"{trig_apply}{use_conns}" + (f"__ADF_TWGATE_{nm}__$" if tw_deps and has_part and nodes is None else ""))
             copy_checks = {}
             for a in dsets._walk(u["acts"]):
                 if a.type == "Copy" and not a.inactive:
@@ -2163,7 +2171,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 f"def {nm}(context: dg.AssetExecutionContext, config: {cls}) -> dg.MaterializeResult:\n"
                 f"{head}"
                 f"    ctx = run_{nm}(params, trigger=trigger, log=context.log.info)\n"
-                f"__ADF_OUT_{nm}__" + ret)
+                f"__ADF_OUT_{nm}__$" + ret)
             py_units.append({"nm": nm, "pipeline": p.name, "deps": [keystr(k) for k in u["deps"]], "dep_keys": {keystr(k): list(k) for k in u["deps"]},
                              "reads": reads, "writes": writes, "split": nodes is not None, "tw": tw_deps if has_part and nodes is None else [],
                              "tw_trigger": tw[0][0].name if tw else ""})
@@ -2266,7 +2274,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
 
         # freshness: the pipeline's assets are overdue when a run the schedule (or the tumbling window) should have made has not landed
         fresh = _freshness([x["cron"] for x in sched_for_asset if x.get("cron")] + ([tw_cron] if tw_cron else []))
-        code[c0:] = [c.replace(f"__ADF_FRESH_{asset}__", fresh or "None") for c in code[c0:]]
+        code[c0:] = [c.replace(f"__ADF_FRESH_{asset}__$", fresh or "None") for c in code[c0:]]
         if fresh:
             meta.setdefault("freshness", {})[p.name] = fresh
 
@@ -2536,18 +2544,18 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             pipe_items[pu["pipeline"]].notes.append(
                 f"trigger {pu['tw_trigger']}: each window depends on windows {a} to {b} of {'itself' if target == pu['nm'] else target}; the run fails (ADF waits) when "
                 "one of them has not been materialized, so start it again, or launch a backfill, which runs them in order")
-        code[:] = [c.replace(f"__ADF_TWGATE_{pu['nm']}__", f"    adf_window_deps(context, {gates!r})\n" if gates else "") for c in code]
+        code[:] = [c.replace(f"__ADF_TWGATE_{pu['nm']}__$", f"    adf_window_deps(context, {gates!r})\n" if gates else "") for c in code]
         final = final + [t_ for t_ in tw_render if t_ not in final]
         # a pipeline nothing triggers and nothing calls, that reads what another pipeline writes, runs when that pipeline's asset updates
         ups = [w for w in added if w not in ds_info]
         auto = bool(ups) and not pu["split"] and pu["pipeline"] not in by_pipe and pu["pipeline"] not in called
-        code[:] = [c.replace(f"__ADF_AUTO_{pu['nm']}__", "None") for c in code]       # the condition comes from the applicator rule (defs/adf_automation)
+        code[:] = [c.replace(f"__ADF_AUTO_{pu['nm']}__$", "None") for c in code]       # the condition comes from the applicator rule (defs/adf_automation)
         if auto:
             eager.append(pu["nm"])
             eager_allow[pu["nm"]] = list(dict.fromkeys(ups))
         keyparts = {**{w: w.split("/") for w in added if w not in ds_info}, **{k: ds_info[k][0] for k in added if k in ds_info}, **pu["dep_keys"]}
         rendered = ("[" + ", ".join(tw_render.get(k) or f"dg.AssetKey({keyparts.get(k, [k])!r})" for k in final) + "]") if final else ""
-        tok = f"__ADF_DEPS_{pu['nm']}__"
+        tok = f"__ADF_DEPS_{pu['nm']}__$"
         code[:] = [c.replace(f", deps={tok}", "") if not rendered else c.replace(tok, rendered) for c in code]
         exp = pipe_items[pu["pipeline"]].expected
         if not pu["split"]:
@@ -2560,7 +2568,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         out = "".join(f"    if adf_wrote(ctx, {acts!r}):\n        context.log_event(dg.AssetMaterialization(asset_key=dg.AssetKey({ds_info[k][0]!r}), "
                       f"metadata=adf_written_metadata(ctx, {acts!r})))\n"
                       for k, acts in pu["writes"].items() if k in terminal)
-        code[:] = [c.replace(f"__ADF_OUT_{pu['nm']}__", out) for c in code]
+        code[:] = [c.replace(f"__ADF_OUT_{pu['nm']}__$", out) for c in code]
     src_specs = []
     table_checks: list[str] = []                       # code of the has_rows checks on terminal SQL tables
     table_check_names: list[str] = []
@@ -2819,6 +2827,7 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
     (root / "defs" / "__init__.py").write_text("", encoding="utf-8")
     (root / "runtime.py").write_text(RUNTIME_SOURCE, encoding="utf-8")
     (root / "dflow.py").write_text(DFLOW_SOURCE, encoding="utf-8")
+    (root / "tzmap.py").write_text(TZMAP_SOURCE, encoding="utf-8")
     rules = any("AutomationConditionApplicatorComponent" in v for v in result.files.values())
     (root / "definitions.py").write_text(textwrap.dedent('''\
         from dagster import definitions
