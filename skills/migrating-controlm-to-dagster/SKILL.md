@@ -8,7 +8,7 @@ description: Guide for migrating BMC Control-M job definitions (Automation API "
 ## Install first
 
 ```
-uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.231 or later)
+uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.232 or later)
 ```
 
 | Feature | Needs |
@@ -17,7 +17,7 @@ uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxm
 | `validate`, running the generated project, the tests | the `dev` extra (dagster, `dg`, the registry) |
 | SQL, transfer, mail and bridge steps in the generated project | `CTM_CONN_<PROFILE>`, `CTM_CP_<PROFILE>_USER/_PASSWORD`, `SMTP_*`, `CTM_AAPI_*` in the deployment's environment or secret store; the generated `.env.example` lists the names (never values) |
 
-Tests: `uv run --extra dev pytest -q` (29 tests, about 9 minutes on Windows with registry 0.10.231; one test waits a minute for a file watcher to time out). They convert the samples, run `dg check defs` on each generated project, and materialize a sample with local stand-ins: files for the watcher and the transfer, SQLite for the database, a fake Automation API for the bridge.
+Tests: `uv run --extra dev pytest -q` (30 tests, about 7 minutes on Windows with registry 0.10.232; one test waits a minute for a file watcher to time out). They convert the samples, run `dg check defs` on each generated project, and materialize a sample with local stand-ins: files for the watcher and the transfer, SQLite for the database, a fake Automation API for the bridge.
 
 Control-M stays authoritative until a folder shows parity. Every job gets an explicit disposition and every semantic difference is written down, never papered over. The CLI enumerates and converts deterministically; you handle the judgment calls it flags.
 
@@ -69,7 +69,7 @@ The rewrite can live in the converter's project (replace `defs/<unit>/`, keep th
 | Job:FileTransfer (Local, SFTP, FTP profiles) | `ObjectStoreCopyAssetComponent` (fsspec URLs, credentials from env) |
 | Job:Hadoop:Spark:Python / ScalaJava, HDFSCommands | `SparkSubmitAssetComponent`; `hdfs dfs` through the shell component |
 | Job:Dummy, RunAsDummy | removed; the jobs after it depend on the jobs before it |
-| Other application plug-ins (SAP, Informatica, AI jobs, ...) | `ControlMIntegrationComponent` bridge: the job stays in Control-M and Dagster orders it (`/run/order`) and waits |
+| Other application plug-ins (SAP, Informatica, AI jobs, ...) | `ControlMIntegrationComponent` bridge: the job stays in Control-M and Dagster orders it (`/run/order`, ODATE = the run's logical date as YYYYMMDD, `ctm_server` = the folder's server, TLS verified) and waits |
 | In-conditions / out-conditions / Flow | asset `deps`; a condition no job adds is an external asset (`ExternalAssetCatalogComponent`) |
 | When (week days, month days, months, rule-based and named calendars) | `CronScheduleComponent` (`calendar_condition`, `holidays`); one schedule per folder day-set |
 | Waiting for another folder / an external condition | `AutomationConditionApplicatorComponent` rule (`cron` = wait for all deps since the order time, or `eager`) |

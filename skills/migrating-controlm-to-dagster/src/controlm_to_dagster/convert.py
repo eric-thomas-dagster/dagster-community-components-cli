@@ -24,7 +24,7 @@ from . import schedule as sch
 from .model import Job, Model
 from .variables import render
 
-MIN_REGISTRY = "0.10.231"
+MIN_REGISTRY = "0.10.232"
 DRY = "{{ env.CTM_DRY_RUN == '1' }}"
 FIELDS = json.loads((Path(__file__).parent / "registry_fields.json").read_text(encoding="utf-8"))
 
@@ -599,12 +599,12 @@ class Converter:
         it.artifact = f"asset {self.asset[j.key]} (job stays in Control-M; Dagster orders it and waits)"
         it.notes.append(f"application plug-in {j.raw_type}: no registry component converts it, so the job stays defined in Control-M and "
                         "Dagster orders it through the Automation API (POST /run/order) and waits for it; port it later")
-        it.notes.append("the bridge asset is daily-partitioned by ODATE (the component always is) and runs from an automation rule on the latest partition, i.e. the previous day")
-        self.gap("ControlMIntegrationComponent", "unpartitioned / end_offset", "the bridge always uses daily partitions ending yesterday: ODATE is the previous day and it cannot join an unpartitioned scheduled run")
+        it.notes.append("the bridge asset is unpartitioned (partition_type: none): it orders with the run's logical date as ODATE (YYYYMMDD), "
+                        "i.e. the schedule tick, else today when an automation rule or a person starts it")
         spec = OrderedDict([("job_name", j.name), ("asset_name", self.asset[j.key]),
                             ("description", common["description"]), ("folder", "/".join(j.path)),
                             ("application", j.application), ("sub_application", j.sub_application),
-                            ("host", self._ctm_server(j)), ("run_as", j.run_as or "svc_dagster")])
+                            ("host", j.host or self._ctm_server(j)), ("ctm_server", self._ctm_server(j)), ("run_as", j.run_as or "svc_dagster")])
         if common.get("deps"):
             spec["deps"] = common["deps"]
         self.bridge_jobs.append(spec)
@@ -616,12 +616,10 @@ class Converter:
         server = f.server if f and f.server else ""
         it = self.items[j.key]
         if server:
-            it.notes.append(f"the bridge orders it on Control-M server {server} (its `host` field is sent as the order's `ctm`); agent {j.host or '?'} is set in Control-M")
+            it.notes.append(f"the bridge orders it on Control-M server {server} (`ctm_server`, sent as the order's `ctm`); agent {j.host or '?'} is set in Control-M")
         else:
-            it.notes.append("no Control-M server in the export: set the bridge job's `host` to the server name (it is sent as the order's `ctm`)")
+            it.notes.append("no Control-M server in the export: set the bridge job's `ctm_server` to the server name (it is sent as the order's `ctm`)")
             it.status = STUB
-        self.gap("ControlMIntegrationComponent", "ctm server vs host", "the order payload sends the job's `host` as `ctm` (server); there is no separate server field")
-        self.gap("ControlMIntegrationComponent", "odate format", "the order sends the partition key (YYYY-MM-DD) as odate; the Automation API takes YYYYMMDD")
         return server or j.host
 
     def finish(self, it):
@@ -756,8 +754,7 @@ class Converter:
     def _trigger_status(self, status, name):
         if status == "OK":
             return OrderedDict([("type", "asset_materialized"), ("asset_keys", [name])])
-        # wait_until_asset names its op `_wait_until_<asset>`; every other component's op is the asset name
-        prefix = "_wait_until_" if self.attrs_by_asset.get(name, {}).get("condition") else ""
+        prefix = ""                    # every component's op is named after its asset (wait_until_asset too, since 0.10.232)
         return OrderedDict([("type", "step_error"), ("step_key_pattern", f"^{prefix}{re.escape(name)}$"), ("only_final_failures", True)])
 
     def _trigger(self, st, name, it):
@@ -1124,7 +1121,8 @@ class Converter:
             self.docs["ctm_actions"] = _merge_automations(self.automations)
         if self.bridge_jobs:
             self.docs["controlm_bridge"] = [_Doc("dagster_community_components.ControlMIntegrationComponent", OrderedDict([
-                ("demo_mode", DRY), ("endpoint", "{{ env.CTM_AAPI_ENDPOINT or '' }}"), ("group_name", "controlm_bridge"),
+                ("demo_mode", DRY), ("verify_ssl", True), ("endpoint", "{{ env.CTM_AAPI_ENDPOINT or '' }}"), ("group_name", "controlm_bridge"),
+                ("partition_type", "none"), ("odate_format", "%Y%m%d"),
                 ("controlm_user_env", "CTM_AAPI_USER"), ("controlm_password_env", "CTM_AAPI_PASSWORD"),
                 ("max_retries", 0), ("partition_start_date", self.partition_start), ("jobs", self.bridge_jobs)]),
                 "Application plug-in jobs that stay in Control-M: materializing one orders it (POST /run/order) and waits.")]

@@ -25,7 +25,7 @@ Every key the extractor does not read is named in the report's extraction warnin
 | `Job:Hadoop:Spark:Python` / `:ScalaJava` `SparkScript`/`ProgramJar`, `Arguments`, `MainClass` | seen / doc | `SparkSubmitAssetComponent` (`master_env_var: CTM_SPARK_MASTER`) | `PreCommands` not run (gap 9) |
 | `Job:Hadoop:HDFSCommands` `Commands` | seen | `ShellCommandAssetComponent` `hdfs dfs -<cmd> <args>` | |
 | `Job:Dummy`, `TASKTYPE="Dummy"`, `RunAsDummy` | seen / xml-unverified | none; deps rewired through it | |
-| Any other `Job:*` (SAP, Informatica, ApplicationIntegrator, AWS, Azure, ...), `APPL_TYPE` other than OS | seen (AI) | `ControlMIntegrationComponent` bridge | Job stays in Control-M (gaps 1-4). SAP: `sap_job_trigger_asset` is a candidate, not mapped yet |
+| Any other `Job:*` (SAP, Informatica, ApplicationIntegrator, AWS, Azure, ...), `APPL_TYPE` other than OS | seen (AI) | `ControlMIntegrationComponent` bridge | Job stays in Control-M; unpartitioned bridge (`partition_type: none`) ordering with the run's date as YYYYMMDD on `ctm_server` (registry 0.10.232). SAP: `sap_job_trigger_asset` is a candidate, not mapped yet |
 
 ## Flow and conditions
 

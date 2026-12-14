@@ -56,7 +56,8 @@ def test_json_job_types_map_to_components(json_project):
     t, a = _asset(p, "fin_reporting", "fin_reporting__publishreport")
     assert "CTM-CAVEAT" in a["command"] and "%%RUNCOUNT" in a["command"]          # loud stub, never a silent drop
     bridge = _docs(p, "controlm_bridge")[0]["attributes"]
-    assert bridge["jobs"][0]["job_name"] == "RefreshBO" and bridge["jobs"][0]["host"] == "ctm-prod"
+    assert bridge["jobs"][0]["job_name"] == "RefreshBO" and bridge["jobs"][0]["ctm_server"] == "ctm-prod" and bridge["jobs"][0]["host"] == "fin-agent-01"
+    assert bridge["verify_ssl"] is True and bridge["partition_type"] == "none" and bridge["odate_format"] == "%Y%m%d"
     assert bridge["demo_mode"] == "{{ env.CTM_DRY_RUN == '1' }}"
 
 
@@ -119,12 +120,22 @@ def test_report_lists_every_job_with_component_and_differences(json_project):
 
 
 def test_dropped_fields_are_reported_not_silent():
+    from controlm_to_dagster.convert import CAVEAT, Converter, Item
+    c = Converter(load([JSON]))
+    it = Item("job", "F/J")
+    out = []
+    clean = c.put(it, "SqlAssetComponent", {"asset_key": "f__j", "success_exit_codes": [0, 4]}, out)   # sql_asset has no success_exit_codes
+    assert "success_exit_codes" not in clean and it.status == CAVEAT
+    assert any("has no `success_exit_codes` field" in n for n in it.notes)
+    assert ("SqlAssetComponent", "success_exit_codes") in [g[:2] for g in c.r.gaps]
+
+
+def test_watcher_time_window_is_enforced_since_0_10_232():
     m = load([JSON])
-    m.jobs[0].when.to_time = "2200"        # a ToTime on the file watcher: wait_until_asset has no run_window
+    m.jobs[0].when.to_time = "2200"        # a ToTime on the file watcher: wait_until_asset has run_window since 0.10.232
     r = convert(m)
     item = next(i for i in r.items if i.source == "FIN_EOD/WaitForGLExtract")
-    assert any("has no `run_window` field" in n for n in item.notes)
-    assert any(g[:2] == ("WaitUntilAssetComponent", "run_window") for g in r.gaps)
+    assert not any("has no `run_window` field" in n for n in item.notes)
 
 
 def test_conversion_is_deterministic(tmp_path):

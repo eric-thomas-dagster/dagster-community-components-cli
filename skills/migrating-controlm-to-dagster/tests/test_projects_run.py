@@ -33,13 +33,13 @@ def test_dry_run_materializes_the_sample_and_only_the_stub_fails(json_project):
         "r2 = job.execute_in_process(asset_selection=rest, raise_on_error=False)\n"
         "done += [e.step_key for e in r2.all_events if e.event_type_value == 'STEP_SUCCESS']\n"
         "print('REST_OK', r2.success)\n"
-        "print('DONE', sorted(set(done)))\n"), env={"CTM_DRY_RUN": "1", "CTM_SPARK_MASTER": "local[1]"})   # spark_submit_asset reads it even in dry run
-    # the stub fails loudly; the SQL step fails only because its script (on the Control-M agent) is not copied here yet
-    assert "FAILED ['fin_eod__aggregatedaily', 'fin_reporting__publishreport']" in out, out
-    assert "SQLERR True" in out, out
+        "print('DONE', sorted(set(done)))\n"), env={"CTM_DRY_RUN": "1"})   # no CTM_SPARK_MASTER: spark_submit_asset's dry run no longer needs it (0.10.232)
+    # only the stub fails (loudly); since 0.10.232 sql_asset's dry run no longer reads the SQL file, which is still on the Control-M agent
+    assert "FAILED ['fin_reporting__publishreport']" in out, out
+    assert "SQLERR False" in out, out
     assert "REST_OK True" in out, out          # the steps after them, run on their own, all render
     done = out.split("DONE ", 1)[1]
-    for k in ("_wait_until_fin_eod__waitforglextract", "fin_eod__reconcilebalances", "fin_eod__sendtopartner", "fin_eod__loadgl", "fin_eod__pollprices", "fin_eod__monthendclose",
+    for k in ("fin_eod__waitforglextract", "fin_reporting__refreshbo", "fin_eod__aggregatedaily", "fin_eod__reconcilebalances", "fin_eod__sendtopartner", "fin_eod__loadgl", "fin_eod__pollprices", "fin_eod__monthendclose",
               "fin_reporting__buildriskcube", "fin_recovery__restorelastreport", "fin_recovery__notifyfinance"):
         assert k in done, (k, out)
 
@@ -100,8 +100,6 @@ def test_real_run_with_local_stand_ins(runnable):
         "unpart = [k for k in job.asset_layer.executable_asset_keys if not defs.get_assets_def(k).partitions_def]\n"
         "r = job.execute_in_process(asset_selection=unpart, raise_on_error=False, tags={'dagster/scheduled_execution_time': '2026-03-02T06:00:00+00:00'})\n"
         "print('UNPART', r.success, sorted(e.step_key for e in r.all_events if e.event_type_value == 'STEP_FAILURE'))\n"
-        "r2 = job.execute_in_process(asset_selection=[dg.AssetKey('run_report__sapclose')], partition_key='2026-03-01', raise_on_error=False)\n"
-        "print('BRIDGE', r2.success)\n"
         "print('CALLS', json.dumps([c[0].split('?')[0] for c in CALLS]))\n"
         "print('ORDER', json.dumps([c[1] for c in CALLS if c[0].endswith('/run/order')]))\n"),
         env={"CTM_CONN_LOCAL_DB": f"sqlite:///{db}", "CTM_AAPI_ENDPOINT": f"http://127.0.0.1:{port}",
@@ -113,10 +111,9 @@ def test_real_run_with_local_stand_ins(runnable):
     assert (work / "report.txt").read_text().strip() == "report-ok"  # cross-folder condition: dependency order held
     import sqlite3
     assert sqlite3.connect(db).execute("select count(*) from loaded").fetchone()[0] == 2
-    assert "BRIDGE True" in out, out
     order = json.loads(out.split("ORDER ", 1)[1].splitlines()[0])[0]
     assert order["ctm"] == "ctm-test" and order["folder"] == "RUN_REPORT" and order["jobs"] == "SapClose"
-    assert order["odate"] == "2026-03-01"          # the registry gap: the API expects 20260301 (see the wishlist)
+    assert order["odate"] == "20260302"            # YYYYMMDD from the run's logical date (the schedule tick), registry >= 0.10.232
 
 
 def test_file_watcher_times_out_when_the_file_never_comes(runnable):

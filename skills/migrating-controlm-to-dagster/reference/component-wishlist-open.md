@@ -1,6 +1,6 @@
 # Open gaps for the components (handoff, gaps only)
 
-**2026-12-14, on `dagster-community-components` 0.10.231** (installed from PyPI; the converter's tests run on it).
+**2026-12-14, first written on `dagster-community-components` 0.10.231, re-checked on 0.10.232** (installed from PyPI; the converter's tests run on it).
 Found while converting the samples in `tests/fixtures/`. "Run" means seen in a generated project executed by the
 tests (stand-ins, no live Control-M); "read" means checked in the component's `component.py` / `schema.json`.
 Rows 1-15 come from the converter's gap list; rows 16-22 from running the generated projects. Each row was searched first with `dagster-component search "<words>" --json` (the searches are named) so none is
@@ -9,32 +9,41 @@ a component that already exists under another id. Components do not share helper
 Every row is also written per job into the generated `MIGRATION.md` ("Registry gaps hit by this export"),
 from the converter's own list, so a real export shows which of these it hits.
 
-## Open
+## Landed in 0.10.232 (checked against the installed 0.10.232; converter adoption status)
+
+0.10.232 closed every row below except 13. "Adopted" means the converter now writes the new field and the tests run it;
+"not yet" means the field exists but the converter still writes the 0.10.231 workaround (a stub, a note or a caveat), so the
+generated `MIGRATION.md` may still list the gap. Adopting the "not yet" rows is converter work, not a registry ask.
+
+| # | What landed (field / behaviour) | Converter |
+|---|---|---|
+| 1 | `controlm_integration` `odate_format` (default `%Y%m%d`) | **adopted**: written explicitly; the run test asserts `"odate": "20260302"` |
+| 2 | `controlm_integration` per-job / component `ctm_server` (the order's `ctm`), `host` is the agent again | **adopted** |
+| 3 | `controlm_integration` `partition_type: none` (orders with the run's logical date), `partition_end_offset` | **adopted**: `partition_type: none`, so a bridged job rides in scheduled and rule-driven runs |
+| 4 | `controlm_integration` `demo_mode` defaults to false, `verify_ssl` (default true) / `ca_bundle_path`, `name_prefix` | **adopted**: `demo_mode` and `verify_ssl: true` written explicitly; one instance, so no prefix |
+| 5 | `cron_schedule` `only_on_dates`, `start_date`, `if_running` | not yet (named calendars still ride on `calendar_condition: holiday`) |
+| 6 | `automation_condition_applicator` `any_of_updated` preset; calendar conditions on rules | not yet (OR conditions are still AND, noted) |
+| 7 | `wait_until_asset` `template_vars`, `min_age_seconds` / `max_age_seconds`, `run_window*`, `retry_policy_*` | partly: `run_window` is now kept (the converter already wrote it; it was dropped before); dated watchers are still stubs |
+| 8 | `object_store_copy_asset` `template_vars`, `*_storage_options_env_vars`, `pre_command` / `post_command`, `run_window*`, `freshness_*` | not yet (dated transfers still stubs) |
+| 9 | `spark_submit_asset` `pre_commands` / `post_commands`, `run_window*`, `freshness_*` | partly: `run_window` / freshness now kept; pre/post not yet |
+| 10 | `ssh_asset` `template_vars`, `run_window*`, `pool`, `dry_run`, `success_exit_codes` | not yet (Run-As jobs still run locally, noted) |
+| 11 | `sql_asset` `script_variables` | not yet |
+| 12 | `shell_command_asset` `succeed_on_output_pattern` | not yet |
+| 14 | `shell_command_asset` `run_as_user` | not yet |
+| 15 | `spark_submit_asset` / `sql_asset` dry runs no longer need the master env var / the SQL file | **adopted**: the dry-run test sets no `CTM_SPARK_MASTER` and only the stub fails |
+| 16 | `event_automation` `{asset_key}` (and `{partition_key}`) template tokens | not yet (one automation per job remains) |
+| 17 | `wait_until_asset`'s op is named after its asset | **adopted**: the `_wait_until_` special case is gone |
+| 18 | per-component extras (`dagster-community-components[sql-asset]`, `[object-store-copy-asset]`, `[sftp]`) | not yet (the generated `pyproject.toml` still lists the packages by hand, which works) |
+| 19 | `template_vars` `retry_number` / `try_number`, day/hour/week offsets (`{ds:-3d}`), the `template_vars/logical_date` run tag | not yet (`%%RUNCOUNT` and `%%$CALCDATE` jobs are still stubs) |
+| 20 | `automation_condition_applicator` `if_not_applied` (`warn` default, `error`) | not yet (the converter always writes `defs_with_automation_rules`, so it is not hit) |
+| 21 | `cron_schedule` restricted-day crons with daily partitions | not yet |
+| 22 | `object_store_copy_asset` `text_mode` / `newline` | not yet |
+
+## Open (still, on 0.10.232)
 
 | # | Component | Gap | Effect on a Control-M migration today | Ask | Evidence |
 |---|---|---|---|---|---|
-| 1 | `controlm_integration` | The order payload sends the partition key (`YYYY-MM-DD`) as `odate`; the Automation API's `odate` is `YYYYMMDD` | A bridged job is ordered with a date the API rejects or misreads | Send `odate` as `YYYYMMDD` (or take an `odate_format`) | **run**: `tests/test_projects_run.py::test_real_run_with_local_stand_ins` asserts the payload the fake API received (`"odate": "2026-03-01"`) |
-| 2 | `controlm_integration` | `host` is sent as the order's `ctm` (the Control-M **server**); there is no separate agent/server field | The converter has to put the server name in `host`, so the job's agent host is not visible in Dagster | A `ctm_server` field (component-level default + per job), `host` kept as the agent | **run** (same test: `"ctm": "ctm-test"`) and **read** |
-| 3 | `controlm_integration` | Always daily-partitioned, partitions end yesterday; no unpartitioned mode or `partition_end_offset` | A bridged job cannot ride in an unpartitioned scheduled run; driven by an `on_cron` rule it orders the latest partition, i.e. the previous day's ODATE | `partition_type: none` (order with today's date or the run's logical date) and `partition_end_offset` | **read**; the converter drives bridges with an applicator `cron` rule and notes the off-by-one |
-| 4 | `controlm_integration` | `demo_mode` defaults to `true`; op/sensor/schedule names are fixed (`controlm_external_execution_monitor`, ...), so two instances in one code location collide; requests use `verify=False` | One bridge component per project (the converter writes one); TLS is not verified | `demo_mode` default false (or required), name prefix field, `verify_ssl` (default true) / CA bundle path | **read** |
-| 5 | `cron_schedule` | `calendar_condition` is one string; there is no "run only on these dates" list (the converter passes a named Control-M calendar's dates as `holidays` with `calendar_condition: holiday`, which matches exactly those dates, so the meaning is right but the field names say the opposite) and no `start_date` | Named calendars (`DAYSCAL`, `MonthDaysCalendar`) are approximated; `StartDate` / `ACTIVE_FROM` is not enforced | `only_on_dates: [...]` (+ `only_on_calendar`), a list / AND of conditions, `start_date` | **read**; per-job caveats in the generated report |
-| 6 | `automation_condition_applicator` | `cron` rules take no calendar condition; no "any dependency updated since cron" preset | A job that waits for another folder's condition loses its calendar days (only the cron's days remain); OR between conditions becomes AND | `calendar_condition` / `holidays` on cron rules; `any_deps_updated_since_cron` | **read** |
-| 7 | `wait_until_asset` | No `retry_policy_*`, `run_window`, `template_vars`; `file_exists` has no minimum/maximum file age | File watchers with `%%ODATE` in the path become stubs; `MinimalAge` / `MaximalAge`, `StartTime` / `StopTime` and a watcher's rerun limit are not enforced | `template_vars`, `min_age_seconds` / `max_age_seconds`, `run_window`, retries | **run** (the file-watcher timeout test) and **read** |
-| 8 | `object_store_copy_asset` | No `template_vars`, `run_window`, `freshness_*`; credentials only as `storage_options` values (rendered at load, no `*_env_var`); no pre/post commands on either side | Transfers with dated file names (`file_%%ODATE.csv`, very common) become stubs; post-transfer `rm` / `chmod` / rename are not run | `template_vars`, `source/dest_credentials_env_var` style fields, `pre_command` / `post_command` (or `after_transfer: command`) | **run** (Local -> Local transfer) and **read** |
-| 9 | `spark_submit_asset` | No `run_window`, `freshness_*`; no pre/post commands | Hadoop jobs' `PreCommands` / `PostCommands` (usually `hdfs dfs -rm -r` of the output) are not run | `run_window`, `pre_commands` / `post_commands` | **read** |
-| 10 | `ssh_asset` | No `template_vars`, `run_window`, `pool`, `dry_run`, `success_exit_codes` | Run-As / agent-host jobs cannot move to remote execution without losing variables, windows and resources, so the converter keeps them local and notes it | Same field set as `shell_command_asset` | **read** (search `"ssh remote command"` -> `ssh_resource`, `ssh_asset`) |
-| 11 | `sql_asset` | No substitution of script variables into the SQL text (Control-M SQLScript `Parameters`, sqlplus `&var` style); `parameters` only binds | SQL scripts with parameters run without them (noted) | `script_variables: {name: value}` with `template_vars` tokens allowed in values | **read** |
-| 12 | `shell_command_asset` | No "output matches -> success" (`succeed_on_output_pattern`) | `On output <pattern> -> Set To OK` is not converted (noted) | `succeed_on_output_pattern` | **read** |
 | 13 | (Dagster core / no component) | A pool slot is one per step: no quantity per step, no shared vs exclusive locks, one pool per step | Quantitative resources with `Quantity > 1`, shared control resources and jobs with several resources are not enforced (noted). Searched: `"semaphore lock concurrency"` -> nothing | A resource-gate component (acquire N units of named counters / shared-exclusive locks before the step, e.g. backed by the instance's concurrency table) | **read** |
-| 14 | (no component) | No Run-As (run a step as another OS user). Searched: `"run as user impersonate"` -> nothing | Every step runs as the code location's user (noted on every job with Run-As) | `run_as_user` on `shell_command_asset` (sudo/su wrapper) or a dedicated component | search |
-| 15 | `spark_submit_asset`, `sql_asset` | `dry_run` still needs run-time inputs: spark reads `master_env_var` (fails when unset), sql reads `sql_file` from disk | A dry run of a converted project fails on Spark jobs until `CTM_SPARK_MASTER` is set, and on SQL scripts until they are copied from the agent | `dry_run` renders without the master env var / reports a missing `sql_file` as a warning | **run**: `tests/test_projects_run.py::test_dry_run_materializes_the_sample_and_only_the_stub_fails` |
-| 16 | `event_automation` | Email/log templates take run tokens only (`{run_id}`, `{job_name}`, `{status}`, `{timestamp}`, `{url}`, ...); on a `step_error` trigger there is no `{asset_key}` / `{step_key}` / `{partition_key}` / logical-date token | `%%JOBNAME` / `%%ODATE` in an On-Do mail can't be carried over (ODATE becomes `{timestamp}`), and the same mail on many jobs with the job name in the subject needs one automation per job: 14 automations for the JSON sample's 13 jobs, where one would do | `{asset_key}`, `{step_key}`, `{partition_key}` and the run's logical date as template tokens on step/asset triggers | **read**; the generated `ctm_actions/defs.yaml` |
-| 17 | `wait_until_asset` / `event_automation` | `wait_until_asset` names its op `_wait_until_<asset>`, every other component uses the asset name; `step_error` matches step keys only | An On-Do action on a file watcher needs a component-specific pattern (the converter special-cases it); any other component that renames its op would silently never fire | `step_error` accepting `asset_keys` (resolved to the step keys), or the op named after the asset | **run**: the dry-run test shows the step key `_wait_until_fin_eod__waitforglextract` |
-| 18 | package metadata | The wheel declares only `dagster` and `pandas`; per-component requirements (`sqlalchemy` and `sqlparse` for `sql_asset`, `fsspec` and `paramiko` for `sftp://` copies) live in each component's `requirements.txt` and are not installed with the package | A converted project passes `dg check defs` and then fails at run time: the SQL step failed with "split_statements=True requires the `sqlparse` package". The converter now writes these into the generated `pyproject.toml` by hand | Per-component extras (`dagster-community-components[sql_asset]`) or declare the light ones; at least fail in `dg check defs` | **run**: `tests/test_projects_run.py::test_real_run_with_local_stand_ins` before the fix |
-| 19 | `template_vars` (all components carrying it) | No retry/attempt token; day offsets only ±1 (`prev_ds` / `next_ds`); the business date of a manual rerun can only be pinned with the `dagster/scheduled_execution_time` tag | `%%RUNCOUNT` / `%%RERUN_OCCUR` become stubs; `%%$CALCDATE %%$ODATE -3` and similar become stubs; rerunning yesterday's ODATE needs the operator to set that tag | `{retry_number}`, a date-offset form (`{ds:-3d:%Y%m%d}` or `{ds_offset_-3}`), a documented run tag / config key for the logical date | **read** (`_run_template_vars`) |
-| 20 | `automation_condition_applicator` | Rules apply only when `definitions.py` calls `defs_with_automation_rules(__file__)`; with the plain autoloader they are silently ignored and `dg check defs` still passes | A project assembled without that line loses every cross-folder wait without a warning | Warn (or fail) at load when an applicator's rules are not applied | **read**; the converter always writes that `definitions.py`, and the run test loads the project through it |
-| 21 | `cron_schedule` | With daily partitions the cron must be `M H * * *`; restricted-day crons (`* * 1-5`, month days) are rejected | Partitioning a converted project by ODATE (the way to pin business dates) is blocked for every job with order days | Accept restricted crons with daily partitions (target the tick's day) | **read** |
-| 22 | `object_store_copy_asset` | No ASCII / text transfer mode (line-ending conversion) | `TransferType: Ascii` transfers copy bytes unchanged (noted) | `text_mode: true` with `newline` | **read** |
 
 ## Converter follow-ups (the registry already has the piece; not asks)
 
