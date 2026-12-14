@@ -68,6 +68,21 @@ Each stub fails with `SSIS-CAVEAT: <task>: <reason>`:
 - **Untranslated component or expression:** write the pandas step, or use a registry transform.
 - **External Execute Package:** convert the other project too.
 
+## Two routes: convert (default) and rewrite
+
+`convert` translates every task deterministically and is the default and the fallback. For a package the converter stubs (a Script Task, a Pivot or another untranslated component, a Failure constraint you would rather make a sensor) or one you want idiomatic, the rewrite route writes a facts-only spec, a prompt, and gates what you write:
+
+```
+ssis-to-dagster convert <project> --out-dir out --pkg my_migrated                                   # the reference draft
+ssis-to-dagster analyze <project> --out-dir rewrite --manifest out/migration_manifest.json          # <package>.spec.md/.json, deterministic, read-only
+ssis-to-dagster prompt rewrite --package my_rewrite --converter-dir out                             # <package>.prompt.md
+# ... load dagster-expert and dagster-community-components, follow rewrite/<package>.prompt.md, write src/my_rewrite/defs/<package>/ ...
+ssis-to-dagster accept rewrite/<package>.spec.json --project my_rewrite --sql-seed seed.sql         # the 8 gates; exit 0 only when all pass
+ssis-to-dagster equivalence rewrite --converter-project out --rewrite-project my_rewrite            # the two routes compared against the spec
+```
+
+One unit per package. Its steps are the tasks and containers, every data flow component and every event-handler task, with path ids (`Load Products/Products File`, `OnError/Log Error`); the header docstring of `defs/<package>/__init__.py` accounts for each, and for each connection manager and event handler. The spec holds the precedence constraints with their outcomes and expressions, the SQL and source queries verbatim, Script Task source code, parameters (sensitive ones without a value), variables, SSISDB environment references, and what the converter does today. The gates, the formats and the code are shared with the ADF skill (`adf_to_dagster.rewrite`; its `reference/rewrite-route.md` describes them); `ssis_to_dagster.rewrite.ssis_spec` adds the SSIS spec builder and idioms. SQL Agent schedules are not in the packages, so a rewrite has a schedule only if you give it one. A worked example is in `examples/rewrite/` (ExportSales and ValidateFiles, both stubbed by the converter; `run_all.py` regenerates it).
+
 ## What was verified
 
-The tests (`tests/`) cover parsing (folder, `.dtproj`, `.ispac`, format 6 and 8, secrets, environments), the expression translator, the control-flow rules, and the conversion. They run `dg check defs` and gates 1-4 on both sample projects, and materialize the cookbook packages with SQLite, local files and recording FTP / SMTP fakes. The WWI package runs with recording SQL fakes, because its procedures exist only in SQL Server. Nothing was run against SQL Server, SSISDB, a mail server or an FTP server.
+The tests (`tests/`) cover parsing (folder, `.dtproj`, `.ispac`, format 6 and 8, secrets, environments), the expression translator, the control-flow rules, and the conversion. They run `dg check defs` and gates 1-4 on both sample projects, and materialize the cookbook packages with SQLite, local files and recording FTP / SMTP fakes. The WWI package runs with recording SQL fakes, because its procedures exist only in SQL Server. Nothing was run against SQL Server, SSISDB, a mail server or an FTP server. The rewrite route was followed on 2 packages, ExportSales and ValidateFiles; the converter stubs both. Both pass the 8 gates. The gate materialized the pivot against SQLite with a seed table; the Excel write, the header check and the two failure sensors were not run. `examples/rewrite/equivalence.md` compares the two routes: both keep every precedence pair, and the converter leaves 4 stubs in each package, the rewrite none.

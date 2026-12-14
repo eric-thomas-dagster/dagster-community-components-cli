@@ -18,8 +18,9 @@ uv run ssis-to-dagster validate ../out/cookbook --execute
   - `convert.py`: the code generator, the per-task split onto registry components, the report and the manifest.
   - `runtime.py`: copied into each generated project.
   - `validate.py`: the gates. Gates 1-3 come from the ADF skill's `adf_to_dagster.validate`.
+  - `rewrite/ssis_spec.py`: the rewrite route's spec builder and idioms; the commands, gates and prompt come from the ADF skill's `adf_to_dagster.rewrite`. `examples/rewrite/` is a worked example.
 - `tools/make_samples.py`: writes `tests/fixtures/`. The fixtures README says where each sample's shape comes from.
-- `tests/`: 60 tests (`uv run --extra dev pytest`; the gate and `dg check defs` test takes a few minutes).
+- `tests/`: 71 tests (70 pass, 1 skip; 11 in `tests/test_rewrite.py` cover the rewrite route) (`uv run --extra dev pytest`; the gate and `dg check defs` test takes a few minutes).
 
 On the samples, 27 tasks across 10 packages in two projects become:
 

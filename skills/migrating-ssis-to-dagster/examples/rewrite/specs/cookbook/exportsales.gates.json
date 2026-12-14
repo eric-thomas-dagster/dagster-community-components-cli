@@ -1,0 +1,54 @@
+{
+ "unit": "ExportSales",
+ "passed": true,
+ "gates": [
+  {
+   "gate": "definitions_load",
+   "passed": true,
+   "ran": true,
+   "detail": "dg check defs; 3 asset(s), 0 schedule(s), 2 sensor(s), 1 job(s)"
+  },
+  {
+   "gate": "matches_spec",
+   "passed": true,
+   "ran": true,
+   "detail": "6 step(s) mapped to 2 asset(s); order: 1 pair(s) kept, 2 folded into one asset; schedules none equal the source's"
+  },
+  {
+   "gate": "texts_preserved",
+   "passed": true,
+   "ran": true,
+   "detail": "4 text(s) present or marked reimplemented"
+  },
+  {
+   "gate": "completeness",
+   "passed": true,
+   "ran": true,
+   "detail": "every SSIS object is accounted for in the header (9)"
+  },
+  {
+   "gate": "generated_tests",
+   "passed": true,
+   "ran": true,
+   "detail": "test_exportsales_rewrite.py: 5 passed in 11.75s; materialized 1 of 2 asset(s); not materialized: exportsales_category_summary (writes EXCEL Report Workbook)"
+  },
+  {
+   "gate": "no_stub_left",
+   "passed": true,
+   "ran": true,
+   "detail": "no loud stub (SSIS-CAVEAT) in the unit's code"
+  },
+  {
+   "gate": "no_secret_values",
+   "passed": true,
+   "ran": true,
+   "detail": "none found in 2 file(s)"
+  },
+  {
+   "gate": "no_invented_apis",
+   "passed": true,
+   "ran": true,
+   "detail": "every import resolves and every component type is a real class"
+  }
+ ]
+}

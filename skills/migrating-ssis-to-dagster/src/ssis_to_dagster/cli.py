@@ -1,4 +1,4 @@
-"""ssis-to-dagster: inventory, convert, validate."""
+"""ssis-to-dagster: inventory, convert, validate, and the rewrite route (analyze, prompt, accept, equivalence)."""
 from __future__ import annotations
 
 import json
@@ -83,6 +83,21 @@ def validate(project, do_exec):
             click.echo(f"  {a}: {err[:300]}")
         ok = ok and ex.ok
     raise SystemExit(0 if ok else 1)
+
+
+def _build_specs(source: str, only: tuple[str, ...], manifest: dict | None) -> list[dict]:
+    from .rewrite.ssis_spec import build_specs
+    return build_specs(load(source), only, manifest)
+
+
+def _register_rewrite() -> None:
+    from adf_to_dagster.rewrite.cli import add_rewrite_commands
+
+    from .rewrite.ssis_spec import IDIOMS
+    add_rewrite_commands(main, _build_specs, IDIOMS, "an SSIS project folder, .ispac, .dtproj or .dtsx")
+
+
+_register_rewrite()
 
 
 if __name__ == "__main__":
