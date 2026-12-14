@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 FIX = Path(__file__).parent / "fixtures" / "sdc"
+collect_ignore_glob = ["fixtures/*"]     # fixtures/rewrite holds a test file meant for a generated project, not for this suite
 
 
 @pytest.fixture

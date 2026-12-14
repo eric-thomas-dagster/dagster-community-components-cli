@@ -255,5 +255,99 @@ def report_cmd(manifest_file: str, out_file: str) -> None:
     click.echo(f"wrote {out_file}")
 
 
+# ---------------------------------------------------------------- the rewrite route: analyze -> prompt -> (Claude writes the project) -> accept
+
+
+@main.command("analyze")
+@click.argument("export_dir", type=click.Path(exists=True))
+@click.option("--out-dir", default="rewrite", type=click.Path(), help="Where to write <unit>.spec.md/.json, ESTATE.md and estate.json")
+@click.option("--pipeline", "pipelines", multiple=True, help="Only these pipeline titles (repeatable; default: all)")
+@click.option("--manifest", "manifest_file", default=None, type=click.Path(dir_okay=False),
+              help="A converter manifest (from convert): its units are stamped with route: converter and the rewrite unit they belong to")
+def analyze_cmd(export_dir: str, out_dir: str, pipelines: tuple[str, ...], manifest_file: str | None) -> None:
+    """Rewrite route, step 1: write a facts-only spec per pipeline (what StreamSets holds and what the converter does with it)."""
+    import json
+
+    from .rewrite.spec import build_specs, render_estate_md, render_spec_md
+    est = _load(export_dir)
+    if pipelines:
+        unknown = [p for p in pipelines if p not in est.pipelines]
+        if unknown:
+            raise click.ClickException(f"no pipeline titled {', '.join(map(repr, unknown))}; titles: {', '.join(sorted(est.pipelines))}")
+    specs, estate, _ = build_specs(est)
+    if pipelines:
+        specs = {t: s for t, s in specs.items() if t in pipelines}
+        estate = {**estate, "units": [u for u in estate["units"] if u in specs]}
+    d = Path(out_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    for s in specs.values():
+        (d / f"{s['unit_id']}.spec.json").write_text(json.dumps(s, indent=1, default=str) + "\n", encoding="utf-8")
+        (d / f"{s['unit_id']}.spec.md").write_text(render_spec_md(s), encoding="utf-8")
+    (d / "estate.json").write_text(json.dumps(estate, indent=1) + "\n", encoding="utf-8")
+    (d / "ESTATE.md").write_text(render_estate_md(estate, specs), encoding="utf-8")
+    if manifest_file:
+        m = mf.load(Path(manifest_file))
+        for u in m["units"]:
+            u.setdefault("route", "converter")
+            owner = next((s["unit"] for s in specs.values() if u["id"] in s["manifest_units"]), None)
+            if owner:
+                u["rewrite_unit"] = owner
+        mf.save(m, Path(manifest_file))
+    click.echo(f"wrote {len(specs)} spec(s) and ESTATE.md under {d}/")
+
+
+@main.command("prompt")
+@click.argument("rewrite_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--package", default="my_pkg", help="The Dagster package the rewrite goes into")
+@click.option("--converter-project", "converter_dir", default=None, help="The converter's project, given to the writer as a read-only reference draft")
+def prompt_cmd(rewrite_dir: str, package: str, converter_dir: str | None) -> None:
+    """Rewrite route, step 2: write <unit>.prompt.md for every spec in REWRITE_DIR, and ESTATE.prompt.md."""
+    import json
+
+    from .rewrite.prompt import render_estate, render_unit
+    d = Path(rewrite_dir)
+    specs = {}
+    for f in sorted(d.glob("*.spec.json")):
+        s = json.loads(f.read_text(encoding="utf-8"))
+        specs[s["unit"]] = s
+        md = (d / f"{s['unit_id']}.spec.md").read_text(encoding="utf-8")
+        (d / f"{s['unit_id']}.prompt.md").write_text(render_unit(s, md, package, converter_dir), encoding="utf-8")
+    if not specs:
+        raise click.ClickException(f"no *.spec.json in {d}: run `analyze` first")
+    est = json.loads((d / "estate.json").read_text(encoding="utf-8")) if (d / "estate.json").exists() else {"units": sorted(specs)}
+    est["units"] = [u for u in est["units"] if u in specs]
+    md = (d / "ESTATE.md").read_text(encoding="utf-8") if (d / "ESTATE.md").exists() else ""
+    (d / "ESTATE.prompt.md").write_text(render_estate(est, md, specs, package), encoding="utf-8")
+    click.echo(f"wrote {len(specs)} prompt(s) and ESTATE.prompt.md under {d}/")
+
+
+@main.command("accept")
+@click.argument("spec_file", type=click.Path(exists=True, dir_okay=False))
+@click.option("--project", required=True, type=click.Path(exists=True, file_okay=False), help="The Dagster project root the rewrite was written into")
+@click.option("--pkg", default=None, help="Package under src/ (default: the one that has a defs/ folder)")
+@click.option("--manifest", "manifest_file", default=None, type=click.Path(exists=True, dir_okay=False), help="Record the result in this manifest")
+@click.option("--python", default=None, help="Python of the project (default: <project>/.venv, else this interpreter)")
+@click.option("--unit-dir", default=None, type=click.Path(exists=True, file_okay=False), help="Where the unit's code is, if not src/<pkg>/defs/<unit_id>")
+def accept_cmd(spec_file: str, project: str, pkg: str | None, manifest_file: str | None, python: str | None, unit_dir: str | None) -> None:
+    """Rewrite route, step 3: run the acceptance gates on a rewritten pipeline. Exit 0 only when every gate passes."""
+    import json
+
+    from .rewrite.accept import record, run_gates
+    spec = json.loads(Path(spec_file).read_text(encoding="utf-8"))
+    results = run_gates(spec, Path(project).resolve(), python, pkg, Path(unit_dir).resolve() if unit_dir else None)
+    ok = all(r["passed"] for r in results)
+    out = Path(spec_file).with_name(f"{spec['unit_id']}.gates.json")
+    out.write_text(json.dumps({"unit": spec["unit"], "route": "rewrite", "passed": ok, "gates": results}, indent=1) + "\n", encoding="utf-8")
+    for r in results:
+        click.echo(f"{'pass' if r['passed'] and r['ran'] else 'n/a ' if r['passed'] else 'FAIL'}  {r['gate']}: {r['detail']}")
+    if manifest_file:
+        m = mf.load(Path(manifest_file))
+        stats = record(m, spec, results)
+        mf.save(m, Path(manifest_file))
+        click.echo(f"manifest: {stats['advanced']} advanced, {stats['deferred']} deferred, {stats['kept_converter']} kept on the converter route")
+    click.echo(f"pipeline {spec['unit']}: " + ("ACCEPTED (route: rewrite)" if ok else "NOT accepted: the converter's output remains the fallback") + f"; wrote {out}")
+    raise SystemExit(0 if ok else 1)
+
+
 if __name__ == "__main__":
     main()
