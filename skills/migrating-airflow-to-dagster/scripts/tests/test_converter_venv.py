@@ -293,7 +293,7 @@ def test_conflicts_between_dags_are_reported_for_the_project(tmp_path):
     """Two DAGs, each fine alone, pin one package incompatibly: the project environment cannot hold both."""
     def ir_with(dag_id, pin):
         from test_convert_ir import dag as _dag, fn, task
-        t = task("v", "PythonVirtualenvOperator", callable=fn("three"), op_args=[], op_kwargs={}, template_fields={"requirements": [pin]}, args={"system_site_packages": True, "inherit_env": True})
+        t = task("v", "PythonVirtualenvOperator", callable=fn("three"), op_args=[], op_kwargs={}, template_fields={"requirements": [pin]}, args={"system_site_packages": True, "inherit_env": True, "pip_install_options": ["--no-cache-dir"]})   # pip options: not the uv form, so in-process with the project's requirements
         return {**_dag([t], kind="once"), "dag_id": dag_id}
     import subprocess
     (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": [ir_with("a", "numpy~=1.24.4"), ir_with("b", "numpy~=1.26.0")]}))
