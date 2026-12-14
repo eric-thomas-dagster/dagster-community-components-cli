@@ -1,0 +1,334 @@
+{
+ "unit": "ArchiveFiles",
+ "unit_id": "archivefiles",
+ "kind": "package",
+ "source": "cookbook/ArchiveFiles.dtsx",
+ "platform": {
+  "name": "SSIS",
+  "cli": "ssis-to-dagster",
+  "caveat": "SSIS-CAVEAT",
+  "caveat_fn": "SsisCaveat",
+  "conn_prefix": "SSIS_CONN_",
+  "object_word": "task",
+  "object_plural": "tasks and data flow components"
+ },
+ "steps": [
+  {
+   "id": "For Each Inbound File",
+   "type": "ForEach",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "moves or deletes files",
+   "facts": {
+    "properties": {
+     "enumerator": "Microsoft.ForEachFileEnumerator",
+     "enumerator_expressions": {
+      "Directory": "@[$Project::InboundFolder]"
+     },
+     "enum": {
+      "Folder": "C:\\SSIS2016Cookbook\\Inbound",
+      "FileSpec": "*.csv",
+      "FileNameRetrievalType": "0",
+      "Recurse": "0"
+     },
+     "mappings": [
+      [
+       0,
+       "User::CurrentFile"
+      ]
+     ]
+    },
+    "description": "Foreach Loop Container"
+   }
+  },
+  {
+   "id": "For Each Inbound File/Count File",
+   "type": "Expression",
+   "parent": "For Each Inbound File",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Expression": "@[User::FileCount] = @[User::FileCount] + 1"
+    },
+    "description": "Expression Task"
+   }
+  },
+  {
+   "id": "For Each Inbound File/Move to Archive",
+   "type": "FileSystem",
+   "parent": "For Each Inbound File",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "moves or deletes files",
+   "facts": {
+    "properties": {
+     "TaskOperationType": "MoveFile",
+     "TaskSourcePath": "User::CurrentFile",
+     "TaskIsSourceVariable": "True",
+     "TaskDestinationPath": "{F0CCF925-90B9-5C1A-99CD-184D364C8633}",
+     "TaskOverwriteDestFile": "True",
+     "_element": "FileSystemData"
+    },
+    "description": "File System Task"
+   }
+  },
+  {
+   "id": "Keep Three Days",
+   "type": "ForLoop",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "InitExpression": "@Day = 1",
+     "EvalExpression": "@Day <= 3",
+     "AssignExpression": "@Day = @Day + 1"
+    },
+    "description": "For Loop Container"
+   }
+  },
+  {
+   "id": "Keep Three Days/Purge Log Day",
+   "type": "ExecuteSQL",
+   "parent": "Keep Three Days",
+   "connection": "cmgr_DW",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Connection": "cmgr_DW",
+     "SqlStatementSource": "DELETE FROM EtlLog WHERE DaysOld = ?",
+     "results": [],
+     "params": [
+      {
+       "name": "0",
+       "variable": "User::Day",
+       "direction": "Input",
+       "dtype": "3",
+       "size": "-1"
+      }
+     ]
+    },
+    "description": "Execute SQL Task"
+   }
+  },
+  {
+   "id": "Record Archive",
+   "type": "ExecuteSQL",
+   "parent": "",
+   "connection": "cmgr_DW",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Connection": "cmgr_DW",
+     "SqlStatementSource": "INSERT INTO EtlLog (BatchId, Step, RowsAffected) VALUES (0, 'ArchiveFiles', ?)",
+     "results": [],
+     "params": [
+      {
+       "name": "0",
+       "variable": "User::FileCount",
+       "direction": "Input",
+       "dtype": "3",
+       "size": "-1"
+      }
+     ]
+    },
+    "description": "Execute SQL Task"
+   }
+  }
+ ],
+ "order_pairs": [
+  [
+   "For Each Inbound File",
+   "Keep Three Days",
+   "Success"
+  ],
+  [
+   "Keep Three Days",
+   "Record Archive",
+   "Success and when @[User::FileCount] > 0"
+  ],
+  [
+   "For Each Inbound File/Count File",
+   "For Each Inbound File/Move to Archive",
+   "Success"
+  ]
+ ],
+ "schedules": [],
+ "events": [],
+ "texts": [
+  {
+   "id": "Keep Three Days/Purge Log Day#sql",
+   "step": "Keep Three Days/Purge Log Day",
+   "kind": "sql",
+   "text": "DELETE FROM EtlLog WHERE DaysOld = ?",
+   "normalized": "delete from etllog where daysold = ?"
+  },
+  {
+   "id": "Record Archive#sql",
+   "step": "Record Archive",
+   "kind": "sql",
+   "text": "INSERT INTO EtlLog (BatchId, Step, RowsAffected) VALUES (0, 'ArchiveFiles', ?)",
+   "normalized": "insert into etllog (batchid, step, rowsaffected) values (0, 'archivefiles', ?)"
+  }
+ ],
+ "connections": [
+  {
+   "name": "cmgr_DW",
+   "type": "OLEDB",
+   "env": "SSIS_CONN_CMGR_DW",
+   "sql": true
+  }
+ ],
+ "parameters": [
+  {
+   "name": "$Project::Cmgr_DW",
+   "type": "8",
+   "default": "Data Source=.;Initial Catalog=AdventureWorksLTDW2016;Provider=SQLNCLI11.1;Integrated Security=SSPI;"
+  },
+  {
+   "name": "$Project::InboundFolder",
+   "type": "8",
+   "default": "C:\\SSIS2016Cookbook\\Inbound"
+  },
+  {
+   "name": "$Project::ArchiveFolder",
+   "type": "8",
+   "default": "C:\\SSIS2016Cookbook\\Archive"
+  },
+  {
+   "name": "$Project::SmtpPassword",
+   "type": "8",
+   "sensitive": true
+  }
+ ],
+ "variables": [
+  {
+   "name": "User::CurrentFile",
+   "type": "8",
+   "default": null
+  },
+  {
+   "name": "User::FileCount",
+   "type": "3",
+   "default": 0
+  },
+  {
+   "name": "User::Day",
+   "type": "3",
+   "default": 0
+  }
+ ],
+ "accounting": [
+  {
+   "id": "For Each Inbound File",
+   "kind": "container",
+   "what": "ForEach"
+  },
+  {
+   "id": "For Each Inbound File/Count File",
+   "kind": "task",
+   "what": "Expression inside For Each Inbound File"
+  },
+  {
+   "id": "For Each Inbound File/Move to Archive",
+   "kind": "task",
+   "what": "FileSystem inside For Each Inbound File"
+  },
+  {
+   "id": "Keep Three Days",
+   "kind": "container",
+   "what": "ForLoop"
+  },
+  {
+   "id": "Keep Three Days/Purge Log Day",
+   "kind": "task",
+   "what": "ExecuteSQL inside Keep Three Days"
+  },
+  {
+   "id": "Record Archive",
+   "kind": "task",
+   "what": "ExecuteSQL"
+  },
+  {
+   "id": "cmgr_DW",
+   "kind": "connection manager",
+   "what": "OLEDB connection, read from `SSIS_CONN_CMGR_DW`"
+  }
+ ],
+ "must_mention": [
+  {
+   "what": "`Record Archive` runs after `Keep Three Days` on Success and when @[User::FileCount] > 0",
+   "pattern": "Record\\ Archive.*(fail|complet|either|always|outcome|except|sensor|hook|when|if |condition|branch)"
+  }
+ ],
+ "must_preserve": [
+  "SSISDB environment `Dev` sets `$Project::InboundFolder` from `InboundFolder` ('C:\\\\Data\\\\Dev\\\\Inbound'), `$Project::SmtpPassword` from `SmtpPassword` (sensitive)",
+  "parameters keep their names and defaults (run config); a sensitive one is read from the environment",
+  "the order the precedence constraints give, and their outcomes (Success, Failure, Completion, expressions)"
+ ],
+ "acceptable": [
+  "asset keys, groups and module layout are yours",
+  "a data flow's components may be folded into one asset",
+  "tasks a container could run in parallel may run in parallel or in order",
+  "the converter's runtime (SSIS expression evaluation, buffers, dry run) need not be reproduced",
+  "transactions, checkpoints and SSIS logging providers are replaced by Dagster's run log and re-execution: say so if the package used them"
+ ],
+ "inferred": [
+  "SQL Agent schedules are not in the packages: the package has no schedule unless the user gives one"
+ ],
+ "converter": {
+  "disposition": "converted",
+  "stubbed": [],
+  "degraded": [],
+  "call_assets": {
+   "For Each Inbound File": [
+    "archivefiles"
+   ],
+   "For Each Inbound File/Count File": [
+    "archivefiles"
+   ],
+   "For Each Inbound File/Move to Archive": [
+    "archivefiles"
+   ],
+   "Keep Three Days": [
+    "archivefiles"
+   ],
+   "Keep Three Days/Purge Log Day": [
+    "archivefiles"
+   ],
+   "Record Archive": [
+    "archivefiles"
+   ]
+  },
+  "assets": [
+   "archivefiles"
+  ]
+ },
+ "manifest_units": [
+  "P001"
+ ]
+}
