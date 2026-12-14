@@ -5,11 +5,13 @@ coercion rules were not verified, they raise `SnapLogicCaveat` instead of guessi
 """
 from __future__ import annotations
 
+import copy
 import csv
 import io
 import json
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,7 @@ def todo(expr: str, reason: str):
 class Blob:
     data: bytes
     name: str = ""
+    headers: dict = field(default_factory=dict)     # Document to Binary's binary header properties
 
 
 # ---- expression helpers ---------------------------------------------------------------------------------------------------------------
@@ -630,3 +633,164 @@ def pipeline_failed(context, prefix: str) -> bool:
     from dagster import DagsterEventType
     return any((e.dagster_event.step_key or "").rsplit(".", 1)[-1].startswith(prefix)
                for e in context.instance.all_logs(context.dagster_run.run_id, of_type=DagsterEventType.STEP_FAILURE))
+
+
+# ---- more flow and transform snaps -----------------------------------------------------------------------------------------------------
+def split(doc_list: list[dict], path: list[str], include: list[tuple], null_safe: bool) -> list[dict]:
+    """JSON Splitter: one document per element of the list at `path`; each `include` (output name, parent path) copies a parent field into it."""
+    out = []
+    for doc in doc_list:
+        lst = get_path(doc, path, null_safe)
+        if lst is None and null_safe:
+            continue
+        if not isinstance(lst, list):
+            caveat(f"JSON Splitter: ${'.'.join(path)} is not a list")
+        for el in lst:
+            if not isinstance(el, dict):
+                caveat("JSON Splitter: a list element that is not an object (its output shape is not converted)")
+            d = copy.deepcopy(el)
+            for name, p in include:
+                d[name] = copy.deepcopy(get_path(doc, p, True))
+            out.append(d)
+    return out
+
+
+def head(doc_list: list, n: int, offset: int) -> list:
+    return doc_list[offset:offset + n]
+
+
+def group_by_n(doc_list: list[dict], size: int, min_size: int, field_name: str) -> list[dict]:
+    """Group By N: size 0 puts every document in one group; a group smaller than min_size (the last one) is not output."""
+    chunks = [doc_list] if size <= 0 else [doc_list[i:i + size] for i in range(0, len(doc_list), size)]
+    return [{field_name: c} for c in chunks if len(c) >= max(min_size, 1)]
+
+
+def gate(views: dict, ignore_empty: bool) -> list[dict]:
+    """Gate, 'All input documents': one document holding every input view's documents, keyed by view name, once all inputs are complete."""
+    if ignore_empty and not any(views.values()):
+        return []
+    return [{k: list(v) for k, v in views.items()}]
+
+
+def doc_to_binary(doc_list: list[dict], codec: str, headers: list[tuple]) -> list["Blob"]:
+    """Document to Binary. DOCUMENT: the document as JSON; NONE: $content (string or bytes) as is; BASE64: $content decoded."""
+    out = []
+    for doc in doc_list:
+        c = (codec or "DOCUMENT").upper()
+        if c == "DOCUMENT":
+            data = json.dumps(doc, default=str).encode("utf-8")
+        elif c in ("NONE", "BASE64"):
+            content = doc.get("content") if isinstance(doc, dict) else None
+            if content is None:
+                caveat("Document to Binary: the document has no $content")
+            data = content if isinstance(content, (bytes, bytearray)) else str(content).encode("utf-8")
+            if c == "BASE64":
+                import base64
+                data = base64.b64decode(data)
+        else:
+            caveat(f"Document to Binary: codec {codec!r} is not converted")
+        out.append(Blob(bytes(data), headers={name: value for name, value in headers}))
+    return out
+
+
+def _key(v):
+    return json.dumps(v, sort_keys=True, default=str)
+
+
+def multi_join(left: list[dict], rights: list[tuple], join_type: str) -> list[dict]:
+    """Multi Join, joining the left stream with each right stream in turn. `rights`: (documents, [(left path, right path), ...]). Inner: matching pairs;
+    Left outer: also unmatched left documents; Outer: also unmatched right documents. A merged document is the left fields then the right fields (the right
+    value wins on a name clash). Merge: documents merged by position (document i of each input), join paths unused."""
+    cur = [copy.deepcopy(d) for d in left]
+    jt = (join_type or "Inner").strip().lower()
+    for docs_r, paths in rights:
+        if jt == "merge":
+            n = max(len(cur), len(docs_r))
+            cur = [{**(cur[i] if i < len(cur) else {}), **(copy.deepcopy(docs_r[i]) if i < len(docs_r) else {})} for i in range(n)]
+            continue
+        if jt not in ("inner", "left outer", "outer"):
+            caveat(f"Multi Join type {join_type!r} is not converted")
+        index: dict = {}
+        for j, r in enumerate(docs_r):
+            index.setdefault(tuple(_key(get_path(r, rp, True)) for _, rp in paths), []).append(j)
+        used, out = set(), []
+        for d in cur:
+            hits = index.get(tuple(_key(get_path(d, lp, True)) for lp, _ in paths), [])
+            for j in hits:
+                used.add(j)
+                out.append({**d, **copy.deepcopy(docs_r[j])})
+            if not hits and jt in ("left outer", "outer"):
+                out.append(d)
+        if jt == "outer":
+            out += [copy.deepcopy(r) for j, r in enumerate(docs_r) if j not in used]
+        cur = out
+    return cur
+
+
+def structural(doc_list: list[dict], rows: list[tuple], pass_through: bool) -> list[dict]:
+    """Structural Transform: each row (operation, source path, target path) moves or copies a value; without pass-through the output holds only what the
+    rows put there."""
+    out = []
+    for doc in doc_list:
+        o = copy.deepcopy(doc) if pass_through else {}
+        for op, src, dst in rows:
+            v = _lookup(doc, src)
+            if v is _MISSING:
+                continue
+            set_path(o, dst, copy.deepcopy(v))
+            if op == "move" and pass_through:
+                parent = _lookup(o, src[:-1]) if len(src) > 1 else o
+                if isinstance(parent, dict) and src[-1] in parent and src != dst:
+                    del parent[src[-1]]
+        out.append(o)
+    return out
+
+
+def excel_parse(blob_list: list["Blob"], sheet: Any, header: bool, header_row: int, start_row: Any, end_row: Any) -> list[dict]:
+    """Excel Parser through openpyxl: rows of one sheet (index or name) as documents keyed by the header row (or A, B, C... without one). Values keep
+    openpyxl's types (numbers, datetimes); empty cells are null."""
+    import openpyxl
+    out = []
+    for b in blob_list:
+        wb = openpyxl.load_workbook(io.BytesIO(b.data), read_only=True, data_only=True)
+        s = str(sheet if sheet is not None else "0")
+        ws = wb.worksheets[int(s)] if s.isdigit() else wb[s]
+        rows = list(ws.iter_rows(values_only=True))
+        hr = int(header_row or 1)
+        names = [str(c) if c is not None else f"col{i}" for i, c in enumerate(rows[hr - 1])] if header and rows else None
+        first = int(start_row) if start_row not in (None, "") else (hr + 1 if header else 1)
+        last = int(end_row) if end_row not in (None, "") else len(rows)
+        for r in rows[first - 1:last]:
+            if all(c is None for c in r):
+                continue
+            keys = names or [openpyxl.utils.get_column_letter(i + 1) for i in range(len(r))]
+            out.append({k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in zip(keys, r)})
+    return out
+
+
+def excel_format(doc_list: list[dict], sheet_name: Any, header: bool, numeric_strings: bool) -> list["Blob"]:
+    """Excel Formatter through openpyxl: one .xlsx with one sheet; columns are the first document's keys; numeric strings become numbers when
+    convertNumericString is set."""
+    import openpyxl
+    if not doc_list:
+        return []
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    if sheet_name:
+        ws.title = str(sheet_name)[:31]
+    names = list(doc_list[0].keys())
+    if header:
+        ws.append(names)
+    for d in doc_list:
+        row = []
+        for n in names:
+            v = d.get(n)
+            if isinstance(v, (dict, list)):
+                v = json.dumps(v)
+            elif numeric_strings and isinstance(v, str) and re.fullmatch(r"-?\d+(\.\d+)?", v.strip()):
+                v = float(v) if "." in v else int(v)
+            row.append(v)
+        ws.append(row)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return [Blob(buf.getvalue())]
