@@ -1,0 +1,177 @@
+{
+  "Defaults": {
+    "ControlmServer": "ctm-prod",
+    "Host": "fin-agent-01",
+    "RunAs": "finops",
+    "Application": "FINANCE",
+    "TimeZone": "EST",
+    "Variables": [
+      {"DATA_ROOT": "/data/fin"}
+    ],
+    "Job": {
+      "If": {
+        "Type": "If",
+        "CompletionStatus": "NOTOK",
+        "MailOps": {
+          "Type": "Mail",
+          "To": "fin-oncall@example.com",
+          "Subject": "%%JOBNAME failed for %%ODATE",
+          "Message": "Control-M job %%JOBNAME ended NOTOK."
+        }
+      }
+    }
+  },
+  "WAREHOUSE_DB": {
+    "Type": "ConnectionProfile:Database:PostgreSQL",
+    "Host": "dwh.example.com",
+    "Port": "5432",
+    "User": "etl",
+    "DatabaseName": "dwh",
+    "TargetAgent": "fin-agent-01",
+    "TargetCTM": "ctm-prod"
+  },
+  "LOCAL_FS": {
+    "Type": "ConnectionProfile:FileTransfer:Local",
+    "User": "finops",
+    "TargetAgent": "fin-agent-01",
+    "TargetCTM": "ctm-prod"
+  },
+  "PARTNER_SFTP": {
+    "Type": "ConnectionProfile:FileTransfer:SFTP",
+    "HostName": "sftp.partner.example.com",
+    "Port": "22",
+    "User": "acme",
+    "TargetAgent": "fin-agent-01",
+    "TargetCTM": "ctm-prod"
+  },
+  "FIN_EOD": {
+    "Type": "Folder",
+    "Description": "End-of-day finance load",
+    "SubApplication": "EOD",
+    "When": {
+      "RuleBasedCalendars": {
+        "Included": ["FIN_WORKDAYS"],
+        "FIN_WORKDAYS": {
+          "Type": "Calendar:RuleBased",
+          "When": {"WeekDays": ["MON", "TUE", "WED", "THU", "FRI"], "MonthDays": ["ALL"], "DaysRelation": "AND"}
+        }
+      }
+    },
+    "WaitForGLExtract": {
+      "Type": "Job:FileWatcher:Create",
+      "Description": "Wait for the GL extract from the mainframe",
+      "Path": "/data/fin/inbound/gl_extract_*.csv",
+      "SearchInterval": "60",
+      "TimeLimit": "120",
+      "MinimumSize": "1KB",
+      "When": {"FromTime": "1800"}
+    },
+    "LoadGL": {
+      "Type": "Job:Command",
+      "Command": "%%DATA_ROOT/bin/load_gl.sh --date %%$ODATE --prev %%$CALCDATE %%$ODATE -1",
+      "RerunLimit": {"Times": "2", "Units": "Minutes", "Every": "5"},
+      "GLSlots": {"Type": "Resource:Semaphore", "Quantity": "1"}
+    },
+    "AggregateDaily": {
+      "Type": "Job:Database:SQLScript",
+      "ConnectionProfile": "WAREHOUSE_DB",
+      "SQLScript": "/data/fin/sql/aggregate_daily.sql",
+      "Autocommit": "Y",
+      "OutputSQLOutput": "Y"
+    },
+    "ReconcileBalances": {
+      "Type": "Job:EmbeddedScript",
+      "FileName": "reconcile.sh",
+      "Script": "#!/bin/bash\\nset -e\\necho reconciling %%ODATE\\nexit 0",
+      "LedgerLock": {"Type": "Resource:Mutex", "MutexType": "Exclusive"},
+      "IfWarn": {
+        "Type": "If",
+        "CompletionStatus": "4",
+        "OkAnyway": {"Type": "Action:SetToOK"}
+      }
+    },
+    "SendToPartner": {
+      "Type": "Job:FileTransfer",
+      "ConnectionProfileSrc": "LOCAL_FS",
+      "ConnectionProfileDest": "PARTNER_SFTP",
+      "FileTransfers": [
+        {"Src": "/data/fin/outbound/balances.csv", "Dest": "/incoming/balances.csv", "TransferOption": "SrcToDest", "TransferType": "Binary"}
+      ]
+    },
+    "EodComplete": {
+      "Type": "Job:Dummy",
+      "AddEvents": {"Type": "AddEvents", "Events": [{"Event": "FIN_EOD_COMPLETE"}]}
+    },
+    "MonthEndClose": {
+      "Type": "Job:Script",
+      "FilePath": "/data/fin/bin",
+      "FileName": "month_end_close.ksh",
+      "Confirm": true,
+      "When": {"MonthDays": ["L1"], "FromTime": "2000"},
+      "WaitForEvents": {"Type": "WaitForEvents", "Events": [{"Event": "FIN_EOD_COMPLETE"}]}
+    },
+    "INTRADAY": {
+      "Type": "SubFolder",
+      "PollPrices": {
+        "Type": "Job:Command",
+        "Command": "curl -fsS https://prices.example.com/api/latest -o %%DATA_ROOT/prices/latest.json",
+        "Rerun": {"Every": "15", "Units": "Minutes", "From": "Start", "Times": "0"},
+        "When": {"WeekDays": ["MON", "TUE", "WED", "THU", "FRI"], "FromTime": "0800", "ToTime": "1700"}
+      }
+    },
+    "Flow": {
+      "Type": "Flow",
+      "Sequence": ["WaitForGLExtract", "LoadGL", "AggregateDaily", "ReconcileBalances", "SendToPartner", "EodComplete"]
+    }
+  },
+  "FIN_REPORTING": {
+    "Type": "Folder",
+    "SubApplication": "REPORTING",
+    "When": {"WeekDays": ["MON", "TUE", "WED", "THU", "FRI"], "FromTime": "2100"},
+    "BuildRiskCube": {
+      "Type": "Job:Hadoop:Spark:Python",
+      "ConnectionProfile": "HADOOP_PROD",
+      "SparkScript": "/apps/risk/build_cube.py",
+      "Arguments": ["--date", "%%$ODATE"],
+      "WaitForEvents": {
+        "Type": "WaitForEvents",
+        "Events": [{"Event": "FIN_EOD_COMPLETE"}, {"Event": "MARKET_DATA_READY", "OrderDate": "PreviousOrderDate"}]
+      }
+    },
+    "RefreshBO": {
+      "Type": "Job:ApplicationIntegrator:AI BusinessObjects",
+      "AI-Report": "Daily Risk",
+      "ConnectionProfile": "BO_PROD",
+      "Notify:DoesNotEnd": {"Type": "Notify:DoesNotEnd", "By": "2330", "Message": "Risk report late"}
+    },
+    "PublishReport": {
+      "Type": "Job:Command",
+      "Command": "/apps/risk/publish.sh %%\\REPORT_BUCKET %%RUNCOUNT",
+      "IfOk": {
+        "Type": "If",
+        "CompletionStatus": "OK",
+        "MailDone": {"Type": "Mail", "To": "risk-team@example.com", "Subject": "Risk report published", "Message": "Report for %%ODATE is out."}
+      },
+      "IfFail": {
+        "Type": "If",
+        "CompletionStatus": "NOTOK",
+        "Recover": {"Type": "Run", "Folder": "FIN_RECOVERY", "Job": "RestoreLastReport"}
+      }
+    },
+    "Flow": {"Type": "Flow", "Sequence": ["BuildRiskCube", "RefreshBO", "PublishReport"]}
+  },
+  "FIN_RECOVERY": {
+    "Type": "Folder",
+    "OrderMethod": "Manual",
+    "RestoreLastReport": {
+      "Type": "Job:Command",
+      "Command": "/apps/risk/restore_last.sh"
+    },
+    "NotifyFinance": {
+      "Type": "Job:Command",
+      "Command": "echo 'report restored' | mail -s restored risk-team@example.com",
+      "When": {"Schedule": "Never"}
+    },
+    "Flow": {"Type": "Flow", "Sequence": ["RestoreLastReport", "NotifyFinance"]}
+  }
+}

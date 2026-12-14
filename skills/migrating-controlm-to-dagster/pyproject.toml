@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "controlm-to-dagster"
+version = "0.1.0"
+description = "Convert BMC Control-M job definitions (Automation API JSON and DEFTABLE XML) into a Dagster project that prefers dagster-community-components, with a per-job migration report."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "click>=8.0",
+    "PyYAML>=6.0",
+    "defusedxml>=0.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "dagster>=1.11", "dagster-dg-cli", "dagster-community-components>=0.10.231", "sqlparse", "sqlalchemy>=2"]
+
+[project.scripts]
+controlm-to-dagster = "controlm_to_dagster.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/controlm_to_dagster"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
