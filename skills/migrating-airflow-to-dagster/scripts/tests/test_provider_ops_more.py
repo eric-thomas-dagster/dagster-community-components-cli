@@ -31,7 +31,7 @@ def run(tmp_path, ty, args, pkg, resources=None, tf=None, extra_tasks=()):
 
 
 def deg(rep, word):
-    return any(c["kind"] == "degraded" and word in c["reason"] for c in rep["caveats"])
+    return any(c["kind"] == "degraded" and (word in c["reason"] or any(word in d["reason"] for d in c.get("details") or [])) for c in rep["caveats"])      # the per-task UNVERIFIED notes are merged into one per DAG (details)
 
 
 class Rec:

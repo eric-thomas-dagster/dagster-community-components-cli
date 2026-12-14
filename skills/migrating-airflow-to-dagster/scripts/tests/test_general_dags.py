@@ -221,7 +221,7 @@ def test_components_output_says_why_each_dag_stays_python_and_carries_context_an
     kept = {d: v["output_reason"] for d, v in rep.items() if v.get("output") == "python"}
     assert kept and all(kept.values())
     assert "kept as Python" in r.stdout
-    assert "mapped tasks" in kept["ml_features"]
+    assert "branch" in kept["ml_features"]           # a branch DAG (no mapped task) is one graph asset
     # a task with no component form keeps only itself as Python (was: the whole DAG): dbt_nightly's TriggerDagRunOperator is a Python step, the dbt and mail tasks stay components
     assert "dbt_nightly" not in kept
     dn = (tmp_path / "p" / "defs" / "dbt_nightly" / "dbt_nightly_steps.py").read_text()       # no definitions.py here (no --scaffold): the trigger stays a step
@@ -238,7 +238,8 @@ def test_components_output_says_why_each_dag_stays_python_and_carries_context_an
     assert not (defs / "clickstream_hourly" / "clickstream_hourly_steps.py").exists()          # 0.10.228: hive / spark template_vars, so the DAG is all components
     ch = (defs / "clickstream_hourly" / "components" / "defs.yaml").read_text()
     assert "CronScheduleComponent" in ch and "{logical_date:%H}" in ch
-    assert any("NOT Airflow 2's data interval" in c["reason"] for c in rep["clickstream_hourly"]["caveats"])     # ds / the hour are the tick's, said in the report
+    assert rep["clickstream_hourly"]["ds_partition"]["partition_cron_schedule"] == "0 * * * *"          # hourly partitions: ds / the hour are the run's interval, as Airflow's
+    assert 'partition_type: "cron"' in ch and not any("NOT Airflow 2's data interval" in c["reason"] for c in rep["clickstream_hourly"]["caveats"])
     wd = (defs / "warehouse_daily" / "warehouse_daily_steps.py").read_text()
     assert "'airflow/dag_id': 'warehouse_daily'" in wd and "'dagster/max_runtime'" in wd
     dp = (defs / "dataproc_etl" / "dataproc_etl_steps.py").read_text()

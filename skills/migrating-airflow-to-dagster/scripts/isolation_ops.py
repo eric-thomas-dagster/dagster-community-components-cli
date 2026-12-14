@@ -218,7 +218,16 @@ def _not_carried(a: dict[str, Any], names: tuple[str, ...], defaults: dict[str, 
     return [n for n in names if not P._empty(a.get(n)) and a.get(n) != defaults.get(n)]
 
 
-def plan(t: dict[str, Any], tid: str, dag_id: str, code: str, sup: list[str], meta: dict[str, Any]) -> dict[str, Any]:
+def uv_candidate(t: dict[str, Any]) -> bool:
+    """A virtualenv task uv can rebuild: requirements that pin into a requirements line (no file, no URL with options), no pip_install_options."""
+    a = _a(t)
+    reqs, bad = parse_requirements((t.get("template_fields") or {}).get("requirements") if isinstance((t.get("template_fields") or {}), dict) else None)
+    if not reqs and a.get("requirements"):
+        reqs, bad = parse_requirements(a.get("requirements"))
+    return bool(reqs) and not bad and not a.get("pip_install_options") and _plain([a.get("python_version"), a.get("index_urls"), a.get("env_vars")])
+
+
+def plan(t: dict[str, Any], tid: str, dag_id: str, code: str, sup: list[str], meta: dict[str, Any], uv: bool = False) -> dict[str, Any]:
     """The plan for one isolated task: {kind, fn, requirements, env_vars, caveats, notes, spec, script}. `spec` and `script` are set for the Pipes forms:
     `script` is (path relative to the package, text), `spec` the constant the generated step hands to `af_pipes_run`. Raises ValueError when the task cannot be converted."""
     ty = t["type"]
@@ -226,6 +235,27 @@ def plan(t: dict[str, Any], tid: str, dag_id: str, code: str, sup: list[str], me
     a = _a(t)
     out: dict[str, Any] = {"kind": kind, "requirements": [], "env_vars": None, "caveats": [], "notes": [], "spec": None, "script": None, "extra_requirements": []}
     op = {"venv": "virtualenv task", "external": "external-Python task", "docker": "@task.docker", "k8s": "@task.kubernetes"}[kind]
+    if kind == "venv" and uv:                    # its own environment, built by `uv run --with` when the step runs, and the function run in it through Dagster Pipes
+        reqs, _ = parse_requirements((t.get("template_fields") or {}).get("requirements") if isinstance((t.get("template_fields") or {}), dict) else None)
+        if not reqs:
+            reqs, _ = parse_requirements(a.get("requirements"))
+        m = re.match(r"(?:async\s+)?def\s+(\w+)", code)
+        fn = m.group(1) if m else "main"
+        rel = f"external_python/{re.sub(r'[^0-9A-Za-z_]', '_', dag_id)}__{re.sub(r'[^0-9A-Za-z_]', '_', tid)}.py"
+        out["script"] = (rel, SCRIPT.format(tid=tid, dag_id=dag_id, op=ty, where=" in its own uv environment", fn=fn, code=code.rstrip() + "\n", support="".join(x.rstrip() + "\n\n" for x in sup)))
+        idx = a.get("index_urls")
+        env = a.get("env_vars")
+        out["spec"] = {"kind": "uv", "name": f"{dag_id}.{tid}", "script": rel, "requirements": reqs, "python": str(a["python_version"]) if a.get("python_version") else None,
+                       "index_urls": [str(u) for u in (idx if isinstance(idx, (list, tuple)) else [idx])] if idx else [],
+                       "system_site_packages": bool(a.get("system_site_packages", True)), "env": {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) and env else {}}
+        out["notes"].append(f"{tid}: runs in its own environment, as Airflow's virtualenv did: `uv run --no-project --isolated --with dagster-pipes --with <each requirement>` builds it (cached by uv) "
+                            f"when the step runs, and Dagster Pipes (PipesSubprocessClient) runs the function there; requirements {reqs}" + (f", Python {a['python_version']}" if a.get("python_version") else "")
+                            + f"; the script is {rel}; arguments and the return value travel as JSON (Airflow pickled them); `uv` must be on PATH in the code location (or set AF_UV)")
+        if a.get("system_site_packages") is not False:
+            out["caveats"].append(f"{ty}: system_site_packages=True (Airflow's default) is not reproduced: the uv environment has only the task's requirements, not the worker's packages")
+        if a.get("inherit_env") is False:
+            out["caveats"].append(f"{ty}: inherit_env=False is not reproduced: the subprocess keeps the project's environment")
+        return out
     if kind == "venv":
         reqs, bad = parse_requirements((t.get("template_fields") or {}).get("requirements") if isinstance((t.get("template_fields") or {}), dict) else None)
         reqs_ir = a.get("requirements")
@@ -377,6 +407,14 @@ def af_pipes_run(context, spec, args, kwargs, keep=True, op=False):
         if not py or not (os.path.exists(py) or shutil.which(py)):
             raise dg.Failure(description=f"the interpreter for {name} ({py!r}) is missing: build it (with dagster-pipes and the function's packages) and set {spec['python_env']}; not falling back to the current interpreter")
         res = dg.PipesSubprocessClient().run(command=[py, path], context=context, extras=extras, env=spec.get("env") or None)
+    elif spec["kind"] == "uv":                              # a virtualenv task: uv builds (and caches) the environment from its requirements, then runs the script in it
+        uv = os.environ.get("AF_UV") or shutil.which("uv")
+        if not uv:
+            raise dg.Failure(description=f"{name} runs in its own environment built by uv, and `uv` is not on PATH (install it in the code location's image, or set AF_UV); not falling back to the current interpreter")
+        cmd = [uv, "run", "--no-project", "--isolated", "--with", "dagster-pipes"] + [x for r in spec["requirements"] for x in ("--with", r)]
+        cmd += (["--python", spec["python"]] if spec.get("python") else [])
+        cmd += [x for i, u in enumerate(spec.get("index_urls") or []) for x in (("--index-url" if i == 0 else "--extra-index-url"), u)]
+        res = dg.PipesSubprocessClient().run(command=cmd + ["python", path], context=context, extras=extras, env=spec.get("env") or None)
     else:
         with open(path) as f:
             command = [spec["python"], "-c", f.read()]

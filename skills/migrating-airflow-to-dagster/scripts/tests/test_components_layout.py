@@ -332,11 +332,13 @@ def test_ds_partition_plan_rules():
     assert p["var"] == "ds" and p["attrs"] == {"partition_type": "daily", "partition_start": "2024-02-01", "partition_end_offset": 0, "partition_timezone": "UTC"} and (p["hour"], p["minute"]) == (6, 0)
     p, _ = C.ds_partition_plan(*dag([bash("a", "x {{ ds_nodash }}")], kind="cron_trigger"))
     assert p["var"] == "ds_nodash" and p["attrs"]["partition_cron_fmt"] == "%Y%m%d" and p["attrs"]["partition_start"] == "20240201" and p["end_offset"] == 1     # Airflow 3: the day of the tick
-    for args, needle in (((dag([bash("a", "echo {{ ts }}")])), "not ds or ds_nodash"), (dag([bash("a", "echo {{ ds }}")], cron="0 * * * *"), "once a day"),
+    for args, needle in (((dag([bash("a", "echo {{ ts }}")])), "not ds or ds_nodash"), (dag([bash("a", "echo {{ ds }}")], cron="0 */2 * * *"), "once a day"),
                          (dag([bash("a", "echo {{ ds }}")], tz="America/New_York"), "timezone"), (dag([bash("a", "echo 1")]), "no task uses ds"),
                          (dag([bash("a", "{% if x %}{{ ds }}{% endif %}")]), "not ds or ds_nodash")):
         p, why = C.ds_partition_plan(*args)
         assert p is None and needle in why, (needle, why)
+    p, _ = C.ds_partition_plan(*dag([bash("a", "echo {{ ds }} {{ ts }}")], cron="0 * * * *"))           # hourly: the run's dates are the partition window
+    assert p["period"] == "hour" and p["attrs"]["partition_cron_schedule"] == "0 * * * *" and p["attrs"]["partition_start"] == "2024-02-01-00:00"
     C.TRIGGER_TARGETS.add("tgt")
     try:
         assert "TriggerDagRunOperator" in C.ds_partition_plan(*dag([bash("a", "echo {{ ds }}")], dag_id="tgt"))[1]
