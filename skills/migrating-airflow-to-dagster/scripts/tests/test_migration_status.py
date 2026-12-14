@@ -103,7 +103,8 @@ def test_from_manifest_counts_complete_deferred_and_stubs(monkeypatch):
 def test_every_skill_carries_the_same_copy():
     skills = SCRIPTS.parent.parent
     copies = {"adf": "migrating-adf-to-dagster/src/adf_to_dagster", "streamsets": "migrating-streamsets-to-dagster/src/streamsets_to_dagster",
-              "snaplogic": "migrating-snaplogic-to-dagster/src/snaplogic_to_dagster", "runmyjobs": "migrating-runmyjobs-to-dagster/src/runmyjobs_to_dagster"}
+              "snaplogic": "migrating-snaplogic-to-dagster/src/snaplogic_to_dagster", "runmyjobs": "migrating-runmyjobs-to-dagster/src/runmyjobs_to_dagster",
+              "dbt-cloud": "migrating-dbt-cloud-to-dagster/src/dbt_cloud_to_dagster"}
     ref = (SCRIPTS / "migration_status.py").read_bytes().replace(b"\r\n", b"\n")
     for name, rel in copies.items():
         p = skills / rel / "migration_status.py"
