@@ -116,7 +116,7 @@ The open list is `migrating-snaplogic-to-dagster/reference/component-wishlist-op
 
 ## RunMyJobs
 
-The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-open.md` (nothing open: asks A to D below shipped in 0.10.230 and are adopted; the rest was closed by 0.10.227). The rest of this table comes from the skill's registry gap list. Tests: `tests/test_registry_0_10_230.py` (asks A and C), `tests/test_operations.py` (D), `tests/test_idiomatic.py` (B), `tests/test_registry_0_10_227.py` (one or more per row), `tests/test_convert.py`, `tests/test_registry_components.py`, `tests/test_cutover_and_snapshot.py`, `tests/test_sap_xbp.py`.
+The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-open.md` (five asks open since 2026-12-14, rows E to I below; asks A to D shipped in 0.10.230 and are adopted; the rest was closed by 0.10.227). The rest of this table comes from the skill's registry gap list. Tests: `tests/test_registry_0_10_230.py` (asks A and C), `tests/test_operations.py` (D), `tests/test_idiomatic.py` (B), `tests/test_registry_0_10_227.py` (one or more per row), `tests/test_convert.py`, `tests/test_registry_components.py`, `tests/test_cutover_and_snapshot.py`, `tests/test_sap_xbp.py`.
 
 **Adoption status (0.10.227 rows 1-11, 0.10.230 asks A-D; 2026-12-13; the skill pins `>=0.10.230`):**
 
@@ -156,6 +156,18 @@ The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-op
 | B | `automation_condition_applicator` | every document of a multi-document `defs.yaml` is read; presets take `allow_selection` / `ignore_selection` | The applicator is the second document of `defs/rmj_event/defs.yaml`, beside the event catalog (`defs/rmj_event_automation/` is gone). The converter's preset needs no `.allow()`, so `allow_selection` is not used | The event-wait project loads through `defs_with_automation_rules`: the waiting asset carries the automation condition |
 | C | `sql_asset`, `email_send_asset`, `sap_job_trigger_asset`, `wait_until_asset`, `dbt_cloud_trigger_job` (asset shape) | `freshness_max_lag_minutes` / `freshness_cron` | A scheduled pipeline's terminal asset gets `freshness_max_lag_minutes` whatever its component; the "no freshness policy" note is gone | A daily chain ending in a SQL step: the loaded spec's freshness window is 1800 min |
 | D | `shell_command_asset`, `task_chain_asset` | `failure_check: warn`: a WARN check named `tolerated_failure` | Written with `continue_on_failure`; the generated `rmj_tolerated_failure_check` line is gone from components output and the chain's `defs.yaml` is back out of `components/`. Generated Python steps keep the runtime's check, renamed `tolerated_failure` | A step that exits 1 carries on and the `tolerated_failure` check fails with WARN (components task and assets, python output) |
+
+### Open asks for the components (2026-12-14, found on 0.10.230)
+
+Details, converter changes and tests to add: `migrating-runmyjobs-to-dagster/reference/component-wishlist-open.md`, rows E to I.
+
+| # | Component | Ask | Why RunMyJobs needs it | Workaround to remove once released |
+|---|---|---|---|---|
+| E | `shell_command_asset`, `sql_asset`, `task_chain_asset`, `email_send_asset`, `sap_job_trigger_asset`, `dbt_cloud_trigger_job` | Row-valued static partitions (`partition_rows`, `{partition.<column>}`), and partition fields on the SAP and dbt Cloud components | A loop over a Table feeds the next step several columns per row (Redwood's SAP loop example: `abap` + `variant` into `SAP_AbapRun`) | The "next step reads several columns" note in `extract_car._loops`, and loops into SAP steps |
+| F | `wait_until_asset` | `run_window` fields and `on_window_closed` | A `System_Sleep` with a time-window precondition | The shell `sleep` form for windowed sleeps |
+| G | `sql_asset`, `email_send_asset`, `sap_job_trigger_asset`, `dbt_cloud_trigger_job` | `continue_on_failure` and `failure_check: warn` | "Mark completed on error" on a standalone SQL, mail, SAP or dbt Cloud step | The "not applied to a <kind> step" note in `_apply_mark_completed` |
+| H | `runmyjobs_integration` | Configurable submit / status / output paths, or Redwood's documented Inbound REST shape | The bridge for RedwoodScript and unmapped definitions (row 11) is blocked on an unconfirmed endpoint | Row 11 stays "Left" |
+| I | `object_store_copy_asset`, `http_external_asset` | `run_window` fields and `on_window_closed` | Windowed FTP / REST definitions, once an export sample has one | A "not enforced" window caveat on those |
 
 ### Calendar rules for RunMyJobs (released in 0.10.227, adopted)
 

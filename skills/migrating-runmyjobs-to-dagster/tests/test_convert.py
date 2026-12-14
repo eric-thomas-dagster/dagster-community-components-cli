@@ -10,6 +10,11 @@ from runmyjobs_to_dagster.loader import ModelError, load_model
 from runmyjobs_to_dagster.model import Call, Chain, Model, Param, ProcessDef, Step
 
 
+def _touch(path) -> str:
+    """A command that creates `path`, on any OS (the shell component runs commands through the platform's shell)."""
+    return f'"{sys.executable}" -c "open(r\'{path}\', \'w\').close()"'
+
+
 def real_steps(model, where):
     """The CAR fixtures' calls are mostly System_DoNothing placeholders, which the converter now removes as no-ops: give the calls a test is about
     (where(step, call) is true) a real shell process, keeping everything else the export says about them (preconditions, handlers, waits)."""
@@ -770,14 +775,13 @@ def test_dry_run_switch_is_the_registry_field_and_toggles_with_the_environment(t
     assert _run_in_project(proj, script) == "OUT False"                               # unset: the SQL really runs and fails on the missing RMJ_CONN_NOPE
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the steps run POSIX touch")
 def test_excluded_dates_skip_instead_of_failing_and_other_dates_run(tmp_path):
     import datetime
     today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     ma, mb = tmp_path / "a", tmp_path / "b"
     m = Model()
-    m.processes["A"] = ProcessDef(name="A", type="os", command=f"touch {ma}", run_window="00:00-24:00 UTC", run_window_exclude_dates=[today])
-    m.processes["B"] = ProcessDef(name="B", type="os", command=f"touch {mb}", run_window="00:00-24:00 UTC", run_window_exclude_dates=["2000-01-01"])
+    m.processes["A"] = ProcessDef(name="A", type="os", command=_touch(ma), run_window="00:00-24:00 UTC", run_window_exclude_dates=[today])
+    m.processes["B"] = ProcessDef(name="B", type="os", command=_touch(mb), run_window="00:00-24:00 UTC", run_window_exclude_dates=["2000-01-01"])
     proj = _project(tmp_path, m)
     assert "run_window_exclude_dates" in "".join(p.read_text() for p in proj.rglob("defs.yaml"))
     assert _run_in_project(proj, "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n") == "OUT True"

@@ -14,7 +14,6 @@ from runmyjobs_to_dagster.loader import ModelError, load_model
 from runmyjobs_to_dagster.model import Call, Chain, Model, ProcessDef, Schedule, Step
 
 FIX = Path(__file__).parent / "fixtures"
-POSIX = pytest.mark.skipif(sys.platform == "win32", reason="the generated steps run through a POSIX shell")
 
 
 def _docs(result, typ: str) -> list[dict]:
@@ -232,11 +231,11 @@ def test_a_partitioned_run_passes_its_date_to_the_step(tmp_path, output):
     assert out == ["True True"]
 
 
-@POSIX
 def test_the_env_var_carries_the_partition_key_too(tmp_path):
     # the task chain writes a step's stdout to the process, not to the run log: the step writes its env var to a file instead
     seen = tmp_path / "env.txt"
-    proj = _project(tmp_path, _partitioned(f"echo env=$RMJ_PARAM_RUN_DATE > {seen.as_posix()}"), "components")
+    code = f"import os; open(r'{seen}', 'w').write('env=' + os.environ['RMJ_PARAM_RUN_DATE'])"
+    proj = _project(tmp_path, _partitioned(f'"{sys.executable}" -c "{code}"'), "components")
     out = _run(proj, "r = job.execute_in_process(partition_key='2025-03-04', raise_on_error=False,\n"
                      "    asset_selection=[dg.AssetKey('fin_mixed_retry__pull')])\n"
                      "print('OUT', r.success)\n")

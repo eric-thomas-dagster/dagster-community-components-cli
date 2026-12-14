@@ -24,7 +24,6 @@ from xbp_fake import FakeXbpSystem  # noqa: E402
 
 FIX = Path(__file__).parent / "fixtures"
 CAR_P2P, CAR_TYPES = FIX / "car_plan_to_produce", FIX / "car_types"
-POSIX = pytest.mark.skipif(sys.platform == "win32", reason="the generated steps run through a POSIX shell")
 SHELL_MOD = "dagster_community_components.assets.infrastructure.shell_command_asset.component"
 CHAIN_MOD = "dagster_community_components.assets.infrastructure.task_chain_asset.component"
 CRON_MOD = "dagster_community_components.schedules.cron_schedule.component"
@@ -222,7 +221,7 @@ def test_a_powershell_param_block_gets_the_parameters_as_arguments():
     assert env == {"RMJ_PARAM_OUTFILE": "/o"}                                         # '5' would be coerced to a number in env_vars: written as a literal
 
 
-@POSIX
+@pytest.mark.skipif(not (shutil.which("ksh") or shutil.which("sh")), reason="needs ksh or sh")
 @pytest.mark.parametrize("output", ["components", "python"])
 def test_a_ksh_definition_runs_through_the_component_with_its_parameter(tmp_path, output):
     """Runs as ksh where ksh is installed, else as sh (the prelude and body are plain POSIX shell)."""

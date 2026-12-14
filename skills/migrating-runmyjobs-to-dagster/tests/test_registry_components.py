@@ -18,11 +18,15 @@ from runmyjobs_to_dagster.extract_rest import load_rest
 from runmyjobs_to_dagster.loader import load_model
 from runmyjobs_to_dagster.model import Call, Chain, Model, Param, ProcessDef, Schedule, Step
 
+
+def _touch(path) -> str:
+    """A command that creates `path`, on any OS (the shell component runs commands through the platform's shell)."""
+    return f'"{sys.executable}" -c "open(r\'{path}\', \'w\').close()"'
+
 FIX = Path(__file__).parent / "fixtures"
 CAR_P2P, CAR_ISU, CAR_TYPES = FIX / "car_plan_to_produce", FIX / "car_isu", FIX / "car_types"
 SAMPLE = Path(__file__).parent.parent / "src/runmyjobs_to_dagster/samples/sample_model.yaml"
 LINEAR = FIX / "linear_chain.yaml"
-POSIX = pytest.mark.skipif(sys.platform == "win32", reason="the generated steps run through bash")
 
 
 def _docs(result, typ: str) -> list[dict]:
@@ -131,7 +135,6 @@ def test_a_window_on_every_step_collapses_into_the_task_chain_and_a_window_on_so
     assert shells == {"ch__a": None, "ch__b": "00:00-24:00 Europe/London fri"}
 
 
-@POSIX
 @pytest.mark.parametrize("output", ["components", "python"])
 def test_a_mapped_precondition_runs_on_its_day_and_skips_on_another(tmp_path, output):
     today = datetime.datetime.now(datetime.timezone.utc).strftime("%A")
@@ -140,7 +143,7 @@ def test_a_mapped_precondition_runs_on_its_day_and_skips_on_another(tmp_path, ou
     m = Model()
     steps = []
     for d, mark in marks.items():
-        m.processes[d] = ProcessDef(name=d, type="os", command=f"touch {mark}")
+        m.processes[d] = ProcessDef(name=d, type="os", command=_touch(mark))
         steps.append(Step(name=d, calls=[Call(name=d.lower(), process=d)], precondition={"time_window": f"System_Week_{d}", "status": "IsOpen", "time_zone": "UTC"}))
     m.chains["CH"] = Chain(name="CH", steps=steps)
     proj = _project(tmp_path, m, output)
@@ -271,7 +274,6 @@ def test_script_text_is_not_rewritten_by_parameter_rendering():
     assert a["script"].endswith('my $total = $OUTFILE . "$x";') and "our $x = '1';" in a["script"]     # '1' would be coerced in env_vars: a literal
 
 
-@POSIX
 @pytest.mark.skipif(not shutil.which("perl"), reason="needs perl")
 @pytest.mark.parametrize("output", ["components", "python"])
 def test_perl_definition_runs_with_its_parameter(tmp_path, output):

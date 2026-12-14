@@ -123,7 +123,7 @@ def test_manifest_is_stamped_and_record_follows_the_gates():
     assert all(u["status"] == "complete" and u["route"] == "converter" and u["rewrite_attempt"]["passed"] is False for u in kept)
 
 
-needs_dg = pytest.mark.skipif(not (Path(sys.executable).parent / "dg").exists(), reason="dg is not installed next to this interpreter")
+needs_dg = pytest.mark.skipif(not shutil.which("dg", path=str(Path(sys.executable).parent)), reason="dg is not installed next to this interpreter")   # dg.exe on Windows
 
 
 def _project(tmp_path: Path, body: str) -> Path:

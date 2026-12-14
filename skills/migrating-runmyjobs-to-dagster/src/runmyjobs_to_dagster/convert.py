@@ -450,7 +450,8 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
     elif kind == "report":
         plan.status = REVIEW
         plan.stub_reason = ("RunMyJobs Report definition: it renders a query over RunMyJobs' own repository (jobs, users, audit records), so its data goes "
-                            "away with RunMyJobs; rebuild it on Dagster's run history (the GraphQL API, Insights) or on the database it audits, or retire it"
+                            "away with RunMyJobs; rebuild it on Dagster's run history (the GraphQL API, Insights, or RunHistoryToWarehouseJobComponent, which "
+                            "copies the run history into a warehouse table the query can be rewritten against) or on the database it audits, or retire it"
                             + ("; the query is kept in the asset body" if proc.report_query else "; the export has no Report object for it, so the query is unknown"))
         plan.stub_source = proc.report_query
         notes.append(plan.stub_reason)
