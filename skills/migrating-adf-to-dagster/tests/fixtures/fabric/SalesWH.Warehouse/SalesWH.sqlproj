@@ -1,0 +1,1 @@
+<Project DefaultTargets="Build"><Sdk Name="Microsoft.Build.Sql" Version="0.1.19-preview" /><PropertyGroup><Name>SalesWH</Name><DSP>Microsoft.Data.Tools.Schema.Sql.SqlDwUnifiedDatabaseSchemaProvider</DSP></PropertyGroup></Project>

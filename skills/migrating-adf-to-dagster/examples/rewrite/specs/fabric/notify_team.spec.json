@@ -1,0 +1,153 @@
+{
+ "unit": "Notify Team",
+ "unit_id": "notify_team",
+ "kind": "pipeline",
+ "source": "pipeline/Notify Team",
+ "platform": {
+  "name": "Microsoft Fabric Data Factory",
+  "cli": "adf-to-dagster",
+  "caveat": "ADF-CAVEAT",
+  "caveat_fn": "adf_caveat",
+  "conn_prefix": "ADF_CONN_",
+  "object_word": "activity",
+  "object_plural": "activities"
+ },
+ "steps": [
+  {
+   "id": "Build message",
+   "type": "SetVariable",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "typeProperties": {
+     "variableName": "msg",
+     "value": {
+      "value": "@concat('Sales load finished: ', pipeline().parameters.rows, ' rows')",
+      "type": "Expression"
+     }
+    },
+    "policy": {
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  },
+  {
+   "id": "Post to channel",
+   "type": "Teams",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (Teams)",
+   "facts": {
+    "typeProperties": {
+     "inputs": {
+      "body": {
+       "recipient": {
+        "channelId": "19:a1b2c3d4e5f6@thread.tacv2",
+        "groupId": "11111111-2222-4333-8444-555555555555"
+       },
+       "messageBody": {
+        "value": "<p>@{variables('msg')}</p>",
+        "type": "Expression"
+       }
+      },
+      "method": "post",
+      "path": "/beta/teams/conversation/message/poster/User/location/Channel"
+     }
+    },
+    "dependsOn": [
+     {
+      "activity": "Build message",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  }
+ ],
+ "order_pairs": [
+  [
+   "Build message",
+   "Post to channel",
+   "Succeeded"
+  ]
+ ],
+ "schedules": [],
+ "events": [],
+ "texts": [],
+ "connections": [],
+ "parameters": [
+  {
+   "name": "rows",
+   "type": "string",
+   "default": "0"
+  }
+ ],
+ "variables": [
+  {
+   "name": "msg",
+   "type": "String",
+   "default": null
+  }
+ ],
+ "accounting": [
+  {
+   "id": "Build message",
+   "kind": "activity",
+   "what": "SetVariable"
+  },
+  {
+   "id": "Post to channel",
+   "kind": "activity",
+   "what": "Teams"
+  }
+ ],
+ "must_mention": [],
+ "must_preserve": [
+  "parameters keep their names and defaults, and a trigger's literal parameter values are passed"
+ ],
+ "acceptable": [
+  "asset keys, groups and module layout are yours",
+  "steps that only prepare one output may be folded into it",
+  "the converter's runtime helpers (expression evaluation, dry run) need not be reproduced: write plain Python for the expressions in the spec"
+ ],
+ "inferred": [],
+ "converter": {
+  "disposition": "degraded",
+  "stubbed": [],
+  "degraded": [
+   "Post to channel: Fabric posts this message as the connection's user to channelId 19:a1b2c3d4e5f6@thread.tacv2, groupId 11111111-2222-4333-8444-555555555555; here it is posted to the Teams incoming webhook (or Workflows webhook) URL in ADF_TEAMS_WEBHOOK_POST_TO_CHANNEL, so it appears as the webhook's sender, and an @mention or adaptive card is sent as HTML text"
+  ],
+  "call_assets": {
+   "Build message": [
+    "notify_team"
+   ],
+   "Post to channel": [
+    "notify_team"
+   ]
+  },
+  "assets": [
+   "notify_team"
+  ]
+ },
+ "manifest_units": [
+  "U002"
+ ]
+}

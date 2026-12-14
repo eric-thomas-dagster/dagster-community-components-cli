@@ -1,0 +1,68 @@
+{
+  "properties": {
+    "parameters": {
+      "rows": {
+        "type": "string",
+        "defaultValue": "0"
+      }
+    },
+    "variables": {
+      "msg": {
+        "type": "String"
+      }
+    },
+    "activities": [
+      {
+        "name": "Build message",
+        "type": "SetVariable",
+        "dependsOn": [],
+        "policy": {
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "typeProperties": {
+          "variableName": "msg",
+          "value": {
+            "value": "@concat('Sales load finished: ', pipeline().parameters.rows, ' rows')",
+            "type": "Expression"
+          }
+        }
+      },
+      {
+        "name": "Post to channel",
+        "type": "Teams",
+        "dependsOn": [
+          {
+            "activity": "Build message",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "typeProperties": {
+          "inputs": {
+            "body": {
+              "recipient": {
+                "channelId": "19:a1b2c3d4e5f6@thread.tacv2",
+                "groupId": "11111111-2222-4333-8444-555555555555"
+              },
+              "messageBody": {
+                "value": "<p>@{variables('msg')}</p>",
+                "type": "Expression"
+              }
+            },
+            "method": "post",
+            "path": "/beta/teams/conversation/message/poster/User/location/Channel"
+          }
+        }
+      }
+    ]
+  }
+}

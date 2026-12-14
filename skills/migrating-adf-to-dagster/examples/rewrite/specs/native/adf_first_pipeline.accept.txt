@@ -1,0 +1,9 @@
+PASS  definitions_load: dg check defs; 16 asset(s), 4 schedule(s), 2 sensor(s), 5 job(s)
+PASS  matches_spec: 2 step(s) mapped to 2 asset(s); order: 1 pair(s) kept, 0 folded into one asset; schedules [('15 19 * * *', 'UTC')] equal the source's
+PASS  texts_preserved: 3 text(s) present or marked reimplemented
+PASS  completeness: every Azure Data Factory object is accounted for in the header (5)
+PASS  generated_tests: test_adf_first_pipeline_rewrite.py: 4 passed, 1 skipped in 15.26s; materialized 0 of 2 asset(s); not materialized: first_pipeline_files_in_blob (Copy from FileSystemSource to BlobSink is not SQL to SQL); first_pipeline_input_ready (calls an external service (Validation))
+PASS  no_stub_left: no loud stub (ADF-CAVEAT) in the unit's code
+PASS  no_secret_values: none found in 2 file(s)
+PASS  no_invented_apis: every import resolves and every component type is a real class
+unit adf_First_Pipeline: ACCEPTED (route: rewrite)

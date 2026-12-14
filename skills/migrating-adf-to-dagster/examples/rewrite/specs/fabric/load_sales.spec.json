@@ -1,0 +1,751 @@
+{
+ "unit": "Load Sales",
+ "unit_id": "load_sales",
+ "kind": "pipeline",
+ "source": "pipeline/Load Sales",
+ "platform": {
+  "name": "Microsoft Fabric Data Factory",
+  "cli": "adf-to-dagster",
+  "caveat": "ADF-CAVEAT",
+  "caveat_fn": "adf_caveat",
+  "conn_prefix": "ADF_CONN_",
+  "object_word": "activity",
+  "object_plural": "activities"
+ },
+ "steps": [
+  {
+   "id": "Download products",
+   "type": "Copy",
+   "parent": "",
+   "connection": "Connection_e18da205",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "Copy from BinarySource to BinarySink is not SQL to SQL",
+   "facts": {
+    "typeProperties": {
+     "source": {
+      "type": "BinarySource",
+      "storeSettings": {
+       "type": "HttpReadSettings",
+       "requestMethod": "GET"
+      },
+      "formatSettings": {
+       "type": "BinaryReadSettings"
+      }
+     },
+     "sink": {
+      "type": "BinarySink",
+      "storeSettings": {
+       "type": "AzureBlobFSWriteSettings"
+      }
+     },
+     "enableStaging": false
+    },
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    },
+    "datasets": {
+     "inputs": [
+      "Load_Sales__Download_products__source"
+     ],
+     "outputs": [
+      "Load_Sales__Download_products__sink"
+     ]
+    },
+    "dataset_definitions": {
+     "Load_Sales__Download_products__source": {
+      "type": "Binary",
+      "linked_service": "Connection_e18da205",
+      "typeProperties": {
+       "location": {
+        "type": "HttpServerLocation",
+        "relativeUrl": "RAW-Product.csv"
+       }
+      }
+     },
+     "Load_Sales__Download_products__sink": {
+      "type": "Binary",
+      "linked_service": "SalesLH",
+      "typeProperties": {
+       "location": {
+        "type": "AzureBlobFSLocation",
+        "fileName": "product.csv",
+        "folderPath": "SalesLH.Lakehouse/Files/raw",
+        "fileSystem": {
+         "value": "@pipeline().DataFactory",
+         "type": "Expression"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "Clean sales",
+   "type": "TridentNotebook",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (TridentNotebook)",
+   "facts": {
+    "typeProperties": {
+     "notebookId": "99b570c5-0c79-9dc4-4c9b-fa16c621384c",
+     "workspaceId": "00000000-0000-0000-0000-000000000000",
+     "parameters": {
+      "run_date": {
+       "value": {
+        "value": "@formatDateTime(pipeline().TriggerTime, 'yyyy-MM-dd')",
+        "type": "Expression"
+       },
+       "type": "string"
+      }
+     },
+     "itemName": "Clean Sales",
+     "itemType": "Notebook",
+     "sameWorkspace": true
+    },
+    "dependsOn": [
+     {
+      "activity": "Download products",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  },
+  {
+   "id": "Refresh sales prep",
+   "type": "RefreshDataflow",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (RefreshDataflow)",
+   "facts": {
+    "typeProperties": {
+     "dataflowId": "3d26c1a8-5e4b-4f0d-9c7a-2b8e6f1a4d55",
+     "workspaceId": "00000000-0000-0000-0000-000000000000",
+     "notifyOption": "NoNotification",
+     "dataflowType": "Dataflow-Gen2",
+     "itemName": "Sales Prep",
+     "itemType": "Dataflow",
+     "sameWorkspace": true
+    },
+    "dependsOn": [
+     {
+      "activity": "Clean sales",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  },
+  {
+   "id": "Copy to warehouse",
+   "type": "Copy",
+   "parent": "",
+   "connection": "SalesLH",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "Copy from LakehouseTableSource to SqlDWSink is not SQL to SQL",
+   "facts": {
+    "typeProperties": {
+     "source": {
+      "type": "LakehouseTableSource"
+     },
+     "sink": {
+      "type": "SqlDWSink",
+      "tableOption": "autoCreate",
+      "allowCopyCommand": true,
+      "fabricType": "DataWarehouseSink"
+     },
+     "enableStaging": true,
+     "translator": {
+      "type": "TabularTranslator",
+      "typeConversion": true,
+      "typeConversionSettings": {
+       "allowDataTruncation": true,
+       "treatBooleanAsNumber": false
+      }
+     }
+    },
+    "dependsOn": [
+     {
+      "activity": "Refresh sales prep",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    },
+    "datasets": {
+     "inputs": [
+      "Load_Sales__Copy_to_warehouse__source"
+     ],
+     "outputs": [
+      "Load_Sales__Copy_to_warehouse__sink"
+     ]
+    },
+    "dataset_definitions": {
+     "Load_Sales__Copy_to_warehouse__source": {
+      "type": "LakehouseTable",
+      "linked_service": "SalesLH",
+      "typeProperties": {
+       "table": "product_clean"
+      }
+     },
+     "Load_Sales__Copy_to_warehouse__sink": {
+      "type": "AzureSqlDWTable",
+      "linked_service": "SalesWH",
+      "typeProperties": {
+       "schema": "dbo",
+       "table": "product"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "Load fact sales",
+   "type": "SqlServerStoredProcedure",
+   "parent": "",
+   "connection": "SalesWH",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "a stored procedure exists only in the source database",
+   "facts": {
+    "typeProperties": {
+     "storedProcedureName": "[dbo].[load_fact_sales]",
+     "storedProcedureParameters": {
+      "run_date": {
+       "value": {
+        "value": "@formatDateTime(pipeline().TriggerTime, 'yyyy-MM-dd')",
+        "type": "Expression"
+       },
+       "type": "String"
+      }
+     }
+    },
+    "dependsOn": [
+     {
+      "activity": "Copy to warehouse",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    },
+    "linkedService": "SalesWH"
+   }
+  },
+  {
+   "id": "Count loaded rows",
+   "type": "Lookup",
+   "parent": "",
+   "connection": "SalesWH",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "typeProperties": {
+     "source": {
+      "type": "SqlDWSource",
+      "sqlReaderQuery": "SELECT COUNT(*) AS n FROM dbo.fact_sales",
+      "queryTimeout": "02:00:00",
+      "partitionOption": "None",
+      "fabricType": "DataWarehouseSource"
+     },
+     "firstRowOnly": true,
+     "dataset": {
+      "referenceName": "Load_Sales__Count_loaded_rows__dataset",
+      "type": "DatasetReference"
+     }
+    },
+    "dependsOn": [
+     {
+      "activity": "Load fact sales",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    },
+    "dataset_definitions": {
+     "Load_Sales__Count_loaded_rows__dataset": {
+      "type": "AzureSqlDWTable",
+      "linked_service": "SalesWH",
+      "typeProperties": {
+       "schema": "dbo",
+       "table": "fact_sales"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "Refresh sales model",
+   "type": "PBISemanticModelRefresh",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (PBISemanticModelRefresh)",
+   "facts": {
+    "typeProperties": {
+     "method": "post",
+     "groupId": "00000000-0000-0000-0000-000000000000",
+     "datasetId": "5a7c3e1f-9b2d-4e6a-8c40-1d3f5b7a9e66",
+     "commitMode": "Transactional",
+     "waitOnCompletion": true,
+     "operationType": "SemanticModelRefresh",
+     "itemName": "Sales Model",
+     "itemType": "SemanticModel",
+     "sameWorkspace": true
+    },
+    "dependsOn": [
+     {
+      "activity": "Count loaded rows",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  },
+  {
+   "id": "Notify",
+   "type": "ExecutePipeline",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "runs another pipeline (materialize it with that pipeline's unit)",
+   "facts": {
+    "typeProperties": {
+     "pipeline": {
+      "referenceName": "Notify Team",
+      "type": "PipelineReference"
+     },
+     "parameters": {
+      "rows": {
+       "value": "@string(activity('Count loaded rows').output.firstRow.n)",
+       "type": "Expression"
+      }
+     },
+     "waitOnCompletion": true
+    },
+    "dependsOn": [
+     {
+      "activity": "Refresh sales model",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  },
+  {
+   "id": "Mail on failure",
+   "type": "Office365Outlook",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (Office365Outlook)",
+   "facts": {
+    "typeProperties": {
+     "inputs": {
+      "method": "post",
+      "path": "/v2/Mail",
+      "body": {
+       "To": "data-team@contoso.com",
+       "Subject": "Load Sales failed",
+       "Body": "<p>Run @{pipeline().RunId} failed: @{activity('Load fact sales').error.message}</p>",
+       "Sensitivity": "",
+       "Importance": "High"
+      }
+     }
+    },
+    "dependsOn": [
+     {
+      "activity": "Load fact sales",
+      "conditions": [
+       "Failed"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  }
+ ],
+ "order_pairs": [
+  [
+   "Download products",
+   "Clean sales",
+   "Succeeded"
+  ],
+  [
+   "Clean sales",
+   "Refresh sales prep",
+   "Succeeded"
+  ],
+  [
+   "Refresh sales prep",
+   "Copy to warehouse",
+   "Succeeded"
+  ],
+  [
+   "Copy to warehouse",
+   "Load fact sales",
+   "Succeeded"
+  ],
+  [
+   "Load fact sales",
+   "Count loaded rows",
+   "Succeeded"
+  ],
+  [
+   "Count loaded rows",
+   "Refresh sales model",
+   "Succeeded"
+  ],
+  [
+   "Refresh sales model",
+   "Notify",
+   "Succeeded"
+  ],
+  [
+   "Load fact sales",
+   "Mail on failure",
+   "Failed"
+  ]
+ ],
+ "schedules": [
+  {
+   "name": "Load Sales schedule 1.1",
+   "cron": "0 6 * * *",
+   "time_zone": "America/Los_Angeles",
+   "untranslatable": [],
+   "state": "Started",
+   "notes": [],
+   "parameters": {}
+  },
+  {
+   "name": "Load Sales schedule 1.2",
+   "cron": "30 18 * * *",
+   "time_zone": "America/Los_Angeles",
+   "untranslatable": [],
+   "state": "Started",
+   "notes": [],
+   "parameters": {}
+  }
+ ],
+ "events": [],
+ "texts": [
+  {
+   "id": "Download products#location",
+   "step": "Download products",
+   "kind": "location",
+   "text": "RAW-Product.csv",
+   "normalized": "raw-product.csv"
+  },
+  {
+   "id": "Download products#location_1",
+   "step": "Download products",
+   "kind": "location",
+   "text": "SalesLH.Lakehouse/Files/raw",
+   "normalized": "saleslh.lakehouse/files/raw"
+  },
+  {
+   "id": "Download products#location_2",
+   "step": "Download products",
+   "kind": "location",
+   "text": "product.csv",
+   "normalized": "product.csv"
+  },
+  {
+   "id": "Clean sales#item",
+   "step": "Clean sales",
+   "kind": "item",
+   "text": "Clean Sales",
+   "normalized": "clean sales"
+  },
+  {
+   "id": "Refresh sales prep#item",
+   "step": "Refresh sales prep",
+   "kind": "item",
+   "text": "Sales Prep",
+   "normalized": "sales prep"
+  },
+  {
+   "id": "Copy to warehouse#location",
+   "step": "Copy to warehouse",
+   "kind": "location",
+   "text": "product_clean",
+   "normalized": "product_clean"
+  },
+  {
+   "id": "Copy to warehouse#location_6",
+   "step": "Copy to warehouse",
+   "kind": "location",
+   "text": "dbo.product",
+   "normalized": "dbo.product"
+  },
+  {
+   "id": "Load fact sales#procedure",
+   "step": "Load fact sales",
+   "kind": "procedure",
+   "text": "[dbo].[load_fact_sales]",
+   "normalized": "dbo.load_fact_sales"
+  },
+  {
+   "id": "Count loaded rows#location",
+   "step": "Count loaded rows",
+   "kind": "location",
+   "text": "dbo.fact_sales",
+   "normalized": "dbo.fact_sales"
+  },
+  {
+   "id": "Count loaded rows#sql",
+   "step": "Count loaded rows",
+   "kind": "sql",
+   "text": "SELECT COUNT(*) AS n FROM dbo.fact_sales",
+   "normalized": "select count(*) as n from dbo.fact_sales"
+  },
+  {
+   "id": "Refresh sales model#item",
+   "step": "Refresh sales model",
+   "kind": "item",
+   "text": "Sales Model",
+   "normalized": "sales model"
+  }
+ ],
+ "connections": [
+  {
+   "name": "Connection_e18da205",
+   "type": "HttpServer",
+   "env": "ADF_CONN_CONNECTION_E18DA205",
+   "sql": false
+  },
+  {
+   "name": "SalesLH",
+   "type": "AzureBlobFS",
+   "env": "ADF_CONN_SALESLH",
+   "sql": false
+  },
+  {
+   "name": "SalesWH",
+   "type": "AzureSqlDW",
+   "env": "ADF_CONN_SALESWH",
+   "sql": true
+  }
+ ],
+ "parameters": [],
+ "variables": [],
+ "accounting": [
+  {
+   "id": "Download products",
+   "kind": "activity",
+   "what": "Copy"
+  },
+  {
+   "id": "Clean sales",
+   "kind": "activity",
+   "what": "TridentNotebook"
+  },
+  {
+   "id": "Refresh sales prep",
+   "kind": "activity",
+   "what": "RefreshDataflow"
+  },
+  {
+   "id": "Copy to warehouse",
+   "kind": "activity",
+   "what": "Copy"
+  },
+  {
+   "id": "Load fact sales",
+   "kind": "activity",
+   "what": "SqlServerStoredProcedure"
+  },
+  {
+   "id": "Count loaded rows",
+   "kind": "activity",
+   "what": "Lookup"
+  },
+  {
+   "id": "Refresh sales model",
+   "kind": "activity",
+   "what": "PBISemanticModelRefresh"
+  },
+  {
+   "id": "Notify",
+   "kind": "activity",
+   "what": "ExecutePipeline"
+  },
+  {
+   "id": "Mail on failure",
+   "kind": "activity",
+   "what": "Office365Outlook"
+  },
+  {
+   "id": "Connection_e18da205",
+   "kind": "linked service",
+   "what": "HttpServer connection (settings from the environment)"
+  },
+  {
+   "id": "SalesLH",
+   "kind": "linked service",
+   "what": "AzureBlobFS connection (settings from the environment)"
+  },
+  {
+   "id": "SalesWH",
+   "kind": "linked service",
+   "what": "AzureSqlDW connection, read from `ADF_CONN_SALESWH`"
+  },
+  {
+   "id": "Load Sales schedule 1.1",
+   "kind": "trigger",
+   "what": "ScheduleTrigger, Started"
+  },
+  {
+   "id": "Load Sales schedule 1.2",
+   "kind": "trigger",
+   "what": "ScheduleTrigger, Started"
+  }
+ ],
+ "must_mention": [
+  {
+   "what": "`Mail on failure` runs when `Load fact sales` ends Failed",
+   "pattern": "Mail\\ on\\ failure.*(fail|complet|skip|either|always|outcome|except|sensor|hook)"
+  }
+ ],
+ "must_preserve": [],
+ "acceptable": [
+  "asset keys, groups and module layout are yours",
+  "steps that only prepare one output may be folded into it",
+  "the converter's runtime helpers (expression evaluation, dry run) need not be reproduced: write plain Python for the expressions in the spec"
+ ],
+ "inferred": [],
+ "converter": {
+  "disposition": "stubbed",
+  "stubbed": [
+   "Copy 'Copy to warehouse': LakehouseTableSource -> SqlDWSink (datasets in: Load_Sales__Copy_to_warehouse__source; out: Load_Sales__Copy_to_warehouse__sink) (Copy is translated for same-format file copies (blob, ADLS Gen2, S3, file server), REST to file, delimited text to SQL and SQL to delimited text; other pairs have no translation yet)",
+   "PBISemanticModelRefresh 'Refresh sales model': the pipeline is not split into assets because Mail on failure depends on Load fact sales with Failed (only Succeeded dependencies survive a split) (SemanticModelRefreshAssetComponent (registry) refreshes a semantic model; it needs a literal operation type and literal options, and a pipeline that can be split)"
+  ],
+  "degraded": [],
+  "call_assets": {
+   "Download products": [
+    "load_sales"
+   ],
+   "Clean sales": [
+    "load_sales"
+   ],
+   "Refresh sales prep": [
+    "load_sales"
+   ],
+   "Copy to warehouse": [
+    "load_sales"
+   ],
+   "Load fact sales": [
+    "load_sales"
+   ],
+   "Count loaded rows": [
+    "load_sales"
+   ],
+   "Refresh sales model": [
+    "load_sales"
+   ],
+   "Notify": [
+    "load_sales"
+   ],
+   "Mail on failure": [
+    "load_sales"
+   ]
+  },
+  "assets": [
+   "load_sales"
+  ]
+ },
+ "manifest_units": [
+  "U001"
+ ]
+}

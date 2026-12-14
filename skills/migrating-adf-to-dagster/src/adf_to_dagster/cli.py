@@ -217,5 +217,23 @@ def cutover_cmd(manifest_file: str, out_dir: str | None) -> None:
     click.echo("wrote " + ", ".join(cutover.write_all(m, Path(out_dir) if out_dir else Path(manifest_file).parent)))
 
 
+
+# ---------------------------------------------------------------- the rewrite route: analyze -> prompt -> (Claude writes the unit) -> accept -> equivalence
+
+
+def _build_specs(source: str, only: tuple[str, ...], manifest: dict | None) -> list[dict]:
+    from .rewrite.adf_spec import build_specs
+    return build_specs(load(source), only, manifest)
+
+
+def _register_rewrite() -> None:
+    from .rewrite.cli import add_rewrite_commands
+    from .rewrite.prompt import IDIOMS
+    add_rewrite_commands(main, _build_specs, IDIOMS, "a factory, Synapse workspace or Fabric workspace folder, or an ARM template")
+
+
+_register_rewrite()
+
+
 if __name__ == "__main__":
     main()

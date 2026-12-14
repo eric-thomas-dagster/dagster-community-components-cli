@@ -1,0 +1,27 @@
+{
+  "name": "Score Sales",
+  "properties": {
+    "targetBigDataPool": {
+      "referenceName": "sparkpool01",
+      "type": "BigDataPoolReference"
+    },
+    "requiredSparkVersion": "3.3",
+    "language": "python",
+    "jobProperties": {
+      "name": "Score Sales",
+      "file": "abfss://jobs@contosodl.dfs.core.windows.net/score/main.py",
+      "conf": {
+        "spark.dynamicAllocation.minExecutors": "1",
+        "spark.dynamicAllocation.maxExecutors": "2"
+      },
+      "args": [],
+      "jars": [],
+      "files": [],
+      "driverMemory": "28g",
+      "driverCores": 4,
+      "executorMemory": "28g",
+      "executorCores": 4,
+      "numExecutors": 1
+    }
+  }
+}

@@ -45,6 +45,9 @@ STUB_HINT = {
     "RefreshDataflow": "a Fabric dataflow refresh: the export's typeProperties are empty here, so the dataflow is not known (fabric_workspace can run Dataflow items)",
     "TridentNotebook": "a Fabric notebook needs its notebookId and workspace in the export",
     "SparkJob": "a Synapse Spark job definition run has no component yet",
+    "KustoQueryLanguage": "a KQL command against a Fabric KQL database (Eventhouse) has no translation: dataframe_from_kusto (registry) runs a read query as its own asset, but not a management command inside a pipeline",
+    "InvokeCopyJob": "a Fabric Copy job is its own item with its own source and destination; its definition (copyjob-content.json) is not converted",
+    "Teams": "a Teams message needs a message body",
     "HDInsightSpark": "SparkLivyBatchAssetComponent (registry) submits it to an existing HDInsight cluster's Livy endpoint; it needs the cluster URI, the entry file's storage account and literal settings in the export, and a pipeline that can be split",
     "DatabricksNotebook": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
     "DatabricksSparkJar": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
@@ -305,7 +308,9 @@ def window_cron(props: dict) -> tuple[str | None, list[str]]:
 # pipeline code generation
 # ----------------------------------------------------------------------------------------------------------------------------------------------
 
-_TRIGGER_BODY = {"@triggerbody().filename": "{file_name}", "@triggerbody().folderpath": "{container}/{directory}"}
+# Synapse writes a storage event trigger's values as @trigger().outputs.body.<x> (ADF: @triggerBody().<x>)
+_TRIGGER_BODY = {"@triggerbody().filename": "{file_name}", "@triggerbody().folderpath": "{container}/{directory}",
+                 "@trigger().outputs.body.filename": "{file_name}", "@trigger().outputs.body.folderpath": "{container}/{directory}"}
 
 
 def blob_trigger_sensor(t: Trigger, ref: dict, params: dict, types: dict, ops_configs: dict) -> tuple[dict | None, list[str]]:
@@ -373,7 +378,7 @@ _EVENT_FIELDS = {"subject": "{subject}", "eventtype": "{event_type}", "id": "{id
 
 def _event_placeholder(raw) -> str | None:
     """@triggerBody().event.<field> (and .data.<path>) as an event_grid_sensor run-config placeholder, or None."""
-    m = re.fullmatch(r"@triggerbody\(\)\.event\.([A-Za-z]+)((?:\.[A-Za-z0-9_\-]+)*)", str(raw).strip(), re.I)
+    m = re.fullmatch(r"@(?:triggerbody\(\)|trigger\(\)\.outputs\.body)\.event\.([A-Za-z]+)((?:\.[A-Za-z0-9_\-]+)*)", str(raw).strip(), re.I)
     if not m:
         return None
     field_, path = m.group(1).lower(), m.group(2)
@@ -455,6 +460,7 @@ class PipeGen:
         self.flow_components: set[str] = set()
         self.uses_identity = False
         self.uses_fabric = False
+        self.uses_synapse = False
         self.uses_http = False                 # web calls go through the registry HTTPResource
         self.uses_pandas = self.uses_parquet = self.uses_excel = False
         self.uses_mail = False
@@ -510,6 +516,11 @@ class PipeGen:
         if ls is None:
             self.used_ls.add(ls_name)
             self.notes.append(f"linked service {ls_name!r} is not in the export; the activity is SQL, so the connection is read from {ls_env(ls_name)}")
+            return ls_env(ls_name)
+        if ls.type == "FabricConnection":
+            # a Fabric connection lives outside git; the activity is SQL, so the connection is a SQLAlchemy URL like any other
+            self.used_ls.add(ls_name)
+            self.notes.append(f"{a.name}: Fabric connection {ls.props.get('connection')} is not in the export; the activity is SQL, so set {ls_env(ls_name)} to its SQLAlchemy URL")
             return ls_env(ls_name)
         if ls.type not in SQL_LS:
             raise _Stub(f"linked service {ls_name!r} is {ls.type}, only SQL linked services are connected")
@@ -698,22 +709,23 @@ class PipeGen:
             self.uses_http = True
             return [f"return adf_web(ctx, {a.name!r}, {self._tr(tp['url'])}, {str(tp.get('method', 'GET'))!r}, "
                     f"{self._tr(tp.get('headers') or {})}, {self._tr(tp.get('body')) if tp.get('body') is not None else 'None'}{auth}{extra})"]
-        if t == "TridentNotebook":
-            nid = tp.get("notebookId")
-            if not nid:
-                raise _Stub("the activity names no notebookId")
-            ws = tp.get("workspaceId")
-            params = tp.get("parameters") or {}
-            items = []
-            for k, v in params.items():
-                val, typ = (v.get("value"), str(v.get("type", "string")).lower()) if isinstance(v, dict) and "value" in v else (v, "string")
-                code = self._tr(val)
-                fn = _ADF_TYPES.get(typ)
-                items.append(f"{k!r}: fx.{fn}({code})" if fn else f"{k!r}: {code}")
-            self.uses_fabric = True
-            self.notes.append(f"{a.name}: the notebook runs through the registry's FabricWorkspaceResource and the run's exit value is not available from the job API, so an expression reading output.result.exitValue fails on a real run")
-            timeout = _dur_seconds((a.policy or {}).get("timeout"), 1800)
-            return [f"return adf_fabric_run(ctx, {a.name!r}, 'Notebook', {self._tr(nid)}, {self._tr(ws) if ws else "ctx.sys('datafactory')"}, {{{', '.join(items)}}}, {min(timeout, 86400)})"]
+        if t in ("TridentNotebook", "RefreshDataflow", "FabricSparkJobDefinition", "InvokePipeline"):
+            return self._fabric_item(a, tp)
+        if t == "SynapseNotebook":
+            return self._synapse_notebook(a, tp)
+        if t == "Teams":
+            inp = tp.get("inputs") if isinstance(tp.get("inputs"), dict) else {}
+            b = inp.get("body") if isinstance(inp.get("body"), dict) else {}
+            msg = b.get("messageBody", b.get("content"))
+            if msg is None:
+                raise _Stub("the Teams activity carries no message body")
+            rcp = b.get("recipient") if isinstance(b.get("recipient"), dict) else {}
+            where = ", ".join(f"{k} {v}" for k, v in rcp.items() if isinstance(v, str)) or "a chat"
+            env = "ADF_TEAMS_WEBHOOK_" + re.sub(r"\W", "_", a.name).upper()
+            self.uses_http = True
+            self.notes.append(f"{a.name}: Fabric posts this message as the connection's user to {where}; here it is posted to the Teams incoming webhook "
+                              f"(or Workflows webhook) URL in {env}, so it appears as the webhook's sender, and an @mention or adaptive card is sent as HTML text")
+            return [f"return adf_teams(ctx, {a.name!r}, {env!r}, {self._tr(msg)}, {self._tr(b['subject']) if b.get('subject') else repr('')})"]
         if t == "Office365Outlook":
             inp = tp.get("inputs") if isinstance(tp.get("inputs"), dict) else {}
             if str(inp.get("path", "")) != "/v2/Mail" or not isinstance(inp.get("body"), dict):
@@ -1602,9 +1614,16 @@ class PipeGen:
         def lit(v):
             return isinstance(v, str) and v != "" and not is_dynamic(v) and not v.startswith("[")
 
-        url_base = self._ls_value(ls, ds, dsvar, lp.get("url"))
-        if url_base is None:
-            raise _Stub("the HTTP linked service's url is not a literal or an expression over its own parameters")
+        if lp.get("connection") and not lp.get("url"):
+            # a Fabric connection (outside git): its base url is an environment variable to set, its authentication is assumed anonymous
+            url_env = base + "_URL"
+            self.notes.append(f"{a.name}: Fabric connection {lp['connection']} is not in the export: set {url_env} to its base url; anonymous access is assumed "
+                              "(a connection with credentials needs them added here)")
+            url_base = f"adf_env({url_env!r})"
+        else:
+            url_base = self._ls_value(ls, ds, dsvar, lp.get("url"))
+            if url_base is None:
+                raise _Stub("the HTTP linked service's url is not a literal or an expression over its own parameters")
         at = str(lp.get("authenticationType", "Anonymous"))
         auth: dict = {}
         if at in ("Basic", "Digest"):
@@ -1722,6 +1741,76 @@ class PipeGen:
             return f"{{'type': 'OAuth2ClientCredential', 'token_url': {lp['tokenEndpoint']!r}, {cid}, 'secret_env': {base + '_CLIENT_SECRET'!r}{extra}}}"
         self.web_auth.append(a.name)
         raise _Stub(f"REST authentication {at} is not carried over (Basic, AadServicePrincipal with a secret or certificate, OAuth2ClientCredential and ManagedServiceIdentity are)")
+
+    def _synapse_notebook(self, a: Activity, tp: dict) -> list[str]:
+        """A Synapse notebook run when the pipeline cannot be split around AzureSynapseComponent (a notebook name with spaces, expression parameters, a
+        Failed dependency): the same Synapse calls the component makes (run_notebook.begin_create_run, then get_status until a final state), in the
+        pipeline's own run, through azure-synapse-artifacts and azure-identity."""
+        ref = tp.get("notebook") if isinstance(tp.get("notebook"), dict) else {}
+        name = ref.get("referenceName")
+        if not name:
+            raise _Stub("the activity names no notebook")
+        from .split import _synapse_ws
+        ws = _synapse_ws(self.f, a)
+        if not ws:
+            raise _Stub("the Synapse workspace is not known (no AzureSynapseArtifacts linked service endpoint and no workspace in the export)")
+        items = []
+        for k, v in (tp.get("parameters") or {}).items():
+            val, typ = (v.get("value"), str(v.get("type") or "string").lower()) if isinstance(v, dict) and "value" in v else (v, "string")
+            fn = _ADF_TYPES.get(typ)
+            items.append(f"{k!r}: ({typ!r}, fx.{fn}({self._tr(val)}))" if fn else f"{k!r}: ({typ!r}, {self._tr(val)})")
+        extra = [k for k in ("sparkPool", "executorSize", "driverSize", "numExecutors", "conf", "configurationType", "targetSparkConfiguration", "sparkConfig")
+                 if tp.get(k) and not (isinstance(tp.get(k), dict) and all(v is None for v in tp[k].values()))]
+        if extra:
+            self.notes.append(f"{a.name}: not carried over: {', '.join(extra)} (the notebook runs on the pool and session settings it was saved with)")
+        self.uses_synapse = True
+        self.notes.append(f"{a.name}: the notebook runs inline in workspace {ws} through azure-synapse-artifacts (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET or "
+                          "DefaultAzureCredential); its exit value is output.status.Output.result.exitValue when the run reports one")
+        timeout = _dur_seconds((a.policy or {}).get("timeout"), 3600)
+        return [f"return adf_synapse_notebook(ctx, {a.name!r}, {ws!r}, {self._tr(name)}, {{{', '.join(items)}}}, {min(timeout, 86400)})"]
+
+    def _fabric_item(self, a: Activity, tp: dict) -> list[str]:
+        """A Fabric item run (notebook, Dataflow Gen2 refresh, Spark job definition, pipeline in another workspace) through the registry's
+        FabricWorkspaceResource. In a git export the id is a logicalId, which is not the id of any deployed item, so an item that is in the export is
+        looked up by its display name in the target workspace when the activity runs (FABRIC_ITEM_<NAME> overrides the lookup with an id)."""
+        t = a.type
+        key, run_type, lookup = {"TridentNotebook": ("notebookId", "Notebook", "Notebook"), "RefreshDataflow": ("dataflowId", "Dataflow", "Dataflow"),
+                                 "FabricSparkJobDefinition": ("sparkJobDefinitionId", "sparkjob", "SparkJobDefinition"),
+                                 "InvokePipeline": ("pipelineId", "DataPipeline", "DataPipeline")}[t]
+        iid = tp.get(key)
+        if not iid:
+            raise _Stub(f"the activity names no {key}")
+        if t == "InvokePipeline" and str(tp.get("operationType", "InvokeFabricPipeline")) != "InvokeFabricPipeline":
+            raise _Stub(f"invoke operation {tp.get('operationType')!r}: only a Fabric pipeline is translated (an ADF or Synapse pipeline through a connection is not)")
+        if t == "FabricSparkJobDefinition":
+            over = [k for k in ("mainClass", "commandLineArguments", "environment", "environmentId", "defaultLakehouse", "additionalLakehouses", "conf") if tp.get(k)]
+            if over:
+                raise _Stub(f"Spark job definition overrides ({', '.join(over)}) are not carried over: FabricWorkspaceResource runs the definition as saved")
+        if t == "RefreshDataflow" and tp.get("dataflowType") not in (None, "", "Dataflow-Gen2", "DataflowFabric"):
+            raise _Stub(f"dataflow type {tp.get('dataflowType')!r}: only a Dataflow Gen2 refresh is translated")
+        ws = tp.get("workspaceId")
+        ws_code = "ctx.sys('datafactory')" if (not ws or ws == "00000000-0000-0000-0000-000000000000" or tp.get("sameWorkspace")) else self._tr(ws)
+        params = tp.get("parameters") or {}
+        items = []
+        for k, v in params.items() if isinstance(params, dict) else []:
+            val, typ = (v.get("value"), str(v.get("type", "string")).lower()) if isinstance(v, dict) and "value" in v else (v, "string")
+            fn = _ADF_TYPES.get(typ)
+            items.append(f"{k!r}: fx.{fn}({self._tr(val)})" if fn else f"{k!r}: {self._tr(val)}")
+        if items and t == "FabricSparkJobDefinition":
+            raise _Stub("a Spark job definition takes no parameters here")
+        name = tp.get("itemName")
+        self.uses_fabric = True
+        if t == "TridentNotebook":
+            self.notes.append(f"{a.name}: the notebook runs through the registry's FabricWorkspaceResource and the run's exit value is not available from the job API, so an expression reading output.result.exitValue fails on a real run")
+        if t == "InvokePipeline" and not tp.get("waitOnCompletion", True):
+            self.notes.append(f"{a.name}: Fabric starts the pipeline without waiting; this waits for it to finish")
+        if t == "RefreshDataflow" and tp.get("notifyOption") not in (None, "", "NoNotification"):
+            self.notes.append(f"{a.name}: the refresh notification ({tp.get('notifyOption')}) is not sent")
+        if name:
+            self.notes.append(f"{a.name}: {lookup} {name!r} is looked up by display name in the workspace when the activity runs (the export holds a git logicalId)")
+        timeout = _dur_seconds((a.policy or {}).get("timeout"), 1800)
+        extra = f", item_name={name!r}, lookup_type={lookup!r}" if name else ""
+        return [f"return adf_fabric_run(ctx, {a.name!r}, {run_type!r}, {self._tr(iid)}, {ws_code}, {{{', '.join(items)}}}, {min(timeout, 86400)}{extra})"]
 
     def _stub_reason(self, a: Activity) -> str:
         t, tp = a.type, a.props if isinstance(a.props, dict) else {}
@@ -1974,6 +2063,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             for u in units:
                 u["deps"] = [k for j in nodes[u["node"]].deps for k in keys_of[j]]
 
+        act_assets = {x.name: keystr(u["key"]) for u in units for x in u["acts"]}      # top-level activity -> the asset that runs it (the rewrite route's equivalence reads it)
         asset_keys: list[list[str]] = []
         ops_configs: dict[str, dict] = {}               # python asset -> {param: field}
         unit_assets: list[dict] = []                    # for gate 3: {asset key string, deps strings}
@@ -2358,8 +2448,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         pipe_items[p.name] = items[-1]
         meta["pipelines"][p.name] = {
             "asset": asset, "stubs": g.stubs, "unresolved": unresolved, "params": list(p.parameters), "used_ls": sorted(g.used_ls),
-            "web_auth": g.web_auth, "uses_identity": g.uses_identity, "uses_fabric": g.uses_fabric, "uses_http": g.uses_http, "uses_pandas": g.uses_pandas, "uses_parquet": g.uses_parquet, "uses_excel": g.uses_excel, "uses_mail": g.uses_mail, "used_fn": dict(g.used_fn), "used_dbx": sorted(g.used_dbx), "used_flows": sorted(g.used_flows), "flow_components": sorted(g.flow_components), "used_fs": dict(g.used_fs), "called": p.name in called, "triggers": [t.name for t, _ in by_pipe.get(p.name, [])],
-            "partitioned": has_part, "types": sorted({t for t, _, _ in g.stubs}), "split": nodes is not None,
+            "web_auth": g.web_auth, "uses_identity": g.uses_identity, "uses_fabric": g.uses_fabric, "uses_synapse": g.uses_synapse, "uses_http": g.uses_http, "uses_pandas": g.uses_pandas, "uses_parquet": g.uses_parquet, "uses_excel": g.uses_excel, "uses_mail": g.uses_mail, "used_fn": dict(g.used_fn), "used_dbx": sorted(g.used_dbx), "used_flows": sorted(g.used_flows), "flow_components": sorted(g.flow_components), "used_fs": dict(g.used_fs), "called": p.name in called, "triggers": [t.name for t, _ in by_pipe.get(p.name, [])],
+            "partitioned": has_part, "types": sorted({t for t, _, _ in g.stubs}), "split": nodes is not None, "activity_assets": act_assets,
             "coverage": coverage(g.total, sum(1 for n in nodes if n.kind == "component") if nodes is not None else 0, len(g.stubs)),
             "components": [{"kind": c.kind, "activity": c.activity, "key": keystr(c.key), "workspace": c.spec.get("workspace", ""), "linked_service": c.spec.get("linked_service", "")} for c in comps.values()] if nodes is not None else [],
         }
@@ -2689,7 +2779,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         import dagster as dg
 
         from ..runtime import (Ctx, Out, adf_caveat, adf_copy_csv_to_sql, adf_copy_files, adf_copy_rest, adf_copy_sql_to_csv, adf_copy_sql_to_json,
-                               adf_copy_convert, adf_copy_frames_to_sql, adf_http_source, adf_copy_sql_to_parquet, adf_copy_sql_to_sql, adf_copy_to_dynamics, adf_databricks, adf_dataflow, adf_delete, adf_fabric_run, df_param, adf_fail, adf_filter, adf_foreach, adf_function, adf_get_metadata,
+                               adf_copy_convert, adf_copy_frames_to_sql, adf_http_source, adf_copy_sql_to_parquet, adf_copy_sql_to_sql, adf_copy_to_dynamics, adf_databricks, adf_dataflow, adf_delete, adf_fabric_run, adf_teams, adf_env, adf_synapse_notebook, df_param, adf_fail, adf_filter, adf_foreach, adf_function, adf_get_metadata,
                                adf_lookup_file, adf_mail, adf_script, adf_sql, adf_until, adf_validate, adf_wait, adf_web, fx, run_activities, schedule_trigger, window_trigger,
                                AdfSqlConnection, AdfStorageConnection, adf_copy_checks, adf_resource, adf_run_metadata, adf_table_check, adf_written_metadata,
                                adf_activity_checks, adf_window_deps, adf_wrote, use_connections,
@@ -2712,6 +2802,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             f"        jobs=[{', '.join(job_names)}],\n"
             f"        schedules=[{', '.join(sched_names)}],\n    )\n")
     full = header + "\n".join(code) + "\n" + "".join(sched_code) + tail
+    meta["platform"] = platform_summary(factory)
     res = Result(code=full, items=items, meta=meta, files=files, modules=_modules(header, code, sched_code, pipe_chunks, src_specs, resources, table_checks, table_check_names, auto_sensor))
     res.questions = pipeline_questions(factory, meta)
     from . import cutover
@@ -2820,6 +2911,7 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
     deps = ('"dagster>=1.11", "sqlalchemy>=2"' + (f', "databricks-sdk", "{REGISTRY_PIN}"' if any(m.get("used_dbx") for m in pipes) else "")
             + (', "azure-identity"' if any(m.get("uses_identity") for m in pipes) and not result.meta.get("uses", {}).get("synapse") else "")
             + (f', "{REGISTRY_PIN}", "azure-identity", "requests"' if any(m.get("uses_fabric") for m in pipes) else "")
+            + (', "azure-identity", "azure-synapse-artifacts"' if any(m.get("uses_synapse") for m in pipes) else "")
             + (f', "{REGISTRY_PIN}", "requests"' if any(m.get("uses_http") for m in pipes) else "")
             + (', "pandas"' if any(m.get("uses_pandas") for m in pipes) and not result.meta.get("uses", {}).get("sqlcopy") and not result.meta.get("uses", {}).get("adlscopy") else "")
             + (', "pyarrow"' if any(m.get("uses_parquet") for m in pipes) else "") + (', "openpyxl"' if any(m.get("uses_excel") for m in pipes) else "")
@@ -2920,6 +3012,60 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
     (out_dir / "MIGRATION.md").write_text(render_report(result), encoding="utf-8")
 
 
+def platform_summary(factory: Factory) -> dict:
+    """What the report says about a Synapse or Fabric source: the service, the workspace, its artifacts and where pipelines use them."""
+    if not factory.platforms:
+        return {}
+    used: dict[str, list[str]] = {}
+    for p in factory.pipelines.values():
+        for a in _walk(p.activities):
+            tp = a.props if isinstance(a.props, dict) else {}
+            ref = None
+            if a.type == "SynapseNotebook":
+                ref = "notebook/" + str((tp.get("notebook") or {}).get("referenceName", "")) if isinstance(tp.get("notebook"), dict) else None
+            elif a.type == "SparkJob":
+                ref = "sparkJobDefinition/" + str((tp.get("sparkJob") or {}).get("referenceName", "")) if isinstance(tp.get("sparkJob"), dict) else None
+            elif tp.get("itemName") and tp.get("itemType"):
+                ref = f"{tp['itemType']}/{tp['itemName']}"
+            if ref:
+                used.setdefault(ref, []).append(f"{p.name} / {a.name}")
+    arts = []
+    for k, v in sorted(factory.artifacts.items()):
+        if v.get("kind") == "DataPipeline":
+            continue
+        detail = ", ".join(f"{x} {v[x]}" for x in ("language", "pool", "cells", "queries", "sources", "file", "class_name", "main_class", "database", "tables")
+                           if v.get(x) not in (None, "", [], 0))
+        arts.append({"artifact": k, "detail": detail, "used_by": used.get(k, [])})
+    return {"platforms": sorted(factory.platforms), "workspace": factory.workspace, "artifacts": arts, "notes": list(factory.platform_notes)}
+
+
+_PLATFORM_TEXT = {
+    "synapse": "Azure Synapse workspace{ws}: its pipelines are ADF's pipeline language and are converted by the same machinery. Notebooks and Spark job "
+               "definitions run in the workspace through the registry's AzureSynapseComponent; a dedicated SQL pool stored procedure runs over a SQL "
+               "connection to the pool; @pipeline().DataFactory is the workspace name (set ADF_FACTORY_NAME to it). The artifacts below are not converted "
+               "on their own: they keep running in Synapse until they are rewritten.",
+    "fabric": "Microsoft Fabric workspace (git integration): pipelines are ADF's pipeline language with inline datasets and connections. A connection "
+              "GUID lives outside git, so each becomes a connection to name and supply here; Lakehouse files are OneLake paths; a Warehouse is a SQL "
+              "connection; notebooks, Dataflow Gen2 and Spark job definitions run in the workspace through the registry's FabricWorkspaceResource, looked "
+              "up by display name; @pipeline().DataFactory is the workspace id (set FABRIC_WORKSPACE_ID). The items below are not converted on their own.",
+}
+
+
+def render_platform(meta: dict) -> list[str]:
+    if not meta or not meta.get("platforms"):
+        return []
+    out = ["", "## Source platform", ""]
+    for pl in meta["platforms"]:
+        out.append("- " + _PLATFORM_TEXT.get(pl, pl).format(ws=f" `{meta['workspace']}`" if meta.get("workspace") else ""))
+    if meta.get("artifacts"):
+        out += ["", "| Workspace artifact | Details | Run by |", "|---|---|---|"]
+        for a in meta["artifacts"]:
+            out.append(f"| {a['artifact']} | {a['detail'].replace('|', '/')} | {'; '.join(a['used_by']) or 'no pipeline in the export'} |")
+    if meta.get("notes"):
+        out += ["", *[f"- {n}" for n in meta["notes"]]]
+    return out
+
+
 def render_report(result: Result) -> str:
     counts = {CONVERTED: 0, REVIEW: 0, UNMAPPED: 0}
     for i in result.items:
@@ -2955,5 +3101,6 @@ def render_report(result: Result) -> str:
                   + (f" Resources: {', '.join(f'`{r}`' for r in ds.get('resources', []))}." if ds.get("resources") else "")]
         if ds.get("notes"):
             lines += ["", *[f"- {n}" for n in ds["notes"]]]
+    lines += render_platform(result.meta.get("platform") or {})
     lines += render_questions(result.questions)
     return "\n".join(lines) + "\n"

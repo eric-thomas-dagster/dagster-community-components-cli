@@ -1,0 +1,13 @@
+type: dagster_community_components.SqlToFileAssetComponent
+attributes:
+  asset_key: ingest_sales_raw_orders
+  database_url_env_var: ADF_CONN_ADVENTUREWORKSLT
+  query: "SELECT SalesOrderID, CustomerID, OrderDate, TotalDue FROM SalesLT.SalesOrderHeader"
+  sink_path: "abfss://raw@{{ env.INGEST_SALES_LAKE_ACCOUNT }}.dfs.core.windows.net/sales/orders.parquet"
+  sink_format: parquet
+  sink_compression: snappy
+  azure_tenant_id_env_var: AZURE_TENANT_ID
+  azure_client_id_env_var: AZURE_CLIENT_ID
+  azure_client_secret_env_var: AZURE_CLIENT_SECRET
+  group_name: ingest_sales
+  description: "SalesLT.SalesOrderHeader as one Parquet file in the lake"

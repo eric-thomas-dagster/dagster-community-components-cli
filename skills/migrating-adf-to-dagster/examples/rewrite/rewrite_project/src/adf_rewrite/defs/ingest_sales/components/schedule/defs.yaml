@@ -1,0 +1,8 @@
+type: dagster_community_components.CronScheduleComponent
+attributes:
+  schedule_name: ingest_sales_daily
+  cron_expression: "30 5 * * *"
+  execution_timezone: Europe/Berlin
+  asset_keys: [ingest_sales_raw_orders, ingest_sales_transformed, ingest_sales_fact_sales, ingest_sales_statistics]
+  job_name: ingest_sales
+  default_status: STOPPED

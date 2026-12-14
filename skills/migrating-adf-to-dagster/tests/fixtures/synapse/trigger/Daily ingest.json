@@ -1,0 +1,32 @@
+{
+  "name": "Daily ingest",
+  "properties": {
+    "annotations": [],
+    "runtimeState": "Started",
+    "pipelines": [
+      {
+        "pipelineReference": {
+          "referenceName": "Ingest Sales",
+          "type": "PipelineReference"
+        }
+      }
+    ],
+    "type": "ScheduleTrigger",
+    "typeProperties": {
+      "recurrence": {
+        "frequency": "Day",
+        "interval": 1,
+        "startTime": "2026-01-01T05:30:00",
+        "timeZone": "W. Europe Standard Time",
+        "schedule": {
+          "minutes": [
+            30
+          ],
+          "hours": [
+            5
+          ]
+        }
+      }
+    }
+  }
+}

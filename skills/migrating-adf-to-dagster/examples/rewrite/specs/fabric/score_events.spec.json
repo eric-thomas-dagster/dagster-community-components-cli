@@ -1,0 +1,202 @@
+{
+ "unit": "Score Events",
+ "unit_id": "score_events",
+ "kind": "pipeline",
+ "source": "pipeline/Score Events",
+ "platform": {
+  "name": "Microsoft Fabric Data Factory",
+  "cli": "adf-to-dagster",
+  "caveat": "ADF-CAVEAT",
+  "caveat_fn": "adf_caveat",
+  "conn_prefix": "ADF_CONN_",
+  "object_word": "activity",
+  "object_plural": "activities"
+ },
+ "steps": [
+  {
+   "id": "Summarize events",
+   "type": "KustoQueryLanguage",
+   "parent": "",
+   "connection": "EventsKQL",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (KustoQueryLanguage)",
+   "facts": {
+    "typeProperties": {
+     "command": ".set-or-append EventsDaily <| Events | summarize count() by bin(Timestamp, 1d)",
+     "commandTimeout": "00:20:00"
+    },
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    },
+    "linkedService": "EventsKQL"
+   }
+  },
+  {
+   "id": "Score",
+   "type": "FabricSparkJobDefinition",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (FabricSparkJobDefinition)",
+   "facts": {
+    "typeProperties": {
+     "sparkJobDefinitionId": "aa11bb22-cc33-4d44-8e55-ff6677889900",
+     "workspaceId": "84912f9a-8d9a-43d0-a945-99e74142a0f2"
+    },
+    "dependsOn": [
+     {
+      "activity": "Summarize events",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  },
+  {
+   "id": "Daily copy job",
+   "type": "InvokeCopyJob",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (InvokeCopyJob)",
+   "facts": {
+    "typeProperties": {
+     "copyJobId": "326f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+     "workspaceId": "00000000-0000-0000-0000-000000000000",
+     "sameWorkspace": true
+    },
+    "dependsOn": [
+     {
+      "activity": "Score",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  }
+ ],
+ "order_pairs": [
+  [
+   "Summarize events",
+   "Score",
+   "Succeeded"
+  ],
+  [
+   "Score",
+   "Daily copy job",
+   "Succeeded"
+  ]
+ ],
+ "schedules": [
+  {
+   "name": "Score Events schedule 1",
+   "cron": "*/15 * * * *",
+   "time_zone": "UTC",
+   "untranslatable": [],
+   "state": "Stopped",
+   "notes": [],
+   "parameters": {}
+  }
+ ],
+ "events": [],
+ "texts": [],
+ "connections": [
+  {
+   "name": "EventsKQL",
+   "type": "KustoDatabase",
+   "env": "ADF_CONN_EVENTSKQL",
+   "sql": false
+  }
+ ],
+ "parameters": [],
+ "variables": [],
+ "accounting": [
+  {
+   "id": "Summarize events",
+   "kind": "activity",
+   "what": "KustoQueryLanguage"
+  },
+  {
+   "id": "Score",
+   "kind": "activity",
+   "what": "FabricSparkJobDefinition"
+  },
+  {
+   "id": "Daily copy job",
+   "kind": "activity",
+   "what": "InvokeCopyJob"
+  },
+  {
+   "id": "EventsKQL",
+   "kind": "linked service",
+   "what": "KustoDatabase connection (settings from the environment)"
+  },
+  {
+   "id": "Score Events schedule 1",
+   "kind": "trigger",
+   "what": "ScheduleTrigger, Stopped"
+  }
+ ],
+ "must_mention": [],
+ "must_preserve": [],
+ "acceptable": [
+  "asset keys, groups and module layout are yours",
+  "steps that only prepare one output may be folded into it",
+  "the converter's runtime helpers (expression evaluation, dry run) need not be reproduced: write plain Python for the expressions in the spec"
+ ],
+ "inferred": [],
+ "converter": {
+  "disposition": "stubbed",
+  "stubbed": [
+   "KustoQueryLanguage 'Summarize events': no automatic translation (a KQL command against a Fabric KQL database (Eventhouse) has no translation: dataframe_from_kusto (registry) runs a read query as its own asset, but not a management command inside a pipeline)",
+   "InvokeCopyJob 'Daily copy job': no automatic translation (a Fabric Copy job is its own item with its own source and destination; its definition (copyjob-content.json) is not converted)"
+  ],
+  "degraded": [],
+  "call_assets": {
+   "Summarize events": [
+    "score_events"
+   ],
+   "Score": [
+    "score_events"
+   ],
+   "Daily copy job": [
+    "score_events"
+   ]
+  },
+  "assets": [
+   "score_events"
+  ]
+ },
+ "manifest_units": [
+  "U003"
+ ]
+}

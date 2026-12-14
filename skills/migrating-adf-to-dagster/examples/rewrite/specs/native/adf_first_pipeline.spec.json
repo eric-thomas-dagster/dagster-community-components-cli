@@ -1,0 +1,241 @@
+{
+ "unit": "adf_First_Pipeline",
+ "unit_id": "adf_first_pipeline",
+ "kind": "pipeline",
+ "source": "pipeline/adf_First_Pipeline",
+ "platform": {
+  "name": "Azure Data Factory",
+  "cli": "adf-to-dagster",
+  "caveat": "ADF-CAVEAT",
+  "caveat_fn": "adf_caveat",
+  "conn_prefix": "ADF_CONN_",
+  "object_word": "activity",
+  "object_plural": "activities"
+ },
+ "steps": [
+  {
+   "id": "Validate_adf_FileSystemInput_activity",
+   "type": "Validation",
+   "parent": "",
+   "connection": "LS_FileServer",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (Validation)",
+   "facts": {
+    "typeProperties": {
+     "dataset": {
+      "referenceName": "adf_FileSystemInput",
+      "type": "DatasetReference"
+     },
+     "minimumSize": 0,
+     "sleep": 60,
+     "timeout": "00:10:00"
+    },
+    "dataset_definitions": {
+     "adf_FileSystemInput": {
+      "type": "FileShare",
+      "linked_service": "LS_FileServer",
+      "typeProperties": {
+       "folderPath": "FTFData\\conduent\\"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "FileSystemtoBlob",
+   "type": "Copy",
+   "parent": "",
+   "connection": "LS_FileServer",
+   "retries": 0,
+   "timeout": "01:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "Copy from FileSystemSource to BlobSink is not SQL to SQL",
+   "facts": {
+    "typeProperties": {
+     "sink": {
+      "type": "BlobSink",
+      "writeBatchSize": 0,
+      "writeBatchTimeout": "00:00:00"
+     },
+     "source": {
+      "type": "FileSystemSource"
+     }
+    },
+    "dependsOn": [
+     {
+      "activity": "Validate_adf_FileSystemInput_activity",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "01:00:00"
+    },
+    "datasets": {
+     "inputs": [
+      "adf_FileSystemInput"
+     ],
+     "outputs": [
+      "adf_AzureBlobOutput"
+     ]
+    },
+    "description": "copy activity",
+    "dataset_definitions": {
+     "adf_FileSystemInput": {
+      "type": "FileShare",
+      "linked_service": "LS_FileServer",
+      "typeProperties": {
+       "folderPath": "FTFData\\conduent\\"
+      }
+     },
+     "adf_AzureBlobOutput": {
+      "type": "AzureBlob",
+      "linked_service": "LS_Storage",
+      "typeProperties": {
+       "folderPath": "test-new/",
+       "format": {
+        "firstRowAsHeader": false,
+        "rowDelimiter": "\n",
+        "type": "TextFormat"
+       }
+      }
+     }
+    }
+   }
+  }
+ ],
+ "order_pairs": [
+  [
+   "Validate_adf_FileSystemInput_activity",
+   "FileSystemtoBlob",
+   "Succeeded"
+  ]
+ ],
+ "schedules": [
+  {
+   "name": "adf_First_Pipeline_Trigger",
+   "cron": "15 19 * * *",
+   "time_zone": "UTC",
+   "untranslatable": [],
+   "state": "",
+   "notes": [
+    "the seconds of startTime are ignored (cron has minute resolution)"
+   ],
+   "window": {
+    "frequency": "Hour",
+    "interval": 24,
+    "startTime": "2021-08-26T19:15:43.6792502Z",
+    "maxConcurrency": 1
+   }
+  }
+ ],
+ "events": [],
+ "texts": [
+  {
+   "id": "Validate_adf_FileSystemInput_activity#location",
+   "step": "Validate_adf_FileSystemInput_activity",
+   "kind": "location",
+   "text": "FTFData\\conduent\\",
+   "normalized": "ftfdata\\conduent\\"
+  },
+  {
+   "id": "FileSystemtoBlob#location",
+   "step": "FileSystemtoBlob",
+   "kind": "location",
+   "text": "FTFData\\conduent\\",
+   "normalized": "ftfdata\\conduent\\"
+  },
+  {
+   "id": "FileSystemtoBlob#location_2",
+   "step": "FileSystemtoBlob",
+   "kind": "location",
+   "text": "test-new/",
+   "normalized": "test-new/"
+  }
+ ],
+ "connections": [
+  {
+   "name": "LS_FileServer",
+   "type": "FileServer",
+   "env": "ADF_CONN_LS_FILESERVER",
+   "sql": false
+  },
+  {
+   "name": "LS_Storage",
+   "type": "AzureStorage",
+   "env": "ADF_CONN_LS_STORAGE",
+   "sql": false
+  }
+ ],
+ "parameters": [],
+ "variables": [],
+ "accounting": [
+  {
+   "id": "Validate_adf_FileSystemInput_activity",
+   "kind": "activity",
+   "what": "Validation"
+  },
+  {
+   "id": "FileSystemtoBlob",
+   "kind": "activity",
+   "what": "Copy"
+  },
+  {
+   "id": "LS_FileServer",
+   "kind": "linked service",
+   "what": "FileServer connection (settings from the environment)"
+  },
+  {
+   "id": "LS_Storage",
+   "kind": "linked service",
+   "what": "AzureStorage connection (settings from the environment)"
+  },
+  {
+   "id": "adf_First_Pipeline_Trigger",
+   "kind": "trigger",
+   "what": "TumblingWindowTrigger"
+  }
+ ],
+ "must_mention": [
+  {
+   "what": "the windows of tumbling window trigger adf_First_Pipeline_Trigger",
+   "pattern": "partition|window"
+  }
+ ],
+ "must_preserve": [
+  "trigger adf_First_Pipeline_Trigger runs once per window (Hour x 24) with windowStart / windowEnd: a time-window partition"
+ ],
+ "acceptable": [
+  "asset keys, groups and module layout are yours",
+  "steps that only prepare one output may be folded into it",
+  "the converter's runtime helpers (expression evaluation, dry run) need not be reproduced: write plain Python for the expressions in the spec"
+ ],
+ "inferred": [],
+ "converter": {
+  "disposition": "stubbed",
+  "stubbed": [
+   "Validation 'Validate_adf_FileSystemInput_activity': dataset 'adf_FileSystemInput' has no file location (Validation is translated over blob, ADLS Gen2, S3 and file-server datasets)",
+   "Copy 'FileSystemtoBlob': FileSystemSource -> BlobSink (datasets in: adf_FileSystemInput; out: adf_AzureBlobOutput) (Copy is translated for same-format file copies (blob, ADLS Gen2, S3, file server), REST to file, delimited text to SQL and SQL to delimited text; other pairs have no translation yet)"
+  ],
+  "degraded": [],
+  "call_assets": {
+   "Validate_adf_FileSystemInput_activity": [
+    "adf_first_pipeline"
+   ],
+   "FileSystemtoBlob": [
+    "adf_first_pipeline"
+   ]
+  },
+  "assets": [
+   "adf_first_pipeline"
+  ]
+ },
+ "manifest_units": [
+  "U001"
+ ]
+}

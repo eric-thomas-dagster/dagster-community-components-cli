@@ -1,0 +1,10 @@
+{
+  "name": "ContosoKeyVault",
+  "properties": {
+    "type": "AzureKeyVault",
+    "typeProperties": {
+      "baseUrl": "https://contoso-kv.vault.azure.net/"
+    },
+    "annotations": []
+  }
+}

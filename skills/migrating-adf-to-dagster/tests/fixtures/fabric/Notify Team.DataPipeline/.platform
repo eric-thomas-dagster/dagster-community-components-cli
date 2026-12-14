@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "DataPipeline",
+    "displayName": "Notify Team"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "5c592df9-1e2a-4b3c-8d4e-6f7a8b9c0d77"
+  }
+}

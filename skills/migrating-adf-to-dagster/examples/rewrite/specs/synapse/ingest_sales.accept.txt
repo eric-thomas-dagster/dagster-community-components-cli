@@ -1,0 +1,9 @@
+PASS  definitions_load: dg check defs; 16 asset(s), 4 schedule(s), 2 sensor(s), 5 job(s)
+PASS  matches_spec: 4 step(s) mapped to 4 asset(s); order: 3 pair(s) kept, 0 folded into one asset; schedules [('30 5 * * *', 'Europe/Berlin')] equal the source's
+PASS  texts_preserved: 8 text(s) present or marked reimplemented
+PASS  completeness: every Azure Synapse object is accounted for in the header (9)
+PASS  generated_tests: test_ingest_sales_rewrite.py: 4 passed, 1 skipped in 13.75s; materialized 0 of 4 asset(s); not materialized: ingest_sales_fact_sales (a stored procedure exists only in the source database; SQL materialization switched off (--no-sql)); ingest_sales_raw_orders (Copy from AzureSqlSource to ParquetSink is not SQL to SQL; SQL materialization switched off (--no-sql)); ingest_sales_statistics (SQL materialization switched off (--no-sql)); ingest_sales_transformed (calls an external service (SynapseNotebook))
+PASS  no_stub_left: no loud stub (ADF-CAVEAT) in the unit's code
+PASS  no_secret_values: none found in 7 file(s)
+PASS  no_invented_apis: every import resolves and every component type is a real class
+unit Ingest Sales: ACCEPTED (route: rewrite)

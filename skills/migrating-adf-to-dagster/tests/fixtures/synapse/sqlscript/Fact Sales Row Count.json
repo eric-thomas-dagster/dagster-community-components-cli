@@ -1,0 +1,17 @@
+{
+  "name": "Fact Sales Row Count",
+  "properties": {
+    "content": {
+      "query": "SELECT COUNT(*) FROM dbo.FactSales;",
+      "metadata": {
+        "language": "sql"
+      },
+      "currentConnection": {
+        "databaseName": "salesdw",
+        "poolName": "salesdw"
+      },
+      "resultLimit": 5000
+    },
+    "type": "SqlQuery"
+  }
+}

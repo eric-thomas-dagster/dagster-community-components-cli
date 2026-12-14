@@ -1,0 +1,16 @@
+{
+  "name": "SalesOrderHeader",
+  "properties": {
+    "linkedServiceName": {
+      "referenceName": "AdventureWorksLT",
+      "type": "LinkedServiceReference"
+    },
+    "annotations": [],
+    "type": "AzureSqlTable",
+    "schema": [],
+    "typeProperties": {
+      "schema": "SalesLT",
+      "table": "SalesOrderHeader"
+    }
+  }
+}

@@ -1,0 +1,418 @@
+{
+ "unit": "Ingest Sales",
+ "unit_id": "ingest_sales",
+ "kind": "pipeline",
+ "source": "pipeline/Ingest Sales",
+ "platform": {
+  "name": "Azure Synapse",
+  "cli": "adf-to-dagster",
+  "caveat": "ADF-CAVEAT",
+  "caveat_fn": "adf_caveat",
+  "conn_prefix": "ADF_CONN_",
+  "object_word": "activity",
+  "object_plural": "activities"
+ },
+ "steps": [
+  {
+   "id": "Copy orders to lake",
+   "type": "Copy",
+   "parent": "",
+   "connection": "AdventureWorksLT",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "Copy from AzureSqlSource to ParquetSink is not SQL to SQL",
+   "facts": {
+    "typeProperties": {
+     "source": {
+      "type": "AzureSqlSource",
+      "sqlReaderQuery": "SELECT SalesOrderID, CustomerID, OrderDate, TotalDue FROM SalesLT.SalesOrderHeader",
+      "queryTimeout": "02:00:00",
+      "partitionOption": "None"
+     },
+     "sink": {
+      "type": "ParquetSink",
+      "storeSettings": {
+       "type": "AzureBlobFSWriteSettings"
+      },
+      "formatSettings": {
+       "type": "ParquetWriteSettings"
+      }
+     },
+     "enableStaging": false
+    },
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    },
+    "datasets": {
+     "inputs": [
+      "SalesOrderHeader"
+     ],
+     "outputs": [
+      "RawSalesParquet"
+     ]
+    },
+    "dataset_definitions": {
+     "SalesOrderHeader": {
+      "type": "AzureSqlTable",
+      "linked_service": "AdventureWorksLT",
+      "typeProperties": {
+       "schema": "SalesLT",
+       "table": "SalesOrderHeader"
+      }
+     },
+     "RawSalesParquet": {
+      "type": "Parquet",
+      "linked_service": "contosows-WorkspaceDefaultStorage",
+      "typeProperties": {
+       "location": {
+        "type": "AzureBlobFSLocation",
+        "fileName": "orders.parquet",
+        "folderPath": "sales",
+        "fileSystem": "raw"
+       },
+       "compressionCodec": "snappy"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "Transform sales",
+   "type": "SynapseNotebook",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (SynapseNotebook)",
+   "facts": {
+    "typeProperties": {
+     "notebook": {
+      "referenceName": "Transform Sales",
+      "type": "NotebookReference"
+     },
+     "parameters": {
+      "region": {
+       "value": "emea",
+       "type": "string"
+      }
+     },
+     "snapshot": true,
+     "sparkPool": {
+      "referenceName": "sparkpool01",
+      "type": "BigDataPoolReference"
+     },
+     "conf": {
+      "spark.dynamicAllocation.enabled": null
+     },
+     "numExecutors": null
+    },
+    "dependsOn": [
+     {
+      "activity": "Copy orders to lake",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  },
+  {
+   "id": "Load fact sales",
+   "type": "SqlServerStoredProcedure",
+   "parent": "",
+   "connection": "SqlPool_salesdw",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "a stored procedure exists only in the source database",
+   "facts": {
+    "typeProperties": {
+     "storedProcedureName": "[dbo].[usp_load_fact_sales]",
+     "storedProcedureParameters": {
+      "batch_id": {
+       "value": "1",
+       "type": "Int"
+      },
+      "source": {
+       "value": "lake"
+      }
+     }
+    },
+    "dependsOn": [
+     {
+      "activity": "Transform sales",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    },
+    "linkedService": "SqlPool_salesdw"
+   }
+  },
+  {
+   "id": "Update statistics",
+   "type": "Script",
+   "parent": "",
+   "connection": "contosows-WorkspaceDefaultSqlServer",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "typeProperties": {
+     "scripts": [
+      {
+       "type": "NonQuery",
+       "text": "UPDATE STATISTICS dbo.FactSales;"
+      }
+     ],
+     "scriptBlockExecutionTimeout": "02:00:00"
+    },
+    "dependsOn": [
+     {
+      "activity": "Load fact sales",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    },
+    "linkedService": "contosows-WorkspaceDefaultSqlServer"
+   }
+  }
+ ],
+ "order_pairs": [
+  [
+   "Copy orders to lake",
+   "Transform sales",
+   "Succeeded"
+  ],
+  [
+   "Transform sales",
+   "Load fact sales",
+   "Succeeded"
+  ],
+  [
+   "Load fact sales",
+   "Update statistics",
+   "Succeeded"
+  ]
+ ],
+ "schedules": [
+  {
+   "name": "Daily ingest",
+   "cron": "30 5 * * *",
+   "time_zone": "Europe/Berlin",
+   "untranslatable": [],
+   "state": "Started",
+   "notes": [],
+   "parameters": {}
+  }
+ ],
+ "events": [],
+ "texts": [
+  {
+   "id": "Copy orders to lake#location",
+   "step": "Copy orders to lake",
+   "kind": "location",
+   "text": "SalesLT.SalesOrderHeader",
+   "normalized": "saleslt.salesorderheader"
+  },
+  {
+   "id": "Copy orders to lake#location_1",
+   "step": "Copy orders to lake",
+   "kind": "location",
+   "text": "sales",
+   "normalized": "sales"
+  },
+  {
+   "id": "Copy orders to lake#location_2",
+   "step": "Copy orders to lake",
+   "kind": "location",
+   "text": "orders.parquet",
+   "normalized": "orders.parquet"
+  },
+  {
+   "id": "Copy orders to lake#location_3",
+   "step": "Copy orders to lake",
+   "kind": "location",
+   "text": "raw",
+   "normalized": "raw"
+  },
+  {
+   "id": "Copy orders to lake#sql",
+   "step": "Copy orders to lake",
+   "kind": "sql",
+   "text": "SELECT SalesOrderID, CustomerID, OrderDate, TotalDue FROM SalesLT.SalesOrderHeader",
+   "normalized": "select salesorderid, customerid, orderdate, totaldue from saleslt.salesorderheader"
+  },
+  {
+   "id": "Transform sales#item",
+   "step": "Transform sales",
+   "kind": "item",
+   "text": "Transform Sales",
+   "normalized": "transform sales"
+  },
+  {
+   "id": "Load fact sales#procedure",
+   "step": "Load fact sales",
+   "kind": "procedure",
+   "text": "[dbo].[usp_load_fact_sales]",
+   "normalized": "dbo.usp_load_fact_sales"
+  },
+  {
+   "id": "Update statistics#sql",
+   "step": "Update statistics",
+   "kind": "sql",
+   "text": "UPDATE STATISTICS dbo.FactSales;",
+   "normalized": "update statistics dbo.factsales"
+  }
+ ],
+ "connections": [
+  {
+   "name": "AdventureWorksLT",
+   "type": "AzureSqlDatabase",
+   "env": "ADF_CONN_ADVENTUREWORKSLT",
+   "sql": true
+  },
+  {
+   "name": "SqlPool_salesdw",
+   "type": "AzureSqlDW",
+   "env": "ADF_CONN_SQLPOOL_SALESDW",
+   "sql": true
+  },
+  {
+   "name": "contosows-WorkspaceDefaultSqlServer",
+   "type": "AzureSqlDW",
+   "env": "ADF_CONN_CONTOSOWS_WORKSPACEDEFAULTSQLSERVER",
+   "sql": true
+  },
+  {
+   "name": "contosows-WorkspaceDefaultStorage",
+   "type": "AzureBlobFS",
+   "env": "ADF_CONN_CONTOSOWS_WORKSPACEDEFAULTSTORAGE",
+   "sql": false
+  }
+ ],
+ "parameters": [],
+ "variables": [],
+ "accounting": [
+  {
+   "id": "Copy orders to lake",
+   "kind": "activity",
+   "what": "Copy"
+  },
+  {
+   "id": "Transform sales",
+   "kind": "activity",
+   "what": "SynapseNotebook"
+  },
+  {
+   "id": "Load fact sales",
+   "kind": "activity",
+   "what": "SqlServerStoredProcedure"
+  },
+  {
+   "id": "Update statistics",
+   "kind": "activity",
+   "what": "Script"
+  },
+  {
+   "id": "AdventureWorksLT",
+   "kind": "linked service",
+   "what": "AzureSqlDatabase connection, read from `ADF_CONN_ADVENTUREWORKSLT`"
+  },
+  {
+   "id": "SqlPool_salesdw",
+   "kind": "linked service",
+   "what": "AzureSqlDW connection, read from `ADF_CONN_SQLPOOL_SALESDW`"
+  },
+  {
+   "id": "contosows-WorkspaceDefaultSqlServer",
+   "kind": "linked service",
+   "what": "AzureSqlDW connection, read from `ADF_CONN_CONTOSOWS_WORKSPACEDEFAULTSQLSERVER`"
+  },
+  {
+   "id": "contosows-WorkspaceDefaultStorage",
+   "kind": "linked service",
+   "what": "AzureBlobFS connection (settings from the environment)"
+  },
+  {
+   "id": "Daily ingest",
+   "kind": "trigger",
+   "what": "ScheduleTrigger, Started"
+  }
+ ],
+ "must_mention": [],
+ "must_preserve": [],
+ "acceptable": [
+  "asset keys, groups and module layout are yours",
+  "steps that only prepare one output may be folded into it",
+  "the converter's runtime helpers (expression evaluation, dry run) need not be reproduced: write plain Python for the expressions in the spec"
+ ],
+ "inferred": [],
+ "converter": {
+  "disposition": "degraded",
+  "stubbed": [],
+  "degraded": [
+   "partitionOption is not applied (it only parallelises the read; the rows are the same)",
+   "Transform sales: not carried over: sparkPool (the notebook runs on the pool and session settings it was saved with)",
+   "Transform sales: the notebook runs inline in workspace contosows through azure-synapse-artifacts (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET or DefaultAzureCredential); its exit value is output.status.Output.result.exitValue when the run reports one",
+   "Update statistics: runs as sql_asset: each script block is one statement, run in order in one transaction committed at the end",
+   "Update statistics: nothing reads the activity's output (result sets, recordsAffected), which the asset does not return",
+   "Update statistics: scriptBlockExecutionTimeout is not enforced",
+   "split into assets around Update statistics (ingest_sales_update_statistics); the Python parts run as separate assets, and a run of the pipeline is a run of all of them"
+  ],
+  "call_assets": {
+   "Copy orders to lake": [
+    "ingest_sales"
+   ],
+   "Transform sales": [
+    "ingest_sales"
+   ],
+   "Load fact sales": [
+    "ingest_sales"
+   ],
+   "Update statistics": [
+    "ingest_sales_update_statistics"
+   ]
+  },
+  "assets": [
+   "ingest_sales",
+   "ingest_sales_update_statistics"
+  ]
+ },
+ "manifest_units": [
+  "U001"
+ ]
+}

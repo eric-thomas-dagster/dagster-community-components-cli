@@ -1,0 +1,16 @@
+type: dagster_community_components.ADLSMonitorSensorComponent
+attributes:
+  sensor_name: score_sales_new_scoring_file
+  storage_account_name: contosodl
+  container_name: scoring
+  directory_path: incoming/
+  file_pattern: ".*\\.parquet$"
+  ignore_empty_files: true
+  job_name: score_sales
+  connection_string_env_var: SCORING_STORAGE_CONNECTION_STRING
+  default_status: stopped
+  run_config_template:
+    ops:
+      score_sales_job_override:
+        config:
+          fileName: "{file_name}"
