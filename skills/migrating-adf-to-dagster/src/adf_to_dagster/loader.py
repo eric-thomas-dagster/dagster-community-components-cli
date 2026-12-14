@@ -114,14 +114,17 @@ def _add_linked_service(f: Factory, name: str, props: dict) -> None:
     n = [0]
     tp = redact(props.get("typeProperties") if isinstance(props.get("typeProperties"), dict) else {}, n)
     via = (props.get("connectVia") or {}).get("referenceName", "") if isinstance(props.get("connectVia"), dict) else ""
-    f.linked_services[name] = LinkedService(name=name, type=props.get("type", ""), props=tp, connect_via=via, redacted=n[0])
+    f.linked_services[name] = LinkedService(name=name, type=props.get("type", ""), props=tp, connect_via=via, redacted=n[0],
+                                            parameters=props.get("parameters") if isinstance(props.get("parameters"), dict) else {})
 
 
 def _add_dataset(f: Factory, name: str, props: dict) -> None:
     ls = (props.get("linkedServiceName") or {}).get("referenceName", "") if isinstance(props.get("linkedServiceName"), dict) else ""
     n = [0]
     tp = redact(props.get("typeProperties") if isinstance(props.get("typeProperties"), dict) else {}, n)
-    f.datasets[name] = Dataset(name=name, type=props.get("type", ""), linked_service=ls, props=tp, parameters=props.get("parameters") or {})
+    lsref = props.get("linkedServiceName") if isinstance(props.get("linkedServiceName"), dict) else {}
+    f.datasets[name] = Dataset(name=name, type=props.get("type", ""), linked_service=ls, props=tp, parameters=props.get("parameters") or {},
+                               ls_parameters=lsref.get("parameters") if isinstance(lsref.get("parameters"), dict) else {})
 
 
 def _add_globals(f: Factory, props: dict) -> None:

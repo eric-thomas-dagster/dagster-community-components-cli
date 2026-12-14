@@ -482,6 +482,22 @@ class PipeGen:
     def _tr(self, v, ds: str = "") -> str:
         return translate(v, ds)
 
+    def _ls_value(self, ls, ds, dsvar: str, v):
+        """Python source for a linked service property: a literal, or an expression over the linked service's own parameters (@linkedService().x), whose values
+        the dataset passes (expressions over the dataset's parameters) or the linked service declares as defaults. None when it is neither."""
+        if isinstance(v, str) and v and not is_dynamic(v) and not v.startswith("["):
+            return repr(v)
+        text = v.get("value") if isinstance(v, dict) and v.get("type") == "Expression" else v
+        if not isinstance(text, str) or not text.startswith("@") or not re.search(r"linkedService\(\)", text, re.I):
+            return None
+        vals = {k: (d or {}).get("defaultValue") for k, d in (ls.parameters or {}).items() if (d or {}).get("defaultValue") is not None}
+        vals.update(ds.ls_parameters or {})
+        try:
+            lsvar = "{" + ", ".join(f"{k!r}: {self._tr(val, dsvar)}" for k, val in vals.items()) + "}"
+            return self._tr(re.sub(r"linkedService\(\)", "dataset()", text, flags=re.I), lsvar)
+        except Untranslatable:
+            return None
+
     def _conn(self, ls_name: str, a: Activity) -> str:
         if not ls_name:
             raise _Stub("the activity names no linked service")
@@ -1212,7 +1228,7 @@ class PipeGen:
         for m in ms:
             src, snk = (m or {}).get("source") or {}, (m or {}).get("sink") or {}
             if "path" in src or "path" in snk:
-                raise _Stub("a path mapping needs a hierarchical source (REST), not this pair")
+                raise _Stub("a path mapping needs a hierarchical source (REST or JSON), not this pair")
             if "ordinal" in snk or not snk.get("name"):
                 raise _Stub("a mapping to a sink column by ordinal is not translated")
             key = src.get("name") or (f"Prop_{int(src['ordinal']) - 1}" if "ordinal" in src else None)
@@ -1220,6 +1236,18 @@ class PipeGen:
                 raise _Stub("a mapping names no source column")
             out[key] = snk["name"]
         return repr(out)
+
+    def _json_source(self, tp: dict, src: dict, dsi) -> tuple[str, str]:
+        """(read options, column mapping) for a file source. A JSON source with path mappings reads its rows by those paths (one row per document, or per
+        element of the collection reference), named by their sink columns, so the mapping after the read is the default one."""
+        tr = tp.get("translator")
+        if dsi.type == "Json" and isinstance(tr, dict) and any("path" in ((m or {}).get("source") or {}) for m in tr.get("mappings") or []):
+            pairs, coll = self._path_mapping(tp, src)
+            o = self._opts(dsi)
+            if tr.get("typeConversion") or any(((m or {}).get("sink") or {}).get("type") for m in tr["mappings"]):
+                self.notes.append("the sink column types in the mapping are not applied: values are written as the JSON has them (a database applies its own column types)")
+            return o[:-1] + (", " if o != "{}" else "") + f"'paths': {pairs!r}, 'collection': {coll!r}}}", "None"
+        return self._opts(dsi), self._mapping(tp)
 
     def _path_mapping(self, tp: dict, src: dict):
         """([(source path, sink name)], collection reference) for a hierarchical source (REST) with path mappings, else (None, collection)."""
@@ -1231,7 +1259,7 @@ class PipeGen:
         for m in tr["mappings"]:
             s_, k_ = (m or {}).get("source") or {}, (m or {}).get("sink") or {}
             if "path" not in s_:
-                raise _Stub("a REST copy mixes named and path mappings")
+                raise _Stub("a hierarchical copy mixes named and path mappings")
             sink = k_.get("name") or (re.findall(r"\['([^']+)'\]", k_["path"])[-1] if re.findall(r"\['([^']+)'\]", str(k_.get("path", ""))) else k_.get("path"))
             if not sink:
                 raise _Stub("a path mapping names no sink column")
@@ -1283,8 +1311,9 @@ class PipeGen:
             self.uses_excel = self.uses_excel or fam_src == "Excel"
             self.notes.append(f"{a.name}: converted through pandas: delimited text and Excel are read as text (no schema is applied), each input file becomes one output file named like it "
                               f"with the new extension (merged into the sink's file name when it has one and there are several inputs)")
-            return lines + [f"return adf_copy_convert(ctx, {a.name!r}, {surl}, {senv!r}, {fam_src!r}, {self._opts(dsi)}, {durl}, {denv!r}, {fam_snk!r}, "
-                            f"{self._opts(dso, snk)}, {dfile or chr(39)*2}, {bool(ss.get('recursive', True))}, {wild}, {wf}, mapping={self._mapping(tp)}{conv_kw})"]
+            src_opts, mapping = self._json_source(tp, src, dsi)
+            return lines + [f"return adf_copy_convert(ctx, {a.name!r}, {surl}, {senv!r}, {fam_src!r}, {src_opts}, {durl}, {denv!r}, {fam_snk!r}, "
+                            f"{self._opts(dso, snk)}, {dfile or chr(39)*2}, {bool(ss.get('recursive', True))}, {wild}, {wf}, mapping={mapping}{conv_kw})"]
 
         # REST to a JSON file
         if stype == "RestSource" and ktype in ("JsonSink", "BinarySink", "DelimitedTextSink"):
@@ -1357,7 +1386,7 @@ class PipeGen:
             if dsi.type != fmt:
                 raise _Stub(f"dataset type {dsi.type} does not match the {fmt} source")
             sink_kw = self._sql_sink_checks(snk)
-            mapping = self._mapping(tp)
+            src_opts, mapping = self._json_source(tp, src, dsi)
             ss = self._store_settings(src, "source")
             src_kw, _ = self._store_kwargs(ss, partitions=True)
             surl, senv, sfile = self._location(dsi, "ds_in", root_only=bool(ss.get("wildcardFolderPath") or ss.get("prefix")), side=src, act=a)
@@ -1369,7 +1398,7 @@ class PipeGen:
             pre = self._tr(snk["preCopyScript"]) if snk.get("preCopyScript") else "''"
             self.uses_pandas, self.uses_parquet, self.uses_excel = True, self.uses_parquet or fmt == "Parquet", self.uses_excel or fmt == "Excel"
             self.notes.append(f"{a.name}: rows are inserted with the destination table's own column types (the table must exist unless tableOption is autoCreate)")
-            return lines + [f"return adf_copy_frames_to_sql(ctx, {a.name!r}, {surl}, {senv!r}, {fmt!r}, {self._opts(dsi)}, {env!r}, {tbl}, recursive={bool(ss.get('recursive', True))}, "
+            return lines + [f"return adf_copy_frames_to_sql(ctx, {a.name!r}, {surl}, {senv!r}, {fmt!r}, {src_opts}, {env!r}, {tbl}, recursive={bool(ss.get('recursive', True))}, "
                             f"wildcard={wild}, wildcard_folder={self._tr(ss['wildcardFolderPath']) if ss.get('wildcardFolderPath') else chr(39) * 2}, pre_script={pre}, mapping={mapping}{sink_kw}{src_kw})"]
 
         # delimited text files to a SQL table
@@ -1573,8 +1602,9 @@ class PipeGen:
         def lit(v):
             return isinstance(v, str) and v != "" and not is_dynamic(v) and not v.startswith("[")
 
-        if not lit(lp.get("url")):
-            raise _Stub("the HTTP linked service's url is not a literal")
+        url_base = self._ls_value(ls, ds, dsvar, lp.get("url"))
+        if url_base is None:
+            raise _Stub("the HTTP linked service's url is not a literal or an expression over its own parameters")
         at = str(lp.get("authenticationType", "Anonymous"))
         auth: dict = {}
         if at in ("Basic", "Digest"):
@@ -1609,7 +1639,7 @@ class PipeGen:
             self.notes.append(f"{a.name}: the HTTP linked service disables server certificate validation (enableServerCertificateValidation false), so the download does too")
         self.uses_http = True
         rel = loc.get("relativeUrl")
-        url = f"fx.concat({lp['url']!r}, {self._tr(rel, dsvar) if rel else repr('')})"
+        url = f"fx.concat({url_base}, {self._tr(rel, dsvar) if rel else repr('')})"
         tmo = st.get("httpRequestTimeout") or st.get("requestTimeout")
         kw = f", method={self._tr(st['requestMethod']) if st.get('requestMethod') else repr('GET')}"
         if st.get("additionalHeaders"):
@@ -1721,9 +1751,14 @@ class PipeGen:
                 raise _Stub("a modified-time filter on childItems is not translated")
             fields = tp.get("fieldList") or []
             names = [f if isinstance(f, str) else str(f) for f in fields]
-            bad = [f for f in names if f.lower() not in ("exists", "itemname", "itemtype", "size", "lastmodified", "childitems")]
+            bad = [f for f in names if f.lower() not in ("exists", "itemname", "itemtype", "size", "lastmodified", "childitems", "columncount", "structure")]
             if bad:
-                raise _Stub(f"metadata field(s) not translated: {', '.join(bad)} (exists, itemName, itemType, size, lastModified and childItems are)")
+                raise _Stub(f"metadata field(s) not translated: {', '.join(bad)} (exists, itemName, itemType, size, lastModified, childItems, columnCount and structure are)")
+            if {f.lower() for f in names} & {"columncount", "structure"}:
+                if ds.type not in ("DelimitedText", "Parquet", "Excel"):
+                    raise _Stub(f"columnCount and structure are translated over delimited text, Parquet and Excel files, not {ds.type}")
+                target = f"fx.concat({url}, '/', {fname})" if fname else url
+                return lines + [f"return adf_get_metadata(ctx, {a.name!r}, {target}, {env!r}, {names!r}, fmt={ds.type!r}, opts={self._opts(ds)})"]
             target = f"fx.concat({url}, '/', {fname})" if fname else url
             return lines + [f"return adf_get_metadata(ctx, {a.name!r}, {target}, {env!r}, {names!r})"]
         if a.type == "Delete":

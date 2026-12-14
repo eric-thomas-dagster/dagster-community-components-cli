@@ -1894,8 +1894,14 @@ def _iso_mtime(info: dict):
 SUPPORTED_METADATA = {"exists", "itemname", "itemtype", "size", "lastmodified", "childitems"}
 
 
-def adf_get_metadata(ctx: Ctx, name: str, url, env: str, fields: list) -> Out:
-    """The metadata fields ADF's GetMetadata offers for a file or folder: exists, itemName, itemType, size, lastModified, childItems."""
+_INTERIM_TYPES = {"int64": "Int64", "int32": "Int32", "int16": "Int16", "int8": "SByte", "uint8": "Byte", "float64": "Double", "float32": "Single", "bool": "Boolean",
+              "object": "String", "string": "String"}
+
+
+def adf_get_metadata(ctx: Ctx, name: str, url, env: str, fields: list, fmt: str | None = None, opts: dict | None = None) -> Out:
+    """The metadata fields ADF's GetMetadata offers for a file or folder: exists, itemName, itemType, size, lastModified, childItems, and for a delimited text,
+    Parquet or Excel file columnCount and structure ([{name, type}]: every column of delimited text and Excel is a String, as ADF reads them untyped; Parquet
+    columns take ADF's interim type names)."""
     ctx.log(f"[{ctx.pipeline}] {name}: metadata {sorted(fields)} of {url}" + (" (dry run, not read)" if dry_run() else ""))
     if dry_run():
         return Out()
@@ -1927,6 +1933,18 @@ def adf_get_metadata(ctx: Ctx, name: str, url, env: str, fields: list) -> Out:
             raise AdfExprError(f"{name}: childItems needs a folder")
         out["childItems"] = [{"name": posixpath.basename(e["name"].rstrip("/")), "type": "Folder" if e.get("type") == "directory" else "File"}
                              for e in sorted(fs.ls(path, detail=True), key=lambda e: e["name"])]
+    if want & {"columncount", "structure"}:
+        if is_dir:
+            raise AdfExprError(f"{name}: columnCount and structure need a file")
+        with fs.open(path, "rb") as fh:
+            df = _read_frame(fh, fmt or "DelimitedText", opts or {})
+        def _type(dt) -> str:
+            s = str(dt)
+            return "DateTime" if s.startswith("datetime64") else "Decimal" if s.startswith("decimal") else _INTERIM_TYPES.get(s.lower(), "String")
+        if "columncount" in want:
+            out["columnCount"] = len(df.columns)
+        if "structure" in want:
+            out["structure"] = [{"name": str(c), "type": _type(df[c].dtype)} for c in df.columns]
     return out
 
 
@@ -2092,7 +2110,14 @@ def _read_frame(fh, fmt: str, o: dict):
         return pd.read_parquet(fh)
     if fmt == "Json":
         text = fh.read().decode(o.get("encoding", "utf-8")).strip()
-        rows = _json.loads(text) if text.startswith("[") else [_json.loads(x) for x in text.splitlines() if x.strip()]
+        try:                                    # one document (an array, or a single object even across lines), else JSON Lines
+            doc = _json.loads(text)
+            rows = doc if isinstance(doc, list) else [doc]
+        except ValueError:
+            rows = [_json.loads(x) for x in text.splitlines() if x.strip()]
+        if o.get("paths"):                      # the Copy's path mappings: each object (array element or line) is a document
+            got = [r for doc in rows for r in hierarchical_rows(doc, o["paths"], o.get("collection") or "")]
+            return pd.DataFrame(got, columns=[s for _, s in o["paths"]])
         return pd.json_normalize(rows)
     if fmt == "Excel":
         header = bool(o.get("header", False))
