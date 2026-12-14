@@ -207,6 +207,11 @@ class ProjectLineage:
     readers: dict[tuple, set] = field(default_factory=dict)
     edges: dict[str, set] = field(default_factory=dict)          # reader pipeline -> writer pipelines it depends on (cycles broken)
     dropped: dict[str, set] = field(default_factory=dict)        # reader pipeline -> writer pipelines whose edge was dropped to break a cycle
+    calls: dict[str, set] = field(default_factory=dict)          # child pipeline -> parents whose Pipeline Execute runs it (the child runs after them)
+
+    def add_call(self, parent: str, child: str) -> None:
+        if parent != child:
+            self.calls.setdefault(child, set()).add(parent)
 
     def add(self, pipe_slug: str, snaps: list[Snap], params: dict | None = None) -> None:
         for s in snaps:
@@ -221,6 +226,8 @@ class ProjectLineage:
         for key, rs in self.readers.items():
             for r in rs:
                 want.setdefault(r, set()).update(w for w in self.writers.get(key, ()) if w != r)
+        for child, parents in self.calls.items():
+            want.setdefault(child, set()).update(parents)
         self.edges = {r: set() for r in want}
         state: dict[str, int] = {}
 

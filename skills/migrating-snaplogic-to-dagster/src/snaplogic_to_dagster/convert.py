@@ -39,9 +39,7 @@ IGNORED = {"execution_mode", "executable_during_suggest", "executeDuringPreview"
            "schema", "ignoreEmptyStream", "errorPolicy", "escapeChar", "charset", "validateHeaders", "preserveSurroundingSpaces", "maxRetryProp",
            "retryIntervalProp", "sessionParamsProp", "enableIdentityInsert", "writeEmptyFile", "allowNonStandardJson", "newlineCharacter"}
 
-KNOWN_STUB = {"flow-pipeexec", "flow-pipeloop", "transform-multijoin", "transform-jsonsplitter", "transform-excelparser", "transform-excelformatter",
-              "transform-structuraltransform", "transform-groupbyn", "transform-conditional", "transform-documenttobinary", "transform-recordreplay",
-              "flow-head", "flow-gate", "elt-eltload", "elt-eltscd2"}
+KNOWN_STUB = {"flow-pipeexec", "flow-pipeloop", "transform-recordreplay", "elt-eltload", "elt-eltscd2"}
 
 
 def slug(s: str, limit: int = 40) -> str:
@@ -385,6 +383,252 @@ def _validator(c: Ctx):
     if "error0" in c.outs:
         c.todo("Data Validator error view document is {error, reason, original}; SnapLogic's error document fields were not compared")
     c.produce({v: "INVALID" if v.startswith("error") else "VALID" for v in c.outs})
+
+
+# ---- keys of the snaps below confirmed from public exports (docs/DESIGN.md lists them) -------------------------------------------------------
+def _plain_path(c: Ctx, raw: Any, what: str) -> list[str] | None:
+    path = _path_of(raw) if isinstance(raw, str) else None
+    if path is None:
+        c.stub = True
+        c.todo(f"{what} path {raw!r} is not a plain path: not converted")
+        c.w(f"sl.caveat({(what + ' path ' + str(raw) + ' is not converted')!r})")
+    return path
+
+
+@handler("transform-jsonsplitter")
+def _splitter(c: Ctx):
+    c.consumed.update({"path", "includePaths", "includeParents", "excludeList", "showNullValues", "nullSafeAccess"})
+    path = _plain_path(c, c.val("path"), "JSON Splitter")
+    if path is None:
+        c.produce({v: "[]" for v in c.outs})
+        return
+    inc = []
+    for r in c.val("includePaths", []) or []:
+        p = _path_of(str((r.get("includePath") or {}).get("value") or ""))
+        if p is None:
+            c.stub = True
+            c.todo(f"JSON Splitter include path {r!r} is not a plain path: not converted")
+            c.w("sl.caveat('JSON Splitter include path is not converted')")
+            continue
+        inc.append((p[-1], p))
+    for k in ("includeParents", "showNullValues"):
+        if c.val(k, False):
+            c.stub = True
+            c.todo(f"JSON Splitter {k} is not converted")
+            c.w(f"sl.caveat('JSON Splitter {k} is not converted')")
+    c.w(f"OUT = sl.split(sl.docs({c.inp()}), {path!r}, {inc!r}, {bool(c.val('nullSafeAccess', False))})")
+    c.todo("JSON Splitter: each list element (an object) becomes a document, include paths are copied in under their last path segment; a missing list is "
+           "skipped only with null-safe access. Not compared with SnapLogic's output")
+    _all_views(c, "OUT")
+
+
+@handler("flow-head")
+def _head(c: Ctx):
+    n, off = _int(c.val("numberOfDocs", 1)), _int(c.val("offset", 0) or 0)
+    if n is None or off is None:
+        c.stub = True
+        c.todo("Head: number of documents or offset is an expression: not converted")
+        c.w("sl.caveat('Head with an expression count is not converted')")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    c.w(f"OUT = sl.head(sl.docs({c.inp()}), {n}, {off})")
+    _all_views(c, "OUT")
+
+
+@handler("transform-groupbyn")
+def _groupbyn(c: Ctx):
+    c.consumed.update({"groupSize", "minGroupSize", "targetField", "flushTimeoutSecs", "memorySensitivity"})
+    size, mn = _int(c.val("groupSize", 0) or 0), _int(c.val("minGroupSize", 1) or 1)
+    if size is None or mn is None:
+        c.stub = True
+        c.todo("Group By N: group size is an expression: not converted")
+        c.w("sl.caveat('Group By N with an expression size is not converted')")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    c.w(f"OUT = sl.group_by_n(sl.docs({c.inp()}), {size}, {mn}, {str(c.val('targetField', 'group') or 'group')!r})")
+    c.todo("Group By N: groups of groupSize documents under targetField (0 = one group of every document); a last group smaller than minGroupSize is not output "
+           "(documented); flushTimeoutSecs has no meaning in a batch run")
+    _all_views(c, "OUT")
+
+
+@handler("flow-gate")
+def _gate(c: Ctx):
+    mode = c.val("outputDocContent", "All input documents") or "All input documents"
+    c.consumed.update({"outputDocContent", "ignoreEmptyStream"})
+    if mode != "All input documents":
+        c.stub = True
+        c.todo(f"Gate output {mode!r} is not converted (its document shape is not confirmed)")
+        c.w(f"sl.caveat({('Gate output ' + str(mode) + ' is not converted')!r})")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    c.w(f"OUT = sl.gate({{v: sl.docs(sl.cat(p)) for v, p in INS.items()}}, {bool(c.val('ignoreEmptyStream', False))})")
+    c.todo("Gate: one document keyed by input view name, each holding that view's documents, after every input is complete (the op runs once all upstream "
+           "ops finish); the document's shape was not compared with SnapLogic's")
+    _all_views(c, "OUT")
+
+
+@handler("transform-documenttobinary")
+def _doc2bin(c: Ctx):
+    codec = str(c.val("codec", "DOCUMENT") or "DOCUMENT").upper()
+    c.consumed.update({"codec", "binaryHeaderProps"})
+    if codec not in ("DOCUMENT", "NONE", "BASE64"):
+        c.stub = True
+        c.todo(f"Document to Binary codec {codec!r} is not converted")
+        c.w(f"sl.caveat({('Document to Binary codec ' + codec + ' is not converted')!r})")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    hdrs = []
+    for r in c.val("binaryHeaderProps", []) or []:
+        e, t = r.get("expression") or {}, str((r.get("targetPath") or {}).get("value") or "")
+        if t:
+            hdrs.append(f"({t.lstrip('$')!r}, {c.py(Setting(e.get('value'), bool(e.get('expression'))), 'None')})")
+    c.w("ns = False")
+    c.w("OUT = []")
+    c.w(f"for doc in sl.docs({c.inp()}):")
+    c.w(f"    OUT.extend(sl.doc_to_binary([doc], {codec!r}, [{', '.join(hdrs)}]))")
+    c.todo("Document to Binary: DOCUMENT writes the document as JSON (SnapLogic's own encoding was not compared); header properties are kept on the binary "
+           "stream (only an HTTP response uses them)") if codec == "DOCUMENT" or hdrs else None
+    _all_views(c, "OUT")
+
+
+def _right_views(c: Ctx, names: list[str]) -> list[str] | None:
+    """Multi Join names a right input by its view label (input1, target, input2 ...); map each to the op's input view id."""
+    labels = {lab: vid for vid, lab in c.snap.view_labels}
+    out = []
+    for n in names:
+        vid = n if n in c.ins else labels.get(n)
+        if vid not in c.ins:
+            return None
+        out.append(vid)
+    return out
+
+
+@handler("transform-multijoin")
+def _multijoin(c: Ctx):
+    jt = str(c.val("joinType", "Inner") or "Inner")
+    c.consumed.update({"joinType", "joinPaths", "noMatchData", "nullGreater", "nullSafeAccess", "sortedStreams", "availableMemoryThreshold", "minimumFreeDiskSpace",
+                       "minimumMemory", "outOfResourceTimeout"})
+    left = "input0" if "input0" in c.ins else (sorted(c.ins)[0] if c.ins else None)
+    others = [v for v in c.ins if v != left]
+    if c.val("noMatchData", False):
+        c.stub = True
+        c.todo("Multi Join 'no match data' is not converted")
+        c.w("sl.caveat('Multi Join no-match data is not converted')")
+    rights = []
+    if jt.lower() == "merge":
+        rights = [(v, []) for v in others]
+    else:
+        by_view: dict[str, list] = {}
+        rows = c.val("joinPaths", []) or []
+        for r in rows:
+            lp, rp = _path_of(str((r.get("leftPath") or {}).get("value") or "")), _path_of(str((r.get("rightPath") or {}).get("value") or ""))
+            view = str((r.get("rightInputView") or {}).get("value") or "")
+            if lp is None or rp is None:
+                c.stub = True
+                c.todo(f"Multi Join join path {r!r} is not a pair of plain paths: not converted")
+                c.w("sl.caveat('Multi Join join path is not converted')")
+                continue
+            by_view.setdefault(view, []).append((lp, rp))
+        names = list(by_view)
+        vids = _right_views(c, names)
+        if vids is None and len(names) == len(others):
+            vids = others                       # labels not in the export's views: in table order, as the views are
+            c.todo(f"Multi Join right inputs {names} matched to input views {others} in order (their labels are not in the export)")
+        if vids is None or not names:
+            c.stub = True
+            c.todo("Multi Join: the right input views of the join paths could not be matched to the snap's inputs")
+            c.w("sl.caveat('Multi Join join paths do not name the snap inputs')")
+            c.produce({v: "[]" for v in c.outs})
+            return
+        rights = [(vid, by_view[n]) for n, vid in zip(names, vids)]
+    c.w(f"OUT = sl.multi_join(sl.docs(sl.cat(INS[{left!r}])), [{', '.join(f'(sl.docs(sl.cat(INS[{v!r}])), {p!r})' for v, p in rights)}], {jt!r})")
+    c.todo("Multi Join: an unsorted hash join (key values compared as JSON); a merged document is the left fields then the right fields, the right value winning "
+           "on a clash, in left-input order; Merge joins by position. Not compared with SnapLogic's output")
+    _all_views(c, "OUT")
+
+
+@handler("transform-structuraltransform")
+def _structural(c: Ctx):
+    c.consumed.update({"mappingTable", "passThrough", "nullSafeAccess"})
+    pt = str(c.val("passThrough", "None - new map") or "")
+    rows = []
+    for r in c.val("mappingTable", []) or []:
+        op = str((r.get("operation") or {}).get("value") or "").lower()
+        src, dst = _path_of(str((r.get("sourcePath") or {}).get("value") or "")), _path_of(str((r.get("targetPath") or {}).get("value") or ""))
+        if op not in ("move", "copy") or src is None or dst is None:
+            c.stub = True
+            c.todo(f"Structural Transform row {op!r} {r!r} is not converted (only move and copy between plain paths)")
+            c.w("sl.caveat('Structural Transform operation is not converted')")
+            continue
+        rows.append((op, src, dst))
+    keep = not pt.lower().startswith("none")
+    c.w(f"OUT = sl.structural(sl.docs({c.inp()}), {rows!r}, {keep})")
+    c.todo("Structural Transform: move/copy of plain paths; '" + pt + "' read as " + ("pass-through (the input document kept, a move removes its source)" if keep
+           else "a new document holding only what the rows put there") + "; not compared with SnapLogic's output")
+    _all_views(c, "OUT")
+
+
+@handler("transform-conditional")
+def _conditional(c: Ctx):
+    c.consumed.update({"conditionalTable", "defaultValueTable", "evaluateAll", "nullSafeAccess"})
+    every = bool(c.val("evaluateAll", False))
+    c.w(f"ns = {bool(c.val('nullSafeAccess', False))}")
+    c.w(f"X = sl.docs({c.inp()})")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w("    out, hit = copy.deepcopy(doc), set()")
+    for r in c.val("conditionalTable", []) or []:
+        cond, ret = r.get("conditionalExpression") or {}, r.get("returnValue") or {}
+        path = _plain_path(c, (r.get("targetPath") or {}).get("value"), "Conditional target")
+        if path is None:
+            continue
+        cp = c.py(Setting(cond.get("value"), bool(cond.get("expression", True))), "False")
+        rp = c.py(Setting(ret.get("value"), bool(ret.get("expression"))), "None")
+        guard = "" if every else f"{'.'.join(path)!r} not in hit and "
+        c.w(f"    if {guard}sl.b({cp}):")
+        c.w(f"        sl.set_path(out, {path!r}, {rp}); hit.add({'.'.join(path)!r})")
+    dv = c.val("defaultValueTable", None)
+    for d in (dv if isinstance(dv, list) else [dv] if isinstance(dv, dict) else []):
+        e = d.get("defaultValue") or {}
+        path = _path_of(str((d.get("defaultValuePath") or {}).get("value") or ""))
+        if path and e.get("value") not in (None, ""):
+            c.w(f"    if {'.'.join(path)!r} not in hit:")
+            c.w(f"        sl.set_path(out, {path!r}, {c.py(Setting(e.get('value'), bool(e.get('expression'))), 'None')})")
+    c.w("    OUT.append(out)")
+    c.todo("Conditional: the input document is kept and each row's return value is written to its target when its condition is true (" +
+           ("every true row" if every else "the first true row per target") + "); a target no row set gets the default. Not compared with SnapLogic's output")
+    _all_views(c, "OUT")
+
+
+@handler("transform-excelparser")
+def _excelparse(c: Ctx):
+    c.consumed.update({"sheetIndexOrNameProp", "sheetNameProp", "containsHeaderProp", "headerRowProp", "startRowProp", "endRowProp", "cellFormatting",
+                       "EvaluateFormulasProp", "columnNamesProp", "customLocale", "lastBlankHeaders", "nullEmptyColumns", "roundDateToSeconds"})
+    if c.val("columnNamesProp", []):
+        c.stub = True
+        c.todo("Excel Parser column names (columnNamesProp) are not converted")
+        c.w("sl.caveat('Excel Parser column names are not converted')")
+    sheet = c.val("sheetNameProp") or c.val("sheetIndexOrNameProp", "0")
+    c.pip.add("openpyxl")
+    c.w(f"OUT = sl.excel_parse(sl.blobs({c.inp()}), {sheet!r}, {bool(c.val('containsHeaderProp', True))}, {_int(c.val('headerRowProp', 1)) or 1}, "
+        f"{c.val('startRowProp')!r}, {c.val('endRowProp')!r})")
+    c.todo("Excel Parser through openpyxl: cell values keep their types (dates as ISO strings) whatever cellFormatting says ('Formatted' display strings are not "
+           "reproduced); formulas give their cached value; empty rows are skipped")
+    _all_views(c, "OUT")
+
+
+@handler("transform-excelformatter")
+def _excelfmt(c: Ctx):
+    c.consumed.update({"sheetNameProp", "writeHeaderProp", "convertNumericString", "ignoreEmptyStream", "includeAllColumns", "translateDateTimeTypes", "convertFormulas"})
+    if c.val("convertFormulas", False):
+        c.stub = True
+        c.todo("Excel Formatter convertFormulas is not converted")
+        c.w("sl.caveat('Excel Formatter convertFormulas is not converted')")
+    c.pip.add("openpyxl")
+    c.w(f"OUT = sl.excel_format(sl.docs({c.inp()}), {c.val('sheetNameProp')!r}, {bool(c.val('writeHeaderProp', True))}, {bool(c.val('convertNumericString', False))})")
+    c.todo("Excel Formatter through openpyxl: one sheet, columns are the first document's keys (includeAllColumns is not applied), objects and lists written as "
+           "JSON; date handling (translateDateTimeTypes) not compared")
+    _all_views(c, "OUT")
 
 
 @handler("transform-jsongenerator")
@@ -944,6 +1188,13 @@ def _rs_execute(c: Ctx):
     _all_views(c, "OUT")
 
 
+def inline_child(snap: Snap, in_views: set, out_linked: bool) -> bool:
+    """A Pipeline Execute that just starts its child: no input documents, no parameters, no output: the child can run after the parent as its own asset."""
+    params = [r for r in ((snap.settings.get("params").value if snap.settings.get("params") else None) or []) if isinstance(r, dict)
+              and ((r.get("paramName") or {}).get("value"))]
+    return not in_views and not params and not out_linked
+
+
 # ---- Pipeline Execute -> SnapLogicProjectComponent task (child not in the export) ------------------------------------------------------
 @handler("flow-pipeexec")
 def _pipeexec(c: Ctx):
@@ -956,9 +1207,16 @@ def _pipeexec(c: Ctx):
         c.produce({v: "[]" for v in c.outs})
         return
     child = st.value.strip().rstrip("/").rsplit("/", 1)[-1]
+    if (child in c.export_names or slug(child, 48) in c.export_names) and inline_child(c.snap, set(c.ins), bool(c.linked)):
+        c.w(f"context.log.info({('child pipeline ' + child + ' (in this export) runs after this pipeline: its asset depends on this one')!r})")
+        c.todo(f"Pipeline Execute: child {child!r} is converted in this project; it runs once after this pipeline (its asset depends on this pipeline's asset, "
+               "eager automation), not inside this run, and with its own parameter defaults")
+        c.produce({v: "[]" for v in c.outs})
+        return
     if child in c.export_names or slug(child, 48) in c.export_names:
         c.stub = True
-        c.todo(f"Pipeline Execute: child {child!r} is in this export; calling its graph from this one is not converted yet")
+        c.todo(f"Pipeline Execute: child {child!r} is in this export, but it is called once per input document, with parameters, or its output comes back: "
+               "running its graph inside this one is not converted")
         c.w(f"sl.caveat({('Pipeline Execute of ' + child + ' (in this export) is not converted')!r})")
         c.produce({v: "[]" for v in c.outs})
         return
@@ -1337,6 +1595,8 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
     has_out = set()
     for l in links:
         has_out.add(l.src_id)
+    read_from = {w for v in io.values() for src in v[0] if src.key not in own for w in lin.upstream(slug_, src.key)}
+    called_by = sorted(u for u in lin.edges.get(slug_, ()) if u not in read_from)      # parents whose Pipeline Execute runs this pipeline
     for s in snaps:
         n = idx[s.instance_id]
         outs = []
@@ -1381,6 +1641,11 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
                     asset_ins[d] = f"a{len(asset_ins)}"
                 if asset_ins[d] not in src_params:
                     src_params.append(asset_ins[d])
+        if n == 0:
+            for u in called_by:
+                if (u,) not in asset_ins:
+                    asset_ins[(u,)] = f"a{len(asset_ins)}"
+                src_params.append(asset_ins[(u,)])
         sink = None
         if snk is not None and not cyclic:
             k = lin.sink_key(slug_, s, snk)
@@ -1628,12 +1893,22 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
     lin = ProjectLineage()
     for s, (p, pipe) in zip(slugs, loaded):
         lin.add(s, pipe.snaps, {p.key: p.default for p in pipe.parameters})
-    lin.finalize()
     by_name = {}
     for s, (p, pipe) in zip(slugs, loaded):
         for x in (pipe.name, Path(p).stem, slug(Path(p).stem, 48)):
             if x:
                 by_name.setdefault(x, s)
+    for s, (p, pipe) in zip(slugs, loaded):
+        for sn in pipe.snaps:
+            st = sn.settings.get("pipeline")
+            if short(sn.class_id) != "flow-pipeexec" or st is None or st.expression or not isinstance(st.value, str) or not st.value.strip():
+                continue
+            child = st.value.strip().rstrip("/").rsplit("/", 1)[-1]
+            target = by_name.get(child) or by_name.get(slug(child, 48))
+            ins = {l.dst_view for l in pipe.links if l.dst_id == sn.instance_id}
+            if target and inline_child(sn, ins, any(l.src_id == sn.instance_id for l in pipe.links)):
+                lin.add_call(s, target)
+    lin.finalize()
     on_error, err_warn = {}, {}
     for s, (p, pipe) in zip(slugs, loaded):
         ep = pipe.error_pipeline

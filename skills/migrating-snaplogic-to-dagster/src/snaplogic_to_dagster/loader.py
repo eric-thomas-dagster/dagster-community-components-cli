@@ -59,6 +59,8 @@ def _snap(iid: str, raw: dict, warnings: list[str]) -> Snap:
         input_views=tuple((pm.get("input") or {}).keys()),
         output_views=tuple((pm.get("output") or {}).keys()),
         error_behavior=_val((pm.get("error") or {}).get("error_behavior")),
+        view_labels=tuple((vid, _val((v or {}).get("label"))) for kind in ("input", "output") for vid, v in (pm.get(kind) or {}).items()
+                          if isinstance(v, dict) and _val(v.get("label")) not in (None, vid)),
     )
 
 

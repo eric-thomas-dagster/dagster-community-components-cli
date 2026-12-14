@@ -34,6 +34,7 @@ class Snap:
     input_views: tuple[str, ...]
     output_views: tuple[str, ...]
     error_behavior: str | None   # "fail", "ignore", "route to error view" and so on, as exported
+    view_labels: tuple = ()      # (view id, label) pairs where a view's label differs from its id (Multi Join names its right inputs by label)
 
 
 @dataclass(frozen=True)
