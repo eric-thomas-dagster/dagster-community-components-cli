@@ -1116,7 +1116,8 @@ def test_web_activity_basic_service_principal_and_client_certificate_convert(tmp
     stubs = result.meta["pipelines"]["Calls"]["stubs"]
     assert stubs == [] and "'type': 'ClientCertificate', 'pfx_env': 'ADF_WEB_CALLS_C_PFX', 'password_env': 'ADF_WEB_CALLS_C_PFX_PASSWORD'" in result.code   # http_resource mTLS (0.10.227)
     env = result.meta["cutover"]["extra_env"]
-    assert {"ADF_WEB_CALLS_B_USERNAME", "ADF_WEB_CALLS_B_PASSWORD", "ADF_WEB_CALLS_S_CLIENT_ID", "ADF_WEB_CALLS_S_CLIENT_SECRET", "ADF_WEB_CALLS_C_PFX"} <= set(env)
+    assert {"ADF_WEB_CALLS_B_USERNAME", "ADF_WEB_CALLS_B_PASSWORD", "ADF_WEB_CALLS_S_CLIENT_SECRET", "ADF_WEB_CALLS_C_PFX"} <= set(env)
+    assert "'client_id': 'cid'" in result.code and "ADF_WEB_CALLS_S_CLIENT_ID" not in env     # the export names the application id
     assert result.meta["pipelines"]["Calls"]["uses_http"]
 
 

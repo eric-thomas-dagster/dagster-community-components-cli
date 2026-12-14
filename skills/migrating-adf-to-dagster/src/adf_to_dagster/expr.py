@@ -165,12 +165,15 @@ class _P:
                 raise Untranslatable(f"pipeline().{prop} is not supported")
         elif low == "activity":
             n = lit_arg()
-            if not acc or acc[0][0] != ".":
-                raise Untranslatable(f"activity({n}) without .output, .error or .status")
-            prop = acc.pop(0)[1].lower()
-            if prop not in ("output", "error", "status", "statuscode"):
-                raise Untranslatable(f"activity({n}).{prop} is not supported")
-            code = f"ctx.{ {'output': 'out', 'error': 'err', 'status': 'status', 'statuscode': 'status_code'}[prop]}({n})"
+            if not acc:
+                code = f"ctx.activity_obj({n})"          # the whole activity, as logging pipelines pass it: @{activity('x')}
+            elif acc[0][0] != ".":
+                raise Untranslatable(f"activity({n}) indexed without .output, .error or .status")
+            else:
+                prop = acc.pop(0)[1].lower()
+                if prop not in ("output", "error", "status", "statuscode"):
+                    raise Untranslatable(f"activity({n}).{prop} is not supported")
+                code = f"ctx.{ {'output': 'out', 'error': 'err', 'status': 'status', 'statuscode': 'status_code'}[prop]}({n})"
         elif low == "variables":
             code = f"ctx.var({lit_arg()})"
         elif low == "item":

@@ -67,7 +67,7 @@ def test_trigger_properties():
 
 
 @pytest.mark.parametrize("src", [
-    "@xpath('<a/>', '/a')", "@pipeline().Unknown", "@dataset().x", "@activity('A')", "@linkedService().x", "@bare", "@concat('a'",
+    "@xpath('<a/>', '/a')", "@pipeline().Unknown", "@dataset().x", "@activity('A')['output']", "@linkedService().x", "@bare", "@concat('a'",
 ])
 def test_unsupported_is_refused_not_guessed(src):
     with pytest.raises(Untranslatable):
