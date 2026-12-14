@@ -1023,6 +1023,53 @@ def _sql_file(f: Factory, a: Activity) -> Comp:
 
 
 _DYNAMICS_SINKS = {"DynamicsSink", "DynamicsCrmSink", "CommonDataServiceForAppsSink"}
+_BYPASS_VALUES = {"CustomSync", "CustomAsync", "CustomSync,CustomAsync", "CustomAsync,CustomSync"}
+
+
+def dynamics_resource_kw(lp: dict, snk: dict, base: str) -> tuple[dict, bool, list[str]]:
+    """The registry dynamics_crm_resource's settings for a Dynamics linked service (its typeProperties `lp`) and a Copy's Dynamics sink `snk`: (fields,
+    whether a tenant id is needed, notes). Online only. Authentication: a service principal with a client secret (client_secret: <base>_CLIENT_ID,
+    <base>_CLIENT_SECRET) or a certificate (certificate: the .pfx or PEM file's path from <base>_CERT_PATH, its password from <base>_CERT_PASSWORD), or a
+    managed identity (managed_identity; a user-assigned one, which ADF names by a credential, takes its client id from <base>_MI_CLIENT_ID). The sink's
+    bypassBusinessLogicExecution and bypassPowerAutomateFlows become the resource's bypass_business_logic and bypass_power_automate_flows (the
+    MSCRM.BypassBusinessLogicExecution and MSCRM.SuppressCallbackRegistrationExpanderJob headers). Raises ValueError naming what is not covered."""
+    if str(lp.get("deploymentType", "Online")).lower() != "online":
+        raise ValueError(f"deployment type {lp.get('deploymentType')!r}: only Dynamics online is reached by the registry resource")
+    at, ct = str(lp.get("authenticationType", "")), str(lp.get("servicePrincipalCredentialType", "ServicePrincipalKey"))
+    notes: list[str] = []
+    if at == "AADServicePrincipal" and ct == "ServicePrincipalKey":
+        kw, tenant = {"client_id_env_var": base + "_CLIENT_ID", "client_secret_env_var": base + "_CLIENT_SECRET"}, True
+        notes.append(f"service principal with a secret: set {base}_TENANT_ID, {base}_CLIENT_ID, {base}_CLIENT_SECRET")
+    elif at == "AADServicePrincipal" and ct == "ServicePrincipalCert":
+        kw = {"auth_type": "certificate", "client_id_env_var": base + "_CLIENT_ID", "certificate_path_env_var": base + "_CERT_PATH",
+              "certificate_password_env_var": base + "_CERT_PASSWORD"}
+        tenant = True
+        notes.append(f"service principal with a certificate (azure-identity CertificateCredential): set {base}_TENANT_ID, {base}_CLIENT_ID, {base}_CERT_PATH "
+                     f"(the path of the .pfx or PEM file ADF embeds) and {base}_CERT_PASSWORD")
+    elif at == "ManagedIdentity":
+        kw, tenant = {"auth_type": "managed_identity"}, False
+        if lp.get("credential"):
+            kw["client_id_env_var"] = base + "_MI_CLIENT_ID"
+            notes.append(f"user-assigned managed identity: set {base}_MI_CLIENT_ID to its client id (the export names the identity's credential, not its client id)")
+        else:
+            notes.append("system-assigned managed identity (azure-identity ManagedIdentityCredential)")
+    else:
+        raise ValueError(f"authentication {at!r} ({ct}): Office 365 user authentication is not carried over (a service principal with a secret or certificate, "
+                         "and a managed identity, are)")
+    bl = snk.get("bypassBusinessLogicExecution")
+    if bl:
+        v = str(bl).replace(" ", "")
+        if is_dynamic(bl) or v not in _BYPASS_VALUES:
+            raise ValueError(f"bypassBusinessLogicExecution {bl!r} is not CustomSync, CustomAsync or both")
+        kw["bypass_business_logic"] = v
+        notes.append(f"custom business logic is bypassed ({v}; the caller needs the prvBypassCustomBusinessLogic privilege)")
+    pa = snk.get("bypassPowerAutomateFlows")
+    if pa is True or str(pa).lower() == "true":
+        kw["bypass_power_automate_flows"] = True
+        notes.append("Power Automate flows are not triggered by these writes (bypassPowerAutomateFlows)")
+    elif pa not in (None, False) and str(pa).lower() != "false":
+        raise ValueError(f"bypassPowerAutomateFlows {pa!r} is not a literal true or false")
+    return kw, tenant, notes
 
 
 def _dynamics(f: Factory, a: Activity) -> Comp:
@@ -1030,8 +1077,8 @@ def _dynamics(f: Factory, a: Activity) -> Comp:
     DynamicsCrmResourceComponent per linked service (registry 0.10.230: the component converts datetimes, decimals, GUIDs and bytes as the Web API takes
     them, as adf_copy_to_dynamics does). ADF names the table's logical name and the key's name, so both are looked up in the Dataverse metadata at run
     time (`entity_logical_name`, `alternate_key_name`). Every row is sent (`page_batches`), a null key or a failed row fails the copy, and null values clear
-    the field unless ignoreNullValues. Query parameters, isolation levels, bypass settings, lookup (@EntityReference) mappings and authentication other
-    than a service principal with a secret stay inline or stubs, as on the inline path."""
+    the field unless ignoreNullValues. Authentication and bypass settings: see dynamics_resource_kw. Query parameters and isolation levels stay inline; lookup
+    (@EntityReference) mappings and Office 365 authentication stay stubs, as on the inline path."""
     tp = a.props if isinstance(a.props, dict) else {}
     src, snk = tp.get("source") or {}, tp.get("sink") or {}
     if not a.inputs or not a.outputs:
@@ -1046,8 +1093,6 @@ def _dynamics(f: Factory, a: Activity) -> Comp:
         raise NotEligible(f"source settings {', '.join(extra or ['partitionOption'])} (stored procedure, isolation level, parameters, partitions) are not covered")
     if str(snk.get("writeBehavior", "")).lower() != "upsert" or not isinstance(snk.get("alternateKeyName"), str) or not snk.get("alternateKeyName"):
         raise NotEligible("only an upsert by a named alternate key is covered")
-    if any(snk.get(k) for k in ("bypassBusinessLogicExecution", "bypassPowerAutomateFlows")):
-        raise NotEligible("bypass settings stay on the inline path (a stub that names them)")
     if dso.type not in ("DynamicsEntity", "DynamicsCrmEntity", "CommonDataServiceForAppsEntity") or not isinstance(dso.props.get("entityName"), str):
         raise NotEligible("the sink dataset is not a Dynamics entity with a literal entityName")
     sls, dls = f.linked_services.get(dsi.linked_service), f.linked_services.get(dso.linked_service)
@@ -1056,9 +1101,11 @@ def _dynamics(f: Factory, a: Activity) -> Comp:
     if dls is None or dls.type not in ("Dynamics", "DynamicsCrm", "CommonDataServiceForApps"):
         raise NotEligible(f"linked service {dso.linked_service!r} is not a Dynamics linked service in the export")
     lp = dls.props
-    if str(lp.get("deploymentType", "Online")).lower() != "online" or str(lp.get("authenticationType", "")) != "AADServicePrincipal" \
-            or str(lp.get("servicePrincipalCredentialType", "ServicePrincipalKey")) != "ServicePrincipalKey":
-        raise NotEligible("only Dynamics online with a service principal and a client secret is covered")
+    base = "ADF_DYNAMICS_" + re.sub(r"\W", "_", dls.name).upper()
+    try:
+        res_kw, need_tenant, auth_notes = dynamics_resource_kw(lp, snk, base)
+    except ValueError as e:
+        raise NotEligible(str(e))
     mapping = _column_mapping(tp.get("translator"))
     if any("@" in v for v in mapping.values()):
         raise NotEligible("a mapping to a lookup's @EntityReference column is not covered")
@@ -1070,10 +1117,12 @@ def _dynamics(f: Factory, a: Activity) -> Comp:
         q = f"SELECT * FROM {sch + '.' if sch else ''}{tab}"
     if not isinstance(q, str):
         raise NotEligible("the query is not literal text")
-    base = "ADF_DYNAMICS_" + re.sub(r"\W", "_", dls.name).upper()
     uri = lp.get("serviceUri")
     org = uri if isinstance(uri, str) and uri.startswith("https://") else "{{ env." + base + "_URL or 'SET_" + base + "_URL' }}"
     rk = "adf_dynamics_" + _slug(dls.name)
+    if res_kw.get("bypass_business_logic") or res_kw.get("bypass_power_automate_flows"):
+        # the bypass headers go on every request of a resource, and they are a sink setting: copies that differ get resources of their own
+        rk += "_bypass_" + _slug((res_kw.get("bypass_business_logic") or "").replace(",", "_") + ("_flows" if res_kw.get("bypass_power_automate_flows") else "")).strip("_")
     ignore = snk.get("ignoreNullValues") is True or str(snk.get("ignoreNullValues")).lower() == "true"
     # the component's dry run writes nothing but still reads the source (0.10.230), so a dry run reads an empty inline source instead: nothing connects
     attrs: dict = {"source": {"kind": "{{ 'inline' if env.ADF_DRY_RUN == '1' else 'sql' }}", "database_url_env_var": "ADF_CONN_" + re.sub(r"\W", "_", sls.name).upper(), "query": q},
@@ -1081,13 +1130,12 @@ def _dynamics(f: Factory, a: Activity) -> Comp:
                    "send_nulls": not ignore, "fail_on_row_error": True, "page_batches": True}
     if mapping:
         attrs["fields_map"] = mapping
-    resource = {"resource_key": rk, "org_url": org, "tenant_id": "{{ env." + base + "_TENANT_ID or 'SET_" + base + "_TENANT_ID' }}",
-                "client_id_env_var": base + "_CLIENT_ID", "client_secret_env_var": base + "_CLIENT_SECRET"}
+    resource = {"resource_key": rk, "org_url": org, **({"tenant_id": "{{ env." + base + "_TENANT_ID or 'SET_" + base + "_TENANT_ID' }}"} if need_tenant else {}), **res_kw}
     notes = [f"runs as dynamics_crm_record_upsert through resource {rk} (dynamics_crm_resource): rows are upserted one by one, every row is sent (page_batches); "
              "the table's entity set and the alternate key's columns are read from the Dataverse metadata at run time (the key name is matched exactly); "
              + ("null values are left unchanged (ignoreNullValues)" if ignore else "null values clear the field (ignoreNullValues false, the default)")
              + "; a null key or a failed row fails the copy",
-             f"credentials: set {base}_TENANT_ID, {base}_CLIENT_ID, {base}_CLIENT_SECRET" + ("" if org.startswith("https://") else f", {base}_URL") + " and the source's ADF_CONN_* URL"]
+             *auth_notes, "set " + ("" if org.startswith("https://") else f"{base}_URL and ") + "the source's ADF_CONN_* URL"]
     if src.get("queryTimeout"):
         notes.append("queryTimeout is not enforced")
     return Comp("dynamics", a.name, [], {"attrs": attrs, "resource": resource}, notes, [sls.name, dls.name])
