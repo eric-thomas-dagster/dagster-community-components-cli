@@ -67,13 +67,32 @@ Prints each pipeline's coverage and writes the project, `coverage.json`, `CUTOVE
 ### Phase 4 onward
 Resolve every row of `DEFERRED.md` (owner and decision), run side by side with the SnapLogic task, then cut over one pipeline at a time per `CUTOVER.md` and only with explicit approval. Tier 1 (`SnapLogicProjectComponent`) can observe or invoke the existing task meanwhile; it needs the task's `invoke_url`, or its project space and project to derive it (0.10.227); neither is in the export for a pipeline's own task.
 
+## Two routes: convert (default) and rewrite
+
+| | `convert` (default) | `rewrite` (opt-in, per pipeline) |
+|---|---|---|
+| What it does | transforms each snap into an op, deterministically | `analyze` writes a facts-only spec per pipeline, `prompt` writes instructions, a Claude worker writes the pipeline's Dagster code from scratch (with `dagster-expert` and `dagster-community-components`), `accept` runs gates that accept or reject it |
+| Use it for | every pipeline, as the first pass and the fallback | pipelines whose snaps the converter **stubs or leaves unsupported**: Script (JavaScript / Python ScriptHook), Task Execute, Pipeline Execute with a run-time child (an expression or a parameter), ELT Load and ELT SCD2, the Syndigo and OpenAI snaps; pilots where idiomatic output matters |
+| Cost | none per pipeline (no model) | model effort per pipeline (a spec plus prompt is about 11 to 26 KB of text for the 5 fixture pipelines; output and iterations were not measured) and two Dagster loads per `accept` run |
+| Fallback | | the converter's project stays the read-only reference and the fallback; a rewrite that fails a gate leaves the pipeline on `route: converter` |
+
+```
+snaplogic-to-dagster convert exports/ --out out --pkg my_project                           # the default route, and the reference draft (writes out/coverage.json)
+snaplogic-to-dagster analyze exports/ --out-dir rewrite --manifest out/coverage.json        # <pipeline>.spec.md/.json + ESTATE.md, deterministic
+snaplogic-to-dagster prompt rewrite --project my_rewrite --package my_rewrite --converter-dir out   # <pipeline>.prompt.md + ESTATE.prompt.md
+# ... a worker loads dagster-expert and dagster-community-components, follows rewrite/<pipeline>.prompt.md, writes src/my_rewrite/defs/<pipeline>/ ...
+snaplogic-to-dagster accept rewrite/<pipeline>.spec.json --project my_rewrite --python <python with dagster> --manifest out/coverage.json   # exit 0 only when every gate passes
+```
+
+Units are pipelines, named by the converter's slug so both routes use the same folder names. The spec holds only facts: every snap (class, label, settings verbatim with expressions marked), the link graph and open views, parameters and defaults, accounts by label and class (never values; a literal whose name looks like a credential is replaced with `<redacted>`), child pipelines (Pipeline Execute / Pipeline Loop targets, including run-time ones) and the error pipeline, and what the converter does with each snap today (status, TODO texts). `ESTATE.md` relates pipelines: who calls whom, shared accounts. The gates are `dg check defs` (`not run` when `dg` is not installed), the project loads, the header names existing assets and keeps every link's order, every snap is accounted for in a header docstring, no `SNAPLOGIC-CAVEAT` stub left, no secret values, no invented APIs. On success the pipeline's entry in `coverage.json` gets `route: rewrite` and `rewrite_gates`; on failure `route: converter` and `rewrite_attempt` with the failures. Details and limits: `reference/rewrite-route.md`.
+
 ## Progress reporting
 
 Every step reports progress two ways, so whatever runs the skill (a Dagster job, CI, a person) sees it in either place:
 - **stderr**: one line per update, `MIGRATION_STATUS {"skill": "snaplogic", "state": "running", "phase": "convert", "units_done": 5, "units_total": 10, "percent": 50.0, "message": "convert: 5/10 complete", ...}`. This line always appears, even when no file is set.
 - **a file**: set `MIGRATION_STATUS_FILE=/path/status.json`. The same JSON is rewritten atomically on each update.
 
-`convert` reports each pipeline on its own (units are pipelines; one with a stub or unsupported snap counts as stubbed). A long step is re-sent every 30 s (`MIGRATION_STATUS_INTERVAL`). The last line says `state` `done`, or `failed` with the error. Fields: `skill`, `state` (running/done/failed), `phase` (inventory/convert/validate/run/report), `phase_index`/`phase_total`, `units_total`, `units_done`, `units_deferred`, `units_stubbed`, `percent`, `current`, `message`, `started_at`, `updated_at`. `MIGRATION_STATUS=off` turns off the stderr lines; the file is still written.
+`convert` reports each pipeline on its own (units are pipelines; one with a stub or unsupported snap counts as stubbed); `analyze` and `accept` report too. A long step is re-sent every 30 s (`MIGRATION_STATUS_INTERVAL`). The last line says `state` `done`, or `failed` with the error. Fields: `skill`, `state` (running/done/failed), `phase` (inventory/convert/validate/run/report), `phase_index`/`phase_total`, `units_total`, `units_done`, `units_deferred`, `units_stubbed`, `percent`, `current`, `message`, `started_at`, `updated_at`. `MIGRATION_STATUS=off` turns off the stderr lines; the file is still written.
 
 **Report your own steps too.** Between the commands, when you are working through units by hand (writing judgment code, reviewing stubs, running a unit's tests), call:
 
@@ -85,8 +104,9 @@ At the end, call it with `--state done`, or with `--state failed --message "<why
 
 | Path | What |
 |---|---|
-| `src/snaplogic_to_dagster/` | `loader.py` (.slp to typed model), `inventory.py`, `expr.py` (translator), `runtime.py` (becomes `snaplogic_rt.py` in generated projects), `convert.py`, `cutover.py`, `cli.py` (`show`, `inventory`, `convert`) |
+| `src/snaplogic_to_dagster/` | `loader.py` (.slp to typed model), `inventory.py`, `expr.py` (translator), `runtime.py` (becomes `snaplogic_rt.py` in generated projects), `convert.py`, `cutover.py`, `cli.py` (`show`, `inventory`, `convert`, `analyze`, `prompt`, `accept`), `rewrite/` (spec, prompt, gates of the rewrite route) |
 | `tools/verdict_snapshot.py`, `reference/verdict-snapshot.json` | corpus regression snapshot with coverage numbers (keyed by file hash) |
+| `reference/rewrite-route.md` | the rewrite route: files, gates, manifest record, what was and was not measured |
 | `reference/mapping.md` | snap class to target, tier, verdict, run-versus-read marking |
 | `reference/snap-frequency.md` | generated from the corpus |
 | `reference/component-wishlist-open.md` | open asks for the components registry (gaps only) |
