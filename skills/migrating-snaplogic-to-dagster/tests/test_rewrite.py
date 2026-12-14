@@ -4,6 +4,8 @@ The gate tests that load a project need a Python with dagster (SNAPLOGIC_TEST_PY
 tested without dagster.
 """
 import json
+import shutil
+import os
 import textwrap
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from click.testing import CliRunner
 
 from snaplogic_to_dagster.cli import main
 from snaplogic_to_dagster.rewrite.accept import Ctx, g_complete, g_secrets, g_stubs, record
+from snaplogic_to_dagster.rewrite.introspect import dg_command
 from test_convert import REG_PY, _ex, _lit, _slp, _snap, needs_dagster
 
 
@@ -158,6 +161,16 @@ def _project(tmp_path: Path, header: str = HEADER, stub: str = "return None") ->
     unit.mkdir(parents=True)
     (root / "src" / "rwpkg" / "__init__.py").write_text("", encoding="utf-8")
     (root / "src" / "rwpkg" / "defs" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "src" / "rwpkg" / "definitions.py").write_text(textwrap.dedent('''\
+        from pathlib import Path
+
+        import dagster as dg
+
+
+        @dg.definitions
+        def defs():
+            return dg.load_from_defs_folder(path_within_project=Path(__file__).parent)
+        '''), encoding="utf-8")
     (unit / "__init__.py").write_text(header + BODY.replace("STUB", stub), encoding="utf-8")
     (root / "pyproject.toml").write_text(textwrap.dedent('''\
         [project]
@@ -218,6 +231,9 @@ def test_accept_accepts_a_minimal_correct_rewrite(tmp_path):
     p = m["pipelines"]["parent"]
     assert p["route"] == "rewrite" and p["rewrite_gates"]["passed"] and p["rewrite_gates"]["gates"]["project_loads"] == "pass"
     assert m["pipelines"]["child"]["route"] == "converter"
+    # `dg check defs` runs whenever dg is installed beside the interpreter (CI installs dagster-dg-cli, so there it must run)
+    if dg_command(str(REG_PY)) or os.environ.get("CI"):
+        assert p["rewrite_gates"]["gates"]["dg_check_defs"] == "pass", r.output
     g = json.loads((tmp_path / "rewrite" / "parent.gates.json").read_text(encoding="utf-8"))
     assert g["passed"] and {x["gate"] for x in g["results"]} >= {"project_loads", "matches_spec", "completeness", "no_stub_left", "no_secret_values", "no_invented_apis"}
 
@@ -242,3 +258,91 @@ def test_accept_rejects_a_missing_snap_and_a_lost_order(tmp_path):
     r = CliRunner().invoke(main, ["accept", str(tmp_path / "rewrite" / "parent.spec.json"), "--project", str(_project(tmp_path / "order", header=hdr2)),
                                   "--python", str(REG_PY)])
     assert r.exit_code == 1 and "FAIL  matches_spec" in r.output and "order lost" in r.output
+
+
+@needs_dagster
+def test_dg_gate_rejects_a_project_dg_cannot_load(tmp_path):
+    """A project without src/<pkg>/definitions.py loads with load_from_defs_folder (project_loads passes) but not with `dg check defs`."""
+    if not dg_command(str(REG_PY)):
+        import pytest
+        pytest.skip("dg is not installed beside SNAPLOGIC_TEST_PY (pip install dagster-dg-cli)")
+    _analyze(tmp_path)
+    root = _project(tmp_path)
+    (root / "src" / "rwpkg" / "definitions.py").unlink()
+    r = _accept(tmp_path, root)
+    assert r.exit_code == 1 and "FAIL  dg_check_defs" in r.output and "rwpkg.definitions" in r.output
+    assert "PASS  project_loads" in r.output
+
+
+# ---------------------------------------------------------------- equivalence
+
+EQ_REWRITE = '''"""Rewrite of SnapLogic pipeline `synthetic` (runnable).
+
+- a: folded into `runnable_out` (the generator's two literal documents)
+- b: folded into `runnable_out` (Mapper; reimplemented)
+- c: folded into `runnable_out` (Filter qty > 1; reimplemented)
+- d: folded into `runnable_out` (JSON Formatter)
+- e: replaced by `runnable_out`; writes out_<suffix>.json under SNAPLOGIC_FILE_ROOT
+"""
+import json
+import shutil
+import os
+from pathlib import Path
+
+import dagster as dg
+
+
+@dg.asset
+def runnable_out() -> None:
+    docs = [{"name": "x", "qty": 1}, {"name": "y", "qty": 5}]
+    out = [{"full_name": d["name"], "qty": d["qty"], "label": LABEL + d["name"]} for d in docs if d["qty"] > 1]
+    BODY
+    Path(os.environ.get("SNAPLOGIC_FILE_ROOT", "."), "out_r1.json").write_text(json.dumps(out), encoding="utf-8")
+'''
+
+
+def _eq_setup(tmp_path, label='"item-"', body="pass"):
+    from test_convert import runnable_pipeline
+    src = tmp_path / "exports"
+    src.mkdir(parents=True)
+    (src / "runnable.slp").write_text(json.dumps(runnable_pipeline()), encoding="utf-8")
+    assert CliRunner().invoke(main, ["convert", str(src), "--out", str(tmp_path / "conv")]).exit_code == 0
+    assert CliRunner().invoke(main, ["analyze", str(src), "--out-dir", str(tmp_path / "rewrite")]).exit_code == 0
+    root = _project(tmp_path, header="", stub="return None")
+    unit = root / "src" / "rwpkg" / "defs" / "runnable"
+    shutil.rmtree(root / "src" / "rwpkg" / "defs" / "parent")
+    unit.mkdir()
+    (unit / "__init__.py").write_text(EQ_REWRITE.replace("LABEL", label).replace("BODY", body), encoding="utf-8")
+    return root
+
+
+def _equiv(tmp_path, root, *extra):
+    return CliRunner().invoke(main, ["equivalence", str(tmp_path / "rewrite" / "runnable.spec.json"), "--converter-project", str(tmp_path / "conv"),
+                                     "--rewrite-project", str(root), "--python", str(REG_PY), *extra])
+
+
+@needs_dagster
+def test_equivalence_equivalent_and_differs(tmp_path):
+    r = _equiv(tmp_path / "a", _eq_setup(tmp_path / "a"))
+    assert r.exit_code == 0, r.output
+    rep = json.loads((tmp_path / "a" / "rewrite" / "runnable.equivalence.json").read_text(encoding="utf-8"))
+    assert rep["verdict"] == "equivalent", rep
+    assert rep["converter"]["files"] == rep["rewrite"]["files"] == ["out_r1.json"]
+    r = _equiv(tmp_path / "b", _eq_setup(tmp_path / "b", label='"item_"'))
+    rep = json.loads((tmp_path / "b" / "rewrite" / "runnable.equivalence.json").read_text(encoding="utf-8"))
+    assert rep["verdict"] == "differs" and "out_r1.json: content differs" in rep["detail"] and "item_y" in rep["detail"]
+
+
+@needs_dagster
+def test_equivalence_one_side_failed(tmp_path):
+    _equiv(tmp_path, _eq_setup(tmp_path, body="raise RuntimeError('boom')"))
+    rep = json.loads((tmp_path / "rewrite" / "runnable.equivalence.json").read_text(encoding="utf-8"))
+    assert rep["verdict"] == "one side failed" and "rewrite run failed" in rep["detail"] and "boom" in rep["detail"]
+
+
+def test_equivalence_not_comparable_with_an_account(tmp_path):
+    """The parent pipeline uses an account and an external child: nothing is run (no dagster needed)."""
+    from snaplogic_to_dagster.rewrite.equivalence import comparable
+    _, spec = _analyze(tmp_path)
+    why = comparable(spec)
+    assert "account(s) 'files'" in why and "child pipeline(s) not in the export: ['$target']" in why

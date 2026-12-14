@@ -40,7 +40,7 @@ jobs:
         if: matrix.skill == 'snaplogic'
         run: |
           uv venv ../../.snaplogic-run --python 3.12
-          uv pip install --python ../../.snaplogic-run dagster dagster-community-components
+          uv pip install --python ../../.snaplogic-run dagster dagster-community-components dagster-dg-cli   # dg: the rewrite route's `dg check defs` gate
           py=$(cd ../../.snaplogic-run && pwd)/$([ "$RUNNER_OS" = Windows ] && echo Scripts/python.exe || echo bin/python)
           echo "SNAPLOGIC_TEST_PY=$py" >> "$GITHUB_ENV"
       - name: Test

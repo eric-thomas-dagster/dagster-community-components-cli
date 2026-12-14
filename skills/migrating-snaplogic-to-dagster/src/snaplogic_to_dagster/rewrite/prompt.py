@@ -22,6 +22,8 @@ IDIOMS = """- **One asset per data product.** A data product is what a snap chai
   An open output view hands documents back to a parent pipeline's Pipeline Execute; an open input view takes them from it.
 - **Accounts become resources, by name only.** Read every connection setting from the environment (`dg.EnvVar` / `os.environ`) or a resource's YAML `{{ env.X }}`. Never copy a secret,
   a password, a token or a URL with credentials into code, YAML, tests or the header. The spec names accounts by label and class; nothing more is known.
+- **Local files resolve under `SNAPLOGIC_FILE_ROOT`.** A File Reader or Writer path without a scheme (or `sldb:///`, `plexfs:/`) is SnapLogic's project file store: read and write it as
+  `Path(os.environ.get("SNAPLOGIC_FILE_ROOT", ".")) / <path>`, as the converter does, so `snaplogic-to-dagster equivalence` can run both routes on the same input folder.
 - **Pipeline parameters become run config or partitions** with the defaults in the spec (a date-like parameter is usually a daily partition key).
 - **Expressions are SnapLogic expression language** (evaluated per document at run time). Translate each one you keep; if you cannot be sure of its meaning, keep the original text in a
   comment and say so in the header.

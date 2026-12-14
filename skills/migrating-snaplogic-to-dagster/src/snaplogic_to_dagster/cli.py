@@ -1,4 +1,4 @@
-"""snaplogic-to-dagster command line: show, inventory, convert, and the rewrite route (analyze, prompt, accept)."""
+"""snaplogic-to-dagster command line: show, inventory, convert, and the rewrite route (analyze, prompt, accept, equivalence)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -163,3 +163,23 @@ def accept(spec, project, pkg, python, manifest, unit_dir):
     click.echo(f"{s['unit_id']}: {'ACCEPTED' if ok else 'NOT ACCEPTED'}")
     if not ok:
         raise SystemExit(1)
+
+
+@main.command("equivalence")
+@click.argument("spec", type=click.Path(exists=True, dir_okay=False))
+@click.option("--converter-project", required=True, type=click.Path(exists=True, file_okay=False), help="The converter's output project.")
+@click.option("--rewrite-project", required=True, type=click.Path(exists=True, file_okay=False), help="The rewritten project.")
+@click.option("--python", "python", default=None, help="Interpreter with dagster and the registry; default: this one.")
+@click.option("--inputs", type=click.Path(exists=True, file_okay=False), default=None, help="Input files, copied as SNAPLOGIC_FILE_ROOT for each side.")
+@click.option("--force", is_flag=True, help="Run even when the pipeline uses an account or an external child (both sides then need the same live systems).")
+def equivalence(spec, converter_project, rewrite_project, python, inputs, force):
+    """Run both routes' assets for one pipeline on the same inputs and compare the files they write."""
+    import json
+    import sys
+    from .rewrite.equivalence import compare
+    sp = Path(spec)
+    s = json.loads(sp.read_text(encoding="utf-8-sig"))
+    rep = compare(s, Path(converter_project), Path(rewrite_project), python or sys.executable, Path(inputs) if inputs else None, force=force)
+    (sp.parent / f"{s['unit_id']}.equivalence.json").write_text(json.dumps(rep, indent=1) + "\n", encoding="utf-8")
+    click.echo(f"{s['unit_id']}: {rep['verdict']}: {rep['detail']}")
+    click.echo("Both routes ran in Dagster only; nothing here ran SnapLogic, so equivalence to SnapLogic is not claimed.")

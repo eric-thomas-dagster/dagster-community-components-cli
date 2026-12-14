@@ -1,6 +1,6 @@
 """Converter tests. Everything asserted is "converted and tested against documented behavior only": no SnapLogic engine exists locally.
 
-The load and run tests need a Python with dagster and dagster-community-components (SNAPLOGIC_TEST_PY; default: ~/airflow-eval-scratch/venvs/reg206, Scripts/python.exe on Windows, bin/python elsewhere) and are skipped without one.
+The load and run tests need a Python with dagster and dagster-community-components (plus dagster-snowflake for the corpus load test, and dagster-dg-cli for the rewrite gate `dg check defs`) (SNAPLOGIC_TEST_PY; default: ~/airflow-eval-scratch/venvs/reg206, Scripts/python.exe on Windows, bin/python elsewhere) and are skipped without one.
 The corpus test needs ~/snaplogic-corpus (local only, not redistributable) and is skipped without it.
 """
 import json
@@ -25,6 +25,15 @@ def _has(mod: str) -> bool:
 
 
 needs_dagster = pytest.mark.skipif(not _has("dagster_community_components"), reason="no Python with dagster-community-components (set SNAPLOGIC_TEST_PY)")
+
+
+# generated-project dependencies a registry component imports when its definitions are built (not at the first call), by import name
+BUILD_TIME_IMPORTS = {"dagster-snowflake": "dagster_snowflake"}
+
+
+def _missing_build_deps(pyproject: Path) -> list[str]:
+    text = pyproject.read_text(encoding="utf-8")
+    return [pkg for pkg, mod in BUILD_TIME_IMPORTS.items() if f'"{pkg}"' in text and not _has(mod)]
 
 
 def _slp(snaps: dict, links: list[tuple], params: list[tuple] = ()) -> dict:
@@ -159,6 +168,11 @@ def test_corpus_converts_and_loads(tmp_path):
     files = sorted(CORPUS.glob("*.slp"))
     out2 = tmp_path / "loadable"
     p2 = convert_files(files, out2)
+    # registry components that import their library at build time (SnowflakeResourceComponent: dagster_snowflake, wishlist) fail to load without it: say which
+    # of the generated project's dependencies the test interpreter lacks, instead of a component-tree dump
+    missing = _missing_build_deps(out2 / "pyproject.toml")
+    assert not missing, (f"SNAPLOGIC_TEST_PY ({REG_PY}) lacks {missing}, which the generated project lists and its components import when they load: "
+                         f"uv pip install --python {REG_PY} {' '.join(missing)}")
     env = {**os.environ, "PYTHONPATH": str(out2 / "src"), "DAGSTER_HOME": str(tmp_path / "h")}
     (tmp_path / "h").mkdir()
     script = ("from snaplogic_project.definitions import defs\n"

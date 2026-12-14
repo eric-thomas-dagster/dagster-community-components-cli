@@ -37,8 +37,10 @@ def gate(name: str, ok: bool, detail: str, ran: bool = True) -> dict[str, Any]:
 
 
 def _tail(text: str, n: int = 600) -> str:
-    lines = [ln for ln in (text or "").splitlines() if ln.strip() and "Warning" not in ln and "warnings.warn" not in ln]
-    return "\n".join(lines)[-n:]
+    """The error lines of a tool's output (dg prints warnings and a component tree first), else its last lines."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip() and "Warning" not in ln and "warnings.warn" not in ln and not ln.lstrip().startswith("class ")]
+    errs = [ln for ln in lines if re.search(r"Error|ERROR|error:|failed|Traceback", ln) and "Stack Trace" not in ln]
+    return ("\n".join(errs) if errs else "\n".join(lines))[-n:]
 
 
 class Ctx:
