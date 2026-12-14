@@ -1,0 +1,878 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:Description="SSIS Package Object"
+  DTS:DTSID="{8054F000-FFEC-5AAE-B74F-776A5E32CC59}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:PackageType="5"
+  DTS:ProtectionLevel="0"
+  DTS:LocaleID="-1"
+  DTS:ObjectName="DailyETLMain">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:Variables>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{C4C4D578-EB42-5AFD-B272-16AD033FF3FC}"
+      DTS:IncludeInDebugDump="6789"
+      DTS:Namespace="User"
+      DTS:ObjectName="LastETLCutoffTime">
+      <DTS:VariableValue
+        DTS:DataType="7">4/11/2016 10:39:10 AM</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{1D15DB48-B9AF-5692-86A3-D1BF89F39678}"
+      DTS:IncludeInDebugDump="6789"
+      DTS:Namespace="User"
+      DTS:ObjectName="LineageKey">
+      <DTS:VariableValue
+        DTS:DataType="3">0</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{CD5DD4E9-3A13-5C5F-9B5A-A173DDC7B665}"
+      DTS:IncludeInDebugDump="6789"
+      DTS:Namespace="User"
+      DTS:ObjectName="TableName">
+      <DTS:VariableValue
+        DTS:DataType="8"></DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{81E2AC33-B1B4-58AB-AD9F-C5F81C39D144}"
+      DTS:IncludeInDebugDump="6789"
+      DTS:Namespace="User"
+      DTS:ObjectName="TargetETLCutoffTime">
+      <DTS:VariableValue
+        DTS:DataType="7">4/11/2016 10:39:10 AM</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Calculate ETL Cutoff Time backup"
+      DTS:CreationName="Microsoft.ExpressionTask"
+      DTS:Description="Expression Task"
+      DTS:DTSID="{AF2EDD28-91D4-527A-ABD5-581D5DFC44A5}"
+      DTS:ExecutableType="Microsoft.ExpressionTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Calculate ETL Cutoff Time backup">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <ExpressionTask
+          Expression='@[User::TargetETLCutoffTime] = DATEADD("Minute", -5, GETUTCDATE()  )' />
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Ensure Date Dimension includes current year"
+      DTS:CreationName="Microsoft.ExecuteSQLTask"
+      DTS:Description="Execute SQL Task"
+      DTS:DTSID="{D30A0E7D-727C-50CC-97B4-EA0231F976B2}"
+      DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Ensure Date Dimension includes current year">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{E337CF64-5CE8-5EEC-B1B5-E065E96DAE9C}"
+          SQLTask:SqlStatementSource="DECLARE @YearNumber int = YEAR(SYSDATETIME());&#10;EXEC Integration.PopulateDateDimensionForYear @YearNumber;" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+        </SQLTask:SqlTaskData>
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Trim Any Milliseconds"
+      DTS:CreationName="Microsoft.ExpressionTask"
+      DTS:Description="Expression Task"
+      DTS:DTSID="{98A97C5A-1F24-5F73-96C3-51CF99DCA080}"
+      DTS:ExecutableType="Microsoft.ExpressionTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Trim Any Milliseconds">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <ExpressionTask
+          Expression='@[User::TargetETLCutoffTime] = DATEADD("Millisecond", -1 * DATEPART("Millisecond", @[User::TargetETLCutoffTime]), @[User::TargetETLCutoffTime])' />
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Load City Dimension"
+      DTS:CreationName="STOCK:SEQUENCE"
+      DTS:Description="Sequence Container"
+      DTS:DTSID="{307A7DA6-04E5-5C43-91E2-748035652F40}"
+      DTS:ExecutableType="STOCK:SEQUENCE"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Load City Dimension">
+      <DTS:Variables />
+      <DTS:Executables>
+        <DTS:Executable
+          DTS:refId="Package\Load City Dimension\Set TableName to City"
+          DTS:CreationName="Microsoft.ExpressionTask"
+          DTS:Description="Expression Task"
+          DTS:DTSID="{88A6CB0F-3AD8-501D-9A44-3CDCF75BB9B5}"
+          DTS:ExecutableType="Microsoft.ExpressionTask"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Set TableName to City">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <ExpressionTask
+          Expression='@[User::TableName] = "City"' />
+          </DTS:ObjectData>
+        </DTS:Executable>
+        <DTS:Executable
+          DTS:refId="Package\Load City Dimension\Get Lineage Key"
+          DTS:CreationName="Microsoft.ExecuteSQLTask"
+          DTS:Description="Execute SQL Task"
+          DTS:DTSID="{EB2ED0AD-A0AB-5083-B448-D7DFF31D0E09}"
+          DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Get Lineage Key">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{E337CF64-5CE8-5EEC-B1B5-E065E96DAE9C}"
+          SQLTask:SqlStatementSource="EXEC Integration.GetLineageKey ?, ?;"
+          SQLTask:ResultType="ResultSetType_SingleRow" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+          <SQLTask:ResultBinding
+            SQLTask:ResultName="LineageKey"
+            SQLTask:DtsVariableName="User::LineageKey" />
+          <SQLTask:ParameterBinding
+            SQLTask:ParameterName="0"
+            SQLTask:DtsVariableName="User::TableName"
+            SQLTask:ParameterDirection="Input"
+            SQLTask:DataType="130"
+            SQLTask:ParameterSize="-1" />
+          <SQLTask:ParameterBinding
+            SQLTask:ParameterName="1"
+            SQLTask:DtsVariableName="User::TargetETLCutoffTime"
+            SQLTask:ParameterDirection="Input"
+            SQLTask:DataType="7"
+            SQLTask:ParameterSize="-1" />
+        </SQLTask:SqlTaskData>
+          </DTS:ObjectData>
+        </DTS:Executable>
+        <DTS:Executable
+          DTS:refId="Package\Load City Dimension\Truncate City_Staging"
+          DTS:CreationName="Microsoft.ExecuteSQLTask"
+          DTS:Description="Execute SQL Task"
+          DTS:DTSID="{641CB854-50B3-510B-916E-B66C84CA5218}"
+          DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Truncate City_Staging">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{E337CF64-5CE8-5EEC-B1B5-E065E96DAE9C}"
+          SQLTask:SqlStatementSource="DELETE FROM Integration.City_Staging;" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+        </SQLTask:SqlTaskData>
+          </DTS:ObjectData>
+        </DTS:Executable>
+        <DTS:Executable
+          DTS:refId="Package\Load City Dimension\Get Last City ETL Cutoff Time"
+          DTS:CreationName="Microsoft.ExecuteSQLTask"
+          DTS:Description="Execute SQL Task"
+          DTS:DTSID="{6D2DCCAE-B98F-5CDC-B92A-20910395460C}"
+          DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Get Last City ETL Cutoff Time">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{E337CF64-5CE8-5EEC-B1B5-E065E96DAE9C}"
+          SQLTask:SqlStatementSource="EXEC Integration.GetLastETLCutoffTime ?;"
+          SQLTask:ResultType="ResultSetType_SingleRow" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+          <SQLTask:ResultBinding
+            SQLTask:ResultName="CutoffTime"
+            SQLTask:DtsVariableName="User::LastETLCutoffTime" />
+          <SQLTask:ParameterBinding
+            SQLTask:ParameterName="0"
+            SQLTask:DtsVariableName="User::TableName"
+            SQLTask:ParameterDirection="Input"
+            SQLTask:DataType="130"
+            SQLTask:ParameterSize="-1" />
+        </SQLTask:SqlTaskData>
+          </DTS:ObjectData>
+        </DTS:Executable>
+        <DTS:Executable
+          DTS:refId="Package\Load City Dimension\Extract Updated City Data to Staging"
+          DTS:CreationName="Microsoft.Pipeline"
+          DTS:Description="Data Flow Task"
+          DTS:DTSID="{45C95005-D13C-53B7-9560-0AA458044D7D}"
+          DTS:ExecutableType="Microsoft.Pipeline"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Extract Updated City Data to Staging">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="Integration_GetCityUpdates"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.Int32"
+                  name="CommandTimeout">0</property>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">EXEC Integration.GetCityUpdates ?, ?
+WITH RESULT SETS (([WWI City ID] int, [City] nvarchar(50), [Valid From] datetime2(7), [Valid To] datetime2(7)));</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">2</property>
+                <property
+                  dataType="System.String"
+                  name="ParameterMapping">"@LastCutoff:Input",{C4C4D578-EB42-5AFD-B272-16AD033FF3FC};"@NewCutoff:Input",{81E2AC33-B1B4-58AB-AD9F-C5F81C39D144};</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Connections[OleDbConnection]"
+                  connectionManagerID="{7DD4346D-9E08-5CA2-851B-3D4DC645B82F}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[WWI_Source_DB]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[WWI City ID]"
+                      dataType="i4"
+                      externalMetadataColumnId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].ExternalColumns[WWI City ID]"
+                      lineageId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[WWI City ID]"
+                      name="WWI City ID" />
+                    <outputColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[City]"
+                      dataType="wstr"
+                      length="50"
+                      externalMetadataColumnId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].ExternalColumns[City]"
+                      lineageId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[City]"
+                      name="City" />
+                    <outputColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[Valid From]"
+                      dataType="dbTimeStamp2"
+                      externalMetadataColumnId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].ExternalColumns[Valid From]"
+                      lineageId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[Valid From]"
+                      name="Valid From" />
+                    <outputColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[Valid To]"
+                      dataType="dbTimeStamp2"
+                      externalMetadataColumnId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].ExternalColumns[Valid To]"
+                      lineageId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[Valid To]"
+                      name="Valid To" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].ExternalColumns[WWI City ID]"
+                      dataType="i4"
+                      name="WWI City ID" />
+                    <externalMetadataColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].ExternalColumns[City]"
+                      dataType="wstr"
+                      length="50"
+                      name="City" />
+                    <externalMetadataColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].ExternalColumns[Valid From]"
+                      dataType="dbTimeStamp2"
+                      name="Valid From" />
+                    <externalMetadataColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].ExternalColumns[Valid To]"
+                      dataType="dbTimeStamp2"
+                      name="Valid To" />
+                  </externalMetadataColumns>
+                </output>
+                <output
+                  refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Error Output]"
+                  isErrorOut="true"
+                  name="OLE DB Source Error Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Error Output].Columns[ErrorCode]"
+                      dataType="i4"
+                      lineageId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Error Output].Columns[ErrorCode]"
+                      name="ErrorCode" />
+                    <outputColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Error Output].Columns[ErrorColumn]"
+                      dataType="i4"
+                      lineageId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Error Output].Columns[ErrorColumn]"
+                      name="ErrorColumn" />
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="Integration_City_Staging"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.Int32"
+                  name="CommandTimeout">0</property>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[Integration].[City_Staging]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+                <property
+                  dataType="System.Boolean"
+                  name="FastLoadKeepIdentity">false</property>
+                <property
+                  dataType="System.Boolean"
+                  name="FastLoadKeepNulls">false</property>
+                <property
+                  dataType="System.String"
+                  name="FastLoadOptions">CHECK_CONSTRAINTS</property>
+                <property
+                  dataType="System.Int32"
+                  name="FastLoadMaxInsertCommitSize">2147483647</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Connections[OleDbConnection]"
+                  connectionManagerID="{E337CF64-5CE8-5EEC-B1B5-E065E96DAE9C}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[WWI_DW_Destination_DB]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].Columns[WWI City ID]"
+                      cachedDataType="i4"
+                      cachedName="WWI City ID"
+                      externalMetadataColumnId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].ExternalColumns[WWI City ID]"
+                      lineageId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[WWI City ID]" />
+                    <inputColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].Columns[City]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="City"
+                      externalMetadataColumnId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].ExternalColumns[City]"
+                      lineageId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[City]" />
+                    <inputColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].Columns[Valid From]"
+                      cachedDataType="dbTimeStamp2"
+                      cachedName="Valid From"
+                      externalMetadataColumnId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].ExternalColumns[Valid From]"
+                      lineageId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[Valid From]" />
+                    <inputColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].Columns[Valid To]"
+                      cachedDataType="dbTimeStamp2"
+                      cachedName="Valid To"
+                      externalMetadataColumnId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].ExternalColumns[Valid To]"
+                      lineageId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output].Columns[Valid To]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].ExternalColumns[WWI City ID]"
+                      dataType="i4"
+                      name="WWI City ID" />
+                    <externalMetadataColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].ExternalColumns[City]"
+                      dataType="wstr"
+                      length="50"
+                      name="City" />
+                    <externalMetadataColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].ExternalColumns[Valid From]"
+                      dataType="dbTimeStamp2"
+                      name="Valid From" />
+                    <externalMetadataColumn
+                      refId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input].ExternalColumns[Valid To]"
+                      dataType="dbTimeStamp2"
+                      name="Valid To" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Load City Dimension\Extract Updated City Data to Staging.Paths[OLE DB Source Output]"
+              endId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_City_Staging.Inputs[OLE DB Destination Input]"
+              name="OLE DB Source Output"
+              startId="Package\Load City Dimension\Extract Updated City Data to Staging\Integration_GetCityUpdates.Outputs[OLE DB Source Output]" />
+          </paths>
+        </pipeline>
+          </DTS:ObjectData>
+        </DTS:Executable>
+        <DTS:Executable
+          DTS:refId="Package\Load City Dimension\Migrate Staged City Data"
+          DTS:CreationName="Microsoft.ExecuteSQLTask"
+          DTS:Description="Execute SQL Task"
+          DTS:DTSID="{9E53EA24-652E-5FAE-95FE-50B0AE19F312}"
+          DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Migrate Staged City Data">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{E337CF64-5CE8-5EEC-B1B5-E065E96DAE9C}"
+          SQLTask:SqlStatementSource="EXEC Integration.MigrateStagedCityData;" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+        </SQLTask:SqlTaskData>
+          </DTS:ObjectData>
+        </DTS:Executable>
+      </DTS:Executables>
+      <DTS:PrecedenceConstraints>
+        <DTS:PrecedenceConstraint
+          DTS:refId="Package\Load City Dimension.PrecedenceConstraints[Constraint]"
+          DTS:CreationName=""
+          DTS:DTSID="{30339C7F-2056-56B4-B804-7110E13CD953}"
+          DTS:From="Package\Load City Dimension\Set TableName to City"
+          DTS:LogicalAnd="True"
+          DTS:ObjectName="Constraint"
+          DTS:To="Package\Load City Dimension\Get Lineage Key" />
+        <DTS:PrecedenceConstraint
+          DTS:refId="Package\Load City Dimension.PrecedenceConstraints[Constraint 1]"
+          DTS:CreationName=""
+          DTS:DTSID="{C8938EE5-F47D-57E8-9E53-9699F77619A0}"
+          DTS:From="Package\Load City Dimension\Get Lineage Key"
+          DTS:LogicalAnd="True"
+          DTS:ObjectName="Constraint 1"
+          DTS:To="Package\Load City Dimension\Truncate City_Staging" />
+        <DTS:PrecedenceConstraint
+          DTS:refId="Package\Load City Dimension.PrecedenceConstraints[Constraint 2]"
+          DTS:CreationName=""
+          DTS:DTSID="{B7DFF3CA-B21E-5DD1-BF9F-BE40567B4957}"
+          DTS:From="Package\Load City Dimension\Truncate City_Staging"
+          DTS:LogicalAnd="True"
+          DTS:ObjectName="Constraint 2"
+          DTS:To="Package\Load City Dimension\Get Last City ETL Cutoff Time" />
+        <DTS:PrecedenceConstraint
+          DTS:refId="Package\Load City Dimension.PrecedenceConstraints[Constraint 3]"
+          DTS:CreationName=""
+          DTS:DTSID="{68088B45-735B-5C5C-87B0-453F08EAFA8E}"
+          DTS:From="Package\Load City Dimension\Get Last City ETL Cutoff Time"
+          DTS:LogicalAnd="True"
+          DTS:ObjectName="Constraint 3"
+          DTS:To="Package\Load City Dimension\Extract Updated City Data to Staging" />
+        <DTS:PrecedenceConstraint
+          DTS:refId="Package\Load City Dimension.PrecedenceConstraints[Constraint 4]"
+          DTS:CreationName=""
+          DTS:DTSID="{FA0F7B85-B7FD-5ECB-A5AF-BAF6DBEAA495}"
+          DTS:From="Package\Load City Dimension\Extract Updated City Data to Staging"
+          DTS:LogicalAnd="True"
+          DTS:ObjectName="Constraint 4"
+          DTS:To="Package\Load City Dimension\Migrate Staged City Data" />
+      </DTS:PrecedenceConstraints>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Load Customer Dimension"
+      DTS:CreationName="STOCK:SEQUENCE"
+      DTS:Description="Sequence Container"
+      DTS:DTSID="{057D482B-756A-5937-BBCC-21FA437DFF68}"
+      DTS:ExecutableType="STOCK:SEQUENCE"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Load Customer Dimension">
+      <DTS:Variables />
+      <DTS:Executables>
+        <DTS:Executable
+          DTS:refId="Package\Load Customer Dimension\Set TableName to Customer"
+          DTS:CreationName="Microsoft.ExpressionTask"
+          DTS:Description="Expression Task"
+          DTS:DTSID="{CF6D5AC3-DE92-5448-9F57-6F779E4046AE}"
+          DTS:ExecutableType="Microsoft.ExpressionTask"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Set TableName to Customer">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <ExpressionTask
+          Expression='@[User::TableName] = "Customer"' />
+          </DTS:ObjectData>
+        </DTS:Executable>
+        <DTS:Executable
+          DTS:refId="Package\Load Customer Dimension\Get Lineage Key"
+          DTS:CreationName="Microsoft.ExecuteSQLTask"
+          DTS:Description="Execute SQL Task"
+          DTS:DTSID="{421E8198-AF99-5C52-AE3A-B7A55A004AD0}"
+          DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Get Lineage Key">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{E337CF64-5CE8-5EEC-B1B5-E065E96DAE9C}"
+          SQLTask:SqlStatementSource="EXEC Integration.GetLineageKey ?, ?;"
+          SQLTask:ResultType="ResultSetType_SingleRow" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+          <SQLTask:ResultBinding
+            SQLTask:ResultName="LineageKey"
+            SQLTask:DtsVariableName="User::LineageKey" />
+          <SQLTask:ParameterBinding
+            SQLTask:ParameterName="0"
+            SQLTask:DtsVariableName="User::TableName"
+            SQLTask:ParameterDirection="Input"
+            SQLTask:DataType="130"
+            SQLTask:ParameterSize="-1" />
+          <SQLTask:ParameterBinding
+            SQLTask:ParameterName="1"
+            SQLTask:DtsVariableName="User::TargetETLCutoffTime"
+            SQLTask:ParameterDirection="Input"
+            SQLTask:DataType="7"
+            SQLTask:ParameterSize="-1" />
+        </SQLTask:SqlTaskData>
+          </DTS:ObjectData>
+        </DTS:Executable>
+        <DTS:Executable
+          DTS:refId="Package\Load Customer Dimension\Truncate Customer_Staging"
+          DTS:CreationName="Microsoft.ExecuteSQLTask"
+          DTS:Description="Execute SQL Task"
+          DTS:DTSID="{6AC7B868-CAEE-5E22-8C5D-CBD3187757C4}"
+          DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Truncate Customer_Staging">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{E337CF64-5CE8-5EEC-B1B5-E065E96DAE9C}"
+          SQLTask:SqlStatementSource="DELETE FROM Integration.Customer_Staging;" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+        </SQLTask:SqlTaskData>
+          </DTS:ObjectData>
+        </DTS:Executable>
+        <DTS:Executable
+          DTS:refId="Package\Load Customer Dimension\Get Last Customer ETL Cutoff Time"
+          DTS:CreationName="Microsoft.ExecuteSQLTask"
+          DTS:Description="Execute SQL Task"
+          DTS:DTSID="{52BFA1B2-87E3-5B5F-8C50-07B899C9B619}"
+          DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Get Last Customer ETL Cutoff Time">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{E337CF64-5CE8-5EEC-B1B5-E065E96DAE9C}"
+          SQLTask:SqlStatementSource="EXEC Integration.GetLastETLCutoffTime ?;"
+          SQLTask:ResultType="ResultSetType_SingleRow" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+          <SQLTask:ResultBinding
+            SQLTask:ResultName="CutoffTime"
+            SQLTask:DtsVariableName="User::LastETLCutoffTime" />
+          <SQLTask:ParameterBinding
+            SQLTask:ParameterName="0"
+            SQLTask:DtsVariableName="User::TableName"
+            SQLTask:ParameterDirection="Input"
+            SQLTask:DataType="130"
+            SQLTask:ParameterSize="-1" />
+        </SQLTask:SqlTaskData>
+          </DTS:ObjectData>
+        </DTS:Executable>
+        <DTS:Executable
+          DTS:refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging"
+          DTS:CreationName="Microsoft.Pipeline"
+          DTS:Description="Data Flow Task"
+          DTS:DTSID="{CDCDA4C4-BFE3-5E6D-A7A1-190150129769}"
+          DTS:ExecutableType="Microsoft.Pipeline"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Extract Updated Customer Data to Staging">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="Integration_GetCustomerUpdates"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.Int32"
+                  name="CommandTimeout">0</property>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">EXEC Integration.GetCustomerUpdates ?, ?
+WITH RESULT SETS (([WWI Customer ID] int, [Customer] nvarchar(50), [Valid From] datetime2(7), [Valid To] datetime2(7)));</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">2</property>
+                <property
+                  dataType="System.String"
+                  name="ParameterMapping">"@LastCutoff:Input",{C4C4D578-EB42-5AFD-B272-16AD033FF3FC};"@NewCutoff:Input",{81E2AC33-B1B4-58AB-AD9F-C5F81C39D144};</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Connections[OleDbConnection]"
+                  connectionManagerID="{7DD4346D-9E08-5CA2-851B-3D4DC645B82F}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[WWI_Source_DB]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[WWI Customer ID]"
+                      dataType="i4"
+                      externalMetadataColumnId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].ExternalColumns[WWI Customer ID]"
+                      lineageId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[WWI Customer ID]"
+                      name="WWI Customer ID" />
+                    <outputColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      externalMetadataColumnId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].ExternalColumns[Customer]"
+                      lineageId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[Customer]"
+                      name="Customer" />
+                    <outputColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[Valid From]"
+                      dataType="dbTimeStamp2"
+                      externalMetadataColumnId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].ExternalColumns[Valid From]"
+                      lineageId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[Valid From]"
+                      name="Valid From" />
+                    <outputColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[Valid To]"
+                      dataType="dbTimeStamp2"
+                      externalMetadataColumnId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].ExternalColumns[Valid To]"
+                      lineageId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[Valid To]"
+                      name="Valid To" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].ExternalColumns[WWI Customer ID]"
+                      dataType="i4"
+                      name="WWI Customer ID" />
+                    <externalMetadataColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].ExternalColumns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      name="Customer" />
+                    <externalMetadataColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].ExternalColumns[Valid From]"
+                      dataType="dbTimeStamp2"
+                      name="Valid From" />
+                    <externalMetadataColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].ExternalColumns[Valid To]"
+                      dataType="dbTimeStamp2"
+                      name="Valid To" />
+                  </externalMetadataColumns>
+                </output>
+                <output
+                  refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Error Output]"
+                  isErrorOut="true"
+                  name="OLE DB Source Error Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Error Output].Columns[ErrorCode]"
+                      dataType="i4"
+                      lineageId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Error Output].Columns[ErrorCode]"
+                      name="ErrorCode" />
+                    <outputColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Error Output].Columns[ErrorColumn]"
+                      dataType="i4"
+                      lineageId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Error Output].Columns[ErrorColumn]"
+                      name="ErrorColumn" />
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="Integration_Customer_Staging"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.Int32"
+                  name="CommandTimeout">0</property>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[Integration].[Customer_Staging]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+                <property
+                  dataType="System.Boolean"
+                  name="FastLoadKeepIdentity">false</property>
+                <property
+                  dataType="System.Boolean"
+                  name="FastLoadKeepNulls">false</property>
+                <property
+                  dataType="System.String"
+                  name="FastLoadOptions">CHECK_CONSTRAINTS</property>
+                <property
+                  dataType="System.Int32"
+                  name="FastLoadMaxInsertCommitSize">2147483647</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Connections[OleDbConnection]"
+                  connectionManagerID="{E337CF64-5CE8-5EEC-B1B5-E065E96DAE9C}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[WWI_DW_Destination_DB]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].Columns[WWI Customer ID]"
+                      cachedDataType="i4"
+                      cachedName="WWI Customer ID"
+                      externalMetadataColumnId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].ExternalColumns[WWI Customer ID]"
+                      lineageId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[WWI Customer ID]" />
+                    <inputColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].Columns[Customer]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="Customer"
+                      externalMetadataColumnId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      lineageId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[Customer]" />
+                    <inputColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].Columns[Valid From]"
+                      cachedDataType="dbTimeStamp2"
+                      cachedName="Valid From"
+                      externalMetadataColumnId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].ExternalColumns[Valid From]"
+                      lineageId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[Valid From]" />
+                    <inputColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].Columns[Valid To]"
+                      cachedDataType="dbTimeStamp2"
+                      cachedName="Valid To"
+                      externalMetadataColumnId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].ExternalColumns[Valid To]"
+                      lineageId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output].Columns[Valid To]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].ExternalColumns[WWI Customer ID]"
+                      dataType="i4"
+                      name="WWI Customer ID" />
+                    <externalMetadataColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      name="Customer" />
+                    <externalMetadataColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].ExternalColumns[Valid From]"
+                      dataType="dbTimeStamp2"
+                      name="Valid From" />
+                    <externalMetadataColumn
+                      refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input].ExternalColumns[Valid To]"
+                      dataType="dbTimeStamp2"
+                      name="Valid To" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging.Paths[OLE DB Source Output]"
+              endId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_Customer_Staging.Inputs[OLE DB Destination Input]"
+              name="OLE DB Source Output"
+              startId="Package\Load Customer Dimension\Extract Updated Customer Data to Staging\Integration_GetCustomerUpdates.Outputs[OLE DB Source Output]" />
+          </paths>
+        </pipeline>
+          </DTS:ObjectData>
+        </DTS:Executable>
+        <DTS:Executable
+          DTS:refId="Package\Load Customer Dimension\Migrate Staged Customer Data"
+          DTS:CreationName="Microsoft.ExecuteSQLTask"
+          DTS:Description="Execute SQL Task"
+          DTS:DTSID="{1643DAF2-52AB-5398-9A4B-987154A4E59A}"
+          DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+          DTS:LocaleID="-1"
+          DTS:ObjectName="Migrate Staged Customer Data">
+          <DTS:Variables />
+          <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{E337CF64-5CE8-5EEC-B1B5-E065E96DAE9C}"
+          SQLTask:SqlStatementSource="EXEC Integration.MigrateStagedCustomerData;" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+        </SQLTask:SqlTaskData>
+          </DTS:ObjectData>
+        </DTS:Executable>
+      </DTS:Executables>
+      <DTS:PrecedenceConstraints>
+        <DTS:PrecedenceConstraint
+          DTS:refId="Package\Load Customer Dimension.PrecedenceConstraints[Constraint]"
+          DTS:CreationName=""
+          DTS:DTSID="{C6580262-7C11-5FA3-AA6C-68D885CA000E}"
+          DTS:From="Package\Load Customer Dimension\Set TableName to Customer"
+          DTS:LogicalAnd="True"
+          DTS:ObjectName="Constraint"
+          DTS:To="Package\Load Customer Dimension\Get Lineage Key" />
+        <DTS:PrecedenceConstraint
+          DTS:refId="Package\Load Customer Dimension.PrecedenceConstraints[Constraint 1]"
+          DTS:CreationName=""
+          DTS:DTSID="{319AA7FA-90E7-5E46-BED1-8AD1E2091DE3}"
+          DTS:From="Package\Load Customer Dimension\Get Lineage Key"
+          DTS:LogicalAnd="True"
+          DTS:ObjectName="Constraint 1"
+          DTS:To="Package\Load Customer Dimension\Truncate Customer_Staging" />
+        <DTS:PrecedenceConstraint
+          DTS:refId="Package\Load Customer Dimension.PrecedenceConstraints[Constraint 2]"
+          DTS:CreationName=""
+          DTS:DTSID="{41A9F742-FFDC-5329-B29C-7ECB4694BFC7}"
+          DTS:From="Package\Load Customer Dimension\Truncate Customer_Staging"
+          DTS:LogicalAnd="True"
+          DTS:ObjectName="Constraint 2"
+          DTS:To="Package\Load Customer Dimension\Get Last Customer ETL Cutoff Time" />
+        <DTS:PrecedenceConstraint
+          DTS:refId="Package\Load Customer Dimension.PrecedenceConstraints[Constraint 3]"
+          DTS:CreationName=""
+          DTS:DTSID="{5C3EB859-396F-5DE4-B6ED-068770B25AA7}"
+          DTS:From="Package\Load Customer Dimension\Get Last Customer ETL Cutoff Time"
+          DTS:LogicalAnd="True"
+          DTS:ObjectName="Constraint 3"
+          DTS:To="Package\Load Customer Dimension\Extract Updated Customer Data to Staging" />
+        <DTS:PrecedenceConstraint
+          DTS:refId="Package\Load Customer Dimension.PrecedenceConstraints[Constraint 4]"
+          DTS:CreationName=""
+          DTS:DTSID="{404A142E-275B-5C1C-A83C-D66A33A3871C}"
+          DTS:From="Package\Load Customer Dimension\Extract Updated Customer Data to Staging"
+          DTS:LogicalAnd="True"
+          DTS:ObjectName="Constraint 4"
+          DTS:To="Package\Load Customer Dimension\Migrate Staged Customer Data" />
+      </DTS:PrecedenceConstraints>
+    </DTS:Executable>
+  </DTS:Executables>
+  <DTS:PrecedenceConstraints>
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint]"
+      DTS:CreationName=""
+      DTS:DTSID="{76FAFD06-C6B2-58D2-B104-6FA6219181F5}"
+      DTS:From="Package\Calculate ETL Cutoff Time backup"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint"
+      DTS:To="Package\Ensure Date Dimension includes current year" />
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint 1]"
+      DTS:CreationName=""
+      DTS:DTSID="{2C51F7AD-E861-5A25-9F1B-1196F1B274F7}"
+      DTS:From="Package\Ensure Date Dimension includes current year"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint 1"
+      DTS:To="Package\Trim Any Milliseconds" />
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint 2]"
+      DTS:CreationName=""
+      DTS:DTSID="{5C1A44BA-F1AF-5050-8413-54F1E1AC1360}"
+      DTS:From="Package\Trim Any Milliseconds"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint 2"
+      DTS:To="Package\Load City Dimension" />
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint 3]"
+      DTS:CreationName=""
+      DTS:DTSID="{EAD92710-62B4-54CD-97E5-24ED0E354DE2}"
+      DTS:From="Package\Load City Dimension"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint 3"
+      DTS:To="Package\Load Customer Dimension" />
+  </DTS:PrecedenceConstraints>
+</DTS:Executable>

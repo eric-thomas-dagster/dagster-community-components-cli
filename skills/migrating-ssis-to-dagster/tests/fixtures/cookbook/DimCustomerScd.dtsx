@@ -1,0 +1,500 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:Description="SSIS Package Object"
+  DTS:DTSID="{8054F000-FFEC-5AAE-B74F-776A5E32CC59}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:PackageType="5"
+  DTS:ProtectionLevel="0"
+  DTS:LocaleID="-1"
+  DTS:ObjectName="DimCustomerScd">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:Variables />
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Load DimCustomer SCD"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{BAABFE3A-7740-5CDF-868A-C8EA4CA4F679}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Load DimCustomer SCD">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Load DimCustomer SCD\StgCustomer"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="StgCustomer"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[StgCustomer]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">0</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimCustomer SCD\StgCustomer.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CustomerKey]"
+                      dataType="i4"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].ExternalColumns[CustomerKey]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CustomerKey]"
+                      name="CustomerKey" />
+                    <outputColumn
+                      refId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CompanyName]"
+                      dataType="wstr"
+                      length="128"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].ExternalColumns[CompanyName]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CompanyName]"
+                      name="CompanyName" />
+                    <outputColumn
+                      refId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[City]"
+                      dataType="wstr"
+                      length="30"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].ExternalColumns[City]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[City]"
+                      name="City" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].ExternalColumns[CustomerKey]"
+                      dataType="i4"
+                      name="CustomerKey" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].ExternalColumns[CompanyName]"
+                      dataType="wstr"
+                      length="128"
+                      name="CompanyName" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].ExternalColumns[City]"
+                      dataType="wstr"
+                      length="30"
+                      name="City" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load DimCustomer SCD\Slowly Changing Dimension"
+              componentClassID="Microsoft.SCD"
+              contactInfo="Slowly Changing Dimension;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Slowly Changing Dimension"
+              name="Slowly Changing Dimension"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT [CustomerKey], [CompanyName], [City], [EndDate] FROM [DimCustomerHistory]</property>
+                <property
+                  dataType="System.String"
+                  name="CurrentRowWhere">[EndDate] IS NULL</property>
+                <property
+                  dataType="System.Boolean"
+                  name="UpdateChangingAttributeHistory">false</property>
+                <property
+                  dataType="System.Boolean"
+                  name="FailOnFixedAttributeChange">true</property>
+                <property
+                  dataType="System.Boolean"
+                  name="EnableInferredMember">false</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Slowly Changing Dimension Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].Columns[CustomerKey]"
+                      cachedDataType="i4"
+                      cachedName="CustomerKey"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[CustomerKey]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CustomerKey]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="ColumnType">1</property>
+                      </properties>
+                    </inputColumn>
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].Columns[CompanyName]"
+                      cachedDataType="wstr"
+                      cachedLength="128"
+                      cachedName="CompanyName"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[CompanyName]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CompanyName]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="ColumnType">2</property>
+                      </properties>
+                    </inputColumn>
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].Columns[City]"
+                      cachedDataType="wstr"
+                      cachedLength="30"
+                      cachedName="City"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[City]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[City]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="ColumnType">3</property>
+                      </properties>
+                    </inputColumn>
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[CustomerKey]"
+                      dataType="i4"
+                      name="CustomerKey" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[CompanyName]"
+                      dataType="wstr"
+                      length="128"
+                      name="CompanyName" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[City]"
+                      dataType="wstr"
+                      length="30"
+                      name="City" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Outputs[Unchanged Output]"
+                  synchronousInputId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Unchanged Output">
+                </output>
+                <output
+                  refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Outputs[New Output]"
+                  synchronousInputId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="New Output">
+                </output>
+                <output
+                  refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Outputs[Fixed Attribute Output]"
+                  synchronousInputId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Fixed Attribute Output">
+                </output>
+                <output
+                  refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Outputs[Changing Attribute Updates Output]"
+                  synchronousInputId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Changing Attribute Updates Output">
+                </output>
+                <output
+                  refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Outputs[Historical Attribute Inserts Output]"
+                  synchronousInputId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Historical Attribute Inserts Output">
+                </output>
+                <output
+                  refId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Outputs[Inferred Member Updates Output]"
+                  synchronousInputId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Inferred Member Updates Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load DimCustomer SCD\Insert New"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="Insert New"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[DimCustomerHistory]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimCustomer SCD\Insert New.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load DimCustomer SCD\Insert New.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Insert New.Inputs[OLE DB Destination Input].Columns[CustomerKey]"
+                      cachedDataType="i4"
+                      cachedName="CustomerKey"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[CustomerKey]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CustomerKey]" />
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Insert New.Inputs[OLE DB Destination Input].Columns[CompanyName]"
+                      cachedDataType="wstr"
+                      cachedLength="128"
+                      cachedName="CompanyName"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[CompanyName]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CompanyName]" />
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Insert New.Inputs[OLE DB Destination Input].Columns[City]"
+                      cachedDataType="wstr"
+                      cachedLength="30"
+                      cachedName="City"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[City]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[City]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[CustomerKey]"
+                      dataType="i4"
+                      name="CustomerKey" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[CompanyName]"
+                      dataType="wstr"
+                      length="128"
+                      name="CompanyName" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[City]"
+                      dataType="wstr"
+                      length="30"
+                      name="City" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+            <component
+              refId="Package\Load DimCustomer SCD\Update Changing"
+              componentClassID="Microsoft.OLEDBCommand"
+              contactInfo="OLE DB Command;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Command"
+              name="Update Changing"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">UPDATE [DimCustomerHistory] SET [CompanyName] = ? WHERE [CustomerKey] = ? AND [EndDate] IS NULL</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimCustomer SCD\Update Changing.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load DimCustomer SCD\Update Changing.Inputs[OLE DB Command Input]"
+                  name="OLE DB Command Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Update Changing.Inputs[OLE DB Command Input].Columns[CompanyName]"
+                      cachedDataType="wstr"
+                      cachedLength="128"
+                      cachedName="CompanyName"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Update Changing.Inputs[OLE DB Command Input].ExternalColumns[Param_0]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CompanyName]" />
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Update Changing.Inputs[OLE DB Command Input].Columns[CustomerKey]"
+                      cachedDataType="i4"
+                      cachedName="CustomerKey"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Update Changing.Inputs[OLE DB Command Input].ExternalColumns[Param_1]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CustomerKey]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Update Changing.Inputs[OLE DB Command Input].ExternalColumns[Param_0]"
+                      dataType="wstr"
+                      length="128"
+                      name="Param_0" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Update Changing.Inputs[OLE DB Command Input].ExternalColumns[Param_1]"
+                      dataType="i4"
+                      name="Param_1" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load DimCustomer SCD\Update Changing.Outputs[OLE DB Command Output]"
+                  synchronousInputId="Package\Load DimCustomer SCD\Update Changing.Inputs[OLE DB Command Input]"
+                  name="OLE DB Command Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load DimCustomer SCD\Expire Current"
+              componentClassID="Microsoft.OLEDBCommand"
+              contactInfo="OLE DB Command;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Command"
+              name="Expire Current"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">UPDATE [DimCustomerHistory] SET [EndDate] = CURRENT_TIMESTAMP WHERE [CustomerKey] = ? AND [EndDate] IS NULL</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimCustomer SCD\Expire Current.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load DimCustomer SCD\Expire Current.Inputs[OLE DB Command Input]"
+                  name="OLE DB Command Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Expire Current.Inputs[OLE DB Command Input].Columns[CustomerKey]"
+                      cachedDataType="i4"
+                      cachedName="CustomerKey"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Expire Current.Inputs[OLE DB Command Input].ExternalColumns[Param_0]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CustomerKey]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Expire Current.Inputs[OLE DB Command Input].ExternalColumns[Param_0]"
+                      dataType="i4"
+                      name="Param_0" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load DimCustomer SCD\Expire Current.Outputs[OLE DB Command Output]"
+                  synchronousInputId="Package\Load DimCustomer SCD\Expire Current.Inputs[OLE DB Command Input]"
+                  name="OLE DB Command Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load DimCustomer SCD\Insert History"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="Insert History"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[DimCustomerHistory]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimCustomer SCD\Insert History.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load DimCustomer SCD\Insert History.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Insert History.Inputs[OLE DB Destination Input].Columns[CustomerKey]"
+                      cachedDataType="i4"
+                      cachedName="CustomerKey"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Insert History.Inputs[OLE DB Destination Input].ExternalColumns[CustomerKey]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CustomerKey]" />
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Insert History.Inputs[OLE DB Destination Input].Columns[CompanyName]"
+                      cachedDataType="wstr"
+                      cachedLength="128"
+                      cachedName="CompanyName"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Insert History.Inputs[OLE DB Destination Input].ExternalColumns[CompanyName]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[CompanyName]" />
+                    <inputColumn
+                      refId="Package\Load DimCustomer SCD\Insert History.Inputs[OLE DB Destination Input].Columns[City]"
+                      cachedDataType="wstr"
+                      cachedLength="30"
+                      cachedName="City"
+                      externalMetadataColumnId="Package\Load DimCustomer SCD\Insert History.Inputs[OLE DB Destination Input].ExternalColumns[City]"
+                      lineageId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output].Columns[City]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Insert History.Inputs[OLE DB Destination Input].ExternalColumns[CustomerKey]"
+                      dataType="i4"
+                      name="CustomerKey" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Insert History.Inputs[OLE DB Destination Input].ExternalColumns[CompanyName]"
+                      dataType="wstr"
+                      length="128"
+                      name="CompanyName" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimCustomer SCD\Insert History.Inputs[OLE DB Destination Input].ExternalColumns[City]"
+                      dataType="wstr"
+                      length="30"
+                      name="City" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Load DimCustomer SCD.Paths[a]"
+              endId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+              name="a"
+              startId="Package\Load DimCustomer SCD\StgCustomer.Outputs[OLE DB Source Output]" />
+            <path
+              refId="Package\Load DimCustomer SCD.Paths[New Output]"
+              endId="Package\Load DimCustomer SCD\Insert New.Inputs[OLE DB Destination Input]"
+              name="New Output"
+              startId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Outputs[New Output]" />
+            <path
+              refId="Package\Load DimCustomer SCD.Paths[Changing Attribute Updates Output]"
+              endId="Package\Load DimCustomer SCD\Update Changing.Inputs[OLE DB Command Input]"
+              name="Changing Attribute Updates Output"
+              startId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Outputs[Changing Attribute Updates Output]" />
+            <path
+              refId="Package\Load DimCustomer SCD.Paths[Historical Attribute Inserts Output]"
+              endId="Package\Load DimCustomer SCD\Expire Current.Inputs[OLE DB Command Input]"
+              name="Historical Attribute Inserts Output"
+              startId="Package\Load DimCustomer SCD\Slowly Changing Dimension.Outputs[Historical Attribute Inserts Output]" />
+            <path
+              refId="Package\Load DimCustomer SCD.Paths[b]"
+              endId="Package\Load DimCustomer SCD\Insert History.Inputs[OLE DB Destination Input]"
+              name="b"
+              startId="Package\Load DimCustomer SCD\Expire Current.Outputs[OLE DB Command Output]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>

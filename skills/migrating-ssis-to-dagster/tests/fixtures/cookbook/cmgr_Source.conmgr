@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<DTS:ConnectionManager xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:ObjectName="cmgr_Source"
+  DTS:DTSID="{08F04C30-DD75-5A41-8556-1726747C26C0}"
+  DTS:CreationName="OLEDB">
+  <DTS:ObjectData>
+    <DTS:ConnectionManager
+      DTS:ConnectionString="Data Source=.;Initial Catalog=AdventureWorksLT2016;Provider=SQLNCLI11.1;User ID=etl;Password=not-a-real-secret;" />
+  </DTS:ObjectData>
+</DTS:ConnectionManager>

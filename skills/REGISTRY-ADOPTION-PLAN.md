@@ -213,3 +213,28 @@ The corpus is the 58 public workflows in `docs/corpus.md`, which form the traini
 | 13 | Expressions with whitespace runs in string literals (found by the Packt world-data chain) | `filter` / `formula` / `multi_row_formula`: collapse whitespace outside string literals only (wishlist 35) | `_ws_safe` escapes runs as `\x20` in every emitted expression | `StartsWith([F], '  `')` keeps its two spaces | Open |
 | 14 | Pearson Correlation (stub today; WC030) | `pearson_correlation`: Null as 0 and Alteryx wide shape (wishlist 36) | Stub (the rewrite route ports it by hand) | WC030 coefficient -0.0180529 | Open |
 | 15 | Header-less / no-delimiter text files and line ends (Packt chain) | `dataframe_to_csv` / `dataframe_from_csv`: header, line terminator, one-field mode (wishlist 37) | `rt.write_delimited`, `rt.read_delimited` | Byte-identical `world_data.txt` | Open |
+
+## SSIS
+
+The skill is new (`migrating-ssis-to-dagster/`) and pins `dagster-community-components>=0.10.230`. Its open list is `migrating-ssis-to-dagster/reference/component-wishlist-open.md`: ten asks, each searched with `dagster-component search ... --json` first. Nothing in this plan's merged-not-released fixes applies to it.
+
+Already adopted from 0.10.230:
+
+| Component | SSIS construct |
+|---|---|
+| `sql_asset` (with `named_parameters` + `parameters` for `?` markers bound to constant variables) | Execute SQL |
+| `sql_to_database_asset` | Plain SQL-to-SQL data flows |
+| `email_send_asset` + `smtp_resource` | Literal Send Mail |
+| `shell_command_asset` | Execute Process |
+
+These apply only where a package splits into per-task assets. On the samples, 6 of 27 tasks run on components.
+
+| Ask | Construct it would move from generated Python to a component |
+|---|---|
+| 1 | Data flow transforms chained in one asset, with a callable-expression mode. Every data flow beyond a plain copy (the largest share of SSIS work) |
+| 2 | `file_to_database_asset` with `dry_run`. Flat File to SQL |
+| 3 | `sql_to_database_asset` source parameters and fast-load options. Parameterized source copies (WWI) |
+| 4 | `sql_asset` result capture and run-time parameters. Execute SQL with result sets |
+| 5 to 10 | FTP transfer; file move / directory operations; SCD with per-column types; lookup against a SQL reference; Excel `dry_run`; mail priority |
+
+Ask 1 matters most: it is the one that would move data flows onto components at all.
