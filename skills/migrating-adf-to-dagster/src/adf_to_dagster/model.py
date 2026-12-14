@@ -71,12 +71,25 @@ class Factory:
     data_flow_defs: dict[str, dict] = field(default_factory=dict)   # name -> typeProperties (sources, sinks, script)
     global_parameters: dict[str, dict] = field(default_factory=dict)  # name -> {type, value}, from the factory's own definition
     warnings: list[str] = field(default_factory=list)
+    # Synapse and Fabric (see platforms.py): which services the export came from, the Synapse workspace name, workspace artifacts (notebooks, Spark job
+    # definitions, SQL scripts, Fabric items) for the report, Fabric items by logicalId, and what the normalization changed
+    platforms: list = field(default_factory=list)           # "synapse", "fabric" (a list, so the model stays JSON-serializable)
+    workspace: str = ""
+    artifacts: dict[str, dict] = field(default_factory=dict)
+    fabric_items: dict[str, dict] = field(default_factory=dict)
+    fabric_pipelines: dict[str, dict] = field(default_factory=dict)
+    fabric_schedules: dict[str, list] = field(default_factory=dict)
+    platform_notes: list[str] = field(default_factory=list)
+
+    def mark_platform(self, name: str) -> None:
+        if name not in self.platforms:
+            self.platforms.append(name)
 
 
 # ADF matches activity type names without regard to case (Microsoft's own Filter sample writes "type": "filter"); the converter compares exact names,
 # so a known type is spelled the canonical way when the export is read.
 _ACTIVITY_TYPES = {t.lower(): t for t in (
-    "AppendVariable", "AzureFunctionActivity", "Copy", "Custom", "DatabricksNotebook", "DatabricksSparkJar", "DatabricksSparkPython", "Delete",
+    "AppendVariable", "AzureFunctionActivity", "FabricSparkJobDefinition", "InvokeCopyJob", "InvokePipeline", "KustoQueryLanguage", "Office365Outlook", "SqlPoolStoredProcedure", "Teams", "Copy", "Custom", "DatabricksNotebook", "DatabricksSparkJar", "DatabricksSparkPython", "Delete",
     "ExecuteDataFlow", "ExecutePipeline", "ExecuteSSISPackage", "ExecuteWranglingDataflow", "Fail", "Filter", "ForEach", "GetMetadata", "HDInsightHive",
     "HDInsightMapReduce", "HDInsightPig", "HDInsightSpark", "HDInsightStreaming", "IfCondition", "Lookup", "PBISemanticModelRefresh", "RefreshDataflow",
     "Script", "SetVariable", "SparkJob", "SqlServerStoredProcedure", "Switch", "SynapseNotebook", "TridentNotebook", "Until", "Validation", "Wait",

@@ -2040,22 +2040,91 @@ def adf_copy_sql_to_json(ctx: Ctx, name: str, conn_env: str, query: str, dst_url
 _ADF_TYPES = {"int": "int_", "integer": "int_", "float": "float_", "double": "float_", "bool": "bool_", "boolean": "bool_"}
 
 
-def adf_fabric_run(ctx: Ctx, name: str, item_type: str, item_id, workspace_id, params: dict | None = None, timeout_s: int = 1800, poll_s: int = 15) -> Out:
-    """Run a Fabric notebook, pipeline or dataflow through the registry's FabricWorkspaceResource (the client behind fabric_workspace, which picks the right
-    parameter shape per item type) and wait for it. Auth is azure-identity: AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET when all are set, else
-    DefaultAzureCredential. A run that does not end Completed fails the activity. The notebook's exit value is not available from the job API."""
-    ctx.log(f"[{ctx.pipeline}] {name}: Fabric {item_type} {item_id} in workspace {workspace_id} params={params or {}}" + (" (dry run, not started)" if dry_run() else ""))
+def adf_fabric_run(ctx: Ctx, name: str, item_type: str, item_id, workspace_id, params: dict | None = None, timeout_s: int = 1800, poll_s: int = 15,
+                   item_name: str = "", lookup_type: str = "") -> Out:
+    """Run a Fabric notebook, pipeline, Dataflow Gen2 or Spark job definition through the registry's FabricWorkspaceResource (the client behind
+    fabric_workspace, which picks the right parameter shape per item type) and wait for it. Auth is azure-identity: AZURE_TENANT_ID / AZURE_CLIENT_ID /
+    AZURE_CLIENT_SECRET when all are set, else DefaultAzureCredential. A run that does not end Completed fails the activity. The notebook's exit value is
+    not available from the job API. `item_name` (an item that was in a Fabric git export, whose id there is a logicalId) is looked up by display name in
+    the workspace; FABRIC_ITEM_<NAME> set to an item id skips the lookup."""
+    ctx.log(f"[{ctx.pipeline}] {name}: Fabric {item_type} {item_name or item_id} in workspace {workspace_id} params={params or {}}" + (" (dry run, not started)" if dry_run() else ""))
     if dry_run():
         return Out()
     from types import SimpleNamespace
     from dagster_community_components import FabricWorkspaceResource
     res = FabricWorkspaceResource(workspace_id=str(workspace_id), tenant_id_env_var="AZURE_TENANT_ID", client_id_env_var="AZURE_CLIENT_ID",
                                   client_secret_env_var="AZURE_CLIENT_SECRET")
+    if item_name:
+        override = os.environ.get("FABRIC_ITEM_" + re.sub(r"\W", "_", item_name).upper())
+        if override:
+            item_id = override
+        else:
+            found = [i for i in res.list_items(lookup_type or item_type) if i.get("displayName") == item_name]
+            if not found:
+                raise AdfFail(f"{name}: no {lookup_type or item_type} named {item_name!r} in workspace {workspace_id}")
+            item_id = found[0]["id"]
     url = res.trigger_item_run(str(item_id), item_type, params or None)
     state = res.wait_for_run(url, max_wait_seconds=int(timeout_s), poll_interval=int(poll_s), log=SimpleNamespace(info=lambda m: ctx.log(f"[{ctx.pipeline}] {name}: {m}")))
     if state.get("status") != "Completed":
         raise AdfFail(f"{name}: Fabric {item_type} run ended {state.get('status')}: {state.get('failureReason') or state}")
     return Out({"status": "Completed", "jobInstanceId": state.get("id"), "runState": state})
+
+
+def adf_synapse_notebook(ctx: Ctx, name: str, workspace: str, notebook: str, params: dict | None = None, timeout_s: int = 3600, poll_s: int = 15) -> Out:
+    """A Synapse notebook run, made the way the registry's AzureSynapseComponent makes it: run_notebook.begin_create_run (which only confirms the request),
+    then get_status until success / error / dead / killed. `params` is {name: (type, value)}. A run that does not end in success fails the activity."""
+    ctx.log(f"[{ctx.pipeline}] {name}: Synapse notebook {notebook!r} in workspace {workspace} params={ {k: v[1] for k, v in (params or {}).items()} }"
+            + (" (dry run, not started)" if dry_run() else ""))
+    if dry_run():
+        return Out()
+    from azure.identity import ClientSecretCredential, DefaultAzureCredential
+    from azure.synapse.artifacts import ArtifactsClient
+    from azure.synapse.artifacts.models import RunNotebookParameter, RunNotebookRequest
+    env = [os.environ.get(k) for k in ("AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET")]
+    cred = ClientSecretCredential(*env) if all(env) else DefaultAzureCredential()
+    client = ArtifactsClient(credential=cred, endpoint=f"https://{workspace}.dev.azuresynapse.net")
+    nb = client.notebook.get_notebook(notebook)
+    run_params = {k: RunNotebookParameter(type=t, value=v) for k, (t, v) in (params or {}).items()} or None
+    run_id = str(uuid.uuid4())
+    client.run_notebook.begin_create_run(run_id, RunNotebookRequest(notebook=nb, parameters=run_params)).result()
+    waited = 0
+    while True:
+        res = getattr(client.run_notebook.get_status(run_id), "result", None)
+        st = getattr(res, "run_status", None)
+        if st in ("success", "error", "dead", "killed"):
+            if st != "success":
+                raise AdfFail(f"{name}: notebook {notebook!r} (run {run_id}) ended {st}")
+            exit_value = getattr(res, "exit_value", None)
+            return Out({"status": {"Output": {"result": {"exitValue": exit_value, "runId": run_id}}}})
+        if waited >= timeout_s:
+            raise AdfFail(f"{name}: notebook {notebook!r} (run {run_id}) did not finish in {timeout_s}s (last status {st})")
+        time.sleep(poll_s)
+        waited += poll_s
+
+
+def adf_env(name: str) -> str:
+    """A value the export does not hold (a Fabric connection's url): read from the environment; a dry run uses a placeholder."""
+    v = os.environ.get(name, "")
+    if not v:
+        if dry_run():
+            return f"https://{name.lower()}.invalid/"
+        raise AdfExprError(f"set {name}")
+    return v
+
+
+def adf_teams(ctx: Ctx, name: str, webhook_env: str, message, subject="") -> Out:
+    """A Fabric Teams activity, posted to the Teams incoming webhook (or Workflows webhook) URL in `webhook_env` through the registry's HTTPResource.
+    Fabric posts as the connection's user; a webhook posts as itself. A webhook answers with plain text ("1"), so the body is not parsed."""
+    url = os.environ.get(webhook_env, "")
+    text = (f"<b>{fx.string(subject)}</b><br/>" if subject else "") + fx.string(message)
+    ctx.log(f"[{ctx.pipeline}] {name}: Teams message to the webhook in {webhook_env}" + (" (dry run, not sent)" if dry_run() else ""))
+    if dry_run():
+        return Out()
+    if not url:
+        raise AdfExprError(f"set {webhook_env} to the Teams channel's incoming webhook URL")
+    res = _http_resource(None, float(os.environ.get("ADF_WEB_TIMEOUT", "60")), poll=False)
+    body, hdrs, status = _http_call(res, name, "POST", url, {"Content-Type": "application/json"}, _json.dumps({"text": text}).encode())
+    return Out({"statusCode": status, "response": body})
 
 
 def adf_mail(ctx: Ctx, name: str, to, subject, body, from_: str = "", cc="", bcc="", html: bool = True) -> Out:

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "DataPipeline",
+    "displayName": "Score Events"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "2f4e6a8c-0b1d-4c3e-9f5a-7b9d1e3f5a88"
+  }
+}

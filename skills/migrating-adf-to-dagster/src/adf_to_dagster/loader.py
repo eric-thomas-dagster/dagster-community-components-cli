@@ -3,6 +3,8 @@
 Two layouts, mixed freely in one folder:
   * git-integration files: one JSON per object (pipeline/, trigger/, dataset/, linkedService/, dataflow/)
   * ARM export (ARMTemplateForFactory.json): resources[] of type Microsoft.DataFactory/factories/<kind>
+  * a Synapse workspace (its git repo, or TemplateForWorkspace.json: Microsoft.Synapse/workspaces/<kind>) and Fabric git-integration item folders
+    (`<name>.DataPipeline/pipeline-content.json` beside a `.platform` file): see platforms.py
 
 Secrets never reach the model: SecureString values, Key Vault secret references' values and any key that looks like a credential are
 dropped here (the Key Vault secret *name* is kept so the report can say what to set).
@@ -13,6 +15,7 @@ import json
 import re
 from pathlib import Path
 
+from . import platforms
 from .model import Dataset, Factory, LinkedService, Pipeline, Trigger, parse_activities
 
 _SECRET_KEY = re.compile(r"(password|pwd|secret|accountkey|sastoken|sasuri|connectionstring|serviceprincipalkey|apikey|api_key|credential|encryptedcredential)", re.I)
@@ -82,6 +85,8 @@ def _object_name(raw) -> str:
 
 def _add_pipeline(f: Factory, name: str, props: dict, source: str) -> None:
     notes = []
+    if "synapse" in f.platforms and isinstance(props.get("activities"), list):
+        props = platforms.normalize_synapse_pipeline(f, props)
     params, variables = props.get("parameters"), props.get("variables")
     if isinstance(params, str):
         notes.append(f"pipeline parameters are the deploy-time value {params} and could not be resolved")
@@ -151,6 +156,8 @@ def _native(f: Factory, d: dict, hint: str, source: str) -> bool:
     elif hint == "dataflow" or ptype in ("MappingDataFlow", "WranglingDataFlow", "Flowlet"):
         f.data_flows[name] = ptype
         f.data_flow_defs[name] = props.get("typeProperties") or {}
+    elif hint in platforms.SYNAPSE_ARTIFACT_DIRS:
+        platforms.synapse_artifact(f, platforms.SYNAPSE_ARTIFACT_DIRS[hint], name, props, source)
     elif hint == "factory" or (not hint and "globalParameters" in props):
         _add_globals(f, props)
     elif hint == "dataset" or (not hint and "linkedServiceName" in props and "activities" not in props):
@@ -162,13 +169,37 @@ def _native(f: Factory, d: dict, hint: str, source: str) -> bool:
     return True
 
 
+def _synapse_hints(root: Path, files: list[Path], f: Factory) -> None:
+    """A Synapse workspace is recognized by its artifact folders, publish_config.json, its default linked services or a workspace template."""
+    if root.is_dir() and ((root / "publish_config.json").exists() or any(p.parent.name.lower() in platforms.SYNAPSE_ARTIFACT_DIRS for p in files)
+                          or any(p.parent.name.lower() == "linkedservice" and "-WorkspaceDefault" in p.name for p in files)):
+        f.mark_platform("synapse")
+    for p in files:
+        if p.name.lower() in ("templateforworkspace.json",):
+            f.mark_platform("synapse")
+
+
 def load(path: str | Path) -> Factory:
     root = Path(path)
     files = [root] if root.is_file() else sorted(root.rglob("*.json"))
     f = Factory()
+    fabric_dirs = platforms.load_fabric(root, f) if root.is_dir() else set()
+    _synapse_hints(root, files, f)
+    if "synapse" in f.platforms:
+        # the default linked services name the workspace; read linked services first so pipelines can use the name
+        for p in files:
+            if p.parent.name.lower() == "linkedservice":
+                m = re.match(r"^(.+)-WorkspaceDefault(Storage|SqlServer)\.json$", p.name)
+                if m:
+                    f.workspace = m.group(1)
+                    break
     for p in files:
-        if p.name == "manifest.json" or "node_modules" in p.parts:
+        if p.name in ("manifest.json", "publish_config.json", "template-parameters-definition.json") or "node_modules" in p.parts:
             continue
+        if any(d in p.parents for d in fabric_dirs):
+            continue
+        if p.parent.name.lower() in ("integrationruntime", "credential", "managedvirtualnetwork", "managedprivateendpoint"):
+            continue                                                     # not linked services: the network path and identities are CUTOVER.md questions
         try:
             d = json.loads(p.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as e:
@@ -177,7 +208,11 @@ def load(path: str | Path) -> Factory:
         if not isinstance(d, dict):
             continue
         if isinstance(d.get("resources"), list):
+            if any(isinstance(r, dict) and str(r.get("type", "")).startswith("Microsoft.Synapse/") for r in d["resources"]):
+                f.mark_platform("synapse")
             arm = _Arm(d, f, str(p))
+            if "synapse" in f.platforms and not f.workspace and isinstance(arm.params.get("workspaceName"), str):
+                f.workspace = arm.params["workspaceName"]
             for r in d["resources"]:
                 if not isinstance(r, dict):
                     continue
@@ -195,12 +230,22 @@ def load(path: str | Path) -> Factory:
                     _add_linked_service(f, name, props)
                 elif kind == "factories":
                     _add_globals(f, props)
+                elif kind in platforms.SYNAPSE_ARM_KINDS:
+                    platforms.synapse_artifact(f, platforms.SYNAPSE_ARM_KINDS[kind], name, props, str(p))
                 elif kind == "dataflows":
                     f.data_flows[name] = str(props.get("type", ""))
                     f.data_flow_defs[name] = props.get("typeProperties") or {}
             if arm.unresolved:
                 f.warnings.append(f"{p.name}: {len(arm.unresolved)} deploy-time value(s) have no default in the template and were left as written: {', '.join(sorted(arm.unresolved)[:8])}")
             continue
-        hint = {"pipeline": "pipeline", "trigger": "trigger", "dataset": "dataset", "linkedservice": "linkedservice", "dataflow": "dataflow", "factory": "factory"}.get(p.parent.name.lower(), "")
+        hint = {"pipeline": "pipeline", "trigger": "trigger", "dataset": "dataset", "linkedservice": "linkedservice", "dataflow": "dataflow", "factory": "factory",
+                **{k: k for k in platforms.SYNAPSE_ARTIFACT_DIRS}}.get(p.parent.name.lower(), "")
         _native(f, d, hint, str(p))
+    if "synapse" in f.platforms and not f.workspace:
+        f.workspace = platforms.synapse_workspace_name(f)
+    for name, props in f.fabric_pipelines.items():
+        _add_pipeline(f, name, platforms.normalize_fabric_pipeline(f, name, props), "fabric")
+        f.pipelines[name].description = f.pipelines[name].description or ""
+    for name, sch in f.fabric_schedules.items():
+        platforms.fabric_schedule_triggers(f, name, sch)
     return f

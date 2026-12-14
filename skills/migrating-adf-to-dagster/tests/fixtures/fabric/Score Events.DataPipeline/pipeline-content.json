@@ -1,0 +1,83 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "name": "Summarize events",
+        "type": "KustoQueryLanguage",
+        "dependsOn": [],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "typeProperties": {
+          "command": ".set-or-append EventsDaily <| Events | summarize count() by bin(Timestamp, 1d)",
+          "commandTimeout": "00:20:00"
+        },
+        "linkedService": {
+          "name": "EventsKQL",
+          "properties": {
+            "annotations": [],
+            "type": "KustoDatabase",
+            "typeProperties": {
+              "endpoint": "https://trd-abc123.z1.kusto.fabric.microsoft.com",
+              "workspaceId": "00000000-0000-0000-0000-000000000000",
+              "database": "8e9f0a1b-2c3d-4e5f-8a9b-0c1d2e3f4a5b"
+            }
+          }
+        }
+      },
+      {
+        "name": "Score",
+        "type": "FabricSparkJobDefinition",
+        "dependsOn": [
+          {
+            "activity": "Summarize events",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "typeProperties": {
+          "sparkJobDefinitionId": "aa11bb22-cc33-4d44-8e55-ff6677889900",
+          "workspaceId": "84912f9a-8d9a-43d0-a945-99e74142a0f2"
+        }
+      },
+      {
+        "name": "Daily copy job",
+        "type": "InvokeCopyJob",
+        "dependsOn": [
+          {
+            "activity": "Score",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "typeProperties": {
+          "copyJobId": "326f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+          "workspaceId": "00000000-0000-0000-0000-000000000000"
+        },
+        "externalReferences": {
+          "connection": "6d8146c6-1a2b-4c3d-9e8f-0a1b2c3d4e5f"
+        }
+      }
+    ]
+  }
+}

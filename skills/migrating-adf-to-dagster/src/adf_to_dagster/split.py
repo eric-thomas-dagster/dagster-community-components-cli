@@ -96,7 +96,7 @@ def _synapse_ws(f: Factory, a: Activity) -> str:
     ls = f.linked_services.get(a.linked_service)
     ep = (ls.props.get("endpoint") if ls else "") or ""
     m = re.match(r"https?://([^.]+)\.", ep) if isinstance(ep, str) else None
-    return m.group(1) if m else ""
+    return m.group(1) if m else (f.workspace if not a.linked_service else "")          # a Synapse workspace pipeline runs in its own workspace
 
 
 def _synapse(f: Factory, a: Activity) -> Comp:
@@ -120,6 +120,10 @@ def _synapse(f: Factory, a: Activity) -> Comp:
         extra = []
     if not name:
         raise NotEligible("the notebook or job reference is an expression or missing")
+    if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+        # AzureSynapseComponent (0.10.230) names the asset synapse_notebook_<name> / synapse_spark_job_<name> unchanged, and Dagster rejects a name with
+        # spaces or punctuation when the definitions load (registry gap, reference/component-wishlist-open.md)
+        raise NotEligible(f"{name!r} is not a valid Dagster name and AzureSynapseComponent uses it unchanged in the asset name (registry gap: no asset name override)")
     notes = [f"{', '.join(extra)} are not carried over (the component runs the notebook as saved)"] if extra else []
     return Comp(kind, a.name, [prefix + name], {"name": name, "workspace": _synapse_ws(f, a), "linked_service": a.linked_service, "params": params}, notes)
 
@@ -1194,7 +1198,7 @@ def _sproc_value(val, typ: str):
 
 _GUID = re.compile(r"^[0-9a-fA-F-]{32,40}$")
 _TYPE_COERCE = {"int": int, "integer": int, "float": float, "double": float, "bool": lambda v: str(v).lower() == "true", "boolean": lambda v: str(v).lower() == "true"}
-OPTIONAL = {"TridentNotebook", "Copy", "ExecuteDataFlow", "SqlServerStoredProcedure", "Delete", "Validation", "Script"}          # have an inline translation too, so a failed or blocked split is not a stub
+OPTIONAL = {"TridentNotebook", "SynapseNotebook", "Copy", "ExecuteDataFlow", "SqlServerStoredProcedure", "Delete", "Validation", "Script"}          # have an inline translation too, so a failed or blocked split is not a stub
 
 
 def _fabric_notebook(a: Activity, pipe_slug: str) -> Comp:
@@ -1202,8 +1206,10 @@ def _fabric_notebook(a: Activity, pipe_slug: str) -> Comp:
     nid = tp.get("notebookId")
     if not isinstance(nid, str) or not _GUID.match(nid):
         raise NotEligible("the notebook id is an expression or not a GUID")
+    if tp.get("itemName"):
+        raise NotEligible(f"the notebook id is a git logicalId (notebook {tp['itemName']!r} in the export), not a deployed item id: it runs inline, looked up by name")
     ws = tp.get("workspaceId")
-    here = isinstance(ws, dict) and str(ws.get("value", "")).replace(" ", "").lower() == "@pipeline().datafactory"
+    here = (isinstance(ws, dict) and str(ws.get("value", "")).replace(" ", "").lower() == "@pipeline().datafactory") or ws == "00000000-0000-0000-0000-000000000000"
     if not here and not (isinstance(ws, str) and _GUID.match(ws)):
         if ws is not None:
             raise NotEligible("the workspace id is an expression other than the current workspace")

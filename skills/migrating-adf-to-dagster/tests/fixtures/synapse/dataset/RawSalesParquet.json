@@ -1,0 +1,21 @@
+{
+  "name": "RawSalesParquet",
+  "properties": {
+    "linkedServiceName": {
+      "referenceName": "contosows-WorkspaceDefaultStorage",
+      "type": "LinkedServiceReference"
+    },
+    "annotations": [],
+    "type": "Parquet",
+    "typeProperties": {
+      "location": {
+        "type": "AzureBlobFSLocation",
+        "fileName": "orders.parquet",
+        "folderPath": "sales",
+        "fileSystem": "raw"
+      },
+      "compressionCodec": "snappy"
+    },
+    "schema": []
+  }
+}

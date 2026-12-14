@@ -1,0 +1,55 @@
+{
+  "name": "Transform Sales",
+  "properties": {
+    "folder": {
+      "name": "Sales"
+    },
+    "nbformat": 4,
+    "nbformat_minor": 2,
+    "bigDataPool": {
+      "referenceName": "sparkpool01",
+      "type": "BigDataPoolReference"
+    },
+    "sessionProperties": {
+      "driverMemory": "28g",
+      "driverCores": 4,
+      "executorMemory": "28g",
+      "executorCores": 4,
+      "numExecutors": 2,
+      "conf": {}
+    },
+    "metadata": {
+      "kernelspec": {
+        "name": "synapse_pyspark",
+        "display_name": "Synapse PySpark"
+      },
+      "language_info": {
+        "name": "python"
+      }
+    },
+    "cells": [
+      {
+        "cell_type": "code",
+        "metadata": {
+          "tags": [
+            "parameters"
+          ]
+        },
+        "source": [
+          "run_date = \"2026-01-01\"\n",
+          "region = \"all\""
+        ],
+        "execution_count": 1
+      },
+      {
+        "cell_type": "code",
+        "metadata": {},
+        "source": [
+          "df = spark.read.parquet(\"abfss://raw@contosodl.dfs.core.windows.net/sales/orders.parquet\")\n",
+          "df.groupBy(\"CustomerID\").sum(\"TotalDue\").write.mode(\"overwrite\").parquet(\"abfss://curated@contosodl.dfs.core.windows.net/sales_by_customer\")"
+        ],
+        "execution_count": 2
+      }
+    ]
+  }
+}

@@ -41,6 +41,18 @@
   "notes": 4,
   "outcome": "stub"
  },
+ "synapse::Ingest Sales": {
+  "class": "JUDG",
+  "stubs": 0,
+  "notes": 7,
+  "outcome": "split"
+ },
+ "synapse::Score Sales": {
+  "class": "NONE",
+  "stubs": 2,
+  "notes": 5,
+  "outcome": "stub"
+ },
  "synthetic::01-Numbered": {
   "class": "JUDG",
   "stubs": 0,

@@ -1,0 +1,169 @@
+{
+  "name": "Ingest Sales",
+  "type": "Microsoft.Synapse/workspaces/pipelines",
+  "properties": {
+    "activities": [
+      {
+        "name": "Copy orders to lake",
+        "type": "Copy",
+        "dependsOn": [],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "userProperties": [],
+        "typeProperties": {
+          "source": {
+            "type": "AzureSqlSource",
+            "sqlReaderQuery": "SELECT SalesOrderID, CustomerID, OrderDate, TotalDue FROM SalesLT.SalesOrderHeader",
+            "queryTimeout": "02:00:00",
+            "partitionOption": "None"
+          },
+          "sink": {
+            "type": "ParquetSink",
+            "storeSettings": {
+              "type": "AzureBlobFSWriteSettings"
+            },
+            "formatSettings": {
+              "type": "ParquetWriteSettings"
+            }
+          },
+          "enableStaging": false
+        },
+        "inputs": [
+          {
+            "referenceName": "SalesOrderHeader",
+            "type": "DatasetReference"
+          }
+        ],
+        "outputs": [
+          {
+            "referenceName": "RawSalesParquet",
+            "type": "DatasetReference"
+          }
+        ]
+      },
+      {
+        "name": "Transform sales",
+        "type": "SynapseNotebook",
+        "dependsOn": [
+          {
+            "activity": "Copy orders to lake",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "userProperties": [],
+        "typeProperties": {
+          "notebook": {
+            "referenceName": "Transform Sales",
+            "type": "NotebookReference"
+          },
+          "parameters": {
+            "region": {
+              "value": "emea",
+              "type": "string"
+            }
+          },
+          "snapshot": true,
+          "sparkPool": {
+            "referenceName": "sparkpool01",
+            "type": "BigDataPoolReference"
+          },
+          "conf": {
+            "spark.dynamicAllocation.enabled": null
+          },
+          "numExecutors": null
+        }
+      },
+      {
+        "name": "Load fact sales",
+        "type": "SqlPoolStoredProcedure",
+        "dependsOn": [
+          {
+            "activity": "Transform sales",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "userProperties": [],
+        "sqlPool": {
+          "referenceName": "salesdw",
+          "type": "SqlPoolReference"
+        },
+        "typeProperties": {
+          "storedProcedureName": "[dbo].[usp_load_fact_sales]",
+          "storedProcedureParameters": {
+            "batch_id": {
+              "value": "1",
+              "type": "Int"
+            },
+            "source": {
+              "value": "lake"
+            }
+          }
+        }
+      },
+      {
+        "name": "Update statistics",
+        "type": "Script",
+        "dependsOn": [
+          {
+            "activity": "Load fact sales",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "userProperties": [],
+        "linkedServiceName": {
+          "referenceName": "contosows-WorkspaceDefaultSqlServer",
+          "type": "LinkedServiceReference",
+          "parameters": {
+            "DBName": "salesdw"
+          }
+        },
+        "typeProperties": {
+          "scripts": [
+            {
+              "type": "NonQuery",
+              "text": "UPDATE STATISTICS dbo.FactSales;"
+            }
+          ],
+          "scriptBlockExecutionTimeout": "02:00:00"
+        }
+      }
+    ],
+    "folder": {
+      "name": "Sales"
+    },
+    "annotations": [],
+    "lastPublishTime": "2026-11-02T10:00:00Z"
+  }
+}

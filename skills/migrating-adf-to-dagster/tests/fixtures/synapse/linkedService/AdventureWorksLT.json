@@ -1,0 +1,19 @@
+{
+  "name": "AdventureWorksLT",
+  "type": "Microsoft.Synapse/workspaces/linkedservices",
+  "properties": {
+    "type": "AzureSqlDatabase",
+    "typeProperties": {
+      "connectionString": "Integrated Security=False;Encrypt=True;Connection Timeout=30;Data Source=contoso-sql.database.windows.net;Initial Catalog=AdventureWorksLT",
+      "password": {
+        "type": "AzureKeyVaultSecret",
+        "store": {
+          "referenceName": "ContosoKeyVault",
+          "type": "LinkedServiceReference"
+        },
+        "secretName": "awlt-password"
+      }
+    },
+    "annotations": []
+  }
+}

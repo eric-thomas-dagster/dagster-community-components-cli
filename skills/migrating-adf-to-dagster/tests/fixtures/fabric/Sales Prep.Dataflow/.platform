@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Dataflow",
+    "displayName": "Sales Prep"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "3d26c1a8-5e4b-4f0d-9c7a-2b8e6f1a4d55"
+  }
+}

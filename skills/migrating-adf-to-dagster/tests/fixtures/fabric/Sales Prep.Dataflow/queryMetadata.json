@@ -1,0 +1,14 @@
+{
+  "formatVersion": "202502",
+  "computeEngineSettings": {},
+  "name": "Sales Prep",
+  "queryGroups": [],
+  "documentLocale": "en-US",
+  "queriesMetadata": {
+    "Customers": {
+      "queryId": "6a1b2c3d-0000-4000-8000-000000000001",
+      "queryName": "Customers",
+      "loadEnabled": true
+    }
+  }
+}

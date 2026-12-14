@@ -37,6 +37,8 @@ def build_manifest(result: Result) -> dict:
     m = {"version": 1, "units": units, "questions": result.questions}
     if result.meta.get("cutover"):
         m["cutover"] = result.meta["cutover"]
+    if result.meta.get("platform"):
+        m["platform"] = result.meta["platform"]
     return m
 
 
@@ -108,5 +110,7 @@ def render_report(manifest: dict) -> str:
                   "| Pipeline | Activities | Component | Python | Stub | Component share |", "|---|---|---|---|---|---|"]
         lines += [f"| {s} | {c['activities']} | {c['component']} | {c['python']} | {c['stub']} | {c['component_share']:.0%} |" for s, c in cov]
     from .questions import render_questions
+    from .convert import render_platform
+    lines += render_platform(manifest.get("platform") or {})
     lines += render_questions(manifest.get("questions") or {})
     return "\n".join(lines) + "\n"

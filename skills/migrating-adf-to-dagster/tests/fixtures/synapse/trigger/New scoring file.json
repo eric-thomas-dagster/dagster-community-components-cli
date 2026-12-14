@@ -1,0 +1,28 @@
+{
+  "name": "New scoring file",
+  "properties": {
+    "annotations": [],
+    "runtimeState": "Started",
+    "pipelines": [
+      {
+        "pipelineReference": {
+          "referenceName": "Score Sales",
+          "type": "PipelineReference"
+        },
+        "parameters": {
+          "fileName": "@trigger().outputs.body.fileName"
+        }
+      }
+    ],
+    "type": "BlobEventsTrigger",
+    "typeProperties": {
+      "blobPathBeginsWith": "/scoring/blobs/incoming/",
+      "blobPathEndsWith": ".parquet",
+      "ignoreEmptyBlobs": true,
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/contoso-rg/providers/Microsoft.Storage/storageAccounts/contosodl",
+      "events": [
+        "Microsoft.Storage.BlobCreated"
+      ]
+    }
+  }
+}

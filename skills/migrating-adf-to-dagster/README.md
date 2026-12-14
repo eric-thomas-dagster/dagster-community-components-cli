@@ -13,7 +13,7 @@ uv run adf-to-dagster validate out --execute --advance      # gates 1-4; 4 is a 
 uv run adf-to-dagster status summary out/migration_manifest.json
 ```
 
-`path/to/factory` is a git-integrated factory folder or an ARM export (mixed is fine). Secrets are dropped on load; generated code reads `ADF_CONN_<LINKED_SERVICE>` (a SQLAlchemy URL), `ADF_FS_<LINKED_SERVICE>` (JSON fsspec storage options) and `ADF_GLOBAL_<NAME>` from the environment.
+`path/to/factory` is a git-integrated factory folder or an ARM export (mixed is fine), a Synapse workspace repo or `TemplateForWorkspace.json`, or a Fabric workspace's git-integration item folders (`src/adf_to_dagster/platforms.py` normalizes both to the ADF model). Secrets are dropped on load; generated code reads `ADF_CONN_<LINKED_SERVICE>` (a SQLAlchemy URL), `ADF_FS_<LINKED_SERVICE>` (JSON fsspec storage options) and `ADF_GLOBAL_<NAME>` from the environment.
 
 ## What is here
 
@@ -25,4 +25,4 @@ uv run adf-to-dagster status summary out/migration_manifest.json
 - `src/adf_to_dagster/cutover.py`: writes `CONNECTIONS.md` (linked service to Dagster resource), a names-only `.env.example`, `CUTOVER.md` (per-pipeline checklist) and `DEFERRED.md` next to the converted project; `adf-to-dagster cutover <manifest>` regenerates them.
 - `tools/verdict_snapshot.py` and `reference/verdict-snapshot.json`: per-pipeline result over `tests/fixtures`; `check` exits 1 on a worse result. `reference/component-wishlist-open.md` is the gaps-only list for the components repo.
 - `reference/component-coverage.md`: per activity type, how many fixture activities become registry components, generated Python or stubs, with the registry component that could take each and why it does not. `MIGRATION.md` and the manifest carry the same mix per pipeline (`coverage`).
-- `tests/`: 771 tests (743 pass and 28 skip on registry 0.10.230); `tests/fixtures/` has Microsoft's public samples (MIT, see its README) and a synthetic factory (`synthetic/`) that exercises every translated activity.
+- `tests/`: 787 tests (759 pass and 28 skip on registry 0.10.230); `tests/fixtures/` has Microsoft's public samples (MIT, see its README), a synthetic factory (`synthetic/`) that exercises every translated activity, and a Synapse workspace repo and Fabric git-integration workspace written for the tests (`synapse/`, `fabric/`; `tests/test_platforms.py`).

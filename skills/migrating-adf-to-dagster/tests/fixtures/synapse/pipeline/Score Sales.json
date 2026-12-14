@@ -1,0 +1,71 @@
+{
+  "name": "Score Sales",
+  "type": "Microsoft.Synapse/workspaces/pipelines",
+  "properties": {
+    "parameters": {
+      "fileName": {
+        "type": "string",
+        "defaultValue": "orders.parquet"
+      }
+    },
+    "activities": [
+      {
+        "name": "Score",
+        "type": "SparkJob",
+        "dependsOn": [],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "userProperties": [],
+        "typeProperties": {
+          "sparkJob": {
+            "referenceName": "Score Sales",
+            "type": "SparkJobDefinitionReference"
+          }
+        }
+      },
+      {
+        "name": "Score with override",
+        "type": "SparkJob",
+        "dependsOn": [
+          {
+            "activity": "Score",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "userProperties": [],
+        "typeProperties": {
+          "sparkJob": {
+            "referenceName": "Score Sales",
+            "type": "SparkJobDefinitionReference"
+          },
+          "args": [
+            "--input",
+            "@pipeline().parameters.fileName"
+          ],
+          "targetBigDataPool": {
+            "referenceName": "sparkpool01",
+            "type": "BigDataPoolReference"
+          },
+          "executorSize": "Medium",
+          "driverSize": "Medium",
+          "numExecutors": 2
+        }
+      }
+    ],
+    "annotations": []
+  }
+}
