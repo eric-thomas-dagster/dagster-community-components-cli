@@ -8,7 +8,7 @@ description: Guide for migrating Redwood RunMyJobs (formerly SAP CPS / Redwood S
 ## Install first
 
 ```
-uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.230 or later: the converter writes fields first released there, and its tests and the generated projects were run on it)
+uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.232 or later: the converter writes fields first released there, and its tests and the generated projects were run on it)
 ```
 
 | Feature | Needs |
@@ -18,7 +18,7 @@ uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxm
 | `fetch-ext`, `extract-json` | `RMJ_API_KEY`; `fetch` needs `RMJ_PASSWORD` (source-side only, never needed at run time) |
 | SQL, mail, SAP and dbt Cloud steps in the generated project | `RMJ_CONN_<NAME>`, `SMTP_*`, `SAP_*`, `DBT_CLOUD_*` in your deployment's environment configuration or secret store; `env-example` lists the names the project reads |
 
-Tests: `uv run --extra dev pytest -q` (about 25 minutes on Windows; the `accept` tests need `dg`). On registry 0.10.230: 245 tests, none skipped on Windows with Git for Windows installed (the generated steps call Python, not POSIX tools; the Perl and ksh tests use the `perl` and `sh` on PATH and skip only where neither exists); on Linux the two CMD tests skip (they need cmd.exe); the `tests/test_sap_xbp.py` tests use a fake XBP system written from SAP's documentation, not a live SAP system.
+Tests: `uv run --extra dev pytest -q` (about 25 minutes on Windows; the `accept` tests need `dg`). On registry 0.10.232: 249 tests, none skipped on Windows with Git for Windows installed (the generated steps call Python, not POSIX tools; the Perl and ksh tests use the `perl` and `sh` on PATH and skip only where neither exists); on Linux the two CMD tests skip (they need cmd.exe); the `tests/test_sap_xbp.py` tests use a fake XBP system written from SAP's documentation, not a live SAP system.
 
 Migrate honestly and incrementally: RunMyJobs stays authoritative until parity is shown, every source object gets an explicit disposition, and semantic differences are documented, never papered over.
 
@@ -170,6 +170,8 @@ runmyjobs-to-dagster equivalence rewrite/<unit>.spec.json --converter-project ou
 The spec holds only facts (inferred statements are marked *inferred*): every call with its type, resolved parameters and the command or SQL verbatim, parameters and defaults, the order graph, schedules (with the cron the converter derives and the elements it cannot), queues and what is shared, preconditions, status handlers, wait and raised events, partitions (run date, or the rows of a Table a loop ran over), owners, run-window rules, failures RunMyJobs tolerates, parameters set by RunMyJobs expressions, Report queries, the RedwoodScript patterns each script uses (with the definitions it looks up), notification targets, connection names (never values), time zones, what must be preserved, what differences are acceptable, and what the converter does with the unit today. `ESTATE.md` relates the units (chains calling chains, shared queues and definitions, events) so asset boundaries can be chosen across units. The gates are in `reference/rewrite-route.md` (since spec version 2 they also check that every asset holding a call keeps the spec's partitions and owners); the loud-stub rule applies: a rewrite that still contains an `RMJ-CAVEAT` stub fails the gate and the unit stays deferred.
 
 **RedwoodScript is ported on this route, not stubbed.** `analyze` names the patterns each script uses (submit, submit and wait, wait for children, output parameters, locks, table loops, job history, repository administration, plain logic) and `reference/rewrite-patterns/` gives the Dagster shape for each, with a runnable example that `tests/test_rewrite_patterns.py` executes. The patterns come from Redwood's public exports, where every one of the 25 RedwoodScript sources matches one. Scripts that administer RunMyJobs itself (create definitions, hold queues) have nothing to port: they stay stubbed and deferred for a person to retire.
+
+**Or keep it running in RunMyJobs for now: `convert --bridge`** (opt-in, registry 0.10.232). Instead of a stub, each RedwoodScript definition (except scripts that administer RunMyJobs) and each unmapped definition type becomes an asset that submits the definition to RunMyJobs over its Inbound REST API (`runmyjobs_integration`, `api_style: inbound_rest`) and waits for it. Set `RMJ_BRIDGE_ENDPOINT` and `RMJ_BRIDGE_API_KEY`. Bridged units stay "needs review"; the status path has not been confirmed against a real tenant. Port them later with the route above.
 
 ## Progress reporting
 

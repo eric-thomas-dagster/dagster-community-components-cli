@@ -31,8 +31,11 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "needs review", "unmapped"
 # 0.10.230 (templates PRs #167, #169): `on_window_closed: continue` on every windowed component (a closed window materializes marked skipped, so the
 # steps after it run, as in RunMyJobs), `freshness_max_lag_minutes` on the SQL, email, SAP, wait and dbt Cloud components, `failure_check: warn` on
 # the shell and task chain components, and the automation applicator read from a multi-document defs.yaml. Run: tests/test_registry_0_10_230.py.
-VERIFIED_REGISTRY = "0.10.230"
-MIN_REGISTRY = "0.10.230"
+# 0.10.232 (templates #215): runmyjobs_integration `api_style: inbound_rest` (POST /rest/v1/Job/<definition>/submit, X-API-KEY), `verify_ssl`; the
+# opt-in `convert --bridge` writes it for definitions the converter cannot translate. Its other changed defaults (wait_until_asset op name,
+# controlm_integration demo_mode/verify_ssl, sort stable, cross_tab concat) touch nothing the converter writes. Run: tests/test_bridge.py.
+VERIFIED_REGISTRY = "0.10.232"
+MIN_REGISTRY = "0.10.232"
 
 # Every generated registry component takes its dry-run switch from the environment when the definitions load: gate 4 sets RMJ_DRY_RUN=1,
 # production leaves it unset (the expression is then false). Verified on 0.10.206 and 0.10.207: loads with the variable unset, set, and runs for real when unset.
@@ -461,6 +464,8 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
                             "(runmyjobs-to-dagster analyze / prompt / accept; its patterns are in reference/rewrite-patterns/) or by hand")
         plan.stub_source = proc.command
         notes.append(plan.stub_reason)
+        if not any(p["pattern"] == "repository_admin" for p in _rws_detect(proc.command)):      # a script that edits RunMyJobs itself is not run from Dagster
+            plan.integ["bridge"] = _bridge_spec(proc, params)
     else:
         plan.status = UNMAPPED
         plan.stub_reason = _UNMAPPED_REASONS.get(proc.type, f"process type {proc.type!r} has no mapping (needs a dedicated integration)")
@@ -479,6 +484,8 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
         if shown:
             plan.stub_reason += "; call parameters: " + ", ".join(f"{k}={v!r}" for k, v in shown.items())
         notes.append(plan.stub_reason)
+        if not plan.integ.get("sap"):
+            plan.integ["bridge"] = _bridge_spec(proc, params)
     review_notes = [n for n in proc.extraction_notes if not n.startswith("source: ")]
     if review_notes:
         notes.extend(review_notes)
@@ -571,6 +578,23 @@ def _sqlplus_command(source: str, env: str) -> str:
     text = (f': "${{{env}:?set {env} to user/password@service}}"\n'          # a missing connect string stops here (sqlplus on an empty stdin would exit 0)
             f'{{ printf \'CONNECT %s\\n\' "${env}"; cat <<\'{delim}\'\n{body}\n{delim}\n}} | sqlplus -s -L /nolog')
     return text.replace("$", "$$")
+
+
+def _rws_detect(source: str) -> list[dict]:
+    from .rewrite.redwoodscript import detect
+    return detect(source)
+
+
+def _bridge_spec(proc: ProcessDef, params: dict) -> dict:
+    """What the RunMyJobs bridge (runmyjobs_integration, `convert --bridge`) submits for a definition it cannot translate: the definition by name and
+    the parameters with a literal value. A parameter set by a RunMyJobs expression (=..., ${...}) is left out, so RunMyJobs applies the definition's
+    own default (an expression set on the call itself is lost: the note says which)."""
+    lit = {k: str(v) for k, v in params.items() if v not in ("", None) and not str(v).strip().startswith(("=", "${"))}
+    expr = sorted(k for k, v in params.items() if isinstance(v, str) and v.strip().startswith(("=", "${")))
+    return {"name": proc.name, "parameters": lit, "expressions": expr, "queue": proc.queue, "application": proc.application}
+
+
+BRIDGE_ENV = {"endpoint": "RMJ_BRIDGE_ENDPOINT", "api_key": "RMJ_BRIDGE_API_KEY"}
 
 
 def _stub_plan(*, asset: str, group: str, deps: list[str], reason: str, source: str) -> Plan:
@@ -1101,13 +1125,16 @@ def _holiday_attrs(s, cond: str | None) -> dict:
 
 
 def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", chains: str = "task", dbt_jobs: dict[int, str] | None = None,
-            dbt_model_jobs: set[int] | None = None, asset_keys: str = "flat") -> Result:
+            dbt_model_jobs: set[int] | None = None, asset_keys: str = "flat", bridge: bool = False) -> Result:
     """Convert the model. `output` is "python" (one generated module) or "components" (registry-component YAML, with generated Python
     only for what has no component form: loud stubs and the dbt Cloud trigger). `chains` is "task" (components output: a linear chain whose steps
     are all shell, SQL or Python and whose settings agree becomes one TaskChainAssetComponent) or "assets" (every call is its own asset). `dbt_model_jobs` lists the dbt Cloud job ids that keep per-model assets (the default is one asset per job). `dbt_jobs` maps a dbt Cloud job id to its name (from `fetch-dbt-jobs`): a dbt Cloud step whose id is in it
     becomes the mirrored executable job asset (components output) instead of a generated Python step. `asset_keys` is "flat" (a call's asset is
     chain__step: one key segment, the default) or "path" (chain/step: a key path, so the catalog folds each chain into a folder; opt-in because it
-    renames every chain step's asset, which loses its materialization history in a project that already ran)."""
+    renames every chain step's asset, which loses its materialization history in a project that already ran). `bridge` (opt-in) sends the
+    definitions the converter cannot translate (RedwoodScript other than scripts that administer RunMyJobs, and definition types with no mapping) to
+    RunMyJobs over its Inbound REST API (runmyjobs_integration, api_style inbound_rest, 0.10.232) instead of stubbing them, so RunMyJobs keeps running
+    them until they are ported."""
     if asset_keys not in ("flat", "path"):
         raise ValueError(f"asset_keys must be 'flat' or 'path', got {asset_keys!r}")
     sep = "/" if asset_keys == "path" else "__"
@@ -1170,6 +1197,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
         return group_dir
 
     owners_ctx = {"v": []}             # the owners of the chain being converted (a process's own owners win)
+    bridge_jobs: list[dict] = []       # `bridge`: the definitions RunMyJobs keeps running, one runmyjobs_integration document for all (its sensors have fixed names)
     tolerant: dict[str, list[str]] = {}  # group dir -> assets that carry on after a failure RunMyJobs marks completed: each gets a WARN check
 
     def module(group_dir: str, block: str, fb: bool = False) -> None:
@@ -1199,6 +1227,21 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             if not comp:
                 call_note += "; python output: written as a registry component in the chain's components/ folder (python output has no SAP form)"
             plan.meta["sap_note"] = call_note
+        if bridge and plan.kind == "stub" and plan.integ.get("bridge"):
+            b = plan.integ["bridge"]
+            why_not = ("the asset key is a path (--asset-keys path); the bridge names flat assets" if "/" in plan.asset else
+                       "the step is partitioned; the bridge's partitions are one setting for all its jobs" if plan.partitions else "")
+            if why_not:
+                return f"not bridged: {why_not}"
+            bridge_jobs.append({"job_definition": b["name"], "asset_name": plan.asset, "description": f"RunMyJobs runs {b['name']} (bridge until ported)",
+                                **({"application": b["application"]} if b["application"] and not b["application"].startswith("$") else {}), **({"queue": b["queue"]} if b["queue"] else {}),
+                                "parameters": b["parameters"], "deps": list(plan.deps), "timeout_seconds": plan.timeout or None})
+            plan.kind, plan.status, plan.stub_reason = "rmj_bridge", REVIEW, ""
+            tally("component")
+            return (f"bridged: RunMyJobs runs definition {b['name']!r} (runmyjobs_integration over Inbound REST: set {BRIDGE_ENV['endpoint']} and "
+                    f"{BRIDGE_ENV['api_key']}); its parameters are sent with the submit" + (f"; parameter(s) {', '.join(b['expressions'])} hold RunMyJobs "
+                    "expressions and are left out, so RunMyJobs uses the definition's defaults" if b["expressions"] else "")
+                    + "; the asset is in group rmj_bridge (one component for all bridged definitions); port it later with the rewrite route")
         # Python output writes a registry component where generated Python would lose behaviour: an SAP job (no Python form) and a call with a
         # run_window (the generated runtime does not enforce windows). The rest stays generated Python, so a project with neither is unchanged.
         # A script definition (perl, csh, ksh, PowerShell, CMD) is always the registry shell component with `interpreter` + `script` (0.10.227): the
@@ -1742,6 +1785,19 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                               ["EnrichedDbtCloudWorkspaceComponent (mirror_jobs: both) mirrors each job as an asset and a job; " + creds
                                + ". To run the jobs through the mirrored asset instead of generated Python steps, run `fetch-dbt-jobs` and convert with --dbt-jobs"],
                               {}, "degraded"))
+    if bridge_jobs:
+        docs.setdefault(comp_dir("rmj_bridge"), []).append(_component_doc("RunMyJobsIntegrationComponent", {
+            "demo_mode": False, "endpoint": "{{ env.%s or 'SET_%s' }}" % (BRIDGE_ENV["endpoint"], BRIDGE_ENV["endpoint"]),
+            "api_style": "inbound_rest", "api_key_env": BRIDGE_ENV["api_key"], "verify_ssl": True,
+            "dry_run": DRY_RUN_EXPR, "group_name": "rmj_bridge", "jobs": [{k: v for k, v in j.items() if v not in (None, [], {})} for j in bridge_jobs]})
+            + "\n  partition_type: null")            # unpartitioned assets (the component's default is daily); _component_doc drops None values
+        items.append(Item("integration", "RunMyJobs bridge", f"defs/{comp_dir('rmj_bridge')}/defs.yaml", REVIEW,
+                          [f"runmyjobs_integration (api_style inbound_rest, 0.10.232) submits {len(bridge_jobs)} definition(s) RunMyJobs keeps running: "
+                           + ", ".join(sorted({j['job_definition'] for j in bridge_jobs}))
+                           + f". Set {BRIDGE_ENV['endpoint']} (the tenant's base URL, the paths /rest/v1/Job/<definition>/submit and /rest/v1/Job/<id> are appended) "
+                           f"and {BRIDGE_ENV['api_key']} (an Inbound REST API key, sent as X-API-KEY); TLS is verified. The status path is the component's reading "
+                           "of the Inbound REST extension, not confirmed against a tenant: check it on the tenant's Swagger page (override with status_path). "
+                           "Not run against a real RunMyJobs by anyone yet"], {}, "degraded"))
     alldocs = "\n".join(d for ds in docs.values() for d in ds)
     res_docs = []
     if "SapJobTriggerAssetComponent" in alldocs or '"type": "sap_job"' in alldocs:
