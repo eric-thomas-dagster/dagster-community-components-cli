@@ -85,14 +85,37 @@ def test_the_new_snaps_are_converted_not_stubs(tmp_path):
     assert "openpyxl" in (out / "pyproject.toml").read_text(encoding="utf-8")
 
 
-def test_pipeline_execute_of_a_child_taking_the_parents_documents_stays_a_stub(tmp_path):
-    pe = _snap("pe", "flow-pipeexec", "Run", {"pipeline": _lit("c"), "params": {"value": [{"paramName": {"value": "d"}, "paramValue": _ex("$d")}]}}, ins=("input0",), outs=())
-    child = {"h": _snap("h", "flow-head", "Head", {"numberOfDocs": _lit(1)}, ins=("input0",))}          # an open input view: fed by the parent in SnapLogic
-    for name, snaps, ls in (("p", {"g": _gen("g", [{"d": 1}]), "pe": pe}, [("g", "output0", "pe", "input0")]), ("c", child, [])):
-        (tmp_path / f"{name}.slp").write_text(json.dumps(_slp(snaps, ls)), encoding="utf-8")
-    proj = convert_files([tmp_path / "p.slp", tmp_path / "c.slp"], tmp_path / "out")
+def _child_input_project(tmp_path):
+    pe = _snap("pe", "flow-pipeexec", "Run", {"pipeline": _ex("_kid"), "params": {"value": []}}, ins=("input0",))      # the child is a parameter's default
+    child = {"m": _snap("m", "transform-datatransform", "Map", {"transformations": {"mappingRoot": {"value": "$"}, "mappingTable": {"value": [
+        {"expression": {"expression": True, "value": "$d"}, "targetPath": {"value": "$x"}}]}}, "passThrough": _lit(False), "nullSafeAccess": _lit(False)},
+        ins=("input0",))}                                                                               # an open input view: fed by the parent in SnapLogic
+    parent = {"g": _gen("g", [{"d": 1}, {"d": 2}]), "pe": pe, "f": _fmt("f"), "w": _writer("w", "out/kid.json")}
+    (tmp_path / "p.slp").write_text(json.dumps(_slp(parent, [("g", "output0", "pe", "input0"), ("pe", "output0", "f", "input0"), ("f", "output0", "w", "input0")],
+                                                    params=[("kid", "c")])), encoding="utf-8")
+    (tmp_path / "c.slp").write_text(json.dumps(_slp(child, [])), encoding="utf-8")
+    out = tmp_path / "out"
+    return out, convert_files([tmp_path / "p.slp", tmp_path / "c.slp"], out)
+
+
+def test_pipeline_execute_feeds_the_childs_open_input_view(tmp_path):
+    out, proj = _child_input_project(tmp_path)
     o = next(o for r in proj.pipelines for o in r.outcomes if o.label == "Run")
-    assert o.status == STUB and any("open input view" in t for t in o.todos)
+    assert o.status == "native-with-todo" and any("parameter 'kid'" in t for t in o.todos) and any("open input view" in t for t in o.todos)
+    assert "sl.child_input()" in (out / "src/snaplogic_project/defs/c/c.py").read_text(encoding="utf-8")
+
+
+@needs_dagster
+def test_pipeline_execute_feeds_the_childs_open_input_view_runs(tmp_path):
+    out, _ = _child_input_project(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    e = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(tmp_path / "files"), "DAGSTER_HOME": str(home)}
+    p = subprocess.run([str(REG_PY), "-c", _RUN], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600)
+    assert p.returncode == 0, p.stderr[-3000:]
+    r = json.loads(p.stdout.split("RESULT", 1)[1])
+    assert r["success"], r["fail"]
+    assert json.loads((tmp_path / "files/out/kid.json").read_text(encoding="utf-8")) == [{"x": 1}, {"x": 2}]      # one child run per parent document
 
 
 _RUN = '''

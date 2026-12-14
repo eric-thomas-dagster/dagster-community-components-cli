@@ -86,7 +86,7 @@ The open list is `migrating-streamsets-to-dagster/reference/component-wishlist-o
 
 ## SnapLogic
 
-The open list is `migrating-snaplogic-to-dagster/reference/component-wishlist-open.md`. All rows are released in 0.10.227; the Status column says what the converter adopted (2026-12-13). Tests: `tests/test_registry_227.py`, `tests/test_registry_adoption.py`, `tests/test_registry_resources.py`, `tests/test_snapshot.py`.
+The open list is `migrating-snaplogic-to-dagster/reference/component-wishlist-open.md`. Six asks found on 2026-12-14 are open there (section "Open asks found 2026-12-14"): lazy imports in the MySQL and Snowflake resources, a shared dict-returning `execute()` and a bound `insert_rows()` on the SQL resources, and op-callable entry points for `script_evaluator`'s `script_hook` and `snowflake_copy_into_asset`. The table below is the earlier list. All its rows are released in 0.10.227; the Status column says what the converter adopted (2026-12-13). Tests: `tests/test_registry_227.py`, `tests/test_registry_adoption.py`, `tests/test_registry_resources.py`, `tests/test_snapshot.py`.
 
 | # | Construct | Field / component | PR | Workaround to remove | Test to add | Status |
 |---|---|---|---|---|---|---|

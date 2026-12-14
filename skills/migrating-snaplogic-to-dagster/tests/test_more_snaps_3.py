@@ -122,3 +122,51 @@ def test_xml_s3_and_rest_post(tmp_path):
     assert all(st[k] not in (STUB, UNSUPPORTED) for k in ("S3W", "S3R", "Up", "Down", "XP", "XF", "Post")), st
     res = {d.name for d in (out / "src/snaplogic_project/defs/resources").iterdir()}
     assert "sl_s3_aws_conn_account" in res and "sl_s3_s3acct" in res
+
+
+def test_snowflake_elt_and_quoted_inserts(tmp_path):
+    assert sl.insert_sql("cat.db", "t", [{"a": 1, "b": "x'y"}], "`") == "INSERT INTO `cat`.`db`.`t` (`a`, `b`) VALUES\n(1, 'x''y')"
+    assert sl.insert_sql("S", "my t", [{"A": None}], None) == 'INSERT INTO S."my t" (A) VALUES\n(NULL)'
+    sf = ("SF", "com-snaplogic-snap-api-sql-accounts-snowflakeazuredatabaseaccount")
+    snaps = {"e": _with_account(_snap("e", "snowflake-execute", "SfExec", {"sqlStatement": _lit("show databases;"), "passThrough": _lit(False)}), *sf),
+             "s": _with_account(_snap("s", "snowflake-select", "SfSel", {"schemaName": _lit("TPCH"), "tableName": _lit("CUSTOMER"), "whereClause": _lit("C_CUSTKEY<=100")}), *sf),
+             "i": _expr_account(_snap("i", "snowflake-insert", "SfIns", {"schemaName": _ex("_schema_name"), "tableName": _ex("_table_name"), "createTable": _lit(True),
+                                                                        "isIcebergTable": _lit(False)}, ins=("input0",), outs=()), "_snowflake_acct"),
+             "di": _with_account(_snap("di", "databricks-insert", "DbxIns", {"databaseName": _lit("ops"), "tableName": _lit("stg"), "catalogName": _lit("hive_metastore"),
+                                                                            "useUnityCatalog": _lit(False)}, ins=("input0",), outs=()),
+                                 "DBX", "com-snaplogic-snap-api-sql-accounts-databricks-databricksdatabaseaccount"),
+             "es": _snap("es", "elt-eltselect", "EltSel", {"databaseName": _lit(None), "schemaName": _lit('"M"'), "tableName": _lit('"M"."T"'), "enableSqlQuery": _lit(False),
+                                                         "viewTableMapping": {"value": []}}),
+             "et": _snap("et", "elt-elttransform", "EltT", {"mappingTable": {"value": [{"sourceSqlExpression": _lit('LOWER("city")'), "targetSqlExpression": _lit("lcity")}]},
+                                                          "passThrough": _lit(True)}, ins=("input0",)),
+             "f": _fmt("f"), "w": _writer("w", "out/elt.json")}
+    links = [("s", "output0", "i", "input0"), ("s", "output0", "di", "input0"), ("es", "output0", "et", "input0"), ("et", "output0", "f", "input0"), ("f", "output0", "w", "input0")]
+    (tmp_path / "p.slp").write_text(json.dumps(_slp(snaps, links, params=[("schema_name", "S"), ("table_name", "T")])), encoding="utf-8")
+    out = tmp_path / "out"
+    proj = convert_files([tmp_path / "p.slp"], out)
+    st = {o.label: o.status for o in proj.pipelines[0].outcomes}
+    assert all(st[k] == "native-with-todo" for k in ("SfExec", "SfSel", "SfIns", "DbxIns", "EltSel", "EltT")), st
+    src = (out / "src/snaplogic_project/defs/p/p.py").read_text(encoding="utf-8")
+    assert "sl.sql_run(context.resources.sl_snowflake_sf, 'ctx'," in src and "sl.insert_sql(schema, table, rows, '`')" in src
+    assert "'*, LOWER(\"city\") AS lcity'" in src
+
+
+@needs_dagster
+def test_elt_select_and_transform_compose_sql_on_dagster(tmp_path):
+    snaps = {"es": _snap("es", "elt-eltselect", "EltSel", {"databaseName": _lit(None), "schemaName": _lit('"M"'), "tableName": _lit('"M"."T"'),
+                                                          "enableSqlQuery": _lit(False), "viewTableMapping": {"value": []}}),
+             "et": _snap("et", "elt-elttransform", "EltT", {"mappingTable": {"value": [{"sourceSqlExpression": _lit('LOWER("city")'), "targetSqlExpression": _lit("lcity")}]},
+                                                          "passThrough": _lit(True)}, ins=("input0",)),
+             "f": _fmt("f"), "w": _writer("w", "out/elt.json")}
+    (tmp_path / "p.slp").write_text(json.dumps(_slp(snaps, [("es", "output0", "et", "input0"), ("et", "output0", "f", "input0"), ("f", "output0", "w", "input0")])),
+                                    encoding="utf-8")
+    out = tmp_path / "out"
+    convert_files([tmp_path / "p.slp"], out)
+    home = tmp_path / "home"
+    home.mkdir()
+    e = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(tmp_path / "files"), "DAGSTER_HOME": str(home)}
+    p = subprocess.run([str(REG_PY), "-c", _RUN], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600)
+    assert p.returncode == 0, p.stderr[-3000:]
+    r = json.loads(p.stdout.split("RESULT", 1)[1])
+    assert r["success"], r["fail"]
+    assert json.loads((tmp_path / "files/out/elt.json").read_text(encoding="utf-8")) == [{"SQL": 'SELECT *, LOWER("city") AS lcity FROM (SELECT * FROM "M"."T")'}]
