@@ -1,0 +1,43 @@
+# Registry search evidence: `dagster-component search "<query>" --json` against dagster-community-components 0.10.231, run 2026-12-14. Columns: query, then the first six component ids returned.
+join	dataframe_join, spatial_join, warehouse_join, cross_join, lookup, video_compose
+join multiple	lookup, agentic_pipeline, technical_indicators, dataframe_union, customer_health_score, fuzzy_match
+append fields cartesian	
+multi row formula	multi_row_formula, warehouse_multi_row_formula, multi_field_formula, warehouse_multi_field_formula, agentic_pipeline, static_site
+transpose	transpose
+unpivot	unpivot, transpose
+cross tab	cross_tab, dataframe_to_delta_table, static_site, database_schema_inventory, dlt_load_collection, pyspark_feed_orchestrator
+pivot	pivot, unpivot, static_site, cross_tab, array_exploder, transpose
+dynamic input	agentic_pipeline, file_ingestion, hex_workspace
+yxdb	dataframe_from_yxdb
+running total	running_total, warehouse_multi_row_formula, smooth
+tile	tile_binning, static_site, pdf_report, dataframe_describe, html_dashboard, multi_field_binning
+generate rows	generate_rows, veo_video_generation, static_site, agentic_pipeline, synthetic_data, video_compose
+find replace	find_replace, map_values
+regex	regex_parser, http_poll_sensor, address_standardize, data_contract, agentic_pipeline, find_replace
+text to columns	text_to_columns, context_sql_tool_server, pdf_text_extractor, kustomer_conversations_ingestion, veo_video_generation, google_ads_customer_match_upsert
+data cleansing	data_cleansing, filter, audit_columns
+record id	record_id, zoho_crm_record_upsert, copper_record_upsert, insightly_record_upsert, salesforce_record_upsert, dynamics_crm_record_upsert
+auto field	auto_field, agentic_pipeline, static_site, playwright_mcp_server, hvr_hub_workspace, marketo_lead_upsert
+dynamic rename	dynamic_rename, field_mapper
+datetime parse	datetime_parser
+sample	sample, create_samples, oversample_field, ab_controls, vanta_evidence_upload, document_intelligence_tools
+summarize	summarize, document_summarizer, video_scene_summarizer, warehouse_summarize, sentry_mcp_server, tavily_ingestion
+sort	sort, static_site, smartsheet_row_upsert, technical_indicators, lookup, mongodb_reader
+formula	formula, multi_field_formula, multi_row_formula, warehouse_formula, warehouse_multi_field_formula, warehouse_multi_row_formula
+filter	filter, bounding_box_filter, warehouse_filter, static_site, commit_watch_sensor, close_crm_lead_upsert
+union	dataframe_union, warehouse_union, agentic_pipeline, context_sql_tool_server, geo_overlay, dataframe_join
+run command	dbt_command_resource, dbt_command_asset, skill_run, dbt_run_job, shell_command_asset, shell_command_job
+python script	python_asset, script_evaluator, pipes_python_asset, skill_run, playwright_site_audit, agentic_pipeline
+jupyter notebook	jupyter_notebook_asset, jupyter_notebook, dagstermill_notebook_asset
+r script	script_evaluator, litellm_audio_transcription, subscription_metrics, chargebee_resource, drift_conversations_ingestion, recurly_resource
+select columns	select_columns, automl_asset, static_site, stepwise, context_sql_tool_server, unpivot
+multi field formula	multi_field_formula, warehouse_multi_field_formula, agentic_pipeline, static_site
+unique dedup	unique_dedup, warehouse_dedup, hash, imputation
+batch macro	
+iterative	iterative_supervisor_agent, catalog_agent, llm_multi_path_router, stepwise, synthetic_prompt_generator
+sql query	clickhouse_sql_query, druid_sql_query, pinot_sql_query, questdb_sql_query, bigquery_query_asset, mcp_toolbox_server
+spatial	spatial_join, spatial_cluster, spatial_info, spatial_process, buffer, create_points
+json parse	json_path_extractor, llm_output_parser, regex_parser, agentic_pipeline, lambda_invoke_asset, per_row_http_fetcher
+download http	per_row_http_fetcher, playwright_site_audit, skill_run, static_site, microsoft_advertising_ingestion, geoip_database_updater
+report render	pdf_report, html_dashboard, agentic_pipeline
+mongodb	mongodb_mcp_server, mongodb_resource, mongodb_ingestion, mongodb_io_manager, mongodb_reader, mongodb_writer

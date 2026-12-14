@@ -1,0 +1,110 @@
+# Formula language coverage
+
+Generated from `formula.py`'s `FUNCTIONS` table (77 functions). Functions are matched case-insensitively, as Designer does. Every translated expression is evaluated by `alteryx_rt`, never by pandas.
+
+## Language
+
+- **Operators.** `+ - * /` (`/` is always a double; division by zero gives Null), comparisons `= == != <> < > <= >=`, `AND`/`&&`, `OR`/`||` (equal precedence, left to right [OPS]), `NOT`/`!`, `IN (...)`, `NOT IN (...)`.
+- **String comparison** ignores case [OPS].
+- **Null logic.** Null = Null is True, and `<`/`>` with a Null is False [NULL]. Number + Null = Null, string + Null = the string.
+- **`IF c THEN a ELSEIF ... ELSE b ENDIF`.** No ELSE gives Null. `IIF`, `Switch`.
+- **Field references.** `[Field]`, a bare simple name, `[Row-1:Field]` / `[Row+1:Field]` (Multi-Row only), `[_CurrentField_]` / `[_CurrentFieldName_]` (Multi-Field), and `[Name]`/`[Type]`/`[_CurrentField_]` over field metadata (Dynamic Select/Rename).
+- **Constants.** `[User.X]` and `[Engine.*]` workflow constants are inlined (noted).
+- **Comments.** `//` line comments and `/* block */` comments.
+- **`%` is not an operator** in Alteryx. It is rejected (use `Mod`).
+- **Results** are converted to the Formula field's Alteryx type and size.
+
+## Functions
+
+| Function | Arguments | Runtime | Caveat |
+|---|---|---|---|
+| abs | 1 | `rt.abs_` |  |
+| average | 1-n | `rt.average` |  |
+| averagenonnull | 1-n | `rt.averagenonnull` |  |
+| between | 3 | `rt.between` |  |
+| bitand | 2 | `rt.bitand` |  |
+| bitor | 2 | `rt.bitor` |  |
+| bitxor | 2 | `rt.bitxor` |  |
+| bound | 3 | `rt.bound` |  |
+| ceil | 1-2 | `rt.ceil` |  |
+| chartochar | 1 | `rt.chartochar` |  |
+| chartoint | 1 | `rt.chartoint` |  |
+| contains | 2-3 | `rt.contains` |  |
+| countwords | 1 | `rt.countwords` |  |
+| datetimeadd | 3 | `rt.datetimeadd` |  |
+| datetimeday | 1 | `rt.datetimeday` |  |
+| datetimediff | 3 | `rt.datetimediff` |  |
+| datetimefirstofmonth | 0 | `rt.datetimefirstofmonth` |  |
+| datetimeformat | 2-3 | `rt.datetimeformat` | English month/day names only (language argument other than English not supported) |
+| datetimehour | 1 | `rt.datetimehour` |  |
+| datetimelastofmonth | 0 | `rt.datetimelastofmonth` |  |
+| datetimeminutes | 1 | `rt.datetimeminutes` |  |
+| datetimemonth | 1 | `rt.datetimemonth` |  |
+| datetimenow | 0 | `rt.datetimenow` | the time the asset runs, in the run host's local time zone |
+| datetimeparse | 2-3 | `rt.datetimeparse` | English month/day names only (language argument other than English not supported) |
+| datetimeseconds | 1 | `rt.datetimeseconds` |  |
+| datetimetoday | 0 | `rt.datetimetoday` | the run host's local date |
+| datetimetrim | 2 | `rt.datetimetrim` |  |
+| datetimeyear | 1 | `rt.datetimeyear` |  |
+| endswith | 2-3 | `rt.endswith` |  |
+| exp | 1 | `rt.exp` |  |
+| findstring | 2 | `rt.findstring` |  |
+| floor | 1-2 | `rt.floor` |  |
+| getword | 2 | `rt.getword` |  |
+| iif | 3 | `rt.iif` |  |
+| isempty | 1 | `rt.isempty` |  |
+| isnull | 1 | `rt.isnull` |  |
+| isnumber | 1 | `rt.isnumber` | true for numeric columns only; a numeric-looking string is not a number |
+| isstring | 1 | `rt.isstring` |  |
+| left | 2 | `rt.left` |  |
+| length | 1 | `rt.length` |  |
+| log | 1 | `rt.log` |  |
+| log10 | 1 | `rt.log10` |  |
+| lowercase | 1 | `rt.lowercase` |  |
+| max | 1-n | `rt.max_` | Null arguments are ignored (Alteryx's documentation does not say) |
+| md5_ascii | 1 | `rt.md5_ascii` | text is encoded as Latin-1 before hashing |
+| min | 1-n | `rt.min_` | Null arguments are ignored (Alteryx's documentation does not say) |
+| mod | 2 | `rt.mod` |  |
+| null | 0 | `rt.null` |  |
+| padleft | 3 | `rt.padleft` |  |
+| padright | 3 | `rt.padright` |  |
+| pi | 0 | `rt.pi` |  |
+| pow | 2 | `rt.pow_` |  |
+| rand | 0 | `rt.rand` | numpy's generator, not Alteryx's: values differ run to run and from Alteryx |
+| randint | 1 | `rt.randint` | numpy's generator, not Alteryx's |
+| regex_countmatches | 2-3 | `rt.regex_countmatches` | Python `re` syntax |
+| regex_match | 2-3 | `rt.regex_match` | Python `re` syntax; Alteryx uses Boost/Perl syntax (most patterns are the same) |
+| regex_replace | 3-4 | `rt.regex_replace` | Python `re` syntax; $1 back-references are rewritten to \1 |
+| replace | 3 | `rt.replace` |  |
+| replacechar | 3 | `rt.replacechar` |  |
+| replacefirst | 3 | `rt.replacefirst` |  |
+| reversestring | 1 | `rt.reversestring` |  |
+| right | 2 | `rt.right` |  |
+| round | 2 | `rt.round_` |  |
+| sign | 1 | `rt.sign` |  |
+| sqrt | 1 | `rt.sqrt` |  |
+| startswith | 2-3 | `rt.startswith` |  |
+| substring | 2-3 | `rt.substring` |  |
+| switch | 2-n | `rt.switch` |  |
+| titlecase | 1 | `rt.titlecase` | Python str.title() rules: letters after an apostrophe are capitalised |
+| todate | 1 | `rt.todate` |  |
+| todatetime | 1 | `rt.todatetime` |  |
+| tonumber | 1-4 | `rt.tonumber` |  |
+| tostring | 1-4 | `rt.tostring` |  |
+| trim | 1-2 | `rt.trim` |  |
+| trimleft | 1-2 | `rt.trimleft` |  |
+| trimright | 1-2 | `rt.trimright` |  |
+| uppercase | 1 | `rt.uppercase` |  |
+
+## Not translated (the tool becomes a stub naming the function)
+
+- Spatial (`ST_*`).
+- `FileExists`, `FileGetFileName` and the other file functions.
+- `GetVal`, `GetEnvironmentVariable`, `Message`.
+- `DecomposeUnicodeForMatch`, `ConvertFromCodePage`.
+- `EscapeXMLMetacharacters`.
+- `DateTimeFormat` / `DateTimeParse` with a language other than English.
+- `MD5_UNICODE`. `IsInteger` (removed: its documented behaviour could not be pinned down).
+- Any function not in the table above.
+
+The corpus run lists every untranslated call per tool in `MIGRATION.md`.

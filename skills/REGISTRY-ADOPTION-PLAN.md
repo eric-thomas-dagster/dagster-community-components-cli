@@ -159,3 +159,19 @@ The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-op
 ### Open risk: the RunMyJobs bridge submit endpoint is unconfirmed
 
 `runmyjobs_integration` submits with `POST {endpoint}/scheduler/api/submitjob` and polls `GET {endpoint}/scheduler/api/processes/{id}`. These paths were only tested against a mock. Redwood's published Inbound REST Extension docs show a different shape: `POST <base>/rest/v1/Job/<JobDefinition>/submit`. The component's README says so too. Until a real RunMyJobs tenant confirms the submit and status paths (or the component gets a configurable path), do not route stubs through the bridge (row 11). If it is used at all, mark every bridged unit "needs review" and name the endpoint risk in the caveat.
+
+## Alteryx
+
+The open list is `migrating-alteryx-to-dagster/reference/component-wishlist-open.md`. Every row was read from source or searched with `--json` against 0.10.231 (2026-12-14; the evidence is in `reference/registry-audit.md` and `reference/registry-search-evidence.tsv`). No asks are released yet, so nothing is adopted.
+
+The corpus is the 58 public workflows in `docs/corpus.md`, which form the training set. The counts below are the tools that would move from Python to a component.
+
+| # | Construct | Field / component | Workaround to remove | Test to add | Status |
+|---|---|---|---|---|---|
+| 1 | Formula / Filter expression errors fail the run | `formula` / `filter`: `on_error: raise` (today errors become NaN, or rows pass through) | The `alteryx_rt.formula()` / `condition()` wrapper inside every expression | A KeyError in an expression fails the materialization | Open |
+| 2 | Join J/L/R (88 Python) | `dataframe_join`: three outputs; `Right_` prefix on clashes, keys included; no positional fallback | `rt.join` multi-asset | Synthetic J/L/R values from `test_end_to_end.py` | Open |
+| 3 | Summarize (66 Python) | `summarize`: keep Null groups; whole-frame first/last; concat separator; numeric sum over `str` columns on pandas 3 | `rt.summarize` | Null group kept; sum of a numeric-text column | Open |
+| 4 | Sort on text (26 Python) | `sort`: stable `kind="stable"`; `collation: alteryx_dictionary` | `rt.sort` | Ties keep input order; `a10` sorts after `a9` | Open |
+| 5 | Text To Columns (41), Cross Tab (37), Record ID, Running Total, grouped Sample, Transpose | Field fixes listed in the wishlist (rows 6-13) | The matching `rt.*` functions | Values from `tests/test_runtime.py` | Open |
+| 6 | Multi-Row Formula (25 Python) | `multi_row_formula`: expression mode with `[Row-1:X]` | `rt.multi_row` | Running total [10,13,14,29,29,33] | Open |
+| 7 | Join Multiple (21), Dynamic Input, JSON Parse (long format), yxdb writer, batch/iterative macro runner | New components | `rt.join_multiple`, `rt.dynamic_input_list`, `rt.json_parse`; Parquet in place of yxdb; stubs | Per the wishlist | Open |

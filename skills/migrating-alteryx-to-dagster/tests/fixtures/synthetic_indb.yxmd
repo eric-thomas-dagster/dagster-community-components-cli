@@ -1,0 +1,115 @@
+<?xml version="1.0"?>
+<AlteryxDocument yxmdVer="2023.1">
+  <Nodes>
+    <Node ToolID="1">
+      <GuiSettings Plugin="LockInGui.LockInInput.LockInInput"><Position x="0" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><Connection>Local Orders DB</Connection><Query>select id, region, qty, price from orders</Query></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="2">
+      <GuiSettings Plugin="LockInGui.LockInFilter.LockInFilter"><Position x="100" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><Mode>Simple</Mode><Simple><Field>qty</Field><Operator>&gt;</Operator><Operands><Operand>2</Operand></Operands></Simple></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="3">
+      <GuiSettings Plugin="LockInGui.LockInFormula.LockInFormula"><Position x="200" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><FormulaFields><FormulaField field="revenue" type="Double" size="8" expression="qty * price" /></FormulaFields></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="4">
+      <GuiSettings Plugin="LockInGui.LockInSummarize.LockInSummarize"><Position x="300" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><SummarizeFields><SummarizeField field="region" action="GroupBy" rename="region" /><SummarizeField field="revenue" action="Sum" rename="Sum_revenue" /><SummarizeField field="id" action="Count" rename="Count" /></SummarizeFields></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="5">
+      <GuiSettings Plugin="LockInGui.LockInStreamOut.LockInStreamOut"><Position x="400" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><Sort value="False" /></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="6">
+      <GuiSettings Plugin="LockInGui.LockInInput.LockInInput"><Position x="0" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><Connection>Local Orders DB</Connection><Query>select region as r_region, manager from regions</Query></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="7">
+      <GuiSettings Plugin="LockInGui.LockInJoin.LockInJoin"><Position x="400" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><JoinMode>LEFT</JoinMode><JoinFields><JoinInfo connection="Left"><Field field="region" /></JoinInfo><JoinInfo connection="Right"><Field field="r_region" /></JoinInfo></JoinFields></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="8">
+      <GuiSettings Plugin="LockInGui.LockInStreamOut.LockInStreamOut"><Position x="500" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><Sort value="False" /></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="9">
+      <GuiSettings Plugin="LockInGui.LockInStreamOut.LockInStreamOut"><Position x="200" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><Sort value="False" /></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+  </Nodes>
+  <Connections>
+    <Connection>
+      <Origin ToolID="1" Connection="Output" />
+      <Destination ToolID="2" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="True" />
+      <Destination ToolID="3" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="3" Connection="Output" />
+      <Destination ToolID="4" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="4" Connection="Output" />
+      <Destination ToolID="5" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="4" Connection="Output" />
+      <Destination ToolID="7" Connection="Left" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="6" Connection="Output" />
+      <Destination ToolID="7" Connection="Right" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="7" Connection="Output" />
+      <Destination ToolID="8" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="False" />
+      <Destination ToolID="9" Connection="Input" />
+    </Connection>
+  </Connections>
+  <Properties>
+    <MetaInfo><Name>synthetic</Name></MetaInfo>
+    <Constants></Constants>
+  </Properties>
+</AlteryxDocument>
