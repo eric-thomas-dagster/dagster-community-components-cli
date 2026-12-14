@@ -148,9 +148,10 @@ def test_corpus_converts_and_loads(tmp_path):
     out = tmp_path / "corpus"
     proj = convert_files(sorted(CORPUS.glob("*.slp")), out)
     t = proj.coverage()
-    assert t["pipelines"] == 63 and t["skipped"] == 3 and t["snaps"] == 487
-    assert t["native"] + t["native-with-todo"] + t["stub"] + t["unsupported"] == 487
-    assert 15 <= t["native_pct"] and 45 <= t["converted_pct"] <= 100        # floor guard, see reference/verdict-snapshot.json for exact numbers
+    # the 2026-12-14 corpus (docs/corpus.md): 245 files, 226 convertible pipelines
+    assert t["pipelines"] == 226 and t["skipped"] == 19 and t["snaps"] == 1658
+    assert t["native"] + t["native-with-todo"] + t["stub"] + t["unsupported"] == 1658
+    assert 20 <= t["native_pct"] and 70 <= t["converted_pct"] <= 100        # floor guard, see reference/verdict-snapshot.json for exact numbers
     if not _has("dagster_community_components"):
         pytest.skip("no Python with dagster-community-components")
     # Since registry 0.10.206 RedshiftResourceComponent builds without dagster-aws and psycopg2 (they are imported at the first real call), so every pipeline loads.
@@ -161,7 +162,8 @@ def test_corpus_converts_and_loads(tmp_path):
     (tmp_path / "h").mkdir()
     script = ("from snaplogic_project.definitions import defs\n"
               "d = defs()\n"
-              "print('ASSETS', len(list(d.resolve_asset_graph().get_all_asset_keys())))\n")
+              "import json\nprint('ASSETS' + json.dumps([k.to_user_string() for k in d.resolve_asset_graph().get_all_asset_keys()]))\n")
     p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=out2, timeout=600)
     assert p.returncode == 0, p.stderr[-3000:]
-    assert f"ASSETS {len(p2.pipelines)}" in p.stdout
+    keys = set(json.loads(p.stdout.split("ASSETS", 1)[1].strip().splitlines()[0]))
+    assert {r.slug for r in p2.pipelines} <= keys        # every pipeline's asset (plus external sources, sinks and task bridges)

@@ -1,11 +1,119 @@
 {
  "entries": {
+  "007026203c61": {
+   "snaps": 23,
+   "native": 5,
+   "native-with-todo": 12,
+   "stub": 1,
+   "unsupported": 5
+  },
+  "02c363647af2": {
+   "snaps": 7,
+   "native": 0,
+   "native-with-todo": 4,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "033c172b8a1a": {
+   "snaps": 4,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "04981b7fe09b": {
+   "snaps": 6,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 6
+  },
+  "04c56efc6d0a": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "0536b311ee89": {
+   "snaps": 2,
+   "native": 1,
+   "native-with-todo": 0,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "074ecd9aaac6": {
+   "snaps": 23,
+   "native": 5,
+   "native-with-todo": 12,
+   "stub": 1,
+   "unsupported": 5
+  },
+  "07cfa6d534e5": {
+   "snaps": 5,
+   "native": 2,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "087cfb3ea737": {
+   "skipped": true
+  },
+  "08b2603ca052": {
+   "snaps": 3,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "08b9779324ff": {
+   "snaps": 5,
+   "native": 2,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "094f6084f053": {
+   "snaps": 11,
+   "native": 4,
+   "native-with-todo": 7,
+   "stub": 0,
+   "unsupported": 0
+  },
   "09ea635017da": {
    "snaps": 1,
    "native": 0,
    "native-with-todo": 0,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "0a59eed1f5bb": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 3,
    "stub": 0,
-   "unsupported": 1
+   "unsupported": 2
+  },
+  "0ca61245a1ec": {
+   "snaps": 23,
+   "native": 5,
+   "native-with-todo": 12,
+   "stub": 1,
+   "unsupported": 5
+  },
+  "0e61d77b2dcf": {
+   "snaps": 8,
+   "native": 1,
+   "native-with-todo": 7,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "0e9975d305bf": {
+   "snaps": 3,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 0
   },
   "103d79a85077": {
    "snaps": 3,
@@ -14,12 +122,40 @@
    "stub": 1,
    "unsupported": 2
   },
+  "10df1ae27cd7": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 4,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "115b50d13fb9": {
+   "snaps": 12,
+   "native": 5,
+   "native-with-todo": 6,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "127aa1d12c2a": {
+   "snaps": 4,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 1
+  },
   "12835e2c78ab": {
    "snaps": 1,
    "native": 0,
    "native-with-todo": 0,
    "stub": 1,
    "unsupported": 0
+  },
+  "136ba8d542e6": {
+   "snaps": 9,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 6
   },
   "13ced20dfbd3": {
    "snaps": 1,
@@ -28,36 +164,120 @@
    "stub": 0,
    "unsupported": 0
   },
+  "14117201c053": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "15226995ba9d": {
+   "snaps": 23,
+   "native": 4,
+   "native-with-todo": 12,
+   "stub": 1,
+   "unsupported": 6
+  },
+  "184d88685239": {
+   "snaps": 4,
+   "native": 2,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "1bdeebb80fe1": {
+   "snaps": 5,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "1c1589f56694": {
+   "snaps": 22,
+   "native": 14,
+   "native-with-todo": 8,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "1ca3faf78b64": {
+   "snaps": 8,
+   "native": 3,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 2
+  },
   "20603328b043": {
    "snaps": 4,
    "native": 0,
-   "native-with-todo": 2,
+   "native-with-todo": 3,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "20aa19760cf0": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 5,
    "stub": 0,
-   "unsupported": 2
+   "unsupported": 0
+  },
+  "21a56bca10f1": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "2255fadbd31a": {
+   "snaps": 5,
+   "native": 1,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 1
   },
   "22898e9f4314": {
    "skipped": true
   },
-  "2ab900930e71": {
-   "snaps": 24,
-   "native": 3,
-   "native-with-todo": 12,
-   "stub": 4,
-   "unsupported": 5
+  "2322f7b8e030": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "298af664e76a": {
+   "snaps": 4,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 4
+  },
+  "29c6623b5761": {
+   "snaps": 11,
+   "native": 5,
+   "native-with-todo": 4,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "2bbde68193c4": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "2c9903b85704": {
+   "snaps": 12,
+   "native": 2,
+   "native-with-todo": 6,
+   "stub": 0,
+   "unsupported": 4
   },
   "2cf0e49cf724": {
    "snaps": 9,
    "native": 2,
-   "native-with-todo": 5,
-   "stub": 1,
-   "unsupported": 1
-  },
-  "2edd1866d56e": {
-   "snaps": 3,
-   "native": 1,
-   "native-with-todo": 1,
+   "native-with-todo": 7,
    "stub": 0,
-   "unsupported": 1
+   "unsupported": 0
   },
   "2f51c7e86ebf": {
    "snaps": 2,
@@ -76,26 +296,92 @@
   "327d40019824": {
    "skipped": true
   },
-  "3ad27acd24c9": {
-   "snaps": 7,
-   "native": 1,
-   "native-with-todo": 2,
-   "stub": 1,
-   "unsupported": 3
+  "32b8885178e8": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
   },
-  "3be98cd9e97a": {
+  "32f310e033c2": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "33cdd0d56416": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "36a7281ec1ab": {
    "snaps": 4,
    "native": 1,
    "native-with-todo": 2,
    "stub": 0,
    "unsupported": 1
   },
+  "377b348e927e": {
+   "skipped": true
+  },
+  "3ad27acd24c9": {
+   "snaps": 7,
+   "native": 1,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 3
+  },
+  "3be98cd9e97a": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "3cffe2859635": {
+   "snaps": 15,
+   "native": 4,
+   "native-with-todo": 11,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "3d62999e3834": {
+   "snaps": 14,
+   "native": 7,
+   "native-with-todo": 7,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "3de8925ba833": {
+   "snaps": 7,
+   "native": 4,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "3f2266453f00": {
+   "snaps": 5,
+   "native": 2,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
+  },
   "3f53d6fc7e5d": {
    "snaps": 4,
    "native": 0,
-   "native-with-todo": 3,
-   "stub": 1,
+   "native-with-todo": 4,
+   "stub": 0,
    "unsupported": 0
+  },
+  "4259f1b234e7": {
+   "snaps": 9,
+   "native": 0,
+   "native-with-todo": 4,
+   "stub": 3,
+   "unsupported": 2
   },
   "4341459ad637": {
    "snaps": 6,
@@ -103,6 +389,20 @@
    "native-with-todo": 2,
    "stub": 1,
    "unsupported": 2
+  },
+  "454316d4dd56": {
+   "snaps": 14,
+   "native": 6,
+   "native-with-todo": 6,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "462adc05653a": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
   },
   "47f09382d0ed": {
    "snaps": 1,
@@ -114,11 +414,25 @@
   "4c8d0adb22bf": {
    "snaps": 6,
    "native": 1,
-   "native-with-todo": 1,
-   "stub": 2,
+   "native-with-todo": 2,
+   "stub": 1,
    "unsupported": 2
   },
+  "4cc3993e89ed": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 5,
+   "stub": 0,
+   "unsupported": 0
+  },
   "4d248e4fb138": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "4e52da4c952d": {
    "snaps": 1,
    "native": 0,
    "native-with-todo": 1,
@@ -128,37 +442,72 @@
   "4f16de348015": {
    "snaps": 7,
    "native": 3,
-   "native-with-todo": 3,
-   "stub": 1,
+   "native-with-todo": 4,
+   "stub": 0,
    "unsupported": 0
+  },
+  "506356793239": {
+   "snaps": 10,
+   "native": 1,
+   "native-with-todo": 8,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "530982e4c16f": {
+   "snaps": 13,
+   "native": 3,
+   "native-with-todo": 7,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "53c2636df404": {
+   "snaps": 5,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 3
   },
   "54a95e4ebe8b": {
    "snaps": 5,
    "native": 2,
-   "native-with-todo": 1,
-   "stub": 2,
-   "unsupported": 0
-  },
-  "54f61dd5d9b6": {
-   "snaps": 2,
-   "native": 0,
-   "native-with-todo": 1,
+   "native-with-todo": 2,
    "stub": 1,
    "unsupported": 0
+  },
+  "557f7d059330": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
   },
   "5653e82bcb92": {
    "snaps": 3,
    "native": 1,
-   "native-with-todo": 1,
-   "stub": 1,
+   "native-with-todo": 2,
+   "stub": 0,
    "unsupported": 0
   },
-  "579f33b6fa83": {
+  "56e7949d3cf7": {
+   "snaps": 6,
+   "native": 2,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "598fc0acde5e": {
    "snaps": 2,
    "native": 0,
    "native-with-todo": 0,
-   "stub": 2,
-   "unsupported": 0
+   "stub": 0,
+   "unsupported": 2
+  },
+  "5a1be13b17fa": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 3
   },
   "5b45a7397f6f": {
    "snaps": 6,
@@ -167,6 +516,13 @@
    "stub": 4,
    "unsupported": 2
   },
+  "5c57e9ad2abf": {
+   "snaps": 8,
+   "native": 0,
+   "native-with-todo": 4,
+   "stub": 0,
+   "unsupported": 4
+  },
   "5c73c6bbc858": {
    "snaps": 3,
    "native": 1,
@@ -174,45 +530,180 @@
    "stub": 1,
    "unsupported": 1
   },
-  "5ec44d170a71": {
-   "snaps": 12,
-   "native": 2,
+  "5ef924a2419f": {
+   "snaps": 6,
+   "native": 1,
    "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 3
+  },
+  "5f470c7f4494": {
+   "skipped": true
+  },
+  "6039ed17abf9": {
+   "snaps": 5,
+   "native": 2,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "61079379ac1a": {
+   "snaps": 8,
+   "native": 0,
+   "native-with-todo": 7,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "62cf4700a65c": {
+   "skipped": true
+  },
+  "62d3a11d8991": {
+   "snaps": 13,
+   "native": 6,
+   "native-with-todo": 7,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "641f96c3cc2a": {
+   "snaps": 20,
+   "native": 2,
+   "native-with-todo": 5,
+   "stub": 1,
+   "unsupported": 12
+  },
+  "67ec2e019a6d": {
+   "snaps": 17,
+   "native": 3,
+   "native-with-todo": 10,
    "stub": 4,
-   "unsupported": 4
+   "unsupported": 0
+  },
+  "6813b03e16b6": {
+   "snaps": 10,
+   "native": 2,
+   "native-with-todo": 7,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "68f5679aae59": {
+   "snaps": 14,
+   "native": 5,
+   "native-with-todo": 8,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "696cbe6ecf1a": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 4,
+   "stub": 1,
+   "unsupported": 0
   },
   "69f8eb3513a7": {
    "snaps": 20,
    "native": 8,
-   "native-with-todo": 5,
-   "stub": 6,
+   "native-with-todo": 11,
+   "stub": 0,
    "unsupported": 1
   },
-  "6d13261f8067": {
-   "snaps": 21,
-   "native": 3,
+  "6ae42d75c961": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "6b1720b5ed11": {
+   "snaps": 4,
+   "native": 0,
    "native-with-todo": 3,
-   "stub": 3,
-   "unsupported": 12
+   "stub": 0,
+   "unsupported": 1
+  },
+  "6ba75b253b95": {
+   "snaps": 5,
+   "native": 2,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "6dfb0b1a0c05": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 5,
+   "stub": 0,
+   "unsupported": 0
   },
   "6e655570c6f1": {
    "snaps": 12,
    "native": 2,
-   "native-with-todo": 4,
-   "stub": 3,
-   "unsupported": 3
-  },
-  "6eb95fb9d3f7": {
-   "snaps": 2,
-   "native": 0,
-   "native-with-todo": 1,
-   "stub": 1,
+   "native-with-todo": 10,
+   "stub": 0,
    "unsupported": 0
   },
-  "72635e2f944c": {
+  "6fb145bd6546": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "706b4d9ded83": {
    "snaps": 3,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "718db692ab97": {
+   "snaps": 9,
+   "native": 0,
+   "native-with-todo": 7,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "7266792a20f8": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "75ce58098bff": {
+   "skipped": true
+  },
+  "76fc98d9f1d8": {
+   "snaps": 6,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 6
+  },
+  "78832c0f7af8": {
+   "snaps": 5,
+   "native": 2,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "7b11736f60c7": {
+   "snaps": 5,
    "native": 1,
    "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 3
+  },
+  "7b32e0f8d14b": {
+   "snaps": 9,
+   "native": 3,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 3
+  },
+  "7bcd92335524": {
+   "snaps": 15,
+   "native": 6,
+   "native-with-todo": 8,
    "stub": 0,
    "unsupported": 1
   },
@@ -223,6 +714,37 @@
    "stub": 3,
    "unsupported": 1
   },
+  "7f041d555bb6": {
+   "snaps": 9,
+   "native": 0,
+   "native-with-todo": 8,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "7fb287f2a75f": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "7fbdc17ea17c": {
+   "snaps": 9,
+   "native": 4,
+   "native-with-todo": 3,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "8103c09af59c": {
+   "skipped": true
+  },
+  "81952f7cb314": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 2
+  },
   "81c9c1f1367b": {
    "snaps": 6,
    "native": 4,
@@ -230,19 +752,102 @@
    "stub": 0,
    "unsupported": 0
   },
+  "83c00a4748ca": {
+   "snaps": 8,
+   "native": 3,
+   "native-with-todo": 5,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "83c3e5267ed2": {
+   "snaps": 4,
+   "native": 0,
+   "native-with-todo": 4,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "8629c4a16f13": {
+   "skipped": true
+  },
+  "86b6f33f1fe1": {
+   "snaps": 11,
+   "native": 0,
+   "native-with-todo": 8,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "87e84da2eb06": {
+   "snaps": 7,
+   "native": 4,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
+  },
   "87eef729b820": {
    "snaps": 5,
    "native": 1,
-   "native-with-todo": 2,
-   "stub": 1,
+   "native-with-todo": 3,
+   "stub": 0,
    "unsupported": 1
+  },
+  "8820ee84fe91": {
+   "snaps": 4,
+   "native": 2,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "88464b0941cc": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "889ad2bff381": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "88debd7b4dce": {
+   "snaps": 3,
+   "native": 1,
+   "native-with-todo": 0,
+   "stub": 2,
+   "unsupported": 0
+  },
+  "89600de193d7": {
+   "snaps": 5,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 5
+  },
+  "8aa027238b71": {
+   "snaps": 13,
+   "native": 1,
+   "native-with-todo": 6,
+   "stub": 0,
+   "unsupported": 6
+  },
+  "8b64d73b7550": {
+   "snaps": 7,
+   "native": 4,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
   },
   "8bacaec613f6": {
    "snaps": 2,
    "native": 0,
-   "native-with-todo": 0,
-   "stub": 2,
+   "native-with-todo": 2,
+   "stub": 0,
    "unsupported": 0
+  },
+  "8bd4ab138e76": {
+   "skipped": true
   },
   "8c75200195fe": {
    "snaps": 3,
@@ -251,19 +856,71 @@
    "stub": 0,
    "unsupported": 0
   },
+  "8f72e93ac7cc": {
+   "snaps": 37,
+   "native": 15,
+   "native-with-todo": 19,
+   "stub": 0,
+   "unsupported": 3
+  },
   "91485372941c": {
    "snaps": 28,
-   "native": 2,
-   "native-with-todo": 14,
-   "stub": 12,
+   "native": 4,
+   "native-with-todo": 18,
+   "stub": 6,
    "unsupported": 0
   },
   "91dd18668469": {
    "snaps": 5,
    "native": 1,
-   "native-with-todo": 2,
-   "stub": 1,
+   "native-with-todo": 3,
+   "stub": 0,
    "unsupported": 1
+  },
+  "92ef0142a10a": {
+   "snaps": 7,
+   "native": 0,
+   "native-with-todo": 4,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "9314c9861910": {
+   "snaps": 9,
+   "native": 4,
+   "native-with-todo": 4,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "93a41d665d62": {
+   "snaps": 6,
+   "native": 2,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "93d6e81a8b4a": {
+   "snaps": 18,
+   "native": 7,
+   "native-with-todo": 7,
+   "stub": 0,
+   "unsupported": 4
+  },
+  "945bce940741": {
+   "skipped": true
+  },
+  "964529aa71f5": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "987f844063ae": {
+   "snaps": 24,
+   "native": 7,
+   "native-with-todo": 11,
+   "stub": 0,
+   "unsupported": 6
   },
   "98fb719235e4": {
    "snaps": 1,
@@ -275,49 +932,160 @@
   "99c741e7d61d": {
    "snaps": 11,
    "native": 1,
-   "native-with-todo": 7,
-   "stub": 1,
-   "unsupported": 2
+   "native-with-todo": 10,
+   "stub": 0,
+   "unsupported": 0
   },
-  "a3127d2492e4": {
-   "snaps": 6,
-   "native": 0,
-   "native-with-todo": 3,
-   "stub": 1,
-   "unsupported": 2
-  },
-  "a618af1a531a": {
-   "snaps": 8,
-   "native": 5,
+  "99f992bccd91": {
+   "snaps": 4,
+   "native": 1,
    "native-with-todo": 2,
    "stub": 0,
    "unsupported": 1
   },
-  "aabf62fb5a8c": {
+  "9c90ac4e5240": {
+   "snaps": 9,
+   "native": 3,
+   "native-with-todo": 5,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "9d8b1c4f8a5b": {
+   "snaps": 8,
+   "native": 2,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 4
+  },
+  "9e80839bc1c5": {
+   "snaps": 4,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 3
+  },
+  "9f36af5b03a3": {
+   "snaps": 5,
+   "native": 3,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "9f4c8298b316": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "9fdeeb4b12f1": {
+   "skipped": true
+  },
+  "a2bb7525631e": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "a2e0d8b5fc9a": {
+   "snaps": 30,
+   "native": 7,
+   "native-with-todo": 21,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "a3127d2492e4": {
+   "snaps": 6,
+   "native": 0,
+   "native-with-todo": 4,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "a36f0a605134": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "a618af1a531a": {
+   "snaps": 8,
+   "native": 6,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "a684fe872fee": {
+   "skipped": true
+  },
+  "a81248a3e34d": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "a812c598821d": {
    "snaps": 3,
    "native": 2,
    "native-with-todo": 1,
    "stub": 0,
    "unsupported": 0
   },
-  "aaed50ef7d13": {
-   "snaps": 33,
-   "native": 7,
-   "native-with-todo": 13,
-   "stub": 10,
+  "a8a894454b57": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 0,
+   "stub": 0,
    "unsupported": 3
+  },
+  "a970780910cc": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "a9b89c1b3af0": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "a9ceb27f6c59": {
+   "snaps": 33,
+   "native": 1,
+   "native-with-todo": 27,
+   "stub": 2,
+   "unsupported": 3
+  },
+  "ab13825c5bb7": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 1
   },
   "ab8cd3289784": {
    "snaps": 42,
    "native": 11,
-   "native-with-todo": 15,
-   "stub": 13,
-   "unsupported": 3
+   "native-with-todo": 22,
+   "stub": 8,
+   "unsupported": 1
   },
   "abc5eb8faca9": {
    "snaps": 3,
    "native": 2,
    "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "ac12f72b2fe3": {
+   "snaps": 4,
+   "native": 0,
+   "native-with-todo": 3,
    "stub": 0,
    "unsupported": 1
   },
@@ -328,12 +1096,75 @@
    "stub": 0,
    "unsupported": 0
   },
+  "ae050f09c9ec": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "af344f5e438a": {
+   "snaps": 4,
+   "native": 2,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "af558dd5ff58": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "b1310278f181": {
+   "snaps": 8,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 6,
+   "unsupported": 0
+  },
+  "b2c78518dee9": {
+   "snaps": 12,
+   "native": 4,
+   "native-with-todo": 6,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "b3219960d9b4": {
+   "snaps": 13,
+   "native": 6,
+   "native-with-todo": 7,
+   "stub": 0,
+   "unsupported": 0
+  },
   "b36bf76f4ac2": {
    "snaps": 4,
    "native": 1,
    "native-with-todo": 0,
    "stub": 1,
    "unsupported": 2
+  },
+  "b3aac196dd41": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 5,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "b5aa606c4c5e": {
+   "snaps": 9,
+   "native": 4,
+   "native-with-todo": 3,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "b71a18a486d3": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
   },
   "b8f7129611d8": {
    "snaps": 4,
@@ -344,24 +1175,111 @@
   },
   "b9071c9a0830": {
    "snaps": 4,
-   "native": 1,
-   "native-with-todo": 1,
-   "stub": 2,
+   "native": 2,
+   "native-with-todo": 2,
+   "stub": 0,
    "unsupported": 0
   },
-  "c93e3ea67ed4": {
-   "snaps": 2,
+  "bb3527d6b746": {
+   "snaps": 8,
    "native": 0,
    "native-with-todo": 0,
-   "stub": 1,
+   "stub": 2,
+   "unsupported": 6
+  },
+  "bc41445b93cb": {
+   "snaps": 7,
+   "native": 3,
+   "native-with-todo": 3,
+   "stub": 0,
    "unsupported": 1
+  },
+  "bce4b00bee5f": {
+   "snaps": 4,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "be9c0fa37094": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "c1f11ab2dce2": {
+   "snaps": 7,
+   "native": 0,
+   "native-with-todo": 4,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "c2cfc6832d51": {
+   "snaps": 32,
+   "native": 8,
+   "native-with-todo": 22,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "c31f8ca95786": {
+   "snaps": 2,
+   "native": 1,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "c320a88c90bf": {
+   "snaps": 4,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 1,
+   "unsupported": 2
+  },
+  "c3c532306920": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "c5090e96a5e9": {
+   "snaps": 5,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "c51361945637": {
+   "skipped": true
+  },
+  "c7ad8e501bc1": {
+   "snaps": 3,
+   "native": 1,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 2
   },
   "c9d303e3d436": {
    "snaps": 31,
-   "native": 9,
-   "native-with-todo": 8,
-   "stub": 12,
-   "unsupported": 2
+   "native": 13,
+   "native-with-todo": 18,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "cb5efd0b8a5b": {
+   "snaps": 11,
+   "native": 3,
+   "native-with-todo": 7,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "cbf1152400e1": {
+   "snaps": 3,
+   "native": 2,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 1
   },
   "cd0512e1c205": {
    "snaps": 14,
@@ -370,6 +1288,23 @@
    "stub": 3,
    "unsupported": 9
   },
+  "cdc5579cd3fa": {
+   "skipped": true
+  },
+  "ce7c627d8384": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "d080e4209660": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 2
+  },
   "d09a0f86b6c8": {
    "snaps": 1,
    "native": 0,
@@ -377,36 +1312,185 @@
    "stub": 0,
    "unsupported": 0
   },
-  "db75cc1c08fa": {
-   "snaps": 2,
-   "native": 1,
-   "native-with-todo": 0,
-   "stub": 1,
+  "d375ea3df71e": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
    "unsupported": 0
   },
-  "e69ee845db5b": {
-   "snaps": 13,
+  "d41a866b8f31": {
+   "skipped": true
+  },
+  "d43b89cb0a3e": {
+   "skipped": true
+  },
+  "d671a5b48136": {
+   "snaps": 6,
    "native": 2,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "d79c7111c24a": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "d97df885d637": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "da84f2cf642a": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "dacfa9981083": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 3
+  },
+  "db5d5577d725": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 1,
+   "unsupported": 1
+  },
+  "dc33a86812d4": {
+   "snaps": 3,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "dcf08f0067ea": {
+   "snaps": 11,
+   "native": 5,
+   "native-with-todo": 4,
+   "stub": 0,
+   "unsupported": 2
+  },
+  "dfbbb5dbfa87": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "dfc0973e1aa3": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 5,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "e2cdefb99066": {
+   "snaps": 17,
+   "native": 6,
    "native-with-todo": 9,
    "stub": 1,
    "unsupported": 1
   },
+  "e2feebd86f07": {
+   "snaps": 5,
+   "native": 1,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "e31680d14802": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "e61614c1e6ec": {
+   "snaps": 6,
+   "native": 1,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 3
+  },
+  "e6319a34d4e4": {
+   "skipped": true
+  },
+  "e69ee845db5b": {
+   "snaps": 13,
+   "native": 2,
+   "native-with-todo": 11,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "e6a73e8425f4": {
+   "snaps": 9,
+   "native": 1,
+   "native-with-todo": 8,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "e770fd757648": {
+   "snaps": 4,
+   "native": 1,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 2
+  },
   "e7bf79c810b6": {
    "snaps": 5,
    "native": 1,
-   "native-with-todo": 2,
-   "stub": 1,
+   "native-with-todo": 3,
+   "stub": 0,
    "unsupported": 1
   },
   "e83020485f26": {
    "snaps": 7,
    "native": 4,
-   "native-with-todo": 2,
-   "stub": 1,
+   "native-with-todo": 3,
+   "stub": 0,
    "unsupported": 0
   },
-  "e8572619a9da": {
+  "e8d95a59f7ed": {
+   "snaps": 10,
+   "native": 1,
+   "native-with-todo": 4,
+   "stub": 4,
+   "unsupported": 1
+  },
+  "ea6d719b3f54": {
+   "snaps": 9,
+   "native": 4,
+   "native-with-todo": 5,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "ea9436942578": {
    "skipped": true
+  },
+  "eca4c4fd0c7e": {
+   "snaps": 8,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 5
+  },
+  "ecbb4dedf5dc": {
+   "snaps": 9,
+   "native": 3,
+   "native-with-todo": 5,
+   "stub": 0,
+   "unsupported": 1
   },
   "ee7d32662f23": {
    "snaps": 3,
@@ -415,32 +1499,130 @@
    "stub": 0,
    "unsupported": 0
   },
+  "ef7e6380baa0": {
+   "snaps": 4,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 1
+  },
+  "ef8eff85b838": {
+   "snaps": 2,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "f0a03b7b9c42": {
+   "snaps": 30,
+   "native": 8,
+   "native-with-todo": 11,
+   "stub": 2,
+   "unsupported": 9
+  },
   "f10009d18745": {
    "snaps": 4,
    "native": 1,
-   "native-with-todo": 2,
-   "stub": 1,
+   "native-with-todo": 3,
+   "stub": 0,
    "unsupported": 0
   },
-  "f3dcabfa401d": {
-   "snaps": 23,
+  "f1229726e354": {
+   "snaps": 6,
    "native": 2,
-   "native-with-todo": 3,
+   "native-with-todo": 0,
    "stub": 3,
-   "unsupported": 15
+   "unsupported": 1
+  },
+  "f38c57f6ffe0": {
+   "snaps": 17,
+   "native": 4,
+   "native-with-todo": 7,
+   "stub": 3,
+   "unsupported": 3
+  },
+  "f417e09e261b": {
+   "snaps": 1,
+   "native": 0,
+   "native-with-todo": 1,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "f535ea3b6ab8": {
+   "snaps": 10,
+   "native": 0,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 7
+  },
+  "f55db14bcd6b": {
+   "snaps": 1,
+   "native": 1,
+   "native-with-todo": 0,
+   "stub": 0,
+   "unsupported": 0
   },
   "f7e0af92777c": {
    "snaps": 9,
    "native": 0,
-   "native-with-todo": 2,
-   "stub": 1,
+   "native-with-todo": 3,
+   "stub": 0,
    "unsupported": 6
+  },
+  "f819a08de331": {
+   "snaps": 3,
+   "native": 2,
+   "native-with-todo": 0,
+   "stub": 1,
+   "unsupported": 0
+  },
+  "f8fef36351f3": {
+   "snaps": 9,
+   "native": 4,
+   "native-with-todo": 5,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "f98ecd3870ac": {
+   "snaps": 5,
+   "native": 1,
+   "native-with-todo": 4,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "fa13c0d64280": {
+   "snaps": 11,
+   "native": 2,
+   "native-with-todo": 6,
+   "stub": 2,
+   "unsupported": 1
+  },
+  "faba3a96d66e": {
+   "snaps": 8,
+   "native": 2,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 4
+  },
+  "fb7dc6bb4d92": {
+   "snaps": 3,
+   "native": 0,
+   "native-with-todo": 2,
+   "stub": 0,
+   "unsupported": 1
   },
   "fdc45755aede": {
    "snaps": 10,
    "native": 1,
-   "native-with-todo": 8,
-   "stub": 1,
+   "native-with-todo": 9,
+   "stub": 0,
+   "unsupported": 0
+  },
+  "fe51354e02da": {
+   "snaps": 5,
+   "native": 1,
+   "native-with-todo": 4,
+   "stub": 0,
    "unsupported": 0
   },
   "ff7fbb5a426f": {
@@ -449,22 +1631,26 @@
    "native-with-todo": 2,
    "stub": 0,
    "unsupported": 3
+  },
+  "ffcca406ecf0": {
+   "snaps": 5,
+   "native": 2,
+   "native-with-todo": 3,
+   "stub": 0,
+   "unsupported": 0
   }
  },
  "total": {
-  "pipelines": 63,
-  "skipped": 3,
-  "snaps": 487,
-  "native": 99,
-  "native-with-todo": 168,
-  "stub": 114,
-  "unsupported": 106,
-  "native_pct": 20.3,
-  "converted_pct": 54.8
+  "pipelines": 226,
+  "skipped": 19,
+  "snaps": 1658,
+  "native": 395,
+  "native-with-todo": 852,
+  "stub": 95,
+  "unsupported": 316,
+  "native_pct": 23.8,
+  "converted_pct": 75.2
  },
- "project_loads": {
-  "ok": true,
-  "assets": 63
- },
+ "project_loads": null,
  "label": "converted and tested against documented behavior only; training-set numbers (the mapper was built from this corpus)"
 }
