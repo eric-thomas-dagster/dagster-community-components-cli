@@ -1,4 +1,4 @@
-"""alteryx-to-dagster command line: show, inventory, convert."""
+"""alteryx-to-dagster command line: show, inventory, convert; rewrite route: analyze, prompt, accept, equivalence."""
 from __future__ import annotations
 
 from collections import Counter
@@ -111,6 +111,88 @@ def convert(sources, out, pkg, macro_dir):
                    f"({w['component_pct']}% components, {w['converted_pct']}% converted)")
     click.echo(f"TOTAL {cov['workflows']} workflows, {cov['compute_tools']} tools: {cov['component_pct']}% registry components, {cov['converted_pct']}% converted. "
                f"See {Path(out) / 'MIGRATION.md'}. Tested against documented Alteryx behaviour only; equivalence to Alteryx is not claimed.")
+
+
+# ---------------------------------------------------------------- rewrite route (SKILL.md, "Two routes")
+
+@main.command("analyze")
+@click.argument("sources", nargs=-1, required=True, type=click.Path(exists=True))
+@click.option("--out-dir", required=True, type=click.Path(file_okay=False), help="Where to write <unit>.spec.md/.json and ESTATE.md.")
+@click.option("--macro-dir", multiple=True, type=click.Path(exists=True, file_okay=False))
+def analyze(sources, out_dir, macro_dir):
+    """Rewrite route: a facts-only spec per workflow (and the estate view). Runs the converter in memory; writes no project."""
+    import tempfile
+    from .convert import convert_paths
+    from .rewrite.spec import write_specs
+    with tempfile.TemporaryDirectory() as tmp:
+        results = convert_paths([Path(s) for s in sources], Path(tmp) / "p", "alteryx_migrated", [Path(m) for m in macro_dir])
+        specs = write_specs(results, Path(out_dir))
+    for s in specs:
+        c = s["converter"]
+        click.echo(f"{s['unit_id']}: {len(s['accounting'])} tools, {len(s['outputs'])} outputs, stubbed {len(c['stubbed'])}, with TODOs {len(c['with_todos'])}")
+    click.echo(f"wrote {len(specs)} specs and ESTATE.md to {out_dir}")
+
+
+@main.command("prompt")
+@click.argument("spec_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--package", default="my_pkg", show_default=True, help="Python package of the project the rewrite goes into.")
+@click.option("--converter-dir", default=None, help="The converter's project, named in the prompt as the reference draft.")
+def prompt(spec_dir, package, converter_dir):
+    """Rewrite route: <unit>.prompt.md for every spec in SPEC_DIR, and ESTATE.prompt.md."""
+    import json
+    from .rewrite.prompt import render_estate, render_unit
+    d = Path(spec_dir)
+    specs = {}
+    for f in sorted(d.glob("*.spec.json")):
+        s = json.loads(f.read_text(encoding="utf-8"))
+        specs[s["unit_id"]] = s
+        md = f.with_name(f.name.replace(".spec.json", ".spec.md")).read_text(encoding="utf-8")
+        (d / f"{s['unit_id']}.prompt.md").write_text(render_unit(s, md, package, converter_dir), encoding="utf-8")
+    est = d / "ESTATE.json"
+    if est.exists():
+        (d / "ESTATE.prompt.md").write_text(render_estate(json.loads(est.read_text(encoding="utf-8")), (d / "ESTATE.md").read_text(encoding="utf-8"), specs, package), encoding="utf-8")
+    click.echo(f"wrote {len(specs)} prompts to {d}")
+
+
+@main.command("accept")
+@click.argument("spec", type=click.Path(exists=True, dir_okay=False))
+@click.option("--project", required=True, type=click.Path(exists=True, file_okay=False), help="Root of the project holding the rewrite.")
+@click.option("--pkg", required=True, help="Its Python package.")
+@click.option("--data-dir", type=click.Path(exists=True, file_okay=False), default=None, help="Sample inputs (copied; ALTERYX_DATA_DIR points at the copy).")
+@click.option("--expected", type=click.Path(exists=True, file_okay=False), default=None, help="Files Alteryx wrote from the same inputs.")
+@click.option("--python", default=None, help="The project's Python (default: this one).")
+def accept_cmd(spec, project, pkg, data_dir, expected, python):
+    """Rewrite route: run the acceptance gates; exit 0 only when every gate that ran passed."""
+    from .rewrite.accept import accept
+    with Status(SKILL) as st:
+        st.phase("validate", total=1)
+        r = accept(Path(spec).resolve(), Path(project).resolve(), pkg, Path(data_dir).resolve() if data_dir else None,
+                   Path(expected).resolve() if expected else None, python)
+        st.advance(current=r["unit_id"], deferred=0 if r["accepted"] else 1)
+    for k, g in r["gates"].items():
+        click.echo(f"{g['result']:>8}  {k}: {g['detail']}")
+    click.echo(("ACCEPTED " if r["accepted"] else "NOT ACCEPTED ") + r["unit_id"] + (" (behaviour not compared with Alteryx: no --expected)" if r["gates"]["outputs_match_alteryx"]["result"] == "not run" else ""))
+    raise SystemExit(0 if r["accepted"] else 1)
+
+
+@main.command("equivalence")
+@click.argument("spec", type=click.Path(exists=True, dir_okay=False))
+@click.option("--converter-project", required=True, type=click.Path(exists=True, file_okay=False))
+@click.option("--converter-pkg", required=True)
+@click.option("--rewrite-project", required=True, type=click.Path(exists=True, file_okay=False))
+@click.option("--rewrite-pkg", required=True)
+@click.option("--data-dir", required=True, type=click.Path(exists=True, file_okay=False))
+@click.option("--python", default=None, help="Python for the converter's project (default: this one).")
+@click.option("--rewrite-python", default=None, help="Python for the rewrite's project (default: --python).")
+def equivalence_cmd(spec, converter_project, converter_pkg, rewrite_project, rewrite_pkg, data_dir, python, rewrite_python):
+    """Run both routes on the same inputs and compare outputs and matching assets."""
+    from .rewrite.equivalence import equivalence
+    r = equivalence(Path(spec).resolve(), Path(converter_project).resolve(), converter_pkg, Path(rewrite_project).resolve(), rewrite_pkg,
+                    Path(data_dir).resolve(), python, rewrite_python)
+    click.echo(f"converter run: {r['converter_run']}; rewrite run: {r['rewrite_run']}")
+    for c in r["comparisons"]:
+        click.echo(f"{c['verdict']:>16}  {c['what']}: {c['detail']}")
+    click.echo(", ".join(f"{k} {v}" for k, v in r["summary"].items()))
 
 
 if __name__ == "__main__":

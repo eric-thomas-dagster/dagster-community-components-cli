@@ -90,6 +90,26 @@ dg dev                                          # browse and materialize; set AL
 ```
 Point `ALTERYX_DATA_DIR` at a copy of the inputs, materialize, and compare each output with the file Alteryx wrote from the same inputs. Record which workflows were compared and how; a workflow that only loads is not "verified".
 
+### Two routes: convert (default) and rewrite
+
+| | `convert` (default) | `rewrite` (opt-in, per workflow) |
+|---|---|---|
+| What it does | translates every tool on its own, deterministically | writes a facts-only spec per workflow and a prompt; you write the Dagster code from scratch (with `dagster-expert` and `dagster-community-components`); gates accept or reject it |
+| Use it for | every workflow first; the whole estate | workflows the converter stubs (predictive or optimization tools, a missing macro) or leaves TODOs in, redesign-heavy workflows, pilots where idiomatic output matters |
+| Cost | none per workflow | model effort per workflow: the WC213 prompt is about 20 KB (roughly 5,000 tokens, an estimate), plus registry searches, writing and gate runs (about 30 s each) |
+| Fallback | | the converter's output stays the reference draft and what ships when a rewrite fails a gate |
+
+```
+alteryx-to-dagster convert workflows/ --out build/project --pkg my_project                     # the reference draft
+alteryx-to-dagster analyze workflows/ --out-dir rewrite                                          # <unit>.spec.md/.json + ESTATE.md (facts only, redacted)
+alteryx-to-dagster prompt rewrite --package my_rewrite --converter-dir build/project              # <unit>.prompt.md + ESTATE.prompt.md
+# ... load dagster-expert and dagster-community-components, follow rewrite/<unit>.prompt.md, write src/my_rewrite/defs/<unit>/ ...
+alteryx-to-dagster accept rewrite/<unit>.spec.json --project my_rewrite --pkg my_rewrite --data-dir samples/ [--expected alteryx_out/]   # exit 0 only when every gate passes
+alteryx-to-dagster equivalence rewrite/<unit>.spec.json --converter-project build/project --converter-pkg my_project --rewrite-project my_rewrite --rewrite-pkg my_rewrite --data-dir samples/
+```
+
+The spec holds every computing tool with its configuration (redacted), expressions, inputs and saved output fields, the graph, the files and tables read and written, macros, app questions, and the converter's status, notes and TODOs per tool. The rewrite's header docstring accounts for every tool (`<id> (<type>): replaced by / folded into / merged into / dropped:`). Gates: `definitions_load`, `completeness`, `matches_spec` (assets exist, graph order kept, no output or result dropped), `no_stub_left`, `no_secret_values`, `materializes` (on a copy of the sample inputs), and `outputs_match_alteryx` when the files Alteryx wrote are given (otherwise it says `not run`, and the acceptance says behaviour was not compared with Alteryx). Results go to `<unit>.gates.json`. Detail, the measured trial and what was not run: `reference/rewrite-route.md`.
+
 ### Phase 4: Resolve and cut over
 For each workflow:
 1. Clear every TODO and stub in `MIGRATION.md` (owner and decision).
@@ -118,3 +138,4 @@ When working through units by hand, report your own steps:
 - `reference/component-wishlist-open.md`: open gaps, with search evidence.
 - `docs/DESIGN.md`: design decisions, and what was kept from and fixed in the prior project.
 - `docs/corpus.md`: where every test sample comes from, and the results.
+- `reference/rewrite-route.md`: the rewrite route's gates, the measured trial and its limits.
