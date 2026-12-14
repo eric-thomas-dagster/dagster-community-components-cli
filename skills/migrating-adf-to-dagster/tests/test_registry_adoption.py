@@ -3,6 +3,7 @@
 `sql_to_database_asset` `pre_copy_script` and `column_mapping_mode: mapped_only`, and `adls_to_database_asset` (`read_as_text` + `null_value`, SAS, account key,
 `compression`, `row_delimiter`) with a faked Azure client. The copies run against sqlite files; the stored procedure is only dry-run (it needs a SQL Server for a real call)."""
 import json
+import pathlib
 import os
 import sqlite3
 import sys
@@ -127,7 +128,7 @@ def test_gate4_and_generated_project_have_no_project_components_module(tmp_path)
     out = tmp_path / "o"
     write_project(result, out, pkg)
     assert not (out / "src" / pkg / "components.py").exists()
-    assert "dagster-community-components>=0.10.230" in (out / "pyproject.toml").read_text()
+    assert "dagster-community-components>=0.10.232" in (out / "pyproject.toml").read_text()
 
 
 def test_a_second_pipeline_calling_the_same_procedure_with_other_parameters_stays_inline(tmp_path):
@@ -558,6 +559,73 @@ def _materialize(tmp_path, monkeypatch, pkg, result, env, glob, suffix="move", o
     return text, out
 
 
+def _http_copy_factory(root, url, *, fmt="DelimitedText", rel="files/cases.csv", ds_in=None, ds_out=None, src_store=None, auth=None, dst_loc=None):
+    _blob_factory(root, fmt=fmt, ds_in=ds_in, ds_out=ds_out, dst_loc=dst_loc)
+    (root / "linkedService" / "Web.json").write_text(json.dumps({"name": "Web", "properties": {"type": "HttpServer", "typeProperties": {
+        "url": url, "enableServerCertificateValidation": True, "authenticationType": "Anonymous", **(auth or {})}}}))
+    (root / "dataset" / "In.json").write_text(json.dumps({"name": "In", "properties": {"linkedServiceName": _ref("Web", "LinkedServiceReference"), "type": fmt,
+        "typeProperties": {"location": {"type": "HttpServerLocation", "relativeUrl": rel}, **(ds_in or {})}}}))
+    p = json.loads((root / "pipeline" / "Land.json").read_text())
+    p["properties"]["activities"][0]["typeProperties"]["source"]["storeSettings"] = {"type": "HttpReadSettings", "requestMethod": "GET", **(src_store or {})}
+    (root / "pipeline" / "Land.json").write_text(json.dumps(p))
+
+
+def test_an_http_file_copy_runs_on_http_file_download_asset_and_writes_the_inline_copy_s_bytes(tmp_path, monkeypatch):
+    """Registry 0.10.232 (templates #210): an anonymous HTTP file copied to blob with the same format settings is a byte copy, as HttpFileDownloadAssetComponent
+    (url, headers, timeout, dest credentials from the linked service); the bytes equal the inline copy's (adf_http_source + adf_copy_files)."""
+    import http.server
+    import threading
+    from adf_to_dagster import runtime as rt
+    body, got = b"id;name\r\n1;\"a;b\"\r\n", {}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            got.setdefault("hdr", []).append(self.headers.get("X-Src"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_port}/"
+        ds = {"columnDelimiter": ";", "firstRowAsHeader": True}
+        _n[0] += 1
+        pkg = f"httpdl{_n[0]}"
+        _http_copy_factory(tmp_path / "f", url, ds_in=ds, ds_out=ds, src_store={"additionalHeaders": "X-Src: adf\n", "httpRequestTimeout": "00:00:30"})
+        result = convert(load(tmp_path / "f"), pkg=pkg)
+        assert "adf_http_source(" not in result.code
+        store, seen = tmp_path / "store", {}
+        _fake_abfs(monkeypatch, store, seen)
+        monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+        text, _ = _materialize(tmp_path, monkeypatch, pkg, result, {"ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}, "adf_httpdl_*/defs.yaml")
+        for want in ("HttpFileDownloadAssetComponent", f"url: {url}files/cases.csv", "dest_url: abfs://out/landing/cases.csv", "timeout_seconds: 30", "X-Src: adf"):
+            assert want in text, want
+        assert (store / "out/landing/cases.csv").read_bytes() == body
+        assert {"account_name": "acct", "account_key": "k"} in seen["opts"] and got["hdr"] == ["adf"]
+        folder = rt.adf_http_source(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "Move", url + "files/cases.csv", headers="X-Src: adf\n")
+        assert (pathlib.Path(folder) / "cases.csv").read_bytes() == body                 # the inline copy downloads these bytes, then copies them unchanged
+    finally:
+        srv.shutdown()
+
+
+def test_http_copies_the_download_component_does_not_cover_stay_inline(tmp_path):
+    from adf_to_dagster import split
+    for i, (kw, why) in enumerate([
+        (dict(ds_in={"columnDelimiter": ";"}, ds_out={"columnDelimiter": ","}), "format settings differ"),
+        (dict(auth={"authenticationType": "Basic", "userName": "u"}), "authentication"),
+        (dict(rel="@{dataset().p}"), "expressions"),
+    ]):
+        root = tmp_path / f"g{i}"
+        _http_copy_factory(root, "https://example.org/", **kw)
+        f = load(root)
+        with pytest.raises(NotEligible, match=why):
+            split._http_download(f, f.pipelines["Land"].activities[0])
+        assert not any("HttpFileDownloadAssetComponent" in v for v in convert(f, pkg="p").files.values())
+
+
 def test_same_format_blob_wildcard_copy_runs_on_cloud_storage_copy_asset_and_matches_the_inline_copy(tmp_path, monkeypatch):
     from adf_to_dagster import runtime as rt
     _n[0] += 1
@@ -900,6 +968,29 @@ def test_json_lines_and_excel_to_sql_run_on_adls_to_database_asset_and_keep_adf_
     assert "file_format: excel" in text and "read_as_text: true" in text and "sheet_name: 0" in text
     assert rows == [("1", "NA"), ("2", "ok")]
     assert _read_frame(io.BytesIO(xb.getvalue()), "Excel", {"header": True})["note"].tolist() == ["NA", "ok"]
+
+
+@pytest.mark.parametrize("coll", [None, "$['orders']"])
+def test_json_path_mappings_to_sql_run_on_adls_to_database_asset_and_match_the_inline_copy(tmp_path, monkeypatch, coll):
+    """Registry 0.10.232 (templates #207): `json_path_mappings` + `collection_reference` read a JSON file with ADF's TabularTranslator path mappings; the
+    component's rows equal the inline copy's (`_read_frame` with paths, `hierarchical_rows`), one row per document or per element of the collection."""
+    import io
+    from adf_to_dagster.runtime import _read_frame
+    env = {"ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}
+    if coll:
+        maps = [("$['customer']['id']", "id"), ("['sku']", "sku"), ("['qty']", "qty")]
+        doc = b'{\n  "customer": {"id": 7},\n  "orders": [{"sku": "A1", "qty": 2}, {"sku": "B2", "qty": null}]\n}'
+        want = [(7, "A1", 2), (7, "B2", None)]
+    else:
+        maps = [("$['id']", "id"), ("$['Contact']['Email']", "email"), ("$['tags']", "tags")]
+        doc = b'[{"id": 1, "Contact": {"Email": "a@x"}, "tags": ["t"]}, {"id": 2, "Contact": {}}]'
+        want = [(1, "a@x", '["t"]'), (2, None, None)]
+    tr = {"type": "TabularTranslator", "mappings": [{"source": {"path": p}, "sink": {"name": c}} for p, c in maps], **({"collectionReference": coll} if coll else {})}
+    text, rows, cols = _run_adls(tmp_path, monkeypatch, {"daily/f.json": doc}, env, {}, fmt="Json", file="f.json", translator=tr)
+    assert "json_path_mappings:" in text and ("collection_reference:" in text) == bool(coll)
+    assert cols == [c for _, c in maps] and rows == want
+    inline = _read_frame(io.BytesIO(doc), "Json", {"paths": [(p, c) for p, c in maps], "collection": coll})
+    assert [tuple(None if v != v else v for v in r) for r in inline.astype(object).itertuples(index=False)] == want
 
 
 def test_json_and_excel_to_sql_cases_the_component_does_not_cover_stay_inline(tmp_path):

@@ -65,16 +65,20 @@ The open list is `migrating-adf-to-dagster/reference/component-wishlist-open.md`
 | 13 | Script activity with parameters (MS 6) | `sql_asset` `named_parameters` + `paramstyle` | #144 | `adf_script` for top-level scripts whose result set nothing reads | Dry run and sqlite run with `:p` binds | **Adopted** for a top-level Script whose output nothing reads; a read output, output parameters or clashing parameter values stay inline |
 | 14 | HDInsightSpark | `spark_livy_batch_asset` `auth_username_env_var` / `auth_password_env_var` | #137 | The stub | Faked Livy endpoint receives basic auth | **Adopted** on an existing cluster (basic auth + `X-Requested-By`), and (0.10.228) `proxyUser` as `proxy_user`; the asset gets `dry_run`, so gate 4 runs it instead of skipping it. On-demand clusters stay stubs |
 
-### ADF: merged but not released, and new asks from the held-out corpus (2026-12-14)
+### ADF: 0.10.232 adopted (2026-12-14)
 
-- **Templates #184 (merged, aa55649c8, not released):** the `dynamics_crm_record_upsert` dry run no longer reads its source, and `dynamics_crm_resource` matches alternate key names without regard to case. Once a release carries it (0.10.231 or later), raise the converter's `REGISTRY_PIN` and drop the dry-run workaround (`source.kind` switching to `inline` when `ADF_DRY_RUN` is 1). Test to add: gate 4's dry run of a SQL to Dynamics project with no database reachable.
-- **New asks (rows 3 to 8 of `component-wishlist-open.md`):**
+- The converter and its generated projects pin `>=0.10.232`. The full ADF suite was re-run on 0.10.232.
+- **Adopted:**
+  - templates #184: the Dynamics dry-run workaround is removed.
+  - templates #207: JSON path mappings into SQL run on `adls_to_database_asset`.
+  - templates #210: anonymous HTTP byte copies run on `http_file_download_asset`.
+- **Default changes:** none affects ADF. Nothing selects `wait_until_asset`'s op by name, and `controlm_integration`, `sort` and `cross_tab` are not used.
+- **Still open** (`component-wishlist-open.md` rows 3, 6 to 8 and 17):
   - `http_resource`: a literal OAuth2 client id, and Entra ID certificate auth.
-  - `adls_to_database_asset` / `cloud_storage_copy_asset`: JSONPath column mappings with a collection reference.
-  - A new component to download an HTTP file into a file store.
-  - A new op for a webhook that waits for its callback.
-  - New Azure ML pipeline and Azure Batch components.
-  - An adoption check for Salesforce V2 copies on `salesforce_ingestion`.
+  - A webhook op that waits for its callback.
+  - Azure ML pipeline and Azure Batch components.
+  - A Salesforce V2 adoption check.
+  - How to write relative paths in `json_path_mappings`, since Dagster's native Jinja rendering evaluates `"['sku']"` as a list.
 
 ## StreamSets
 

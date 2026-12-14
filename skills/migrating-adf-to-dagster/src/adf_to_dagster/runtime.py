@@ -2186,6 +2186,7 @@ def _read_frame(fh, fmt: str, o: dict):
             rows = [_json.loads(x) for x in text.splitlines() if x.strip()]
         if o.get("paths"):                      # the Copy's path mappings: each object (array element or line) is a document
             got = [r for doc in rows for r in hierarchical_rows(doc, o["paths"], o.get("collection") or "")]
+            got = [{k: _json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v for k, v in r.items()} for r in got]   # an object or array as its JSON text
             return pd.DataFrame(got, columns=[s for _, s in o["paths"]])
         return pd.json_normalize(rows)
     if fmt == "Excel":
