@@ -60,6 +60,7 @@ def load_model(path: str | Path) -> Model:
 
     m.unparsed = {str(k): [str(x) for x in (v or [])] for k, v in (data.get("unparsed_objects") or {}).items()}
     m.events = {str(k): str(v or "") for k, v in (data.get("events") or {}).items()}
+    m.tables = {str(k): [{str(a): str(b) for a, b in (r or {}).items()} for r in (v or [])] for k, v in (data.get("tables") or {}).items()}
     for fe in data.get("file_events", []):
         try:
             m.file_events.append(FileEvent(**fe))
@@ -87,7 +88,11 @@ def _validate(m: Model) -> None:
                 errors.append(f"{o.name!r}: raise_events entries need an event name, got {r!r}")
     for c in m.chains.values():
         pt = c.partitions
-        if pt and (pt.get("type") not in PARTITION_TYPES or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(pt.get("start", "")))):
+        if pt and pt.get("type") == "static":
+            vals = pt.get("values")
+            if not isinstance(vals, list) or not vals or len(set(map(str, vals))) != len(vals):
+                errors.append(f"chain {c.name!r}: static partitions need a non-empty list of distinct values, got {vals!r}")
+        elif pt and (pt.get("type") not in PARTITION_TYPES or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(pt.get("start", "")))):
             errors.append(f"chain {c.name!r}: partitions needs type ({', '.join(PARTITION_TYPES)}) and start (YYYY-MM-DD), got {pt}")
     for owner, w in [(f"process {p.name!r}", p.run_window) for p in m.processes.values()] + [(f"chain {c.name!r}", c.run_window) for c in m.chains.values()]:
         if w and not re.match(RUN_WINDOW_RE, w):

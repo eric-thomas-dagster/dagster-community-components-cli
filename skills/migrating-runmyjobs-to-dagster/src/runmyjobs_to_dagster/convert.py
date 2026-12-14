@@ -105,7 +105,7 @@ def _ignores_failure(step: Step) -> bool:
     return any(h.get("action") == "mark_completed" and _is_error(h) for h in step.status_handlers)
 
 
-_REVIEW_MARKERS = ("not enforced", "no automatic", "mandatory", "not set here", "is ignored", "not applied")
+_REVIEW_MARKERS = ("not enforced", "no automatic", "mandatory", "not set here", "is ignored", "not applied", "not evaluated")
 _MARK_COMPLETED_NOTE = ("on Error RunMyJobs marks this step completed: here the step's failure is recorded on the materialization (continue_on_failure: "
                         "metadata failed, exit_code, failure_reason; python output: logged by the runtime) and the chain continues; the asset check "
                         "tolerated_failure (WARN) fails when the latest materialization recorded a failure, so it stays visible (failure_check: warn, "
@@ -335,6 +335,17 @@ _UNPARSED_HINTS = {      # candidates only: what each object type would have to 
     "ProcessServer": "a process server (where processes run): Dagster runs code in the code location; note which jobs depend on a server's host or OS user",
     "Resource": "a resource lock: candidates are a Dagster pool (limit) per resource",
     "Calendar": "a calendar: see TimeWindow",
+    "Trigger": ("a system-wide RedwoodScript hook that runs on changes to RunMyJobs objects (for example before a definition changes): governance of "
+                "the scheduler itself, not data work; in Dagster that is review and CI checks on the project's repository, so it is usually retired"),
+    "Table": ("key/value rows that definitions read (lookups, loop drivers): a loop over a Table is converted to static partitions where it can be "
+              "(see the chain); otherwise put the rows in a config file or resource that the converted steps read"),
+    "Report": "the query a Report definition renders: see that definition's unit",
+}
+# Container objects: what they hold is converted through the objects inside them, so they are not gaps.
+_FOLDER_OBJECTS = {
+    "Application": "an application (a folder of definitions): each converted definition carries its name as the runmyjobs_application tag",
+    "Partition": ("a partition (a namespace of objects): names are used without it, so check that no two converted objects share a name across "
+                  "partitions"),
 }
 
 # Call parameters of the SAP built-ins that reach SapJobTriggerAssetComponent (CLIENT belongs in the SAP connection, see the SAP note).
@@ -349,6 +360,8 @@ def _part_attrs(pt: dict) -> dict:
     """A chain's hand-written run-date partitions as the registry components' partition fields (shell, task chain, SQL and cron schedule share them)."""
     if not pt:
         return {}
+    if pt["type"] == "static":                     # the rows of a RunMyJobs Table a loop ran over (extract_car._loops)
+        return {"partition_type": "static", "partition_values": [str(v) for v in pt["values"]]}
     return {"partition_type": pt["type"], "partition_start": str(pt["start"]), "partition_timezone": pt.get("timezone") or None,
             "partition_end_offset": int(pt["end_offset"]) if pt.get("end_offset") else None}
 
@@ -358,6 +371,8 @@ _PART_DEF = {"daily": "DailyPartitionsDefinition", "hourly": "HourlyPartitionsDe
 
 def _part_def_expr(pt: dict) -> str:
     """The same partitions as a Dagster partitions definition, for python output (keys and windows match the components' default formats)."""
+    if pt["type"] == "static":
+        return f"dg.StaticPartitionsDefinition({[str(v) for v in pt['values']]!r})"
     args = [f"start_date={str(pt['start'])!r}"] + ([f"timezone={pt['timezone']!r}"] if pt.get("timezone") else []) + ([f"end_offset={int(pt['end_offset'])}"] if pt.get("end_offset") else [])
     return f"dg.{_PART_DEF[pt['type']]}({', '.join(args)})"
 
@@ -370,10 +385,17 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
         if p.direction in ("in", "in_out") and p.mandatory and params.get(p.name) is None:
             notes.append(f"mandatory parameter {p.name!r} has no value; it is passed as an empty string")
     params = {k: ("" if v is None else v) for k, v in params.items()}
+    exprs = {k: v for k, v in params.items() if isinstance(v, str) and (v.startswith("=") or "${" in v)}
+    for k, v in exprs.items():          # a RunMyJobs expression (REL) is evaluated when the job starts: here it would arrive as its own text
+        notes.append(f"parameter {k!r} is set by the RunMyJobs expression {v!r}, evaluated at run time there: not evaluated here, so it is passed as an "
+                     "empty string; give it a literal value, or compute it in the step")
+        params[k] = ""
     if partitions:
         rd = partitions.get("param")
         hit = next((k for k in params if rd and k.lower() == str(rd).lower()), None)
-        notes.append(f"partitioned by run date ({partitions['type']} from {partitions['start']}, from the hand-written model)"
+        notes.append((f"partitioned by the rows of RunMyJobs table {partitions['loop']['table']!r} (a loop over its column {partitions['loop']['column']!r})"
+                      if partitions.get("loop") else f"static partitions {partitions['values']}" if partitions["type"] == "static" else
+                      f"partitioned by run date ({partitions['type']} from {partitions['start']}, from the hand-written model)")
                      + (f": parameter {hit!r} is the run's partition key ({{partition_key}})" if hit else
                         (f"; parameter {rd!r} is not a parameter of this step" if rd else "; no run-date parameter named (partitions.param), so the key is not passed to the step")))
         if hit:
@@ -425,6 +447,13 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
         plan.kind, plan.status = "mail", REVIEW
         notes.append("email step: sent over SMTP (set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM); attachments (JobFile, RelativeJob) are not sent; "
                      "check the recipients, which the export may leave to the caller")
+    elif kind == "report":
+        plan.status = REVIEW
+        plan.stub_reason = ("RunMyJobs Report definition: it renders a query over RunMyJobs' own repository (jobs, users, audit records), so its data goes "
+                            "away with RunMyJobs; rebuild it on Dagster's run history (the GraphQL API, Insights) or on the database it audits, or retire it"
+                            + ("; the query is kept in the asset body" if proc.report_query else "; the export has no Report object for it, so the query is unknown"))
+        plan.stub_source = proc.report_query
+        notes.append(plan.stub_reason)
     elif kind == "redwoodscript":
         plan.status = REVIEW
         plan.stub_reason = "RedwoodScript is not auto-translated; port the source (kept in the asset body) by hand or with the planned LLM pass"
@@ -477,6 +506,8 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
     plan.owners = list(proc.owners)
     if proc.outputs:
         plan.meta["produces"] = ", ".join(proc.outputs)
+    if exprs and plan.status == CONVERTED:
+        plan.status = REVIEW
     return plan
 
 
@@ -1645,8 +1676,11 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                                f"{EVENT_PRESET} (definitions.py uses defs_with_automation_rules)"], {"asset": k, "deps": []}, ""))
 
     for tag, names in sorted(model.unparsed.items()):
-        hint = _UNPARSED_HINTS.get(tag, "no reader exists for this object type; send a sample so the extractor can be extended against it (never guess the XML)")
         shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+        if tag in _FOLDER_OBJECTS:
+            items.append(Item("unparsed_object", f"{tag} x{len(names)}: {shown}", "(none)", CONVERTED, [f"{len(names)} {tag} object(s): {_FOLDER_OBJECTS[tag]}"]))
+            continue
+        hint = _UNPARSED_HINTS.get(tag, "no reader exists for this object type; send a sample so the extractor can be extended against it (never guess the XML)")
         items.append(Item("unparsed_object", f"{tag} x{len(names)}: {shown}", "(none)", UNMAPPED,
                           [f"{len(names)} {tag} object(s) in the export were not read, so nothing was converted from them: {hint}"], caveat="stub"))
 

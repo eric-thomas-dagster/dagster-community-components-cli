@@ -12,6 +12,7 @@ frame without a JobGroup is reported, not guessed.
 """
 from __future__ import annotations
 
+import re
 import zipfile
 from collections import Counter
 from pathlib import Path
@@ -276,6 +277,7 @@ def load_car(path: str | Path) -> tuple[Model, list[str]]:
     unverified: Counter[str] = Counter()
     frames: dict[str, tuple] = {}
     groups: list[tuple] = []
+    reports: dict[str, str] = {}
     for name, data in _iter_xml(Path(path)):
         if name.replace("\\", "/").startswith("META-INF/"):
             continue
@@ -292,6 +294,15 @@ def load_car(path: str | Path) -> tuple[Model, list[str]]:
             model.processes[key] = proc
         elif root.tag == "EventDefinition":
             model.events[_text(root, "Name")] = _text(root, "Description")
+        elif root.tag == "Table":                     # key/value rows (shape from Redwood's public exports, tests/fixtures/redwood_public)
+            rows: dict[str, dict[str, str]] = {}
+            for tv in root.findall("TableValue"):
+                rows.setdefault(_text(tv, "Key"), {"key": _text(tv, "Key")})[_text(tv, "ColumnName")] = _raw(tv, "ColumnValue")
+            model.tables[_text(root, "Name")] = [rows[k] for k in sorted(rows, key=lambda k: (not k.isdigit(), int(k) if k.isdigit() else 0, k))]
+        elif root.tag == "TableDefinition":
+            pass                                      # the columns of a Table: the rows carry the column names, nothing else to convert
+        elif root.tag == "Report":                    # the query a Report definition renders (attached to that definition below)
+            reports[_path_name(root, "JobDefinition")] = _raw(root, "Query").strip()
         elif root.tag == "Queue":
             size = _int(root, "ExecutionSize")
             qn = _text(root, "Name")
@@ -317,9 +328,63 @@ def load_car(path: str | Path) -> tuple[Model, list[str]]:
             els, tz, end = frames[frame]
             model.schedules.append(Schedule(name=gname or frame, target=target, elements=els, end=end))
             bound.add(frame)
+    for jd, query in reports.items():
+        if jd in model.processes:
+            model.processes[jd].report_query = query
+        else:
+            model.unparsed.setdefault("Report", []).append(f"report of {jd} (its definition is not in the export)")
+            skipped["Report"] += 1
+    _loops(model, {s.target for s in model.schedules})
     warnings = [f"{n} {tag} object(s) not parsed (no verified schema yet)" for tag, n in sorted(skipped.items())]
     warnings += [f"{n} {tag} object(s) parsed from the data model reference, unverified shape" for tag, n in sorted(unverified.items())]
     warnings += [f"submit frame {f!r} has no JobGroup binding it to a process; not converted" for f in frames if f not in bound]
     if not model.schedules and not frames:
         warnings.append("no submit frames/job groups in this export; if schedules matter, export them or supply them separately")
     return model, warnings
+
+
+_LOOP_REF = re.compile(r"^=Loop\.getString\('([^']+)'\)$")
+
+
+def _loops(model: Model, scheduled: set[str]) -> None:
+    """A RedwoodScript step that calls jcsJobContext.loopOverNextJobChainStep over a Table parameter runs the NEXT step once per row of that Table, the
+    row's columns reaching that step's calls as =Loop.getString('<column>'). When the Table is in the export, the next step reads one column and the
+    chain has no schedule, the chain becomes static partitions keyed by that column's values (the looped parameter is the partition key) and the
+    driver step goes (it only drove the loop). Otherwise the loop is named on the chain and nothing is guessed. Shape read from Redwood's public
+    exports (tests/fixtures/redwood_public), not checked against a RunMyJobs run."""
+    for chain in [c for c in model.chains.values() if not c.inline]:
+        for i, st in enumerate(chain.steps):
+            drv = model.processes.get(st.calls[0].process) if len(st.calls) == 1 else None
+            if drv is None or drv.type != "redwoodscript" or "loopOverNextJobChainStep" not in drv.command:
+                continue
+            tabs = [str(p.default)[6:] for p in drv.parameters if p.type.lower() == "table" and str(p.default or "").startswith("Table:")]
+            table = tabs[0].rsplit(".", 1)[-1] if len(tabs) == 1 else ""
+            rows = model.tables.get(table)
+            nxt = chain.steps[i + 1] if i + 1 < len(chain.steps) else None
+            refs = [(c, k, m.group(1)) for c in (nxt.calls if nxt else []) for k, v in c.params.items() if (m := _LOOP_REF.match(str(v)))]
+            cols = {col for _, _, col in refs}
+            said = (f"step {st.name!r} loops over the rows of table {table or '(a Table parameter)'}"
+                    + (f" ({len(rows)} rows)" if rows else "") + (f" and runs step {nxt.name!r} once per row" if nxt else ""))
+            why = ("the table is not in the export" if not rows else "the next step reads no row column" if not cols
+                   else f"the next step reads several columns ({', '.join(sorted(cols))}), which one partition key cannot carry" if len(cols) > 1
+                   else "the chain has a schedule, and a scheduled run cannot pick a row" if chain.name in scheduled else "")
+            vals = [r.get(next(iter(cols)), "") for r in rows] if rows and len(cols) == 1 else []
+            if not why and (not all(vals) or len(set(vals)) != len(vals)):
+                why = f"the values of column {next(iter(cols))!r} are not distinct and non-empty, so they cannot be partition keys"
+            if why or chain.partitions:
+                chain.notes.append(said + f": not converted ({why or 'the chain already has partitions'}); a static partition per row, or a fan-out, "
+                                   "is the Dagster form" + (f"; rows: {rows[:5]}" + (" ..." if len(rows) > 5 else "") if rows else ""))
+                continue
+            col = next(iter(cols))
+            params = sorted({k for _, k, _ in refs})
+            for c, k, _ in refs:
+                c.params.pop(k)
+            chain.partitions = {"type": "static", "values": vals, "param": params[0],
+                                "loop": {"table": table, "column": col, "step": nxt.name, "driver": st.name}}
+            chain.notes.append(said + f": converted to static partitions, one per row (the values of column {col!r}); parameter "
+                               f"{', '.join(params)} of step {nxt.name!r} is the partition key; the driver step is gone. A run materializes one row: "
+                               "backfill every partition to run all rows, as the RunMyJobs loop did (the other steps run once per row too)")
+            del chain.steps[i]
+            if not any(c.process == drv.name for ch in model.chains.values() for s_ in ch.steps for c in s_.calls):
+                model.processes.pop(st.calls[0].process, None)
+            break

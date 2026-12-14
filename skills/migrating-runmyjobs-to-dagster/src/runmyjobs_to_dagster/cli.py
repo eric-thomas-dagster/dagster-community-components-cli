@@ -235,6 +235,8 @@ def _dump_model(model: Model) -> str:
     }
     if model.events:
         data["events"] = dict(model.events)
+    if model.tables:
+        data["tables"] = {k: list(v) for k, v in model.tables.items()}
     if model.unparsed:
         data["unparsed_objects"] = {k: list(v) for k, v in model.unparsed.items()}
     if model.file_events:
