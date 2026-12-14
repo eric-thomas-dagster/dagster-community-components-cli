@@ -1,6 +1,7 @@
 """Operating a converted factory: activity timeouts, tumbling window dependencies, delay and concurrency, global parameters, linked services as resources, and
 data flow Assert / Validation as asset checks."""
 import json
+import sqlite3
 import threading
 
 import dagster as dg
@@ -536,7 +537,7 @@ def _materialize(result, tmp_path, monkeypatch, run_config=None, resources=None)
     exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
     monkeypatch.setattr(rt, "_CONN_VALUES", {})
     monkeypatch.setattr(rt, "_KV_SECRETS", {})
-    return dg.materialize([mod.pull], resources={**mod.ADF_RESOURCES, **(resources or {})}, run_config=run_config or {"ops": {"pull": {"config": {"dst": str(tmp_path / "got")}}}})
+    return dg.materialize([mod.pull], resources={**getattr(mod, "ADF_RESOURCES", {}), **(resources or {})}, run_config=run_config or {"ops": {"pull": {"config": {"dst": str(tmp_path / "got")}}}})
 
 
 def test_an_http_file_copy_downloads_with_basic_auth_and_the_read_settings_and_copies_the_bytes(tmp_path, monkeypatch):
@@ -797,3 +798,129 @@ def test_an_unfinished_activity_says_so(tmp_path, act, missing):
     result = _fx(tmp_path, [act])
     stubs = result.meta["pipelines"]["P"]["stubs"]
     assert len(stubs) == 1 and f"has no {missing} (an unfinished activity" in stubs[0][2]
+
+
+def test_an_http_linked_service_url_over_its_own_parameters_takes_the_dataset_s_values(tmp_path, monkeypatch):
+    """The course pattern: url "@{linkedService().sourceBaseURL}", the dataset passing it @dataset().baseURL, the Copy passing the dataset both parts."""
+    srv, seen = _http_server()
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    E = lambda v: {"value": v, "type": "Expression"}
+    try:
+        _http_factory(tmp_path, srv.server_port, {"authenticationType": "Anonymous"})
+        fx = tmp_path / "f"
+        (fx / "linkedService" / "Web.json").write_text(json.dumps({"name": "Web", "properties": {"type": "HttpServer", "parameters": {"sourceBaseURL": {"type": "string"}},
+            "typeProperties": {"url": "@{linkedService().sourceBaseURL}", "authenticationType": "Anonymous"}}}))
+        (fx / "dataset" / "Remote.json").write_text(json.dumps({"name": "Remote", "properties": {
+            "linkedServiceName": {"referenceName": "Web", "type": "LinkedServiceReference", "parameters": {"sourceBaseURL": E("@dataset().baseURL")}},
+            "parameters": {"relativeURL": {"type": "string"}, "baseURL": {"type": "string"}}, "type": "DelimitedText",
+            "typeProperties": {"location": {"type": "HttpServerLocation", "relativeUrl": E("@dataset().relativeURL")}, "columnDelimiter": ",", "firstRowAsHeader": True}}}))
+        p = json.loads((fx / "pipeline" / "Pull.json").read_text())
+        p["properties"]["activities"][0]["inputs"][0]["parameters"] = {"baseURL": f"http://127.0.0.1:{srv.server_port}/", "relativeURL": "files/people.csv"}
+        (fx / "pipeline" / "Pull.json").write_text(json.dumps(p))
+        result = convert(load(fx), pkg="p")
+        assert result.meta["pipelines"]["Pull"]["stubs"] == [], result.meta["pipelines"]["Pull"]["stubs"]
+        res = _materialize(result, tmp_path, monkeypatch)
+    finally:
+        srv.shutdown()
+    assert res.success and (tmp_path / "got" / "people.csv").read_bytes() == _PEOPLE and seen[-1]["path"] == "/files/people.csv"
+
+
+def test_a_linked_service_parameter_default_is_used_when_the_dataset_passes_none(tmp_path):
+    from adf_to_dagster.convert import PipeGen
+    from adf_to_dagster.model import Dataset, Factory, LinkedService
+    ls = LinkedService("Web", "HttpServer", {"url": "@{linkedService().base}api/"}, parameters={"base": {"type": "String", "defaultValue": "https://h/"}})
+    g = PipeGen.__new__(PipeGen)
+    assert eval(g._ls_value(ls, Dataset("D", "Json"), "dsv", ls.props["url"]), {"fx": __import__("adf_to_dagster.runtime", fromlist=["fx"]).fx}) == "https://h/api/"
+    assert g._ls_value(ls, Dataset("D", "Json"), "dsv", "[parameters('u')]") is None
+
+
+def test_get_metadata_column_count_and_structure_of_delimited_text_and_parquet(tmp_path, monkeypatch):
+    import pandas as pd
+    import adf_to_dagster.runtime as rt
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setenv("ADF_FS_X", "{}")
+    (tmp_path / "a.csv").write_text("id;name;amount\n1;ann;2.5\n")
+    pd.DataFrame({"id": [1], "amt": [2.5], "ok": [True], "name": ["x"]}).to_parquet(tmp_path / "b.parquet")
+    ctx = rt.Ctx("P", {}, {}, {}, log=lambda m: None)
+    o = rt.adf_get_metadata(ctx, "M", str(tmp_path / "a.csv"), "", ["columnCount", "structure", "exists"], fmt="DelimitedText", opts={"delimiter": ";", "header": True})
+    assert o["columnCount"] == 3 and o["structure"] == [{"name": n, "type": "String"} for n in ("id", "name", "amount")] and o["exists"]
+    o = rt.adf_get_metadata(ctx, "M", str(tmp_path / "b.parquet"), "", ["structure"], fmt="Parquet")
+    assert o["structure"] == [{"name": "id", "type": "Int64"}, {"name": "amt", "type": "Double"}, {"name": "ok", "type": "Boolean"}, {"name": "name", "type": "String"}]
+
+
+def test_get_metadata_structure_converts_over_a_file_dataset_and_stays_a_stub_over_json(tmp_path):
+    fx = tmp_path / "g"
+    for d in ("pipeline", "dataset", "linkedService"):
+        (fx / d).mkdir(parents=True)
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
+    for n, t in (("Csv", "DelimitedText"), ("Js", "Json")):
+        (fx / "dataset" / f"{n}.json").write_text(json.dumps({"name": n, "properties": {"linkedServiceName": {"referenceName": "Files", "type": "LinkedServiceReference"},
+            "type": t, "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": "in", "fileName": "f"}, "firstRowAsHeader": True}}}))
+    acts = [{"name": f"M{n}", "type": "GetMetadata", "typeProperties": {"dataset": {"referenceName": n, "type": "DatasetReference"}, "fieldList": ["columnCount", "structure"]}}
+            for n in ("Csv", "Js")]
+    (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": acts}}))
+    result = convert(load(fx), pkg="p")
+    stubs = result.meta["pipelines"]["P"]["stubs"]
+    assert [s[1] for s in stubs] == ["MJs"] and "fmt='DelimitedText', opts={" in result.code
+
+
+def _json_copy_factory(tmp_path, sink, *, coll=None):
+    fx = tmp_path / "j"
+    for d in ("pipeline", "dataset", "linkedService"):
+        (fx / d).mkdir(parents=True, exist_ok=True)
+    ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
+    (fx / "linkedService" / "sqldb.json").write_text(json.dumps({"name": "sqldb", "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}))
+    (fx / "dataset" / "In.json").write_text(json.dumps({"name": "In", "properties": {"linkedServiceName": ref("Files"), "type": "Json",
+        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": str(tmp_path / "src").replace("\\", "/"), "fileName": "emp.json"}}}}))
+    if sink == "csv":
+        (fx / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": ref("Files"), "type": "DelimitedText",
+            "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": str(tmp_path / "got").replace("\\", "/"), "fileName": "emp.csv"},
+                               "columnDelimiter": ",", "firstRowAsHeader": True}}}))
+        snk = {"type": "DelimitedTextSink", "storeSettings": {"type": "FileServerWriteSettings"}, "formatSettings": {"type": "DelimitedTextWriteSettings", "fileExtension": ".csv"}}
+    else:
+        (fx / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": ref("sqldb"), "type": "AzureSqlTable",
+            "typeProperties": {"schema": "main", "table": "emp"}}}))
+        snk = {"type": "AzureSqlSink"}
+    maps = [{"source": {"path": "$['EmployeeKey']"}, "sink": {"name": "EMPID", "type": "Int32"}},
+            {"source": {"path": "$['Contact']['Email']"}, "sink": {"name": "EMPEMAIL", "type": "String"}}]
+    if coll:
+        maps.append({"source": {"path": "['sku']"}, "sink": {"name": "SKU"}})
+    tr = {"type": "TabularTranslator", "mappings": maps, **({"collectionReference": coll} if coll else {})}
+    (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": [{"name": "Cp", "type": "Copy",
+        "inputs": [{"referenceName": "In", "type": "DatasetReference"}], "outputs": [{"referenceName": "Out", "type": "DatasetReference"}],
+        "typeProperties": {"source": {"type": "JsonSource", "storeSettings": {"type": "FileServerReadSettings", "recursive": True}}, "sink": snk, "translator": tr}}]}}))
+    return convert(load(fx), pkg="p")
+
+
+def test_a_json_file_with_path_mappings_copies_to_delimited_text(tmp_path, monkeypatch):
+    import types as _types
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "emp.json").write_text(json.dumps([{"EmployeeKey": 1, "Contact": {"Email": "a@x"}}, {"EmployeeKey": 2, "Contact": {"Email": "b@x"}}], indent=2))
+    result = _json_copy_factory(tmp_path, "csv")
+    assert result.meta["pipelines"]["P"]["stubs"] == []
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    mod = _types.ModuleType("gen")
+    exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
+    assert dg.materialize([mod.p], resources=getattr(mod, "ADF_RESOURCES", {})).success
+    assert (tmp_path / "got" / "emp.csv").read_text().splitlines() == ["EMPID,EMPEMAIL", "1,a@x", "2,b@x"]
+
+
+def test_a_json_document_with_a_collection_reference_inserts_one_row_per_element(tmp_path, monkeypatch):
+    import types as _types
+    import adf_to_dagster.runtime as rt
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "emp.json").write_text(json.dumps({"EmployeeKey": 7, "Contact": {"Email": "c@x"}, "items": [{"sku": "A"}, {"sku": "B"}]}, indent=2))
+    result = _json_copy_factory(tmp_path, "sql", coll="$['items']")
+    assert result.meta["pipelines"]["P"]["stubs"] == []
+    db = tmp_path / "t.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE emp (EMPID INTEGER, EMPEMAIL TEXT, SKU TEXT)")
+    con.commit(); con.close()
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setattr(rt, "_CONN_VALUES", {})
+    monkeypatch.setenv("ADF_CONN_SQLDB", f"sqlite:///{db.as_posix()}")
+    mod = _types.ModuleType("gen")
+    exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
+    assert dg.materialize([mod.p], resources=getattr(mod, "ADF_RESOURCES", {})).success
+    assert sqlite3.connect(db).execute("SELECT * FROM emp ORDER BY SKU").fetchall() == [(7, "c@x", "A"), (7, "c@x", "B")]

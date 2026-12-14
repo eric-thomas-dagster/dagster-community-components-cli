@@ -48,6 +48,7 @@ class LinkedService:
     props: dict = field(default_factory=dict)      # typeProperties with every secret removed
     connect_via: str = ""                          # integration runtime reference (self-hosted ones reach private networks)
     redacted: int = 0                              # how many secret values were dropped
+    parameters: dict = field(default_factory=dict)  # name -> {type, defaultValue}: read in typeProperties as @linkedService().name
 
 
 @dataclass
@@ -57,6 +58,7 @@ class Dataset:
     linked_service: str = ""
     props: dict = field(default_factory=dict)
     parameters: dict = field(default_factory=dict)
+    ls_parameters: dict = field(default_factory=dict)   # the values the dataset passes its linked service's parameters (linkedServiceName.parameters)
 
 
 @dataclass
