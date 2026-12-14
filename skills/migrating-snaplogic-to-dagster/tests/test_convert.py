@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from snaplogic_to_dagster.convert import convert_files
+from snaplogic_to_dagster.convert import LOAD_TIME_DEPS, convert_files
 
 FIX = Path(__file__).parent / "fixtures"
 CORPUS = Path.home() / "snaplogic-corpus" / "files"
@@ -164,6 +164,14 @@ def test_corpus_converts_and_loads(tmp_path):
     script = ("from snaplogic_project.definitions import defs\n"
               "d = defs()\n"
               "import json\nprint('ASSETS' + json.dumps([k.to_user_string() for k in d.resolve_asset_graph().get_all_asset_keys()]))\n")
+    # a few registry components import their client package while the project loads (LOAD_TIME_DEPS): the project lists them in pyproject.toml, and the
+    # load check needs them installed in SNAPLOGIC_TEST_PY (the rest import lazily, so the project loads without them)
+    pyproject = (out2 / "pyproject.toml").read_text(encoding="utf-8")
+    needed = {pkg: mod for r in p2.pipelines for a in r.accounts for pkg, mod in LOAD_TIME_DEPS.get(a.component or "", {}).items()}
+    assert all(f'"{pkg}"' in pyproject for pkg in needed), needed
+    missing = sorted(pkg for pkg, mod in needed.items() if not _has(mod))
+    if missing:
+        pytest.skip(f"the generated project needs {missing} to load (listed in its pyproject.toml); install them in SNAPLOGIC_TEST_PY to run the load check")
     p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=out2, timeout=600)
     assert p.returncode == 0, p.stderr[-3000:]
     keys = set(json.loads(p.stdout.split("ASSETS", 1)[1].strip().splitlines()[0]))

@@ -114,7 +114,8 @@ def account_for(label: str | None, ref_class: str | None) -> Account:
         key, pre = f"sl_snowflake_{base}", f"SL_SNOWFLAKE_{base.upper()}"
         attrs = {"resource_key": key, "account_env_var": pre + "_ACCOUNT", "user_env_var": pre + "_USER", "password_env_var": pre + "_PASSWORD"}
         return Account(key, label or tail, cls, "SnowflakeResourceComponent", [pre + "_ACCOUNT", pre + "_USER", pre + "_PASSWORD"],
-                       _doc("SnowflakeResourceComponent", attrs), "no converted snap uses it yet (ELT snaps are stubs); key-pair auth is also available on the component")
+                       _doc("SnowflakeResourceComponent", attrs), "needs the dagster-snowflake package (listed in the project's pyproject.toml): the registry component imports it when the project loads, so "
+                       "the project does not load without it even if no Snowflake snap runs; key-pair auth is also available on the component")
     if "salesforce" in cls:
         key, pre = f"sl_salesforce_{base}", f"SL_SALESFORCE_{base.upper()}"
         # consumer_secret_env_var is required by the registry component for auth_mode password (its build_defs raises without it)
@@ -2729,6 +2730,9 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
 COMPONENT_DEPS = {"HTTPResourceComponent": ["requests"], "MssqlResourceComponent": ["sqlalchemy>=2", "pymssql"], "RedshiftResourceComponent": ["dagster-aws", "psycopg2-binary"],
                   "SnowflakeResourceComponent": ["dagster-snowflake"], "SalesforceResourceComponent": ["requests"], "S3ResourceComponent": ["dagster-aws", "boto3"],
                   "SFTPResourceComponent": ["paramiko"]}
+# the subset a registry component imports while the project LOADS (the others import theirs at the first real call): without it, no pipeline loads.
+# Registry ask (reference/component-wishlist-open.md, 2026-12-14): defer the dagster_snowflake import as S3 and Redshift do.
+LOAD_TIME_DEPS = {"SnowflakeResourceComponent": {"dagster-snowflake": "dagster_snowflake"}}
 
 
 def project_deps(results: list[PipelineResult], emitted: dict[str, Account], has_tasks: bool = False) -> list[str]:

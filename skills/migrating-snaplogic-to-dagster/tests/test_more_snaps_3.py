@@ -170,3 +170,15 @@ def test_elt_select_and_transform_compose_sql_on_dagster(tmp_path):
     r = json.loads(p.stdout.split("RESULT", 1)[1])
     assert r["success"], r["fail"]
     assert json.loads((tmp_path / "files/out/elt.json").read_text(encoding="utf-8")) == [{"SQL": 'SELECT *, LOWER("city") AS lcity FROM (SELECT * FROM "M"."T")'}]
+
+
+def test_snowflake_project_declares_its_load_time_package(tmp_path):
+    """SnowflakeResourceComponent imports dagster_snowflake while the project loads: the project must list it, and CONNECTIONS.md must say so."""
+    snaps = {"e": _with_account(_snap("e", "snowflake-execute", "SfExec", {"sqlStatement": _lit("select 1"), "passThrough": _lit(False)}, outs=()),
+                                "SF", "com-snaplogic-snap-api-sql-accounts-snowflakeazuredatabaseaccount")}
+    (tmp_path / "p.slp").write_text(json.dumps(_slp(snaps, [])), encoding="utf-8")
+    out = tmp_path / "out"
+    convert_files([tmp_path / "p.slp"], out)
+    assert '"dagster-snowflake"' in (out / "pyproject.toml").read_text(encoding="utf-8")
+    conn = (out / "CONNECTIONS.md").read_text(encoding="utf-8")
+    assert "needs the dagster-snowflake package" in conn and "pip install -e ." in conn and "no converted snap uses it yet" not in conn

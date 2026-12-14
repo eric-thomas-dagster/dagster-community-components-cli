@@ -33,6 +33,8 @@ def render_connections(proj) -> str:
              "Every SnapLogic Account the exports reference, and how it is reached from Dagster. A snap that calls a service becomes a registry `*ResourceComponent` plus plain "
              "Python inside the op. A `.slp` carries only an account's label and class, never credentials: set the environment names listed, in your deployment's environment "
              "configuration or secret store.", "",
+             "Install the project with its dependencies (`pip install -e .` or `uv sync` in the project root) before `dg dev`: some registry resources (Snowflake "
+             "today) import their client package when the project loads, so a missing package from `pyproject.toml` stops the whole project from loading.", "",
              "| Account (label) | SnapLogic class | Dagster resource | Emitted | Environment names | Used by | Notes |", "|---|---|---|---|---|---|---|"]
     emitted = {a.key for r in proj.pipelines for a in r.accounts}
     for a in sorted(proj.accounts.values(), key=lambda x: x.key):
