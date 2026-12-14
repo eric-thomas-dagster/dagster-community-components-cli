@@ -1,0 +1,16 @@
+{
+  "status": {
+    "code": 200,
+    "is_success": true,
+    "user_message": "Success!",
+    "developer_message": ""
+  },
+  "data": {
+    "DBT_MARKETING_SCHEMA_SUFFIX": {
+      "project": {
+        "id": 20,
+        "value": "mkt"
+      }
+    }
+  }
+}

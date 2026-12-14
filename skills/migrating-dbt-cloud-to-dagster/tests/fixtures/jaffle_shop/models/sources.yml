@@ -1,0 +1,12 @@
+# Added for the migration tests (not in dbt-labs/jaffle_shop): a source with freshness over a seed table,
+# so the converter has a dbt source freshness rule to turn into Dagster freshness checks.
+version: 2
+sources:
+  - name: jaffle_raw
+    schema: main
+    loaded_at_field: "cast(order_date as timestamp)"
+    freshness:
+      warn_after: {count: 1000, period: day}
+      error_after: {count: 36500, period: day}
+    tables:
+      - name: raw_orders

@@ -1,0 +1,558 @@
+{
+  "status": {
+    "code": 200,
+    "is_success": true,
+    "user_message": "Success!",
+    "developer_message": ""
+  },
+  "data": [
+    {
+      "id": 2001,
+      "account_id": 1,
+      "project_id": 101,
+      "environment_id": 1002,
+      "name": "Nightly build",
+      "description": "Everything except the weekly models",
+      "dbt_version": null,
+      "execute_steps": [
+        "dbt seed",
+        "dbt build --exclude tag:weekly"
+      ],
+      "settings": {
+        "threads": 8,
+        "target_name": "prod"
+      },
+      "state": 1,
+      "generate_docs": true,
+      "run_generate_sources": true,
+      "schedule": {
+        "cron": "0 6 * * *",
+        "date": {
+          "type": "every_day",
+          "days": null,
+          "cron": null
+        },
+        "time": {
+          "type": "at_exact_hours",
+          "interval": null,
+          "hours": null
+        }
+      },
+      "triggers": {
+        "github_webhook": false,
+        "git_provider_webhook": false,
+        "schedule": true,
+        "on_merge": false
+      },
+      "deferring_job_definition_id": null,
+      "deferring_environment_id": null,
+      "job_type": "scheduled",
+      "triggers_on_draft_pr": false,
+      "run_compare_changes": false,
+      "compare_changes_flags": "--select state:modified",
+      "job_completion_trigger_condition": null,
+      "execution": {
+        "timeout_seconds": 3600
+      },
+      "run_failure_count": 0,
+      "lifecycle_webhooks": false,
+      "is_deferrable": false
+    },
+    {
+      "id": 2002,
+      "account_id": 1,
+      "project_id": 101,
+      "environment_id": 1002,
+      "name": "Weekly full refresh",
+      "description": "",
+      "dbt_version": null,
+      "execute_steps": [
+        "dbt build --select tag:weekly+ --full-refresh --vars '{\"run_type\": \"full\"}'"
+      ],
+      "settings": {
+        "threads": 4,
+        "target_name": "prod"
+      },
+      "state": 1,
+      "generate_docs": false,
+      "run_generate_sources": false,
+      "schedule": {
+        "cron": "0 3 * * 0",
+        "date": {
+          "type": "days_of_week",
+          "days": [
+            0
+          ],
+          "cron": null
+        },
+        "time": {
+          "type": "at_exact_hours",
+          "interval": null,
+          "hours": null
+        }
+      },
+      "triggers": {
+        "github_webhook": false,
+        "git_provider_webhook": false,
+        "schedule": true,
+        "on_merge": false
+      },
+      "deferring_job_definition_id": null,
+      "deferring_environment_id": null,
+      "job_type": "scheduled",
+      "triggers_on_draft_pr": false,
+      "run_compare_changes": false,
+      "compare_changes_flags": "--select state:modified",
+      "job_completion_trigger_condition": null,
+      "execution": {
+        "timeout_seconds": 0
+      },
+      "run_failure_count": 0,
+      "lifecycle_webhooks": false,
+      "is_deferrable": false
+    },
+    {
+      "id": 2003,
+      "account_id": 1,
+      "project_id": 101,
+      "environment_id": 1002,
+      "name": "Finance marts after nightly",
+      "description": "",
+      "dbt_version": null,
+      "execute_steps": [
+        "dbt run --select tag:finance",
+        "dbt test --select tag:finance"
+      ],
+      "settings": {
+        "threads": 8,
+        "target_name": "prod"
+      },
+      "state": 1,
+      "generate_docs": false,
+      "run_generate_sources": false,
+      "schedule": {
+        "cron": "0 0 * * *",
+        "date": {
+          "type": "custom_cron",
+          "days": null,
+          "cron": "0 0 * * *"
+        },
+        "time": {
+          "type": "at_exact_hours",
+          "interval": null,
+          "hours": null
+        }
+      },
+      "triggers": {
+        "github_webhook": false,
+        "git_provider_webhook": false,
+        "schedule": false,
+        "on_merge": false
+      },
+      "deferring_job_definition_id": null,
+      "deferring_environment_id": null,
+      "job_type": "other",
+      "triggers_on_draft_pr": false,
+      "run_compare_changes": false,
+      "compare_changes_flags": "--select state:modified",
+      "job_completion_trigger_condition": {
+        "condition": {
+          "job_id": 2001,
+          "project_id": 101,
+          "statuses": [
+            10,
+            20
+          ]
+        }
+      },
+      "execution": {
+        "timeout_seconds": 0
+      },
+      "run_failure_count": 0,
+      "lifecycle_webhooks": false,
+      "is_deferrable": false
+    },
+    {
+      "id": 2004,
+      "account_id": 1,
+      "project_id": 101,
+      "environment_id": 1002,
+      "name": "Hourly staging tests",
+      "description": "",
+      "dbt_version": null,
+      "execute_steps": [
+        "dbt test --select path:models/staging"
+      ],
+      "settings": {
+        "threads": 2,
+        "target_name": "prod_tests"
+      },
+      "state": 1,
+      "generate_docs": false,
+      "run_generate_sources": false,
+      "schedule": {
+        "cron": "0 * * * *",
+        "date": {
+          "type": "every_day",
+          "days": null,
+          "cron": null
+        },
+        "time": {
+          "type": "every_hour",
+          "interval": null,
+          "hours": null
+        }
+      },
+      "triggers": {
+        "github_webhook": false,
+        "git_provider_webhook": false,
+        "schedule": true,
+        "on_merge": false
+      },
+      "deferring_job_definition_id": null,
+      "deferring_environment_id": null,
+      "job_type": "scheduled",
+      "triggers_on_draft_pr": false,
+      "run_compare_changes": false,
+      "compare_changes_flags": "--select state:modified",
+      "job_completion_trigger_condition": null,
+      "execution": {
+        "timeout_seconds": 0
+      },
+      "run_failure_count": 0,
+      "lifecycle_webhooks": false,
+      "is_deferrable": false
+    },
+    {
+      "id": 2005,
+      "account_id": 1,
+      "project_id": 101,
+      "environment_id": 1002,
+      "name": "CI check",
+      "description": "",
+      "dbt_version": null,
+      "execute_steps": [
+        "dbt build --select state:modified+"
+      ],
+      "settings": {
+        "threads": 8,
+        "target_name": "ci"
+      },
+      "state": 1,
+      "generate_docs": false,
+      "run_generate_sources": false,
+      "schedule": {
+        "cron": "0 0 * * *",
+        "date": {
+          "type": "custom_cron",
+          "days": null,
+          "cron": "0 0 * * *"
+        },
+        "time": {
+          "type": "at_exact_hours",
+          "interval": null,
+          "hours": null
+        }
+      },
+      "triggers": {
+        "github_webhook": true,
+        "git_provider_webhook": false,
+        "schedule": false,
+        "on_merge": false
+      },
+      "deferring_job_definition_id": null,
+      "deferring_environment_id": 1002,
+      "job_type": "ci",
+      "triggers_on_draft_pr": false,
+      "run_compare_changes": true,
+      "compare_changes_flags": "--select state:modified",
+      "job_completion_trigger_condition": null,
+      "execution": {
+        "timeout_seconds": 0
+      },
+      "run_failure_count": 0,
+      "lifecycle_webhooks": false,
+      "is_deferrable": false
+    },
+    {
+      "id": 2006,
+      "account_id": 1,
+      "project_id": 101,
+      "environment_id": 1002,
+      "name": "Merge deploy",
+      "description": "",
+      "dbt_version": null,
+      "execute_steps": [
+        "dbt build --select state:modified+"
+      ],
+      "settings": {
+        "threads": 8,
+        "target_name": "prod"
+      },
+      "state": 1,
+      "generate_docs": false,
+      "run_generate_sources": false,
+      "schedule": {
+        "cron": "0 0 * * *",
+        "date": {
+          "type": "custom_cron",
+          "days": null,
+          "cron": "0 0 * * *"
+        },
+        "time": {
+          "type": "at_exact_hours",
+          "interval": null,
+          "hours": null
+        }
+      },
+      "triggers": {
+        "github_webhook": false,
+        "git_provider_webhook": false,
+        "schedule": false,
+        "on_merge": true
+      },
+      "deferring_job_definition_id": null,
+      "deferring_environment_id": 1002,
+      "job_type": "merge",
+      "triggers_on_draft_pr": false,
+      "run_compare_changes": false,
+      "compare_changes_flags": "--select state:modified",
+      "job_completion_trigger_condition": null,
+      "execution": {
+        "timeout_seconds": 0
+      },
+      "run_failure_count": 0,
+      "lifecycle_webhooks": false,
+      "is_deferrable": false
+    },
+    {
+      "id": 2007,
+      "account_id": 1,
+      "project_id": 101,
+      "environment_id": 1002,
+      "name": "Grants after staging refresh",
+      "description": "",
+      "dbt_version": null,
+      "execute_steps": [
+        "dbt build --select stg_customers",
+        "dbt run-operation grant_select --args '{role: reporter}'"
+      ],
+      "settings": {
+        "threads": 8,
+        "target_name": "prod"
+      },
+      "state": 1,
+      "generate_docs": false,
+      "run_generate_sources": false,
+      "schedule": {
+        "cron": "0 0 * * *",
+        "date": {
+          "type": "custom_cron",
+          "days": null,
+          "cron": "0 0 * * *"
+        },
+        "time": {
+          "type": "at_exact_hours",
+          "interval": null,
+          "hours": null
+        }
+      },
+      "triggers": {
+        "github_webhook": false,
+        "git_provider_webhook": false,
+        "schedule": false,
+        "on_merge": false
+      },
+      "deferring_job_definition_id": null,
+      "deferring_environment_id": null,
+      "job_type": "other",
+      "triggers_on_draft_pr": false,
+      "run_compare_changes": false,
+      "compare_changes_flags": "--select state:modified",
+      "job_completion_trigger_condition": null,
+      "execution": {
+        "timeout_seconds": 0
+      },
+      "run_failure_count": 0,
+      "lifecycle_webhooks": false,
+      "is_deferrable": false
+    },
+    {
+      "id": 2008,
+      "account_id": 1,
+      "project_id": 101,
+      "environment_id": 1002,
+      "name": "Old job (deleted)",
+      "description": "",
+      "dbt_version": null,
+      "execute_steps": [
+        "dbt run"
+      ],
+      "settings": {
+        "threads": 8,
+        "target_name": "prod"
+      },
+      "state": 2,
+      "generate_docs": false,
+      "run_generate_sources": false,
+      "schedule": {
+        "cron": "0 0 * * *",
+        "date": {
+          "type": "custom_cron",
+          "days": null,
+          "cron": "0 0 * * *"
+        },
+        "time": {
+          "type": "at_exact_hours",
+          "interval": null,
+          "hours": null
+        }
+      },
+      "triggers": {
+        "github_webhook": false,
+        "git_provider_webhook": false,
+        "schedule": false,
+        "on_merge": false
+      },
+      "deferring_job_definition_id": null,
+      "deferring_environment_id": null,
+      "job_type": "scheduled",
+      "triggers_on_draft_pr": false,
+      "run_compare_changes": false,
+      "compare_changes_flags": "--select state:modified",
+      "job_completion_trigger_condition": null,
+      "execution": {
+        "timeout_seconds": 0
+      },
+      "run_failure_count": 0,
+      "lifecycle_webhooks": false,
+      "is_deferrable": false
+    },
+    {
+      "id": 2009,
+      "account_id": 1,
+      "project_id": 101,
+      "environment_id": 1003,
+      "name": "Staging nightly",
+      "description": "",
+      "dbt_version": null,
+      "execute_steps": [
+        "dbt build"
+      ],
+      "settings": {
+        "threads": 8,
+        "target_name": "staging"
+      },
+      "state": 1,
+      "generate_docs": false,
+      "run_generate_sources": false,
+      "schedule": {
+        "cron": "30 5 * * 1-5",
+        "date": {
+          "type": "days_of_week",
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "cron": null
+        },
+        "time": {
+          "type": "at_exact_hours",
+          "interval": null,
+          "hours": null
+        }
+      },
+      "triggers": {
+        "github_webhook": false,
+        "git_provider_webhook": false,
+        "schedule": true,
+        "on_merge": false
+      },
+      "deferring_job_definition_id": null,
+      "deferring_environment_id": null,
+      "job_type": "scheduled",
+      "triggers_on_draft_pr": false,
+      "run_compare_changes": false,
+      "compare_changes_flags": "--select state:modified",
+      "job_completion_trigger_condition": null,
+      "execution": {
+        "timeout_seconds": 0
+      },
+      "run_failure_count": 0,
+      "lifecycle_webhooks": false,
+      "is_deferrable": false
+    },
+    {
+      "id": 2010,
+      "account_id": 1,
+      "project_id": 102,
+      "environment_id": 1004,
+      "name": "Marketing after core",
+      "description": "",
+      "dbt_version": null,
+      "execute_steps": [
+        "dbt build --select marts.marketing"
+      ],
+      "settings": {
+        "threads": 8,
+        "target_name": "default"
+      },
+      "state": 1,
+      "generate_docs": false,
+      "run_generate_sources": false,
+      "schedule": {
+        "cron": "0 0 * * *",
+        "date": {
+          "type": "custom_cron",
+          "days": null,
+          "cron": "0 0 * * *"
+        },
+        "time": {
+          "type": "at_exact_hours",
+          "interval": null,
+          "hours": null
+        }
+      },
+      "triggers": {
+        "github_webhook": false,
+        "git_provider_webhook": false,
+        "schedule": false,
+        "on_merge": false
+      },
+      "deferring_job_definition_id": null,
+      "deferring_environment_id": null,
+      "job_type": "other",
+      "triggers_on_draft_pr": false,
+      "run_compare_changes": false,
+      "compare_changes_flags": "--select state:modified",
+      "job_completion_trigger_condition": {
+        "condition": {
+          "job_id": 2001,
+          "project_id": 101,
+          "statuses": [
+            10
+          ]
+        }
+      },
+      "execution": {
+        "timeout_seconds": 0
+      },
+      "run_failure_count": 0,
+      "lifecycle_webhooks": false,
+      "is_deferrable": false
+    }
+  ],
+  "extra": {
+    "filters": {
+      "limit": 100,
+      "offset": 0
+    },
+    "pagination": {
+      "count": 10,
+      "total_count": 10
+    }
+  }
+}

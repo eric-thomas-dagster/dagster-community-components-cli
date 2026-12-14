@@ -1,0 +1,50 @@
+{
+  "status": {
+    "code": 200,
+    "is_success": true,
+    "user_message": "Success!",
+    "developer_message": ""
+  },
+  "data": {
+    "DBT_SOURCE_DATABASE": {
+      "project": {
+        "id": 1,
+        "value": "RAW"
+      },
+      "Development": {
+        "id": 2,
+        "value": "RAW_DEV"
+      },
+      "Production": {
+        "id": 3,
+        "value": "RAW"
+      },
+      "Staging": {
+        "id": 4,
+        "value": "RAW_STAGING"
+      }
+    },
+    "DBT_ENV_SECRET_SNOWFLAKE_PASSWORD": {
+      "Production": {
+        "id": 5,
+        "value": "**********"
+      },
+      "Staging": {
+        "id": 6,
+        "value": "**********"
+      }
+    },
+    "DBT_ENV_CUSTOM_ENV_TEAM": {
+      "project": {
+        "id": 7,
+        "value": "analytics"
+      }
+    },
+    "DBT_PARTNER_API_TOKEN": {
+      "project": {
+        "id": 8,
+        "value": "fixture-value-must-not-be-copied"
+      }
+    }
+  }
+}
