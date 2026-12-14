@@ -267,12 +267,19 @@ def _sftp_path(url: str) -> str:
     return unquote(urlsplit(url).path) or "/"
 
 
+def s3_parts(url: str) -> tuple[str, str]:
+    """(bucket, key) of s3://bucket/key, and of SnapLogic's s3:///bucket/key and s3:///bucket@s3.<region>.amazonaws.com/key (the endpoint is dropped)."""
+    rest = url.split(":", 1)[1].lstrip("/")
+    bucket, _, key = rest.partition("/")
+    return bucket.split("@", 1)[0], key
+
+
 def read_url(url: str, s3=None, http=None, sftp=None) -> Blob:
     """Read one file. s3:// uses the registry S3 resource's client when given, else boto3's default credentials; http(s):// uses the registry HTTP resource
     when given, else plain requests; sftp:// needs the registry SFTP resource (the URL's host is the account's; its path is opened); anything else is a local or
     SnapLogic-file-store path (see `local_path`)."""
-    if url.startswith("s3://"):
-        bucket, _, key = url[5:].partition("/")
+    if url.startswith("s3:"):
+        bucket, key = s3_parts(url)
         client = s3.get_client() if s3 is not None else __import__("boto3").client("s3")
         return Blob(client.get_object(Bucket=bucket, Key=key)["Body"].read(), url)
     if url.startswith(("http://", "https://")):
@@ -302,8 +309,8 @@ def _raw_get(http, url: str) -> bytes:
 
 
 def write_url(blob: Blob, url: str, create_dir: bool, s3=None, sftp=None) -> None:
-    if url.startswith("s3://"):
-        bucket, _, key = url[5:].partition("/")
+    if url.startswith("s3:"):
+        bucket, key = s3_parts(url)
         client = s3.get_client() if s3 is not None else __import__("boto3").client("s3")
         client.put_object(Bucket=bucket, Key=key, Body=blob.data)
         return
@@ -489,11 +496,35 @@ def sa_rows(engine, sql: str) -> list[dict]:
 
 
 def sa_execute(engine, sql: str) -> tuple[list[dict], bool]:
-    """Run one statement in a transaction (committed): (rows keyed by column name, whether the statement returned rows)."""
-    from sqlalchemy import text
+    """Run one statement in a transaction (committed): (rows keyed by column name, whether the statement returned rows). Sent to the driver as is (no
+    bind-parameter parsing: a ':' or '%' in the SQL text stays literal)."""
     with engine.begin() as conn:
-        r = conn.execute(text(sql))
+        r = conn.execution_options(no_parameters=True).exec_driver_sql(sql)
         return ([dict(x._mapping) for x in r], True) if r.returns_rows else ([], False)
+
+
+def sql_run(res, how: str, sql: str) -> tuple[list[dict], bool]:
+    """One statement through a registry SQL resource: 'engine' (get_engine(): Oracle, SQL Server), 'sqlurl' (SQLUrlResource.execute: JDBC / MySQL as a
+    SQLAlchemy URL), 'dbapi' (get_connection(): PostgreSQL, Databricks SQL)."""
+    if how == "engine":
+        return sa_execute(res.get_engine(), sql)
+    if how == "sqlurl":
+        rows = res.execute(sql)
+        return (list(rows), True) if rows is not None else ([], False)
+    conn = res.get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(sql)
+        if cur.description:
+            cols = [d[0] for d in cur.description]
+            rows, ret = [dict(zip(cols, r)) for r in cur.fetchall()], True
+        else:
+            rows, ret = [], False
+        if hasattr(conn, "commit"):
+            conn.commit()
+        return rows, ret
+    finally:
+        conn.close()
 
 
 def _ident(name: str) -> str:
@@ -966,3 +997,81 @@ def addresses(v: Any) -> list[str] | None:
         return None
     items = v if isinstance(v, list) else str(v).split(",")
     return [str(a).strip() for a in items if str(a).strip()] or None
+
+
+# ---- XML ---------------------------------------------------------------------------------------------------------------------------------
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _el_to_obj(el) -> Any:
+    kids = list(el)
+    text = (el.text or "").strip()
+    if not kids and not el.attrib:
+        return text
+    o: dict = {f"@{_local(k)}": v for k, v in el.attrib.items()}
+    for k in kids:
+        name, v = _local(k.tag), _el_to_obj(k)
+        if name in o:
+            o[name] = o[name] if isinstance(o[name], list) else [o[name]]
+            o[name].append(v)
+        else:
+            o[name] = v
+    if text:
+        o["$"] = text
+    return o
+
+
+def xml_parse(blob_list: list["Blob"], splitter: str | None) -> list[dict]:
+    import xml.etree.ElementTree as ET
+    out = []
+    for b in blob_list:
+        root = ET.fromstring(b.data)
+        if not splitter:
+            out.append({_local(root.tag): _el_to_obj(root)})
+            continue
+        s = splitter.strip()
+        if s.startswith("/"):
+            parts = [p for p in s.split("/") if p]
+            if not parts or _local(root.tag) != parts[0]:
+                hits = []
+            else:
+                hits = [root]
+                for p in parts[1:]:
+                    hits = [k for h in hits for k in h if _local(k.tag) == p]
+        else:
+            hits = [e for e in root.iter() if _local(e.tag) == s]
+        out += [{_local(e.tag): _el_to_obj(e)} for e in hits]
+    return out
+
+
+def _obj_to_el(name: str, v: Any):
+    import xml.etree.ElementTree as ET
+    el = ET.Element(name)
+    if isinstance(v, dict):
+        for k, x in v.items():
+            if k.startswith("@"):
+                el.set(k[1:], js_str(x))
+            elif k == "$":
+                el.text = js_str(x)
+            else:
+                for item in (x if isinstance(x, list) else [x]):
+                    el.append(_obj_to_el(k, item))
+    elif v is not None:
+        el.text = js_str(v)
+    return el
+
+
+def xml_format(doc_list: list[dict], root: str | None) -> list["Blob"]:
+    import xml.etree.ElementTree as ET
+    out = []
+    for d in doc_list:
+        if root:
+            el = _obj_to_el(str(root), d)
+        else:
+            if not isinstance(d, dict) or len(d) != 1:
+                caveat("XML Formatter: without a root setting the document needs exactly one top-level key (the root element)")
+            (name, v), = d.items()
+            el = _obj_to_el(name, v)
+        out.append(Blob(b'<?xml version="1.0" encoding="UTF-8"?>' + ET.tostring(el, encoding="utf-8").split(b"?>", 1)[-1]))
+    return out

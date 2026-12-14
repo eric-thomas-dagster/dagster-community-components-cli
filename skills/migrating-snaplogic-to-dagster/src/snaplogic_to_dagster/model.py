@@ -21,6 +21,7 @@ class AccountRef:
     """A snap's reference to an Account (the connection object). Only the label and class are kept; credentials never live in a .slp."""
     label: str | None
     ref_class_id: str | None
+    expression: bool = False     # the account is chosen at run time by an expression (label holds the expression text, e.g. a pipeline parameter)
 
 
 @dataclass(frozen=True)
