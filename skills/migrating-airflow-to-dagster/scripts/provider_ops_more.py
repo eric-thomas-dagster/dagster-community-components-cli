@@ -397,8 +397,9 @@ def bigquery_query(resource, sql, use_legacy_sql=True, priority=None, location=N
 def spark_submit(conn_env, application, args, opts, env_vars, binary="spark-submit"):
     """SparkSubmitOperator: build the spark-submit command line as the Spark hook does and run it; the exit code decides."""
     import os
+    import shutil
     import subprocess
-    cmd = [binary, "--master", os.environ.get(conn_env + "_MASTER", "yarn")]
+    cmd = [shutil.which(binary) or binary, "--master", os.environ.get(conn_env + "_MASTER", "yarn")]      # which() honours PATHEXT: Spark on Windows ships bin/spark-submit.cmd
     dm = opts.get("deploy_mode") or os.environ.get(conn_env + "_DEPLOY_MODE")
     for k, v in (opts.get("conf") or {}).items():
         cmd += ["--conf", f"{k}={v}"]
