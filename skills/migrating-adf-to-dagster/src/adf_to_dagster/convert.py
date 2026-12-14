@@ -24,7 +24,7 @@ from .questions import pipeline_questions, render_questions
 from .split import plan as plan_split
 
 CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
-REGISTRY_PIN = "dagster-community-components>=0.10.226"       # the release the converter's emitted fields and resource calls were run against
+REGISTRY_PIN = "dagster-community-components>=0.10.230"       # the release the converter's emitted fields and resource calls were run against (0.10.230: csv_datetime_format, applicator allow_selection, REST file sink credentials)
 
 RUNTIME_SOURCE = (resources.files("adf_to_dagster") / "runtime.py").read_text(encoding="utf-8-sig")
 DFLOW_SOURCE = (resources.files("adf_to_dagster") / "dflow.py").read_text(encoding="utf-8-sig")
@@ -983,11 +983,16 @@ class PipeGen:
             lines.append(f"{dsvar} = {{}}")
         return ds
 
-    def _location(self, ds, dsvar: str, root_only: bool = False):
-        """(url code, env var, file name code or None) for a file dataset's location."""
+    def _location(self, ds, dsvar: str, root_only: bool = False, side: dict | None = None, act: Activity | None = None):
+        """(url code, env var, file name code or None) for a file dataset's location. An HTTP location (HttpServerLocation) is a Copy source only: `side` is
+        the Copy's source, whose HttpReadSettings shape the request, and the url code downloads the file into a local folder (see _http_location)."""
         loc = ds.props.get("location")
         if not isinstance(loc, dict):
             raise _Stub(f"dataset {ds.name!r} has no file location")
+        if loc.get("type") == "HttpServerLocation":
+            if side is None or act is None:
+                raise _Stub("an HTTP dataset is translated as a Copy source only (a lookup, metadata, delete or sink on HTTP is not)")
+            return self._http_location(ds, dsvar, side, act), "", None
         keys = {"AzureBlobStorageLocation": ("container", "abfs"), "AzureBlobFSLocation": ("fileSystem", "abfs"), "AmazonS3Location": ("bucketName", "s3"),
                 "FileServerLocation": (None, "file")}.get(loc.get("type"))
         if keys is None:
@@ -1222,7 +1227,7 @@ class PipeGen:
             if (src.get("formatSettings") or {}).get("skipLineCount"):
                 raise _Stub("skipLineCount is not translated")
             ss, ks = self._store_settings(src, "source"), self._store_settings(snk, "sink")
-            surl, senv, sfile = self._location(dsi, "ds_in", root_only=bool(ss.get("wildcardFolderPath") or ss.get("prefix")))
+            surl, senv, sfile = self._location(dsi, "ds_in", root_only=bool(ss.get("wildcardFolderPath") or ss.get("prefix")), side=src, act=a)
             durl, denv, dfile = self._location(dso, "ds_out")
             wild = self._tr(ss.get("wildcardFileName")) if ss.get("wildcardFileName") else (sfile or "''")
             wf = self._tr(ss["wildcardFolderPath"]) if ss.get("wildcardFolderPath") else "''"
@@ -1318,7 +1323,7 @@ class PipeGen:
             mapping = self._mapping(tp)
             ss = self._store_settings(src, "source")
             src_kw, _ = self._store_kwargs(ss, partitions=True)
-            surl, senv, sfile = self._location(dsi, "ds_in", root_only=bool(ss.get("wildcardFolderPath") or ss.get("prefix")))
+            surl, senv, sfile = self._location(dsi, "ds_in", root_only=bool(ss.get("wildcardFolderPath") or ss.get("prefix")), side=src, act=a)
             env = self._conn(dso.linked_service, a)
             tbl = self._tbl(dso, "ds_out")
             if not tbl:
@@ -1344,7 +1349,7 @@ class PipeGen:
             src_kw, _ = self._store_kwargs(ss, partitions=True)
             if (src.get("formatSettings") or {}).get("skipLineCount"):
                 raise _Stub("skipLineCount is not translated")
-            surl, senv, sfile = self._location(dsi, "ds_in", root_only=bool(ss.get("wildcardFolderPath") or ss.get("prefix")))
+            surl, senv, sfile = self._location(dsi, "ds_in", root_only=bool(ss.get("wildcardFolderPath") or ss.get("prefix")), side=src, act=a)
             env = self._conn(dso.linked_service, a)
             tbl = self._tbl(dso, "ds_out")
             if not tbl:
@@ -1517,6 +1522,73 @@ class PipeGen:
         self.used_dbx.add(a.linked_service)
         return [f"return adf_databricks(ctx, {a.name!r}, {kind!r}, {task}{kw})"]
 
+    def _http_location(self, ds, dsvar: str, src: dict, a: Activity) -> str:
+        """Code that downloads the file an HTTP linked service (HttpServer) serves into a local folder and evaluates to that folder (runtime adf_http_source).
+        The url is the linked service's url joined with the location's relativeUrl; the request is the source's HttpReadSettings. Authentication: Anonymous,
+        Basic and Digest (password from ADF_HTTP_<LS>_PASSWORD), ClientCertificate with embeddedCertData (the .pfx from ADF_HTTP_<LS>_PFX, its password from
+        ADF_HTTP_<LS>_PFX_PASSWORD), literal authHeaders; each secret is a resource, or read from Key Vault when ADF keeps it there. Windows authentication and
+        a certificate from the machine's store (certThumbprint) are stubs."""
+        loc = ds.props["location"]
+        ls = self.f.linked_services.get(ds.linked_service)
+        if ls is None or ls.type != "HttpServer":
+            raise _Stub(f"an HttpServerLocation needs an HttpServer linked service in the export ({ds.linked_service!r} is {ls.type if ls else 'not in it'})")
+        lp = ls.props
+        base = "ADF_HTTP_" + re.sub(r"\W", "_", ls.name).upper()
+
+        def lit(v):
+            return isinstance(v, str) and v != "" and not is_dynamic(v) and not v.startswith("[")
+
+        if not lit(lp.get("url")):
+            raise _Stub("the HTTP linked service's url is not a literal")
+        at = str(lp.get("authenticationType", "Anonymous"))
+        auth: dict = {}
+        if at in ("Basic", "Digest"):
+            auth = {"type": at, **({"user": lp["userName"]} if lit(lp.get("userName")) else {"user_env": base + "_USERNAME"}), "password_env": base + "_PASSWORD"}
+            self.used_secrets.append((ls.name, base + "_PASSWORD", "password"))
+            self.notes.append(f"{a.name}: the HTTP linked service's {at.lower()} authentication: user {lp.get('userName') if lit(lp.get('userName')) else 'from ' + base + '_USERNAME'}, "
+                              f"password from {base}_PASSWORD (or Key Vault, when ADF keeps it there)")
+        elif at == "ClientCertificate":
+            if not lp.get("embeddedCertData"):
+                raise _Stub("HTTP client certificate authentication from the machine's certificate store (certThumbprint, self-hosted integration runtime) is not carried over; embeddedCertData is")
+            auth = {"type": "ClientCertificate", "pfx_env": base + "_PFX", "password_env": base + "_PFX_PASSWORD"}
+            self.used_secrets.append((ls.name, base + "_PFX", "embeddedCertData"))
+            if lp.get("password"):
+                self.used_secrets.append((ls.name, base + "_PFX_PASSWORD", "password"))
+            self.notes.append(f"{a.name}: the HTTP linked service's client certificate is mutual TLS through the registry HTTPResource: set {base}_PFX to the .pfx path or its "
+                              f"base64 PKCS#12 content and {base}_PFX_PASSWORD to its password (or Key Vault, when ADF keeps them there)")
+        elif at != "Anonymous":
+            raise _Stub(f"HTTP authentication {at} is not carried over (Anonymous, Basic, Digest and ClientCertificate with embeddedCertData are)")
+        ah = lp.get("authHeaders")
+        if ah:
+            if not (isinstance(ah, dict) and all(isinstance(v, str) and not is_dynamic(v) for v in ah.values())):
+                raise _Stub("the HTTP linked service's authHeaders hold secure or dynamic values, which are not carried over (literal values are)")
+            auth["headers"] = dict(ah)
+        st = src.get("storeSettings") if isinstance(src.get("storeSettings"), dict) else {}
+        if st.get("type") not in (None, "HttpReadSettings"):
+            raise _Stub(f"store settings {st.get('type')!r} on an HTTP source")
+        extra = sorted(k for k in st if k not in ("type", "requestMethod", "additionalHeaders", "requestBody", "httpRequestTimeout", "requestTimeout", "maxConcurrentConnections"))
+        if extra:
+            raise _Stub(f"HTTP read settings {extra} are not translated")
+        verify = lp.get("enableServerCertificateValidation", True) not in (False, "false", "False")
+        if not verify:
+            self.notes.append(f"{a.name}: the HTTP linked service disables server certificate validation (enableServerCertificateValidation false), so the download does too")
+        self.uses_http = True
+        rel = loc.get("relativeUrl")
+        url = f"fx.concat({lp['url']!r}, {self._tr(rel, dsvar) if rel else repr('')})"
+        tmo = st.get("httpRequestTimeout") or st.get("requestTimeout")
+        kw = f", method={self._tr(st['requestMethod']) if st.get('requestMethod') else repr('GET')}"
+        if st.get("additionalHeaders"):
+            kw += f", headers={self._tr(st['additionalHeaders'])}"
+        if st.get("requestBody") is not None:
+            kw += f", body={self._tr(st['requestBody'])}"
+        kw += f", timeout_s={_dur_seconds(tmo, 100) if isinstance(tmo, str) and not is_dynamic(tmo) else 100}"
+        if auth:
+            kw += f", auth={auth!r}"
+        if not verify:
+            kw += ", verify=False"
+        self.notes.append(f"{a.name}: the HTTP file is downloaded into a local folder first and copied from there (named by the url's last path segment)")
+        return f"adf_http_source(ctx, {a.name!r}, {url}{kw})"
+
     def _rest_auth(self, a: Activity, ls) -> str | None:
         """A REST linked service's authentication as the runtime's auth dict (see rest_auth_headers), or None for Anonymous. Its secret (the password or the
         service principal's key) is read from ADF_REST_<LS>_PASSWORD / _CLIENT_SECRET, a resource bound to it, or Key Vault when ADF keeps it there."""
@@ -1536,11 +1608,26 @@ class PipeGen:
                               f"password from {base}_PASSWORD (or Key Vault, when ADF keeps it there)")
             return f"{{'type': 'Basic', {user}, 'password_env': {base + '_PASSWORD'!r}}}"
         if at == "AadServicePrincipal":
-            if str(lp.get("servicePrincipalCredentialType", "ServicePrincipalKey")) not in ("ServicePrincipalKey", ""):
+            ctype = str(lp.get("servicePrincipalCredentialType", "ServicePrincipalKey"))
+            if ctype not in ("ServicePrincipalKey", "ServicePrincipalCert", ""):
                 self.web_auth.append(a.name)
-                raise _Stub("REST service principal authentication with a certificate is not carried over (the secret form is)")
+                raise _Stub(f"REST service principal credential type {ctype} is not carried over (ServicePrincipalKey and ServicePrincipalCert are)")
             if not lit(lp.get("tenant")) or not lit(lp.get("aadResourceId")):
                 raise _Stub("REST service principal authentication names no tenant or no aadResourceId")
+            if ctype == "ServicePrincipalCert":
+                if not lp.get("servicePrincipalEmbeddedCert"):
+                    self.web_auth.append(a.name)
+                    raise _Stub("REST service principal certificate authentication names no servicePrincipalEmbeddedCert")
+                self.uses_identity = True
+                self.used_secrets.append((ls.name, base + "_CERT", "servicePrincipalEmbeddedCert"))
+                if lp.get("servicePrincipalEmbeddedCertPassword"):
+                    self.used_secrets.append((ls.name, base + "_CERT_PASSWORD", "servicePrincipalEmbeddedCertPassword"))
+                cid = f"'client_id': {lp['servicePrincipalId']!r}" if lit(lp.get("servicePrincipalId")) else f"'client_id_env': {base + '_CLIENT_ID'!r}"
+                self.notes.append(f"{a.name}: the REST linked service's service principal gets an Entra ID token for {lp['aadResourceId']} with its certificate "
+                                  f"(azure-identity's CertificateCredential); set {base}_CERT to the .pfx path or its base64 PKCS#12 content and {base}_CERT_PASSWORD "
+                                  f"to its password (or Key Vault, when ADF keeps them there)")
+                return (f"{{'type': 'ServicePrincipalCert', 'tenant': {lp['tenant']!r}, 'resource': {lp['aadResourceId']!r}, {cid}, "
+                        f"'cert_env': {base + '_CERT'!r}, 'password_env': {base + '_CERT_PASSWORD'!r}}}")
             self.used_secrets.append((ls.name, base + "_CLIENT_SECRET", "servicePrincipalKey"))
             cid = f"'client_id': {lp['servicePrincipalId']!r}" if lit(lp.get("servicePrincipalId")) else f"'client_id_env': {base + '_CLIENT_ID'!r}"
             self.notes.append(f"{a.name}: the REST linked service's service principal gets an Entra ID token for {lp['aadResourceId']} (client credentials); "
@@ -1554,7 +1641,7 @@ class PipeGen:
                               f"AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_CLIENT_SECRET), with a token for {lp['aadResourceId']}")
             return f"{{'type': 'MSI', 'resource': {lp['aadResourceId']!r}}}"
         self.web_auth.append(a.name)
-        raise _Stub(f"REST authentication {at} is not carried over (Basic, AadServicePrincipal with a secret and ManagedServiceIdentity are)")
+        raise _Stub(f"REST authentication {at} is not carried over (Basic, AadServicePrincipal with a secret or certificate and ManagedServiceIdentity are)")
 
     def _stub_reason(self, a: Activity) -> str:
         t, tp = a.type, a.props if isinstance(a.props, dict) else {}
@@ -1992,6 +2079,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     vaults[env] = (kvr[0], kvr[1])
                 else:
                     rk = "adf_" + slug(ls_name)
+                    if rk in resources and resources[rk] != f"adf_resource(AdfSecretConnection, {env!r})":
+                        rk += "_" + slug(prop)          # a second secret of the same linked service (a certificate and its password)
                     resources.setdefault(rk, f"adf_resource(AdfSecretConnection, {env!r})")
                     conns[env] = f"context.resources.{rk}.value"
             use_conns = ("    use_connections({" + ", ".join(f"{e!r}: {v}" for e, v in conns.items()) + "})\n") if conns else ""
@@ -2515,7 +2604,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         import dagster as dg
 
         from ..runtime import (Ctx, Out, adf_caveat, adf_copy_csv_to_sql, adf_copy_files, adf_copy_rest, adf_copy_sql_to_csv, adf_copy_sql_to_json,
-                               adf_copy_convert, adf_copy_frames_to_sql, adf_copy_sql_to_parquet, adf_copy_sql_to_sql, adf_copy_to_dynamics, adf_databricks, adf_dataflow, adf_delete, adf_fabric_run, df_param, adf_fail, adf_filter, adf_foreach, adf_function, adf_get_metadata,
+                               adf_copy_convert, adf_copy_frames_to_sql, adf_http_source, adf_copy_sql_to_parquet, adf_copy_sql_to_sql, adf_copy_to_dynamics, adf_databricks, adf_dataflow, adf_delete, adf_fabric_run, df_param, adf_fail, adf_filter, adf_foreach, adf_function, adf_get_metadata,
                                adf_lookup_file, adf_mail, adf_script, adf_sql, adf_until, adf_validate, adf_wait, adf_web, fx, run_activities, schedule_trigger, window_trigger,
                                AdfSqlConnection, AdfStorageConnection, adf_copy_checks, adf_resource, adf_run_metadata, adf_table_check, adf_written_metadata,
                                adf_activity_checks, adf_window_deps, adf_wrote, use_connections,

@@ -417,3 +417,218 @@ def test_rest_authentication_that_is_not_translated_stays_a_stub_with_the_reason
     result = _rest_factory(tmp_path, 1, {"authenticationType": "ClientCertificate"})
     item = next(i for i in result.items if i.source == "Pull")
     assert item.status == "unmapped" and "ClientCertificate is not carried over" in " ".join(item.notes)
+
+
+def test_rest_service_principal_with_a_certificate_gets_a_token_from_azure_identity(monkeypatch):
+    import base64
+    import sys
+    import types
+    import adf_to_dagster.runtime as rt
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setenv("ADF_REST_API_CERT", base64.b64encode(b"PKCS12-BYTES").decode())
+    monkeypatch.setenv("ADF_REST_API_CERT_PASSWORD", "pw")
+    seen = {}
+
+    class CertificateCredential:
+        def __init__(self, tenant, client_id, certificate_data=None, password=None):
+            seen.update(tenant=tenant, client_id=client_id, data=certificate_data, password=password)
+
+        def get_token(self, scope):
+            seen["scope"] = scope
+            return types.SimpleNamespace(token="tok")
+
+    monkeypatch.setitem(sys.modules, "azure.identity", types.SimpleNamespace(CertificateCredential=CertificateCredential))
+    h = rt.rest_auth_headers({"type": "ServicePrincipalCert", "tenant": "t1", "resource": "https://api.example.com/", "client_id": "app",
+                              "cert_env": "ADF_REST_API_CERT", "password_env": "ADF_REST_API_CERT_PASSWORD"})
+    assert h == {"Authorization": "Bearer tok"}
+    assert seen == {"tenant": "t1", "client_id": "app", "data": b"PKCS12-BYTES", "password": "pw", "scope": "https://api.example.com/.default"}
+
+
+def test_rest_service_principal_certificate_is_emitted_with_both_secrets_as_their_own_resources(tmp_path):
+    sec = lambda v: {"type": "SecureString", "value": v}
+    result = _rest_factory(tmp_path, 1, {"authenticationType": "AadServicePrincipal", "servicePrincipalCredentialType": "ServicePrincipalCert", "tenant": "t1",
+                                         "servicePrincipalId": "app", "aadResourceId": "https://api.example.com", "servicePrincipalEmbeddedCert": sec("x"),
+                                         "servicePrincipalEmbeddedCertPassword": sec("y")})
+    item = next(i for i in result.items if i.source == "Pull")
+    assert item.status != "unmapped", item.notes
+    assert ("auth={'type': 'ServicePrincipalCert', 'tenant': 't1', 'resource': 'https://api.example.com', 'client_id': 'app', "
+            "'cert_env': 'ADF_REST_REST_CERT', 'password_env': 'ADF_REST_REST_CERT_PASSWORD'}") in result.code
+    # two secrets of one linked service: each is a resource of its own, bound to its own variable
+    assert "'ADF_REST_REST_CERT': context.resources.adf_rest.value" in result.code
+    assert "'ADF_REST_REST_CERT_PASSWORD': context.resources.adf_rest_serviceprincipalembeddedcertpassword.value" in result.code
+
+
+# ---- HTTP file copies (HttpServer linked services) ------------------------------------------------------------------------------------------------------
+
+def _http_factory(tmp_path, port, ls_props, *, read=None, sink="file", fmt="DelimitedText"):
+    fx = tmp_path / "f"
+    for d in ("pipeline", "dataset", "linkedService"):
+        (fx / d).mkdir(parents=True, exist_ok=True)
+    ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
+    E = lambda v: {"value": v, "type": "Expression"}
+    (fx / "linkedService" / "Web.json").write_text(json.dumps({"name": "Web", "properties": {"type": "HttpServer", "typeProperties": {"url": f"http://127.0.0.1:{port}/", **ls_props}}}))
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
+    (fx / "linkedService" / "sqldb.json").write_text(json.dumps({"name": "sqldb", "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}))
+    fmt_props = {"columnDelimiter": ",", "firstRowAsHeader": True} if fmt == "DelimitedText" else {}
+    (fx / "dataset" / "Remote.json").write_text(json.dumps({"name": "Remote", "properties": {"linkedServiceName": ref("Web"), "type": fmt,
+        "typeProperties": {"location": {"type": "HttpServerLocation", "relativeUrl": "files/people.csv"}, **fmt_props}}}))
+    if sink == "file":
+        (fx / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": ref("Files"), "type": fmt, "parameters": {"Folder": {"type": "String"}},
+            "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": E("@dataset().Folder"), "fileName": "people.csv"}, **fmt_props}}}))
+        out_ref = {"referenceName": "Out", "type": "DatasetReference", "parameters": {"Folder": E("@pipeline().parameters.dst")}}
+        snk = {"type": f"{fmt}Sink", "storeSettings": {"type": "FileServerWriteSettings"}}
+    else:
+        (fx / "dataset" / "Tbl.json").write_text(json.dumps({"name": "Tbl", "properties": {"linkedServiceName": ref("sqldb"), "type": "AzureSqlTable",
+            "typeProperties": {"schema": "main", "table": "people"}}}))
+        out_ref = {"referenceName": "Tbl", "type": "DatasetReference"}
+        snk = {"type": "AzureSqlSink"}
+    (fx / "pipeline" / "Pull.json").write_text(json.dumps({"name": "Pull", "properties": {"parameters": {"dst": {"type": "String"}}, "activities": [
+        {"name": "Get", "type": "Copy", "inputs": [{"referenceName": "Remote", "type": "DatasetReference"}], "outputs": [out_ref],
+         "typeProperties": {"source": {"type": f"{fmt}Source", "storeSettings": {"type": "HttpReadSettings", **(read or {})}}, "sink": snk}}]}}))
+    return convert(load(fx), pkg="p")
+
+
+_PEOPLE = b"id,name\n1,ann\n2,bob\n"
+
+
+def _http_server(require=None):
+    import http.server
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def _serve(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            seen.append({"method": self.command, "path": self.path, "auth": self.headers.get("Authorization"), "tag": self.headers.get("X-Tag"),
+                         "key": self.headers.get("X-Api-Key"), "body": self.rfile.read(n).decode() if n else None})
+            got = self.headers.get("Authorization") or ""
+            if require and not got.startswith(require):
+                self.send_response(401)
+                if require == "Digest":
+                    self.send_header("WWW-Authenticate", 'Digest realm="r", nonce="abc123", qop="auth", algorithm=MD5')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path != "/files/people.csv":
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv")
+            self.send_header("Content-Length", str(len(_PEOPLE)))
+            self.end_headers()
+            self.wfile.write(_PEOPLE)
+
+        do_GET = do_POST = _serve
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+
+def _materialize(result, tmp_path, monkeypatch, run_config=None, resources=None):
+    import types as _types
+    import adf_to_dagster.runtime as rt
+    mod = _types.ModuleType("gen")
+    exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
+    monkeypatch.setattr(rt, "_CONN_VALUES", {})
+    monkeypatch.setattr(rt, "_KV_SECRETS", {})
+    return dg.materialize([mod.pull], resources={**mod.ADF_RESOURCES, **(resources or {})}, run_config=run_config or {"ops": {"pull": {"config": {"dst": str(tmp_path / "got")}}}})
+
+
+def test_an_http_file_copy_downloads_with_basic_auth_and_the_read_settings_and_copies_the_bytes(tmp_path, monkeypatch):
+    import base64
+    srv, seen = _http_server(require="Basic")
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setenv("ADF_HTTP_WEB_PASSWORD", "s3cret")
+    try:
+        result = _http_factory(tmp_path, srv.server_port, {"authenticationType": "Basic", "userName": "etl", "password": {"type": "SecureString", "value": "x"},
+                                                           "authHeaders": {"X-Api-Key": "k1"}},
+                               read={"requestMethod": "POST", "additionalHeaders": "X-Tag: nightly", "requestBody": "q=1", "httpRequestTimeout": "00:00:30"})
+        item = next(i for i in result.items if i.source == "Pull")
+        assert item.status != "unmapped", item.notes
+        assert "adf_http_source(ctx, 'Get', fx.concat('http://127.0.0.1:" in result.code and "timeout_s=30" in result.code
+        res = _materialize(result, tmp_path, monkeypatch)
+    finally:
+        srv.shutdown()
+    assert res.success and (tmp_path / "got" / "people.csv").read_bytes() == _PEOPLE
+    assert seen[-1] == {"method": "POST", "path": "/files/people.csv", "auth": "Basic " + base64.b64encode(b"etl:s3cret").decode(), "tag": "nightly", "key": "k1", "body": "q=1"}
+
+
+def test_an_http_file_lands_in_a_sql_table(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, text
+    db = tmp_path / "t.db"
+    with create_engine(f"sqlite:///{db}").begin() as c:
+        c.execute(text("CREATE TABLE people (id TEXT, name TEXT)"))
+    srv, seen = _http_server()
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setenv("ADF_CONN_SQLDB", f"sqlite:///{db}")
+    try:
+        result = _http_factory(tmp_path, srv.server_port, {"authenticationType": "Anonymous"}, sink="sql")
+        item = next(i for i in result.items if i.source == "Pull")
+        assert item.status != "unmapped", item.notes
+        res = _materialize(result, tmp_path, monkeypatch, run_config={"ops": {"pull": {"config": {"dst": ""}}}})
+    finally:
+        srv.shutdown()
+    with create_engine(f"sqlite:///{db}").begin() as c:
+        rows = c.execute(text("SELECT id, name FROM people ORDER BY id")).fetchall()
+    assert res.success and [tuple(r) for r in rows] == [("1", "ann"), ("2", "bob")] and seen[0]["method"] == "GET"
+
+
+def test_an_http_file_copy_with_digest_auth_answers_the_challenge(tmp_path, monkeypatch):
+    srv, seen = _http_server(require="Digest")
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setenv("ADF_HTTP_WEB_PASSWORD", "s3cret")
+    try:
+        result = _http_factory(tmp_path, srv.server_port, {"authenticationType": "Digest", "userName": "etl", "password": {"type": "SecureString", "value": "x"}})
+        res = _materialize(result, tmp_path, monkeypatch)
+    finally:
+        srv.shutdown()
+    assert res.success and (tmp_path / "got" / "people.csv").read_bytes() == _PEOPLE
+    assert seen[0]["auth"] is None and seen[-1]["auth"].startswith('Digest username="etl", realm="r", nonce="abc123"')
+
+
+def test_an_http_client_certificate_reaches_the_registry_http_resource(tmp_path, monkeypatch):
+    import dagster_community_components.resources.http_resource.component as hr
+    srv, seen = _http_server()
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setenv("ADF_HTTP_WEB_PFX", "UEZY")
+    monkeypatch.setenv("ADF_HTTP_WEB_PFX_PASSWORD", "pw")
+    got = []
+    (tmp_path / "c.pem").write_text("cert"); (tmp_path / "k.pem").write_text("key")       # only read for https: the request here is plain http
+    monkeypatch.setattr(hr, "_client_cert_pem_files", lambda pfx, password: got.append((pfx, password)) or (str(tmp_path / "c.pem"), str(tmp_path / "k.pem")))
+    try:
+        result = _http_factory(tmp_path, srv.server_port, {"authenticationType": "ClientCertificate", "embeddedCertData": {"type": "SecureString", "value": "x"},
+                                                           "password": {"type": "SecureString", "value": "y"}, "enableServerCertificateValidation": False})
+        assert "verify=False" in result.code
+        assert "'ADF_HTTP_WEB_PFX': context.resources.adf_web.value" in result.code and "'ADF_HTTP_WEB_PFX_PASSWORD': context.resources.adf_web_password.value" in result.code
+        res = _materialize(result, tmp_path, monkeypatch)
+    finally:
+        srv.shutdown()
+    assert res.success and got == [("UEZY", "pw")] and (tmp_path / "got" / "people.csv").read_bytes() == _PEOPLE
+
+
+def test_an_http_file_copy_dry_run_requests_nothing(tmp_path, monkeypatch):
+    srv, seen = _http_server()
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    monkeypatch.delenv("ADF_HTTP_WEB_PASSWORD", raising=False)
+    try:
+        result = _http_factory(tmp_path, srv.server_port, {"authenticationType": "Basic", "userName": "etl", "password": {"type": "SecureString", "value": "x"}})
+        res = _materialize(result, tmp_path, monkeypatch)
+    finally:
+        srv.shutdown()
+    assert res.success and seen == [] and not (tmp_path / "got").exists()
+
+
+@pytest.mark.parametrize("props, reason", [
+    ({"authenticationType": "Windows", "userName": "d\\u"}, "HTTP authentication Windows is not carried over"),
+    ({"authenticationType": "ClientCertificate", "certThumbprint": "AB12"}, "certThumbprint"),
+    ({"authenticationType": "Anonymous", "authHeaders": {"X-Key": {"type": "SecureString", "value": "x"}}}, "authHeaders hold secure or dynamic values"),
+], ids=["windows", "cert store", "secure auth header"])
+def test_http_authentication_that_is_not_translated_stays_a_stub_with_the_reason(tmp_path, props, reason):
+    result = _http_factory(tmp_path, 1, props)
+    item = next(i for i in result.items if i.source == "Pull")
+    assert item.status == "unmapped" and reason in " ".join(item.notes)
