@@ -2765,7 +2765,7 @@ def step_reason(t: dict[str, Any], kind: str, dbt: bool, templated: bool) -> str
                + ("this command line has " + tmpl + ", or a template in --target / --project-dir / --profiles-dir" if templated else "this one runs from another directory, has text `--vars`, or a command it does not build (it puts --project-dir after the command word)"))
     elif "dataproc" in kind:
         why = ("a Dataproc call on dataproc_resource, as a step: " + ("dataproc_job_asset has no template_vars, so a job whose arguments are Airflow templates is rendered with the run context in a step"
-                                                                      if templated else "dataproc_job_asset is not emitted by this converter yet (reference/component-wishlist-open.md, row 9)"))
+                                                                      if templated else "a Dataproc job is a step on dataproc_resource by choice (reference/component-wishlist-open.md, row 9)"))
     elif ty == "HiveOperator" and templated:
         why = "HQL on the SQL resource: hive_query_asset's template_vars (0.10.228) cannot carry it: " + tmpl
     elif kind in ("sql_url", "sql"):
