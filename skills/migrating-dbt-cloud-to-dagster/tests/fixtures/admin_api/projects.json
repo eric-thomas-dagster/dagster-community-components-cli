@@ -1,0 +1,61 @@
+{
+  "status": {
+    "code": 200,
+    "is_success": true,
+    "user_message": "Success!",
+    "developer_message": ""
+  },
+  "data": [
+    {
+      "id": 101,
+      "account_id": 1,
+      "name": "Jaffle Analytics",
+      "dbt_project_subdirectory": null,
+      "connection_id": 501,
+      "repository_id": 601,
+      "semantic_layer_config_id": 901,
+      "state": 1,
+      "type": 0,
+      "description": "Core marts",
+      "repository": {
+        "id": 601,
+        "account_id": 1,
+        "remote_url": "git@github.com:example-org/jaffle-analytics.git",
+        "remote_backend": "github",
+        "git_clone_strategy": "github_app",
+        "github_installation_id": 12345,
+        "state": 1,
+        "pull_request_url_template": "https://github.com/example-org/jaffle-analytics/compare/{{destination}}...{{source}}"
+      }
+    },
+    {
+      "id": 102,
+      "account_id": 1,
+      "name": "Marketing Models",
+      "dbt_project_subdirectory": "transform",
+      "connection_id": 503,
+      "repository_id": 602,
+      "semantic_layer_config_id": null,
+      "state": 1,
+      "type": 0,
+      "repository": {
+        "id": 602,
+        "account_id": 1,
+        "remote_url": "https://gitlab.com/example-org/marketing.git",
+        "remote_backend": "gitlab",
+        "git_clone_strategy": "deploy_token",
+        "state": 1
+      }
+    }
+  ],
+  "extra": {
+    "filters": {
+      "limit": 100,
+      "offset": 0
+    },
+    "pagination": {
+      "count": 2,
+      "total_count": 2
+    }
+  }
+}

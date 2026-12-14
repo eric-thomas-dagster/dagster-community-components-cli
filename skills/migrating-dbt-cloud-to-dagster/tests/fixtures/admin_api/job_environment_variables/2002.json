@@ -1,0 +1,34 @@
+{
+  "status": {
+    "code": 200,
+    "is_success": true,
+    "user_message": "Success!",
+    "developer_message": ""
+  },
+  "data": {
+    "DBT_SOURCE_DATABASE": {
+      "project": {
+        "id": 1,
+        "value": "RAW"
+      },
+      "Production": {
+        "id": 3,
+        "value": "RAW"
+      },
+      "job": {
+        "id": 10,
+        "value": "RAW_BACKFILL"
+      }
+    },
+    "DBT_ENV_SECRET_SNOWFLAKE_PASSWORD": {
+      "Production": {
+        "id": 5,
+        "value": "**********"
+      },
+      "job": {
+        "id": 11,
+        "value": "**********"
+      }
+    }
+  }
+}

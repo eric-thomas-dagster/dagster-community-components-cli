@@ -1,0 +1,62 @@
+{
+  "status": {
+    "code": 200,
+    "is_success": true,
+    "user_message": "Success!",
+    "developer_message": ""
+  },
+  "data": [
+    {
+      "id": 501,
+      "account_id": 1,
+      "name": "Snowflake (fixture)",
+      "adapter_version": "snowflake_v0",
+      "type": "snowflake",
+      "state": 1,
+      "details": {
+        "account": "example-xy12345",
+        "database": "ANALYTICS",
+        "warehouse": "TRANSFORMING",
+        "role": "TRANSFORMER",
+        "client_session_keep_alive": false,
+        "allow_sso": false,
+        "oauth_client_id": null,
+        "oauth_client_secret": null
+      }
+    },
+    {
+      "id": 502,
+      "account_id": 1,
+      "name": "Snowflake staging (fixture)",
+      "adapter_version": "snowflake_v0",
+      "type": "snowflake",
+      "state": 1,
+      "details": {
+        "account": "example-xy12345",
+        "database": "ANALYTICS_STAGING",
+        "warehouse": "TRANSFORMING_XS",
+        "role": "TRANSFORMER"
+      }
+    },
+    {
+      "id": 503,
+      "account_id": 1,
+      "name": "BigQuery (fixture)",
+      "adapter_version": "bigquery_v0",
+      "type": "bigquery",
+      "state": 1,
+      "details": {
+        "project_id": "example-marketing",
+        "location": "US",
+        "timeout_seconds": 300,
+        "priority": "interactive",
+        "retries": 1,
+        "type": "service_account",
+        "client_email": "dbt@example-marketing.iam.gserviceaccount.com",
+        "private_key_id": "fixture-private-key-id",
+        "private_key": "**********",
+        "client_id": "000000000000000000000"
+      }
+    }
+  ]
+}

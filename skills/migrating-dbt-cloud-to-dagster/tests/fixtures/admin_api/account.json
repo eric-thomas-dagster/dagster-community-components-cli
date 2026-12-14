@@ -1,0 +1,16 @@
+{
+  "status": {
+    "code": 200,
+    "is_success": true,
+    "user_message": "Success!",
+    "developer_message": ""
+  },
+  "data": {
+    "id": 1,
+    "name": "Example Co (fixture)",
+    "state": 1,
+    "plan": "enterprise",
+    "docs_job_id": 2001,
+    "freshness_job_id": 2001
+  }
+}

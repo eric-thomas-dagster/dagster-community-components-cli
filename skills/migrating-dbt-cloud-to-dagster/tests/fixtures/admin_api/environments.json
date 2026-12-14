@@ -1,0 +1,159 @@
+{
+  "status": {
+    "code": 200,
+    "is_success": true,
+    "user_message": "Success!",
+    "developer_message": ""
+  },
+  "data": [
+    {
+      "id": 1001,
+      "account_id": 1,
+      "project_id": 101,
+      "name": "Development",
+      "type": "development",
+      "deployment_type": null,
+      "dbt_version": "latest",
+      "use_custom_branch": false,
+      "custom_branch": null,
+      "connection_id": 501,
+      "credentials_id": null,
+      "state": 1
+    },
+    {
+      "id": 1002,
+      "account_id": 1,
+      "project_id": 101,
+      "name": "Production",
+      "type": "deployment",
+      "deployment_type": "production",
+      "dbt_version": "1.9.0-latest",
+      "use_custom_branch": true,
+      "custom_branch": "main",
+      "connection_id": 501,
+      "credentials_id": 701,
+      "extended_attributes_id": 801,
+      "state": 1,
+      "credentials": {
+        "id": 701,
+        "account_id": 1,
+        "project_id": 101,
+        "type": "snowflake",
+        "state": 1,
+        "threads": 8,
+        "target_name": "prod",
+        "schema": "analytics",
+        "user": "dbt_cloud_prod",
+        "auth_type": "password",
+        "role": null,
+        "warehouse": null,
+        "database": null
+      },
+      "extended_attributes": {
+        "id": 801,
+        "extended_attributes": {
+          "query_tag": "dbt_cloud_prod",
+          "reuse_connections": true
+        }
+      },
+      "connection": {
+        "id": 501,
+        "account_id": 1,
+        "name": "Snowflake (fixture)",
+        "adapter_version": "snowflake_v0",
+        "type": "snowflake",
+        "state": 1,
+        "details": {
+          "account": "example-xy12345",
+          "database": "ANALYTICS",
+          "warehouse": "TRANSFORMING",
+          "role": "TRANSFORMER",
+          "client_session_keep_alive": false,
+          "allow_sso": false,
+          "oauth_client_id": null,
+          "oauth_client_secret": null
+        }
+      }
+    },
+    {
+      "id": 1003,
+      "account_id": 1,
+      "project_id": 101,
+      "name": "Staging",
+      "type": "deployment",
+      "deployment_type": "staging",
+      "dbt_version": "latest",
+      "use_custom_branch": true,
+      "custom_branch": "release",
+      "connection_id": 502,
+      "credentials_id": 702,
+      "state": 1,
+      "credentials": {
+        "id": 702,
+        "type": "snowflake",
+        "state": 1,
+        "threads": 4,
+        "target_name": "staging",
+        "schema": "analytics_staging",
+        "user": "dbt_cloud_staging",
+        "auth_type": "keypair"
+      },
+      "connection": {
+        "id": 502,
+        "account_id": 1,
+        "name": "Snowflake staging (fixture)",
+        "adapter_version": "snowflake_v0",
+        "type": "snowflake",
+        "state": 1,
+        "details": {
+          "account": "example-xy12345",
+          "database": "ANALYTICS_STAGING",
+          "warehouse": "TRANSFORMING_XS",
+          "role": "TRANSFORMER"
+        }
+      }
+    },
+    {
+      "id": 1004,
+      "account_id": 1,
+      "project_id": 102,
+      "name": "Production",
+      "type": "deployment",
+      "deployment_type": "production",
+      "dbt_version": "1.8.0-latest",
+      "use_custom_branch": false,
+      "custom_branch": null,
+      "connection_id": 503,
+      "credentials_id": 703,
+      "state": 1,
+      "credentials": {
+        "id": 703,
+        "type": "bigquery",
+        "state": 1,
+        "threads": 4,
+        "target_name": "default",
+        "dataset": "marketing"
+      },
+      "connection": {
+        "id": 503,
+        "account_id": 1,
+        "name": "BigQuery (fixture)",
+        "adapter_version": "bigquery_v0",
+        "type": "bigquery",
+        "state": 1,
+        "details": {
+          "project_id": "example-marketing",
+          "location": "US",
+          "timeout_seconds": 300,
+          "priority": "interactive",
+          "retries": 1,
+          "type": "service_account",
+          "client_email": "dbt@example-marketing.iam.gserviceaccount.com",
+          "private_key_id": "fixture-private-key-id",
+          "private_key": "**********",
+          "client_id": "000000000000000000000"
+        }
+      }
+    }
+  ]
+}

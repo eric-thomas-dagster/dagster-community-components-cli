@@ -1,0 +1,8 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+*.duckdb
+*.duckdb.wal
+tests/fixtures/jaffle_shop/target/
+tests/fixtures/jaffle_shop/logs/
+tests/fixtures/jaffle_shop/dbt_packages/

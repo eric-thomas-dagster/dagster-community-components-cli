@@ -1,0 +1,760 @@
+"""Plan and write the Dagster project that orchestrates dbt Core in place of a dbt Cloud account.
+
+dbt Core does the work; Dagster orchestrates it. Per dbt Cloud project: one `DbtCloudProjectComponent` (a thin subclass of
+`dagster_dbt.DbtProjectComponent`: models, seeds and snapshots are assets, tests are asset checks). Per dbt Cloud job: a registry
+`asset_job` over the nodes its steps select (resolved by dbt's own selector against the project's manifest), a registry
+`cron_schedule` when it ran on a schedule, a registry `event_automation` run-status sensor when it ran after another job
+(or, with `--chaining eager`, an `automation_condition_applicator` rule), a registry `dbt_command_asset` per `run-operation` step,
+and registry `freshness_check`s for the sources it checked with `dbt source freshness`. Everything is created STOPPED.
+Every behavior that differs from dbt Cloud is recorded per job (report.py writes MIGRATION.md from it).
+"""
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from . import profiles as prof
+from .loader import RUN_STATUS
+from .selection import Resolver
+from .steps import Step, parse_steps
+
+REGISTRY_MIN = "0.10.231"
+DAGSTER_STATUS = {10: "SUCCESS", 20: "FAILURE", 30: "CANCELED"}
+DBT_CLOUD_AUTO_ENV = ("DBT_CLOUD_PROJECT_ID", "DBT_CLOUD_JOB_ID", "DBT_CLOUD_ENVIRONMENT_ID", "DBT_CLOUD_ACCOUNT_ID")
+DBT_CLOUD_RUNTIME_ENV = ("DBT_CLOUD_RUN_ID", "DBT_CLOUD_RUN_REASON", "DBT_CLOUD_RUN_REASON_CATEGORY", "DBT_CLOUD_PR_ID", "DBT_CLOUD_GIT_SHA",
+                         "DBT_CLOUD_GIT_BRANCH", "DBT_CLOUD_ENVIRONMENT_TYPE", "DBT_CLOUD_INVOCATION_CONTEXT")
+COPY_IGNORE = shutil.ignore_patterns("target", "dbt_packages", "dbt_modules", "logs", ".git", ".user.yml", "*.duckdb", "*.duckdb.wal",
+                                     "__pycache__", ".venv")
+
+slug = prof.slug
+
+
+def diff(code: str, severity: str, text: str) -> dict[str, str]:
+    """severity: `same` (equivalent, stated for the record), `changed` (works, behaves differently), `lost` (no Dagster equivalent)."""
+    return {"code": code, "severity": severity, "text": text}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# environments and projects
+# ---------------------------------------------------------------------------------------------------------------------
+def deployment_envs(export: dict[str, Any], project_id: int) -> list[dict[str, Any]]:
+    return [e for e in export["environments"].values() if e["project_id"] == project_id and e["type"] == "deployment"]
+
+
+def primary_env(export: dict[str, Any], project_id: int, chosen: int | None = None) -> dict[str, Any] | None:
+    envs = deployment_envs(export, project_id)
+    if chosen is not None:
+        return next((e for e in envs if e["id"] == chosen), None)
+    return (next((e for e in envs if e.get("deployment_type") == "production"), None) or (envs[0] if len(envs) == 1 else None)
+            or (sorted(envs, key=lambda e: e["id"])[0] if envs else None))
+
+
+def read_profile_name(dbt_dir: Path | None, fallback: str) -> str:
+    if dbt_dir and (dbt_dir / "dbt_project.yml").is_file():
+        try:
+            d = yaml.safe_load((dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")) or {}
+            return str(d.get("profile") or fallback)
+        except yaml.YAMLError:
+            pass
+    return fallback
+
+
+def mesh_projects(dbt_dir: Path | None) -> list[str]:
+    """Cross-project refs (dbt Mesh): `projects:` in dependencies.yml."""
+    f = dbt_dir / "dependencies.yml" if dbt_dir else None
+    if not f or not f.is_file():
+        return []
+    d = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+    return [p.get("name") for p in d.get("projects") or [] if isinstance(p, dict)]
+
+
+def parse_manifest(dbt_dir: Path, profiles_dir: Path, profile: str, target: str, cred_names: list[str], work: Path) -> Path:
+    """`dbt parse` (no warehouse connection) with placeholder values for the credential env vars the profile reads."""
+    env = {**os.environ, **{n: os.environ.get(n, "parse-placeholder") for n in cred_names}, "DBT_TARGET": target,
+           "DBT_DUCKDB_PATH": str(work / "parse.duckdb"), "DBT_SEND_ANONYMOUS_USAGE_STATS": "false"}
+    target_path = work / "target"
+    cmd = [sys.executable, "-c", "from dbt.cli.main import cli; cli()", "parse", "--project-dir", str(dbt_dir), "--profiles-dir", str(profiles_dir),
+           "--profile", profile, "--target", target, "--target-path", str(target_path), "--no-partial-parse", "--quiet"]
+    res = subprocess.run(cmd, env=env, capture_output=True, text=True, cwd=str(dbt_dir))
+    mf = target_path / "manifest.json"
+    if res.returncode != 0 or not mf.is_file():
+        raise RuntimeError(f"dbt parse failed for {dbt_dir} (target {target}):\n{(res.stdout or '')[-3000:]}\n{(res.stderr or '')[-3000:]}")
+    return mf
+
+
+def _parse_with_duckdb(dbt_dir: Path, profile: str, work: Path, cause: Exception) -> Path:
+    try:
+        import dbt.adapters.duckdb  # noqa: F401
+    except ImportError:
+        raise RuntimeError(f"{cause}\nInstall the adapter package of that output (or dbt-duckdb, for a parse-only fallback), or pass "
+                           "--manifest PROJECT_ID=path/to/manifest.json") from None
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "profiles.yml").write_text(yaml.safe_dump({profile: {"target": "parse", "outputs": {"parse": {
+        "type": "duckdb", "path": str(work / "parse.duckdb"), "schema": "main", "threads": 1}}}}), encoding="utf-8")
+    return parse_manifest(dbt_dir, work, profile, "parse", [], work)
+
+
+def code_references(manifest: dict[str, Any], needle: str) -> list[str]:
+    root = manifest.get("metadata", {}).get("project_name")
+    hits = []
+    for coll in ("nodes", "macros"):
+        for uid, n in manifest.get(coll, {}).items():
+            if n.get("package_name") != root:
+                continue
+            if needle in (n.get("raw_code") or n.get("macro_sql") or ""):
+                hits.append(uid)
+    return sorted(hits)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# jobs
+# ---------------------------------------------------------------------------------------------------------------------
+def job_kind(j: dict[str, Any]) -> str:
+    t = j.get("triggers") or {}
+    jt = (j.get("job_type") or "").lower()
+    if j.get("state", 1) != 1:
+        return "deleted"
+    if jt == "ci" or t.get("github_webhook") or t.get("git_provider_webhook"):
+        return "ci"
+    if jt == "merge" or t.get("on_merge"):
+        return "merge"
+    if t.get("schedule"):
+        return "scheduled"
+    if (j.get("job_completion_trigger_condition") or {}).get("condition"):
+        return "triggered"
+    return "manual"
+
+
+def _uniform_flags(node_steps: list[Step]) -> tuple[list[str], list[str]]:
+    """Flags every node step shares (carried), and flags only some steps had (dropped, reported)."""
+    if not node_steps:
+        return [], []
+    def pairs(s: Step) -> list[tuple[str, ...]]:
+        out, i = [], 0
+        while i < len(s.carried):
+            t = s.carried[i]
+            if i + 1 < len(s.carried) and not s.carried[i + 1].startswith("--"):
+                out.append((t, s.carried[i + 1]))
+                i += 2
+            else:
+                out.append((t,))
+                i += 1
+        return out
+    sets = [pairs(s) for s in node_steps]
+    common = [p for p in sets[0] if all(p in s for s in sets[1:])]
+    dropped = sorted({" ".join(p) for s in sets for p in s if p not in common})
+    return [x for p in common for x in p], dropped
+
+
+def plan_job(j: dict[str, Any], export: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    """Everything about one dbt Cloud job: route, Dagster objects, and differences."""
+    pid, eid = j.get("project_id"), j.get("environment_id")
+    env = export["environments"].get(eid) or {}
+    kind = job_kind(j)
+    name = j.get("name") or f"job {j['id']}"
+    p: dict[str, Any] = {"id": j["id"], "name": name, "project_id": pid, "environment_id": eid, "environment": env.get("name"), "kind": kind,
+                         "dagster_job": f"dbt_cloud_{slug(name)}", "steps": [s for s in j.get("execute_steps") or []], "assets": [], "checks": [],
+                         "freshness": [], "run_operations": [], "tags": {}, "schedule": None, "triggers": [], "differences": [], "status": "convert",
+                         "class": "MECH", "reason": None}
+    D = p["differences"].append
+    pctx = ctx["projects"].get(pid) or {}
+    if kind == "deleted":
+        p.update(status="skip", reason="deleted in dbt Cloud (state 2): not migrated", **{"class": "NONE"})
+        return p
+    if not pctx:
+        p.update(status="defer", reason=f"project {pid} is not part of this conversion", **{"class": "NONE"})
+        return p
+    if pctx.get("primary_env_id") != eid:
+        p.update(status="defer", **{"class": "NONE"},
+                 reason=(f"runs in environment {env.get('name')!r}, not the primary environment {pctx.get('primary_env_name')!r} this project was converted "
+                         f"for. Run the same Dagster code as a second deployment with DBT_TARGET set to that environment's target, and convert its jobs "
+                         f"with `--environment {pid}={eid}`"))
+        return p
+    steps = parse_steps(p["steps"])
+    p["parsed_steps"] = [s.as_dict() for s in steps]
+    for s in steps:
+        if s.error:
+            D(diff("STEP_UNPARSED", "lost", f"step {s.raw!r} could not be read ({s.error}); it is not converted"))
+            p["class"] = "JUDG"
+        if s.unknown:
+            D(diff("FLAG_UNKNOWN", "lost", f"step {s.raw!r}: flags {s.unknown} are not carried to dbt"))
+            p["class"] = "JUDG"
+    if kind == "ci":
+        p.update(status="defer", **{"class": "NONE"},
+                 reason="dbt Cloud CI job (runs on pull requests): no Dagster equivalent; use the generated ci/dbt-slim-ci.yml in your git provider's CI")
+        D(diff("CI_JOB", "lost", "dbt Cloud CI jobs build changed models into a temporary PR schema (dbt_cloud_pr_<job>_<pr>), defer to production "
+               "artifacts, post status checks and drop the schema afterwards. Dagster has no such job. Equivalent: run dbt Core in your CI "
+               "(ci/dbt-slim-ci.yml: `dbt build --select state:modified+ --defer --state <production manifest>` into a PR schema), and Dagster+ "
+               "branch deployments to see the Dagster side of the PR"))
+        if j.get("run_compare_changes"):
+            D(diff("ADVANCED_CI", "lost", "Advanced CI 'compare changes' (row/column diffs of the PR against production) is a dbt Cloud feature; no equivalent"))
+        return p
+    if kind == "merge":
+        p.update(status="defer", **{"class": "NONE"},
+                 reason="dbt Cloud merge job (runs when a PR merges): replaced by your deploy pipeline; see the merge-job note in MIGRATION.md")
+        D(diff("MERGE_JOB", "changed", "dbt Cloud ran this when a PR merged. In Dagster the merge deploys new code; to rebuild exactly the models "
+               "whose SQL changed, add an automation_condition_applicator rule with `preset: on_deploy_if_code_changed` over the dbt assets "
+               "(dagster-dbt sets each model's code_version from its SQL). That rebuilds changed models only, not their children (`state:modified+`)"))
+        return p
+    if any(s.uses_state for s in steps):
+        p.update(status="defer", **{"class": "NONE"},
+                 reason="selection depends on run state (state:/result:/source_status: or --defer/--state), which needs a previous run's artifacts")
+        D(diff("STATE_SELECTION", "lost", "dbt Cloud kept the deferred environment's artifacts and resolved state selectors against them. dbt Core needs "
+               "that manifest on disk (DbtProject state_path); Dagster does not keep dbt artifacts between runs (and Serverless runs are ephemeral). "
+               "Publish the production manifest to object storage from the production job and download it before this job, or select statically"))
+        return p
+    if j.get("deferring_environment_id") or j.get("deferring_job_definition_id"):
+        D(diff("DEFERRAL", "lost", "the job deferred to another environment (dbt Cloud added --defer --state automatically): unselected parents "
+               "resolved to that environment's relations. The converted job builds against its own target only"))
+        p["class"] = "JUDG"
+
+    # --- selection -----------------------------------------------------------------------------------------------
+    res: Resolver | None = pctx.get("resolver")
+    node_steps = [s for s in steps if s.selects_nodes]
+    if res is None:
+        p.update(status="defer", **{"class": "NONE"},
+                 reason="no dbt project or manifest for this project: pass --dbt-project or --manifest so the job's selection can be resolved")
+        return p
+    assets: list[str] = []
+    checks: list[str] = []
+    unmapped: list[str] = []
+    for s in node_steps:
+        try:
+            r = res.resolve_step(s)
+        except Exception as exc:                  # noqa: BLE001 - dbt selector errors are reported, not raised
+            D(diff("SELECTION_ERROR", "lost", f"step {s.raw!r}: dbt could not evaluate the selection ({exc})"))
+            p["class"] = "JUDG"
+            continue
+        assets += [a for a in r["assets"] if a not in assets]
+        checks += [c for c in r["checks"] if c not in checks]
+        unmapped += r["unmapped_tests"]
+        if not r["assets"] and not r["checks"]:
+            D(diff("EMPTY_SELECTION", "changed", f"step {s.raw!r} selects nothing in the current project"))
+    p["assets"], p["checks"] = assets, checks
+    # asset_job selects assets with ALL their checks (AssetSelection.assets): tests dbt left out still run
+    added = sorted(c for c in res.check_key.values() if c.split(":", 1)[0] in assets and c not in checks)
+    if added:
+        p["checks_added"] = added
+        D(diff("CHECKS_ADDED", "changed", f"{len(added)} tests dbt Cloud did not run in this job (their other parent was excluded) run in Dagster "
+               "too, because a job selecting an asset runs all of its checks: " + ", ".join(added[:5]) + ". They test against the current "
+               "relation of the excluded model, and fail if it was never built. Registry ask: component-wishlist-open.md row 9"))
+    cmds = [s.command for s in node_steps]
+    if any(c in ("run", "seed", "snapshot") for c in cmds):
+        D(diff("RUN_AS_BUILD", "changed", f"dbt Cloud ran `{' / '.join(sorted(set(cmds)))}`; dagster-dbt runs `dbt build` on the selected nodes, so the "
+               "tests of the selected models also run (as asset checks) and a failing test skips that model's children in the same run"))
+    if len(node_steps) > 1:
+        D(diff("STEPS_MERGED", "changed", f"{len(node_steps)} dbt steps run as ONE `dbt build` over the union of their selections, in dependency order, "
+               "instead of one after another (all seeds, then all models, then all tests)"))
+    if node_steps and all(c == "test" for c in cmds):
+        D(diff("TEST_ONLY", "same", "a test-only job: the Dagster job runs the selected asset checks without materializing their models"))
+    if unmapped:
+        D(diff("TESTS_NOT_CHECKS", "changed", f"{len(unmapped)} selected tests have no single model to attach to (source tests, or singular tests on "
+               "several models); dagster-dbt runs them inside `dbt build` but reports them as observations, not checks: " + ", ".join(unmapped[:5])))
+    if node_steps:
+        D(diff("SELECTION_RESOLVED", "changed", "the job's dbt selection was resolved against the project's manifest at conversion time into a fixed "
+               "list of assets; dbt Cloud re-evaluated it on every run. A model added later that matches the selection is NOT in the job until "
+               "you convert again; `dbt-cloud-to-dagster validate` (gate 3) fails when the list drifts from the selection"))
+    carried, dropped = _uniform_flags(node_steps)
+    if dropped:
+        D(diff("STEP_FLAGS_DROPPED", "lost", f"flags only some steps used were dropped (they would apply to the whole merged build): {dropped}"))
+        p["class"] = "JUDG"
+    # --- job settings -> run tags --------------------------------------------------------------------------------
+    cr = env.get("credentials") or {}
+    threads = (j.get("settings") or {}).get("threads")
+    if threads and int(threads) != int(cr.get("threads") or 4) and "--threads" not in carried:
+        carried += ["--threads", str(threads)]
+    if "--target" in carried:
+        i = carried.index("--target")
+        D(diff("TARGET_FLAG_DROPPED", "changed", f"`--target {carried[i + 1]}` in a step is not carried: the Dagster deployment picks the output with DBT_TARGET"))
+        del carried[i:i + 2]
+    job_target = (j.get("settings") or {}).get("target_name")
+    env_target = cr.get("target_name") or "default"
+    if job_target and job_target != env_target:
+        refs = pctx.get("target_name_refs") or []
+        D(diff("TARGET_NAME", "changed" if refs else "same",
+               f"the job set target name {job_target!r} (environment: {env_target!r}); in dbt Core `target.name` is the profiles.yml output, so it now "
+               f"renders {env_target!r}. " + (f"Project code reads target.name in {len(refs)} places ({', '.join(refs[:4])}): review them" if refs
+                                               else "The project never reads target.name, so nothing changes")))
+        if refs:
+            p["class"] = "JUDG"
+    if carried:
+        p["tags"]["dbt_cloud/cli_args"] = " ".join(shlex.quote(x) for x in carried)
+        if "--full-refresh" in carried:
+            D(diff("FULL_REFRESH", "same", "--full-refresh is applied to this job's runs (dbt_cloud/cli_args tag read by DbtCloudProjectComponent)"))
+    env_over: dict[str, str] = {}
+    for n, v in (export["job_env_vars"].get(j["id"]) or {}).items():
+        if "job" not in v["values"]:
+            continue
+        if v["secret"] or v["values"]["job"] is None:
+            D(diff("JOB_SECRET_OVERRIDE", "lost", f"job-level override of secret {n}: dbt Cloud gave this job its own value; Dagster runs share the "
+                   "deployment's value. If it must differ, run this job from a separate deployment or code location"))
+            p["class"] = "JUDG"
+        else:
+            env_over[n] = str(v["values"]["job"])
+    for n in pctx.get("auto_env_refs") or []:
+        val = {"DBT_CLOUD_PROJECT_ID": pid, "DBT_CLOUD_JOB_ID": j["id"], "DBT_CLOUD_ENVIRONMENT_ID": eid,
+               "DBT_CLOUD_ACCOUNT_ID": export["account"].get("id")}.get(n)
+        if val is not None:
+            env_over[n] = str(val)
+    if env_over:
+        p["tags"]["dbt_cloud/env"] = " ".join(shlex.quote(f"{k}={v}") for k, v in sorted(env_over.items()))
+        D(diff("JOB_ENV", "same", f"job-level environment values {sorted(env_over)} are set for this job's runs (dbt_cloud/env tag)"))
+    p["tags"]["dbt_cloud/job_id"] = str(j["id"])
+    timeout = ((j.get("execution") or {}).get("timeout_seconds") or 0)
+    if timeout:
+        p["tags"]["dagster/max_runtime"] = str(int(timeout))
+        D(diff("TIMEOUT", "same", f"timeout {timeout}s -> run tag dagster/max_runtime (needs run monitoring enabled on the Dagster instance)"))
+    D(diff("NO_OVERLAP", "changed", "dbt Cloud never ran two runs of one job at once (a new run waited). Dagster allows it unless you add a run-queue "
+           "tag concurrency limit: key `dbt_cloud/job_id`, limit 1 per unique value"))
+    D(diff("RERUN", "same", "'Rerun from failure' (dbt retry) -> Dagster's 'Re-execute from failure', which rebuilds the failed and skipped assets"))
+    if j.get("dbt_version") and j.get("dbt_version") != env.get("dbt_version"):
+        D(diff("JOB_DBT_VERSION", "changed", f"the job overrode the dbt version ({j['dbt_version']}; environment {env.get('dbt_version')}); the "
+               "Dagster project runs one dbt Core version for every job"))
+    if (j.get("job_type") or "").lower() == "adaptive":
+        D(diff("STATE_AWARE", "lost", "state-aware orchestration (dbt Fusion reusing unchanged models) has no direct equivalent; Dagster's "
+               "declarative automation is the nearest (AutomationCondition.eager or code_version_changed)"))
+        p["class"] = "JUDG"
+
+    # --- other steps ---------------------------------------------------------------------------------------------
+    fresh_steps = [s for s in steps if s.command == "source freshness"]
+    if j.get("run_generate_sources") or fresh_steps:
+        sel = [x for s in fresh_steps for x in s.select] or None
+        exc = [x for s in fresh_steps for x in s.exclude] or None
+        p["freshness"] = res.freshness_sources(sel, exc)
+        skipped = [f["name"] for f in p["freshness"] if f.get("loaded_at_query") or not f.get("loaded_at_field")]
+        p["freshness"] = [f for f in p["freshness"] if f["name"] not in skipped]
+        D(diff("SOURCE_FRESHNESS", "changed" if fresh_steps else "same",
+               f"`dbt source freshness` -> {sum(len(f['rules']) for f in p['freshness'])} freshness_check asset checks on the source assets "
+               "(max(loaded_at_field) against warn_after / error_after), run with this job. " +
+               ("The explicit step stopped the dbt Cloud job on an error; the checks do not block the models" if fresh_steps
+                else "Like the dbt Cloud checkbox, a stale source does not stop the job")))
+        if skipped:
+            D(diff("FRESHNESS_QUERY", "lost", f"sources with loaded_at_query or no loaded_at_field are not checked: {skipped}"))
+            p["class"] = "JUDG"
+    if j.get("generate_docs") or any(s.command == "docs generate" for s in steps):
+        D(diff("DOCS", "lost", "dbt Cloud generated docs and fed dbt Explorer. Dagster's catalog shows each model's description, columns, SQL, "
+               "lineage and test results, but there is no hosted dbt docs site or Explorer: run `dbt docs generate` in CI and host target/ yourself if needed"))
+    for idx, s in enumerate(steps):
+        if s.command == "run-operation":
+            after = any(t.selects_nodes for t in steps[:idx])
+            p["run_operations"].append({"macro": s.macro, "args": s.macro_args, "after_nodes": after, "carried": s.carried})
+            D(diff("RUN_OPERATION", "same" if after or not node_steps else "changed",
+                   f"`run-operation {s.macro}` -> a dbt_command_asset in the same job" +
+                   (", after the job's models (deps on them)" if after else
+                    "; it ran BEFORE the models in dbt Cloud but has no ordering in Dagster (add deps if the models need it first)" if node_steps else "")))
+        elif s.command in ("compile", "ls", "list", "parse", "debug", "deps", "clean", "show", "clone", "retry"):
+            D(diff("STEP_NOT_RUN", "changed", f"step `{s.raw}` is not a node build; it is not run by the Dagster job "
+                   + ("(the component runs dbt deps/parse when it prepares the project)" if s.command in ("deps", "parse") else "")))
+        elif not (s.selects_nodes or s.command in ("source freshness", "docs generate")) and not s.error:
+            D(diff("STEP_UNSUPPORTED", "lost", f"step `{s.raw}` is not converted"))
+            p["class"] = "JUDG"
+    if not (assets or checks or p["freshness"] or p["run_operations"]):
+        p.update(status="defer", reason="the job builds nothing that maps to a Dagster asset or check", **{"class": "NONE"})
+        return p
+
+    # --- triggers ------------------------------------------------------------------------------------------------
+    if kind == "scheduled" or (j.get("triggers") or {}).get("schedule"):
+        cron = (j.get("schedule") or {}).get("cron")
+        if cron and _valid_cron(cron):
+            p["schedule"] = {"cron": cron, "timezone": "UTC"}
+            D(diff("SCHEDULE", "same", f"cron `{cron}` in UTC (dbt Cloud schedules are UTC) -> cron_schedule, created STOPPED"))
+        else:
+            D(diff("SCHEDULE_INVALID", "lost", f"schedule cron {cron!r} is not a cron Dagster accepts; no schedule is created"))
+            p["class"] = "JUDG"
+    cond = ((j.get("job_completion_trigger_condition") or {}).get("condition") or {})
+    if cond.get("job_id"):
+        statuses = [DAGSTER_STATUS[s] for s in cond.get("statuses") or [10] if s in DAGSTER_STATUS]
+        p["triggers"].append({"job_id": cond["job_id"], "project_id": cond.get("project_id"), "statuses": statuses})
+        D(diff("COMPLETION_TRIGGER", "same", f"runs when job {cond['job_id']} ends with {', '.join(RUN_STATUS.get(s, str(s)) for s in cond.get('statuses') or [10])}"
+               " -> event_automation run-status sensor launching this job (created STOPPED)"))
+    if kind == "manual" and not p["triggers"]:
+        D(diff("MANUAL", "changed", "no schedule and no trigger in dbt Cloud: it ran from the UI or the dbt Cloud API (an external orchestrator?). "
+               "The Dagster job runs on demand; find the caller and point it at Dagster (launch the job via the GraphQL API or `dg launch`)"))
+    if p["differences"] and p["class"] == "MECH" and any(d["severity"] == "lost" for d in p["differences"]):
+        p["class"] = "JUDG"
+    return p
+
+
+def _valid_cron(cron: str) -> bool:
+    try:
+        from dagster._utils.schedules import is_valid_cron_string
+        return bool(is_valid_cron_string(cron))
+    except Exception:                         # noqa: BLE001
+        return len(cron.split()) == 5
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# whole account
+# ---------------------------------------------------------------------------------------------------------------------
+def plan(export: dict[str, Any], *, dbt_projects: dict[int, str] | None = None, manifests: dict[int, str] | None = None,
+         environments: dict[int, int] | None = None, projects: list[int] | None = None, chaining: str = "sensor",
+         local_duckdb: bool = False, parse_target: str | None = None, work_dir: Path | None = None) -> dict[str, Any]:
+    dbt_projects = {int(k): v for k, v in (dbt_projects or {}).items()}
+    manifests = {**export.get("manifests", {}), **{int(k): v for k, v in (manifests or {}).items()}}
+    environments = environments or {}
+    work = Path(work_dir or tempfile.mkdtemp(prefix="dbtc2d_"))
+    ctx: dict[str, Any] = {"projects": {}}
+    out: dict[str, Any] = {"account": export["account"], "source": export.get("source"), "chaining": chaining, "projects": [], "jobs": [],
+                           "account_differences": [], "env_vars": {}, "credentials": {}}
+    pids = [p for p in export["projects"] if projects is None or p in projects]
+    used_profile_names: set[str] = set()
+    for pid in pids:
+        pr = export["projects"][pid]
+        env = primary_env(export, pid, environments.get(pid))
+        dbt_dir = Path(dbt_projects[pid]).resolve() if pid in dbt_projects else None
+        pslug = slug(pr["name"])
+        pp: dict[str, Any] = {"id": pid, "name": pr["name"], "slug": pslug, "subdirectory": pr["subdirectory"], "repository": pr["repository"],
+                              "dbt_dir": str(dbt_dir) if dbt_dir else None, "primary_env_id": env["id"] if env else None,
+                              "primary_env_name": env["name"] if env else None, "dbt_version": env.get("dbt_version") if env else None,
+                              "branch": env.get("custom_branch") if env else None,
+                              "notes": [], "differences": [], "status": "convert", "reason": None}
+        out["projects"].append(pp)
+        if env is None:
+            pp.update(status="defer", reason="no deployment environment: nothing in dbt Cloud runs this project on a schedule")
+            continue
+        extra_targets: dict[int, set[str]] = {}
+        envs = deployment_envs(export, pid)
+        profile_name = read_profile_name(dbt_dir, pslug)
+        if profile_name in used_profile_names:
+            profile_name = f"{profile_name}_{pslug}"
+        used_profile_names.add(profile_name)
+        pf = prof.build_profiles(pr, envs, extra_targets, env["id"], profile_name, local_duckdb)
+        pp.update(profile=profile_name, profiles_yaml=pf["yaml"], default_target=pf["default_target"], adapter_packages=pf["packages"])
+        pp["notes"] += pf["notes"]
+        out["credentials"].update(pf["env_names"])
+        pins, pin_note = prof.dbt_pins(env.get("dbt_version"), pf["packages"])
+        pp.update(requirements=pins)
+        pp["notes"].append(pin_note)
+        # environment variables: effective values in the primary environment
+        evs = {}
+        for n, v in (export["env_vars"].get(pid) or {}).items():
+            val = v["values"].get(env["name"], v["values"].get("project"))
+            evs[n] = {"secret": v["secret"], "value": None if v["secret"] else val, "scopes": sorted(v["values"]),
+                      "clear_text_secret": v["secret"] and not n.upper().startswith("DBT_ENV_SECRET")}
+        out["env_vars"][pid] = evs
+        for n, v in evs.items():
+            if v["clear_text_secret"]:
+                pp["differences"].append(diff("CLEAR_TEXT_SECRET", "changed", f"{n} looks like a credential but dbt Cloud stored it in clear text; "
+                                              "it is treated as a secret (name only). Put its value in your secret store"))
+        # manifest
+        mpath = manifests.get(pid)
+        resolver = None
+        if dbt_dir and not (dbt_dir / "dbt_project.yml").is_file():
+            pp["notes"].append(f"{dbt_dir} has no dbt_project.yml")
+            dbt_dir = None
+            pp["dbt_dir"] = None
+        if mpath is None and dbt_dir is not None:
+            pdir = work / pslug
+            pdir.mkdir(parents=True, exist_ok=True)
+            (pdir / "profiles.yml").write_text(pf["yaml"], encoding="utf-8")
+            tgt = parse_target or pf["default_target"]
+            try:
+                mpath = str(parse_manifest(dbt_dir, pdir, profile_name, tgt, list(pf["env_names"]), pdir))
+                pp["parse_target"] = tgt
+            except RuntimeError as exc:
+                if "Could not find adapter type" not in str(exc):
+                    raise
+                mpath = str(_parse_with_duckdb(dbt_dir, profile_name, work / f"{pslug}_duckdb", exc))
+                pp["parse_target"] = "duckdb (fallback)"
+                pp["notes"].append(f"the {tgt!r} output's adapter is not installed here, so the project was parsed with a throwaway DuckDB "
+                                   "profile; selections do not depend on the adapter, but install the adapter (or pass --manifest) for "
+                                   "warehouse relation names in the freshness checks")
+        if mpath:
+            resolver = Resolver(mpath, dbt_dir)
+            pp["manifest"] = mpath
+            pp["relation_from_primary"] = pp.get("parse_target", pf["default_target"]) == pf["default_target"]
+            if resolver.has_semantic_layer() or pr["semantic_layer"]:
+                pp["differences"].append(diff("SEMANTIC_LAYER", "lost", "the dbt Semantic Layer (MetricFlow query APIs: JDBC, GraphQL, the BI "
+                                              "integrations) is a dbt Cloud service. Semantic models and metrics stay in the project and `mf` works "
+                                              "locally, but tools that queried the Semantic Layer APIs lose their source. No Dagster equivalent"))
+            ctx_refs = code_references(resolver.manifest, "target.name")
+            auto = [n for n in DBT_CLOUD_AUTO_ENV if code_references(resolver.manifest, n)]
+            rt = [n for n in DBT_CLOUD_RUNTIME_ENV if code_references(resolver.manifest, n)]
+            if rt:
+                pp["differences"].append(diff("DBT_CLOUD_RUNTIME_ENV", "lost", f"project code reads {rt}, which dbt Cloud set per run; they are unset "
+                                              "under Dagster (env_var() falls back to its default or fails)"))
+            pp["asset_count"] = len(resolver.all_asset_keys())
+        else:
+            ctx_refs, auto = [], []
+            pp["notes"].append("no dbt project and no manifest supplied: jobs are inventoried but not converted")
+            if pr["semantic_layer"]:
+                pp["differences"].append(diff("SEMANTIC_LAYER", "lost", "the project has a dbt Semantic Layer configuration; the Semantic Layer "
+                                              "APIs are a dbt Cloud service with no Dagster equivalent"))
+        mesh = mesh_projects(dbt_dir)
+        if mesh:
+            pp["differences"].append(diff("MESH", "lost", f"cross-project refs to {mesh} (dbt Mesh) are resolved by dbt Cloud. dbt Core needs the "
+                                          "dbt-loom plugin (or the upstream models as sources); in Dagster each project is its own component"))
+        if not dbt_dir:
+            pp["status"] = "partial"
+        ctx["projects"][pid] = {"primary_env_id": env["id"], "primary_env_name": env["name"], "resolver": resolver,
+                                "target_name_refs": ctx_refs, "auto_env_refs": auto}
+    out["requirements"] = merge_requirements(out["projects"])
+    for j in sorted(export["jobs"].values(), key=lambda x: x["id"]):
+        if projects is not None and j.get("project_id") not in projects:
+            continue
+        out["jobs"].append(plan_job(j, export, ctx))
+    # unique Dagster job names
+    seen: dict[str, int] = {}
+    for p in out["jobs"]:
+        if p["dagster_job"] in seen:
+            p["dagster_job"] = f"{p['dagster_job']}_{p['id']}"
+        seen[p["dagster_job"]] = p["id"]
+    # resolve chaining against converted jobs
+    by_id = {p["id"]: p for p in out["jobs"]}
+    for p in out["jobs"]:
+        for t in p["triggers"]:
+            up = by_id.get(t["job_id"])
+            t["upstream_job"] = up["dagster_job"] if up and up["status"] == "convert" else None
+            t["mode"] = "sensor"
+            if t["upstream_job"] is None and p["status"] == "convert":
+                p["differences"].append(diff("UPSTREAM_NOT_CONVERTED", "lost", f"the upstream job {t['job_id']} is not converted "
+                                             f"({(up or {}).get('reason') or 'not in the export'}), so nothing triggers this job"))
+                p["class"] = "JUDG"
+            elif chaining == "eager" and t["statuses"] == ["SUCCESS"] and up and up["assets"] and p["assets"]:
+                t["mode"] = "eager"
+                p["differences"].append(diff("EAGER_CHAIN", "changed", "chained as asset automation (eager, allowed only on the upstream job's "
+                                             "assets): it runs when those assets update, not once per upstream run, and automation runs do not "
+                                             "carry this job's tags (flags / env)"))
+    out["account_differences"] = account_differences(export)
+    return out
+
+
+def merge_requirements(projects: list[dict[str, Any]]) -> list[str]:
+    """One Python environment runs every project: one pin per package. When projects ran different dbt minor versions the newest
+    wins, and each project pinned lower gets a DBT_VERSION_UNIFIED difference."""
+    import re as _re
+    best: dict[str, str] = {}
+    order: list[str] = []
+    def ver(spec: str) -> tuple[int, ...]:
+        m = _re.search(r"(\d+)\.(\d+)", spec)
+        return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    for pp in projects:
+        for r in pp.get("requirements") or []:
+            name = _re.split(r"[<>=~! ]", r, maxsplit=1)[0]
+            if name not in best:
+                order.append(name)
+                best[name] = r
+            elif ver(r) > ver(best[name]):
+                best[name] = r
+    for pp in projects:
+        lower = [r for r in pp.get("requirements") or [] if best[_re.split(r"[<>=~! ]", r, maxsplit=1)[0]] != r]
+        if lower:
+            pp["differences"].append(diff("DBT_VERSION_UNIFIED", "changed", f"this project ran {lower} in dbt Cloud; the Dagster project runs one "
+                                          f"dbt Core version for every project, so it now runs {[best[_re.split(r'[<>=~! ]', r, maxsplit=1)[0]] for r in lower]}. "
+                                          "Test it on that version (dbt-core changelogs list the breaking changes)"))
+    return [best[n] for n in order]
+
+
+def account_differences(export: dict[str, Any]) -> list[dict[str, str]]:
+    return [
+        diff("EXPLORER", "lost", "dbt Explorer (hosted lineage, model performance, project recommendations) has no Dagster equivalent; Dagster's "
+             "asset catalog, lineage and Insights cover part of it"),
+        diff("IDE", "lost", "the dbt Cloud IDE / Studio and development environments: developers run dbt Core locally (profiles.yml, a dev "
+             "target or the local_duckdb output) or in a cloud IDE of your choice"),
+        diff("NOTIFICATIONS", "changed", "job notifications (email, Slack, webhooks) are not in the Admin API job export: recreate them as Dagster+ "
+             "alert policies, or as event_automation sensors with slack / email / webhook / pagerduty actions on the job's run status"),
+        diff("RUN_HISTORY", "lost", "dbt Cloud run history and artifacts stay in dbt Cloud; Dagster's history starts at cutover"),
+        diff("RUN_SLOTS", "changed", "dbt Cloud run slots capped concurrent runs per account; use Dagster run queue limits"),
+    ]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# emission
+# ---------------------------------------------------------------------------------------------------------------------
+def _dump(docs: list[dict[str, Any]], header: str = "") -> str:
+    return header + "\n---\n".join(yaml.safe_dump(d, sort_keys=False, width=200, allow_unicode=True) for d in docs)
+
+
+def _key_selection(keys: list[str]) -> str:
+    return " or ".join(f'key:"{k}"' for k in keys)
+
+
+def job_docs(p: dict[str, Any], proj: dict[str, Any], pkg: str) -> list[dict[str, Any]]:
+    docs: list[dict[str, Any]] = []
+    asset_keys = list(p["assets"])
+    check_keys = list(p["checks"]) + [f"{f['asset_key']}:{c['name']}" for f in p["freshness"] for c in freshness_checks(f)]
+    dbt_dir = f"{{{{ project_root }}}}/src/{pkg}/dbt_projects/{proj['slug']}"
+    for i, ro in enumerate(p["run_operations"]):
+        name = f"{p['dagster_job']}_{slug(ro['macro'] or 'run_operation')}" + (f"_{i}" if i else "")
+        attrs: dict[str, Any] = {"asset_name": name, "command": "run-operation", "macro": ro["macro"], "project_dir": dbt_dir,
+                                 "profiles_dir": f"{{{{ project_root }}}}/src/{pkg}/dbt_profiles/{proj['slug']}",
+                                 "extra_args": ["--profile", proj["profile"]], "group_name": proj["slug"],
+                                 "description": f"`dbt run-operation {ro['macro']}` from dbt Cloud job {p['id']} ({p['name']})"}
+        if ro["args"]:
+            try:
+                args = yaml.safe_load(ro["args"])
+            except yaml.YAMLError:
+                args = None
+            if isinstance(args, dict):
+                attrs["macro_args"] = args
+            else:
+                attrs["extra_args"] += ["--args", ro["args"]]
+        if ro["after_nodes"] and p["assets"]:
+            attrs["deps"] = list(p["assets"])
+        docs.append({"type": "dagster_community_components.DbtCommandAssetComponent", "attributes": attrs})
+        asset_keys.append(name)
+    job: dict[str, Any] = {"job_name": p["dagster_job"], "description": f"dbt Cloud job {p['id']}: {p['name']} ({p['environment']})"}
+    if asset_keys:
+        job["asset_keys"] = asset_keys
+    if check_keys:
+        job["asset_check_keys"] = check_keys
+    job["tags"] = dict(p["tags"])
+    docs.insert(0, {"type": "dagster_community_components.AssetJobComponent", "attributes": job})
+    if p["schedule"]:
+        docs.append({"type": "dagster_community_components.CronScheduleComponent",
+                     "attributes": {"schedule_name": f"{p['dagster_job']}_schedule", "existing_job_name": p["dagster_job"],
+                                    "cron_expression": p["schedule"]["cron"], "execution_timezone": p["schedule"]["timezone"],
+                                    "default_status": "STOPPED", "description": f"Schedule of dbt Cloud job {p['id']} ({p['name']}), UTC"}})
+    for t in p["triggers"]:
+        if t.get("upstream_job") and t["mode"] == "sensor":
+            docs.append({"type": "dagster_community_components.EventAutomationComponent",
+                         "attributes": {"name": f"{p['dagster_job']}_after_{t['upstream_job']}", "default_status": "STOPPED",
+                                        "description": f"dbt Cloud job {p['id']} ran when job {t['job_id']} finished with {', '.join(t['statuses'])}",
+                                        "when": [{"type": "run_status", "status": s, "job_name": t["upstream_job"]} for s in t["statuses"]],
+                                        "then": [{"type": "launch_job", "job_name": p["dagster_job"]}]}})
+    return docs
+
+
+def freshness_checks(f: dict[str, Any]) -> list[dict[str, Any]]:
+    table = f["asset_key"].replace("/", "_")
+    return [{"name": f"{table}_freshness_{'warn' if lvl == 'warn_after' else 'error'}", "severity": "WARN" if lvl == "warn_after" else "ERROR",
+             "minutes": minutes} for lvl, minutes in sorted(f["rules"].items(), key=lambda kv: kv[0] != "warn_after")]
+
+
+def freshness_docs(proj: dict[str, Any], sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rk = f"{proj['slug']}_warehouse"
+    docs: list[dict[str, Any]] = [{"type": "dagster_community_components.SQLUrlResourceComponent",
+                                   "attributes": {"resource_key": rk, "connection_url_env_var": f"DBT_FRESHNESS_SQLALCHEMY_URL_{proj['slug'].upper()}"}}]
+    for f in sources:
+        table = f["relation_name"] if proj.get("relation_from_primary", True) and f.get("relation_name") else f["name"].split(".", 1)[1]
+        for c in freshness_checks(f):
+            a = {"asset_key": f["asset_key"], "check_name": c["name"], "resource_key": rk, "table_name": table, "timestamp_column": f["loaded_at_field"],
+                 "max_lag_minutes": int(c["minutes"]), "severity": c["severity"], "blocking": False}
+            if f.get("filter"):
+                a["where_clause"] = f["filter"]
+            docs.append({"type": "dagster_community_components.FreshnessCheckComponent", "attributes": a})
+    return docs
+
+
+def write_project(pl: dict[str, Any], out_dir: str | Path, pkg: str, *, copy_projects: bool = True) -> dict[str, str]:
+    """Write the Dagster project. Returns {relative path: text} of what was written (dbt project copies excluded)."""
+    root = Path(out_dir)
+    src = root / "src" / pkg
+    files: dict[str, str] = {}
+    converted = [p for p in pl["jobs"] if p["status"] == "convert"]
+    eager_rules = []
+    by_job = {p["dagster_job"]: p for p in pl["jobs"]}
+    for proj in pl["projects"]:
+        if proj["status"] == "defer":
+            continue
+        base = f"src/{pkg}/defs/{proj['slug']}"
+        files[f"src/{pkg}/dbt_profiles/{proj['slug']}/profiles.yml"] = proj["profiles_yaml"]
+        dbt_rel = f"../../../dbt_projects/{proj['slug']}"
+        # without a local checkout the component YAML waits in scripts/pending_defs/ (clone_dbt_projects.sh moves it into defs/),
+        # so `dg check defs` passes before the clone
+        dbt_defs = f"{base}/dbt/defs.yaml" if proj.get("dbt_dir") else f"scripts/pending_defs/{proj['slug']}/defs.yaml"
+        files[dbt_defs] = _dump([{
+            "type": f"{pkg}.components.dbt_cloud_project.DbtCloudProjectComponent",
+            "attributes": {"project": {"project_dir": dbt_rel, "profiles_dir": f"{{{{ project_root }}}}/src/{pkg}/dbt_profiles/{proj['slug']}",
+                                       "profile": proj["profile"]},
+                           "translation": {"group_name": proj["slug"]},
+                           "op": {"name": f"{proj['slug']}_dbt"}}}],
+            f"# dbt Cloud project {proj['id']} ({proj['name']}), run by dbt Core. Models, seeds and snapshots are assets; tests are asset checks.\n"
+            f"# The dbt project lives in src/{pkg}/dbt_projects/{proj['slug']} (copied, or cloned by scripts/clone_dbt_projects.sh).\n")
+        fresh: dict[str, dict[str, Any]] = {}
+        for p in converted:
+            if p["project_id"] != proj["id"]:
+                continue
+            for f in p["freshness"]:
+                fresh.setdefault(f["unique_id"], f)
+            files[f"{base}/jobs/{slug(p['name'])}_{p['id']}/defs.yaml"] = _dump(
+                job_docs(p, proj, pkg), f"# dbt Cloud job {p['id']}: {p['name']} ({p['kind']}). Differences from dbt Cloud: MIGRATION.md.\n")
+            for t in p["triggers"]:
+                if t.get("upstream_job") and t["mode"] == "eager":
+                    eager_rules.append({"name": f"{p['dagster_job']}_after_{t['upstream_job']}", "selection": _key_selection(p["assets"]),
+                                        "preset": "eager", "allow_selection": _key_selection(by_job[t["upstream_job"]]["assets"])})
+        if fresh:
+            files[f"{base}/freshness/defs.yaml"] = _dump(freshness_docs(proj, list(fresh.values())),
+                                                         "# dbt source freshness as asset checks on the source assets (run by the jobs that ran `dbt source freshness`).\n")
+    if eager_rules:
+        files[f"src/{pkg}/defs/dbt_cloud_automation/defs.yaml"] = _dump(
+            [{"type": "dagster_community_components.AutomationConditionApplicatorComponent", "attributes": {"preserve_existing": True, "rules": eager_rules}}],
+            "# dbt Cloud job-completion triggers as asset automation (--chaining eager). Applied by defs_with_automation_rules in definitions.py.\n")
+    files.update(_scaffold(pl, pkg, bool(eager_rules)))
+    for rel, text in files.items():
+        f = root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8", newline="\n")
+    for proj in pl["projects"]:
+        dest = src / "dbt_projects" / proj["slug"]
+        if proj["status"] != "defer" and copy_projects and proj.get("dbt_dir") and not dest.exists():
+            shutil.copytree(proj["dbt_dir"], dest, ignore=COPY_IGNORE)
+    tmpl = Path(__file__).parent / "templates" / "dbt_cloud_project.py"
+    (src / "components").mkdir(parents=True, exist_ok=True)
+    (src / "components" / "dbt_cloud_project.py").write_text(tmpl.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    return files
+
+
+def _scaffold(pl: dict[str, Any], pkg: str, eager: bool) -> dict[str, str]:
+    reqs: list[str] = list(pl.get("requirements") or merge_requirements(pl["projects"]))
+    if any(p["freshness"] for p in pl["jobs"] if p["status"] == "convert"):
+        reqs.append("sqlalchemy>=2")
+    deps = ["dagster", "dagster-webserver", "dagster-dg-cli", "dagster-dbt", f"dagster-community-components>={REGISTRY_MIN}", "pyyaml"] + reqs
+    pyproject = (
+        "[project]\n"
+        f'name = "{pkg}"\n'
+        'version = "0.1.0"\n'
+        'description = "dbt Core orchestrated by Dagster, migrated from dbt Cloud by dbt-cloud-to-dagster"\n'
+        'requires-python = ">=3.10,<3.14"\n'
+        "dependencies = [\n" + "".join(f'    "{d}",\n' for d in deps) + "]\n\n"
+        "[build-system]\n"
+        'requires = ["hatchling"]\n'
+        'build-backend = "hatchling.build"\n\n'
+        "[tool.hatch.build.targets.wheel]\n"
+        f'packages = ["src/{pkg}"]\n\n'
+        "[tool.dg]\n"
+        'directory_type = "project"\n\n'
+        "[tool.dg.project]\n"
+        f'root_module = "{pkg}"\n'
+        f'registry_modules = ["{pkg}.components.*"]\n'
+    )
+    defs_py = ('from dagster import definitions\n'
+               'from dagster_community_components import defs_with_automation_rules\n\n\n'
+               '@definitions\n'
+               'def defs():\n'
+               '    # loads defs/ and applies the AutomationConditionApplicatorComponent rules (dbt Cloud job-completion triggers, --chaining eager)\n'
+               '    return defs_with_automation_rules(__file__)\n') if eager else (
+               'from pathlib import Path\n\n'
+               'from dagster import definitions, load_from_defs_folder\n\n\n'
+               '@definitions\n'
+               'def defs():\n'
+               '    return load_from_defs_folder(path_within_project=Path(__file__).parent)\n')
+    files = {
+        "pyproject.toml": pyproject,
+        f"src/{pkg}/__init__.py": "",
+        f"src/{pkg}/definitions.py": defs_py,
+        f"src/{pkg}/defs/__init__.py": "",
+        f"src/{pkg}/components/__init__.py": "from .dbt_cloud_project import DbtCloudProjectComponent\n\n__all__ = [\"DbtCloudProjectComponent\"]\n",
+        ".gitignore": "__pycache__/\n.venv/\n*.duckdb\n*.duckdb.wal\n.env\nsrc/*/dbt_projects/*/target/\nsrc/*/dbt_projects/*/dbt_packages/\n"
+                      "src/*/dbt_projects/*/logs/\nsrc/*/defs/**/.local_defs_state/\n",
+    }
+    clones = [p for p in pl["projects"] if p["status"] != "defer" and not p.get("dbt_dir") and p["repository"].get("remote_url")]
+    if clones:
+        lines = ["#!/usr/bin/env bash", "# Clone each dbt Cloud project's repository into the package (run from the project root).", "set -euo pipefail"]
+        for p in clones:
+            br = p.get("branch")
+            lines.append(f"git clone --depth 1 {'--branch ' + br + ' ' if br else ''}{p['repository']['remote_url']} /tmp/{p['slug']}_repo")
+            sub = f"/{p['subdirectory'].strip('/')}" if p["subdirectory"] else ""
+            lines.append(f"mkdir -p src/{pkg}/dbt_projects && cp -r /tmp/{p['slug']}_repo{sub} src/{pkg}/dbt_projects/{p['slug']} && rm -rf /tmp/{p['slug']}_repo")
+            lines.append(f"mkdir -p src/{pkg}/defs/{p['slug']}/dbt && mv scripts/pending_defs/{p['slug']}/defs.yaml src/{pkg}/defs/{p['slug']}/dbt/defs.yaml")
+        lines.append("echo 'Now convert again with --dbt-project <id>=src/" + pkg + "/dbt_projects/<slug> so the jobs of these projects are converted.'")
+        files["scripts/clone_dbt_projects.sh"] = "\n".join(lines) + "\n"
+    return files
