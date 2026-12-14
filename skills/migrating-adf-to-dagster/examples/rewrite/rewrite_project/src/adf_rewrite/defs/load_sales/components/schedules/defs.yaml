@@ -1,0 +1,16 @@
+type: dagster_community_components.CronScheduleComponent
+attributes:
+  schedule_name: load_sales_0600
+  cron_expression: "0 6 * * *"
+  execution_timezone: America/Los_Angeles
+  asset_keys: [load_sales_raw_products, load_sales_clean_sales, load_sales_sales_prep, load_sales_product, load_sales_fact_sales, load_sales_row_count, load_sales_semantic_model, load_sales_notify]
+  job_name: load_sales
+  default_status: STOPPED
+---
+type: dagster_community_components.CronScheduleComponent
+attributes:
+  schedule_name: load_sales_1830
+  cron_expression: "30 18 * * *"
+  execution_timezone: America/Los_Angeles
+  existing_job_name: load_sales
+  default_status: STOPPED

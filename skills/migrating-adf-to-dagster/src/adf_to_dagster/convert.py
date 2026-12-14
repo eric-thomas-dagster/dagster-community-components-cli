@@ -2063,6 +2063,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             for u in units:
                 u["deps"] = [k for j in nodes[u["node"]].deps for k in keys_of[j]]
 
+        act_assets = {x.name: keystr(u["key"]) for u in units for x in u["acts"]}      # top-level activity -> the asset that runs it (the rewrite route's equivalence reads it)
         asset_keys: list[list[str]] = []
         ops_configs: dict[str, dict] = {}               # python asset -> {param: field}
         unit_assets: list[dict] = []                    # for gate 3: {asset key string, deps strings}
@@ -2448,7 +2449,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         meta["pipelines"][p.name] = {
             "asset": asset, "stubs": g.stubs, "unresolved": unresolved, "params": list(p.parameters), "used_ls": sorted(g.used_ls),
             "web_auth": g.web_auth, "uses_identity": g.uses_identity, "uses_fabric": g.uses_fabric, "uses_synapse": g.uses_synapse, "uses_http": g.uses_http, "uses_pandas": g.uses_pandas, "uses_parquet": g.uses_parquet, "uses_excel": g.uses_excel, "uses_mail": g.uses_mail, "used_fn": dict(g.used_fn), "used_dbx": sorted(g.used_dbx), "used_flows": sorted(g.used_flows), "flow_components": sorted(g.flow_components), "used_fs": dict(g.used_fs), "called": p.name in called, "triggers": [t.name for t, _ in by_pipe.get(p.name, [])],
-            "partitioned": has_part, "types": sorted({t for t, _, _ in g.stubs}), "split": nodes is not None,
+            "partitioned": has_part, "types": sorted({t for t, _, _ in g.stubs}), "split": nodes is not None, "activity_assets": act_assets,
             "coverage": coverage(g.total, sum(1 for n in nodes if n.kind == "component") if nodes is not None else 0, len(g.stubs)),
             "components": [{"kind": c.kind, "activity": c.activity, "key": keystr(c.key), "workspace": c.spec.get("workspace", ""), "linked_service": c.spec.get("linked_service", "")} for c in comps.values()] if nodes is not None else [],
         }

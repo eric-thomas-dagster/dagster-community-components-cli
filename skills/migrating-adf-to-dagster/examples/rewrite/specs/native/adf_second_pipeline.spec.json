@@ -1,0 +1,271 @@
+{
+ "unit": "adf_Second_Pipeline",
+ "unit_id": "adf_second_pipeline",
+ "kind": "pipeline",
+ "source": "pipeline/adf_Second_Pipeline",
+ "platform": {
+  "name": "Azure Data Factory",
+  "cli": "adf-to-dagster",
+  "caveat": "ADF-CAVEAT",
+  "caveat_fn": "adf_caveat",
+  "conn_prefix": "ADF_CONN_",
+  "object_word": "activity",
+  "object_plural": "activities"
+ },
+ "steps": [
+  {
+   "id": "SprocStage",
+   "type": "SqlServerStoredProcedure",
+   "parent": "",
+   "connection": "",
+   "retries": 3,
+   "timeout": "02:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "the activity names no connection",
+   "facts": {
+    "typeProperties": {
+     "storedProcedureName": "schema.sproc",
+     "storedProcedureParameters": {
+      "param1": "value1"
+     }
+    },
+    "policy": {
+     "retry": 3,
+     "timeout": "02:00:00"
+    }
+   }
+  },
+  {
+   "id": "Validate_adf_file_Dataset_activity",
+   "type": "Validation",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (Validation)",
+   "facts": {
+    "typeProperties": {
+     "dataset": {
+      "referenceName": "adf_file_Dataset",
+      "type": "DatasetReference"
+     },
+     "minimumSize": 0,
+     "sleep": 10,
+     "timeout": "7.00:00:00"
+    }
+   }
+  },
+  {
+   "id": "CopyDataToStage",
+   "type": "Copy",
+   "parent": "",
+   "connection": "LS_AzureSQL",
+   "retries": 3,
+   "timeout": "02:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "Copy from BlobSource to SqlSink is not SQL to SQL",
+   "facts": {
+    "typeProperties": {
+     "sink": {
+      "type": "SqlSink",
+      "writeBatchSize": 0,
+      "writeBatchTimeout": "00:00:00"
+     },
+     "source": {
+      "type": "BlobSource"
+     }
+    },
+    "dependsOn": [
+     {
+      "activity": "Validate_adf_file_Dataset_activity",
+      "conditions": [
+       "Succeeded"
+      ]
+     },
+     {
+      "activity": "SprocStage",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "retry": 3,
+     "timeout": "02:00:00"
+    },
+    "datasets": {
+     "inputs": [
+      "adf_file_Dataset",
+      "adf_stage_Dataset_truncated_"
+     ],
+     "outputs": [
+      "adf_stage_Dataset"
+     ]
+    },
+    "description": "Copy the data from Blob to Azure sql server.",
+    "dataset_definitions": {
+     "adf_stage_Dataset": {
+      "type": "AzureSqlTable",
+      "linked_service": "LS_AzureSQL",
+      "typeProperties": {
+       "tableName": "schema.table"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "Sproc2",
+   "type": "SqlServerStoredProcedure",
+   "parent": "",
+   "connection": "",
+   "retries": 3,
+   "timeout": "02:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "the activity names no connection",
+   "facts": {
+    "typeProperties": {
+     "storedProcedureName": "schema.sproc2"
+    },
+    "dependsOn": [
+     {
+      "activity": "CopyDataToStage",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "retry": 3,
+     "timeout": "02:00:00"
+    }
+   }
+  }
+ ],
+ "order_pairs": [
+  [
+   "Validate_adf_file_Dataset_activity",
+   "CopyDataToStage",
+   "Succeeded"
+  ],
+  [
+   "SprocStage",
+   "CopyDataToStage",
+   "Succeeded"
+  ],
+  [
+   "CopyDataToStage",
+   "Sproc2",
+   "Succeeded"
+  ]
+ ],
+ "schedules": [],
+ "events": [],
+ "texts": [
+  {
+   "id": "SprocStage#procedure",
+   "step": "SprocStage",
+   "kind": "procedure",
+   "text": "schema.sproc",
+   "normalized": "schema.sproc"
+  },
+  {
+   "id": "CopyDataToStage#location",
+   "step": "CopyDataToStage",
+   "kind": "location",
+   "text": "schema.table",
+   "normalized": "schema.table"
+  },
+  {
+   "id": "Sproc2#procedure",
+   "step": "Sproc2",
+   "kind": "procedure",
+   "text": "schema.sproc2",
+   "normalized": "schema.sproc2"
+  }
+ ],
+ "connections": [
+  {
+   "name": "LS_AzureSQL",
+   "type": "AzureSqlDatabase",
+   "env": "ADF_CONN_LS_AZURESQL",
+   "sql": true
+  }
+ ],
+ "parameters": [],
+ "variables": [],
+ "accounting": [
+  {
+   "id": "SprocStage",
+   "kind": "activity",
+   "what": "SqlServerStoredProcedure"
+  },
+  {
+   "id": "Validate_adf_file_Dataset_activity",
+   "kind": "activity",
+   "what": "Validation"
+  },
+  {
+   "id": "CopyDataToStage",
+   "kind": "activity",
+   "what": "Copy"
+  },
+  {
+   "id": "Sproc2",
+   "kind": "activity",
+   "what": "SqlServerStoredProcedure"
+  },
+  {
+   "id": "LS_AzureSQL",
+   "kind": "linked service",
+   "what": "AzureSqlDatabase connection, read from `ADF_CONN_LS_AZURESQL`"
+  }
+ ],
+ "must_mention": [],
+ "must_preserve": [
+  "`SprocStage` is retried 3 time(s)",
+  "`CopyDataToStage` is retried 3 time(s)",
+  "`Sproc2` is retried 3 time(s)"
+ ],
+ "acceptable": [
+  "asset keys, groups and module layout are yours",
+  "steps that only prepare one output may be folded into it",
+  "the converter's runtime helpers (expression evaluation, dry run) need not be reproduced: write plain Python for the expressions in the spec"
+ ],
+ "inferred": [],
+ "converter": {
+  "disposition": "stubbed",
+  "stubbed": [
+   "SqlServerStoredProcedure 'SprocStage': the activity names no linked service",
+   "Validation 'Validate_adf_file_Dataset_activity': dataset 'adf_file_Dataset' is not in the export (Validation is translated over blob, ADLS Gen2, S3 and file-server datasets)",
+   "Copy 'CopyDataToStage': BlobSource -> SqlSink (datasets in: adf_file_Dataset, adf_stage_Dataset_truncated_; out: adf_stage_Dataset) (Copy is translated for same-format file copies (blob, ADLS Gen2, S3, file server), REST to file, delimited text to SQL and SQL to delimited text; other pairs have no translation yet)",
+   "SqlServerStoredProcedure 'Sproc2': the activity names no linked service"
+  ],
+  "degraded": [],
+  "call_assets": {
+   "SprocStage": [
+    "adf_second_pipeline"
+   ],
+   "Validate_adf_file_Dataset_activity": [
+    "adf_second_pipeline"
+   ],
+   "CopyDataToStage": [
+    "adf_second_pipeline"
+   ],
+   "Sproc2": [
+    "adf_second_pipeline"
+   ]
+  },
+  "assets": [
+   "adf_second_pipeline"
+  ]
+ },
+ "manifest_units": [
+  "U002"
+ ]
+}

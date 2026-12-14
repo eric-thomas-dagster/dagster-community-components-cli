@@ -1,0 +1,15 @@
+type: dagster_community_components.SqlAssetComponent
+attributes:
+  asset_key: ingest_sales_fact_sales
+  connection_string_env_var: ADF_CONN_SQLPOOL_SALESDW
+  sql: "EXEC [dbo].[usp_load_fact_sales] @batch_id = 1, @source = 'lake'"
+  deps: [ingest_sales_transformed]
+  group_name: ingest_sales
+---
+type: dagster_community_components.SqlAssetComponent
+attributes:
+  asset_key: ingest_sales_statistics
+  connection_string_env_var: ADF_CONN_CONTOSOWS_WORKSPACEDEFAULTSQLSERVER
+  sql: "UPDATE STATISTICS dbo.FactSales;"
+  deps: [ingest_sales_fact_sales]
+  group_name: ingest_sales

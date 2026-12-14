@@ -1,0 +1,185 @@
+{
+ "unit": "Score Sales",
+ "unit_id": "score_sales",
+ "kind": "pipeline",
+ "source": "pipeline/Score Sales",
+ "platform": {
+  "name": "Azure Synapse",
+  "cli": "adf-to-dagster",
+  "caveat": "ADF-CAVEAT",
+  "caveat_fn": "adf_caveat",
+  "conn_prefix": "ADF_CONN_",
+  "object_word": "activity",
+  "object_plural": "activities"
+ },
+ "steps": [
+  {
+   "id": "Score",
+   "type": "SparkJob",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (SparkJob)",
+   "facts": {
+    "typeProperties": {
+     "sparkJob": {
+      "referenceName": "Score Sales",
+      "type": "SparkJobDefinitionReference"
+     }
+    },
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  },
+  {
+   "id": "Score with override",
+   "type": "SparkJob",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "0.12:00:00",
+   "inactive": "",
+   "external": true,
+   "why_external": "calls an external service (SparkJob)",
+   "facts": {
+    "typeProperties": {
+     "sparkJob": {
+      "referenceName": "Score Sales",
+      "type": "SparkJobDefinitionReference"
+     },
+     "args": [
+      "--input",
+      "@pipeline().parameters.fileName"
+     ],
+     "targetBigDataPool": {
+      "referenceName": "sparkpool01",
+      "type": "BigDataPoolReference"
+     },
+     "executorSize": "Medium",
+     "driverSize": "Medium",
+     "numExecutors": 2
+    },
+    "dependsOn": [
+     {
+      "activity": "Score",
+      "conditions": [
+       "Succeeded"
+      ]
+     }
+    ],
+    "policy": {
+     "timeout": "0.12:00:00",
+     "retry": 0,
+     "retryIntervalInSeconds": 30,
+     "secureOutput": false,
+     "secureInput": false
+    }
+   }
+  }
+ ],
+ "order_pairs": [
+  [
+   "Score",
+   "Score with override",
+   "Succeeded"
+  ]
+ ],
+ "schedules": [],
+ "events": [
+  {
+   "id": "New scoring file",
+   "type": "BlobEventsTrigger",
+   "facts": {
+    "blobPathBeginsWith": "/scoring/blobs/incoming/",
+    "blobPathEndsWith": ".parquet",
+    "ignoreEmptyBlobs": true,
+    "scope": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/contoso-rg/providers/Microsoft.Storage/storageAccounts/contosodl",
+    "events": [
+     "Microsoft.Storage.BlobCreated"
+    ]
+   }
+  }
+ ],
+ "texts": [
+  {
+   "id": "Score#item",
+   "step": "Score",
+   "kind": "item",
+   "text": "Score Sales",
+   "normalized": "score sales"
+  },
+  {
+   "id": "Score with override#item",
+   "step": "Score with override",
+   "kind": "item",
+   "text": "Score Sales",
+   "normalized": "score sales"
+  }
+ ],
+ "connections": [],
+ "parameters": [
+  {
+   "name": "fileName",
+   "type": "string",
+   "default": "orders.parquet"
+  }
+ ],
+ "variables": [],
+ "accounting": [
+  {
+   "id": "Score",
+   "kind": "activity",
+   "what": "SparkJob"
+  },
+  {
+   "id": "Score with override",
+   "kind": "activity",
+   "what": "SparkJob"
+  },
+  {
+   "id": "New scoring file",
+   "kind": "trigger",
+   "what": "BlobEventsTrigger, Started"
+  }
+ ],
+ "must_mention": [],
+ "must_preserve": [
+  "parameters keep their names and defaults, and a trigger's literal parameter values are passed"
+ ],
+ "acceptable": [
+  "asset keys, groups and module layout are yours",
+  "steps that only prepare one output may be folded into it",
+  "the converter's runtime helpers (expression evaluation, dry run) need not be reproduced: write plain Python for the expressions in the spec"
+ ],
+ "inferred": [],
+ "converter": {
+  "disposition": "stubbed",
+  "stubbed": [
+   "SparkJob 'Score': 'Score Sales' is not a valid Dagster name and AzureSynapseComponent uses it unchanged in the asset name (registry gap: no asset name override) (a Synapse Spark job definition run has no component yet)",
+   "SparkJob 'Score with override': Spark job overrides (args, driverSize, executorSize, numExecutors, targetBigDataPool) cannot be passed: AzureSynapseComponent runs the job definition as saved (a Synapse Spark job definition run has no component yet)"
+  ],
+  "degraded": [],
+  "call_assets": {
+   "Score": [
+    "score_sales"
+   ],
+   "Score with override": [
+    "score_sales"
+   ]
+  },
+  "assets": [
+   "score_sales"
+  ]
+ },
+ "manifest_units": [
+  "U002"
+ ]
+}

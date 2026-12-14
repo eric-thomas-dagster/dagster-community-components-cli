@@ -1,0 +1,180 @@
+[
+ {
+  "unit": "Ingest Sales",
+  "converter": {
+   "assets": 2,
+   "steps_mapped": 4,
+   "order": {
+    "kept": 1,
+    "folded": 2,
+    "not_compared": 0,
+    "lost": []
+   },
+   "schedules": [
+    [
+     "30 5 * * *",
+     "Europe/Berlin"
+    ]
+   ],
+   "schedules_ok": true,
+   "texts_kept": 8,
+   "texts_reimplemented": 0,
+   "stubs": 2,
+   "retries_ok": true
+  },
+  "rewrite": {
+   "assets": 4,
+   "steps_mapped": 4,
+   "order": {
+    "kept": 3,
+    "folded": 0,
+    "not_compared": 0,
+    "lost": []
+   },
+   "schedules": [
+    [
+     "30 5 * * *",
+     "Europe/Berlin"
+    ]
+   ],
+   "schedules_ok": true,
+   "texts_kept": 8,
+   "texts_reimplemented": 0,
+   "stubs": 0,
+   "retries_ok": true
+  }
+ },
+ {
+  "unit": "Score Sales",
+  "converter": {
+   "assets": 1,
+   "steps_mapped": 2,
+   "order": {
+    "kept": 0,
+    "folded": 1,
+    "not_compared": 0,
+    "lost": []
+   },
+   "schedules": [],
+   "schedules_ok": true,
+   "texts_kept": 2,
+   "texts_reimplemented": 0,
+   "stubs": 2,
+   "retries_ok": true
+  },
+  "rewrite": {
+   "assets": 2,
+   "steps_mapped": 2,
+   "order": {
+    "kept": 1,
+    "folded": 0,
+    "not_compared": 0,
+    "lost": []
+   },
+   "schedules": [],
+   "schedules_ok": true,
+   "texts_kept": 2,
+   "texts_reimplemented": 0,
+   "stubs": 0,
+   "retries_ok": true
+  }
+ },
+ {
+  "unit": "Load Sales",
+  "converter": {
+   "assets": 1,
+   "steps_mapped": 9,
+   "order": {
+    "kept": 0,
+    "folded": 8,
+    "not_compared": 0,
+    "lost": []
+   },
+   "schedules": [
+    [
+     "0 6 * * *",
+     "America/Los_Angeles"
+    ],
+    [
+     "30 18 * * *",
+     "America/Los_Angeles"
+    ]
+   ],
+   "schedules_ok": true,
+   "texts_kept": 11,
+   "texts_reimplemented": 0,
+   "stubs": 2,
+   "retries_ok": true
+  },
+  "rewrite": {
+   "assets": 8,
+   "steps_mapped": 9,
+   "order": {
+    "kept": 7,
+    "folded": 0,
+    "not_compared": 1,
+    "lost": []
+   },
+   "schedules": [
+    [
+     "0 6 * * *",
+     "America/Los_Angeles"
+    ],
+    [
+     "30 18 * * *",
+     "America/Los_Angeles"
+    ]
+   ],
+   "schedules_ok": true,
+   "texts_kept": 11,
+   "texts_reimplemented": 0,
+   "stubs": 0,
+   "retries_ok": true
+  }
+ },
+ {
+  "unit": "adf_First_Pipeline",
+  "converter": {
+   "assets": 1,
+   "steps_mapped": 2,
+   "order": {
+    "kept": 0,
+    "folded": 1,
+    "not_compared": 0,
+    "lost": []
+   },
+   "schedules": [
+    [
+     "15 19 * * *",
+     "UTC"
+    ]
+   ],
+   "schedules_ok": true,
+   "texts_kept": 0,
+   "texts_reimplemented": 0,
+   "stubs": 2,
+   "retries_ok": true
+  },
+  "rewrite": {
+   "assets": 2,
+   "steps_mapped": 2,
+   "order": {
+    "kept": 1,
+    "folded": 0,
+    "not_compared": 0,
+    "lost": []
+   },
+   "schedules": [
+    [
+     "15 19 * * *",
+     "UTC"
+    ]
+   ],
+   "schedules_ok": true,
+   "texts_kept": 3,
+   "texts_reimplemented": 0,
+   "stubs": 0,
+   "retries_ok": true
+  }
+ }
+]

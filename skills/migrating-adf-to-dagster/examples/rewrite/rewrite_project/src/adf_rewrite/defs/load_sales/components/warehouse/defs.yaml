@@ -1,0 +1,19 @@
+type: dagster_community_components.SqlAssetComponent
+attributes:
+  asset_key: load_sales_product
+  connection_string_env_var: ADF_CONN_SALESWH
+  sql_statements:
+    - "IF OBJECT_ID('dbo.product') IS NULL CREATE TABLE dbo.product AS SELECT * FROM SalesLH.dbo.product_clean WHERE 1 = 0"
+    - "INSERT INTO dbo.product SELECT * FROM SalesLH.dbo.product_clean"
+  deps: [load_sales_sales_prep]
+  group_name: load_sales
+---
+type: dagster_community_components.SqlAssetComponent
+attributes:
+  asset_key: load_sales_row_count
+  connection_string_env_var: ADF_CONN_SALESWH
+  sql: "SELECT COUNT(*) AS n FROM dbo.fact_sales"
+  fetch_last_statement_rows: true
+  expose_rows_as_output: true
+  deps: [load_sales_fact_sales]
+  group_name: load_sales

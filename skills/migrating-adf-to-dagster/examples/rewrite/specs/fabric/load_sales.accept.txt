@@ -1,0 +1,9 @@
+PASS  definitions_load: dg check defs; 16 asset(s), 4 schedule(s), 2 sensor(s), 5 job(s)
+PASS  matches_spec: 9 step(s) mapped to 8 asset(s) and 1 to a sensor; order: 7 pair(s) kept, 0 folded into one asset, 1 not compared; schedules [('0 6 * * *', 'America/Los_Angeles'), ('30 18 * * *', 'America/Los_Angeles')] equal the source's
+PASS  texts_preserved: 11 text(s) present or marked reimplemented
+PASS  completeness: every Microsoft Fabric Data Factory object is accounted for in the header (14)
+PASS  generated_tests: test_load_sales_rewrite.py: 5 passed in 15.30s; materialized 1 of 8 asset(s); not materialized: load_sales_clean_sales (calls an external service (TridentNotebook)); load_sales_fact_sales (a stored procedure exists only in the source database); load_sales_notify (runs another pipeline (materialize it with that pipeline's unit)); load_sales_product (Copy from LakehouseTableSource to SqlDWSink is not SQL to SQL); load_sales_raw_products (Copy from BinarySource to BinarySink is not SQL to SQL); load_sales_sales_prep (calls an external service (RefreshDataflow)); load_sales_semantic_model (calls an external service (PBISemanticModelRefresh))
+PASS  no_stub_left: no loud stub (ADF-CAVEAT) in the unit's code
+PASS  no_secret_values: none found in 7 file(s)
+PASS  no_invented_apis: every import resolves and every component type is a real class
+unit Load Sales: ACCEPTED (route: rewrite)
