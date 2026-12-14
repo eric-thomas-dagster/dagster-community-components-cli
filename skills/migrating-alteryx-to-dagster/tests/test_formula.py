@@ -80,8 +80,18 @@ def test_function_arity_checked():
 
 
 def test_every_function_has_a_runtime_implementation():
+    # the generated alteryx_rt is runtime.py plus every runtime_*.py (convert.RUNTIME_SOURCE)
+    from alteryx_to_dagster.convert import RUNTIME_SOURCE
+    import sys
+    import types
+    mod = types.ModuleType("alteryx_rt_check")
+    sys.modules[mod.__name__] = mod  # dataclasses in the runtime look their module up
+    try:
+        exec(compile(RUNTIME_SOURCE, "alteryx_rt.py", "exec"), mod.__dict__)
+    finally:
+        sys.modules.pop(mod.__name__, None)
     for name, (fn, *_rest) in F.FUNCTIONS.items():
-        assert hasattr(rt, fn), name
+        assert hasattr(mod, fn), name
 
 
 def test_bare_field_name_is_a_field():

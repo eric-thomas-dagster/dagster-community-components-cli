@@ -111,10 +111,10 @@ def _conn(o, d, oa="Output", da="Input"):
 
 def test_untranslated_formula_is_stub_with_reason(tmp_path):
     f = _wf(tmp_path, TI + '<Node ToolID="2"><GuiSettings Plugin="AlteryxBasePluginsGui.Formula.Formula" /><Properties><Configuration><FormulaFields>'
-            '<FormulaField field="b" type="Double" expression="ST_Area([a])" /></FormulaFields></Configuration></Properties></Node>', _conn(1, 2))
+            '<FormulaField field="b" type="Double" expression="NoSuchFunction([a])" /></FormulaFields></Configuration></Properties></Node>', _conn(1, 2))
     r = convert_paths([f], tmp_path / "o", "p", [])[0]
     p = r.ctx.plans["2"]
-    assert p.status == P.STUB and "ST_Area" in " ".join(p.notes)
+    assert p.status == P.STUB and "NoSuchFunction" in " ".join(p.notes)
     src = (tmp_path / "o/src/p/defs/t/python_assets.py").read_text(encoding="utf-8")
     assert "ALTERYX-CAVEAT" in src and "AlteryxCaveat" in src
 

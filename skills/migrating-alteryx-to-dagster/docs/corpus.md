@@ -36,31 +36,29 @@ The Packt Chapter 10 Server-usage workflows are large (423 and 429 tools) and do
 
 ## Results (2026-12-14, dagster 1.13.33, dagster-community-components 0.10.231)
 
-**Conversion of all 58 public workflows (1,822 tools that compute; 3,155 UI/comment/interface tools dropped):**
+**Conversion of all 58 public workflows (1,664 tools that compute; 3,322 UI/comment/interface tools and tools that receive no records dropped):**
 
-| Status | Tools |
-|---|---|
-| component | 668 |
-| component-with-todo | 215 |
-| python | 513 |
-| python-with-todo | 119 |
-| stub | 109 |
-| unsupported | 198 |
+| Status | Tools | First run (same day, before closing gaps) |
+|---|---|---|
+| component | 795 | 668 |
+| component-with-todo | 2 | 215 |
+| python | 733 | 513 |
+| python-with-todo | 80 | 119 |
+| stub | 31 | 109 |
+| unsupported | 23 | 198 |
 
-- **48.5%** of tools are registry components, and **83.2%** are converted (component or python).
-- No converter errors.
-- `dg check defs` on the generated 58-workflow project: "All definitions loaded successfully".
+- **47.9%** of tools are registry components, and **96.8%** are converted (component or python). The first run: 48.5% and 83.2% of 1,822 tools.
+- Fewer tools compute now: tools in disabled containers, on the Detour branch not taken, or fed only by those are dropped, as Alteryx does not run them.
+- Most TODOs became notes (with evidence) or setup steps (a connection env var is a setup step, not a decision). 91 TODOs remain on 82 tools; the largest group is Find Replace's first-match rule (17).
+- No converter errors. `dg check defs` on the generated project: "All component YAML validated successfully. All definitions loaded successfully."
 
-**Why tools are stubs:**
-- 47 of the 109 are downstream of a tool that produces no asset, usually an interface or Macro Input tool in an app or macro run alone.
-- The rest are untranslated functions (`EscapeXMLMetacharacters`, `ST_Area`), shapefile or `.sql` inputs, Dynamic Select by type without saved types, and batch/iterative macros.
-
-**Why tools are unsupported:**
-- Portfolio Composer reporting (117 tools).
-- Charts.
-- Spatial.
-- Predictive.
-- Packt's `Transformation` / `Unknown` plugins.
+**Why tools are still stubs or unsupported (54):**
+- Predictive and Intelligence Suite models (`Transformation`, `Insights`, `Regression`, `Fit`, `Predict`, `Optimization`, `Modeling`) and the Predictive Tools macros that are not in the corpus (`TS_Forecast`, `ARIMA`, `ETS`, `TimeSeriesFiller`).
+- Macros missing from the corpus (`Drop Down Feeder`, `FooterMacro`).
+- Join with nothing connected on one side (4, as saved).
+- Report Map (2), Report Table pivot mode, Image with no file saved.
+- An iterative macro whose body uses Poly-Split (WC246).
+- A `.sql` file input and a Connect In-DB with no query.
 
 **Materialization (harness, Weekly Challenge workflows, data from the packages, kept local):**
 - 22 files; 138 asset steps succeeded and 42 failed.

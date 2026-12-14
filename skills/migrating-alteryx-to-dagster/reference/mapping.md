@@ -18,19 +18,19 @@ Every expression (Formula, Filter, Multi-Row, Multi-Field, Generate Rows, Dynami
 
 | Alteryx tool | Becomes | Differences |
 |---|---|---|
-| Text Input | `inline_dataframe` (component) | Types from the saved field types (`Int*` -> Int64, numbers -> float64, Bool -> boolean). Dates stay text in Alteryx's `yyyy-mm-dd` form (alteryx_rt compares and formats them as dates). |
-| Input Data, CSV | `dataframe_from_csv` | The reader returns an **empty frame** on a missing file, and "" becomes Null (Alteryx keeps empty strings). Alteryx's 254-character field-length truncation is not applied. |
+| Text Input | `inline_dataframe` (component) | Types from the saved field types (`Int*` -> Int64, numbers -> float64, Bool -> boolean). When no type was saved, a column whose values are all integers becomes Int64 and all numbers Double, as Alteryx infers at run time (note, not TODO; the original engine's T/F to Bool is not applied). Dates stay text in Alteryx's `yyyy-mm-dd` form (alteryx_rt compares and formats them as dates). |
+| Input Data, CSV | `dataframe_from_csv`; python `rt.read_delimited` when the file has no header row | The reader returns an **empty frame** on a missing file, and "" becomes Null (Alteryx keeps empty strings). Alteryx's 254-character field-length truncation is not applied. A wildcard path is concatenated by the reader, as Alteryx unions the files. No header row: fields named as saved (Field_1..n by default). "Output File Name as Field" (any file format): `rt.add_file_name` after the reader. |
 | Input Data, Excel | `dataframe_from_excel` | The sheet comes from the `|||Sheet$` suffix. Named ranges and SQL against Excel are a TODO. |
 | Input Data, yxdb | `dataframe_from_yxdb` | Needs `import-yxdb` (added to the generated pyproject). |
 | Input Data, ODBC / OLE DB / alias (`aka:`) / native drivers | `dataframe_from_sql` with `ALTERYX_CONN_<name>` | The connection string is never copied, and passwords are redacted from every file. The query is kept as written in the source dialect. |
-| Input Data, shapefile / other formats | stub | Spatial formats are not read. |
-| Output Data, CSV / Excel / Parquet | `dataframe_to_csv` / `dataframe_to_excel` / `dataframe_to_parquet` | pandas formatting (floats, bools). Excel "append/overwrite sheet" options: the component overwrites the file (TODO). |
-| Output Data, yxdb | `dataframe_to_parquet` (`.yxdb` -> `.parquet`) | No registry component writes yxdb, so readers of the file must move (TODO). |
-| Output Data, database | `dataframe_to_table` | The saved Output Option maps to `if_exists` (overwrite/drop -> replace, append, create -> fail) or `operation` (update/upsert, `key_columns: auto`, TODO). 'Delete Data & Append' appends without deleting (TODO). |
+| Input Data, shapefile | python `rt.read_spatial_file` (pyshp; reprojected to WGS84 when the .prj names another system) | Attribute fields then `SpatialObj` as GeoJSON text. Other spatial formats through geopandas when installed. |
+| Output Data, CSV / Excel / Parquet | `dataframe_to_csv` / `dataframe_to_excel` / `dataframe_to_parquet`; python `rt.write_multifile` with "Take File/Table Name From Field" | pandas formatting (floats, bools). Excel "append/overwrite sheet" options: the component overwrites the file (TODO). One file per field value: whole path or changed file name; prefix/suffix modes add no separator (TODO to check). |
+| Output Data, yxdb | `dataframe_to_parquet` (`.yxdb` -> `.parquet`) | No registry component writes yxdb. Inputs of the same conversion that read the file are switched to the Parquet file (`file_ingestion`); readers outside Dagster must move (note). |
+| Output Data, database | `dataframe_to_table` | The saved Output Option maps to `if_exists` (overwrite/drop -> replace, append, create -> fail) or `operation` (update / update-insert / upsert, keyed on the table's primary key with `key_columns: auto`). 'Delete Data & Append' appends without deleting (TODO). The connection env var is a setup step. |
 | Dynamic Input (ReadList, path) | python `rt.dynamic_input_list` | Reads each listed file and unions them by name. Other modes are stubs. |
 | Browse, Browse In-DB | dropped / see In-DB | Dagster shows row counts in materialization metadata. |
-| Download (GET, string output, no field-built headers or payload) | `per_row_http_fetcher` + `select_columns` (component-with-todo) | One request per row (max_workers 1), body named `DownloadData`. No `DownloadHeaders`. A failed request gives an empty body. Credential headers and payload modes are stubs. |
-| MongoDB Input | `mongodb_reader` (component-with-todo) | Connection string from `ALTERYX_MONGO_<server>`. Manual-mode elements become a projection, and their types are not applied. Nested documents are not flattened the way Alteryx's Depth setting does. |
+| Download | `per_row_http_fetcher` + `select_columns` for a plain GET string download with nothing reading DownloadHeaders (component). python `rt.download` otherwise | One request per row, in order. `rt.download` takes headers and payloads from fields, writes DownloadData / DownloadTempFile and DownloadHeaders; credentials and static secret headers come from `ALTERYX_DL_<id>_*` env vars, never copied. |
+| MongoDB Input | `mongodb_reader` + python `rt.mongo_shape` | Connection string from `ALTERYX_MONGO_<server>` (setup step). Nested documents and arrays flatten to dotted names with 0-based positions, in the saved field order, with the saved (or Manual-mode) types; new keys follow in Automatic mode. Manual-mode elements also become a projection. |
 | JSON Parse | python `rt.json_parse` | One row per leaf, `JSON_Name` as a dotted path with 0-based array indices. `json_path_extractor` extracts named paths, not Alteryx's long format. |
 
 ## Preparation
@@ -50,7 +50,7 @@ Every expression (Formula, Filter, Multi-Row, Multi-Field, Generate Rows, Dynami
 | Data Cleansing (tool or the stock Cleanse macro) | python `rt.data_cleansing` | Nulls replaced and trimmed by default, as documented. The component cannot remove tabs, line breaks or duplicate whitespace. |
 | Generate Rows | python `rt.generate_rows` | An init/cond/loop expression that leaves the row unchanged fails instead of looping forever. |
 | Tile | python `rt.tile` | Equal records / equal sum / smart / manual / unique value. |
-| Dynamic Select | `select_columns` (by type, chosen at conversion from the saved types, TODO). python `rt.dynamic_select_formula` (by formula, decided at run time over one row per field). | When types were not saved, `[Type]` is inferred from pandas dtypes. |
+| Dynamic Select | python `rt.dynamic_select_types` (by type, decided at run time from the saved types or the pandas dtype family) and `rt.dynamic_select_formula` (by formula, over one row per field) | When types were not saved they are inferred from pandas dtypes (a note). |
 | Dynamic Rename | python `rt.dynamic_rename` / `rt.dynamic_rename_formula` | First row, prefix/suffix, right-input rows/metadata, and formula modes. Null first-row headers are not named `Field_<n>`. |
 | Select Records (stock macro) | python `rt.select_records` | `1`, `3-4` and `9+` ranges. |
 | Count Records (stock macro) | `count_records` (`count_column: Count`) | |
@@ -61,7 +61,7 @@ Every expression (Formula, Filter, Multi-Row, Multi-Field, Generate Rows, Dynami
 |---|---|---|
 | Join | python multi-asset `rt.join`, one output per used anchor (J/L/R) | Right fields that clash become `Right_<name>` (keys included), the `Left_`/`Right_` select grid is applied, and J is sorted by key (original-engine sort-merge). `dataframe_join` collapses same-name keys, coerces key dtypes, falls back to a positional concat on missing keys and has one output (audit). Null keys: UNCONFIRMED whether Alteryx matches them. alteryx_rt does not. |
 | Join by record position | python `rt.join` with by_position | |
-| Join Multiple (keys, or by record position) | python `rt.join_multiple` / `rt.join_multiple_by_position` | Full outer by default. Clashing names become `Input_#n_<name>` (UNCONFIRMED naming). No registry component joins N inputs this way. |
+| Join Multiple (keys, or by record position) | python `rt.join_multiple` / `rt.join_multiple_by_position` | Full outer by default. Clashing names of inputs 2..n become `Input_#n_<name>`, as Designer saves it in the select grid; the grid's `Input_#n_<field>` entries map onto the output names. Input numbers follow the connection names (#n), so an input that sends no records keeps the others' numbers. |
 | Union | `dataframe_union` (10 or fewer inputs, by name or position, connection order or the saved output order). python `rt.union` for 11 or more, or for manual mode. | The component orders 11 or more inputs by sorted input names. Missing fields become Null (integers become float). |
 | Append Fields | `cross_join` when the select grid is trivial and the saved field lists do not overlap. python `rt.append_fields` otherwise. | `append_fields` keeps only the first source row. `cross_join` suffixes clashes `_left`/`_right`, where Alteryx prefixes `Source_`. Error/Warn above 16 source rows is python. |
 | Find Replace | python `rt.find_replace` | Find any part, beginning or whole field, case and whole-word options, and replace or append. `find_replace` is exact-match only. Anchors are Targets (F) and Source (R). `FieldFind` is the searched field, `FieldSearch` the lookup's find value. |
@@ -73,7 +73,7 @@ Every expression (Formula, Filter, Multi-Row, Multi-Field, Generate Rows, Dynami
 | Text To Columns | python `rt.text_to_columns` | The delimiter string is a set of characters. Columns are named `<field>1..n`, and the last column keeps the rest. The component reads a multi-character delimiter as a regex and names columns from 0. |
 | RegEx | python `rt.regex_tool` (parse / replace / match / tokenize) | Case-insensitive unless unchecked. The match is full-string. |
 | DateTime | python `rt.datetime_tool` | Alteryx `%` format codes translated. English only (other languages are a stub). |
-| Summarize | `summarize` with a TODO when every field is numeric with simple actions and there is a group-by. python `rt.summarize` otherwise. | Alteryx keeps a Null group and sorts by key. Concat start/separator/end. Count vs Count Non Null. Sum of only Nulls is Null. On pandas 3, the component adds numeric-looking text as strings. |
+| Summarize | python `rt.summarize` (every Summarize; `summarize` drops Null groups and sums all-Null to 0) | Alteryx keeps a Null group and sorts by key. Concat start/separator/end. Count vs Count Non Null. Sum of only Nulls is Null. Spatial Combine / Convex Hull / Bounding Rectangle with shapely. |
 | Cross Tab | python `rt.crosstab` | Headers that differ only by case merge, and special characters become `_`. Missing cells are Null (UNCONFIRMED). The component fills 0. |
 | Transpose | python `rt.transpose` (row-major Name/Value) | `transpose` is a matrix `.T`, and `unpivot` comes out column-major. |
 | Running Total | python `rt.running_total` | Null counts as 0. The component outputs NaN on Null rows. |
@@ -89,8 +89,15 @@ Every expression (Formula, Filter, Multi-Row, Multi-Field, Generate Rows, Dynami
 | Detour / Detour End | python (the branch chosen at conversion from the saved setting, TODO) | |
 | Test, Message | python: the record passes through, and the message or test condition is logged or raised | |
 | Standard macro (.yxmc found next to the workflow, in the package or in `--macro-dir`) | spliced inline (its tools are converted in place, with Macro Input/Output wired) | Questions and Actions are not applied (warning). Nesting is limited to 6 levels. |
-| Batch / iterative macro | stub | Runs once per control-parameter group or iteration. Dagster partitions or a loop asset have to be designed by hand. |
-| Analytic app interface tools (Check Box, Drop Down, ...) and Action | dropped, with a workflow warning | Every expression that reads a question by name gets a TODO and fails at run time until the value is supplied. |
+| Batch / iterative macro | python: the macro body is written as a module of plain functions (`macro_<id>_<name>.py`, registry components as equivalent pandas code) run by `rt.run_batch_macro` / `rt.run_iterative_macro` | Batch: once per control record, control fields fill the control parameters through their Update Value actions (whole value or substring), outputs unioned. Iterative: the Iteration output feeds the next run until empty, `[Engine.IterationNumber]` counts from 0, the limit behaviour is applied. Group-by mappings and other action types are stubs. |
+| Analytic app interface tools (Check Box, Drop Down, ...) and Action | dropped, with a workflow warning | An expression that reads a question by name reads `rt.app_value(name, saved default, ALTERYX_APP_<NAME>)`: the env var when set, else the default saved with the app. A TODO only when no default was saved. Action tools are not applied (warning). |
+| CReW Ensure Fields (macro) | python `rt.ensure_fields` | Missing fields added as Null with the configured type. |
+| Reporting: Table, Text, Layout, Report Header, Image, Render | python (`runtime_report.py`): HTML snippet columns named as Alteryx names them, Render writes one HTML document | Conditional styles, pivot tables, batch render and non-HTML outputs (PDF / XLSX: HTML is written beside them, TODO) are not reproduced. |
+| Interactive Chart, Report Chart | python `rt.plotly_chart` / `rt.report_chart` | plotly when installed, else a matplotlib PNG. Combination charts are stubs; styling is approximate. |
+| Email | python `rt.send_email` | Sends nothing unless `ALTERYX_EMAIL_ENABLED=1`. Server, credentials and literal addresses come from env vars; nothing is copied. |
+| Basic Data Profile, Field Info | python `rt.basic_data_profile` / `rt.field_info` | Long FieldName / Name / Value rows; histogram and margin-of-error rows are not produced (TODO). |
+| Spatial: Create Points, Spatial Info, Spatial Match, Spatial Process, Trade Area, Find Nearest | python (`runtime_spatial.py`, shapely + pyproj) | Spatial objects are GeoJSON text; areas and distances are geodesic. Multiple radii, drive time, eliminate overlap and non-intersection processes are stubs. ST_Area, ST_Length, ST_Distance and ST_Centroid are translated in expressions. |
+| Directory, Blob Input, SdPrint (Server engine plugin) | python `rt.directory_list`, `rt.blob_input`, `rt.sd_print` | Directory columns from saved MetaInfo (8.3 names where Windows gives them); Blob Input reads bytes; SdPrint decodes BSON as extended JSON (TODO). |
 
 ## In-Database
 
@@ -110,12 +117,8 @@ The prior project matched In-DB tools as `AlteryxConnectorsGui.InDb*`. Every In-
 ## Not converted (unsupported -> stub asset that names the plugin)
 
 The tools below fail with `ALTERYX-CAVEAT: no converter for plugin ...`. Tools after them are still converted against the stub asset.
-- Spatial: Create Points, Spatial Match, Spatial Info, Buffer, Trade Area, Find Nearest.
-- Reporting: Portfolio Composer, Report Header/Map, charts. `pdf_report` / `html_dashboard` exist, but layout objects do not translate.
+- Report Map (CloudMade base map).
 - Predictive and Intelligence Suite models.
-- Email.
-- Directory.
-- Blob tools.
 - Connectors without a registry reader.
 
 Counts are in the generated `MIGRATION.md` for each corpus.

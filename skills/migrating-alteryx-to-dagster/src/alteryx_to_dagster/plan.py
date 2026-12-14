@@ -49,12 +49,13 @@ class ToolPlan:
     python_reason: str = ""  # why no registry component fits (for status python*)
     connections: list[str] = field(default_factory=list)  # data connections / files named by the tool
     env: list[str] = field(default_factory=list)  # environment variables the asset needs
+    setup: list[str] = field(default_factory=list)  # deployment steps that are not open decisions (set a connection env var)
 
     def to_json(self) -> dict:
         return {
             "tool_id": self.tool_id, "tool": self.tool, "label": self.label, "status": self.status,
             "registry": self.registry, "outputs": self.outputs, "notes": self.notes, "todos": self.todos,
-            "formulas": self.formulas, "python_reason": self.python_reason, "connections": self.connections, "env": self.env,
+            "formulas": self.formulas, "python_reason": self.python_reason, "connections": self.connections, "env": self.env, "setup": self.setup,
         }
 
 
@@ -83,6 +84,7 @@ def redact_plan(p: "ToolPlan") -> None:
     """Applied to every tool plan after conversion, so no handler can leak a credential into a report, YAML or Python."""
     p.notes = [redact(n) for n in p.notes]
     p.todos = [redact(n) for n in p.todos]
+    p.setup = [redact(n) for n in p.setup]
     p.connections = [redact(n) for n in p.connections]
     p.label = redact(p.label)
     p.formulas = [_redact_any(f) for f in p.formulas]

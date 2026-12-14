@@ -150,4 +150,4 @@ def test_indb_chain_runs_in_sqlite(tmp_path):
     # False side of Filter In-DB is NOT (condition): a Null qty is in neither output (SQL three-valued logic; reported)
     assert sorted(val(res, "synthetic_indb__tn9_lockinstreamout")["id"].tolist()) == [3]
     plans = results[0].ctx.plans
-    assert plans["2"].status == "inlined" and plans["5"].status == "component-with-todo"
+    assert plans["2"].status == "inlined" and plans["5"].status == "component" and plans["5"].setup  # connection env var: a setup step, not a TODO

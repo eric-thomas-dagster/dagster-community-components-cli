@@ -274,6 +274,7 @@ single-threaded Engine and AMP, which is multi-threaded. AMP can change output r
 - **Duplicate field naming ("Right_" prefix).** Not stated in the official docs, so UNCONFIRMED.
   - Community snippets (unreadable) claim the right-side duplicate is renamed `Right_<name>`.
   - The docs do describe the embedded select grid with Rename, Add/Remove Prefix and "Deselect Duplicate Columns". [JOIN]
+  - Observed in saved workflows (WC240's Poll-Iteration macro): the grid lists `Right_<name>` for every right field, but the saved Join output MetaInfo names `Right_RecordID` and `Right_Name` plainly `RecordID` and `Name` when their left fields are deselected. So the prefix only stays while the name still clashes. `rt.join` does this.
 - **J output order.** Sorted by key on the original Engine, arbitrary on AMP. [AMPDIFF]
 - **Join by record position.** The docs say only that it pairs rows by position. [JOIN] Behaviour with unequal lengths is UNCONFIRMED.
 - **Order of rows after a Join.** The docs warn a Join can change record order. [DYNREN]
@@ -284,7 +285,7 @@ single-threaded Engine and AMP, which is multi-threaded. AMP can change output r
 - **"Only Output Records that Join from All Inputs".** When checked, the result is an inner join. When unchecked, unmatched rows get NULLs. [JOINM]
 - **Cartesian handling.** Options are Allow all, Warn on more than 16 records, or Error on more than 16 records. [JOINM]
 - **Join by record position.** Also supported. [JOINM]
-- **Naming of duplicate fields (e.g. `Input_#2_` prefix).** UNCONFIRMED: not in the docs.
+- **Naming of duplicate fields (e.g. `Input_#2_` prefix).** Not in the docs. Observed in saved workflows (Alteryx Server Usage Report macros): the select grid names every field `Input_#<n>_<field>`, with `n` the input's connection number, and a clashing field of input 2..n keeps that name unless renamed (`Input_#2_CollectionId` saved as its own rename). The saved output names match a grid applied this way.
 
 ### Union
 
@@ -360,9 +361,9 @@ single-threaded Engine and AMP, which is multi-threaded. AMP can change output r
   - String: Concatenate (with separator and field size, truncating with a warning), First, Last, Count Distinct with or without nulls.
   - Number: Sum, Average, Count with or without nulls, Count Distinct with or without nulls, Percent Row, Percent Column, Total Column, Total Row.
 - **Limits.** At most 32,000 output columns. [XTAB]
-- **New-column order.** UNCONFIRMED (alphabetical is commonly assumed).
+- **New-column order.** Dictionary order (case-blind, digits compared as numbers). Not in the docs; **confirmed empirically**: all 21 Cross Tab tools in the public corpus saved output field lists (written by Alteryx on a run) in that order, including one whose headers 1..15 come in numeric, not text, order.
 - **Group row order.** UNCONFIRMED. Possibly sorted on the original Engine; see §5.0.
-- **Fill value for missing cells.** UNCONFIRMED (Null is commonly assumed).
+- **Fill value for missing cells.** Null (empty), not 0. Not in the docs; supported by a public solution (Weekly Challenge 91) whose next tool replaces `IsEmpty([_CurrentField_])` cells after the Cross Tab.
 
 ### Transpose
 

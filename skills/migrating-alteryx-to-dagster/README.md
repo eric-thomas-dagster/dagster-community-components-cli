@@ -22,7 +22,7 @@ uv run pytest            # unit, conversion and end-to-end tests; set ALTERYX_CO
 ## Results on public workflows
 
 From 58 public workflows (`docs/corpus.md`):
-- 48.5% of tools become registry components, and 83.2% are converted.
+- 47.9% of tools become registry components, and 96.8% are converted (component or Python); 54 of 1,664 tools are still stubs, mostly predictive models.
 - The generated project passes `dg check defs`.
 - One solution with an expected answer (WeeklyChallenge140) matches it exactly.
 
@@ -37,16 +37,16 @@ What changed, measured on the same public corpus (the prior parser reads it as 5
 
 | | prior project | this skill |
 |---|---|---|
-| Tools mapped to a registry component | 845 | 883 (668, plus 215 with a TODO) |
-| Tools as Python | 14 | 632 |
-| Tools left unmapped | 104 | 307 stub or unsupported, each failing loudly in place |
+| Tools mapped to a registry component | 845 | 797 (795, plus 2 with a TODO) |
+| Tools as Python | 14 | 813 |
+| Tools left unmapped | 104 | 54 stub or unsupported, each failing loudly in place |
 | Multi-output anchors (Filter False, Join L/R, Unique D) | one output per tool | one asset per used anchor |
 | Expressions | regex rewrite to pandas syntax (AND binds tighter, case-sensitive `=`, NaN propagation), plus an optional LLM fallback | parser with Alteryx precedence, Null logic and case rules; no LLM |
 | Component expression errors | swallowed into NaN by the `formula`/`filter` components | raised (wrapped in `alteryx_rt`) |
 | In-DB | matched `AlteryxConnectorsGui.InDb*`, which the corpus does not use | `LockInGui.LockIn*`, compiled to SQL and run against SQLite in tests |
-| Tests | none | 93 (unit, conversion, end-to-end) |
+| Tests | none | 138 (unit, conversion, end-to-end, reporting, spatial) |
 
 How to read the comparison:
 - The prior project's 845 is not a like-for-like count. Many of its mappings used a component whose behaviour differs from Alteryx (Join through `dataframe_join`, for example), so it scores higher on "component" and lower on fidelity.
-- The prior project made batch macros into static partitions. This skill makes them loud stubs; that is listed as a gap.
-- The totals differ. The prior parser saw 1,588 tools. This loader sees 5,116, of which 3,155 are dropped UI, comment and interface tools. The gap comes from this loader also counting tools inside spliced macros, once per call. So compare the rows above as orders of magnitude, not exact ratios.
+- The prior project made batch macros into static partitions. This skill runs the macro body once per control record (or per iteration, for iterative macros) inside the calling asset.
+- The totals differ. The prior parser saw 1,588 tools. This loader sees 4,986, of which 3,322 are dropped (UI, comment and interface tools, and tools that receive no records). The gap comes from this loader also counting tools inside spliced macros, once per call. So compare the rows above as orders of magnitude, not exact ratios.

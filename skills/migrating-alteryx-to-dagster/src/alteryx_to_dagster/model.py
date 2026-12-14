@@ -42,6 +42,8 @@ class Tool:
             return self.plugin.split(".")[-1]
         if self.macro:
             return "Macro:" + Path(self.macro.replace("\\", "/")).stem
+        if self.engine_entry:
+            return self.engine_entry  # a plugin with no GUI class, named by its engine DLL entry point (e.g. AlteryxPlugin_SdPrint)
         return "Unknown"
 
     def text(self, path: str, default: str = "") -> str:
@@ -98,6 +100,7 @@ class Workflow:
     bundle_files: list[str] = field(default_factory=list)  # every file inside a .yxzp (relative names)
     warnings: list[str] = field(default_factory=list)
     name: str = ""
+    question_defaults: dict[str, str] = field(default_factory=dict)  # interface tool id -> saved default answer (Properties/RuntimeProperties Questions)
 
     def by_id(self) -> dict[str, Tool]:
         return {t.tool_id: t for t in self.tools}

@@ -110,7 +110,7 @@ def render_migration(results, cov, pkg) -> str:
                 became += (": " if became else "") + ", ".join(f"{a}->`{n}`" for a, n in p.outputs.items())
             note = "; ".join(p.notes[:2])
             out.append(f"| {p.tool_id} | {p.tool} | {_md(p.label)} | {p.status} | {_md(became)} | {_md(note)} |")
-        details = [p for p in r.ctx.plans.values() if p.todos or p.formulas or p.python_reason or len(p.notes) > 2]
+        details = [p for p in r.ctx.plans.values() if p.todos or p.setup or p.formulas or p.python_reason or len(p.notes) > 2]
         if details:
             out += ["", "### Details", ""]
         for p in details:
@@ -121,6 +121,8 @@ def render_migration(results, cov, pkg) -> str:
                 out.append(f"- {n}")
             for t in p.todos:
                 out.append(f"- TODO: {t}")
+            for t in p.setup:
+                out.append(f"- setup: {t}")
             for f in p.formulas:
                 if "error" in f:
                     out.append(f"- formula `{f['field']}`: NOT TRANSLATED ({f['error']}): `{_md(f['alteryx'])}`")

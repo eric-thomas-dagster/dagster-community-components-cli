@@ -73,6 +73,10 @@ def from_root(root: ET.Element, path: Path) -> Workflow:
             wf.constants.append(Constant(
                 namespace=k.findtext("Namespace", ""), name=k.findtext("Name", ""), value=k.findtext("Value", "") or "",
                 is_numeric=(num is not None and num.get("value", "").lower() == "true")))
+    for q in root.iter("Question"):  # app / macro questions with their saved default answers
+        tid, d = q.find("ToolId"), q.find("Default")
+        if tid is not None and d is not None and tid.get("value"):
+            wf.question_defaults[tid.get("value")] = d.get("value", d.text or "") or ""
     for t in wf.tools:
         if t.short == "MacroInput":
             wf.macro_inputs.append(t.tool_id)

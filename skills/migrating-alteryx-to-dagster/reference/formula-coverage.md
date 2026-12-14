@@ -46,8 +46,14 @@ Generated from `formula.py`'s `FUNCTIONS` table (77 functions). Functions are ma
 | datetimetoday | 0 | `rt.datetimetoday` | the run host's local date |
 | datetimetrim | 2 | `rt.datetimetrim` |  |
 | datetimeyear | 1 | `rt.datetimeyear` |  |
+| decomposeunicodeformatch | 1 | `rt.decomposeunicodeformatch` | accents removed by Unicode NFKD decomposition, then lower case |
 | endswith | 2-3 | `rt.endswith` |  |
+| escapexmlmetacharacters | 1 | `rt.escapexmlmetacharacters` |  |
 | exp | 1 | `rt.exp` |  |
+| fileexists | 1 | `rt.fileexists` | checked on the machine running the asset; relative paths are read from ALTERYX_DATA_DIR |
+| filegetdir | 1 | `rt.filegetdir` | the trailing backslash is assumed (Alteryx's docs show no example) |
+| filegetext | 1 | `rt.filegetext` |  |
+| filegetfilename | 1 | `rt.filegetfilename` |  |
 | findstring | 2 | `rt.findstring` |  |
 | floor | 1-2 | `rt.floor` |  |
 | getword | 2 | `rt.getword` |  |
@@ -83,6 +89,10 @@ Generated from `formula.py`'s `FUNCTIONS` table (77 functions). Functions are ma
 | round | 2 | `rt.round_` |  |
 | sign | 1 | `rt.sign` |  |
 | sqrt | 1 | `rt.sqrt` |  |
+| st_area | 1-2 | `rt.st_area` | geodesic area on WGS84 (pyproj), square miles unless a unit is given; spatial objects are GeoJSON text |
+| st_centroid | 1 | `rt.st_centroid` | planar centroid in longitude/latitude, as a GeoJSON point |
+| st_distance | 2-3 | `rt.st_distance` | shortest geodesic distance (pyproj), miles unless a unit is given; 0 when the objects touch |
+| st_length | 1-2 | `rt.st_length` | geodesic length (pyproj), miles unless a unit is given; a polygon gives its perimeter |
 | startswith | 2-3 | `rt.startswith` |  |
 | substring | 2-3 | `rt.substring` |  |
 | switch | 2-n | `rt.switch` |  |
@@ -98,11 +108,9 @@ Generated from `formula.py`'s `FUNCTIONS` table (77 functions). Functions are ma
 
 ## Not translated (the tool becomes a stub naming the function)
 
-- Spatial (`ST_*`).
-- `FileExists`, `FileGetFileName` and the other file functions.
+- Spatial functions other than `ST_Area`, `ST_Length`, `ST_Distance` and `ST_Centroid` (the runtime has more, but their Alteryx names could not be confirmed).
 - `GetVal`, `GetEnvironmentVariable`, `Message`.
-- `DecomposeUnicodeForMatch`, `ConvertFromCodePage`.
-- `EscapeXMLMetacharacters`.
+- `ConvertFromCodePage`.
 - `DateTimeFormat` / `DateTimeParse` with a language other than English.
 - `MD5_UNICODE`. `IsInteger` (removed: its documented behaviour could not be pinned down).
 - Any function not in the table above.

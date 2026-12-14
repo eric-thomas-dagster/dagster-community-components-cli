@@ -92,24 +92,19 @@ def h_select(ctx, tool: Tool, p: ToolPlan) -> None:
     unknown = next((f for f in spec if f["field"] == "*Unknown"), {"selected": True})
     order_changed = tool.flag("OrderChanged")
     known = [f.name for f in upstream_fields(ctx, tool)]
-    if not typed and (not order_changed or known) and (unknown["selected"] or known):
+    # select_columns fits when no type changes and the output is fixed by the grid alone: *Unknown unchecked (only listed
+    # fields pass) or the order unchanged (unlisted fields keep their place). A reordered grid with *Unknown checked puts
+    # fields that are new upstream at the *Unknown row, which a fixed column list cannot do.
+    if not typed and (not unknown["selected"] or not order_changed):
         name = ctx.asset_name(tool, "Output")
         p.outputs["Output"] = name
         listed = {f["field"] for f in spec if f["field"] != "*Unknown"}
         drop = [f["field"] for f in spec if f["field"] != "*Unknown" and not f["selected"]]
-        if not unknown["selected"]:
-            drop += [c for c in known if c not in listed]
-            p.todos.append("fields not in the grid were dropped by name, from the field list Alteryx saved; fields that are new upstream would pass through")
         a = {**_common(ctx, tool, name, p), "upstream_asset_key": up}
-        if order_changed:
-            cols = []
-            for f in spec:
-                if f["field"] == "*Unknown":
-                    if f["selected"]:
-                        cols += [c for c in known if c not in listed]
-                elif f["selected"]:
-                    cols.append(f["field"])
-            a["columns"] = cols
+        if not unknown["selected"]:
+            # *Unknown unchecked: only the grid's selected fields pass, in grid order; fields new upstream are dropped, as in Alteryx
+            a["columns"] = [f["field"] for f in spec if f["field"] != "*Unknown" and f["selected"]]
+            drop = []
         if drop:
             a["drop_columns"] = drop
         ren = {f["field"]: f["rename"] for f in spec if f.get("rename") and f["selected"] and f["field"] != "*Unknown"}
@@ -121,7 +116,7 @@ def h_select(ctx, tool: Tool, p: ToolPlan) -> None:
         p.notes.append("Select -> select_columns (drop, keep order, rename). A listed field missing upstream is skipped, as Alteryx does (Alteryx also warns)")
         return
     _single(ctx, tool, p, f"return rt.apply_select(in0, {spec!r})",
-            "select_columns cannot change field types" if typed else "the grid's order depends on fields not saved in the workflow",
+            "select_columns cannot change field types" if typed else "the grid is reordered with *Unknown checked: fields new upstream go to the *Unknown row, which a fixed column list cannot do",
             notes=[f"Select with type changes ({', '.join(typed)}) -> rt.apply_select: text to number uses ToNumber's leading-number parse, doubles to integers round half away from zero, text is cut to the field size (see reference/semantics.md)"] if typed else [])
 
 
@@ -136,24 +131,19 @@ def h_dynamic_select(ctx, tool: Tool, p: ToolPlan) -> None:
         types = _saved_types(ctx, tool)
         _single(ctx, tool, p, f"return rt.dynamic_select_formula(in0, lambda df, rt: {em.code}, types={types!r})",
                 "select_columns takes a fixed column list; this selection is decided at run time from field names and types",
-                todo=not types, notes=["Dynamic Select by formula -> rt.dynamic_select_formula over one row per field ([Name], [Type], [Size], ...)"])
-        if not types:
-            p.todos.append("upstream field types were not saved in the workflow: [Type] is inferred from pandas dtypes (Int64 / Double / Bool / DateTime / V_WString)")
+                notes=["Dynamic Select by formula -> rt.dynamic_select_formula over one row per field ([Name], [Type], [Size], ...)"]
+                + ([] if types else ["upstream field types were not saved in the workflow: [Type] is inferred from pandas dtypes (Int64 / Double / Bool / DateTime / V_WString)"]))
         return
     if mode != "FieldTypes":
         raise Stub(f"Dynamic Select mode {mode or '(not saved)'} is not converted")
-    wanted = {t.strip() for t in tool.text("FieldTypes").split(",") if t.strip()}
-    fields = upstream_fields(ctx, tool)
-    if not fields:
-        raise Stub("Dynamic Select by type needs the upstream field types, which the workflow did not save (run it once in Designer)")
-    keep = [f.name for f in fields if f.type in wanted]
-    up = _one_input(ctx, tool)
-    name = ctx.asset_name(tool, "Output")
-    p.outputs["Output"] = name
-    p.todos.append(f"fields chosen at conversion from the saved field types ({', '.join(sorted(wanted))}): {', '.join(keep) or 'none'}; Alteryx chooses at run time")
-    p.registry = ["select_columns"]
-    p.docs.append(YamlDoc("SelectColumnsComponent", {**_common(ctx, tool, name, p), "upstream_asset_key": up, "columns": keep}))
-    p.status = P.COMPONENT_TODO
+    wanted = sorted({t.strip() for t in tool.text("FieldTypes").split(",") if t.strip()})
+    types = _saved_types(ctx, tool)
+    notes = [f"Dynamic Select by type ({', '.join(wanted)}) -> rt.dynamic_select_types, decided at run time like Alteryx"]
+    if not types:
+        notes.append("upstream field types were not saved in the workflow: each field's type is inferred from its pandas dtype "
+                     "and matches any type of the same family (integer, decimal, string, date/time, bool)")
+    _single(ctx, tool, p, f"return rt.dynamic_select_types(in0, {wanted!r}, types={types!r})",
+            "select_columns takes a fixed column list; Alteryx chooses the fields at run time from their types", notes=notes)
 
 
 def h_autofield(ctx, tool: Tool, p: ToolPlan) -> None:
@@ -243,8 +233,8 @@ def h_multi_field(ctx, tool: Tool, p: ToolPlan) -> None:
     up = _one_input(ctx, tool)
     fields = [f.get("name") for f in tool.config.findall("Fields/Field") if f.get("name") != "*Unknown" and f.get("selected", "True").lower() != "false"]
     unknown = any(f.get("name") == "*Unknown" and f.get("selected", "True").lower() != "false" for f in tool.config.findall("Fields/Field"))
-    if unknown:
-        p.todos.append("the *Unknown row is selected: fields that are new upstream are not processed (the field list is fixed at conversion)")
+    listed = [f.get("name") for f in tool.config.findall("Fields/Field") if f.get("name") != "*Unknown"]
+    ftype = tool.text("FieldType") or "All"
     src = tool.text("Expression")
     copy = tool.flag("CopyOutput")
     prefix = tool.text("OutputPrefix") if copy else ""
@@ -263,7 +253,8 @@ def h_multi_field(ctx, tool: Tool, p: ToolPlan) -> None:
     code = em.code.replace(repr("\0CUR\0"), "f")
     if "\0CUR\0" in code:
         raise Stub("expression uses the current field in a way that is not converted")
-    _single(ctx, tool, p, f"return rt.multi_field(in0, {fields!r}, lambda df, rt, f: {code}, copy_output={copy!r}, prefix={prefix!r}, suffix={suffix!r}, out_type={out_t!r}, size={out_size!r})",
+    _single(ctx, tool, p, f"return rt.multi_field(in0, {fields!r}, lambda df, rt, f: {code}, copy_output={copy!r}, prefix={prefix!r}, suffix={suffix!r}, out_type={out_t!r}, size={out_size!r}"
+            + (f", unknown_type={ftype!r}, listed={listed!r}, types={_saved_types(ctx, tool)!r}" if unknown else "") + ")",
             "multi_field_formula evaluates plain Python per column and skips missing columns with a warning; the Alteryx type change and error handling need alteryx_rt",
             notes=["Multi-Field Formula -> rt.multi_field: each listed field is replaced (or copied with the prefix/suffix) by the expression with [_CurrentField_] bound to it"])
 
@@ -391,28 +382,30 @@ def h_join(ctx, tool: Tool, p: ToolPlan) -> None:
 
 
 def h_join_multiple(ctx, tool: Tool, p: ToolPlan) -> None:
-    ins = [a for a in ctx.input_assets(tool)]
+    from .model import _conn_order
+    pairs = ctx.inputs(tool)
+    ins = [a for _, a in pairs]
+    nums = [_conn_order(c.name) for c, _ in pairs]
     if None in ins or not ins:
         raise Stub("an input comes from a tool that produces no asset")
     if tool.flag("JoinByRecPos"):
         spec = _select_spec(tool.config.find("SelectConfiguration"))
         frames = "[" + ", ".join(f"in{i}" for i in range(len(ins))) + "]"
-        _single(ctx, tool, p, f"return rt.join_multiple_by_position({frames}, inner_only={tool.flag('OutputJoinOnly')!r}, select={spec!r})",
-                "no registry component joins several inputs by record position", ins=ins, todo=True,
-                notes=["Join Multiple by record position -> rt.join_multiple_by_position (shorter inputs padded with Null rows)"])
-        p.todos.append("clashing field names are prefixed Input_#n_ (naming not in Alteryx's docs); check the output fields")
+        _single(ctx, tool, p, f"return rt.join_multiple_by_position({frames}, inner_only={tool.flag('OutputJoinOnly')!r}, select={spec!r}, numbers={nums!r})",
+                "no registry component joins several inputs by record position", ins=ins,
+                notes=["Join Multiple by record position -> rt.join_multiple_by_position (shorter inputs padded with Null rows)", "clashing fields of inputs 2..n are named Input_#n_<field> (Designer saves that as their default rename, seen in public workflows); the select grid's Input_#n_<field> entries are mapped onto the output names"])
         return
-    keys = []
-    for ji in tool.config.findall("JoinFields/JoinInfo") or tool.config.findall("JoinInfo"):
-        keys.append([f.get("field") for f in ji.findall("Field")])
+    infos = tool.config.findall("JoinFields/JoinInfo") or tool.config.findall("JoinInfo")
+    by_conn = {_conn_order(ji.get("connection", "")): [f.get("field") for f in ji.findall("Field")] for ji in infos if ji.get("connection")}
+    keys = [by_conn[n] for n in nums] if by_conn and all(n in by_conn for n in nums) else [[f.get("field") for f in ji.findall("Field")] for ji in infos]
     if len(keys) != len(ins):
         raise Stub("join fields not saved for every input")
     spec = _select_spec(tool.config.find("SelectConfiguration"))
     inner = tool.flag("OutputJoinOnly")
     frames = "[" + ", ".join(f"in{i}" for i in range(len(ins))) + "]"
-    _single(ctx, tool, p, f"return rt.join_multiple({frames}, {keys!r}, inner_only={inner!r}, select={spec!r})",
-            "no registry component joins several inputs with Alteryx's full-outer default and Input_#n_ naming", ins=ins, todo=True)
-    p.todos.append("clashing field names are prefixed Input_#n_ (naming not in Alteryx's docs); check the output fields")
+    _single(ctx, tool, p, f"return rt.join_multiple({frames}, {keys!r}, inner_only={inner!r}, select={spec!r}, numbers={nums!r})",
+            "no registry component joins several inputs with Alteryx's full-outer default and Input_#n_ naming", ins=ins,
+            notes=["Join Multiple by key -> rt.join_multiple (full outer unless 'only records that join from all inputs')", "clashing fields of inputs 2..n are named Input_#n_<field> (Designer saves that as their default rename, seen in public workflows); the select grid's Input_#n_<field> entries are mapped onto the output names"])
 
 
 def h_union(ctx, tool: Tool, p: ToolPlan) -> None:
@@ -474,37 +467,84 @@ def h_append(ctx, tool: Tool, p: ToolPlan) -> None:
             ins=[tgt, src], notes=["Append Fields -> rt.append_fields (every target row x every source row; the select grid's Target_/Source_ names map to the output fields)"])
 
 
+def _downstream_reads(ctx, tool: Tool, name: str) -> bool:
+    """True when a tool downstream of this one mentions the field name in its configuration (transitively)."""
+    seen, todo = set(), [tool.tool_id]
+    while todo:
+        tid = todo.pop()
+        for c in ctx.wf.outputs_of(tid):
+            if c.dest in seen:
+                continue
+            seen.add(c.dest)
+            t = ctx.by_id.get(c.dest)
+            if t is not None and any(name in (e.text or "") or name in " ".join(e.attrib.values()) for e in t.config.iter()):
+                return True
+            todo.append(c.dest)
+    return False
+
+
+def _grid_selected(tool: Tool, path: str) -> list[str]:
+    """Fields ticked in a Download grid: a field is selected unless saved with selected="False"."""
+    return [f.get("name") for f in tool.config.findall(path) if f.get("selected", "True").lower() != "false" and f.get("name") != "*Unknown"]
+
+
 def h_download(ctx, tool: Tool, p: ToolPlan) -> None:
     up = _one_input(ctx, tool)
     url = tool.text("URLField")
     action = (tool.text("Payload/HTTPAction") or "GET").upper()
     hdr_static = {nv.get("name"): nv.get("value", "") for nv in tool.config.findall("Headers/NameValues/NameValue")}
-    hdr_fields = [f.get("name") for f in tool.config.findall("Headers/Fields/Field") if f.get("selected", "False").lower() == "true" and f.get("name") != "*Unknown"]
-    body_fields = [f.get("name") for f in tool.config.findall("Payload/ComposeFields/Field") if f.get("selected", "False").lower() == "true" and f.get("name") != "*Unknown"]
-    body_static = tool.config.findall("Payload/ComposeNameValues/NameValue")
-    if (tool.text("OutputMode") or "String") != "String":
-        raise Stub(f"Download output mode {tool.text('OutputMode')!r} (to a file or blob) is not converted")
-    if hdr_fields or body_fields or body_static or (tool.text("Payload/QueryStringBodyMode") not in ("", "Compose")):
-        raise Stub("Download with headers or a payload built from fields is not converted (per_row_http_fetcher takes one body template)")
-    if tool.text("UserName") or tool.config.find("Password") is not None and (tool.text("Password") or "").strip():
-        p.todos.append("the Download tool has a saved user name/password: set auth_type and the *_env_var fields (credentials are not copied)")
-    if any(re.search(r"(?i)auth|key|token|secret", k or "") for k in hdr_static):
-        raise Stub("Download sends a credential header; move it to an environment variable (auth_type bearer) by hand (values are not copied)")
-    fetch = ctx.asset_name(tool, "Fetch")
-    name = ctx.asset_name(tool, "Output")
-    p.outputs["Output"] = name
-    p.registry = ["per_row_http_fetcher", "select_columns"]
-    a = {**_common(ctx, tool, fetch, p, "HTTP request per row"), "upstream_asset_key": up, "url_column": url, "method": action,
-         "output_prefix": "__download", "parse_json": False, "max_workers": 1}
-    if hdr_static:
-        a["headers"] = hdr_static
-    p.docs.append(YamlDoc("PerRowHttpFetcherComponent", a))
-    p.docs.append(YamlDoc("SelectColumnsComponent", {**_common(ctx, tool, name, p, "DownloadData field, as Alteryx names it"), "upstream_asset_key": fetch,
-                                                      "drop_columns": ["__download_status"], "rename": {"__download_body": "DownloadData"}}))
-    p.status = P.COMPONENT_TODO
-    p.todos.append("DownloadHeaders is not produced (the fetcher keeps the status code, dropped here); a failed request gives an empty DownloadData instead of Alteryx's error text")
-    p.notes.append("Download -> per_row_http_fetcher (one request per row, in order: max_workers 1) + select_columns naming the body DownloadData; "
-                   "URL encoding is requests' (Alteryx 'Encode URL Text' may differ for reserved characters)")
+    hdr_fields = _grid_selected(tool, "Headers/Fields/Field")
+    body_mode = tool.text("Payload/QueryStringBodyMode") or "Compose"
+    body_fields = _grid_selected(tool, "Payload/ComposeFields/Field") if body_mode == "Compose" else []
+    body_static = {nv.get("name"): nv.get("value", "") for nv in tool.config.findall("Payload/ComposeNameValues/NameValue")}
+    body_field = tool.text("Payload/Field") if body_mode == "Field" else None
+    mode = tool.text("OutputMode") or "String"
+    encode = tool.flag("EncodeURLs", True)
+    secret_static = {k: v for k, v in hdr_static.items() if re.search(r"(?i)auth|key|token|secret|password|login", k or "")}
+    has_user = bool(tool.text("UserName")) or bool((tool.text("Password") or "").strip())
+    headers_used = _downstream_reads(ctx, tool, "DownloadHeaders")
+    simple = (mode == "String" and not hdr_fields and not body_fields and not body_static and body_mode == "Compose"
+              and not secret_static and not has_user and not headers_used)
+    if simple:
+        fetch = ctx.asset_name(tool, "Fetch")
+        name = ctx.asset_name(tool, "Output")
+        p.outputs["Output"] = name
+        p.registry = ["per_row_http_fetcher", "select_columns"]
+        a = {**_common(ctx, tool, fetch, p, "HTTP request per row"), "upstream_asset_key": up, "url_column": url, "method": action,
+             "output_prefix": "__download", "parse_json": False, "max_workers": 1}
+        if hdr_static:
+            a["headers"] = hdr_static
+        p.docs.append(YamlDoc("PerRowHttpFetcherComponent", a))
+        p.docs.append(YamlDoc("SelectColumnsComponent", {**_common(ctx, tool, name, p, "DownloadData field, as Alteryx names it"), "upstream_asset_key": fetch,
+                                                          "drop_columns": ["__download_status"], "rename": {"__download_body": "DownloadData"}}))
+        p.status = P.COMPONENT
+        p.notes.append("Download -> per_row_http_fetcher (one request per row, in order: max_workers 1) + select_columns naming the body DownloadData. "
+                       "DownloadHeaders is not produced: no downstream tool reads it. A failed request gives an empty DownloadData; "
+                       "URL encoding is requests' (Alteryx 'Encode URL Text' may differ for reserved characters)")
+        return
+    env_headers = {}
+    for k in secret_static:
+        env_headers[k] = f"ALTERYX_DL_{slug(tool.tool_id, 10).upper()}_{slug(k, 30).upper()}"
+        p.env.append(env_headers[k])
+    static = {k: v for k, v in hdr_static.items() if k not in secret_static}
+    auth = None
+    if has_user:
+        auth = (f"ALTERYX_DL_{slug(tool.tool_id, 10).upper()}_USER", f"ALTERYX_DL_{slug(tool.tool_id, 10).upper()}_PASSWORD")
+        p.env.extend(auth)
+    file_field = (tool.text("FileField") or tool.text("OutputFileField")) if mode == "File" else None
+    if mode == "File" and not file_field:
+        raise Stub("Download to a file: the field naming the file was not found in the saved configuration")
+    args = (f"{url!r}, method={action!r}, headers={static!r}, header_fields={hdr_fields!r}, header_env={env_headers!r}, "
+            f"body_mode={body_mode!r}, body_fields={body_fields!r}, body_static={body_static!r}, body_field={body_field!r}, "
+            f"output_mode={mode!r}, file_field={file_field!r}, encode_urls={encode!r}, timeout={int(tool.text('Timeout') or 600)}, auth_env={auth!r}")
+    notes = [f"Download ({action}, output {mode}) -> rt.download: one request per record in order; DownloadHeaders holds the status line and headers"]
+    if env_headers or auth:
+        notes.append("credential headers / user name and password are read from environment variables at run time (" +
+                     ", ".join([*env_headers.values(), *(auth or ())]) + "); their saved values are not copied")
+    _single(ctx, tool, p, f"return rt.download(in0, {args})",
+            "per_row_http_fetcher takes one body template and static headers and does not produce DownloadHeaders, a blob or a temporary file",
+            notes=notes)
+    ctx.deps.add("requests")
 
 
 def h_mongo_input(ctx, tool: Tool, p: ToolPlan) -> None:
@@ -526,15 +566,30 @@ def h_mongo_input(ctx, tool: Tool, p: ToolPlan) -> None:
     lim = (tool.text("RecordLimit") or "").strip()
     if lim.isdigit():
         a["limit"] = int(lim)
-    elements = [e.get("name") for e in tool.config.findall("Elements/Element")]
-    if (tool.text("Mode") or "Automatic") == "Manual" and elements:
-        a["projection"] = {e: 1 for e in elements}
-        p.todos.append("Manual mode element types (" + ", ".join(f"{e.get('name')}:{e.get('type')}" for e in tool.config.findall("Elements/Element")) + ") are not applied; the reader returns MongoDB's types")
+    elements = tool.config.findall("Elements/Element")
+    manual = (tool.text("Mode") or "Automatic") == "Manual" and elements
+    if manual:
+        a["projection"] = {e.get("name"): 1 for e in elements}
+    depth = (tool.text("Depth") or "").strip()
+    saved = tool.output_fields("Output")
+    if manual:
+        types = {e.get("name"): (e.get("type"), e.get("size") or None) for e in elements}
+        fields = [e.get("name") for e in elements]
+    else:
+        types = {f.name: (f.type, f.size or None) for f in saved}
+        fields = [f.name for f in saved]
+    fetch = ctx.asset_name(tool, "Fetch")
+    a["asset_name"] = fetch
+    a["description"] = _desc(tool, "documents as the reader returns them")
     p.registry = ["mongodb_reader"]
     p.docs.append(YamlDoc("MongodbReaderComponent", a))
-    p.status = P.COMPONENT_TODO
-    p.todos.append(f"set {env} to the MongoDB connection string for {tool.text('Server')!r} (the saved user name and password are not copied)")
-    p.todos.append("nested documents: Alteryx flattens them to dotted field names up to the saved Depth; check the reader's columns")
+    p.python.append(PyAsset(name, _py_asset(ctx, tool, name, [fetch], [],
+                    f"return rt.mongo_shape(in0, depth={int(depth) if depth.isdigit() else None!r}, fields={fields!r}, types={types!r}, keep_new={not manual!r})")))
+    p.status = P.COMPONENT
+    p.notes.append("MongoDB Input -> mongodb_reader, then rt.mongo_shape: nested documents and arrays flattened to dotted names with "
+                   "0-based positions (as in the field lists Alteryx saved), " + ("the Manual mode element types applied" if manual else "the saved field order and types applied")
+                   + "; _id comes back as its hex string")
+    p.setup.append(f"set {env} to the MongoDB connection string for {tool.text('Server')!r} (the saved user name and password are not copied)")
     ctx.deps.add("pymongo")
 
 
@@ -567,6 +622,9 @@ _SUMM_REGISTRY = {"Sum": "sum", "Count": "size", "CountNonNull": "count", "Count
                   "First": "first", "Last": "last", "CountDistinct": None, "Median": "median"}
 
 
+SUMMARIZE_REGISTRY_NULL_SAFE = False  # flip when the registry summarize keeps Null groups (component-wishlist-open.md)
+
+
 def h_summarize(ctx, tool: Tool, p: ToolPlan) -> None:
     up = _one_input(ctx, tool)
     acts = _summ_actions(tool)
@@ -575,8 +633,11 @@ def h_summarize(ctx, tool: Tool, p: ToolPlan) -> None:
     groups = [(f, n) for f, a, n, _ in acts if a == "GroupBy"]
     others = [x for x in acts if x[1] != "GroupBy"]
     numeric_ok = all(_field_type(ctx, tool, f) in NUMERIC_TYPES for f, a, _, _ in others if a in ("Sum", "Avg", "Median", "Min", "Max"))
-    registry_ok = (groups and numeric_ok and all(_SUMM_REGISTRY.get(a) for _, a, _, _ in others)
-                   and [a for a in acts if a[1] == "GroupBy"] == acts[: len(groups)])
+    # The registry summarize drops rows whose group-by value is Null (pandas groupby dropna, summarize/component.py:987)
+    # and sums only-Null groups to 0, where Alteryx keeps a Null group and gives Null: it reproduces Alteryx only with a
+    # null-safe group-by option (wishlist). Until then every Summarize runs through rt.summarize.
+    registry_ok = SUMMARIZE_REGISTRY_NULL_SAFE and (groups and numeric_ok and all(_SUMM_REGISTRY.get(a) for _, a, _, _ in others)
+                                                   and [a for a in acts if a[1] == "GroupBy"] == acts[: len(groups)])
     if registry_ok:
         name = ctx.asset_name(tool, "Output")
         p.outputs["Output"] = name
@@ -593,7 +654,7 @@ def h_summarize(ctx, tool: Tool, p: ToolPlan) -> None:
         return
     _single(ctx, tool, p, f"return rt.summarize(in0, {[f for f, _ in groups]!r}, {acts!r})",
             ("the summarized fields' types were not saved in the workflow, and summarize adds numeric-looking text as strings (pandas 3)" if not numeric_ok else
-             "summarize needs at least one group-by field and supports only sum/count/min/max/avg/first/last/median here; it also drops Null group keys and has a fixed ', ' concatenate separator"), notes=["Summarize -> rt.summarize: groups in sorted key order with a Null group kept; output field names from the grid (Sum_<field> by default)"])
+             "summarize drops rows whose group-by value is Null and sums only-Null groups to 0 (Alteryx keeps a Null group and gives Null); it also needs a group-by field and has a fixed ', ' concatenate separator"), notes=["Summarize -> rt.summarize: groups in sorted key order with a Null group kept; output field names from the grid (Sum_<field> by default)"])
 
 
 def h_crosstab(ctx, tool: Tool, p: ToolPlan) -> None:
@@ -606,8 +667,8 @@ def h_crosstab(ctx, tool: Tool, p: ToolPlan) -> None:
     sep = tool.text("Methods/Separator") or ","
     _single(ctx, tool, p, f"return rt.crosstab(in0, {groups!r}, {header!r}, {data!r}, {methods[0]!r}, {sep!r})",
             "cross_tab does not merge header values that differ by case, keeps special characters in column names, fills missing cells with 0 and maps concatenate to first",
-            todo=True)
-    p.todos.append("new columns in sorted order and Null for missing cells (Alteryx's docs do not say); compare with an Alteryx run")
+            notes=["new columns in dictionary order (the order in all 21 Cross Tab outputs saved by Alteryx in the public corpus) and Null for "
+                   "missing cells (a public solution replaces the empty cells after Cross Tab); see reference/semantics.md"])
 
 
 def h_transpose(ctx, tool: Tool, p: ToolPlan) -> None:
@@ -753,7 +814,10 @@ def h_datetime(ctx, tool: Tool, p: ToolPlan) -> None:
 
 def h_dynamic_rename(ctx, tool: Tool, p: ToolPlan) -> None:
     mode = tool.text("RenameMode")
-    fields = [f.get("name") for f in tool.config.findall("Fields/Field") if f.get("name") != "*Unknown"]
+    grid = tool.config.findall("Fields/Field")
+    listed = [f.get("name") for f in grid if f.get("name") != "*Unknown"]
+    fields = [f.get("name") for f in grid if f.get("name") != "*Unknown" and f.get("selected", "True").lower() != "false"]
+    unknown = any(f.get("name") == "*Unknown" and f.get("selected", "True").lower() != "false" for f in grid)
     left = _one_input(ctx, tool, "Targets") if ctx.input_assets(tool, "Targets") else _one_input(ctx, tool, "Left") if ctx.input_assets(tool, "Left") else _one_input(ctx, tool)
     right_anchor = "Source" if ctx.input_assets(tool, "Source") else "Right"
     if mode == "Formula":
@@ -762,6 +826,12 @@ def h_dynamic_rename(ctx, tool: Tool, p: ToolPlan) -> None:
         ins = [left]
     elif mode in ("FirstRow", "TakeFromFirstRow"):
         body = f"return rt.dynamic_rename(in0, 'firstrow', fields={fields!r})"
+        ins = [left]
+    elif mode in ("Add", "Remove"):
+        kind = (tool.text("AddPrefixSuffix/Type") or tool.text("RemovePrefixSuffix/Type") or "Prefix").lower()
+        text = tool.text("AddPrefixSuffix/Text") if mode == "Add" else (tool.text("RemovePrefixSuffix/Text") or tool.text("AddPrefixSuffix/Text"))
+        rmode = ("add" if mode == "Add" else "remove") + kind
+        body = f"return rt.dynamic_rename(in0, {rmode!r}, prefix={text!r}, suffix={text!r}, fields={fields!r})"
         ins = [left]
     elif mode in ("AddPrefix", "AddSuffix", "RemovePrefix", "RemoveSuffix"):
         body = f"return rt.dynamic_rename(in0, {mode!r}, prefix={tool.text('Prefix')!r}, suffix={tool.text('Suffix')!r}, fields={fields!r})"
@@ -776,8 +846,8 @@ def h_dynamic_rename(ctx, tool: Tool, p: ToolPlan) -> None:
         ins = [left, right]
     else:
         raise Stub(f"Dynamic Rename mode {mode or '(not saved)'} is not converted")
-    if "*Unknown" in [f.get("name") for f in tool.config.findall("Fields/Field")]:
-        body = body.replace(f"fields={fields!r}", "fields=None")
+    if unknown:  # the *Unknown row: fields new upstream are renamed too, unselected listed fields are not (decided at run time)
+        body = body.replace(f"fields={fields!r}", f"fields={fields!r} + rt.unknown_fields(in0, {listed!r})")
     _single(ctx, tool, p, body, "dynamic_rename's first-row mode does not name Null headers Field_<n> as Alteryx does; the right-input modes need the Alteryx mapping", ins=ins,
             notes=[f"Dynamic Rename ({mode}) -> rt.dynamic_rename"])
 
@@ -880,11 +950,12 @@ def h_run_command(ctx, tool: Tool, p: ToolPlan) -> None:
 
 def h_detour(ctx, tool: Tool, p: ToolPlan) -> None:
     right = tool.flag("DetourRight")
-    ins = ctx.wf.inputs_of(tool.tool_id)
+    ins = ctx.data_connections(tool)
     p.status = P.PASSTHROUGH
     if ins:
         ctx.alias[(tool.tool_id, "Right" if right else "Left")] = (ins[0].origin, ins[0].origin_anchor)
-    p.notes.append(f"Detour (saved setting: records go {'right' if right else 'left'}): that anchor forwards the input; the other anchor's tools get no data and are stubbed. An app question that flips it is not converted")
+    ctx.inactive.add((tool.tool_id, "Left" if right else "Right"))
+    p.notes.append(f"Detour (saved setting: records go {'right' if right else 'left'}): that anchor forwards the input; the other branch gets no records, so its tools do not run (as in Alteryx). An app question that flips it is not converted")
 
 
 def h_detour_end(ctx, tool: Tool, p: ToolPlan) -> None:
@@ -897,6 +968,11 @@ def h_detour_end(ctx, tool: Tool, p: ToolPlan) -> None:
 
 
 def h_message(ctx, tool: Tool, p: ToolPlan) -> None:
+    from .tools import _passthrough
+    if tool.short == "Message" and ctx.wf.outputs_of(tool.tool_id):
+        # the Message tool passes its records through unchanged (its message goes to the results log)
+        _passthrough(ctx, tool, p, "Message tool: its records pass through unchanged; the message itself is not reproduced (log it from the downstream asset if needed)")
+        return
     p.status = P.DROPPED
     p.notes.append("Message / Test tool: no output; reproduce a check that stops the run as a Dagster asset check")
 

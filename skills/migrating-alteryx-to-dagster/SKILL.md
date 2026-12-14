@@ -77,9 +77,11 @@ It writes:
 
 **What the converter handles:**
 - Multi-anchor tools become one asset per used anchor: Filter T/F, Join J/L/R, Unique U/D.
-- Standard macros are spliced inline.
+- Standard macros are spliced inline. Batch and iterative macros become a module beside the workflow's assets (`macro_<id>_<name>.py`); the calling asset runs it once per control record or per iteration (`rt.run_batch_macro` / `rt.run_iterative_macro`).
 - In-DB chains are compiled to one SQL query per Data Stream Out.
-- Analytic-app questions referenced in formulas are flagged as TODOs.
+- Analytic-app questions referenced in formulas read `ALTERYX_APP_<NAME>`, falling back to the default saved with the app; a TODO only when no default was saved.
+- Reporting tools (Table, Text, Layout, Render, charts) produce HTML snippet columns and an HTML document; spatial tools use GeoJSON text with geodesic measures (shapely, pyproj); Email sends only with `ALTERYX_EMAIL_ENABLED=1`.
+- Tools that receive no records in Alteryx (disabled containers, the Detour branch not taken, and what only they feed) are dropped.
 
 ### Phase 3: Validate
 ```

@@ -13,7 +13,7 @@ import re
 import textwrap
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import yaml
 
@@ -23,7 +23,9 @@ from .model import Connection, Tool, Workflow, slug
 from .plan import PyAsset, ToolPlan, YamlDoc
 
 REGISTRY_MIN = "0.10.231"
-RUNTIME_SOURCE = (Path(__file__).parent / "runtime.py").read_text(encoding="utf-8")
+# runtime.py plus every runtime_<area>.py module (reporting, spatial, ...), concatenated into the generated alteryx_rt.py
+RUNTIME_SOURCE = "\n\n".join(f.read_text(encoding="utf-8") for f in [Path(__file__).parent / "runtime.py",
+                                                                        *sorted(Path(__file__).parent.glob("runtime_*.py"))])
 
 # Anchors each tool type writes, in order (the first is the primary output). Unlisted tools: "Output".
 OUTPUT_ANCHORS = {
@@ -47,6 +49,27 @@ class Ctx:
     deps: set[str] = field(default_factory=set)  # extra pip requirements of the generated project
     files: list[str] = field(default_factory=list)  # local files the workflow reads (for the data directory note)
     indb: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)  # In-DB (tool, anchor) -> (SQL, connection)
+    # (tool, anchor) pairs that send no records when Alteryx runs: tools in a disabled container, the Detour branch not
+    # taken, and everything fed only by those. anchor "*" means every anchor of the tool.
+    inactive: set[tuple[str, str]] = field(default_factory=set)
+    yxdb_outputs: list[str] = field(default_factory=list)  # .yxdb paths this workflow writes (as Parquet)
+    macro_mode: bool = False  # converting the body of a batch/iterative macro: plain functions (macros.py)
+    macro_steps: list = field(default_factory=list)  # (function, input assets, {asset: anchor|None}) in macro mode
+    extra_files: dict[str, str] = field(default_factory=dict)  # file name -> source, written next to python_assets.py
+
+    def is_inactive(self, c: Connection) -> bool:
+        return (c.origin, "*") in self.inactive or (c.origin, c.origin_anchor) in self.inactive
+
+    def data_connections(self, tool: Tool) -> list[Connection]:
+        """Connections that carry records into the tool: not interface wiring (Action / Question anchors)."""
+        from .tools import INTERFACE_TOOLS
+        out = []
+        for c in self.wf.inputs_of(tool.tool_id):
+            src = self.by_id.get(c.origin)
+            if src is not None and src.short in INTERFACE_TOOLS or c.dest_anchor.startswith("Question"):
+                continue
+            out.append(c)
+        return out
 
     def asset_name(self, tool: Tool, anchor: str) -> str:
         base = f"{self.wslug}__t{slug(tool.tool_id.replace('.', '_'))}_{slug(tool.short, 24)}"
@@ -67,7 +90,11 @@ class Ctx:
         return p.outputs.get(anchor)
 
     def inputs(self, tool: Tool) -> list[tuple[Connection, str | None]]:
-        return [(c, self.resolve(c.origin, c.origin_anchor)) for c in self.wf.inputs_of(tool.tool_id)]
+        """Data inputs, without those that send no records (disabled upstream, Detour branch not taken): Alteryx runs a
+        Union / Join Multiple on the inputs that have data."""
+        conns = self.data_connections(tool)
+        live = [c for c in conns if not self.is_inactive(c)]
+        return [(c, self.resolve(c.origin, c.origin_anchor)) for c in live]
 
     def input_assets(self, tool: Tool, anchor: str | None = None) -> list[str | None]:
         return [a for c, a in self.inputs(tool) if anchor is None or c.dest_anchor == anchor]
@@ -159,13 +186,17 @@ def splice_macros(wf: Workflow, search_dirs: list[Path], depth: int = 0, report:
             continue
         kind = macro_kind(m, root)
         if kind != "standard":
-            rec["status"], rec["reason"] = kind, f"{kind} macro {path.name}: runs once per {'control-parameter group' if kind == 'batch' else 'iteration'}; not spliced"
+            rec["status"], rec["reason"] = kind, f"{kind} macro {path.name}: runs once per {'control record' if kind == 'batch' else 'iteration'}"
+            rec["_macro"] = (path, root, m)  # converted by the call's handler (macros.py)
             continue
         applied, problems = _apply_actions(m, root, call)
         if problems:
             rec["status"], rec["reason"] = "actions", "; ".join(problems)
             continue
+        first = len(report)
         splice_macros(m, [path.parent] + search_dirs, depth + 1, report)
+        for r in report[first:]:  # the macro's own macro calls now live under '<call>.<id>' in this workflow
+            r["tool_id"] = call.tool_id + "." + r["tool_id"]
         _splice_one(wf, call, m)
         rec["status"] = "inlined"
         rec["reason"] = f"{len([t for t in m.tools if t.plugin])} tools inlined from {path.name}" + (f"; interface values applied: {', '.join(applied)}" if applied else "")
@@ -261,10 +292,10 @@ def _splice_one(wf: Workflow, call: Tool, m: Workflow) -> None:
 
 # ---------------------------------------------------------------- conversion of one workflow
 
-def convert_workflow(wf: Workflow, pkg: str, wslug: str, search_dirs: list[Path]) -> tuple[Ctx, list[dict]]:
+def convert_workflow(wf: Workflow, pkg: str, wslug: str, search_dirs: list[Path], macro_mode: bool = False) -> tuple[Ctx, list[dict]]:
     from . import tools as T
     macros = splice_macros(wf, search_dirs)
-    ctx = Ctx(wf=wf, pkg=pkg, wslug=wslug, by_id=wf.by_id(), search_dirs=search_dirs)
+    ctx = Ctx(wf=wf, pkg=pkg, wslug=wslug, by_id=wf.by_id(), search_dirs=search_dirs, macro_mode=macro_mode)
     for k in wf.constants:
         ctx.constants[f"{k.namespace}.{k.name}"] = (k.value, k.is_numeric)
     macro_by_call = {r["tool_id"]: r for r in macros}
@@ -278,6 +309,13 @@ def convert_workflow(wf: Workflow, pkg: str, wslug: str, search_dirs: list[Path]
         if tool.disabled:
             p.status = P.DROPPED
             p.notes.append("inside a disabled Tool Container: Alteryx does not run it")
+            ctx.inactive.add((tool.tool_id, "*"))
+            continue
+        conns = ctx.data_connections(tool)
+        if conns and all(ctx.is_inactive(c) for c in conns):
+            p.status = P.DROPPED
+            p.notes.append("every input comes from a tool that sends no records (disabled container or the Detour branch not taken): Alteryx does not run it")
+            ctx.inactive.add((tool.tool_id, "*"))
             continue
         try:
             T.convert_tool(ctx, tool, p, macro_by_call.get(tool.tool_id))
@@ -286,9 +324,12 @@ def convert_workflow(wf: Workflow, pkg: str, wslug: str, search_dirs: list[Path]
         except Exception as e:  # a converter bug on one tool must not lose the rest of the workflow
             p.docs, p.python, p.outputs, p.registry = [], [], {}, []
             T.make_stub(ctx, tool, p, f"converter error ({type(e).__name__}: {e}); please report it with the tool's XML")
+        _settle_status(p)
         _finish_descriptions(p)
         P.redact_plan(p)
     _app_questions(wf, ctx)
+    for r in macros:
+        r.pop("_macro", None)
     return ctx, macros
 
 
@@ -297,31 +338,79 @@ _INTERFACE = {"CheckBoxGroup", "CheckBox", "DropDown", "ListBox", "NumericUpDown
 
 
 def _app_questions(wf, ctx) -> None:
-    """Analytic apps and macros take values from interface tools (questions) through Action tools, which change tool
-    settings or fields at run time. They are not converted: say so per workflow, and name the question in every
-    expression that reads a field of that name (it fails at run time with a missing-field error)."""
+    """Analytic apps and macros take values from interface tools (questions). An expression that reads a question by
+    name gets its answer from an environment variable ALTERYX_APP_<NAME>, defaulting to the answer saved with the app
+    (rt.app_value). Action tools that rewrite tool settings are not applied (workflow warning)."""
     tools = [t for t in wf.tools if t.short in _INTERFACE]
     if not tools:
         return
-    names = set()
+    names: dict[str, str | None] = {}
     for t in tools:
         label = (t.annotation or "").strip()
         m = re.search(r"\(([^()]+)\)\s*$", label)
+        default = wf.question_defaults.get(t.tool_id)
         for n in (m.group(1) if m else None, label, t.text("Name"), t.text("Question")):
-            if n:
-                names.add(n.strip())
-    wf.warnings.append(f"{len(tools)} interface tools (app/macro questions) are not converted: their answers, and the Action tools that apply them, "
-                       "have no counterpart. Pass the values as Dagster run config or constants by hand")
+            if n and n.strip() not in names:
+                names[n.strip()] = default
+    actions = sum(1 for t in tools if t.short == "Action")
+    if actions:
+        wf.warnings.append(f"{actions} Action tools rewrite tool settings from app/macro answers at run time: not applied "
+                           "(the saved settings are used); expressions that read an answer by name use rt.app_value")
     for p in ctx.plans.values():
         code = " ".join(f.get("python", "") for f in p.formulas)
         hit = sorted(n for n in names if f"df[{n!r}]" in code)
-        if hit:
-            p.todos.append(f"reads the app question(s) {', '.join(hit)}: no such field exists outside Alteryx's app runtime, so this fails until the value is supplied")
-            if p.status == P.COMPONENT:
-                p.status = P.COMPONENT_TODO
-            elif p.status == P.PYTHON:
-                p.status = P.PYTHON_TODO
-            _finish_descriptions(p)
+        if not hit:
+            continue
+        for n in hit:
+            env = "ALTERYX_APP_" + slug(n, 40).upper()
+            d = names[n]
+            repl = f"rt.app_value({n!r}, {d!r}, {env!r})"
+            _replace_code(p, f"df[{n!r}]", repl)
+            if env not in p.env:
+                p.env.append(env)
+            p.notes.append(f"app question {n!r}: read from {env}" + (f", default {d!r} (the answer saved with the app)" if d is not None
+                           else "; no default was saved, so the run fails until it is set"))
+            if d is None:
+                p.todos.append(f"set {env}: the app question {n!r} has no saved default")
+        if p.todos and p.status == P.COMPONENT:
+            p.status = P.COMPONENT_TODO
+        elif p.todos and p.status == P.PYTHON:
+            p.status = P.PYTHON_TODO
+        _finish_descriptions(p)
+
+
+def _replace_code(p: ToolPlan, old: str, new: str) -> None:
+    """Replace a code fragment everywhere a plan carries generated code: formulas, YAML attributes, Python sources."""
+    for f in p.formulas:
+        if "python" in f:
+            f["python"] = f["python"].replace(old, new)
+
+    def sub(v):
+        if isinstance(v, str):
+            return v.replace(old, new)
+        if isinstance(v, list):
+            return [sub(x) for x in v]
+        if isinstance(v, dict):
+            return {k: sub(x) for k, x in v.items()}
+        return v
+    for d in p.docs:
+        d.attributes = sub(d.attributes)
+    for a in p.python:
+        a.source = a.source.replace(old, new)
+
+
+def _settle_status(p: ToolPlan) -> None:
+    """*-with-todo only when a TODO (an open decision) remains; setup steps (env vars to set) do not count."""
+    if not p.todos:
+        if p.status == P.COMPONENT_TODO:
+            p.status = P.COMPONENT
+        elif p.status == P.PYTHON_TODO:
+            p.status = P.PYTHON
+    else:
+        if p.status == P.COMPONENT:
+            p.status = P.COMPONENT_TODO
+        elif p.status == P.PYTHON:
+            p.status = P.PYTHON_TODO
 
 
 def _finish_descriptions(p: ToolPlan) -> None:
@@ -389,9 +478,29 @@ def convert_paths(paths: list[Path], out_dir: Path, pkg: str = "alteryx_migrated
         if status:
             stubbed = any(p.status in (P.STUB, P.UNSUPPORTED) for r in results[-len(wfs):] for p in r.ctx.plans.values())
             status.advance(current=f.name, stubbed=1 if stubbed else 0)
+    _relink_yxdb(results)
     write_project(results, out_dir, pkg)
     cleanup(tmp)
     return results
+
+
+def _relink_yxdb(results: list[WorkflowResult]) -> None:
+    """A .yxdb that one workflow writes is written as Parquet; inputs of this run that read it read the Parquet."""
+    written = {PureWindowsPath(loc).name.lower() for r in results for loc in r.ctx.yxdb_outputs}
+    if not written:
+        return
+    for r in results:
+        for p in r.ctx.plans.values():
+            for d in p.docs:
+                if d.component == "DataframeFromYxdbComponent":
+                    fp = str(d.attributes.get("file_path", ""))
+                    if PureWindowsPath(fp.replace("/", "\\")).name.lower() in written:
+                        d.component = "FileIngestionComponent"
+                        d.attributes["file_path"] = re.sub(r"\.yxdb$", ".parquet", fp, flags=re.I)
+                        d.attributes["format"] = "parquet"
+                        d.attributes.pop("nrows", None)
+                        p.registry = ["file_ingestion" if x == "dataframe_from_yxdb" else x for x in p.registry]
+                        p.notes.append("reads the Parquet file another converted workflow writes in place of this .yxdb")
 
 
 def write_project(results: list[WorkflowResult], out_dir: Path, pkg: str) -> None:
@@ -429,6 +538,8 @@ def write_project(results: list[WorkflowResult], out_dir: Path, pkg: str) -> Non
             (d / "components" / "defs.yaml").write_text(render_yaml(docs, r), encoding="utf-8")
         if pys:
             (d / "python_assets.py").write_text(render_python(pys, r, pkg), encoding="utf-8")
+        for fname, src in r.ctx.extra_files.items():
+            (d / fname).write_text(src, encoding="utf-8")
     dep_list = ", ".join(f'"{x}"' for x in sorted(deps))
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\
         [project]

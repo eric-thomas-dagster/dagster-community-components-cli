@@ -177,7 +177,7 @@ def convert(ctx, tool: Tool, p) -> None:
         p.outputs["Output"] = name
         env = "ALTERYX_CONN_" + slug(conn or "indb", 30).upper()
         p.env.append(env)
-        p.todos.append(f"set {env} to a SQLAlchemy URL for the In-DB connection {conn!r} (credentials are not copied)")
+        p.setup.append(f"set {env} to a SQLAlchemy URL for the In-DB connection {conn!r} (credentials are not copied)")
         p.registry = ["dataframe_from_sql"]
         p.docs.append(YamlDoc("DataframeFromSqlComponent", {**_common(ctx, tool, name, p), "query": sql, "database_url_env_var": env}))
         p.status = P.COMPONENT_TODO

@@ -36,6 +36,22 @@ import pandas as pd
 _THIS = sys.modules[__name__]
 
 
+def app_value(name, default, env):
+    """An analytic-app / macro question's answer: the environment variable `env` when set, else the default saved with
+    the app. Numbers come back as numbers and True/False as booleans, like Alteryx's typed questions."""
+    import os
+    v = os.environ.get(env, default)
+    if v is None:
+        return None
+    t = str(v).strip()
+    if t.lower() in ("true", "false"):
+        return t.lower() == "true"
+    try:
+        return int(t) if re.fullmatch(r"[+-]?\d+", t) else float(t)
+    except ValueError:
+        return v
+
+
 class AlteryxCaveat(RuntimeError):
     """Raised by an asset whose Alteryx tool was not converted (MIGRATION.md says why)."""
 
@@ -161,6 +177,8 @@ def condition(df, fn):
 
 def engine_constant(name):
     key = "ALTERYX_ENGINE_" + re.sub(r"[^0-9A-Za-z]+", "_", name).upper()
+    if name.lower() == "iterationnumber":  # set by run_iterative_macro; 0 outside an iterative macro
+        return int(os.environ.get(key, "0"))
     if key in os.environ:
         return os.environ[key]
     if name.lower() == "workflowdirectory":
@@ -663,6 +681,61 @@ def chartochar(n):
 def md5_ascii(s):
     import hashlib
     return None if _null(s) else hashlib.md5(_s(s).encode("latin-1", "replace")).hexdigest()
+
+
+@_lift
+def escapexmlmetacharacters(s):
+    """EscapeXMLMetacharacters: & < > " ' become their XML entities (help.alteryx.com string functions)."""
+    if _null(s):
+        return None
+    return (_s(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&apos;"))
+
+
+@_lift
+def decomposeunicodeformatch(s):
+    """DecomposeUnicodeForMatch: accents removed, lower case, wide characters as their base form (NFKD)."""
+    import unicodedata
+    if _null(s):
+        return None
+    return "".join(ch for ch in unicodedata.normalize("NFKD", _s(s)) if not unicodedata.combining(ch)).lower()
+
+
+def _win_parts(s):
+    from pathlib import PureWindowsPath
+    return PureWindowsPath(_s(s))
+
+
+@_lift
+def filegetfilename(s):
+    """FileGetFileName: the file name without its extension."""
+    return None if _null(s) else _win_parts(s).stem
+
+
+@_lift
+def filegetext(s):
+    """FileGetExt: the extension, with its dot."""
+    return None if _null(s) else _win_parts(s).suffix
+
+
+@_lift
+def filegetdir(s):
+    """FileGetDir: the directory part, ending with a backslash."""
+    if _null(s):
+        return None
+    parent = str(_win_parts(s).parent)
+    return parent if parent.endswith("\\") else parent + "\\"
+
+
+@_lift
+def fileexists(s):
+    """FileExists: True when the file exists on the machine running the asset (relative paths: ALTERYX_DATA_DIR)."""
+    import os
+    if _null(s):
+        return False
+    path = _s(s).replace("\\", os.sep)
+    if not os.path.isabs(path):
+        path = os.path.join(os.environ.get("ALTERYX_DATA_DIR", "."), path)
+    return os.path.exists(path)
 
 
 # ====================================================================== math
@@ -1295,9 +1368,41 @@ def multi_row(df, field, fn, out_type=None, size=None, other_rows="0 or Empty", 
     return data
 
 
-def multi_field(df, fields, fn, copy_output=False, prefix="", suffix="", out_type=None, size=None):
-    """fn(df, rt, field) gives the new values of one field. With copy_output new columns prefix+field+suffix are added."""
+_FIELD_TYPE_GROUPS = {
+    "Text": {"String", "WString", "V_String", "V_WString"},
+    "Numeric": {"Byte", "Int16", "Int32", "Int64", "FixedDecimal", "Float", "Double"},
+    "Date": {"Date", "Time", "DateTime"}, "DateTime": {"Date", "Time", "DateTime"},
+}
+
+
+def unknown_fields(df, listed, field_type="All", types=None):
+    """Fields that are not in the tool's saved field list (the *Unknown row) and match the tool's field-type filter
+    (All / Text / Numeric / Date or one Alteryx type). Saved types are used when known, else the pandas dtype's family."""
+    types = types or {}
+    listed = set(listed)
+    out = []
+    for c in df.columns:
+        if c in listed:
+            continue
+        if field_type in (None, "", "All"):
+            out.append(c)
+            continue
+        saved = types.get(c, (None,))[0]
+        fam = {saved} if saved else _TYPE_FAMILY.get(_alteryx_type(df[c]), set())
+        group = _FIELD_TYPE_GROUPS.get(field_type, {field_type})
+        if fam & group:
+            out.append(c)
+    return out
+
+
+def multi_field(df, fields, fn, copy_output=False, prefix="", suffix="", out_type=None, size=None,
+                unknown_type=None, listed=None, types=None):
+    """fn(df, rt, field) gives the new values of one field. With copy_output new columns prefix+field+suffix are added.
+    unknown_type (the tool's field-type filter, set when the *Unknown row is selected) also processes fields that are
+    new upstream and match the filter, decided at run time like Alteryx."""
     data = df.copy()
+    if unknown_type is not None:
+        fields = list(fields) + unknown_fields(df, listed if listed is not None else fields, unknown_type, types)
     for f in fields:
         if f not in data.columns:
             raise FormulaError(f"Multi-Field Formula field {f!r} is not in the input")
@@ -1322,6 +1427,13 @@ def _concat(s, start="", sep=",", end=""):
 
 def _agg(s, action, opts):
     a = action.lower()
+    if a in ("spatialobjcombine", "spatialobjconvexhull", "spatialobjbbox", "spatialobjboundingrectangle"):
+        # Summarize's spatial actions over the group's objects (GeoJSON text; runtime_spatial). Combine is a union.
+        geoms = [g for g in (sp_geom(v) for v in s.tolist()) if g is not None]
+        if not geoms:
+            return None
+        u = _sp_need("shapely.ops").unary_union(geoms)
+        return sp_text(u.convex_hull if a == "spatialobjconvexhull" else u.envelope if a in ("spatialobjbbox", "spatialobjboundingrectangle") else u)
     if a == "sum":
         v = _as_num(s)
         return v.sum(min_count=1) if v.notna().any() else None  # UNCONFIRMED: Sum of only Nulls is Null
@@ -1471,7 +1583,7 @@ def remap_select(select, alias):
     out = []
     for f in select or []:
         f = dict(f)
-        if f["field"] != "*Unknown" and f.get("input"):
+        if f["field"] != "*Unknown" and (f.get("input") or f["field"] in alias):
             f["field"] = alias.get(f["field"], f["field"])
         out.append(f)
     return out
@@ -1480,7 +1592,8 @@ def remap_select(select, alias):
 def join(left, right, left_keys, right_keys, select=None, by_position=False):
     """Alteryx Join. Returns {'Join', 'Left', 'Right'}.
     * J has every left column, then every right column. A right column whose name a left column already uses is
-      renamed Right_<name>, keys included. Then the join's select grid applies.
+      renamed Right_<name>, keys included. Then the join's select grid applies; a Right_<name> whose left field the grid
+      dropped takes back its own name.
     * J is sorted by the join keys (original engine: sort-merge). Ties keep left order, then right order.
     * Null keys match each other (UNCONFIRMED; Community threads report it).
     * Keys compare case-sensitively (UNCONFIRMED).
@@ -1514,36 +1627,48 @@ def join(left, right, left_keys, right_keys, select=None, by_position=False):
         ro = right.iloc[[i for i in range(len(right)) if i not in rmatched]].reset_index(drop=True)
     if select is not None:
         j = apply_select(j, remap_select(select, alias))
+        # a clashing right field keeps the Right_ prefix only while its name still clashes: with the left field
+        # deselected it comes out under its own name (saved MetaInfo of public workflows shows this)
+        renamed_by_user = {f.get("rename") for f in select or [] if f.get("rename")}
+        back = {f"Right_{c}": c for c in right.columns if c in lcols and f"Right_{c}" in j.columns
+                and f"Right_{c}" not in renamed_by_user and c not in j.columns}
+        if back:
+            j = j.rename(columns=back)
     return {"Join": j, "Left": lo, "Right": ro}
 
 
-def join_multiple_by_position(frames, inner_only=False, select=None):
+def join_multiple_by_position(frames, inner_only=False, select=None, numbers=None):
     """Join Multiple by record position: row n of every input side by side. Shorter inputs are padded with Null rows
     unless 'only output records that join from all inputs' is set (then the shortest input decides). Clashing names of
-    input n>1 are prefixed Input_#n_ (UNCONFIRMED naming)."""
+    input n>1 are prefixed Input_#n_. The select grid names every field Input_#n_<field>; it is mapped onto these names."""
     n = min(len(f) for f in frames) if inner_only else max(len(f) for f in frames)
-    out = None
-    for i, df in enumerate(frames, start=1):
+    out, alias = None, {}
+    for j0, df in enumerate(frames):
+        i = numbers[j0] if numbers else j0 + 1  # the input's connection number (#n), kept when an input sends no records
         d = df.reset_index(drop=True).reindex(range(n))
         if out is not None:
             d = d.rename(columns={c: f"Input_#{i}_{c}" for c in d.columns if c in out.columns})
+        alias.update({f"Input_#{i}_{c}": d.columns[j] for j, c in enumerate(df.columns)})
         out = d if out is None else pd.concat([out, d], axis=1)
-    return apply_select(out, select) if select is not None else out
+    return apply_select(out, remap_select(select, alias)) if select is not None else out
 
 
-def join_multiple(frames, keys, inner_only=False, select=None):
+def join_multiple(frames, keys, inner_only=False, select=None, numbers=None):
     """Join Multiple by key fields: a full outer join by default (inner when 'only output records that join from all
-    inputs'). Columns of input n>1 that clash are prefixed Input_#n_ (UNCONFIRMED naming)."""
-    out = None
-    for n, (df, k) in enumerate(zip(frames, keys), start=1):
+    inputs'). Columns of input n>1 that clash are prefixed Input_#n_ (Designer saves that name as the default rename of a
+    clashing field); the select grid's Input_#n_<field> names are mapped onto the output's names."""
+    out, alias = None, {}
+    for j0, (df, k) in enumerate(zip(frames, keys)):
+        n = numbers[j0] if numbers else j0 + 1  # the input's connection number (#n)
         d = df.copy()
-        if n > 1:
+        if j0 > 0:
             d = d.rename(columns={c: (f"Input_#{n}_{c}" if out is not None and c in out.columns else c) for c in d.columns})
             k = [(f"Input_#{n}_{c}" if c in df.columns and out is not None and c in out.columns else c) for c in k]
+        alias.update({f"Input_#{n}_{c}": d.columns[j] for j, c in enumerate(df.columns)})
         d["__k"] = [_key_tuple(t) for t in zip(*[d[c].tolist() for c in k])]
         out = d if out is None else out.merge(d, on="__k", how="inner" if inner_only else "outer", sort=True)
     out = out.drop(columns="__k").reset_index(drop=True)
-    return apply_select(out, select) if select is not None else out
+    return apply_select(out, remap_select(select, alias)) if select is not None else out
 
 
 def append_fields(target, source, select=None):
@@ -1637,6 +1762,30 @@ def dynamic_select_formula(df, fn, types=None):
     meta = field_meta(df, types)
     keep = condition(meta, fn) if len(meta) else pd.Series([], dtype=bool)
     return df[[c for c, k in zip(df.columns, keep.tolist()) if k]]
+
+
+_TYPE_FAMILY = {
+    "Int64": {"Byte", "Int16", "Int32", "Int64"}, "Double": {"FixedDecimal", "Float", "Double"},
+    "V_WString": {"String", "WString", "V_String", "V_WString"}, "DateTime": {"Date", "Time", "DateTime"}, "Bool": {"Bool"},
+}
+
+
+def dynamic_select_types(df, wanted, types=None):
+    """Dynamic Select by field type, decided at run time: a field is kept when its Alteryx type is one of `wanted`. The
+    type is the one saved in the workflow when known; a field without a saved type has its type inferred from the pandas
+    dtype and matches any type of the same family (an inferred integer matches Int32 as well as Int64)."""
+    types = types or {}
+    wanted = set(wanted)
+    keep = []
+    for c in df.columns:
+        saved = types.get(c, (None,))[0]
+        if saved:
+            ok = saved in wanted
+        else:
+            ok = bool(_TYPE_FAMILY.get(_alteryx_type(df[c]), set()) & wanted)
+        if ok:
+            keep.append(c)
+    return df[keep]
 
 
 def dynamic_rename_formula(df, fn, fields=None, types=None):
@@ -2154,3 +2303,296 @@ def dynamic_input_list(paths, delimiter=",", header=True):
     """Dynamic Input 'read a list of data sources' with a CSV template: each path read as text, then unioned by name."""
     frames = [read_csv_text(p, delimiter, header) for p in paths if not _null(p)]
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
+# ====================================================================== Download
+
+def download(df, url_field, method="GET", headers=None, header_fields=(), header_env=None, body_mode="Compose",
+             body_fields=(), body_static=None, body_field=None, output_mode="String", file_field=None, encode_urls=True,
+             timeout=600, auth_env=None, keep_headers=True):
+    """The Download tool: one HTTP request per record, in order.
+
+    Output fields as Alteryx names them: DownloadData (String) / DownloadData as bytes (Blob) / DownloadTempFile (TempFile:
+    the path of a temporary file holding the body) / the file named by file_field (File); plus DownloadHeaders, the
+    status line and response headers as text. Header values come from static name/values, from the record's fields
+    (header_fields: the field name is the header name) and from environment variables (header_env: header -> env var,
+    for credentials, which are never copied). The body is composed from fields and static values as a form (Compose),
+    or taken from one field (Field). auth_env = (user env var, password env var) for basic authentication. A failed
+    request (no response) leaves DownloadData empty and puts the error text in DownloadHeaders."""
+    import tempfile
+    import urllib.parse
+    import requests
+    out = df.copy()
+    datas, hdrs, temps = [], [], []
+    auth = None
+    if auth_env:
+        auth = (os.environ.get(auth_env[0], ""), os.environ.get(auth_env[1], ""))
+    for _, row in df.iterrows():
+        url = _s(row[url_field])
+        if encode_urls:
+            url = urllib.parse.quote(url, safe=":/?#[]@!$&'()*+,;=%~")
+        h = dict(headers or {})
+        for f in header_fields:
+            if not _null(row[f]):
+                h[f] = _s(row[f])
+        for name, env in (header_env or {}).items():
+            if env in os.environ:
+                h[name] = os.environ[env]
+        data = None
+        if body_mode == "Field" and body_field:
+            v = row[body_field]
+            data = None if _null(v) else (v if isinstance(v, (bytes, bytearray)) else _s(v).encode("utf-8"))
+        elif body_fields or body_static:
+            form = dict(body_static or {})
+            for f in body_fields:
+                form[f] = "" if _null(row[f]) else _s(row[f])
+            if method.upper() == "GET":
+                url += ("&" if "?" in url else "?") + urllib.parse.urlencode(form)
+            else:
+                data = form
+        try:
+            r = requests.request(method.upper(), url, headers=h, data=data, timeout=timeout, auth=auth)
+            body = r.content
+            head = f"HTTP/1.1 {r.status_code} {r.reason}\r\n" + "".join(f"{k}: {v}\r\n" for k, v in r.headers.items())
+        except requests.RequestException as e:
+            body, head = b"", f"Error: {e}"
+        hdrs.append(head)
+        if output_mode == "Blob":
+            datas.append(body)
+        elif output_mode == "TempFile":
+            fd, path = tempfile.mkstemp(prefix="alteryx_download_")
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(body)
+            temps.append(path)
+        elif output_mode == "File" and file_field:
+            path = _s(row[file_field])
+            os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(body)
+            datas.append(path)
+        else:
+            datas.append(body.decode("utf-8", "replace"))
+    if output_mode == "TempFile":
+        out["DownloadTempFile"] = temps
+    else:
+        out["DownloadData"] = datas
+    if keep_headers:
+        out["DownloadHeaders"] = hdrs
+    return out
+
+
+# ====================================================================== MongoDB Input
+
+def _flatten_doc(v, prefix, out, depth, level):
+    if isinstance(v, dict) and (depth is None or level < depth):
+        for k, x in v.items():
+            _flatten_doc(x, f"{prefix}.{k}" if prefix else str(k), out, depth, level + 1)
+    elif isinstance(v, (list, tuple)) and (depth is None or level < depth):
+        for i, x in enumerate(v):
+            _flatten_doc(x, f"{prefix}.{i}" if prefix else str(i), out, depth, level + 1)
+    else:
+        if isinstance(v, (dict, list, tuple)):
+            import json
+            v = json.dumps(v, default=str)
+        out[prefix] = v
+
+
+def mongo_shape(df, depth=None, fields=None, types=None, keep_new=True):
+    """Shape documents as Alteryx's MongoDB Input does: nested documents and arrays become dotted field names with
+    0-based array positions (Revisions.0.Applications.0.FileName), down to `depth` levels (None: all). `fields` (the
+    output fields Alteryx saved) fixes the order and fills absent fields with Null; with keep_new, fields Alteryx did not
+    save (new documents' keys) follow them. `types` (field -> (type, size)) converts values to the saved Alteryx types."""
+    rows = []
+    for rec in df.to_dict("records"):
+        out = {}
+        for k, v in rec.items():
+            _flatten_doc(v, str(k), out, depth, 1)
+        rows.append(out)
+    flat = pd.DataFrame(rows)
+    if fields:
+        cols = list(fields) + ([c for c in flat.columns if c not in set(fields)] if keep_new else [])
+        flat = flat.reindex(columns=cols)
+    for c, (t, size) in (types or {}).items():
+        if c in flat.columns and t and t not in ("Blob", "SpatialObj"):
+            flat[c] = [convert_value(v, t, size) for v in flat[c].tolist()]
+    return flat
+
+
+# ====================================================================== Output Data: one file per value
+
+def local_path(raw):
+    """A path saved in a workflow, on this machine: an absolute Windows path becomes ALTERYX_DATA_DIR/<file name>, a
+    relative one is relative to ALTERYX_DATA_DIR (as the converter does for the paths it sees at conversion)."""
+    p = _s(raw).replace("\\", "/")
+    base = os.environ.get("ALTERYX_DATA_DIR", ".")
+    if re.match(r"^[A-Za-z]:/", p) or p.startswith("//"):
+        return os.path.join(base, p.split("/")[-1])
+    return os.path.join(base, p.lstrip("./"))
+
+
+def _write_frame(df, path, fmt, sheet=None, delimiter=","):
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    if fmt in ("csv", "txt"):
+        df.to_csv(path, index=False, sep=delimiter)
+    elif fmt in ("xlsx", "xls", "xlsm"):
+        df.to_excel(re.sub(r"\.xls$", ".xlsx", path), index=False, sheet_name=sheet or "Sheet1")
+    elif fmt in ("parquet", "yxdb"):
+        df.to_parquet(re.sub(r"\.yxdb$", ".parquet", path, flags=re.I), index=False)
+    elif fmt == "json":
+        df.to_json(path, orient="records")
+    else:
+        raise AlteryxCaveat(f"ALTERYX-CAVEAT: writing format {fmt!r} is not converted")
+
+
+def write_multifile(df, base_path, field, mode="Path", keep_field=False, fmt="csv", sheet=None, delimiter=","):
+    """Output Data with 'Take File/Table Name From Field': one file per value of `field`.
+    mode Path: the value is the whole path; ChangeFileName: the value replaces the file name (folder kept, the
+    original extension unless the value has one); AppendSuffix / PrependPrefix: the value is added to the saved file
+    name. The field itself is written only with keep_field. Returns one row per file written (path, record count)."""
+    rows = []
+    for value, part in df.groupby(field, sort=False, dropna=False):
+        v = "" if _null(value) else _s(value)
+        folder, name = os.path.split(base_path)
+        stem, ext = os.path.splitext(name)
+        if mode == "Path":
+            path = local_path(v)
+        elif mode == "ChangeFileName":
+            path = os.path.join(folder, v if os.path.splitext(v)[1] else v + ext)
+        elif mode == "AppendSuffix":
+            path = os.path.join(folder, stem + v + ext)
+        elif mode == "PrependPrefix":
+            path = os.path.join(folder, v + stem + ext)
+        else:
+            raise AlteryxCaveat(f"ALTERYX-CAVEAT: Output Data file name mode {mode!r} is not converted")
+        out = part if keep_field else part.drop(columns=[field])
+        _write_frame(out.reset_index(drop=True), path, fmt, sheet, delimiter)
+        rows.append({"path": path, "records": len(out)})
+    return pd.DataFrame(rows, columns=["path", "records"])
+
+
+def read_delimited(path, delimiter=",", header=True, nrows=None, fields=None):
+    """Input Data for a delimited text file, every field as text like Alteryx. Without a header row Alteryx names the
+    fields Field_1..Field_n (or the saved field names when the workflow kept them). An empty cell stays an empty string."""
+    p = path.replace("${ALTERYX_DATA_DIR}", os.environ.get("ALTERYX_DATA_DIR", "."))
+    df = pd.read_csv(p, sep=delimiter, header=0 if header else None, dtype=str, keep_default_na=False, nrows=nrows)
+    if not header:
+        names = list(fields) if fields and len(fields) == len(df.columns) else [f"Field_{i + 1}" for i in range(len(df.columns))]
+        df.columns = names
+    return df
+
+
+# ====================================================================== batch and iterative macros
+
+def expand_path(p):
+    return _s(p).replace("${ALTERYX_DATA_DIR}", os.environ.get("ALTERYX_DATA_DIR", "."))
+
+
+def read_yxdb(path, nrows=None):
+    """A .yxdb file (Alteryx's own format) through the import-yxdb reader."""
+    from yxdb.yxdb_reader import YxdbReader
+    r = YxdbReader(path=path)
+    names = [f.name for f in r.list_fields()]
+    rows = []
+    while r.next() and (nrows is None or len(rows) < nrows):
+        rows.append([r.read_index(i) for i in range(len(names))])
+    r.close()
+    return pd.DataFrame(rows, columns=names)
+
+
+def cp_number(v):
+    """A control parameter value in a numeric slot of a macro tool (Alteryx passes the value as text)."""
+    try:
+        f = float(_s(v))
+    except ValueError:
+        raise AlteryxCaveat(f"ALTERYX-CAVEAT: control parameter value {v!r} is not a number")
+    return int(f) if f.is_integer() else f
+
+
+def _union_outputs(frames, mode):
+    frames = [f for f in frames if f is not None]
+    if not frames:
+        return pd.DataFrame()
+    if mode in ("ByPos", "Position"):
+        return union(frames, by_position=True)
+    return pd.concat(frames, ignore_index=True, sort=False)
+
+
+def run_batch_macro(build, inputs, control, fields, group_by=(), output_mode="AllSame", outputs=("Output",), context=None):
+    """A batch macro: the macro runs once per control record, in order (a repeated record runs again); the record's
+    control fields, as text (Null as an empty string), fill the control parameters; each run reads every input record.
+    The outputs of all runs are unioned (by name; output_mode ByPos: by position). No control records: empty outputs."""
+    if group_by:
+        raise AlteryxCaveat("ALTERYX-CAVEAT: batch macro group-by is not converted")
+    built = {}
+    acc = {o: [] for o in outputs}
+    for rec in control[list(fields)].itertuples(index=False, name=None):
+        cp = tuple("" if _null(v) else _s(v) for v in rec)
+        if cp not in built:
+            built[cp] = build(cp)
+        res = built[cp](dict(inputs), context)
+        for o in outputs:
+            acc[o].append(res.get(o))
+    return {o: _union_outputs(fs, output_mode) for o, fs in acc.items()}
+
+
+def run_iterative_macro(build, inputs, iter_input, iter_output, limit=100, limit_behavior="Warn", output_mode="AutoByName",
+                        outputs=("Output",), context=None):
+    """An iterative macro: run the macro; what reaches its iteration output becomes the iteration input of the next
+    run, until no record does. Every other output collects the records of every run (unioned by name). At the
+    iteration limit with records left: Error raises; otherwise the records left come out of the iteration output (with a
+    warning for Warn). [Engine.IterationNumber] reads 0, 1, ... while it runs."""
+    run = build(())
+    acc = {o: [] for o in outputs}
+    cur = dict(inputs)
+    key = "ALTERYX_ENGINE_ITERATIONNUMBER"
+    saved = os.environ.get(key)
+    left = None
+    try:
+        for i in range(int(limit)):
+            os.environ[key] = str(i)
+            res = run(cur, context)
+            for o in outputs:
+                if o != iter_output:
+                    acc[o].append(res.get(o))
+            nxt = res.get(iter_output)
+            if nxt is None or len(nxt) == 0:
+                left = None
+                break
+            cur = {**cur, iter_input: nxt.reset_index(drop=True)}
+            left = nxt
+    finally:
+        if saved is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = saved
+    if left is not None and len(left):
+        if limit_behavior == "Error":
+            raise AlteryxCaveat(f"ALTERYX-CAVEAT: iterative macro reached its iteration limit ({limit}) with {len(left)} records left")
+        if limit_behavior == "Warn" and context is not None:
+            context.log.warning(f"iterative macro reached its iteration limit ({limit}); {len(left)} records left")
+        if iter_output in acc:
+            acc[iter_output].append(left)
+    return {o: _union_outputs(fs, output_mode) for o, fs in acc.items()}
+
+
+def ensure_fields(df, fields, field_type=None, size=None):
+    """CReW Ensure Fields macro: every listed field that the data lacks is added, Null, at the end (typed as
+    field_type); fields already present are left as they are."""
+    out = df.copy()
+    for f in fields:
+        if f not in out.columns:
+            dt = pandas_dtype(field_type or "")
+            out[f] = pd.Series([None] * len(out), index=out.index, dtype=dt or "object")
+    return out
+
+
+def add_file_name(df, path, mode="Path"):
+    """Input Data 'Output File Name as Field': a FileName field holding the file's full path (Path), its name with the
+    extension (FileName / Name) or without it (NameOnly / FileNameOnly). The field is added last."""
+    full = os.path.abspath(expand_path(path))
+    base = os.path.basename(full)
+    val = {"path": full, "fullpath": full, "filename": base, "name": base,
+           "nameonly": os.path.splitext(base)[0], "filenameonly": os.path.splitext(base)[0]}.get(_s(mode).lower(), full)
+    out = df.copy()
+    out["FileName"] = val
+    return out

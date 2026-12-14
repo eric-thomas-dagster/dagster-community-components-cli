@@ -1,0 +1,110 @@
+"""Runtime and converter behaviour added to close TODOs and stubs: app questions, Join naming, Mongo flattening, file
+options, batch and iterative macros."""
+import os
+
+import pandas as pd
+import pytest
+
+from alteryx_to_dagster import macros as M
+from alteryx_to_dagster import runtime as rt
+
+
+def test_app_value_env_then_default(monkeypatch):
+    monkeypatch.delenv("ALTERYX_APP_X", raising=False)
+    assert rt.app_value("X", "5", "ALTERYX_APP_X") == 5
+    monkeypatch.setenv("ALTERYX_APP_X", "abc")
+    assert rt.app_value("X", "5", "ALTERYX_APP_X") == "abc"
+
+
+def test_join_right_prefix_dropped_when_left_field_deselected():
+    left = pd.DataFrame({"id": [1, 2], "a": ["x", "y"]})
+    right = pd.DataFrame({"id": [1, 2], "b": [10, 20]})
+    sel = [{"field": "Left_id", "selected": False, "input": "Left_"}, {"field": "Left_a", "selected": True, "input": "Left_"},
+           {"field": "Right_id", "selected": True, "input": "Right_"}, {"field": "Right_b", "selected": True, "input": "Right_"},
+           {"field": "*Unknown", "selected": False}]
+    j = rt.join(left, right, ["id"], ["id"], select=sel)["Join"]
+    assert list(j.columns) == ["a", "id", "b"]
+    kept = rt.join(left, right, ["id"], ["id"])["Join"]
+    assert "Right_id" in kept.columns
+
+
+def test_join_multiple_grid_names_map_onto_output():
+    a = pd.DataFrame({"k": [1], "Text": ["one"]})
+    b = pd.DataFrame({"k": [1], "Text": ["two"]})
+    sel = [{"field": "Input_#1_Text", "selected": True, "rename": "First"}, {"field": "Input_#2_Text", "selected": True, "rename": "Second"},
+           {"field": "*Unknown", "selected": False}]
+    out = rt.join_multiple_by_position([a[["Text"]], b[["Text"]]], select=sel)
+    assert list(out.columns) == ["First", "Second"] and out.iloc[0].tolist() == ["one", "two"]
+
+
+def test_mongo_shape_flattens_with_positions_and_saved_order():
+    df = pd.DataFrame([{"_id": "1", "R": [{"F": "a.txt"}, {"F": "b.txt"}], "n": {"x": "3"}}])
+    out = rt.mongo_shape(df, fields=["n.x", "R.0.F", "Missing"], types={"n.x": ("Int32", None)})
+    assert list(out.columns)[:3] == ["n.x", "R.0.F", "Missing"]
+    assert out.loc[0, "n.x"] == 3 and out.loc[0, "R.0.F"] == "a.txt" and pd.isna(out.loc[0, "Missing"])
+    assert "R.1.F" in out.columns and "_id" in out.columns
+
+
+def test_ensure_fields_adds_missing_only():
+    out = rt.ensure_fields(pd.DataFrame({"a": [1]}), ["a", "Processed?"], "Bool")
+    assert list(out.columns) == ["a", "Processed?"] and out["a"].tolist() == [1] and out["Processed?"].isna().all()
+
+
+def test_add_file_name_modes(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALTERYX_DATA_DIR", str(tmp_path))
+    df = pd.DataFrame({"a": [1]})
+    assert rt.add_file_name(df, "${ALTERYX_DATA_DIR}/x.xlsx", "Path")["FileName"][0] == os.path.abspath(str(tmp_path / "x.xlsx"))
+    assert rt.add_file_name(df, "${ALTERYX_DATA_DIR}/x.xlsx", "NameOnly")["FileName"][0] == "x"
+
+
+def test_write_multifile_one_file_per_value(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALTERYX_DATA_DIR", str(tmp_path))  # a saved Windows path lands in the data directory
+    df = pd.DataFrame({"out": [r"C:\\old\\a.csv", r"C:\\old\\b.csv", r"C:\\old\\a.csv"], "v": [1, 2, 3]})
+    res = rt.write_multifile(df, str(tmp_path / "base.csv"), "out", mode="Path", fmt="csv")
+    assert res["records"].tolist() == [2, 1]
+    assert pd.read_csv(tmp_path / "a.csv").columns.tolist() == ["v"]
+    rt.write_multifile(df.assign(out=["x", "y", "x"]), str(tmp_path / "base.csv"), "out", mode="AppendSuffix", keep_field=True)
+    assert (tmp_path / "basex.csv").exists() and "out" in pd.read_csv(tmp_path / "basey.csv").columns
+
+
+def test_read_delimited_without_header(tmp_path):
+    (tmp_path / "f.csv").write_text("1,a\n2,b\n", encoding="utf-8")
+    out = rt.read_delimited(str(tmp_path / "f.csv"), ",", header=False)
+    assert list(out.columns) == ["Field_1", "Field_2"] and out["Field_1"].tolist() == ["1", "2"]
+
+
+def test_run_batch_macro_once_per_control_record():
+    def build(cp):
+        def run(inputs, context=None):
+            d = inputs["Input"]
+            return {"Output": d[d["k"] == cp[0]].assign(batch=cp[0])}
+        return run
+    data = pd.DataFrame({"k": ["a", "b", "a"], "v": [1, 2, 3]})
+    control = pd.DataFrame({"key": ["a", "b", "a"]})
+    out = rt.run_batch_macro(build, {"Input": data}, control, ["key"])["Output"]
+    assert out["v"].tolist() == [1, 3, 2, 1, 3]  # a repeated control record runs again
+    assert rt.run_batch_macro(build, {"Input": data}, control.iloc[0:0], ["key"])["Output"].empty
+
+
+def test_run_iterative_macro_until_empty_and_limit(monkeypatch):
+    def build(cp):
+        def run(inputs, context=None):
+            d = inputs["Input"]
+            i = rt.engine_constant("IterationNumber")
+            return {"Output": d[d["n"] <= 1].assign(it=i), "Iteration": d[d["n"] > 1].assign(n=lambda x: x["n"] - 1)}
+        return run
+    data = pd.DataFrame({"n": [1, 3]})
+    out = rt.run_iterative_macro(build, {"Input": data}, "Input", "Iteration", outputs=["Output", "Iteration"])
+    assert out["Output"]["it"].tolist() == [0, 2] and out["Iteration"].empty
+    capped = rt.run_iterative_macro(build, {"Input": data}, "Input", "Iteration", limit=1, limit_behavior="Output", outputs=["Output", "Iteration"])
+    assert capped["Iteration"]["n"].tolist() == [2]
+    with pytest.raises(rt.AlteryxCaveat):
+        rt.run_iterative_macro(build, {"Input": data}, "Input", "Iteration", limit=1, limit_behavior="Error")
+    assert "ALTERYX_ENGINE_ITERATIONNUMBER" not in os.environ
+
+
+def test_control_parameter_markers_become_code():
+    src = "x = 'ZZCP0ZZ'\ny = 'pre ZZCP1ZZ post'\nz = ZZCP0ZZ + 1  # ZZCP9ZZ in a comment\n"
+    out = M.substitute_marks(src)
+    assert "x = cp[0]" in out and "('pre ' + cp[1] + ' post')" in out and "rt.cp_number(cp[0]) + 1" in out
+    assert rt.cp_number("2") == 2 and rt.cp_number("2.5") == 2.5
