@@ -136,7 +136,7 @@ The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-op
 | 8 | **Adopted** | `System_Sleep` with a literal `Milliseconds` is `wait_until_asset` (`condition: delay`, `dry_run`, `pool`) in components output; gate 4 accepts it and a dry run returns at once. A windowed sleep, a sleep inside a task chain and python output keep the shell form |
 | 9 | **Partly adopted** | The fake XBP system now knows `BAPI_XBP_JOB_COPY` and a test runs `copy_job` (copy, then start of the copy). The converter maps no copy built-in: no export sample shows its name or parameters |
 | 10 | **Adopted** | `dbt_cloud_trigger_job` gets `description`, `asset_tags` and the run-window fields directly (no `post_processing`; a dbt step's window is enforced). No owner is known from an export, so `owners` is not written |
-| 11 | **Left** | Blocked by the open risk below (the bridge's submit endpoint is unconfirmed) |
+| 11 | **Adopted, opt-in** (0.10.232) | `convert --bridge` writes one `runmyjobs_integration` document (`api_style: inbound_rest`, `api_key_env`, `verify_ssl: true`, `partition_type: null`, `dry_run` from RMJ_DRY_RUN) whose `jobs:` are the RedwoodScript definitions (not the ones that administer RunMyJobs) and unmapped types; literal parameters are sent, expression parameters left to RunMyJobs' defaults. Each bridged unit stays "needs review". `tests/test_bridge.py` runs a bridged asset over real HTTP against a local server answering like the Inbound REST extension (submit path, X-API-KEY, `params` body, status poll). Default output is unchanged. The status path is still unconfirmed against a tenant (open risk below) |
 
 | # | Construct | Field / component | PR | Workaround to remove | Test to add |
 |---|---|---|---|---|---|
@@ -150,7 +150,7 @@ The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-op
 | 8 | System_Sleep / mid-chain waits | `wait_until_asset` `dry_run`, `pool` | #142 | The shell `sleep` form, which was kept because gate 4 refuses components without `dry_run` | Gate 4 accepts the asset; a dry run returns at once |
 | 9 | SAP copy-job built-ins | `sap_job_trigger_asset` `copy_job` + `copy_target_job_name` | #142 | The stub | The fake XBP system records `BAPI_XBP_JOB_COPY`, then the start of the copy |
 | 10 | dbt Cloud step metadata | `dbt_cloud_trigger_job` `description`, `owners`, `asset_tags` | #142 | `post_processing` for description and tags (the run window is in #149: `run_window`, `run_window_only_on`, holidays) | The loaded asset spec carries the description, owners and tags |
-| 11 | Bridge for RedwoodScript and unmapped connector types | `runmyjobs_integration` `jobs:` per-job `parameters`, `deps`, `timeout_seconds`; `partition_type` (null = unpartitioned), `pool`, `dry_run`, `verify_ssl` | #142 | The stubs, which would become bridges | **Blocked by the open risk below.** Dry run only: the submit payload carries the parameters |
+| 11 | Bridge for RedwoodScript and unmapped connector types | `runmyjobs_integration` `jobs:` per-job `parameters`, `deps`, `timeout_seconds`; `partition_type` (null = unpartitioned), `pool`, `dry_run`, `verify_ssl` | #142 | The stubs, which would become bridges | **Adopted, opt-in, on 0.10.232** (`convert --bridge`, `api_style: inbound_rest`); see the status row above. Real HTTP to a local stand-in server, not a tenant |
 
 ### Asks found on 0.10.227, released in 0.10.230 and adopted (2026-12-13)
 
@@ -183,6 +183,9 @@ Details, converter changes and tests to add: `migrating-runmyjobs-to-dagster/ref
 - **Submit frames** (`cron.py`): last or first business day becomes `cron_schedule` `calendar_condition: last_business_day_of_month` / `first_business_day_of_month` (or the run_window vocabulary) plus `holidays` / `holiday_calendar`. With holidays, widen the candidate cron to `26-31` (last) or `1-5` (first), since the true business day can move further from the month boundary. Without holidays, `28-31`, `26-31` and `1-3` stay as today.
 - **Other rules now available** for frames and windows: `mon`..`sun` in either list, and `day_of_month:N` (`-1`..`-31` counted from the month end, for example `day_of_month:-2` is 2026-02-27). Use them instead of the custom schedule function the rewrite examples use for "last day of month" (`purge_month_end`).
 
-### Open risk: the RunMyJobs bridge submit endpoint is unconfirmed
+### Open risk: the RunMyJobs bridge status path is unconfirmed
+
+Update 2026-12-14 (0.10.232, templates #215): `api_style: inbound_rest` submits with Redwood's documented `POST <base>/rest/v1/Job/<JobDefinition>/submit` and an X-API-KEY header, so the converter now routes stubs through the bridge, but only with `convert --bridge`. The status path (`GET /rest/v1/Job/{id}`) is the component's reading of the extension, not confirmed against a tenant; the MIGRATION.md item says so and names `status_path` as the override. Nothing has been run against a real RunMyJobs. The text below is the earlier state.
+
 
 `runmyjobs_integration` submits with `POST {endpoint}/scheduler/api/submitjob` and polls `GET {endpoint}/scheduler/api/processes/{id}`. These paths were only tested against a mock. Redwood's published Inbound REST Extension docs show a different shape: `POST <base>/rest/v1/Job/<JobDefinition>/submit`. The component's README says so too. Until a real RunMyJobs tenant confirms the submit and status paths (or the component gets a configurable path), do not route stubs through the bridge (row 11). If it is used at all, mark every bridged unit "needs review" and name the endpoint risk in the caveat.
