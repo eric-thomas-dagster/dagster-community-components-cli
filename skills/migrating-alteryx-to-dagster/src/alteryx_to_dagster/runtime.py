@@ -1071,16 +1071,28 @@ def datetimeformat(dt, fmt, lang=None):
 
 @_lift
 def datetimeparse(s, fmt, lang=None):
-    """Python strptime with Alteryx's '/'=='-' and whitespace rules. Differences: %Y needs four digits here, %y two,
-    and month abbreviations must be exact. A mismatch gives Null (Alteryx also warns)."""
+    """Python strptime with Alteryx's '/'=='-' and whitespace rules. %Y and %y both read 4 or 2 digits, as Alteryx's
+    docs give it; 2 digits fall in the current year -66 .. +33. Month abbreviations must be exact. A mismatch gives
+    Null (Alteryx also warns)."""
     if _null(s):
         return None
     f = _translate_fmt(_s(fmt), True)
     txt = re.sub(r"\s+", " ", _s(s).strip()).replace("/", "-")
     f = re.sub(r"\s+", " ", f).replace("/", "-")
-    try:
-        d = _dt.datetime.strptime(txt, f)
-    except ValueError:
+    d = None
+    tries = [(f, False)]
+    if "%y" in f or "%Y" in f:
+        tries = [(f.replace("%y", "%Y"), False), (f.replace("%Y", "%y"), True)]
+    for ff, two in tries:
+        try:
+            d = _dt.datetime.strptime(txt, ff)
+        except ValueError:
+            continue
+        if two:
+            base = _dt.date.today().year - 66
+            d = d.replace(year=base + ((d.year % 100 - base) % 100))
+        break
+    if d is None:
         return None
     has_time = any(c in f for c in ("%H", "%I", "%M", "%S"))
     return _fmt_dt(d, not has_time)
@@ -2484,7 +2496,29 @@ def read_delimited(path, delimiter=",", header=True, nrows=None, fields=None):
 # ====================================================================== batch and iterative macros
 
 def expand_path(p):
-    return _s(p).replace("${ALTERYX_DATA_DIR}", os.environ.get("ALTERYX_DATA_DIR", "."))
+    """${ALTERYX_DATA_DIR} expanded. A path built at run time (a control parameter, a Directory FullPath) can be
+    absolute after the data-dir prefix: the absolute path is used when it exists on this machine, else the file
+    name under ALTERYX_DATA_DIR. An Excel sheet spec ('|||Sheet1$') is kept."""
+    base = os.environ.get("ALTERYX_DATA_DIR", ".")
+    s = _s(p).replace("${ALTERYX_DATA_DIR}", base)
+    path, sep, spec = s.partition("|||")
+    if path.startswith(base):
+        rest = path[len(base):].lstrip("/\\")
+        if re.match(r"^[A-Za-z]:[/\\]", rest) or rest.startswith(("\\\\", "//")) or rest.startswith("/"):
+            path = rest if os.path.exists(rest) else os.path.join(base, rest.replace("\\", "/").split("/")[-1])
+    return path + sep + spec
+
+
+def read_excel_path(path, sheet=0, nrows=None):
+    """Excel read with Alteryx's path spec: 'file.xlsx|||Sheet1$' (or `Sheet1$`) names the sheet,
+    'file.xlsx|||<List of Sheet Names>' returns one 'Sheet Names' row per sheet, as Alteryx does."""
+    full, _, spec = expand_path(path).partition("|||")
+    spec = spec.strip().strip("`")
+    if spec.lower() == "<list of sheet names>":
+        return pd.DataFrame({"Sheet Names": pd.ExcelFile(full).sheet_names}, dtype=object)
+    if spec:
+        sheet = spec[:-1] if spec.endswith("$") else spec
+    return pd.read_excel(full, sheet_name=sheet, nrows=nrows)
 
 
 def read_yxdb(path, nrows=None):
@@ -2508,16 +2542,17 @@ def cp_number(v):
     return int(f) if f.is_integer() else f
 
 
-def _union_outputs(frames, mode):
+def _union_outputs(frames, mode, fields=None):
     frames = [f for f in frames if f is not None]
-    if not frames:
-        return pd.DataFrame()
+    if not frames:  # no run: no records, but the field names Alteryx saved for the output
+        return pd.DataFrame({f: pd.Series(dtype=object) for f in (fields or [])})
     if mode in ("ByPos", "Position"):
         return union(frames, by_position=True)
     return pd.concat(frames, ignore_index=True, sort=False)
 
 
-def run_batch_macro(build, inputs, control, fields, group_by=(), output_mode="AllSame", outputs=("Output",), context=None):
+def run_batch_macro(build, inputs, control, fields, group_by=(), output_mode="AllSame", outputs=("Output",), context=None,
+                    saved_fields=None):
     """A batch macro: the macro runs once per control record, in order (a repeated record runs again); the record's
     control fields, as text (Null as an empty string), fill the control parameters; each run reads every input record.
     The outputs of all runs are unioned (by name; output_mode ByPos: by position). No control records: empty outputs."""
@@ -2532,11 +2567,11 @@ def run_batch_macro(build, inputs, control, fields, group_by=(), output_mode="Al
         res = built[cp](dict(inputs), context)
         for o in outputs:
             acc[o].append(res.get(o))
-    return {o: _union_outputs(fs, output_mode) for o, fs in acc.items()}
+    return {o: _union_outputs(fs, output_mode, (saved_fields or {}).get(o)) for o, fs in acc.items()}
 
 
 def run_iterative_macro(build, inputs, iter_input, iter_output, limit=100, limit_behavior="Warn", output_mode="AutoByName",
-                        outputs=("Output",), context=None):
+                        outputs=("Output",), context=None, saved_fields=None):
     """An iterative macro: run the macro; what reaches its iteration output becomes the iteration input of the next
     run, until no record does. Every other output collects the records of every run (unioned by name). At the
     iteration limit with records left: Error raises; otherwise the records left come out of the iteration output (with a
@@ -2572,7 +2607,7 @@ def run_iterative_macro(build, inputs, iter_input, iter_output, limit=100, limit
             context.log.warning(f"iterative macro reached its iteration limit ({limit}); {len(left)} records left")
         if iter_output in acc:
             acc[iter_output].append(left)
-    return {o: _union_outputs(fs, output_mode) for o, fs in acc.items()}
+    return {o: _union_outputs(fs, output_mode, (saved_fields or {}).get(o)) for o, fs in acc.items()}
 
 
 def ensure_fields(df, fields, field_type=None, size=None):
@@ -2589,8 +2624,9 @@ def ensure_fields(df, fields, field_type=None, size=None):
 def add_file_name(df, path, mode="Path"):
     """Input Data 'Output File Name as Field': a FileName field holding the file's full path (Path), its name with the
     extension (FileName / Name) or without it (NameOnly / FileNameOnly). The field is added last."""
-    full = os.path.abspath(expand_path(path))
-    base = os.path.basename(full)
+    file, sep, spec = expand_path(path).partition("|||")
+    full = os.path.abspath(file) + sep + spec  # Alteryx keeps the sheet spec in the full path
+    base = os.path.basename(os.path.abspath(file))
     val = {"path": full, "fullpath": full, "filename": base, "name": base,
            "nameonly": os.path.splitext(base)[0], "filenameonly": os.path.splitext(base)[0]}.get(_s(mode).lower(), full)
     out = df.copy()

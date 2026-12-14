@@ -53,11 +53,61 @@ def _set_dest(tools: dict[str, Tool], dest: str, value: str) -> str | None:
     return None
 
 
+def _get_dest(tools: dict[str, Tool], dest: str):
+    """The current text of an Action destination, or None."""
+    target_id, _, path = dest.partition("/")
+    t = tools.get(target_id)
+    if t is None:
+        return None
+    attr = None
+    m = re.match(r"^(.*?)/?@([A-Za-z_][\w.-]*)$", path)
+    if m:
+        path, attr = m.group(1), m.group(2)
+    el = t.config.find(path) if path else t.config
+    if el is None:
+        return None
+    return el.get(attr) if attr else (el.text or "")
+
+
+def replace_text(a: ET.Element) -> str:
+    """The substring an Update Value action with Replace checked replaces ('Replace a specific string')."""
+    rep = a.find("Replace")
+    return (a.findtext("ReplaceText") or (rep.text if rep is not None else "") or a.findtext("Find") or "").strip()
+
+
+def apply_value(tools: dict[str, Tool], a: ET.Element, dest: str, value: str) -> str | None:
+    """Apply an Update Value action: the whole destination, or (Replace checked) every occurrence of the
+    ReplaceText substring. Returns an error text or None."""
+    rep = a.find("Replace")
+    if rep is not None and rep.get("value", "").lower() == "true":
+        find = replace_text(a)
+        cur = _get_dest(tools, dest)
+        if not find or cur is None or find not in cur:
+            return f"the action replaces {find!r} in {dest}, which is not saved or not found there"
+        return _set_dest(tools, dest, cur.replace(find, value))
+    return _set_dest(tools, dest, value)
+
+
 def control_params(root: ET.Element) -> list[str]:
     names = [c.findtext("Name") or "" for c in root.findall("Properties/RuntimeProperties/BatchMacro/ControlParams/ControlParam")]
     if not names:
         names = [q.findtext("Name") or "" for q in root.iter("Question") if (q.findtext("Type") or "") == "ControlParam"]
     return [n for n in names if n]
+
+
+def question_tool(m: Workflow, tool_id: str) -> str:
+    """The question an Action's ToolId stands for: the ToolId names the Action tool, and the question (Control
+    Parameter, Numeric Up Down, ...) is the tool wired into it. A ToolId that is itself the question is returned as is."""
+    for c in m.connections:
+        if c.dest == tool_id:
+            return c.origin
+    return tool_id
+
+
+def _is_plain_update(a: ET.Element) -> bool:
+    """Update Value, or a Dynamic action whose expression is just the question's value ({{INPUT}})."""
+    typ = a.findtext("Type") or ""
+    return typ == "UpdateValue" or (typ == "Dynamic" and (a.findtext("Expression") or "").strip() == "{{INPUT}}")
 
 
 def mark_control_actions(m: Workflow, root: ET.Element) -> tuple[list[str], list[str]]:
@@ -72,7 +122,8 @@ def mark_control_actions(m: Workflow, root: ET.Element) -> tuple[list[str], list
     problems = []
     for a in root.iter("Action"):
         tid = a.find("ToolId")
-        qname = qtool.get(tid.get("value", "") if tid is not None else "")
+        raw = tid.get("value", "") if tid is not None else ""
+        qname = qtool.get(raw) or qtool.get(question_tool(m, raw))
         if qname is None:
             continue
         if qname not in names:
@@ -81,20 +132,10 @@ def mark_control_actions(m: Workflow, root: ET.Element) -> tuple[list[str], list
         typ = a.findtext("Type") or ""
         dest = a.findtext("Destination") or ""
         rep = a.find("Replace")
-        if typ != "UpdateValue":
-            problems.append(f"control parameter {qname!r} drives a {typ or '?'} action on {dest or '?'} (only Update Value is converted)")
+        if not _is_plain_update(a):
+            problems.append(f"control parameter {qname!r} drives a {typ or '?'} action on {dest or '?'} (only Update Value and a plain {{{{INPUT}}}} update are converted)")
             continue
-        if rep is not None and rep.get("value", "").lower() == "true":
-            find = (rep.text or "").strip() or (a.findtext("Find") or "")
-            target_id, _, path = dest.partition("/")
-            t = tools.get(target_id)
-            el = t.config.find(path) if (t is not None and path) else None
-            if not find or el is None or find not in (el.text or ""):
-                problems.append(f"control parameter {qname!r} replaces a substring of {dest} that is not saved or not found")
-                continue
-            el.text = (el.text or "").replace(find, mark)
-            continue
-        err = _set_dest(tools, dest, mark)
+        err = apply_value(tools, a, dest, mark)
         if err:
             problems.append(err)
     return names, problems
@@ -163,7 +204,7 @@ def doc_code(doc, pkg: str) -> str:
     if c == "DataframeFromCsvComponent":
         return (f"return rt.read_delimited({a['file_path']!r}, {a.get('delimiter', ',')!r}, header=True, nrows={a.get('nrows')!r})")
     if c == "DataframeFromExcelComponent":
-        return f"return pd.read_excel(rt.expand_path({a['file_path']!r}), sheet_name={a.get('sheet_name', 0)!r}, nrows={a.get('nrows')!r})"
+        return f"return rt.read_excel_path({a['file_path']!r}, {a.get('sheet_name', 0)!r}, {a.get('nrows')!r})"
     if c == "FileIngestionComponent":
         reader = "read_parquet" if a.get("format") == "parquet" else "read_json"
         return f"return pd.{reader}(rt.expand_path({a['file_path']!r}))"

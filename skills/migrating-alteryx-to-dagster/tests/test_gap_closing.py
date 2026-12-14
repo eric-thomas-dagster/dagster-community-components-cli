@@ -108,3 +108,40 @@ def test_control_parameter_markers_become_code():
     out = M.substitute_marks(src)
     assert "x = cp[0]" in out and "('pre ' + cp[1] + ' post')" in out and "rt.cp_number(cp[0]) + 1" in out
     assert rt.cp_number("2") == 2 and rt.cp_number("2.5") == 2.5
+
+
+def test_batch_macro_with_no_control_records_keeps_saved_fields():
+    def build(cp):
+        return lambda inputs, context=None: {"Output": inputs["Input"]}
+    out = rt.run_batch_macro(build, {"Input": pd.DataFrame({"a": [1]})}, pd.DataFrame({"key": []}), ["key"],
+                             saved_fields={"Output": ["FileName", "Column1"]})["Output"]
+    assert out.empty and list(out.columns) == ["FileName", "Column1"]
+
+
+def test_excel_path_spec_and_runtime_absolute_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALTERYX_DATA_DIR", str(tmp_path))
+    book = tmp_path / "book.xlsx"
+    with pd.ExcelWriter(book) as w:
+        pd.DataFrame({"a": [1]}).to_excel(w, sheet_name="One", index=False)
+        pd.DataFrame({"b": [2, 3]}).to_excel(w, sheet_name="Two", index=False)
+    assert rt.read_excel_path("${ALTERYX_DATA_DIR}/book.xlsx|||<List of Sheet Names>")["Sheet Names"].tolist() == ["One", "Two"]
+    assert rt.read_excel_path("${ALTERYX_DATA_DIR}/book.xlsx|||`Two$`")["b"].tolist() == [2, 3]
+    # a Directory FullPath (absolute) placed after the data-dir prefix by a control parameter
+    assert rt.expand_path("${ALTERYX_DATA_DIR}/" + str(book) + "|||Two") == str(book) + "|||Two"
+    assert rt.expand_path("${ALTERYX_DATA_DIR}/C:\\elsewhere\\book.xlsx").replace("\\", "/") == str(tmp_path / "book.xlsx").replace("\\", "/")
+    assert rt.add_file_name(pd.DataFrame({"x": [1]}), "${ALTERYX_DATA_DIR}/book.xlsx|||Two")["FileName"][0].endswith("book.xlsx|||Two")
+
+
+def test_datetimeparse_year_digits():
+    # Alteryx docs: %y reads up to 4 digits, %Y 2 or 4; 2 digits fall in current year -66 .. +33
+    assert rt.datetimeparse("April 03, 2013", "%B %d, %y", "English") == "2013-04-03"
+    assert rt.datetimeparse("03-04-99", "%d-%m-%Y") == "1999-04-03"
+    assert rt.datetimeparse("2013-05-01", "%Y-%m-%d") == "2013-05-01"
+
+
+def test_action_formula_reads_destination_and_answer():
+    from alteryx_to_dagster.convert import _eval_action_formula
+    assert _eval_action_formula('IIF(Length([Text Box Result]) == 0, "True", "False")', "") == "True"
+    assert _eval_action_formula('IIF(Length([Text Box Result]) == 0, "True", "False")', "x") == "False"
+    assert _eval_action_formula("Replace([Destination], 'localhost', [#1])", "srv", "http://localhost/a") == "http://srv/a"
+    assert _eval_action_formula("[A] + [B]", "x") is None  # two questions: not evaluated

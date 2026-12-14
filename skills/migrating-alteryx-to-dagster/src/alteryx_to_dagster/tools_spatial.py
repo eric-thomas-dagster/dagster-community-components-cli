@@ -142,8 +142,14 @@ def h_find_nearest(ctx, tool: Tool, p: ToolPlan) -> None:
     units = (tool.text("MaxDistanceUnits") or "Miles").strip()
     if units not in ("Miles", "Kilometers"):
         raise Stub(f"Find Nearest distance units {units!r} (drive time or other) are not converted")
+    import re as _re
+
+    def num(v, conv):  # a control-parameter marker (macro mode) stays a bare token: the macro binds it with rt.cp_number
+        if _re.fullmatch(r"ZZCP\d+ZZ", v.strip()):
+            return v.strip()
+        return repr(conv(v))
     try:
-        hm, md = int(how_many), float(max_d)
+        hm, md = num(how_many, int), num(max_d, float)
     except ValueError:
         raise Stub(f"Find Nearest HowMany/MaxDistance not numbers ({how_many!r}, {max_d!r})")
     tgt = _one_input(ctx, tool, "Targets")
@@ -151,7 +157,7 @@ def h_find_nearest(ctx, tool: Tool, p: ToolPlan) -> None:
     spec = _select_spec(tool.config.find("SelectConfiguration"))
     _deps(ctx)
     _multi(ctx, tool, p,
-           f"res = rt.find_nearest(in0, in1, {tf!r}, {uf!r}, how_many={hm}, max_distance={md or None!r}, units={units!r}, "
+           f"res = rt.find_nearest(in0, in1, {tf!r}, {uf!r}, how_many={hm}, max_distance=({md} or None), units={units!r}, "
            f"ignore_zero={tool.flag('Ignore0')!r}, select={spec!r})",
            "nearest_neighbors (registry) is a feature-space k-NN (euclidean on scaled columns, one frame) and "
            "distance_calculator pairs rows; neither finds the nearest objects of a second input by geodesic distance",

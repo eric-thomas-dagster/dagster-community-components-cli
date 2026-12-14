@@ -4,7 +4,7 @@ Only gaps that force a tool to Python or a stub. Every item was checked against 
 - by reading the component's source (`reference/registry-audit.md`, file and line);
 - and by running `dagster-component search "<query>" --json` (results in `reference/registry-search-evidence.tsv`, run 2026-12-14).
 
-"Corpus" counts come from the public corpus in `docs/corpus.md` (58 workflows, 1,822 tools).
+"Corpus" counts come from the public corpus in `docs/corpus.md` (58 workflows; 1,822 computing tools at the first run, 1,664 since tools that receive no records are dropped).
 
 Each gap is listed in the order: what is missing, then what Alteryx does, then the evidence.
 

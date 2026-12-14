@@ -284,9 +284,10 @@ def _batch_or_iterative(ctx, tool: Tool, p: ToolPlan, rec: dict, kind: str) -> N
             raise Stub(f"control parameters without a control field: {[cp for cp, f in zip(info['control_params'], fields) if not f]}")
         group = [ln.split("=", 1) for ln in vals.get("BatchMacroGroupBy", "").splitlines() if "=" in ln]
         mode = root.findtext("Properties/RuntimeProperties/BatchMacro/OutputMode") or "AllSame"
+        saved = {a: [f.name for f in tool.output_fields(a)] for a in names if tool.output_fields(a)}
         ins_all = ins + [control_asset]
         body = (f"{imp}\nres = rt.run_batch_macro(build, {frames}, in{len(ins)}, {fields!r}, group_by={group!r}, "
-                f"output_mode={mode!r}, outputs={list(names)!r}, context=context)")
+                f"output_mode={mode!r}, outputs={list(names)!r}, context=context, saved_fields={saved!r})")
         what = (f"once per record of the Control input (control fields {', '.join(fields)} fill the macro's control parameters)"
                 + (f", each batch reading only the input records whose {', '.join(d for _, d in group)} match" if group else ", each batch reading every input record"))
     else:
@@ -295,9 +296,10 @@ def _batch_or_iterative(ctx, tool: Tool, p: ToolPlan, rec: dict, kind: str) -> N
         lim = int((it.find("IterationLimit").get("value") if it.find("IterationLimit") is not None else "100") or 100)
         beh = it.findtext("LimitBehavior") or "Warn"
         mode = it.findtext("OutputMode") or "AutoByName"
+        saved = {a: [f.name for f in tool.output_fields(a)] for a in names if tool.output_fields(a)}
         ins_all = ins
         body = (f"{imp}\nres = rt.run_iterative_macro(build, {frames}, {it_in!r}, {it_out!r}, limit={lim}, limit_behavior={beh!r}, "
-                f"output_mode={mode!r}, outputs={list(names)!r}, context=context)")
+                f"output_mode={mode!r}, outputs={list(names)!r}, context=context, saved_fields={saved!r})")
         what = f"until no record reaches its {it_out} output (at most {lim} iterations; at the limit: {beh})"
     if len(names) == 1:
         a0 = next(iter(names))

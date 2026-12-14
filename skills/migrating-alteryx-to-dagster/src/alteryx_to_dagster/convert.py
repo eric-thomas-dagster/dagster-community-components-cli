@@ -211,39 +211,73 @@ def _stock_macro(ref: str) -> bool:
 
 
 def _apply_actions(m: Workflow, root: ET.Element, call: Tool) -> tuple[list[str], list[str]]:
+    """Apply the macro's interface actions with the values the call saved. An Action's ToolId names the Action tool;
+    its question is the tool wired into it. Update Value (whole value or Replace a substring) and a formula action
+    whose expression reads one question are applied; a question left at its default keeps the saved configuration."""
+    from .macros import _is_plain_update, apply_value, question_tool
     values = {v.get("name", ""): (v.text or "") for v in call.config.findall("Value")}
     applied, problems = [], []
     questions = {}
     for q in root.iter("Question"):
-        name = q.findtext("Name") or ""
         tid = q.find("ToolId")
         if tid is not None:
-            questions[tid.get("value", "")] = (q.findtext("Type") or "", name)
+            questions[tid.get("value", "")] = (q.findtext("Type") or "", q.findtext("Name") or "")
     tools = m.by_id()
     for a in root.iter("Action"):
         typ = a.findtext("Type") or ""
         tid_el = a.find("ToolId")
-        qtype, qname = questions.get(tid_el.get("value", "") if tid_el is not None else "", ("", ""))
-        if qtype in ("MacroInput", "MacroOutput", "Tab", ""):
-            continue
+        raw = tid_el.get("value", "") if tid_el is not None else ""
+        qtype, qname = questions.get(raw) or questions.get(question_tool(m, raw), ("", ""))
+        if qtype in ("MacroInput", "MacroOutput", "Tab", "ControlParam", ""):
+            continue  # control parameters are bound per batch by macros.mark_control_actions
         if qname not in values:
             continue  # the question was left at its default: the macro's saved configuration stands
         dest = a.findtext("Destination") or ""
-        if typ != "UpdateValue" or (a.find("Replace") is not None and a.find("Replace").get("value", "").lower() == "true"):
+        if _is_plain_update(a):
+            value = values[qname]
+        elif typ in ("UpdateValueFormula", "Dynamic") and (a.findtext("Mode") or "Expression") == "Expression":
+            from .macros import _get_dest
+            value = _eval_action_formula(a.findtext("Expression") or "", values[qname], _get_dest(tools, dest))
+            if value is None:
+                problems.append(f"interface action {typ} on {dest or '?'} (question {qname!r}): expression {a.findtext('Expression')!r} is not evaluated by the converter")
+                continue
+        else:
             problems.append(f"interface action {typ or '?'} on {dest or '?'} (question {qname!r}) is not applied by the converter")
             continue
-        target_id, _, path = dest.partition("/")
-        t = tools.get(target_id)
-        if t is None:
-            problems.append(f"action destination {dest} names no tool")
+        if dest.partition("/")[0] not in tools:  # a stale action (its tool was deleted): Alteryx has nothing to update either
+            applied.append(f"{qname} -> {dest} skipped (no tool {dest.partition('/')[0]} in the macro)")
             continue
-        el = t.config.find(path) if path else None
-        if el is None:
-            problems.append(f"action destination {dest} not found in tool {target_id}")
+        err = apply_value(tools, a, dest, value)
+        if err:
+            problems.append(err)
             continue
-        el.text = values[qname]
         applied.append(f"{qname} -> {dest}")
     return applied, problems
+
+
+def _eval_action_formula(expr: str, answer: str, destination: str | None = None) -> str | None:
+    """An Action's formula, evaluated once at conversion. [Destination] is the destination's saved value and [#1] the
+    answer of the question wired into the action; any other single field is taken as that answer (the action reads
+    its question by the question's name). None when it reads more, reads rows, or does not translate."""
+    from . import formula as F
+    import types, sys
+    try:
+        em = F.translate(expr, mode="row")
+    except Exception:  # noqa: BLE001 - untranslatable: the caller reports it
+        return None
+    others = {f for f in em.fields if f != "Destination" and not re.fullmatch(r"#\d+", f)}
+    if em.row_refs or len(others) > 1 or ("Destination" in em.fields and destination is None):
+        return None
+    mod = sys.modules.get("_alteryx_rt_eval")
+    if mod is None:
+        mod = types.ModuleType("_alteryx_rt_eval")
+        sys.modules["_alteryx_rt_eval"] = mod
+        exec(compile(RUNTIME_SOURCE, "alteryx_rt", "exec"), mod.__dict__)
+    try:
+        v = eval(em.code, {"rt": mod}, {"df": {f: (destination if f == "Destination" else answer) for f in em.fields}})  # noqa: S307 - code emitted by our translator
+    except Exception:  # noqa: BLE001
+        return None
+    return None if v is None else (str(v) if not isinstance(v, bool) else str(v))
 
 
 def _splice_one(wf: Workflow, call: Tool, m: Workflow) -> None:

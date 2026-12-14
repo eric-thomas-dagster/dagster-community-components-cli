@@ -22,9 +22,9 @@ uv run pytest            # unit, conversion and end-to-end tests; set ALTERYX_CO
 ## Results on public workflows
 
 From 58 public workflows (`docs/corpus.md`):
-- 47.9% of tools become registry components, and 96.8% are converted (component or Python); 54 of 1,664 tools are still stubs, mostly predictive models.
+- 47.9% of tools become registry components, and 96.2% are converted (component or Python); 61 of 1,664 tools are still stubs, mostly predictive models.
 - The generated project passes `dg check defs`.
-- One solution with an expected answer (WeeklyChallenge140) matches it exactly.
+- Three of the four solutions with an expected answer match it exactly (WeeklyChallenge140, 39 and 133; the last two through batch macros).
 
 ## Credit and comparison
 
@@ -37,16 +37,16 @@ What changed, measured on the same public corpus (the prior parser reads it as 5
 
 | | prior project | this skill |
 |---|---|---|
-| Tools mapped to a registry component | 845 | 797 (795, plus 2 with a TODO) |
-| Tools as Python | 14 | 813 |
-| Tools left unmapped | 104 | 54 stub or unsupported, each failing loudly in place |
+| Tools mapped to a registry component | 845 | 782 (780, plus 2 with a TODO) |
+| Tools as Python | 14 | 796 |
+| Tools left unmapped | 104 | 61 stub or unsupported, each failing loudly in place |
 | Multi-output anchors (Filter False, Join L/R, Unique D) | one output per tool | one asset per used anchor |
 | Expressions | regex rewrite to pandas syntax (AND binds tighter, case-sensitive `=`, NaN propagation), plus an optional LLM fallback | parser with Alteryx precedence, Null logic and case rules; no LLM |
 | Component expression errors | swallowed into NaN by the `formula`/`filter` components | raised (wrapped in `alteryx_rt`) |
 | In-DB | matched `AlteryxConnectorsGui.InDb*`, which the corpus does not use | `LockInGui.LockIn*`, compiled to SQL and run against SQLite in tests |
-| Tests | none | 138 (unit, conversion, end-to-end, reporting, spatial) |
+| Tests | none | 141 (unit, conversion, end-to-end, reporting, spatial) |
 
 How to read the comparison:
 - The prior project's 845 is not a like-for-like count. Many of its mappings used a component whose behaviour differs from Alteryx (Join through `dataframe_join`, for example), so it scores higher on "component" and lower on fidelity.
 - The prior project made batch macros into static partitions. This skill runs the macro body once per control record (or per iteration, for iterative macros) inside the calling asset.
-- The totals differ. The prior parser saw 1,588 tools. This loader sees 4,986, of which 3,322 are dropped (UI, comment and interface tools, and tools that receive no records). The gap comes from this loader also counting tools inside spliced macros, once per call. So compare the rows above as orders of magnitude, not exact ratios.
+- The totals differ. The prior parser saw 1,588 tools. This loader sees 4,986, of which 3,311 are dropped (UI, comment and interface tools, and tools that receive no records). The gap comes from this loader also counting tools inside spliced macros, once per call. So compare the rows above as orders of magnitude, not exact ratios.
