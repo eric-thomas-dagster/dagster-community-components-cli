@@ -69,9 +69,10 @@ def test_fixtures_coverage_and_pack(tmp_path):
     proj = convert_files(sorted(FIX.glob("*.slp")), tmp_path / "p")
     by = {r.slug: r for r in proj.pipelines}
     assert set(by) == {"load_azurewasb_to_sf", "mini_pipeline", "scd2_s3_to_sf"}
-    # the two Apache-2.0 exports are ELT/Snowflake pipelines: nothing in them converts, and every snap says so
+    # the two Apache-2.0 exports are ELT/Snowflake pipelines: only the plain ELT Select converts (SQL text), the rest stay loud
     assert by["load_azurewasb_to_sf"].coverage()["converted_pct"] == 0
-    assert by["scd2_s3_to_sf"].coverage()["converted_pct"] == 0
+    assert by["scd2_s3_to_sf"].coverage()["converted_pct"] == 16.7
+    assert [o.label for o in by["scd2_s3_to_sf"].outcomes if o.status not in ("stub", "unsupported")] == ["Select from tgt"]
     assert by["scd2_s3_to_sf"].coverage()["snaps"] == 6
     # honesty: every non-native snap is listed, every stub op fails loudly
     deferred = (tmp_path / "p" / "DEFERRED.md").read_text()
@@ -80,7 +81,7 @@ def test_fixtures_coverage_and_pack(tmp_path):
             if o.status != "native":
                 assert o.label in deferred
     src = (tmp_path / "p/src/snaplogic_project/defs/scd2_s3_to_sf/scd2_s3_to_sf.py").read_text()
-    assert src.count("sl.caveat(") >= 6
+    assert src.count("sl.caveat(") >= 5                     # one per stub (the ELT Select now converts)
     cutover = (tmp_path / "p" / "CUTOVER.md").read_text()
     assert "component coverage:" in cutover and "not claimed" in cutover and "SnapLogicProjectComponent" in cutover
     cov = json.loads((tmp_path / "p" / "coverage.json").read_text())

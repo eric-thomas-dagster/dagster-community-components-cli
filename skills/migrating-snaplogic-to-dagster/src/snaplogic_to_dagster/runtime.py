@@ -511,6 +511,14 @@ def sql_run(res, how: str, sql: str) -> tuple[list[dict], bool]:
     if how == "sqlurl":
         rows = res.execute(sql)
         return (list(rows), True) if rows is not None else ([], False)
+    if how == "ctx":                                   # dagster-snowflake: get_connection() is a context manager
+        with res.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(sql)
+            if cur.description:
+                cols = [d[0] for d in cur.description]
+                return [dict(zip(cols, r)) for r in cur.fetchall()], True
+            return [], False
     conn = res.get_connection()
     try:
         cur = conn.cursor()
@@ -543,7 +551,9 @@ def sql_literal(v: Any) -> str:
     return "'" + str(v).replace("'", "''") + "'"
 
 
-def insert_sql(schema: str | None, table: str, rows: list[dict]) -> str | None:
+def insert_sql(schema: str | None, table: str, rows: list[dict], quote: str | None = '"') -> str | None:
+    """A literal multi-row INSERT. `quote`: the identifier quote ('"', or '`' for Databricks); None leaves a plain identifier bare (Snowflake folds bare
+    names to upper case, as SnapLogic does unless preserveCaseSensistiveness) and double-quotes any other."""
     if not rows:
         return None
     cols: list[str] = []
@@ -551,9 +561,14 @@ def insert_sql(schema: str | None, table: str, rows: list[dict]) -> str | None:
         for k in r:
             if k not in cols:
                 cols.append(k)
-    target = (_ident(schema) + "." if schema else "") + _ident(table)
+
+    def q(name: str) -> str:
+        if quote is None:
+            return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", name) else _ident(name)
+        return quote + name.replace(quote, quote * 2) + quote
+    target = ".".join(q(p) for p in (schema.split(".") if schema else [])) + ("." if schema else "") + q(table)
     vals = ",\n".join("(" + ", ".join(sql_literal(r.get(c)) for c in cols) + ")" for r in rows)
-    return f"INSERT INTO {target} ({', '.join(_ident(c) for c in cols)}) VALUES\n{vals}"
+    return f"INSERT INTO {target} ({', '.join(q(c) for c in cols)}) VALUES\n{vals}"
 
 
 def insert_params(schema: str | None, table: str, rows: list[dict]):
@@ -839,7 +854,15 @@ def excel_format(doc_list: list[dict], sheet_name: Any, header: bool, numeric_st
 _CHILD_JOBS: dict = {}
 
 
-def run_child(pkg: str, child: str, params: dict, outputs: list[str], known: list[str], typed: bool) -> list:
+_CHILD_INPUT: list = []
+
+
+def child_input() -> list:
+    """The documents a parent's Pipeline Execute passes to this (child) pipeline's open input view; empty when the pipeline runs on its own."""
+    return list(_CHILD_INPUT[-1]) if _CHILD_INPUT else []
+
+
+def run_child(pkg: str, child: str, params: dict, outputs: list[str], known: list[str], typed: bool, docs: list | None = None) -> list:
     """Run the child pipeline's asset in-process (a nested execution of the project's own definitions) with `params`, and return the documents of its ops
     whose output views no link takes (what SnapLogic hands back to the parent's Pipeline Execute)."""
     import importlib
@@ -857,7 +880,11 @@ def run_child(pkg: str, child: str, params: dict, outputs: list[str], known: lis
         defaults = getattr(importlib.import_module(f"{pkg}.defs.{child}.{child}"), "PARAM_DEFAULTS", "{}")
         defaults = json.loads(defaults) if isinstance(defaults, str) else defaults
         cfg = {"values_json": json.dumps({**defaults, **vals})}
-    r = job.execute_in_process(run_config={"resources": {f"sl_params_{child}": {"config": cfg}}} if cfg else None)
+    _CHILD_INPUT.append(list(docs or []))         # execute_in_process runs the child's ops in this process: child_input() reads this
+    try:
+        r = job.execute_in_process(run_config={"resources": {f"sl_params_{child}": {"config": cfg}}} if cfg else None)
+    finally:
+        _CHILD_INPUT.pop()
     out: list = []
     for op in outputs:
         out.extend(r.output_for_node(f"{child}.{op}", "output0") or [])

@@ -1540,9 +1540,11 @@ _SQL_FAMILY = {"oracle": ("OracleResourceComponent", "engine", {"sqlalchemy>=2",
                "jdbc": ("SQLUrlResourceComponent", "sqlurl", {"sqlalchemy>=2"}),
                "mysql": ("SQLUrlResourceComponent", "sqlurl", {"sqlalchemy>=2", "pymysql"}),
                "postgres": ("PostgresResourceComponent", "dbapi", {"psycopg2-binary"}),
-               "databricks": ("DatabricksSqlResourceComponent", "dbapi", {"databricks-sql-connector"})}
+               "databricks": ("DatabricksSqlResourceComponent", "dbapi", {"databricks-sql-connector"}),
+               "snowflake": ("SnowflakeResourceComponent", "ctx", {"dagster-snowflake"})}
 _EXEC_KNOWN = _SQL_KNOWN | {"queryType", "maxRetryProp", "retryIntervalProp", "sessionParamsProp", "sqlQueryManagement", "nanosecondTimestampPrecision",
-                            "preserveCaseSensistiveness", "createTable", "sqlStatements"}
+                            "preserveCaseSensistiveness", "createTable", "sqlStatements", "useResultQuery", "handleDateTimeValues", "isIcebergTable",
+                            "icebergTableProps", "databaseName", "catalogName", "useUnityCatalog"}
 
 
 def _family(c: Ctx) -> tuple[str, str] | None:
@@ -1618,20 +1620,31 @@ def _family_insert(c: Ctx):
     if got is None:
         return
     res, how = got
-    if how not in ("engine", "sqlurl"):
-        c.stub = True
-        c.todo("Insert through this resource (no SQLAlchemy engine) is not converted")
-        c.w("sl.caveat('Insert for this database is not converted')")
-        c.produce({v: "[]" for v in c.outs})
-        return
+    fam = short(c.snap.class_id).split("-", 1)[0]
     c.consumed.update(_EXEC_KNOWN)
     _unconfirmed(c, "Insert", _EXEC_KNOWN)
+    if c.val("isIcebergTable", False):
+        c.stub = True
+        c.todo("Snowflake Insert into an Iceberg table is not converted")
+        c.w("sl.caveat('Snowflake Insert into an Iceberg table is not converted')")
     c.w(f"rows = sl.docs({c.inp()})")
     c.w("ns, doc = False, {}")
-    c.w(f"schema, table = {c.py(c.s('schemaName'))}, {c.req('tableName')}")
-    c.w("table = table.split('.')[-1].strip('\"`')")
-    c.w("schema = schema.strip('\"`') if schema else None")
-    c.w(f"sl.insert_rows({res}.get_engine(), schema, table, rows)")
+    if fam == "databricks":
+        cat, db = c.py(c.s("catalogName")), c.py(c.s("databaseName"))
+        c.w(f"schema = '.'.join(str(x) for x in ({cat}, {db}) if x)" if c.val("useUnityCatalog", False) else f"schema = {db}")
+        c.w(f"table = {c.req('tableName')}")
+    else:
+        c.w(f"schema, table = {c.py(c.s('schemaName'))}, {c.req('tableName')}")
+        c.w("table = table.split('.')[-1].strip('\"`')")
+        c.w("schema = schema.strip('\"`') if schema else None")
+    if how in ("engine", "sqlurl"):
+        c.w(f"sl.insert_rows({res}.get_engine(), schema, table, rows)")
+    else:
+        quote = {"databricks": "`", "snowflake": None}.get(fam, '"')
+        c.w(f"q = sl.insert_sql(schema, table, rows, {quote!r})")
+        c.w(f"if q: sl.sql_run({res}, {how!r}, q)")
+        c.todo("Insert: one literal multi-row INSERT (values inlined as SQL literals, objects as JSON text)" +
+               ("; bare names fold to upper case (preserveCaseSensistiveness not applied)" if fam == "snowflake" else ""))
     if c.val("createTable", False):
         c.todo("createTable is set in SnapLogic; here the table must already exist (creating it would guess column types)")
     c.todo("Insert: the rows go into an existing table through SQLAlchemy (columns matched by name)")
@@ -1644,9 +1657,52 @@ def _family_insert(c: Ctx):
 for _fam in _SQL_FAMILY:
     handler(f"{_fam}-execute")(_family_execute)
     handler(f"{_fam}-select")(_family_select)
-    if _fam in ("oracle", "jdbc", "mysql"):
-        handler(f"{_fam}-insert")(_family_insert)
+    handler(f"{_fam}-insert")(_family_insert)
 handler("databricks-multiexecute")(lambda c: _family_execute(c, multi=True))
+
+
+# ---- ELT Select / ELT Transform: they only build SQL text (a document {"SQL": ...}); a downstream ELT snap runs it ------------------------------
+@handler("elt-eltselect")
+def _elt_select(c: Ctx):
+    c.consumed.update({"databaseName", "schemaName", "tableName", "enableSqlQuery", "sqlQuery", "viewTableMapping", "getPreviewData", "execSqlInPreview",
+                       "rowsToReturn", "maxRetryProp", "retryIntervalProp", "warehouseName"})
+    used = {k for k, v in c.snap.settings.items() if not _blank(v.value)} - c.consumed - IGNORED - {"execution_mode", "loadAction", "encryptType"}
+    if c.val("viewTableMapping", []) or used:
+        c.stub = True
+        c.todo(f"ELT Select settings {sorted(used) or ['viewTableMapping']} are not converted")
+        c.w("sl.caveat('ELT Select settings are not converted')")
+    c.w("ns = False")
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    if c.val("enableSqlQuery", False):
+        c.w(f"    OUT.append({{'SQL': sl.js_str({c.req('sqlQuery')})}})")
+    else:
+        c.w(f"    db, schema, table = {c.py(c.s('databaseName'))}, {c.py(c.s('schemaName'))}, sl.js_str({c.req('tableName')})")
+        c.w("    ref = table if '.' in table else '.'.join(str(x) for x in (db, schema) if x) + ('.' if (db or schema) else '') + table")
+        c.w("    OUT.append({'SQL': 'SELECT * FROM ' + ref})")
+    c.todo("ELT Select: builds the SELECT text only, as a document {'SQL': ...} (the shape is SnapLogic's documented ELT output, not compared); nothing runs until "
+           "a downstream ELT snap executes it; the preview settings have no meaning here")
+    _all_views(c, "OUT")
+
+
+@handler("elt-elttransform")
+def _elt_transform(c: Ctx):
+    c.consumed.update({"mappingTable", "passThrough", "execSqlInPreview", "getPreviewData"})
+    cols = []
+    for r in c.val("mappingTable", []) or []:
+        src, dst = (r.get("sourceSqlExpression") or {}), str((r.get("targetSqlExpression") or {}).get("value") or "")
+        if src.get("expression") or not dst:
+            c.stub = True
+            c.todo(f"ELT Transform row {r!r} is not converted (only literal SQL expressions with a target name)")
+            c.w("sl.caveat('ELT Transform row is not converted')")
+            continue
+        cols.append(f"{src.get('value')} AS {dst}")
+    sel = (["*"] if c.val("passThrough", False) else []) + cols
+    c.w(f"OUT = [{{'SQL': 'SELECT ' + {', '.join(sel)!r} + ' FROM (' + d['SQL'] + ')'}} for d in sl.docs({c.inp()})]")
+    c.todo("ELT Transform: wraps the incoming SQL as SELECT <expressions> FROM (<incoming SQL>)" + (" with the input columns kept (*)" if c.val("passThrough", False)
+           else "") + "; SQL text only, run by a downstream ELT snap; not compared with SnapLogic's generated SQL")
+    _all_views(c, "OUT")
 
 
 @handler("redshift-delete")
@@ -1700,12 +1756,17 @@ def _rs_execute(c: Ctx):
     _all_views(c, "OUT")
 
 
+def pipe_slug_called(children: dict, slug_: str) -> bool:
+    return slug_ in children.get("__called__", ())
+
+
 def child_info(pipe: Pipeline, slug_: str) -> dict:
     """What a parent's Pipeline Execute needs to run this pipeline in-process: its slug, the ops whose output views no link takes (SnapLogic hands their
     documents back to the parent), its parameter names, whether its parameters are a typed resource, and why it cannot run so (None when it can)."""
     order = _topo(pipe.snaps, pipe.links)
     defaults = {p.key: p.default for p in pipe.parameters}
-    info = {"slug": slug_, "outputs": [], "known": list(defaults), "typed": bool(_params_class(slug_, defaults)) if defaults else True, "why": None}
+    info = {"slug": slug_, "outputs": [], "known": list(defaults), "typed": bool(_params_class(slug_, defaults)) if defaults else True, "why": None,
+            "takes_input": False}
     if order is None:
         info["why"] = "its graph has a cycle (goto links)"
         return info
@@ -1714,9 +1775,7 @@ def child_info(pipe: Pipeline, slug_: str) -> dict:
         return info
     src = {l.src_id for l in pipe.links}
     dst = {l.dst_id for l in pipe.links}
-    if any(s.input_views and s.instance_id not in dst for s in order):
-        info["why"] = "it takes the parent's documents on an open input view (not converted)"
-        return info
+    info["takes_input"] = any(s.input_views and s.instance_id not in dst for s in order)
     info["outputs"] = [f"{slug_}__s{n:02d}_{slug(s.label or short(s.class_id), 24)}" for n, s in enumerate(order) if s.output_views and s.instance_id not in src]
     return info
 
@@ -1733,6 +1792,13 @@ def inline_child(snap: Snap, in_views: set, out_linked: bool) -> bool:
 def _pipeexec(c: Ctx):
     st = c.s("pipeline")
     c.consumed.update({"params", "execLabel", "loopDocument", "poolSize", "reuse", "snaplex", "snaplexGovernor", "batchSize", "timeout", "retryLimit", "retryInterval"})
+    if st is not None and st.expression and isinstance(st.value, str) and re.fullmatch(r"_\w+", st.value.strip()):
+        pname = st.value.strip()[1:]
+        default = next((p.default for p in c.pipe.parameters if p.key == pname), None)
+        if isinstance(default, str) and default.strip():
+            c.todo(f"Pipeline Execute: the child is the pipeline parameter {pname!r}; converted with its default {default!r} (a run that sets the parameter to "
+                   "another pipeline still runs this one)")
+            st = Setting(default, False)
     if st is None or st.expression or not isinstance(st.value, str) or not st.value.strip():
         c.stub = True
         c.todo("Pipeline Execute: the child pipeline is chosen by an expression at run time (or not set): not converted")
@@ -1767,13 +1833,15 @@ def _pipeexec(c: Ctx):
         c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
         c.w("OUT = []")
         c.w("for doc in X:")
-        c.w(f"    OUT.extend(sl.run_child(__name__.split('.defs.')[0], {info['slug']!r}, {{{', '.join(cells)}}}, {info['outputs']!r}, {info['known']!r}, {info['typed']!r}))")
+        feed = "[doc]" if info.get("takes_input") and c.need_input() else "None"
+        c.w(f"    OUT.extend(sl.run_child(__name__.split('.defs.')[0], {info['slug']!r}, {{{', '.join(cells)}}}, {info['outputs']!r}, {info['known']!r}, {info['typed']!r}, {feed}))")
         c.w(f"context.log.info(f'child pipeline {child}: {{len(X)}} run(s) in-process, {{len(OUT)}} document(s) back')")
         _all_views(c, "OUT")
         c.todo(f"Pipeline Execute: child {child!r} (converted in this project as {info['slug']!r}) runs in-process " +
                ("once per input document" if c.need_input() else "once") + ", one run at a time, with the parameters from that document; the documents its "
                "open output views produce come back on this snap's output. The child's runs are nested (an in-process execution: they are not recorded as "
-               "materializations of its asset); the input document itself is not passed to the child; batchSize, poolSize and reuse are not applied" +
+               "materializations of its asset); " + ("each input document is passed to the child's open input view (one document per run)" if info.get("takes_input")
+               else "the input document itself is not passed to the child") + "; batchSize, poolSize and reuse are not applied" +
                (f"; parameters the child does not declare are dropped: {unknown}" if unknown else ""))
         return
     env = "SL_TASK_" + slug(child, 40).upper() + "_INVOKE_URL"
@@ -1921,6 +1989,11 @@ def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[st
     key = short(snap.class_id)
     c = Ctx(pipe, snap, outs, ins, account=account, linked=linked, export_names=export_names or set(), pipe_slug=prefix[:-2] if prefix.endswith("__") else prefix,
             children=children or {})
+    if snap.input_views and not ins and pipe_slug_called(children, c.pipe_slug):
+        # an open input view of a pipeline another pipeline of the export executes: SnapLogic feeds it the parent's documents (sl.run_child sets them;
+        # run on its own, the view is empty)
+        c.ins = {snap.input_views[0]: ["sl.child_input()"]}
+        c.notes.append("open input view: receives the parent pipeline's documents when a Pipeline Execute of this export runs it (empty when run alone)")
     label = re.sub(r"[\"\\\n\r]", "'", snap.label or key)
     h = HANDLERS.get(key)
     if h is None:
@@ -2470,10 +2543,14 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
     for s, (p, pipe) in zip(slugs, loaded):
         for sn in pipe.snaps:
             st = sn.settings.get("pipeline")
+            if st is not None and st.expression and isinstance(st.value, str) and re.fullmatch(r"_\w+", st.value.strip()):
+                st = Setting(next((q.default for q in pipe.parameters if q.key == st.value.strip()[1:]), None), False)     # as the handler resolves it
             if short(sn.class_id) != "flow-pipeexec" or st is None or st.expression or not isinstance(st.value, str) or not st.value.strip():
                 continue
             child = st.value.strip().rstrip("/").rsplit("/", 1)[-1]
             target = by_name.get(child) or by_name.get(slug(child, 48))
+            if target and target != s:
+                lin.children.setdefault("__called__", set()).add(target)
             ins = {l.dst_view for l in pipe.links if l.dst_id == sn.instance_id}
             if target and inline_child(sn, ins, any(l.src_id == sn.instance_id for l in pipe.links)):
                 lin.add_call(s, target)
