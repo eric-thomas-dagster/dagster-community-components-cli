@@ -1,0 +1,426 @@
+queues:
+- name: System
+  max_concurrency: null
+  process_server: ''
+process_definitions:
+- name: Audit_UserLastLoginTimes
+  type: report
+  application: $2
+  description: List all users and their last login time
+  command: ''
+  parameters:
+  - name: OutputFormat
+    direction: in
+    type: String
+    default: HTMLText
+    mandatory: false
+  - name: ReportLimit
+    direction: in
+    type: Number
+    default: null
+    mandatory: false
+  - name: RecordCount
+    direction: out
+    type: Number
+    default: null
+    mandatory: false
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.Audit_UserLastLoginTimes.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: 'select max(l.LoginDateTime), s.Name
+
+    from Subject s
+
+    left outer join AuditSubjectLogin l
+
+    on s.Name = l.User
+
+    where s.Type = ''U'' group by s.Name'
+- name: ScripingPartTwo_ResilientProcess
+  type: redwoodscript
+  application: $2
+  description: Do a loop with child processes and wait for them using Resilient Completion Strategy
+  command: "{\n  for (int i = 0; i < Iterations.intValue(); i++)\n  {\n    jcsOutLog.info(\"Submitting\
+    \ a sleep, iteration \" + i);\n    JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"\
+    System_Sleep\");\n    Job aJob = jobDefinition.prepare();\n    aJob.setDescription(\"Running Sleep\
+    \ iteration \" + i);\n    JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\");\n    jp.setInValueNumber(new\
+    \ BigDecimal(SleepTime.intValue() * 1000));\n    jcsSession.persist();\n    jcsSession.waitForJob(aJob);\n\
+    \  }\n}"
+  parameters:
+  - name: Iterations
+    direction: in
+    type: Number
+    default: '10'
+    mandatory: false
+  - name: SleepTime
+    direction: in
+    type: Number
+    default: '60'
+    mandatory: false
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingPartTwo_ResilientProcess.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingPartTwo_ResilientProcessAutodiscover
+  type: redwoodscript
+  application: $2
+  description: Do a loop with child processes and wait for them using Resilient Completion Strategy ,
+    autodiscover restart
+  command: "{\n  int prevIterations = jcsJob.getNumChildJobs().intValue();\n  for (int i = prevIterations;\
+    \ i < Iterations.intValue(); i++)\n  {\n    jcsOutLog.info(\"Submitting a sleep, iteration \" + i);\n\
+    \    JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n    Job aJob\
+    \ = jobDefinition.prepare();\n    aJob.setDescription(\"Running Sleep iteration \" + i);\n    JobParameter\
+    \ jp = aJob.getJobParameterByName(\"MilliSeconds\");\n    jp.setInValueNumber(new BigDecimal(SleepTime.intValue()\
+    \ * 1000));\n    jcsSession.persist();\n    jcsSession.waitForJob(aJob);\n  }\n}"
+  parameters:
+  - name: Iterations
+    direction: in
+    type: Number
+    default: '10'
+    mandatory: false
+  - name: SleepTime
+    direction: in
+    type: Number
+    default: '60'
+    mandatory: false
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingPartTwo_ResilientProcessAutodiscover.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingPartTwo_ResilientProcessAutodiscoverWait
+  type: redwoodscript
+  application: $2
+  description: Do a loop with child processes and wait for them using Resilient Completion Strategy ,
+    autodiscover restart
+  command: "{\n  int prevIterations = jcsJob.getNumChildJobs().intValue();\n  if (prevIterations > 0)\n\
+    \  {\n    jcsSession.waitForAllChildren(jcsJob);\n  }\n  for (int i = prevIterations; i < Iterations.intValue();\
+    \ i++)\n  {\n    jcsOutLog.info(\"Submitting a sleep, iteration \" + i);\n    JobDefinition jobDefinition\
+    \ = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n    Job aJob = jobDefinition.prepare();\n\
+    \    aJob.setDescription(\"Running Sleep iteration \" + i);\n    JobParameter jp = aJob.getJobParameterByName(\"\
+    MilliSeconds\");\n    jp.setInValueNumber(new BigDecimal(SleepTime.intValue() * 1000));\n    jcsSession.persist();\n\
+    \    jcsSession.waitForJob(aJob);\n  }\n}"
+  parameters:
+  - name: Iterations
+    direction: in
+    type: Number
+    default: '10'
+    mandatory: false
+  - name: SleepTime
+    direction: in
+    type: Number
+    default: '60'
+    mandatory: false
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingPartTwo_ResilientProcessAutodiscoverWait.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingPartTwo_ResilientProcessAutodiscoverWaitKillChildren
+  type: redwoodscript
+  application: $2
+  description: Do a loop with child processes and wait for them using Resilient Completion Strategy ,
+    autodiscover restart and kill children with parent
+  command: "{\n  jcsJobContext.killJobWithParent(jcsJob);\n  jcsSession.persist();\n  int prevIterations\
+    \ = jcsJob.getNumChildJobs().intValue();\n  if (prevIterations > 0)\n  {\n    jcsSession.waitForAllChildren(jcsJob);\n\
+    \  }\n  for (int i = prevIterations; i < Iterations.intValue(); i++)\n  {\n    jcsOutLog.info(\"Submitting\
+    \ a sleep, iteration \" + i);\n    JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"\
+    System_Sleep\");\n    Job aJob = jobDefinition.prepare();\n    aJob.setDescription(\"Running Sleep\
+    \ iteration \" + i);\n    JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\");\n    jp.setInValueNumber(new\
+    \ BigDecimal(SleepTime.intValue() * 1000));\n    jcsSession.persist();\n    jcsSession.waitForJob(aJob);\n\
+    \  }\n}"
+  parameters:
+  - name: Iterations
+    direction: in
+    type: Number
+    default: '10'
+    mandatory: false
+  - name: SleepTime
+    direction: in
+    type: Number
+    default: '60'
+    mandatory: false
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingPartTwo_ResilientProcessAutodiscoverWaitKillChildren.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingPartTwo_ResilientProcessTrack
+  type: redwoodscript
+  application: $2
+  description: Do a loop with child processes and wait for them using Resilient Completion Strategy ,
+    track progress for restart
+  command: "{\n  BigDecimal it = jcsJob.getJobParameterByName(\"RanIterations\").getOutValueNumber();\n\
+    \  int prevIterations = (it == null ? 0 : it.intValue());\n  if (prevIterations > 0)\n  {\n    jcsSession.waitForAllChildren(jcsJob);\n\
+    \  }\n  for (int i = prevIterations; i < Iterations.intValue(); i++)\n  {\n    jcsOutLog.info(\"Submitting\
+    \ a sleep, iteration \" + i);\n    JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"\
+    System_Sleep\");\n    Job aJob = jobDefinition.prepare();\n    aJob.setDescription(\"Running Sleep\
+    \ iteration \" + i);\n    JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\");\n    jp.setInValueNumber(new\
+    \ BigDecimal(SleepTime.intValue() * 1000));\n    storeOutputParameter(i + 1);\n    jcsSession.persist();\n\
+    \    jcsSession.waitForJob(aJob);\n    jcsJob.refreshObject();\n  }\n}\nprivate void storeOutputParameter(int\
+    \ iterations)\n{\n  jcsJob.getJobParameterByName(\"RanIterations\").setOutValueNumber(new BigDecimal(iterations));\n\
+    \  jcsJobContext.setJobOutputParameter(\"RanIterations\", new BigDecimal(iterations));\n}"
+  parameters:
+  - name: Iterations
+    direction: in
+    type: Number
+    default: '10'
+    mandatory: false
+  - name: SleepTime
+    direction: in
+    type: Number
+    default: '60'
+    mandatory: false
+  - name: RanIterations
+    direction: out
+    type: Number
+    default: null
+    mandatory: false
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingPartTwo_ResilientProcessTrack.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingPartTwo_TemporaryCountedLock
+  type: redwoodscript
+  application: $2
+  description: Create a temporary counted lock on parallel processing
+  command: "{\n  jcsJobContext.killJobWithParent(jcsJob);\n  jcsSession.persist();\n  JobLock jl = jcsSession.createJobLock();\n\
+    \  jl.setName(\"Temp_Lock_For_\" + jcsJob.getJobId());\n  jl.setLockType(LockType.Counted);\n  jl.setMaxCount(Long.valueOf(MaxParallel.longValue()));\n\
+    \  jcsJob.registerAsTemporaryObject(jl);\n  jcsSession.persist();\n  jcsJob.refreshObject();\n  for\
+    \ (int i = 0; i < Iterations.intValue(); i++)\n  {\n    jcsOutLog.info(\"Submitting a sleep, iteration\
+    \ \" + i);\n    JobDefinition jobDefinition = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n\
+    \    Job aJob = jobDefinition.prepare();\n    aJob.setDescription(\"Running Sleep iteration \" + i);\n\
+    \    JobParameter jp = aJob.getJobParameterByName(\"MilliSeconds\");\n    jp.setInValueNumber(new\
+    \ BigDecimal(SleepTime.intValue() * 1000));\n    JobJobLock jjl = aJob.createJobJobLock(jl);\n   \
+    \ jjl.setRequiredCount(Long.valueOf(1));\n  }\n  jcsSession.persist();\n  jcsJobContext.waitForAllChildJobsExternalCompletionStrategy();\n\
+    }"
+  parameters:
+  - name: Iterations
+    direction: in
+    type: Number
+    default: '10'
+    mandatory: false
+  - name: SleepTime
+    direction: in
+    type: Number
+    default: '60'
+    mandatory: false
+  - name: MaxParallel
+    direction: in
+    type: Number
+    default: '3'
+    mandatory: false
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingPartTwo_TemporaryCountedLock.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScripingPartTwo_TemporaryLock
+  type: redwoodscript
+  application: $2
+  description: Create a temporary lock on parallel processing
+  command: "{\n  jcsJobContext.killJobWithParent(jcsJob);\n  jcsSession.persist();\n  JobLock jl = jcsSession.createJobLock();\n\
+    \  jl.setName(\"Temp_Lock_For_\" + jcsJob.getJobId());\n  jcsJob.registerAsTemporaryObject(jl);\n\
+    \  jcsSession.persist();\n  jcsJob.refreshObject();\n  for (int i = 0; i < Iterations.intValue();\
+    \ i++)\n  {\n    jcsOutLog.info(\"Submitting a sleep, iteration \" + i);\n    JobDefinition jobDefinition\
+    \ = jcsSession.getJobDefinitionByName(\"System_Sleep\");\n    Job aJob = jobDefinition.prepare();\n\
+    \    aJob.setDescription(\"Running Sleep iteration \" + i);\n    JobParameter jp = aJob.getJobParameterByName(\"\
+    MilliSeconds\");\n    jp.setInValueNumber(new BigDecimal(SleepTime.intValue() * 1000));\n    aJob.createJobJobLock(jl);\n\
+    \  }\n  jcsSession.persist();\n  jcsJobContext.waitForAllChildJobsExternalCompletionStrategy();\n}"
+  parameters:
+  - name: Iterations
+    direction: in
+    type: Number
+    default: '10'
+    mandatory: false
+  - name: SleepTime
+    direction: in
+    type: Number
+    default: '60'
+    mandatory: false
+  queue: System
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - 'source: JobDefinition\REDWOOD.ScripingPartTwo_TemporaryLock.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events: []
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+- name: ScriptingPartTwo_HandleFiles
+  type: os
+  application: $2
+  description: List all files in the directory of the file event
+  command: ls -ltr $(dirname $filename)
+  parameters:
+  - name: filename
+    direction: in
+    type: String
+    default: =waitEvents.ScriptingPartTwo_FileEvent.finalPath
+    mandatory: false
+  queue: ''
+  run_as: ''
+  max_starts: 1
+  timeout_seconds: null
+  time_zone: ''
+  connection: ''
+  outputs: []
+  extraction_notes:
+  - parameter 'filename' default looks like an expression, not a literal
+  - 'source: JobDefinition\REDWOOD.ScriptingPartTwo_HandleFiles.xml'
+  success_exit_codes: []
+  run_window: ''
+  run_window_exclude_dates: []
+  run_window_only_on: []
+  run_window_holidays: []
+  run_window_holiday_calendar: ''
+  fail_on_output_pattern: ''
+  wait_events:
+  - event: ScriptingPartTwo_FileEvent
+    clears: false
+    auto_submit: Never
+  raise_events: []
+  owners: []
+  on_window_closed: ''
+  report_query: ''
+chains: []
+schedules: []
+events:
+  ScriptingPartTwo_FileEvent: Waiting for a file
+unparsed_objects:
+  Application:
+  - Webinars
+  - Scripting Part Two
+  Library:
+  - Custom_Date
+  Partition:
+  - REDWOOD
+  Trigger:
+  - System_SystemWide_BeforeDefinitionChange

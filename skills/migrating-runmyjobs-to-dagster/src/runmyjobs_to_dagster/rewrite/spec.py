@@ -14,12 +14,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..convert import REVIEW, UNMAPPED, Result, _with_builtins, convert, slug
+from ..convert import REVIEW, UNMAPPED, Result, _builtin, _ignores_failure, _with_builtins, convert, slug
 from ..cron import element_to_cron
 from ..manifest import build_manifest
-from ..model import Call, Chain, Model, ProcessDef
+from ..model import Call, Chain, Model, ProcessDef, Step
+from . import redwoodscript
 
-SPEC_VERSION = 1
+SPEC_VERSION = 2          # 2: partitions, owners, events raised and waited on, window details, tolerated failures, expression parameters, report queries, RedwoodScript patterns
 SECRET_NAME = re.compile(r"pass(word|wd)?\b|secret|token|api_?key|credential|private|auth", re.I)
 SECRET_CMD = [
     re.compile(r"""((?:\b\w*(?:pass(?:word|wd)?|secret|token|api_?key|credential|private_?key)\w*)\s*[:=]\s*)(['"]?)([^\s'";|&]{3,})\2""", re.I),
@@ -214,6 +215,21 @@ def _call_spec(model: Model, f: _Flat, view: dict, chain: Chain) -> dict:
         "step_status_handlers": f.step_handlers, "step_precondition": f.step_precondition,
         "converter": [{"manifest_id": r["manifest_id"], "artifact": r["artifact"], "status": r["status"], "caveat": r["caveat"], "notes": r["notes"]} for r in conv_rows],
     }
+    if proc is not None:
+        spec.update({
+            "owners": list(proc.owners), "raise_events": list(proc.raise_events), "definition_wait_events": list(proc.wait_events),
+            "run_window_exclude_dates": list(proc.run_window_exclude_dates), "run_window_only_on": list(proc.run_window_only_on),
+            "run_window_holidays": list(proc.run_window_holidays), "run_window_holiday_calendar": proc.run_window_holiday_calendar,
+            "on_window_closed": proc.on_window_closed, "fail_on_output_pattern": proc.fail_on_output_pattern,
+            "report_query": proc.report_query,
+        })
+    spec["expression_parameters"] = sorted(k for k, v in params.items() if isinstance(v, str) and v.strip().startswith(("=", "${")))
+    spec["tolerated_failure"] = _ignores_failure(Step(name=f.step, status_handlers=f.step_handlers))      # 'mark completed' on Error: the converter's rule
+    if f.kind == "redwoodscript" and proc is not None:
+        subs = redwoodscript.submitted(proc.command)
+        spec["redwoodscript"] = {"patterns": redwoodscript.detect(proc.command),
+                                 "looks_up_definitions": [{"name": n, "in_export": n in model.processes or n in model.chains,
+                                                           "builtin": n not in model.processes and _builtin(n) is not None} for n in subs]}
     if f.kind == "missing":
         spec["missing_definition"] = "not in the export (a built-in with no mapping, or export it too)"
     if f.kind == "mail":
@@ -262,7 +278,11 @@ MUST_PRESERVE = [
     "the schedule: cron meaning, time zone, and any end date (a submit frame with several elements is a union of cycles)",
     "the concurrency each queue enforces (queue limits are shared across units, see ESTATE.md)",
     "retries from restart handlers and from Maximum Starts, timeouts, and which exit codes count as success",
-    "what stops the run (a failing step stops the chain) and what continues (a status handler that marks a step completed on error)",
+    "what stops the run (a failing step stops the chain) and what continues (a status handler that marks a step completed on error: the failure is still visible, e.g. a WARN asset check, never silently swallowed)",
+    "partitions (the run date, or the rows of a Table a loop ran over): one partition per key, each key passed to the step as its parameter",
+    "run windows, including excluded dates, only-on dates and holidays: outside the window the step is skipped, not failed, and whether the steps after it still run",
+    "events: what this unit waits for and what it raises for others (another unit may start on it)",
+    "owners, where the model gives them",
     "notification targets (who is emailed) and connection names; secrets and credentials come from the environment, never from code",
 ]
 ACCEPTABLE = [
@@ -335,6 +355,20 @@ def build_unit(model: Model, result: Result, manifest: dict, kind: str, name: st
             pre.append({"where": f"call {c['id']}", "text": _pre_text(c["precondition"])})
     handlers = [{"where": f"step {st.name}", "text": _handler_text(h), "raw": h} for st in (chain.steps if chain else []) for h in st.status_handlers]
     events = [{"where": c["id"], "event": w.get("event"), "clears": w.get("clears")} for c in calls for w in c["wait_events"]]
+    holder = chain if chain is not None else proc
+    events += [{"where": f"{'chain' if chain else 'process'} {name}", "event": w.get("event"), "clears": w.get("clears")} for w in (holder.wait_events if holder else [])]
+    events += [{"where": c["id"], "event": w.get("event"), "clears": w.get("clears")} for c in calls if chain is not None for w in c.get("definition_wait_events", [])]
+    raised = [{"where": f"{'chain' if chain else 'process'} {name}", "event": r.get("event"), "on": r.get("on", "Completed")} for r in (holder.raise_events if holder else [])]
+    raised += [{"where": c["id"], "event": r.get("event"), "on": r.get("on", "Completed")} for c in calls if chain is not None for r in c.get("raise_events", [])]
+    owners = sorted(set((holder.owners if holder else [])) | {o for c in calls for o in c.get("owners", [])})
+    partitions = {k: v for k, v in (chain.partitions if chain is not None else {}).items() if k != "loop"}
+    loop = (chain.partitions or {}).get("loop") if chain is not None else None
+    window_detail = {k: getattr(holder, k) for k in ("run_window_exclude_dates", "run_window_only_on", "run_window_holidays", "run_window_holiday_calendar", "on_window_closed")
+                     if holder is not None and getattr(holder, k, None)}
+    tolerated = [c["id"] for c in calls if c.get("tolerated_failure")]
+    expr_params = [{"call": c["id"], "parameters": c["expression_parameters"]} for c in calls if c.get("expression_parameters")]
+    scripts = [{"call": c["id"], **c["redwoodscript"]} for c in calls if c.get("redwoodscript")]
+    reports = [{"call": c["id"], "query": c["report_query"]} for c in calls if c.get("report_query")]
     notes_from_extractor = list(chain.notes) if chain else []
     window = (chain.run_window if chain else (proc.run_window if proc else ""))
     notifications = [c["notification"] | {"call": c["id"]} for c in calls if c.get("notification")]
@@ -355,6 +389,21 @@ def build_unit(model: Model, result: Result, manifest: dict, kind: str, name: st
         accounting.append({"id": f"{name}#handler{i + 1}", "kind": "status_handler", "what": f"{h['where']}: {h['text']}"})
     for i, ev in enumerate(events):
         accounting.append({"id": f"{name}#wait{i + 1}", "kind": "wait_event", "what": f"{ev['where']} waits for event {ev['event']}"})
+    for i, ev in enumerate(raised):
+        accounting.append({"id": f"{name}#raise{i + 1}", "kind": "raise_event", "what": f"{ev['where']} raises event {ev['event']} when {ev['on']}"})
+    if partitions:
+        accounting.append({"id": f"{name}#partitions", "kind": "partitions", "what": (f"partitioned by the rows of table {loop['table']} (column {loop['column']}): {partitions.get('values')}" if loop else
+                                                                                       f"partitioned: {partitions}")})
+    if owners:
+        accounting.append({"id": f"{name}#owners", "kind": "owners", "what": f"owned by {', '.join(owners)}"})
+    if window_detail:
+        accounting.append({"id": f"{name}#window_rules", "kind": "run_window", "what": f"run window rules beyond the hours: {window_detail}"})
+    for cid in tolerated:
+        accounting.append({"id": f"{cid}#tolerated", "kind": "tolerated_failure", "what": "on Error RunMyJobs marks this step completed: a failure is recorded and the chain carries on"})
+    for e in expr_params:
+        accounting.append({"id": f"{e['call']}#expressions", "kind": "expression_parameter", "what": f"parameter(s) {', '.join(e['parameters'])} are RunMyJobs expressions evaluated at run time"})
+    for r in reports:
+        accounting.append({"id": f"{r['call']}#report", "kind": "report", "what": "renders a RunMyJobs Report (a query over RunMyJobs's own data)"})
     if window:
         accounting.append({"id": f"{name}#run_window", "kind": "run_window", "what": f"{'chain' if chain else 'process'} runs only inside {window}; outside it the run is skipped (not failed)"})
     for c in calls:
@@ -376,6 +425,8 @@ def build_unit(model: Model, result: Result, manifest: dict, kind: str, name: st
         "retries": {c["id"]: _retries(c) for c in calls},
         "file_events": [f["name"] for f in fes],
         "structural_checks": [{"call": c["id"], "output": o, "check": "file exists and is not empty"} for c in calls for o in c["outputs"] if FILE_OUTPUT.match(o)],
+        "partitions": ({"type": partitions.get("type"), "values": [str(v) for v in partitions.get("values", [])], "start": str(partitions.get("start", ""))} if partitions else None),
+        "owners": owners,
         "external_systems": sorted({c["type"] for c in calls if c["type"] in ("sap", "mail", "sql", "missing", "recursive")} | ({"dbt_cloud/hvr (heuristic)"} if any("recogni" in " ".join(n for r in c["converter"] for n in r["notes"]) for c in calls) else set())),
     }
     spec = {
@@ -386,6 +437,8 @@ def build_unit(model: Model, result: Result, manifest: dict, kind: str, name: st
                         "has_default": p.default is not None, "mandatory": p.mandatory} for p in ((chain.parameters if chain else (proc.parameters if proc else [])))],
         "steps": steps, "calls": calls, "edges": order_pairs, "flatten_notes": flat_notes,
         "schedules": scheds, "file_events": fes, "queues": queues, "preconditions": pre, "status_handlers": handlers, "wait_events": events,
+        "partitions": partitions, "partition_loop": loop, "owners": owners, "raise_events": raised, "window_rules": window_detail,
+        "tolerated_failures": tolerated, "expression_parameters": expr_params, "redwoodscript": scripts, "reports": reports,
         "notifications": notifications, "connections": connections, "time_zones": tzs, "run_window": window, "extractor_notes": notes_from_extractor,
         "accounting": accounting, "expected": expected,
         "must_preserve": MUST_PRESERVE, "acceptable_differences": ACCEPTABLE,
@@ -556,6 +609,26 @@ def render_spec_md(s: dict) -> str:
             A(f"- notification: email to `{c['notification']['to'] or '(set at run time)'}` cc `{c['notification']['cc'] or '-'}` subject `{c['notification']['subject']}`")
         if c.get("missing_definition"):
             A(f"- the definition is {c['missing_definition']}")
+        if c.get("tolerated_failure"):
+            A("- on Error RunMyJobs marks this step completed: the failure must stay visible (recorded on the materialization, a WARN asset check named `tolerated_failure`) and the steps after it still run")
+        if c.get("expression_parameters"):
+            A(f"- parameter(s) {', '.join(f'`{p}`' for p in c['expression_parameters'])} hold RunMyJobs expressions evaluated at run time (the converter passes them empty): translate each "
+              "to Python (a date expression becomes the partition key or `datetime`; `=Loop.getString(...)` becomes the partition key)")
+        if c.get("report_query"):
+            A(f"- renders the RunMyJobs Report whose query is `{c['report_query']}` (RunMyJobs's own data): see `reference/rewrite-patterns/job-history.md`")
+        if c.get("fail_on_output_pattern"):
+            A(f"- the step fails when its output matches `{c['fail_on_output_pattern']}`, even on exit 0")
+        for r in c.get("raise_events", []):
+            A(f"- raises event `{r.get('event')}` when {r.get('on', 'Completed')}")
+        if c.get("owners"):
+            A(f"- owners: {', '.join(c['owners'])}")
+        rs = c.get("redwoodscript")
+        if rs:
+            A("- RedwoodScript patterns (read the catalog entry before porting; port the logic, do not stub it unless the entry says the construct has no Dagster counterpart):")
+            for p in rs["patterns"]:
+                A(f"  - **{p['pattern']}**: {p['what']}; evidence {', '.join(f'`{e}`' for e in p['evidence']) or '-'}; see `{p['catalog']}`")
+            for d in rs["looks_up_definitions"]:
+                A(f"  - looks up definition `{d['name']}` by name: " + ("in this export" if d["in_export"] else "a RunMyJobs built-in the converter maps" if d["builtin"] else "NOT in this export (export it, or decide what it was)"))
         for n in c["extraction_notes"]:
             A(f"- extractor note: {n}")
         for r in c["converter"]:
@@ -590,8 +663,22 @@ def render_spec_md(s: dict) -> str:
     else:
         A("- none")
     A("")
+    A("## Partitions, owners, run-window rules")
+    A("")
+    if s["partitions"]:
+        lp = s["partition_loop"]
+        A(f"- partitions: `{_j(s['partitions'])}`" + (f" (the rows of RunMyJobs table `{lp['table']}`, column `{lp['column']}`, that a loop step ran the next step over; the loop driver is not a step any more)" if lp else ""))
+    if s["owners"]:
+        A(f"- owners (hand-written in the model): {', '.join(s['owners'])}")
+    if s["window_rules"]:
+        A(f"- run-window rules beyond the hours: `{_j(s['window_rules'])}`")
+    if not (s["partitions"] or s["owners"] or s["window_rules"]):
+        A("- none")
+    A("")
     A("## Preconditions, status handlers, events, notifications")
     A("")
+    for e in s["raise_events"]:
+        A(f"- raises event `{e['event']}` at {e['where']} when {e['on']} (another unit may wait for it)")
     for p in s["preconditions"]:
         A(f"- precondition at {p['where']}: {p['text']} (the time window's own definition is not in the export)")
     for h in s["status_handlers"]:
@@ -602,7 +689,7 @@ def render_spec_md(s: dict) -> str:
         A(f"- extractor note on the chain: {n}")
     for n in s["notifications"]:
         A(f"- notification from {n['call']}: to `{n['to'] or '(set at run time)'}`")
-    if not (s["preconditions"] or s["status_handlers"] or s["wait_events"] or s["extractor_notes"] or s["notifications"]):
+    if not (s["preconditions"] or s["status_handlers"] or s["wait_events"] or s["raise_events"] or s["extractor_notes"] or s["notifications"]):
         A("- none")
     A("")
     A("## Connections and endpoints (names only)")

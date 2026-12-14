@@ -1,0 +1,93 @@
+{
+ "candidate_boundaries": [
+  {
+   "inferred": true,
+   "text": "queue System is used by ScripingIntro_CreateChainExample, ScripingIntro_CreateChainFromCSVExample, ScripingIntro_CreateDefinitionExample, ScripingIntro_DuplicateDefinitionExample, ScripingIntro_MassUpdateDefaultParameters, ScripingIntro_SubmitJob, ScripingIntro_SubmitJobAndWait, ScripingIntro_SubmitJobAndWaitForChildren, ScripingIntro_SubmitJobAndWaitWriteStatus, ScripingIntro_SubmitJobStandalone, ScripingIntro_SubmitJobStandaloneInTheFuture: one pool `system` with one limit shared by all of them (not one pool per unit)"
+  }
+ ],
+ "chains_called_by": {},
+ "chains_calling_chains": {},
+ "converter_dispositions": {
+  "ScripingIntro_CreateChainExample": "stubbed",
+  "ScripingIntro_CreateChainFromCSVExample": "stubbed",
+  "ScripingIntro_CreateDefinitionExample": "stubbed",
+  "ScripingIntro_DuplicateDefinitionExample": "stubbed",
+  "ScripingIntro_MassUpdateDefaultParameters": "stubbed",
+  "ScripingIntro_SubmitJob": "stubbed",
+  "ScripingIntro_SubmitJobAndWait": "stubbed",
+  "ScripingIntro_SubmitJobAndWaitForChildren": "stubbed",
+  "ScripingIntro_SubmitJobAndWaitWriteStatus": "stubbed",
+  "ScripingIntro_SubmitJobStandalone": "stubbed",
+  "ScripingIntro_SubmitJobStandaloneInTheFuture": "stubbed",
+  "ScriptingIntro_LoopOverSAPJobsTable": "stubbed",
+  "ScriptingIntro_LoopOverTableParameter": "stubbed"
+ },
+ "declared_events": [],
+ "events_waited_for": {},
+ "inline_wrapper_chains": [],
+ "integrations": [],
+ "queue_units": [
+  {
+   "manifest_id": "U021",
+   "source": "System"
+  }
+ ],
+ "queues": {
+  "System": {
+   "max_concurrency": null,
+   "pool": "system",
+   "units": [
+    "ScripingIntro_CreateChainExample",
+    "ScripingIntro_CreateChainFromCSVExample",
+    "ScripingIntro_CreateDefinitionExample",
+    "ScripingIntro_DuplicateDefinitionExample",
+    "ScripingIntro_MassUpdateDefaultParameters",
+    "ScripingIntro_SubmitJob",
+    "ScripingIntro_SubmitJobAndWait",
+    "ScripingIntro_SubmitJobAndWaitForChildren",
+    "ScripingIntro_SubmitJobAndWaitWriteStatus",
+    "ScripingIntro_SubmitJobStandalone",
+    "ScripingIntro_SubmitJobStandaloneInTheFuture"
+   ]
+  }
+ },
+ "schedules_by_target": {},
+ "shared_declared_outputs": {},
+ "shared_process_definitions": {},
+ "top_level_chains": [
+  "ScriptingIntro_LoopOverSAPJobsTable",
+  "ScriptingIntro_LoopOverTableParameter"
+ ],
+ "unit_kinds": {
+  "ScripingIntro_CreateChainExample": "process_definition",
+  "ScripingIntro_CreateChainFromCSVExample": "process_definition",
+  "ScripingIntro_CreateDefinitionExample": "process_definition",
+  "ScripingIntro_DuplicateDefinitionExample": "process_definition",
+  "ScripingIntro_MassUpdateDefaultParameters": "process_definition",
+  "ScripingIntro_SubmitJob": "process_definition",
+  "ScripingIntro_SubmitJobAndWait": "process_definition",
+  "ScripingIntro_SubmitJobAndWaitForChildren": "process_definition",
+  "ScripingIntro_SubmitJobAndWaitWriteStatus": "process_definition",
+  "ScripingIntro_SubmitJobStandalone": "process_definition",
+  "ScripingIntro_SubmitJobStandaloneInTheFuture": "process_definition",
+  "ScriptingIntro_LoopOverSAPJobsTable": "chain",
+  "ScriptingIntro_LoopOverTableParameter": "chain"
+ },
+ "units": [
+  "ScripingIntro_CreateChainExample",
+  "ScripingIntro_CreateChainFromCSVExample",
+  "ScripingIntro_CreateDefinitionExample",
+  "ScripingIntro_DuplicateDefinitionExample",
+  "ScripingIntro_MassUpdateDefaultParameters",
+  "ScripingIntro_SubmitJob",
+  "ScripingIntro_SubmitJobAndWait",
+  "ScripingIntro_SubmitJobAndWaitForChildren",
+  "ScripingIntro_SubmitJobAndWaitWriteStatus",
+  "ScripingIntro_SubmitJobStandalone",
+  "ScripingIntro_SubmitJobStandaloneInTheFuture",
+  "ScriptingIntro_LoopOverSAPJobsTable",
+  "ScriptingIntro_LoopOverTableParameter"
+ ],
+ "unused_queues": [],
+ "version": 2
+}

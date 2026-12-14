@@ -64,8 +64,20 @@ def test_a_loop_over_a_one_column_table_becomes_static_partitions_and_the_driver
     assert ch.partitions["type"] == "static" and ch.partitions["values"] == ["entry 1", "entry 2", "entry 3"] and ch.partitions["param"] == "p1"
     assert [s.name for s in ch.steps] == ["Step 2"]                              # the driver step is gone, and so is its inline definition
     assert "System_Internal_Chain22930555" not in model.processes
-    sap = model.chains["ScriptingIntro_LoopOverSAPJobsTable"]                    # two columns (abap, variant): named, not guessed
-    assert not sap.partitions and any("several columns (abap, variant)" in n for n in sap.notes)
+    sap = model.chains["ScriptingIntro_LoopOverSAPJobsTable"]                    # its driver filters rows (jobname == demo1 / demo2): named, not guessed
+    assert not sap.partitions and sum("a filter in the script selects" in n for n in sap.notes) == 2
+
+
+def test_a_loop_reading_several_columns_or_an_expression_of_one_is_named_not_converted(monkeypatch):
+    import runmyjobs_to_dagster.extract_car as ex
+    real = ex._loops
+    monkeypatch.setattr(ex, "_loops", lambda m, s: None)
+    raw, _ = ex.load_car(PUB / "howto-webinar-scripting-introduction")
+    drv = raw.processes["System_Internal_Chain22949555"]
+    drv.command = drv.command.replace("(row -> jobname.equals(row.getString(\"jobname\")))", "null")      # no row filter: the columns decide
+    real(raw, set())
+    sap = raw.chains["ScriptingIntro_LoopOverSAPJobsTable"]
+    assert not sap.partitions and any("builds a value from column(s) jobname with an expression" in n for n in sap.notes)
 
 
 def test_a_scheduled_loop_is_not_converted(monkeypatch):

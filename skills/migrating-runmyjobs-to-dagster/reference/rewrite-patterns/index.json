@@ -1,0 +1,51 @@
+{
+  "source": "tests/fixtures/redwood_public (Redwood Software, Apache-2.0)",
+  "tested_by": "tests/test_rewrite_patterns.py",
+  "patterns": [
+    {
+      "pattern": "submit_and_wait",
+      "page": "submit-and-wait.md",
+      "example": "submit_and_wait.py"
+    },
+    {
+      "pattern": "submit",
+      "page": "submit.md",
+      "example": "submit.py"
+    },
+    {
+      "pattern": "wait_for_children",
+      "page": "wait-for-children.md",
+      "example": "wait_for_children.py"
+    },
+    {
+      "pattern": "output_parameters",
+      "page": "output-parameters.md",
+      "example": "output_parameters.py"
+    },
+    {
+      "pattern": "lock",
+      "page": "locks.md",
+      "example": "locks.py"
+    },
+    {
+      "pattern": "table_loop",
+      "page": "table-loop.md",
+      "example": "table_loop.py"
+    },
+    {
+      "pattern": "job_history",
+      "page": "job-history.md",
+      "example": "job_history.py"
+    },
+    {
+      "pattern": "repository_admin",
+      "page": "repository-admin.md",
+      "example": null
+    },
+    {
+      "pattern": "plain",
+      "page": "README.md",
+      "example": null
+    }
+  ]
+}
