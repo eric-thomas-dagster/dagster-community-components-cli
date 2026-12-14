@@ -1026,10 +1026,88 @@ def rest_auth_headers(auth: dict | None) -> dict:
         req = urllib.request.Request(f"https://login.microsoftonline.com/{a['tenant']}/oauth2/v2.0/token", data=body, method="POST")
         with urllib.request.urlopen(req, timeout=60) as r:
             return {"Authorization": "Bearer " + _json.loads(r.read())["access_token"]}
+    if t == "ServicePrincipalCert":
+        cid = a.get("client_id") or _conn_url(a.get("client_id_env") or "")
+        cert = _conn_url(a["cert_env"])
+        if not cid or not cert:
+            raise AdfExprError(f"set {a['cert_env']} to the service principal's certificate (a .pfx path or its base64 PKCS#12 content)"
+                               + (f" and {a['client_id_env']}" if a.get("client_id_env") else "") + " (the REST linked service's service principal)")
+        from azure.identity import CertificateCredential
+        cred = CertificateCredential(a["tenant"], cid, certificate_data=_pfx_bytes(cert), password=_conn_url(a.get("password_env") or "") or None)
+        return {"Authorization": "Bearer " + cred.get_token(scope).token}
     if t == "MSI":
         from azure.identity import DefaultAzureCredential
         return {"Authorization": "Bearer " + DefaultAzureCredential().get_token(scope).token}
     raise AdfExprError(f"REST authentication {t!r} is not translated")
+
+
+def _pfx_bytes(value: str) -> bytes:
+    """A certificate given as a path to a .pfx file or as its base64 PKCS#12 content (how ADF embeds it), as bytes."""
+    v = str(value).strip()
+    if os.path.isfile(v):
+        with open(v, "rb") as fh:
+            return fh.read()
+    return _b64.b64decode(v)
+
+
+def _header_dict(h) -> dict:
+    """ADF's additionalHeaders: a dict, or text with one 'Name: value' per line."""
+    if not h:
+        return {}
+    if isinstance(h, dict):
+        return {str(k): str(v) for k, v in h.items()}
+    out = {}
+    for ln in str(h).splitlines():
+        if ":" in ln:
+            k, v = ln.split(":", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def adf_http_source(ctx: "Ctx", name: str, url, *, method: str = "GET", headers=None, body=None, auth: dict | None = None, timeout_s: float = 100,
+                    verify: bool = True) -> str:
+    """The file an HTTP linked service serves (HttpServerLocation), downloaded into a new local folder, which is returned: the Copy then reads that folder
+    as it reads a file server. The request is the source's HttpReadSettings (requestMethod, additionalHeaders, requestBody, httpRequestTimeout); the
+    linked service's authentication is Basic, Digest or ClientCertificate (a .pfx from the environment, mutual TLS through the registry HTTPResource), and
+    its authHeaders are sent with every request. enableServerCertificateValidation false is verify=False. The file keeps the url path's last segment as its
+    name (data when there is none). In a dry run nothing is requested and the folder stays empty. Secrets are read through _conn_url (a resource, the
+    environment, or Key Vault)."""
+    import posixpath
+    import tempfile
+    d = tempfile.mkdtemp(prefix="adf_http_")
+    fname = posixpath.basename(urllib.parse.urlsplit(str(url)).path) or "data"
+    if dry_run():
+        ctx.log(f"[{ctx.pipeline}] {name}: {method} {url} (dry run, not requested)")
+        return d
+    from dagster_community_components.resources.http_resource.component import HTTPResource
+    a = auth or {}
+    kw: dict = {}
+    if a.get("type") == "ClientCertificate":
+        pfx = _conn_url(a["pfx_env"])
+        if not pfx:
+            raise AdfExprError(f"set {a['pfx_env']} to the client certificate (a .pfx path or its base64 PKCS#12 content; the HTTP linked service's embeddedCertData)")
+        kw.update(client_cert_pfx=pfx, client_cert_password=_conn_url(a.get("password_env") or "") or "")
+    session = HTTPResource(**kw).get_session()
+    if a.get("type") in ("Basic", "Digest"):
+        user = a.get("user") or _conn_url(a.get("user_env") or "")
+        pwd = _conn_url(a["password_env"])
+        if user is None or pwd is None:
+            raise AdfExprError(f"set {a['password_env']}" + (f" and {a['user_env']}" if a.get("user_env") else "") + f" (the HTTP linked service's {a['type'].lower()} authentication)")
+        if a["type"] == "Digest":
+            from requests.auth import HTTPDigestAuth
+            session.auth = HTTPDigestAuth(user, pwd)
+        else:
+            session.auth = (user, pwd)
+    hdrs = {**{k: str(v) for k, v in (a.get("headers") or {}).items()}, **_header_dict(headers)}
+    ctx.log(f"[{ctx.pipeline}] {name}: {method} {url}")
+    with session.request(str(method).upper(), str(url), headers=hdrs, data=body if body is not None else None, timeout=timeout_s, verify=verify, stream=True) as r:
+        if r.status_code >= 400:
+            raise AdfFail(f"{name}: {method} {url} returned HTTP {r.status_code}: {r.text[:500]}")
+        with open(os.path.join(d, fname), "wb") as fh:
+            for chunk in r.iter_content(1 << 16):          # undoes a gzip / deflate content encoding, as ADF does
+                fh.write(chunk)
+    return d
+
 
 
 def use_connections(values: dict) -> None:

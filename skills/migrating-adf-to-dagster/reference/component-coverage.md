@@ -94,7 +94,7 @@ No removed field in a component the converter emits (field diff 0.10.210 to 0.10
 1. `sql_server_stored_procedure_workspace` `assets_by_procedure.<proc>.params` is no longer re-parsed by the YAML resolver (typed `SqlServerProcedureOverride`, `Resolver.passthrough()`): `'1.50'`, `'1e3'`, `'007'`, `'true'` and the like arrive as the same text, an unquoted integer or boolean keeps its type (RUN, dry-run log through the generated project). The converter no longer keeps such a call inline (`split._coerces` is removed). Tradeoff: `{{ env.X }}` is not templated inside `params`, which the converter never writes.
 2. `adls_to_database_asset` raises a `UserWarning` at construction for `null_value` with `read_as_text` false and no `dtype_mapping`; the coercion itself (`'001'` becomes 1) is unchanged (RUN). The converter sets both, so it never meets the warning.
 3. `null_value` without `read_as_text` was still open in 0.10.210 and is closed in 0.10.216 (RUN: '001' keeps its text, no warning; the converter still writes both fields). Still open: two instances with the same prefix still collide on the asset key (by construction, not a bug).
-4. The generated project pins `dagster-community-components>=0.10.226` since the 0.10.226 adoption (0.10.210 was needed for the parameter adoption; the pin follows the release the converter is tested on).
+4. The generated project pins `dagster-community-components>=0.10.230` (raised from `>=0.10.226`, which had lagged behind the fields the converter emits since the 0.10.227 adoption) (0.10.210 was needed for the parameter adoption; the pin follows the release the converter is tested on).
 
 ## What 0.10.209 changed
 
