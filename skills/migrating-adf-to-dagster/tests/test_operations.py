@@ -688,3 +688,59 @@ def test_web_activity_user_assigned_identity_is_the_http_resource_s_managed_iden
     monkeypatch.setenv("ADF_WEB_P_CALL_MI_CLIENT_ID", "uami-client")
     res = rt._http_resource({"type": "MSI", "resource": "https://api.example.com", "client_id_env": "ADF_WEB_P_CALL_MI_CLIENT_ID"}, 30)
     assert res.auth_type == "azure_managed_identity" and res.azure_managed_identity_client_id == "uami-client"
+
+
+# ---- bugs a held-out public corpus exposed (2026-12-14: 158 GitHub repos never read before) ---------------------------------------------------------
+
+def test_the_generated_project_ships_tzmap_so_time_zone_functions_load(tmp_path, monkeypatch):
+    import sys
+    from adf_to_dagster.convert import write_project
+    act = {"name": "SetLocal", "type": "SetVariable", "typeProperties": {"variableName": "v", "value": {"type": "Expression",
+           "value": "@convertFromUtc('2024-01-01T12:00:00Z', 'W. Europe Standard Time')"}}}
+    result = _fx(tmp_path, [act], variables={"v": {"type": "String"}})
+    write_project(result, tmp_path / "o", "p")
+    assert (tmp_path / "o" / "src" / "p" / "tzmap.py").is_file()
+    monkeypatch.syspath_prepend(str(tmp_path / "o" / "src"))
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    for k in [m for m in sys.modules if m == "p" or m.startswith("p.")]:
+        monkeypatch.delitem(sys.modules, k)
+    import importlib
+    rt = importlib.import_module("p.runtime")
+    assert rt.fx.convertfromutc("2024-01-01T12:00:00Z", "W. Europe Standard Time").startswith("2024-01-01T13:00:00")
+
+
+def test_a_pipeline_name_ending_in_an_underscore_generates_valid_code(tmp_path):
+    result = _fx(tmp_path, [{"name": "W", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 1}}], name="test pipeline ")
+    compile(result.code, "gen.py", "exec")
+    assert "]_," not in result.code and "None_" not in result.code
+
+
+@pytest.mark.parametrize("act, missing", [
+    ({"name": "F", "type": "Filter", "typeProperties": {"condition": {"type": "Expression", "value": "@true"}}}, "items"),
+    ({"name": "I", "type": "IfCondition", "typeProperties": {"ifTrueActivities": []}}, "expression"),
+], ids=["filter without items", "if without expression"])
+def test_an_unfinished_control_activity_is_a_stub_not_a_crash(tmp_path, act, missing):
+    result = _fx(tmp_path, [act])
+    stubs = result.meta["pipelines"]["P"]["stubs"]
+    assert len(stubs) == 1 and f"has no {missing}" in stubs[0][2]
+
+
+def test_replace_and_max_take_a_dry_run_stand_in(monkeypatch):
+    import adf_to_dagster.runtime as rt
+    monkeypatch.setenv("ADF_DRY_RUN", "1")
+    assert rt.fx.replace("a-b", "-", rt.DRY) == "a<dry>b"
+    assert isinstance(rt.fx.max_([]), rt.Dry) and isinstance(rt.fx.min_([]), rt.Dry)
+    monkeypatch.delenv("ADF_DRY_RUN")
+    assert rt.fx.max_([3, 7]) == 7
+    with pytest.raises(ValueError):
+        rt.fx.max_([])                            # a real run fails, as ADF does on an empty array
+
+
+def test_the_editor_s_lower_case_supportrfc5988_pagination_key_is_accepted(tmp_path):
+    fx = tmp_path / "f"
+    _rest_factory(tmp_path, 1, {"authenticationType": "Anonymous"})
+    p = json.loads((fx / "pipeline" / "Pull.json").read_text())
+    p["properties"]["activities"][0]["typeProperties"]["source"]["paginationRules"] = {"supportRFC5988": "true"}
+    (fx / "pipeline" / "Pull.json").write_text(json.dumps(p))
+    result = convert(load(fx), pkg="p")
+    assert not result.meta["pipelines"]["Pull"]["stubs"] and "pagination={'SupportRFC5988': 'true'}" in result.code

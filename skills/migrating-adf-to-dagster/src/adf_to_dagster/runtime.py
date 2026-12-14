@@ -304,7 +304,7 @@ class fx:
         return v in c
 
     @staticmethod
-    def replace(s, a, b): return str(s).replace(a, b)
+    def replace(s, a, b): return str(s).replace(str(a), str(b))           # a Dry stand-in (dry run) is text, as anywhere else
     @staticmethod
     def split(s, sep): return str(s).split(sep) if sep else list(str(s))
     @staticmethod
@@ -424,9 +424,13 @@ class fx:
         g = uuid.uuid4()
         return {"N": g.hex, "D": str(g), "B": "{" + str(g) + "}", "P": "(" + str(g) + ")", "X": "{0x%s,0x%s,0x%s,{%s}}" % (g.hex[:8], g.hex[8:12], g.hex[12:16], ",".join("0x" + g.hex[i:i + 2] for i in range(16, 32, 2)))}.get(str(fmt).upper(), str(g))
     @staticmethod
-    def min_(*a): return min(a[0]) if len(a) == 1 and isinstance(a[0], list) else min(a)
+    def min_(*a):
+        v = a[0] if len(a) == 1 and isinstance(a[0], list) else a
+        return DRY if not v and dry_run() else min(v)       # an array a dry run left empty (nothing was read) has no minimum to report
     @staticmethod
-    def max_(*a): return max(a[0]) if len(a) == 1 and isinstance(a[0], list) else max(a)
+    def max_(*a):
+        v = a[0] if len(a) == 1 and isinstance(a[0], list) else a
+        return DRY if not v and dry_run() else max(v)
     @staticmethod
     def range_(start, count): return list(range(start, start + count))
 

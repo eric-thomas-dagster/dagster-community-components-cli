@@ -16,6 +16,30 @@ Run on (cloned for local analysis, not redistributed; only Microsoft's samples a
 
 "Converted" means no stub and no stated difference (a few pipelines moved from converted to review when the documentation checks added honest notes about, for example, ignored `typeConversion` and `escapeChar` settings); "review" means translated with a caveat or one stub; "unmapped" means every activity is a stub. Read it with care: procfwk is 275 of the 584 and is one framework with many near-identical pipelines, and these are public examples and frameworks, not a customer estate.
 
+## Held-out run (2026-12-14): 158 GitHub repos never read before
+
+A GitHub code search (pipeline JSON and ARM templates with `Microsoft.DataFactory/factories/pipelines`) found 164 repos; the 10 above were dropped and 158 of the rest cloned (4 failed), keeping only their JSON. Most are small learning and demo projects (one to a few pipelines each); a few are frameworks (antares-solutions/base-mdp-framework, nirnab/framework, AbePabbathi/oneenv-adf). The same factory can be counted more than once when a repo holds both its git folder and its ARM template (and linked templates): base-mdp-framework is counted four times, so treat totals as upper bounds and per-repo results as the honest unit.
+
+First contact, before any fix (this is the held-out number):
+
+| Factories | Pipelines | Converted | Review | Unmapped | Dry-run clean | Stub | `Fail` activity | Unexpected | Factory crashes |
+|---|---|---|---|---|---|---|---|---|---|
+| 228 | 1,387 | 293 | 869 | 225 | 974 | 327 | 8 | 47 | 3 |
+
+So 974 of 1,356 pipelines that ran (72%) dry-ran clean on first contact, and 47 (3.5%) failed where they should not have. The causes, all fixed with a test in `tests/test_operations.py` (section "bugs a held-out public corpus exposed"):
+
+1. The generated project did not ship `tzmap.py`, which `runtime._zone` imports, so any pipeline calling `convertFromUtc` / `convertTimeZone` and friends failed to load (28 pipelines).
+2. A pipeline whose slug ends in `_` turned the code's placeholders into a syntax error (`deps=[...]_`), since `__ADF_DEPS_x__` is a prefix of `__ADF_DEPS_x___`; placeholders now end in `$`.
+3. `replace()` with a dry run's stand-in value as its replacement (7), and `max()` / `min()` over an array a dry run left empty (1), failed the dry run.
+4. An unfinished Filter (no `items`) or If Condition (no `expression`), which ADF would not publish, crashed the converter instead of becoming a stub (2 factories).
+5. ADF's own editor writes the pagination key `supportRFC5988`; only the documented `SupportRFC5988` was accepted, so 34 REST copies were stubs.
+
+After the fixes: 228 factories, 1,445 pipelines (the crashed factories now convert), 1,033 dry-run clean, 371 stub, 8 `Fail` activity, 2 unexpected, 0 crashes (measured before fix 5, which moves REST copies out of the stub column). The 2 left are invalid sources that ADF would fail too: a ForEach over a variable whose default is the text `"[1, 2, 3]"`, and a ForEach over a whole activity output rather than its `.value`.
+
+Top stubs in the held-out set, for what to translate next: Execute Pipeline calls to pipelines missing from the export or with an expression for the pipeline name; Lookups whose dataset is missing; data flows over `AzureDataLakeStoreLocation` (ADLS Gen1); Web activities with service principal auth that names no tenant; Oracle and other sources into file sinks whose location names no file system; Databricks linked services with no usable cluster; Salesforce V2; `AzureMLExecutePipeline`, `Custom` and `HDInsightMapReduce` activities.
+
+This corpus is not committed either (only JSON was kept locally, for analysis), and from now on it is training data too: the next held-out number needs repos that were not read.
+
 ## What it found (all fixed, each with a test)
 
 Bugs a real repo exposed that Microsoft's samples did not: a pipeline named `01-Grandparent` generated an invalid class name; dataset `schema` and `table` can be expressions; ADF parameter names are not case-sensitive (`executionId` declared, `ExecutionId` used); raw strings starting with `@` are expressions even without the `{"type": "Expression"}` wrapper (this was a correctness bug, not just a crash); and a dry run needs to survive values that only exist on a real run (empty dates, `int("<dry>")`, division, `json("")`, an empty list).
