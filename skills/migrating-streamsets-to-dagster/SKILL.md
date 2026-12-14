@@ -109,6 +109,19 @@ For each JUDG and NONE unit: fix it, or `status defer <unit> --reason "..."`. Th
 streamsets-to-dagster status summary out/migration_manifest.json
 ```
 
+### Phase 4b (opt-in, per pipeline): the rewrite route
+
+The converter translates each stage one by one; where that leaves a stub, a heavy caveat, or code nobody would write by hand, rewrite the pipeline from a spec instead. `analyze` writes a facts-only spec per pipeline (stages, record graph, event lanes, error handling, queries and scripts verbatim, parameters with secrets redacted, connection variable names, trigger, lineage, and what the converter does today); `prompt` turns each spec into instructions for Claude (with `dagster-expert` and `dagster-community-components`, the converter's project as a read-only reference draft); `accept` runs 8 gates and records the result in the manifest (`route: rewrite`). A pipeline that fails the gates is deferred and the converter's output ships.
+
+```
+streamsets-to-dagster analyze <export> --out-dir rewrite [--pipeline TITLE] [--manifest out/migration_manifest.json]
+streamsets-to-dagster prompt rewrite --package <pkg> --converter-project out
+# write the pipeline under src/<pkg>/defs/<unit_id>/ and tests/test_<unit_id>_behavior.py, following rewrite/<unit_id>.prompt.md
+streamsets-to-dagster accept rewrite/<unit_id>.spec.json --project <project> --manifest out/migration_manifest.json
+```
+
+Gates: definitions load; the output asset keeps the converter's key, every stage-to-stage order and every declared input is kept, the trigger and retries match; queries and scripts verbatim or marked `reimplemented`; every stage, error handling, trigger and retry accounted for in a header docstring; the author's behavior test passes; no `SDC-CAVEAT` left; no secret literal; no invented import or component type. Use it for stubbed or heavily caveated pipelines and pilots; the converter stays the default. What was measured (one pipeline, one author) is in `reference/rewrite-route.md`.
+
 ### Phase 5: Cutover
 
 `convert` also writes `.env.example` (variable names only, never values) and `cutover/`: one checklist per pipeline and `cutover-index.md` with the connection-to-resource table. Regenerate after status changes with `streamsets-to-dagster cutover migration_manifest.json`. The tool only writes markdown. Stopping a StreamSets pipeline or job, enabling a Dagster schedule, and decommissioning are steps for a person, one pipeline at a time, each with the owner's explicit approval; the checklist lists blockers (stubs, pending and deferred units) first. Set the names in your deployment's environment configuration or secret store.
@@ -141,6 +154,7 @@ At the end, call it with `--state done`, or with `--state failed --message "<why
 - `reference/mapping.md`: stage and EL catalog, verified versus assumed.
 - `reference/corpus-results.md`: what the converter does to the public sample pipelines.
 - `reference/component-wishlist.md`: registry components that would remove generated code.
-- `reference/component-wishlist-open.md`: open asks only (none open at 0.10.229), with what this skill adopted from 0.10.227, 0.10.228 and 0.10.229 (`component-wishlist.md` is the evidence).
+- `reference/component-wishlist-open.md`: open asks only (MySQL CDC and Hive/HDFS drift sync, filed 2026-12-14), with what this skill adopted from 0.10.227 to 0.10.230 (`component-wishlist.md` is the evidence).
+- `reference/rewrite-route.md`: the rewrite route's gates, what was measured, and its limits.
 - `docs/PARITY.md`: how to run the real-engine tests, and the five verdicts for reporting them.
 - `docs/migration-intake.md`: what to ask the customer for.
