@@ -1,4 +1,4 @@
-"""controlm-to-dagster: extract / convert / status / validate."""
+"""controlm-to-dagster: extract / convert / status / validate, and the rewrite route: analyze / prompt rewrite / accept."""
 
 import json
 import shutil
@@ -123,6 +123,85 @@ def validate(project):
         raise click.ClickException("dg is not on PATH (pip install dagster-dg-cli)")
     rc = subprocess.call([dg, "check", "defs"], cwd=project)
     sys.exit(rc)
+
+
+@main.command()
+@click.argument("inputs", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("-o", "--out-dir", default="rewrite", show_default=True, type=click.Path(file_okay=False), help="Where the specs go.")
+@click.option("--package", default="ctm_migrated", show_default=True)
+@click.option("--timezone", default="UTC", show_default=True, help="IANA time zone of the Control-M server.")
+@click.option("--new-day", default="0000", show_default=True)
+@click.option("--manifest", type=click.Path(exists=True, dir_okay=False), help="The converter's migration_manifest.json: stamp each unit with its rewrite folder.")
+def analyze(inputs, out_dir, package, timezone, new_day, manifest):
+    """Rewrite route, step 1: a facts-only spec per top-level folder (<unit>.spec.md / .spec.json) and ESTATE.md."""
+    from .rewrite.spec import build_specs, render_estate_md, render_spec_md
+    m = load(inputs)
+    specs, estate = build_specs(m, pkg=package, timezone=timezone, new_day=new_day)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    for uid, s in specs.items():
+        (out / f"{uid}.spec.json").write_text(json.dumps(s, indent=2, default=str) + "\n", encoding="utf-8")
+        (out / f"{uid}.spec.md").write_text(render_spec_md(s), encoding="utf-8")
+    (out / "ESTATE.json").write_text(json.dumps(estate, indent=2, default=str) + "\n", encoding="utf-8")
+    (out / "ESTATE.md").write_text(render_estate_md(estate, specs), encoding="utf-8")
+    if manifest:
+        data = json.loads(Path(manifest).read_text(encoding="utf-8"))
+        for u in data["units"]:
+            u.setdefault("route", "converter")
+            owner = [s["unit_id"] for s in specs.values() if u["id"] in s["manifest_units"]]
+            if owner:
+                u["rewrite_unit"] = owner[0]
+        Path(manifest).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    for uid, s in specs.items():
+        click.echo(f"{out / (uid + '.spec.md')}: {len(s['jobs'])} jobs, {len(s['expected']['order_pairs'])} order pairs, {len(s['accounting'])} objects to account for")
+
+
+@main.group()
+def prompt():
+    """Rewrite route, step 2: prompts."""
+
+
+@prompt.command("rewrite")
+@click.option("--spec-dir", default="rewrite", show_default=True, type=click.Path(exists=True, file_okay=False))
+@click.option("--project", required=True, help="The rewrite project's directory (created by the worker if missing).")
+@click.option("--package", required=True, help="Its Python package.")
+@click.option("--converter-dir", default="", help="The converter's project, given to the worker as a read-only reference draft.")
+def prompt_rewrite(spec_dir, project, package, converter_dir):
+    """Write <unit>.prompt.md for every spec, and ESTATE.prompt.md."""
+    from .rewrite.prompt import render_estate_prompt, render_prompt
+    d = Path(spec_dir)
+    for f in sorted(d.glob("*.spec.json")):
+        s = json.loads(f.read_text(encoding="utf-8"))
+        p = d / f"{s['unit_id']}.prompt.md"
+        p.write_text(render_prompt(s, project, package, converter_dir), encoding="utf-8")
+        click.echo(str(p))
+    if (d / "ESTATE.json").exists():
+        (d / "ESTATE.prompt.md").write_text(render_estate_prompt(json.loads((d / "ESTATE.json").read_text(encoding="utf-8")), project, package), encoding="utf-8")
+
+
+@main.command()
+@click.argument("spec_file", type=click.Path(exists=True, dir_okay=False))
+@click.option("--project", required=True, type=click.Path(exists=True, file_okay=False))
+@click.option("--package", default=None, help="Default: the package under src/ that has defs/.")
+@click.option("--python", default=sys.executable, show_default=True, help="Interpreter of the rewrite project's environment.")
+@click.option("--manifest", type=click.Path(exists=True, dir_okay=False), help="The converter's migration_manifest.json: record the result per unit.")
+@click.option("--run-commands", is_flag=True, help="Also materialize assets whose commands need the real agent.")
+def accept(spec_file, project, package, python, manifest, run_commands):
+    """Rewrite route, step 3: the gates. Exit 0 only when every gate passes."""
+    from .rewrite.accept import record, run_gates
+    s = json.loads(Path(spec_file).read_text(encoding="utf-8"))
+    results = run_gates(s, Path(project), python=python, pkg=package, run_commands=run_commands)
+    out = Path(spec_file).with_name(f"{s['unit_id']}.gates.json")
+    out.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    for r in results:
+        mark = "pass" if r["passed"] and r["ran"] else "not run" if r["passed"] else "FAIL"
+        click.echo(f"{mark:8} {r['gate']}: {r['detail']}")
+    if manifest:
+        data = json.loads(Path(manifest).read_text(encoding="utf-8"))
+        stats = record(data, s, results)
+        Path(manifest).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        click.echo(f"manifest: {stats}")
+    sys.exit(0 if all(r["passed"] for r in results) else 1)
 
 
 if __name__ == "__main__":

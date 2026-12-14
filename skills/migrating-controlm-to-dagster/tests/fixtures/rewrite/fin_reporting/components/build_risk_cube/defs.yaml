@@ -1,0 +1,20 @@
+# Rewrite of Control-M folder FIN_REPORTING, job BuildRiskCube (see python/publish_report.py for the folder's full header).
+# job:FIN_REPORTING/BuildRiskCube: replaced by `fin_reporting__buildriskcube` (registry spark_submit_asset, tier unit; runs on the code location, not on agent fin-agent-01 as finops)
+type: dagster_community_components.SparkSubmitAssetComponent
+attributes:
+  asset_name: fin_reporting__buildriskcube
+  application: /apps/risk/build_cube.py
+  application_args:
+  - --date
+  - '{ds_nodash}'
+  template_vars: true
+  master_env_var: CTM_SPARK_MASTER
+  group_name: fin_reporting
+  description: 'Control-M FIN_REPORTING/BuildRiskCube (Job:Hadoop:Spark:Python), rewritten'
+  deps:
+  - fin_eod__sendtopartner
+  - ctm_condition/market_data_ready
+  kinds:
+  - controlm
+  - spark
+  dry_run: "{{ env.CTM_DRY_RUN == '1' }}"

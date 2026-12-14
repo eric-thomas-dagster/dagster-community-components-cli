@@ -17,7 +17,7 @@ uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxm
 | `validate`, running the generated project, the tests | the `dev` extra (dagster, `dg`, the registry) |
 | SQL, transfer, mail and bridge steps in the generated project | `CTM_CONN_<PROFILE>`, `CTM_CP_<PROFILE>_USER/_PASSWORD`, `SMTP_*`, `CTM_AAPI_*` in the deployment's environment or secret store; the generated `.env.example` lists the names (never values) |
 
-Tests: `uv run --extra dev pytest -q` (21 tests, about 3.5 minutes on Windows with registry 0.10.231; one test waits a minute for a file watcher to time out). They convert the samples, run `dg check defs` on each generated project, and materialize a sample with local stand-ins: files for the watcher and the transfer, SQLite for the database, a fake Automation API for the bridge.
+Tests: `uv run --extra dev pytest -q` (29 tests, about 9 minutes on Windows with registry 0.10.231; one test waits a minute for a file watcher to time out). They convert the samples, run `dg check defs` on each generated project, and materialize a sample with local stand-ins: files for the watcher and the transfer, SQLite for the database, a fake Automation API for the bridge.
 
 Control-M stays authoritative until a folder shows parity. Every job gets an explicit disposition and every semantic difference is written down, never papered over. The CLI enumerates and converts deterministically; you handle the judgment calls it flags.
 
@@ -35,7 +35,27 @@ Control-M stays authoritative until a folder shows parity. Every job gets an exp
 2. **Convert.** `controlm-to-dagster convert <files...> -o <project> [--timezone <server IANA zone>] [--new-day HHMM]`. Writes the project, `MIGRATION.md` (the per-job report) and `migration_manifest.json`.
 3. **Validate.** In the project: `uv sync`, then `dg check defs`. With `CTM_DRY_RUN=1`, `dg dev` and materialize: every component renders its command, SQL or copy without running it (the bridge runs in demo mode).
 4. **Resolve the report.** Work the "Needs your input" section and every *converted with caveats* row (`status summary <project>`; `status advance <project> <unit> --note ...` once reviewed, `status defer` for a job that stays in Control-M for now).
-5. **Run side by side.** Turn schedules on (they start STOPPED) and the automation condition sensor, set pool limits (`dagster instance concurrency set ...`), compare a few days of outputs with Control-M before turning the Control-M folder off.
+5. **Rewrite what the converter could not do** (optional, per folder): see "Two routes" below.
+6. **Run side by side.** Turn schedules on (they start STOPPED) and the automation condition sensor, set pool limits (`dagster instance concurrency set ...`), compare a few days of outputs with Control-M before turning the Control-M folder off.
+
+## Two routes: convert (default) and rewrite
+
+| | `convert` (default) | `rewrite` (opt-in, per top-level folder) |
+|---|---|---|
+| What it does | transforms the model job by job, deterministically, into registry components | `analyze` writes a facts-only spec per folder, `prompt rewrite` writes the instructions, you (Claude, with `dagster-expert` and `dagster-community-components`) write the folder's Dagster code from scratch, `accept` runs the gates |
+| Use it for | the whole estate first; every job it converts cleanly | folders where the converter writes a stub (`%%RUNCOUNT`, date arithmetic, dated file names), bridges a plug-in, or reports caveats you want gone (OR conditions, Run-As, time windows), and pilot folders where idiomatic code matters |
+| Cost | none per job | model effort per folder; `accept` takes about 3 minutes on the sample (most of it `dg check defs`) |
+| Fallback | | the converter's output stays the reference draft and the fallback; a folder that fails a gate stays deferred |
+
+```
+controlm-to-dagster convert <files...> -o conv --timezone America/New_York                         # the default route and the reference draft
+controlm-to-dagster analyze <files...> -o rewrite --timezone America/New_York --manifest conv/migration_manifest.json   # <unit>.spec.md/.json + ESTATE.md
+controlm-to-dagster prompt rewrite --spec-dir rewrite --project <project> --package <pkg> --converter-dir conv          # <unit>.prompt.md + ESTATE.prompt.md
+# ... load dagster-expert and dagster-community-components, follow rewrite/<unit>.prompt.md, write src/<pkg>/defs/<unit>/ ...
+controlm-to-dagster accept rewrite/<unit>.spec.json --project <project> --manifest conv/migration_manifest.json [--run-commands]   # exit 0 only when every gate passes
+```
+
+The rewrite can live in the converter's project (replace `defs/<unit>/`, keep the other folders: the hybrid the tests use) or in a new project. The spec holds only facts: each job with its type, command / script / SQL text verbatim, variables, When, the cron the converter derives and the criteria it cannot, the in-folder order, waits on other folders, resources, rerun limits, On-Do actions, connection profile names and types (never values), and what the converter does with the job today. The gates (`reference/rewrite-route.md`): `definitions_load`, `matches_spec` (every job maps to an asset or sensor, order pairs kept, schedules, pools, retries), `commands_preserved`, `completeness` (a header line per job, On-Do statement, condition, resource, calendar, profile), `materialize`, `no_stub_left` (`CTM-CAVEAT`), `no_secret_values`, `no_invented_apis`. Passing them means the structure and accounting match the export and the folder loads; it does not mean the run results match Control-M.
 
 ## What converts to what
 
@@ -79,5 +99,5 @@ Control-M stays authoritative until a folder shows parity. Every job gets an exp
 
 ## Files
 
-- `src/controlm_to_dagster/` - `extract.py` (JSON + XML + DEFCAL into one model), `schedule.py` (When -> cron), `variables.py` (%%VAR), `convert.py` (the project writer), `report.py` (MIGRATION.md, manifest), `cli.py`, `registry_fields.json` (field snapshot of the components used; refresh with `tools/snapshot_registry_fields.py` after a registry upgrade).
-- `tests/fixtures/` - samples written for this skill from BMC's public documentation and examples; `tests/fixtures/SOURCES.md` says where each construct comes from.
+- `src/controlm_to_dagster/` - `extract.py` (JSON + XML + DEFCAL into one model), `schedule.py` (When -> cron), `variables.py` (%%VAR), `convert.py` (the project writer), `report.py` (MIGRATION.md, manifest), `rewrite/` (`spec.py`, `prompt.py`, `accept.py`: the rewrite route), `cli.py`, `registry_fields.json` (field snapshot of the components used; refresh with `tools/snapshot_registry_fields.py` after a registry upgrade).
+- `tests/fixtures/` - samples written for this skill from BMC's public documentation and examples; `tests/fixtures/SOURCES.md` says where each construct comes from; `tests/fixtures/rewrite/fin_reporting/` is the hand-written rewrite the gate tests accept.
