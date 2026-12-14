@@ -10,7 +10,7 @@ import sys
 import dagster as dg
 import pytest
 
-from adf_to_dagster.convert import convert, write_project
+from adf_to_dagster.convert import convert, import_generated, write_project
 from adf_to_dagster.loader import load
 from adf_to_dagster.split import NotEligible
 
@@ -1893,3 +1893,24 @@ def test_rest_copies_the_component_does_not_cover_stay_inline(tmp_path, why, kw)
     _rest_factory(tmp_path / "f", 1, (tmp_path / "share").as_posix(), **kw)
     result = convert(load(tmp_path / "f"), pkg="p")
     assert not any("adf_rest_" in str(k) for k in result.files)
+
+
+def test_a_location_with_no_container_reads_it_from_the_path(tmp_path, monkeypatch):
+    """The container (fileSystem) is optional in a blob or ADLS Gen2 dataset: the path is then read from the account root, its first segment the container."""
+    _n[0] += 1
+    pkg = f"fcpkg{_n[0]}"
+    _blob_factory(tmp_path / "f", src_loc={"container": None, "folderPath": "in/daily", "fileName": "orders.csv"},
+                  dst_loc={"container": None, "folderPath": None, "fileName": "out/landing/copy.csv"})
+    result = convert(load(tmp_path / "f"), pkg=pkg)
+    assert result.meta["pipelines"]["Land"]["stubs"] == [] and "fx.path_head(" in result.code
+    assert any("names no container, so the first segment of its path is the container" in n for n in next(i for i in result.items if i.source == "Land").notes)
+    store, seen = tmp_path / "store", {}
+    (store / "in/daily").mkdir(parents=True)
+    (store / "in/daily/orders.csv").write_bytes(b"a,b\n1,2\n")
+    _fake_abfs(monkeypatch, store, seen)
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setenv("ADF_FS_LAKE", "{}")
+    write_project(result, tmp_path / "o", pkg)
+    monkeypatch.syspath_prepend(str(tmp_path / "o" / "src"))
+    import_generated(pkg, result).run_land({}, log=lambda m: None)
+    assert (store / "out/landing/copy.csv").read_bytes() == b"a,b\n1,2\n"

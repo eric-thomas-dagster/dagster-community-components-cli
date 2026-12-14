@@ -38,6 +38,8 @@ After the fixes: 228 factories, 1,445 pipelines (the crashed factories now conve
 
 Top stubs in the held-out set, for what to translate next: Execute Pipeline calls to pipelines missing from the export or with an expression for the pipeline name; Lookups whose dataset is missing; data flows over `AzureDataLakeStoreLocation` (ADLS Gen1); Web activities with service principal auth that names no tenant; Oracle and other sources into file sinks whose location names no file system; Databricks linked services with no usable cluster; Salesforce V2; `AzureMLExecutePipeline`, `Custom` and `HDInsightMapReduce` activities.
 
+A second pass took the top stubs: Web activity service principal auth in the shape ADF's editor writes (`userTenant`, `username`, `password` or `pfx`; the converter had read only `tenant` / `servicePrincipalId`, and took no certificate); `@{activity('x')}` used whole, as logging pipelines pass it (43 stubs); blob and ADLS Gen2 datasets with no container, whose path starts with it (19); and unfinished Execute Pipeline, Lookup, GetMetadata, Delete and Execute Data Flow activities now say so instead of "dataset None is not in the export". After it: 1,070 dry-run clean, 334 stub, 8 `Fail` activity, 2 unexpected (the two invalid sources above), 0 crashes. Left as they are: Execute Pipeline calls to pipelines missing from the export, ADLS Gen1 data flows (Gen1 is retired), and a REST service whose tenant and resource are ARM parameters with no defaults.
+
 This corpus is not committed either (only JSON was kept locally, for analysis), and from now on it is training data too: the next held-out number needs repos that were not read.
 
 ## What it found (all fixed, each with a test)

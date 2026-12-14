@@ -744,3 +744,56 @@ def test_the_editor_s_lower_case_supportrfc5988_pagination_key_is_accepted(tmp_p
     (fx / "pipeline" / "Pull.json").write_text(json.dumps(p))
     result = convert(load(fx), pkg="p")
     assert not result.meta["pipelines"]["Pull"]["stubs"] and "pagination={'SupportRFC5988': 'true'}" in result.code
+
+
+# ---- held-out stubs: the editor's service principal shape, activity('x') whole, unfinished activities ----------------------------------------------
+
+def _web_sp(tmp_path, auth):
+    fx = tmp_path / "w"
+    (fx / "pipeline").mkdir(parents=True)
+    acts = [{"name": "S", "type": "WebActivity", "typeProperties": {"url": "https://x.invalid/s", "method": "GET", "authentication": auth}}]
+    (fx / "pipeline" / "Calls.json").write_text(json.dumps({"name": "Calls", "properties": {"activities": acts}}))
+    return convert(load(fx), pkg="p")
+
+
+def test_web_service_principal_in_the_editor_s_shape_converts(tmp_path):
+    r = _web_sp(tmp_path, {"type": "ServicePrincipal", "userTenant": "tid", "username": "app-id", "password": {"type": "SecureString", "value": "**********"},
+                           "resource": "https://management.azure.com/"})
+    assert r.meta["pipelines"]["Calls"]["stubs"] == []
+    assert "'type': 'ServicePrincipal', 'tenant': 'tid', 'resource': 'https://management.azure.com/', 'client_id': 'app-id', 'secret_env': 'ADF_WEB_CALLS_S_CLIENT_SECRET'" in r.code
+    assert "**********" not in r.code
+
+
+def test_web_service_principal_certificate_converts_and_sends_a_bearer_token(tmp_path, monkeypatch):
+    r = _web_sp(tmp_path, {"type": "ServicePrincipal", "userTenant": "tid", "username": "app-id", "resource": "https://management.azure.com/",
+                           "pfx": {"type": "AzureKeyVaultSecret", "store": {"referenceName": "KV", "type": "LinkedServiceReference"}, "secretName": "cert"}})
+    assert r.meta["pipelines"]["Calls"]["stubs"] == []
+    assert ("'type': 'ServicePrincipalCert', 'tenant': 'tid', 'resource': 'https://management.azure.com/', 'client_id': 'app-id', "
+            "'cert_env': 'ADF_WEB_CALLS_S_PFX', 'password_env': 'ADF_WEB_CALLS_S_PFX_PASSWORD'") in r.code
+    assert r.meta["pipelines"]["Calls"]["uses_identity"]          # puts azure-identity in the generated pyproject
+    import adf_to_dagster.runtime as rt
+    monkeypatch.delenv("ADF_DRY_RUN", raising=False)
+    monkeypatch.setattr(rt, "rest_auth_headers", lambda a: {"Authorization": "Bearer T-" + a["client_id"]})
+    res = rt._http_resource({"type": "ServicePrincipalCert", "tenant": "tid", "resource": "https://r/", "client_id": "app-id", "cert_env": "X", "password_env": "Y"}, 30)
+    assert res.auth_header_value == "Bearer T-app-id" and res.auth_type == "none"
+
+
+def test_a_whole_activity_reference_is_its_name_status_output_and_error():
+    import adf_to_dagster.runtime as rt
+    from adf_to_dagster.expr import translate
+    assert translate("@{activity('copy-CSV')}") == "fx.interp([ctx.activity_obj('copy-CSV')])"
+    ctx = rt.Ctx.__new__(rt.Ctx)
+    ctx.outputs, ctx.statuses, ctx.errors = {"Copy-CSV": {"rowsCopied": 3}}, {"Copy-CSV": "Succeeded"}, {}
+    assert ctx.activity_obj("copy-csv") == {"activityName": "Copy-CSV", "status": "Succeeded", "output": {"rowsCopied": 3}}
+    ctx.statuses["F"], ctx.errors["F"] = "Failed", "boom"
+    assert ctx.activity_obj("F")["error"] == {"message": "boom", "errorCode": "ActivityFailed"}
+
+
+@pytest.mark.parametrize("act, missing", [
+    ({"name": "E", "type": "ExecutePipeline", "typeProperties": {"waitOnCompletion": True}}, "pipeline"),
+    ({"name": "L", "type": "Lookup", "typeProperties": {"source": {"type": "AzureSqlSource", "sqlReaderQuery": "select 1"}}}, "dataset"),
+], ids=["execute pipeline without a pipeline", "lookup without a dataset"])
+def test_an_unfinished_activity_says_so(tmp_path, act, missing):
+    result = _fx(tmp_path, [act])
+    stubs = result.meta["pipelines"]["P"]["stubs"]
+    assert len(stubs) == 1 and f"has no {missing} (an unfinished activity" in stubs[0][2]

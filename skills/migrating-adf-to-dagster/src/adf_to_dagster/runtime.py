@@ -304,6 +304,13 @@ class fx:
         return v in c
 
     @staticmethod
+    def path_head(p):                     # not ADF's: the first segment of a path read from the account root (the container)
+        return str(p).strip("/").split("/", 1)[0]
+    @staticmethod
+    def path_tail(p):                     # not ADF's: the rest of that path
+        parts = str(p).strip("/").split("/", 1)
+        return parts[1] if len(parts) > 1 else ""
+    @staticmethod
     def replace(s, a, b): return str(s).replace(str(a), str(b))           # a Dry stand-in (dry run) is text, as anywhere else
     @staticmethod
     def split(s, sep): return str(s).split(sep) if sep else list(str(s))
@@ -610,6 +617,15 @@ class Ctx:
     def status(self, name):
         return self.statuses.get(name, "")
 
+    def activity_obj(self, name):
+        """activity('x') used whole (a logging pipeline's @{activity('x')}): its name, status, output and, when it failed, its error. ADF's object carries
+        more run detail (run id, duration, billing); only what this run knows is here."""
+        name = self._ci(self.outputs, name)
+        o = {"activityName": name, "status": self.statuses.get(name, ""), "output": self.outputs.get(name)}
+        if name in self.errors:
+            o["error"] = self.err(name)
+        return o
+
     def status_code(self, name):
         """The HTTP status of a Web activity (templates read activity('x').statusCode)."""
         o = self.outputs.get(name)
@@ -846,6 +862,9 @@ def _http_resource(auth: dict | None, timeout: float, *, poll: bool = False):
         if user is None or pwd is None:
             raise AdfExprError(f"set {a['user_env']} and {a['password_env']} (the web call's basic authentication; ADF keeps them in Key Vault or the factory)")
         kw.update(auth_type="basic", auth_username=user, auth_password=pwd)
+    elif a.get("type") == "ServicePrincipalCert" or (a.get("type") == "ServicePrincipal" and a.get("client_id")):
+        # a literal client id (the export's username) or a certificate: the token is taken here and sent as the bearer header
+        kw.update(auth_header_value=rest_auth_headers(a).get("Authorization", ""))
     elif a.get("type") == "ServicePrincipal":
         tenant = str(a.get("tenant") or "").strip()
         if not tenant:

@@ -581,8 +581,9 @@ class PipeGen:
             return [f"return adf_wait(ctx, {self._tr(tp.get('waitTimeInSeconds', 0))})"]
         if t == "Fail":
             return [f"adf_fail({self._tr(tp.get('message', ''))}, {self._tr(tp.get('errorCode', ''))})"]
-        need = {"Filter": ("items", "condition"), "IfCondition": ("expression",), "Switch": ("on",), "ForEach": ("items",), "Until": ("expression",)}.get(t, ())
-        missing = [k for k in need if tp.get(k) in (None, "")]
+        need = {"Filter": ("items", "condition"), "IfCondition": ("expression",), "Switch": ("on",), "ForEach": ("items",), "Until": ("expression",),
+                "ExecutePipeline": ("pipeline",), "Lookup": ("dataset",), "GetMetadata": ("dataset",), "Delete": ("dataset",), "ExecuteDataFlow": ("dataflow",)}.get(t, ())
+        missing = [k for k in need if tp.get(k) in (None, "", {})]
         if missing:
             raise _Stub(f"the activity has no {' or '.join(missing)} (an unfinished activity: ADF would not publish it)")
         if t == "Filter":
@@ -639,16 +640,27 @@ class PipeGen:
                     self.notes.append(f"{a.name}: basic authentication goes through the registry HTTPResource; the user name and password are read from {base}_USERNAME and {base}_PASSWORD (never copied from ADF)")
                 elif at == "ServicePrincipal":
                     au = tp["authentication"] or {}
-                    if au.get("servicePrincipalEmbeddedCert") or str(au.get("servicePrincipalCredentialType", "")).lower() == "serviceprincipalcert" or au.get("credential"):
+                    if au.get("credential"):
                         self.web_auth.append(a.name)
-                        raise _Stub("service principal authentication with a certificate or a credential reference is not carried over: the registry HTTPResource takes a client secret only (registry gap: client certificate)")
-                    if not au.get("tenant") or not au.get("resource"):
+                        raise _Stub("service principal authentication through a credential reference is not carried over (the credential's secret is not in the export)")
+                    # the editor writes userTenant / username / password (or pfx); tenant / servicePrincipalId is accepted too
+                    tenant, cid = au.get("userTenant") or au.get("tenant"), au.get("username") or au.get("servicePrincipalId")
+                    if not tenant or not au.get("resource"):
                         raise _Stub("service principal authentication names no tenant or no resource")
                     base = self._web_env(a)
-                    auth = (f", auth={{'type': 'ServicePrincipal', 'tenant': {self._tr(au['tenant'])}, 'resource': {self._tr(au['resource'])}, "
-                            f"'client_id_env': {base + '_CLIENT_ID'!r}, 'secret_env': {base + '_CLIENT_SECRET'!r}}}")
-                    self.notes.append(f"{a.name}: service principal authentication is the registry HTTPResource's OAuth2 client-credentials auth against the tenant's Entra ID "
-                                      f"token endpoint (scope <resource>/.default); the client id and secret are read from {base}_CLIENT_ID and {base}_CLIENT_SECRET")
+                    who = f"'client_id': {self._tr(cid)}" if cid else f"'client_id_env': {base + '_CLIENT_ID'!r}"
+                    if au.get("pfx") or au.get("servicePrincipalEmbeddedCert") or str(au.get("servicePrincipalCredentialType", "")).lower() == "serviceprincipalcert":
+                        auth = (f", auth={{'type': 'ServicePrincipalCert', 'tenant': {self._tr(tenant)}, 'resource': {self._tr(au['resource'])}, {who}, "
+                                f"'cert_env': {base + '_PFX'!r}, 'password_env': {base + '_PFX_PASSWORD'!r}}}")
+                        self.uses_identity = True
+                        self.notes.append(f"{a.name}: service principal certificate authentication takes an Entra ID token with azure-identity's CertificateCredential and sends it "
+                                          f"as the bearer header; set {base}_PFX to the .pfx path or its base64 PKCS#12 content and {base}_PFX_PASSWORD to its password "
+                                          f"(never copied from ADF)" + ("" if cid else f", and {base}_CLIENT_ID to the application id"))
+                    else:
+                        auth = (f", auth={{'type': 'ServicePrincipal', 'tenant': {self._tr(tenant)}, 'resource': {self._tr(au['resource'])}, {who}, "
+                                f"'secret_env': {base + '_CLIENT_SECRET'!r}}}")
+                        self.notes.append(f"{a.name}: service principal authentication is OAuth2 client credentials against the tenant's Entra ID token endpoint "
+                                          f"(scope <resource>/.default); the secret is read from {base}_CLIENT_SECRET" + ("" if cid else f" and the client id from {base}_CLIENT_ID"))
                 elif at == "UserAssignedManagedIdentity" and (tp["authentication"] or {}).get("resource"):
                     base = self._web_env(a)
                     auth = f", auth={{'type': 'MSI', 'resource': {self._tr(tp['authentication']['resource'])}, 'client_id_env': {base + '_MI_CLIENT_ID'!r}}}"
@@ -1025,17 +1037,28 @@ class PipeGen:
             if keys[1] != proto:
                 raise _Stub(f"location type {loc.get('type')!r} on a {ls.type} linked service is not translated")
         top, _ = keys
-        if top and not loc.get(top):
-            raise _Stub(f"the dataset location names no {top}")
         folder = self._tr(loc["folderPath"], dsvar) if loc.get("folderPath") and not (root_only and proto != "file") else "''"
+        fname = self._tr(loc["fileName"], dsvar) if loc.get("fileName") else None
+        if top and loc.get(top):
+            cont = self._tr(loc[top], dsvar)
+        elif top:
+            # the container is optional in the dataset: the path is then read from the account root, its first segment naming the container
+            if not loc.get("folderPath") and not loc.get("fileName"):
+                raise _Stub(f"the dataset location names no {top} and no path")
+            p = self._tr(loc["folderPath"], dsvar) if loc.get("folderPath") else fname
+            cont = f"fx.path_head({p})"
+            if loc.get("folderPath"):
+                folder = "''" if root_only else f"fx.path_tail({p})"
+            else:
+                folder, fname = "''", f"fx.path_tail({p})"
+            self.notes.append(f"dataset {ds.name}: the location names no {top}, so the first segment of its path is the {top} (the path is read from the account root)")
         if proto == "file":
             url = folder
             env = ""
         else:
-            url = f"fx.concat({proto + '://'!r}, {self._tr(loc[top], dsvar)}, '/', {folder})"
+            url = f"fx.concat({proto + '://'!r}, {cont}, '/', {folder})"
             env = "ADF_FS_" + re.sub(r"\W", "_", lsname).upper()
             self.used_fs[lsname] = proto
-        fname = self._tr(loc["fileName"], dsvar) if loc.get("fileName") else None
         return url, env, fname
 
     def _opts(self, ds, sink=None) -> str:
