@@ -68,6 +68,11 @@ def _tmpl(var: str) -> str:
     return "{{ env." + var + " or 'SET_" + var + "' }}"
 
 
+_ACCOUNT_FAMILY = {"oracle": "oraclethindatabaseaccount", "mysql": "mysqldatabaseaccount", "postgres": "postgresdatabaseaccount",
+                   "databricks": "databricksdatabaseaccount", "jdbc": "jdbcdatabaseaccount", "sqlserver": "sqlserverdatabaseaccount",
+                   "redshift": "redshiftdatabaseaccount", "snowflake": "snowflakedatabaseaccount", "email": "email-smtpaccount", "s3": "s3-awsaccount"}
+
+
 def account_for(label: str | None, ref_class: str | None) -> Account:
     cls = (ref_class or "").replace("com-snaplogic-", "")
     tail = cls.rsplit("-", 1)[-1] if cls else "account"
@@ -131,6 +136,32 @@ def account_for(label: str | None, ref_class: str | None) -> Account:
         return Account(key, label or tail, cls, "S3ResourceComponent", [pre + "_ACCESS_KEY_ID", pre + "_SECRET_ACCESS_KEY"], _doc("S3ResourceComponent", attrs),
                        "SnapLogic AWS/S3 account class matched by name (no corpus sample); keys are not in the export: set them (or switch to role_arn / profile_name on the component). "
                        "The component needs dagster-aws (and boto3) to load")
+    if "oracle" in cls:
+        key, pre = f"sl_oracle_{base}", f"SL_ORACLE_{base.upper()}"
+        attrs = {"resource_key": key, "host": _tmpl(pre + "_HOST"), "service_name": _tmpl(pre + "_SERVICE"), "username": _tmpl(pre + "_USER"),
+                 "password_env_var": pre + "_PASSWORD"}
+        return Account(key, label or tail, cls, "OracleResourceComponent", [pre + "_HOST", pre + "_SERVICE", pre + "_USER", pre + "_PASSWORD"],
+                       _doc("OracleResourceComponent", attrs), "host, service name and user are not in the export: set them (port 1521 is the default; use sid "
+                       "instead of service_name for a SID); a real call needs sqlalchemy and oracledb")
+    if "databricks" in cls:
+        key, pre = f"sl_databricks_{base}", f"SL_DATABRICKS_{base.upper()}"
+        attrs = {"resource_key": key, "server_hostname": _tmpl(pre + "_HOST"), "http_path": _tmpl(pre + "_HTTP_PATH"), "access_token_env_var": pre + "_TOKEN"}
+        return Account(key, label or tail, cls, "DatabricksSqlResourceComponent", [pre + "_HOST", pre + "_HTTP_PATH", pre + "_TOKEN"],
+                       _doc("DatabricksSqlResourceComponent", attrs), "workspace host, SQL warehouse HTTP path and a token are not in the export: set them; a real call "
+                       "needs databricks-sql-connector")
+    if "postgres" in cls:
+        key, pre = f"sl_postgres_{base}", f"SL_POSTGRES_{base.upper()}"
+        attrs = {"resource_key": key, "host": _tmpl(pre + "_HOST"), "database": _tmpl(pre + "_DATABASE"), "username": _tmpl(pre + "_USER"),
+                 "password_env_var": pre + "_PASSWORD"}
+        return Account(key, label or tail, cls, "PostgresResourceComponent", [pre + "_HOST", pre + "_DATABASE", pre + "_USER", pre + "_PASSWORD"],
+                       _doc("PostgresResourceComponent", attrs), "host, database and user are not in the export: set them; a real call needs psycopg2")
+    if "jdbc" in cls or "mysql" in cls:
+        key, pre = f"sl_sql_{base}", f"SL_SQL_{base.upper()}"
+        attrs = {"resource_key": key, "connection_url_env_var": pre + "_URL", "no_parameters": True}
+        return Account(key, label or tail, cls, "SQLUrlResourceComponent", [pre + "_URL"], _doc("SQLUrlResourceComponent", attrs),
+                       "SnapLogic " + ("MySQL" if "mysql" in cls else "JDBC (generic)") + " account: set the variable to a SQLAlchemy URL (not the JDBC URL), e.g. "
+                       + ("mysql+pymysql://user:pass@host:3306/db" if "mysql" in cls else "teradatasql://user:pass@host or db2+ibm_db://user:pass@host:50000/db")
+                       + "; the driver package for that dialect must be installed")
     if "smtp" in cls:
         key, pre = f"sl_smtp_{base}", f"SL_SMTP_{base.upper()}"
         attrs = {"resource_key": key, "host": _tmpl(pre + "_HOST"), "username": _tmpl(pre + "_USER"), "password_env_var": pre + "_PASSWORD"}
@@ -647,6 +678,37 @@ def _excelfmt(c: Ctx):
     _all_views(c, "OUT")
 
 
+@handler("transform-xmlparser")
+def _xmlparse(c: Ctx):
+    c.consumed.update({"SplitterExpression", "namespaceContext", "matchDataTypes", "schema", "validate"})
+    for k in ("namespaceContext",):
+        if c.val(k, []):
+            c.stub = True
+            c.todo(f"XML Parser {k} is not converted")
+            c.w(f"sl.caveat('XML Parser {k} is not converted')")
+    if c.val("schema") or c.val("validate", False) or c.val("matchDataTypes", False):
+        c.todo("XML Parser schema / validate / matchDataTypes are not converted (no XSD validation; every value is a string)")
+    split = c.val("SplitterExpression")
+    if split is not None and not isinstance(split, str):
+        split = None
+    c.w(f"OUT = sl.xml_parse(sl.blobs({c.inp()}), {split!r})")
+    c.todo("XML Parser through the standard library: an element becomes an object (attributes under '@name', text under '$' when the element also has attributes "
+           "or children, repeated children a list, a text-only element its string); with a splitter, one document per matching element (a name matches the element "
+           "anywhere; a /path from the root), keyed by its name. The JSON shape follows SnapLogic's documented convention but was not compared with its output")
+    _all_views(c, "OUT")
+
+
+@handler("transform-xmlformatter")
+def _xmlformat(c: Ctx):
+    c.consumed.update({"isCanonicalXmlOutput", "ignoreEmptyStream", "maxSchemaLevels", "strictXsdOutput", "validate", "root", "schema"})
+    if c.val("schema") or c.val("isCanonicalXmlOutput", False) or c.val("strictXsdOutput", False):
+        c.todo("XML Formatter schema / canonical / strict-XSD output is not converted")
+    c.w(f"OUT = sl.xml_format(sl.docs({c.inp()}), {c.val('root')!r})")
+    c.todo("XML Formatter through the standard library: one XML document per input document; its single top-level key is the root element (or the root setting "
+           "wraps it); '@name' keys become attributes, '$' text, lists repeated elements. Not compared with SnapLogic's output")
+    _all_views(c, "OUT")
+
+
 @handler("transform-sort")
 def _sort(c: Ctx):
     c.consumed.update({"sortPaths", "sortOrder", "nullGreater", "nullSafeAccess", "maxMemoryPercentage", "maxMemoryUnit", "outOfResourceTimeout", "minimumMemory",
@@ -951,6 +1013,62 @@ def _fread(c: Ctx):
     _all_views(c, "OUT")
 
 
+@handler("binary-s3filereader")
+def _s3read(c: Ctx):
+    c.consumed.update({"enableStaging", "executeDuringPreview", "getObjectTags", "suggestInterval", "versionId"})
+    if c.val("versionId"):
+        c.todo("S3 File Reader versionId is not converted (the latest version is read)")
+        c.w("sl.caveat('S3 File Reader versionId is not converted')")
+    _fread(c)
+    c.todo("S3 File Reader: read as the File Reader reads an s3:// path (SnapLogic's s3:///bucket@endpoint/key form is accepted; the endpoint/region is left "
+           "to the S3 account or boto3's configuration)")
+
+
+@handler("s3-s3download")
+def _s3download(c: Ctx):
+    c.consumed.update({"bucket", "objectKey", "maxRetries", "threadPoolSize", "suggestInterval", "getObjectTags", "showAdvancedProperties", "versionId",
+                       "enableStaging", "outputHeaders"})
+    if c.val("versionId"):
+        c.todo("S3 Download versionId is not converted (the latest version is read)")
+        c.w("sl.caveat('S3 Download versionId is not converted')")
+    s3, _, _ = _file_resource(c)
+    if s3 == "None":
+        c.pip.add("boto3")
+    url = f"'s3://' + sl.js_str({c.req('bucket')}) + '/' + sl.js_str({c.req('objectKey')}).lstrip('/')"
+    c.w("ns = False")
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w(f"    OUT.append(sl.read_url({url}, {s3}))")
+    c.todo("S3 Download: the object's bytes as a binary stream (no object metadata headers)")
+    _all_views(c, "OUT")
+
+
+@handler("s3-s3upload")
+def _s3upload(c: Ctx):
+    c.consumed.update({"bucket", "objectKey", "maxRetries", "threadPoolSize", "acl", "writeEmptyFile", "userDefinedMetadata", "multipartSize", "cannedACL",
+                       "showAdvancedProperties", "passThrough", "objectTags"})
+    for k in ("acl", "userDefinedMetadata", "objectTags"):
+        if c.val(k, []):
+            c.todo(f"S3 Upload {k} is not converted")
+            c.w(f"sl.caveat('S3 Upload {k} is not converted')")
+    if str(c.val("cannedACL", "None") or "None") != "None":
+        c.todo("S3 Upload cannedACL is not converted")
+        c.w("sl.caveat('S3 Upload cannedACL is not converted')")
+    s3, _, _ = _file_resource(c)
+    if s3 == "None":
+        c.pip.add("boto3")
+    c.w("ns, doc = False, {}")
+    c.w("OUT = []")
+    c.w(f"for blob in sl.blobs({c.inp()}):")
+    c.w(f"    bucket, key = sl.js_str({c.req('bucket')}), sl.js_str({c.req('objectKey')}).lstrip('/')")
+    c.w(f"    sl.write_url(blob, 's3://' + bucket + '/' + key, False, {s3})")
+    c.w("    OUT.append({'bucket': bucket, 'objectKey': key})")
+    c.todo("S3 Upload: each binary input becomes one object (put_object; no multipart, ACLs, tags or metadata); bucket and key expressions see no document "
+           "(they are evaluated per binary, as on the File Writer); the output document {bucket, objectKey} is an assumed shape, not SnapLogic's")
+    _all_views(c, "OUT")
+
+
 @handler("binary-write")
 def _fwrite(c: Ctx):
     py = c.req("filename")
@@ -1098,6 +1216,19 @@ def _http(c: Ctx):
     _all_views(c, "OUT")
 
 
+@handler("binary-s3filewriter")
+def _s3write(c: Ctx):
+    c.consumed.update({"acl", "bufferSize", "maxUploadThread", "metadata", "tags", "cannedAcls", "suggestFullyQualifiedNames", "writeEmptyFile", "validate",
+                       "retries", "retryInterval"})
+    for k in ("acl", "metadata", "tags"):
+        if c.val(k, []):
+            c.todo(f"S3 File Writer {k} is not converted")
+            c.w(f"sl.caveat('S3 File Writer {k} is not converted')")
+    _fwrite(c)
+    c.todo("S3 File Writer: written as the File Writer writes an s3:// path (put_object; SnapLogic's s3:///bucket@endpoint/key form is accepted, the endpoint/"
+           "region is left to the S3 account or boto3's configuration)")
+
+
 @handler("rest-get")
 def _rest_get(c: Ctx):
     """REST Get (the older REST Snap Pack). Setting keys confirmed from public exports: serviceUrl, header[headerKey, headerValue], hasNext, nextUrl, timeout,
@@ -1133,6 +1264,40 @@ def _rest_get(c: Ctx):
         c.w(f"    OUT.append(sl.http_call({res}, 'GET', {uri}, {headers}, {{}}, sl.NO_BODY, doc, fail_non2xx=True, timeout={timeout!r}, wrap='rest', text={rtype == 'TEXT'}))")
     c.todo("REST Get output document is assumed to be {entity, statusLine: {statusCode}, headers, original} (not compared with SnapLogic); a non-2xx fails the op "
            "(SnapLogic sends it to the error view, which is not converted)")
+    _all_views(c, "OUT")
+
+
+@handler("rest-post")
+def _rest_post(c: Ctx):
+    """REST Post (the older REST Snap Pack). Keys as in public exports: serviceUrl, entity, header[headerKey, headerValue], queryParams, uploadFiles, timeout."""
+    uri = c.req("serviceUrl")
+    timeout = c.val("timeout", 900) or 900
+    c.consumed.update({"connTimeout", "followRedirects", "showAllHeaders", "trustAllCerts", "batchSize", "retry", "retryInterval", "mimeType", "uploadBodyType",
+                       "uploadTransferRequestType", "uploadFile", "uploadFileKey", "uploadFileName", "uploadFiles", "entity", "header", "queryParams", "rawData",
+                       "responseEntityType", "serviceUrl", "timeout"})
+    c.w("ns = False")
+    files = [r for r in (c.val("uploadFiles", []) or []) if isinstance(r, dict) and (r.get("uploadFile") or {}).get("value")]
+    if files or c.val("uploadFile") or c.val("rawData", False):
+        c.stub = True
+        c.todo("REST Post file upload / rawData is not converted")
+        c.w("sl.caveat('REST Post file upload or rawData is not converted')")
+    rtype = str(c.val("responseEntityType", "DEFAULT") or "DEFAULT").upper()
+    if rtype not in ("DEFAULT", "JSON", "TEXT"):
+        c.todo(f"REST Post responseEntityType {rtype!r} is not converted")
+        c.w(f"sl.caveat({('REST Post responseEntityType ' + rtype + ' is not converted')!r})")
+    qp = c.val("queryParams", []) or []
+    if any(any((v or {}).get("value") for v in r.values()) for r in qp if isinstance(r, dict)):
+        c.todo("REST Post queryParams rows are not converted (row keys unconfirmed)")
+        c.w("sl.caveat('REST Post query parameters are not converted (row keys unconfirmed)')")
+    res = _http_resource(c)
+    headers = _kv(c.val("header", []), "headerKey", "headerValue", c)
+    entity = c.py(c.s("entity"), "sl.NO_BODY") if c.s("entity") is not None and c.val("entity") not in (None, "") else "sl.NO_BODY"
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w(f"    OUT.append(sl.http_call({res}, 'POST', {uri}, {headers}, {{}}, {entity}, doc, fail_non2xx=True, timeout={timeout!r}, wrap='rest', text={rtype == 'TEXT'}))")
+    c.todo("REST Post: the entity is sent as JSON (an object or list) or as given (a string); output document assumed {entity, statusLine: {statusCode}, headers, "
+           "original} as on REST Get (not compared); a non-2xx fails the op; retries are not applied")
     _all_views(c, "OUT")
 
 
@@ -1368,6 +1533,120 @@ def _ms_delete(c: Ctx):
         c.todo("SQL Server Delete output view is not converted")
         c.w("sl.caveat('SQL Server Delete output view is not converted')")
     c.produce({v: "[]" for v in c.outs})
+
+
+# ---- Oracle / generic JDBC / MySQL / PostgreSQL / Databricks: one resource per family, run through sl.sql_run --------------------------------
+_SQL_FAMILY = {"oracle": ("OracleResourceComponent", "engine", {"sqlalchemy>=2", "oracledb"}),
+               "jdbc": ("SQLUrlResourceComponent", "sqlurl", {"sqlalchemy>=2"}),
+               "mysql": ("SQLUrlResourceComponent", "sqlurl", {"sqlalchemy>=2", "pymysql"}),
+               "postgres": ("PostgresResourceComponent", "dbapi", {"psycopg2-binary"}),
+               "databricks": ("DatabricksSqlResourceComponent", "dbapi", {"databricks-sql-connector"})}
+_EXEC_KNOWN = _SQL_KNOWN | {"queryType", "maxRetryProp", "retryIntervalProp", "sessionParamsProp", "sqlQueryManagement", "nanosecondTimestampPrecision",
+                            "preserveCaseSensistiveness", "createTable", "sqlStatements"}
+
+
+def _family(c: Ctx) -> tuple[str, str] | None:
+    comp, how, pip = _SQL_FAMILY[short(c.snap.class_id).split("-", 1)[0]]
+    res = _db(c, comp)
+    if res is None:
+        return None
+    c.pip.update(pip)
+    return res, how
+
+
+def _family_execute(c: Ctx, multi: bool = False):
+    got = _family(c)
+    if got is None:
+        return
+    res, how = got
+    name = c.snap.label or short(c.snap.class_id)
+    c.consumed.update(_EXEC_KNOWN)
+    c.w("ns = False")
+    _unconfirmed(c, "Execute", _EXEC_KNOWN)
+    if multi:
+        stmts = []
+        for r in c.val("sqlStatements", []) or []:
+            v = r.get("sqlStatement") or {}
+            stmts.append(c.py(Setting(v.get("value"), bool(v.get("expression"))), "None"))
+        sql_list = "[" + ", ".join(stmts) + "]"
+    else:
+        sql_list = f"[{c.req('sqlStatement')}]"
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w(f"    for sql in {sql_list}:")
+    c.w(f"        rows, returns_rows = sl.sql_run({res}, {how!r}, sql)")
+    if c.linked:
+        c.w("        if not returns_rows:")
+        c.w(f"            sl.caveat({(name + ': output for a statement that returns no rows is not converted')!r})")
+    c.w(f"        OUT.extend(sl.with_original(rows, doc, pass_through={bool(c.val('passThrough', True)) and c.need_input()}, ignore_empty={bool(c.val('ignoreEmptyResult', False))}))")
+    c.todo(f"{'Multi Execute' if multi else 'Execute'}: each statement is SQL text run as is (no bind parameters) and committed, once per input document; a "
+           "statement returning rows gives one document per row keyed by column name (pass-through and the empty-result document as on Select); the output of a "
+           "statement returning no rows is not converted (fails loudly if linked); session parameters and retries are not applied")
+    _all_views(c, "OUT")
+
+
+def _family_select(c: Ctx):
+    got = _family(c)
+    if got is None:
+        return
+    res, how = got
+    c.consumed.update(_SQL_KNOWN)
+    c.w("ns = False")
+    for k in ("outputFields", "orderBy"):
+        if c.val(k, []):
+            c.todo(f"Select {k} is not converted (its row keys are not confirmed from an export)")
+            c.w(f"sl.caveat('Select {k} is not converted')")
+    _unconfirmed(c, "Select", _SQL_KNOWN)
+    limit, offset = c.py(c.s("limitRows")), c.py(c.s("limitOffset"))
+    if short(c.snap.class_id).startswith(("oracle", "jdbc")) and (limit != "None" or offset != "None"):
+        c.todo("Select limit/offset is not converted for this database (LIMIT/OFFSET is not portable)")
+        c.w("sl.caveat('Select limit/offset is not converted for this database')")
+        limit = offset = "None"
+    c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+    c.w("OUT = []")
+    c.w("for doc in X:")
+    c.w(f"    rows, _ = sl.sql_run({res}, {how!r}, sl.select_sql({c.py(c.s('schemaName'))}, {c.req('tableName')}, {c.py(c.s('whereClause'))}, {limit}, {offset}))")
+    c.w(f"    OUT.extend(sl.with_original(rows, doc, pass_through={bool(c.val('passThrough', True)) and c.need_input()}, ignore_empty={bool(c.val('ignoreEmptyResult', False))}))")
+    c.todo("Select: SELECT * with the WHERE clause inlined as SQL text (as SnapLogic does); the table setting is used as given (it may be schema-qualified and "
+           "quoted); rows keyed by the driver's column names, values in the driver's types")
+    _all_views(c, "OUT")
+
+
+def _family_insert(c: Ctx):
+    got = _family(c)
+    if got is None:
+        return
+    res, how = got
+    if how not in ("engine", "sqlurl"):
+        c.stub = True
+        c.todo("Insert through this resource (no SQLAlchemy engine) is not converted")
+        c.w("sl.caveat('Insert for this database is not converted')")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    c.consumed.update(_EXEC_KNOWN)
+    _unconfirmed(c, "Insert", _EXEC_KNOWN)
+    c.w(f"rows = sl.docs({c.inp()})")
+    c.w("ns, doc = False, {}")
+    c.w(f"schema, table = {c.py(c.s('schemaName'))}, {c.req('tableName')}")
+    c.w("table = table.split('.')[-1].strip('\"`')")
+    c.w("schema = schema.strip('\"`') if schema else None")
+    c.w(f"sl.insert_rows({res}.get_engine(), schema, table, rows)")
+    if c.val("createTable", False):
+        c.todo("createTable is set in SnapLogic; here the table must already exist (creating it would guess column types)")
+    c.todo("Insert: the rows go into an existing table through SQLAlchemy (columns matched by name)")
+    if c.linked:
+        c.todo("insert snap output view (its result documents) is not converted")
+        c.w("sl.caveat('insert snap output view is not converted')")
+    c.produce({v: "[]" for v in c.outs})
+
+
+for _fam in _SQL_FAMILY:
+    handler(f"{_fam}-execute")(_family_execute)
+    handler(f"{_fam}-select")(_family_select)
+    if _fam in ("oracle", "jdbc", "mysql"):
+        handler(f"{_fam}-insert")(_family_insert)
+handler("databricks-multiexecute")(lambda c: _family_execute(c, multi=True))
 
 
 @handler("redshift-delete")
@@ -1896,6 +2175,13 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
         acct = None
         if s.account and (s.account.label or s.account.ref_class_id):
             a = account_for(s.account.label, s.account.ref_class_id)
+            fam = _ACCOUNT_FAMILY.get("s3" if "s3" in short(s.class_id) else short(s.class_id).split("-", 1)[0]) if a.component is None else None
+            if fam:
+                # the account is named by an expression (a pipeline parameter) or its class is unknown: the snap's own family says what kind it is
+                expr = s.account.label if s.account.expression else s.account.ref_class_id
+                a = account_for(re.sub(r"\W+", "_", (s.account.label or s.account.ref_class_id or "account")).strip("_"), fam)
+                a.note = (a.note + "; " if a.note else "") + (f"the snap names its account by an expression ({expr!r}): mapped from the snap's family; one "
+                                                             "resource per expression, not per run-time value")
             acct = acct_registry.setdefault(a.key, a)
             acct.used_by.add(pipe.name or slug_)
         srcs, snk = io[s.instance_id]

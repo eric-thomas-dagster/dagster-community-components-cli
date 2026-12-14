@@ -49,6 +49,8 @@ def _snap(iid: str, raw: dict, warnings: list[str]) -> Snap:
     ref = _val(((pm.get("account") or {}).get("account_ref")) or {})
     if isinstance(ref, dict):
         acct = AccountRef(label=_val(ref.get("label")), ref_class_id=_val(ref.get("ref_class_id")))
+    elif isinstance(ref, str) and ref.strip():
+        acct = AccountRef(label=ref.strip(), ref_class_id=None, expression=True)
     return Snap(
         instance_id=raw.get("instance_id", iid),
         class_id=class_id,
