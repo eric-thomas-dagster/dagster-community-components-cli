@@ -58,3 +58,51 @@ def test_unknown_option_is_refused():
 def test_checkbox_flags():
     assert runner.option_args("streamsets", {"dataframe_route": "true"}) == {"convert": ["--dataframe-route"]}
     assert runner.option_args("streamsets", {"dataframe_route": "false"}) == {"convert": []}
+
+
+def test_every_skill_in_the_repo_is_a_tool():
+    skills = {p.name for p in (RUNNER.parents[2] / "skills").glob("migrating-*-to-dagster")}
+    assert skills == set(runner.TOOLS.values())
+    assert set(runner.LABELS) == set(runner.TOOLS)
+    assert set(runner.MODULES) == set(runner.TOOLS) - {"airflow"}
+
+
+def test_dbt_cloud_url_must_be_dbt_cloud():
+    ok = runner.option_args("dbt_cloud", {"dbt_account_id": "12345", "dbt_base_url": "https://ab123.us1.dbt.com"})
+    assert ok["fetch"] == ["--account-id", "12345", "--base-url", "https://ab123.us1.dbt.com"]
+    for bad in ("http://cloud.getdbt.com", "https://cloud.getdbt.com.evil.example", "https://evil.example/?x=getdbt.com",
+                "https://169.254.169.254", "https://getdbt.com@evil.example"):
+        with pytest.raises(ValueError):
+            runner.option_args("dbt_cloud", {"dbt_base_url": bad})
+
+
+def test_pairs_become_one_flag_each():
+    args = runner.option_args("dbt_cloud", {"dbt_manifest_jobs": "101=2001, 102=2010", "dbt_projects": "101=analytics/dbt"})
+    assert args["fetch"] == ["--manifest-from-job", "101=2001", "--manifest-from-job", "102=2010"]
+    assert args["map"] == ["--dbt-project", "101=analytics/dbt"]
+    for bad in ("101", "101=../etc", "x=1", "101=/abs"):
+        with pytest.raises(ValueError):
+            runner.option_args("dbt_cloud", {"dbt_projects": bad})
+
+
+def test_counts_keep_the_three_and_add_the_skills_own_statuses():
+    rows = [{"status": s} for s in ("converted", "bridged", "bridged", "removed")]
+    c = runner.count_rows(rows)
+    assert c == {"converted": 1, "stubbed": 0, "failed": 0, "bridged": 2, "removed": 1}
+    assert "2 bridged" in runner.counts_phrase(c)
+
+
+def test_a_control_m_xml_zip_is_unpacked(tmp_path):
+    import zipfile
+    with zipfile.ZipFile(tmp_path / "export.zip", "w") as z:
+        z.writestr("deftable.xml", "<DEFTABLE/>")
+    runner.unpack(tmp_path, "controlm")
+    assert (tmp_path / "export" / "deftable.xml").exists()
+
+
+def test_only_control_m_exports_go_to_the_control_m_converter(tmp_path):
+    (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {}}')
+    (tmp_path / "pom.xml").write_text("<project/>")
+    (tmp_path / "flow.json").write_text('{"FIN": {"Type": "Folder", "J1": {"Type": "Job:Command"}}}')
+    (tmp_path / "deftable.xml").write_text("<DEFTABLE><FOLDER/></DEFTABLE>")
+    assert sorted(p.name for p in tmp_path.iterdir() if runner._looks_like_controlm(p)) == ["deftable.xml", "flow.json"]
