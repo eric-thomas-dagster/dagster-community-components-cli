@@ -120,7 +120,7 @@ streamsets-to-dagster prompt rewrite --package <pkg> --converter-project out
 streamsets-to-dagster accept rewrite/<unit_id>.spec.json --project <project> --manifest out/migration_manifest.json
 ```
 
-Gates: definitions load; the output asset keeps the converter's key, every stage-to-stage order and every declared input is kept, the trigger and retries match; queries and scripts verbatim or marked `reimplemented`; every stage, error handling, trigger and retry accounted for in a header docstring; the author's behavior test passes; no `SDC-CAVEAT` left; no secret literal; no invented import or component type. Use it for stubbed or heavily caveated pipelines and pilots; the converter stays the default. What was measured (one pipeline, one author) is in `reference/rewrite-route.md`.
+Gates: definitions load; the output asset keeps the converter's key, every stage-to-stage order and every declared input is kept, the trigger and retries match; queries and scripts verbatim or marked `reimplemented`; every stage, error handling, trigger and retry accounted for in a header docstring; the author's behavior test passes; no `SDC-CAVEAT` left; no secret literal; no invented import or component type. Use it for stubbed or heavily caveated pipelines and pilots; the converter stays the default. All 6 samples were rewritten once and accepted (5 by fresh agents from their prompt alone, including the 2 pipelines the converter stubs); none against a real system. What was measured is in `reference/rewrite-route.md`.
 
 ### Phase 5: Cutover
 

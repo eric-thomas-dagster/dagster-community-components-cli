@@ -125,6 +125,10 @@ def test_the_fixture_rewrite_passes_every_gate_and_advances_its_manifest_unit(bu
     ("secret literal", lambda m, t: (m + '\nDB_PASSWORD = "hunter2-real"\n', t), "no_secret_values", "credential"),
     ("invented import", lambda m, t: (m.replace("import sqlalchemy as sa", "import sqlalchemy as sa\nfrom dagster_aws.s3 import NoSuchThing"), t), "no_invented_apis", "NoSuchThing"),
     ("no behavior test", lambda m, t: (m, None), "behavior_test", "does not exist"),
+    ("pool lost", lambda m, t: (m.replace('pool="mysql_database",', ""), t), "matches_spec", "pool"),
+    ("trigger names nothing real", lambda m, t: (m.replace("- trigger: replaced by `ss_aws_marketplace_data_disbursed_sensor`", "- trigger: replaced by `no_such_schedule`"), t),
+     "matches_spec", "no_such_schedule"),
+    ("secret on a line that says test", lambda m, t: (m + '\nTEST_DB_PASSWORD = "hunter2-real"  # test\n', t), "no_secret_values", "credential"),
 ])
 def test_a_broken_rewrite_fails_the_gate_that_owns_the_break(built, tmp_path, name, edit, gate, why):
     ctx = _ctx(built, _project(tmp_path, edit))
@@ -132,6 +136,16 @@ def test_a_broken_rewrite_fails_the_gate_that_owns_the_break(built, tmp_path, na
           "no_secret_values": acc.g_secrets, "no_invented_apis": acc.g_apis, "behavior_test": acc.g_behavior}[gate]
     r = fn(ctx)
     assert not r["passed"] and why in r["detail"], (name, r)
+
+
+@pytest.mark.parametrize("line", [
+    'PASSWORD_ENV = "SDC_SECRET_JDBCMULTITABLECONSUMER_01_PASSWORD"',          # an environment variable NAME
+    'url = f"databricks://token:{token}@{host}?http_path={path}"',            # a template, no literal value
+    'password = "<redacted>"',
+])
+def test_the_secret_scan_judges_the_value_not_the_line(line):
+    assert acc._secret_values(line) == []
+    assert acc._secret_values('password = "hunter2-real"') == ["hunter2-real"]
 
 
 def test_a_failed_rewrite_defers_the_unit_and_keeps_a_converter_completed_unit_on_the_converter(built):

@@ -311,7 +311,7 @@ def prompt_cmd(rewrite_dir: str, package: str, converter_dir: str | None) -> Non
         s = json.loads(f.read_text(encoding="utf-8"))
         specs[s["unit"]] = s
         md = (d / f"{s['unit_id']}.spec.md").read_text(encoding="utf-8")
-        (d / f"{s['unit_id']}.prompt.md").write_text(render_unit(s, md, package, converter_dir), encoding="utf-8")
+        (d / f"{s['unit_id']}.prompt.md").write_text(render_unit(s, md, package, converter_dir, str(d / f"{s['unit_id']}.spec.json")), encoding="utf-8")
     if not specs:
         raise click.ClickException(f"no *.spec.json in {d}: run `analyze` first")
     est = json.loads((d / "estate.json").read_text(encoding="utf-8")) if (d / "estate.json").exists() else {"units": sorted(specs)}
@@ -328,7 +328,8 @@ def prompt_cmd(rewrite_dir: str, package: str, converter_dir: str | None) -> Non
 @click.option("--manifest", "manifest_file", default=None, type=click.Path(exists=True, dir_okay=False), help="Record the result in this manifest")
 @click.option("--python", default=None, help="Python of the project (default: <project>/.venv, else this interpreter)")
 @click.option("--unit-dir", default=None, type=click.Path(exists=True, file_okay=False), help="Where the unit's code is, if not src/<pkg>/defs/<unit_id>")
-def accept_cmd(spec_file: str, project: str, pkg: str | None, manifest_file: str | None, python: str | None, unit_dir: str | None) -> None:
+@click.option("--out-dir", default=None, type=click.Path(file_okay=False), help="Where to write <unit_id>.gates.json (default: next to the spec)")
+def accept_cmd(spec_file: str, project: str, pkg: str | None, manifest_file: str | None, python: str | None, unit_dir: str | None, out_dir: str | None) -> None:
     """Rewrite route, step 3: run the acceptance gates on a rewritten pipeline. Exit 0 only when every gate passes."""
     import json
 
@@ -336,7 +337,8 @@ def accept_cmd(spec_file: str, project: str, pkg: str | None, manifest_file: str
     spec = json.loads(Path(spec_file).read_text(encoding="utf-8"))
     results = run_gates(spec, Path(project).resolve(), python, pkg, Path(unit_dir).resolve() if unit_dir else None)
     ok = all(r["passed"] for r in results)
-    out = Path(spec_file).with_name(f"{spec['unit_id']}.gates.json")
+    out = (Path(out_dir) if out_dir else Path(spec_file).parent) / f"{spec['unit_id']}.gates.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"unit": spec["unit"], "route": "rewrite", "passed": ok, "gates": results}, indent=1) + "\n", encoding="utf-8")
     for r in results:
         click.echo(f"{'pass' if r['passed'] and r['ran'] else 'n/a ' if r['passed'] else 'FAIL'}  {r['gate']}: {r['detail']}")

@@ -312,7 +312,7 @@ def test_s3_origin_lists_and_reads_through_the_registry_resource(monkeypatch):
     s3, got, run = _s3_run(rt, monkeypatch, key_fn=lambda: "AKIDTEST", secret_fn=lambda: "test-secret")
     assert [r.value for r in got] == [{"x": "1", "y": "2"}]
     assert got[0].attrs["Name"] == "in/a.csv" and got[0].attrs["ETag"] == "etag-in/a.csv" and got[0].attrs["Content-Length"] == "8"
-    assert s3.reads == ["in/a.csv"] and run.offsets_out["AmazonS3_01"] == "2020-01-02 00:00:00+00:00"
+    assert s3.reads == ["in/a.csv"] and run.offsets_out["AmazonS3_01"] == "2020-01-02 00:00:00+00:00|in/a.csv"
     assert (s3.sessions[0]["aws_access_key_id"], s3.sessions[0]["aws_secret_access_key"]) == ("AKIDTEST", "test-secret")
     assert s3.sessions[0]["endpoint_url"] is None
 

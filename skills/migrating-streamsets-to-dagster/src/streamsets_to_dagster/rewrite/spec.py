@@ -15,6 +15,7 @@ import re
 from typing import Any
 
 from ..convert import convert
+from ..cutover import pipeline_env
 from ..manifest import build_manifest
 from ..model import Estate, Pipeline, Stage, slug
 
@@ -28,6 +29,26 @@ ERROR_DEST = {"ToErrorNullDTarget": "discards error records (they are counted, w
               "ToErrorElasticSearchDTarget": "writes error records to Elasticsearch", "ToErrorAmazonS3DTarget": "writes error records to S3"}
 # configuration keys the spec states elsewhere (record handling) or that carry no behaviour
 NOISE_KEY = {"stageOnRecordError", "stageRequiredFields", "stageRecordPreconditions"}
+
+
+ENV_RULES = [
+    "a credential-like runtime parameter `X` is read from `SDC_SECRET_X` (the export never carries its value)",
+    "any other runtime parameter `X` takes its exported default unless `SDC_PARAM_X` is set",
+    "a credential removed from a stage's configuration is read from `SDC_SECRET_<STAGE>_<NAME>` (stage instance upper-cased, e.g. `SDC_SECRET_JDBCPRODUCER_01_PASSWORD`)",
+    "`SDC_SQLALCHEMY_URL_<STAGE>` (when set) overrides the URL the converter builds from the stage's JDBC URL, user and password",
+    "`SDC_CONN_<RESOURCE>_*` names belong to the shared resources the converter writes in `defs/resources.py` (one per connection several stages share)",
+    "read the same names with the same precedence, so one deployment environment serves the converter's output and the rewrite during cutover; do not invent new names",
+]
+DEFAULT_ON_ERROR = "TO_ERROR"     # Data Collector's default for On Record Error when the export leaves it unset
+PARAM_REF = re.compile(r"\$\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}")
+
+
+def _params_used(conf: dict, names: set[str]) -> list[str]:
+    """Runtime parameters a stage's configuration references as `${NAME}`."""
+    found = set()
+    for v in conf.values():
+        found |= {m for m in PARAM_REF.findall(json.dumps(v, default=str)) if m in names}
+    return sorted(found)
 
 
 def _secret(name: str) -> bool:
@@ -53,6 +74,8 @@ def _format_key_relevant(k: str, conf: dict) -> bool:
     fmt = next((v for kk, v in conf.items() if kk.rpartition(".")[2] == "dataFormat" and isinstance(v, str)), None)
     if fmt not in FORMAT_PREFIX:
         return True
+    if leaf.startswith("csvCustom") and next((v for kk, v in conf.items() if kk.rpartition(".")[2] == "csvFileFormat"), None) != "CUSTOM":
+        return False                                  # custom delimiter/escape/quote apply only to the CUSTOM csv format
     return leaf.startswith(FORMAT_PREFIX[fmt] + COMMON_FORMAT)
 
 
@@ -60,7 +83,7 @@ def _clean_conf(conf: dict) -> dict:
     out = {}
     for k in sorted(conf):
         v = conf[k]
-        if k in NOISE_KEY or _empty(v) or not _format_key_relevant(k, conf):
+        if k in NOISE_KEY or (_empty(v) and v != []) or not _format_key_relevant(k, conf):      # an empty list is a fact (no partitions, all tables)
             continue
         out[k] = PLACEHOLDER if _secret(k.rsplit(".", 1)[-1]) and isinstance(v, str) and not v.startswith("${") else v
     return out
@@ -85,6 +108,18 @@ def norm_text(text: str) -> str:
     """Comparison form of a query or script: whitespace collapsed and parameter references (${X}, {X}, :x) written as <x>."""
     t = re.sub(r"\$\{\s*([\w.:'()/ -]+?)\s*\}|\{(\w+)\}", lambda m: f"<{(m.group(1) or m.group(2)).strip().lower()}>", text or "")
     return " ".join(t.split())
+
+
+def _lane_table(p: Pipeline, s: Stage) -> list[dict]:
+    """For a stage with several output lanes (a Stream Selector): each lane, its predicate when it has one, and the stages that read it."""
+    if len(s.outputs) < 2:
+        return []
+    preds = {}
+    for k, v in s.conf.items():
+        if k.rpartition(".")[2] == "lanePredicates" and isinstance(v, list):
+            preds = {d.get("outputLane"): d.get("predicate") for d in v if isinstance(d, dict)}
+    readers = {lane: [t.instance for t in p.stages if lane in t.inputs] for lane in s.outputs}
+    return [{"lane": lane, "predicate": preds.get(lane), "consumers": readers[lane]} for lane in s.outputs]
 
 
 def _lanes(p: Pipeline) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
@@ -134,7 +169,8 @@ def build_unit(p: Pipeline, meta: dict, manifest: dict, by_asset: dict[str, str]
         stages.append({
             "instance": s.instance, "class": s.cls, "stage_name": s.stage_name, "library": s.library, "role": s.role,
             "upstream": ups, "consumers": data[s.instance], "event_consumers": events[s.instance],
-            "on_record_error": s.on_error, "preconditions": list(s.preconditions), "required_fields": s.conf.get("stageRequiredFields") or [],
+            "on_record_error": s.on_error or f"{DEFAULT_ON_ERROR} (not set in the export: the Data Collector default)", "lanes": _lane_table(p, s),
+            "params_used": _params_used(s.conf, set(p.constants)), "preconditions": list(s.preconditions), "required_fields": s.conf.get("stageRequiredFields") or [],
             "conf": _clean_conf(s.conf), "converter": emitted, "converter_notes": notes,
         })
         texts += _texts(s)
@@ -166,7 +202,8 @@ def build_unit(p: Pipeline, meta: dict, manifest: dict, by_asset: dict[str, str]
         "description": p.description, "labels": list(p.labels), "creator": p.creator,
         "workload": {"shape": meta.get("shape", ""), "streaming": [list(x) if isinstance(x, (list, tuple)) else x for x in meta.get("streaming", [])], "trigger": trigger},
         "parameters": params, "secret_parameters": sorted(p.secret_constants),
-        "connections": manifest.get("connections", {}).get(p.title, []),
+        "connections": _connections(manifest.get("connections", {}).get(p.title, []), stages, p),
+        "environment": {"names": pipeline_env(p.title, manifest.get("connections", {}), meta), "rules": ENV_RULES},
         "stages": stages, "error_destination": {"class": p.error_stage, "meaning": ERROR_DEST.get(p.error_stage, "writes error records to the system this stage names; keep them there or in an equivalent store")},
         "event_stages": events,
         "texts": texts, "purpose": _purpose(p, stages, meta),
@@ -184,6 +221,16 @@ def build_unit(p: Pipeline, meta: dict, manifest: dict, by_asset: dict[str, str]
         ],
         "manifest_units": [u["id"] for u in units],
     }
+
+
+def _connections(rows: list[dict], stages: list[dict], p: Pipeline) -> list[dict]:
+    by = {s["instance"]: s for s in stages}
+    out = []
+    for r in rows:
+        used = by.get(r["stage"], {}).get("params_used", [])
+        out.append({**r, "secret_params": [f"SDC_SECRET_{k}" for k in used if k in p.secret_constants or _secret(k)],
+                    "params": [f"SDC_PARAM_{k}" for k in used if not (k in p.secret_constants or _secret(k))]})
+    return out
 
 
 def build_estate(specs: dict[str, dict]) -> dict:
@@ -210,7 +257,7 @@ def build_specs(est: Estate, pkg: str = "streamsets_migrated") -> tuple[dict[str
 
 def _j(v: Any) -> str:
     s = json.dumps(v, ensure_ascii=False, default=str)
-    return s if len(s) <= 400 else s[:400] + " ..."
+    return s if len(s) <= 4000 else s[:4000] + f" ... ({len(s) - 4000} more characters in the .spec.json)"
 
 
 def render_spec_md(s: dict) -> str:
@@ -220,25 +267,35 @@ def render_spec_md(s: dict) -> str:
          + (f"; continuous origins: {_j(s['workload']['streaming'])}" if s["workload"]["streaming"] else ""),
          f"- Output asset (keep this key): `{ex['asset']}`; inputs: {', '.join(f'`{x}`' for x in [*ex['lineage_sources'], *ex['upstream_assets']]) or 'none declared'}",
          f"- Trigger: {ex['trigger'] or 'none (manual)'}" + (f"; upstream pipelines: {', '.join(u['pipeline'] for u in ex['upstream_pipelines'])}" if ex["upstream_pipelines"] else "")
-         + (f"; schedule: `{ex['schedules'][0]['cron']}` ({ex['schedules'][0]['basis']})" if ex["schedules"] else ""),
+         + (f"; schedule: `{ex['schedules'][0]['cron']}` (the converter's default cron: the export carries none; {ex['schedules'][0]['basis']})" if ex["schedules"] else ""),
          f"- Retry on error: {'no' if ex['retries'] == 0 else 'forever' if ex['retries'] is None else str(ex['retries']) + ' attempt(s)'}; pool: {ex['pool'] or 'none'}",
          f"- Error destination: {s['error_destination']['class'] or 'not set'} ({s['error_destination']['meaning']})",
          f"- Pipeline event stages: {', '.join(f'{k}: {v}' for k, v in s['event_stages'].items()) or 'none'}",
          f"- Labels: {', '.join(s['labels']) or 'none'}; creator: {s['creator'] or 'unknown'}", ""]
     L += ["## Purpose (facts, and inferences marked)", ""] + [f"- ({p['basis']}) {p['text']}" for p in s["purpose"]] + [""]
     L += ["## Runtime parameters", ""] + ([f"- `{k}` = {_j(v)}" for k, v in s["parameters"].items()] or ["- none"])
-    L += ["", "Secret parameters (values not in the export; read them from the environment): " + (", ".join(f"`{x}`" for x in s["secret_parameters"]) or "none"), ""]
-    L += ["## Connections (environment variable names only)", ""]
-    L += [f"- `{c['stage']}` ({c['kind']}): {', '.join(f'`{e}`' for e in c.get('env', []))}" + (f"; resource `{c['resource']}`" if c.get("resource") else "") for c in s["connections"]] or ["- none"]
+    L += ["", "Secret parameters (values not in the export): " + (", ".join(f"`{x}` (`SDC_SECRET_{x}`)" for x in s["secret_parameters"]) or "none"), ""]
+    L += ["## Connections and environment variables (names only)", ""]
+    for c in s["connections"]:
+        names = [*c.get("env", []), *c.get("secret_params", []), *c.get("params", [])]
+        L.append(f"- `{c['stage']}` ({c['kind']}): {', '.join(f'`{e}`' for e in names) or 'none'}" + (f"; suggested registry resource id `{c['resource']}`" if c.get("resource") else ""))
+    if not s["connections"]:
+        L.append("- no stage talks to a service the converter recognises")
+    env = s.get("environment") or {}
+    L += ["", "Every name the converter's output reads for this pipeline (its `.env.example`): " + (", ".join(f"`{n}`" for n in env.get("names", [])) or "none"), "", "Naming rules:"]
+    L += [f"- {r}" for r in env.get("rules", [])]
     L += ["", "## Record graph (stages in dependency order)", ""]
     for st in s["stages"]:
         L += [f"### `{st['instance']}`: {st['class']} ({st['role']})", "",
               f"- Upstream: {', '.join(f'`{u}`' for u in st['upstream']) or 'none'}; feeds: {', '.join(f'`{u}`' for u in st['consumers']) or 'none'}"
               + (f"; events go to: {', '.join(f'`{u}`' for u in st['event_consumers'])}" if st["event_consumers"] else ""),
-              f"- On record error: {st['on_record_error'] or 'not set'}" + (f"; preconditions: {_j(st['preconditions'])}" if st["preconditions"] else "")
+              f"- On record error: {st['on_record_error']}" + (f"; preconditions: {_j(st['preconditions'])}" if st["preconditions"] else "")
               + (f"; required fields: {_j(st['required_fields'])}" if st["required_fields"] else ""),
               f"- Converter today: {st['converter']}" + (f" ({'; '.join(st['converter_notes'])})" if st["converter_notes"] else ""),
               "- Configuration:"]
+        if st.get("lanes"):
+            L[-1:-1] = ["- Output lanes (lane: predicate -> stages that read it):"] + [f"  - `{x['lane']}`: {_j(x['predicate']) if x['predicate'] else '(no predicate)'} -> "
+                                                                                       + (", ".join(f"`{c}`" for c in x["consumers"]) or "nothing") for x in st["lanes"]]
         L += [f"  - `{k}`: {_j(v)}" for k, v in st["conf"].items() if not any(t["key"] == k and t["stage"] == st["instance"] for t in s["texts"])] or ["  - (defaults only)"]
         L += [""]
     L += ["## Queries and scripts (verbatim; keep them, or say `reimplemented` in the header)", ""]
@@ -246,7 +303,7 @@ def render_spec_md(s: dict) -> str:
         L += [f"### `{t['id']}`", "", "```", t["text"], "```", ""]
     if not s["texts"]:
         L += ["- none", ""]
-    L += ["## What the converter does today", "",
+    L += ["## What the converter does today (its stubs and caveats are gaps for the rewrite to close, not behavior to copy)", "",
           f"- Status: {s['converter']['status']}; module: `{s['converter']['module']}`; coverage: {_j(s['converter']['coverage'])}",
           f"- Stubs: {'; '.join(f'`{i}`: {w}' for i, w in s['converter']['stubs']) or 'none'}"]
     L += [f"- Caveat: {c}" for c in s["converter"]["caveats"]]
