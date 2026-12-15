@@ -23,6 +23,12 @@ Key names and value forms checked against BMC's public GitHub samples (read 2026
   `SearchInterval`, `TimeLimit`, `MinimumSize`), `Job:EmbeddedScript` (`Script`, `FileName`),
   `Action:SetToOK`, `Run` (`Folder`, `Job`), `Notify:DoesNotEnd`.
 
+The `FIN_SAP` folder and `SAP_PRD` profile follow BMC's public `github.com/controlm/ctm-vscode-extension` snippets
+(`snippets/ctm.json.job.types.code-snippets`: `Job:SAP:R3:CREATE` with `Steps` / `ProgramName` / `VariantName`,
+`Job:SAP:R3:COPY` with `JobCount` / `JobCountSpecificName`, `Job:SAP:BW:ProcessChain` with `Id` / `RerunOption`;
+`snippets/ctm.json.connection.profiles.code-snippets`: `ConnectionProfile:SAP` with `ApplicationServerLogon`,
+`SapClient`, `User`) and `github.com/controlm/ctm-python-client` `src/aapi/job.py` (the `JobCount` values). Read 2026-12.
+
 `Job:ApplicationIntegrator:AI BusinessObjects` stands for any application-integrator job type (the name
 follows the `Job:ApplicationIntegrator:<plug-in>` pattern in the quickstart's AI examples).
 

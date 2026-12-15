@@ -10,7 +10,7 @@ def _job(m, key):
 
 def test_json_folders_subfolders_types_and_defaults():
     m = load([JSON])
-    assert set(m.folders) == {"FIN_EOD", "FIN_REPORTING", "FIN_RECOVERY"}
+    assert set(m.folders) == {"FIN_EOD", "FIN_REPORTING", "FIN_RECOVERY", "FIN_SAP"}
     assert m.folders["FIN_EOD"].sub_folders == [["FIN_EOD", "INTRADAY"]]
     assert m.folders["FIN_RECOVERY"].order_method == "Manual"
     types = {j.name: j.type for j in m.jobs}

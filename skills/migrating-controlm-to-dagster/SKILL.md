@@ -15,9 +15,9 @@ uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxm
 |---|---|
 | `extract`, `convert`, `status` | the base install only (no Dagster) |
 | `validate`, running the generated project, the tests | the `dev` extra (dagster, `dg`, the registry) |
-| SQL, transfer, mail and bridge steps in the generated project | `CTM_CONN_<PROFILE>`, `CTM_CP_<PROFILE>_USER/_PASSWORD`, `SMTP_*`, `CTM_AAPI_*` in the deployment's environment or secret store; the generated `.env.example` lists the names (never values) |
+| SQL, transfer, SAP, mail and bridge steps in the generated project | `CTM_CONN_<PROFILE>`, `CTM_CP_<PROFILE>_USER/_PASSWORD`, `SMTP_*`, `CTM_AAPI_*` in the deployment's environment or secret store; the generated `.env.example` lists the names (never values) |
 
-Tests: `uv run --extra dev pytest -q` (30 tests, about 7 minutes on Windows with registry 0.10.232; one test waits a minute for a file watcher to time out). They convert the samples, run `dg check defs` on each generated project, and materialize a sample with local stand-ins: files for the watcher and the transfer, SQLite for the database, a fake Automation API for the bridge.
+Tests: `uv run --extra dev pytest -q` (31 tests, about 7 minutes on Windows with registry 0.10.232; one test waits a minute for a file watcher to time out). They convert the samples, run `dg check defs` on each generated project, and materialize a sample with local stand-ins: files for the watcher and the transfer, SQLite for the database, a fake Automation API for the bridge.
 
 Control-M stays authoritative until a folder shows parity. Every job gets an explicit disposition and every semantic difference is written down, never papered over. The CLI enumerates and converts deterministically; you handle the judgment calls it flags.
 
@@ -64,15 +64,16 @@ The rewrite can live in the converter's project (replace `defs/<unit>/`, keep th
 | Control-M | Dagster (registry component) |
 |---|---|
 | Job:Command, Job:Script, Job:EmbeddedScript, XML Command / Job / in-stream script | `ShellCommandAssetComponent` (`command`, or `script` + `interpreter` from the shebang or file extension) |
-| Job:FileWatcher:Create / Delete, XML `ctmfw` | `WaitUntilAssetComponent` (`file_exists` with `minimum_size`, poll interval, time limit; delete = `shell_exit_zero`) |
-| Job:Database:SQLScript / EmbeddedQuery / StoredProcedure | `SqlAssetComponent` (`sql_file` / `sql` / `CALL`), connection from `CTM_CONN_<PROFILE>` |
-| Job:FileTransfer (Local, SFTP, FTP profiles) | `ObjectStoreCopyAssetComponent` (fsspec URLs, credentials from env) |
-| Job:Hadoop:Spark:Python / ScalaJava, HDFSCommands | `SparkSubmitAssetComponent`; `hdfs dfs` through the shell component |
+| Job:FileWatcher:Create / Delete, XML `ctmfw` | `WaitUntilAssetComponent` (`file_exists` with `minimum_size`, `min_age_seconds` / `max_age_seconds`, dated paths via `template_vars`, poll interval, time limit; delete = `shell_exit_zero`) |
+| Job:Database:SQLScript / EmbeddedQuery / StoredProcedure | `SqlAssetComponent` (`sql_file` with `script_variables` / `sql` / `CALL`), connection from `CTM_CONN_<PROFILE>` |
+| Job:FileTransfer (Local, SFTP, FTP profiles) | `ObjectStoreCopyAssetComponent` (fsspec URLs, dated paths via `template_vars`, credentials read at run time via `*_storage_options_env_vars`, pre/post commands, ASCII = `text_mode`) |
+| Job:Hadoop:Spark:Python / ScalaJava, HDFSCommands | `SparkSubmitAssetComponent` (`pre_commands` / `post_commands`); `hdfs dfs` through the shell component |
+| Job:SAP:R3:CREATE (one ABAP step), Job:SAP:R3:COPY (specific job count), Job:SAP:BW:ProcessChain | `SapJobTriggerAssetComponent` (XBP / process chain over RFC), one `SapRFCResourceComponent` per SAP connection profile |
 | Job:Dummy, RunAsDummy | removed; the jobs after it depend on the jobs before it |
-| Other application plug-ins (SAP, Informatica, AI jobs, ...) | `ControlMIntegrationComponent` bridge: the job stays in Control-M and Dagster orders it (`/run/order`, ODATE = the run's logical date as YYYYMMDD, `ctm_server` = the folder's server, TLS verified) and waits |
+| **Fallback only:** application plug-ins no registry component runs (Informatica, Application Integrator jobs, the other SAP job types, ...) | `ControlMIntegrationComponent` bridge: the job stays in Control-M and Dagster orders it (`/run/order`, ODATE = the run's logical date as YYYYMMDD, `ctm_server` = the folder's server, TLS verified) and waits |
 | In-conditions / out-conditions / Flow | asset `deps`; a condition no job adds is an external asset (`ExternalAssetCatalogComponent`) |
-| When (week days, month days, months, rule-based and named calendars) | `CronScheduleComponent` (`calendar_condition`, `holidays`); one schedule per folder day-set |
-| Waiting for another folder / an external condition | `AutomationConditionApplicatorComponent` rule (`cron` = wait for all deps since the order time, or `eager`) |
+| When (week days, month days, months, rule-based and named calendars, StartDate) | `CronScheduleComponent` (`calendar_condition`, `only_on_dates` for a named calendar, `start_date`); one schedule per folder day-set |
+| Waiting for another folder / an external condition | `AutomationConditionApplicatorComponent` rule (`cron` = wait for all deps since the order time, `any_deps_updated_since_cron` / `any_of_updated` for OR, `eager`), with the schedule's time zone and calendar |
 | Cyclic (interval, specific times) | its own `CronScheduleComponent` / `IntervalScheduleComponent` |
 | Confirm, OrderMethod Manual, Schedule Never | no schedule: an operator starts it |
 | FromTime / ToTime | schedule time; a later FromTime of a following job is a `WaitUntilAssetComponent` `time_of_day` gate; ToTime is `run_window` |
@@ -80,18 +81,19 @@ The rewrite can live in the converter's project (replace `defs/<unit>/`, keep th
 | Quantitative resource / exclusive control resource | `pool` (`ctm_<name>` / `ctm_lock_<name>`) |
 | On-Do Mail / Shout | `EventAutomationComponent` (`email` / `log`) on `step_error` or `asset_materialized` |
 | On-Do Force job / Run, condition added on NOTOK | `EventAutomationComponent` `materialize` |
-| On exit code -> Set To OK; On output -> Set To NOTOK; On NOTOK -> Set To OK | `success_exit_codes`; `fail_on_output_pattern`; `continue_on_failure` + WARN check |
-| %%VAR | job/folder/Defaults variables substituted; ODATE system variables -> run-time `template_vars` tokens; globals -> `CTM_VAR_<NAME>` env |
+| On exit code -> Set To OK; On output -> Set To OK / NOTOK; On NOTOK -> Set To OK | `success_exit_codes`; `succeed_on_output_pattern` / `fail_on_output_pattern`; `continue_on_failure` + WARN check |
+| %%VAR | job/folder/Defaults variables substituted; ODATE system variables and `%%$CALCDATE` -> run-time `template_vars` tokens (`{ds_nodash:-3d}`); `%%RUNCOUNT` -> `{try_number}`; globals -> `CTM_VAR_<NAME>` env; `%%JOBNAME` in a mail -> `{asset_key}` |
 | Notify DoesNotEnd / Shout LATETIME | `freshness_cron` + `freshness_max_lag_minutes` |
 
 ## The semantic differences to explain to the user
 
-- **ODATE.** Control-M fixes a job's order date at New Day and keeps it across midnight and reruns. The project is unpartitioned: ODATE variables use the run's logical date (the schedule tick; "now" for a manual run). Partition the project daily if business dates must be pinned; the bridge assets are already daily-partitioned (and send the partition as ODATE, see the wishlist).
+- **ODATE.** Control-M fixes a job's order date at New Day and keeps it across midnight and reruns. The project is unpartitioned: ODATE variables use the run's logical date (the schedule tick; "now" for a manual run). Partition the project daily if business dates must be pinned; a manual rerun can pin the date with the `template_vars/logical_date` run tag.
 - **Ordering vs scheduling.** No Active Jobs file: a schedule starts a run, conditions are dependencies, a failed run waits for re-execution from the UI, not in Active Jobs.
-- **AND only.** Dagster waits for all dependencies: OR between conditions and "any one of several jobs adds it" become AND (noted per job).
+- **OR.** A job whose in-conditions are all OR runs once any dependency updated since its order time (`any_deps_updated_since_cron`). Mixed `(A AND B) OR C` groups and "any one of several jobs adds it" become AND (noted per job).
 - **Condition dates.** PREV / NEXT / any-date conditions are not date-matched; rules ignore them (noted).
 - **Resources.** A pool slot is 1 per step: quantities > 1, shared control resources and several resources per job are not enforced (noted).
-- **Run-As / agent host.** Every step runs on the code location as its user. `SSHAssetComponent` can run a command remotely but lacks `template_vars`, `run_window` and `pool` (wishlist).
+- **Run-As / agent host.** Every step runs on the code location. `convert --run-as sudo` runs shell jobs as their Run-As user (`run_as_user`, sudoers NOPASSWD); a remote agent host is not converted (noted).
+- **The bridge is a fallback, not the target.** It only takes plug-in jobs that no registry component runs, and the report marks each one FALLBACK with the reason; port them, then retire them in Control-M.
 
 ## Registry gaps
 

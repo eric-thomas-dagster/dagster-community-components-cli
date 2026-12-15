@@ -23,7 +23,7 @@ def _specs(tz="America/New_York"):
 
 def test_spec_holds_the_facts_the_gates_check():
     specs, estate = _specs()
-    assert set(specs) == {"fin_eod", "fin_reporting", "fin_recovery"}
+    assert set(specs) == {"fin_eod", "fin_reporting", "fin_recovery", "fin_sap"}
     eod = specs["fin_eod"]["expected"]
     assert ["FIN_EOD/LoadGL", "FIN_EOD/AggregateDaily"] in eod["order_pairs"]
     assert {"cron": "0 18 * * 1,2,3,4,5", "time_zone": "America/New_York"} in eod["schedules"]
