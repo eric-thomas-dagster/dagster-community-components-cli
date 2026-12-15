@@ -10,7 +10,7 @@ description: Guide for moving a dbt Cloud account to dbt Core orchestrated by Da
 ## Install first
 
 ```
-uv sync --extra dev        # in this skill's directory: click, PyYAML, dagster, dagster-dbt, dbt-core, plus dg, the registry (0.10.234+), dbt-duckdb for tests
+uv sync --extra dev        # in this skill's directory: click, PyYAML, dagster, dagster-dbt, dbt-core, plus dg, the registry (0.10.235+), dbt-duckdb for tests
 ```
 
 | Feature | Needs |
@@ -20,7 +20,7 @@ uv sync --extra dev        # in this skill's directory: click, PyYAML, dagster, 
 | `validate` | the `dev` extra (`dg`, `dagster-community-components`); `--execute` also needs the generated project installed in the same environment and a DuckDB target |
 | running the generated project | its own `pyproject.toml` (dbt-core and the adapter pinned to the dbt Cloud environment's version) and the credential env var NAMES listed in `.env.example` |
 
-Tests: `uv run --extra dev pytest -q`. The end-to-end tests (`-m e2e`, a few minutes) convert the Admin API fixtures, run `dg check defs`, and materialize jaffle_shop on DuckDB through the converted jobs. On registry 0.10.234, dagster 1.13.33, dagster-dbt 0.29.33, dbt-core 1.12.8 and dbt-duckdb 1.12.0: 57 passed on Windows (51 unit tests in about a minute and a half; the 6 e2e tests in about 20 minutes). If importing dagster fails with a protobuf `VersionError` from `grpc_health`, pin `grpcio-health-checking<1.76` (the dev extra does).
+Tests: `uv run --extra dev pytest -q`. The end-to-end tests (`-m e2e`, a few minutes) convert the Admin API fixtures, run `dg check defs`, and materialize jaffle_shop on DuckDB through the converted jobs. On registry 0.10.235, dagster 1.13.33, dagster-dbt 0.29.33, dbt-core 1.12.8 and dbt-duckdb 1.12.0: 56 passed on Windows in about 16 minutes (50 unit tests, 6 e2e tests). If importing dagster fails with a protobuf `VersionError` from `grpc_health`, pin `grpcio-health-checking<1.76` (the dev extra does).
 
 ## Hard rules
 

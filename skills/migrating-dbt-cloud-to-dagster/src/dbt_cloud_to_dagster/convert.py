@@ -26,7 +26,7 @@ from .loader import RUN_STATUS
 from .selection import Resolver
 from .steps import Step, parse_steps
 
-REGISTRY_MIN = "0.10.234"
+REGISTRY_MIN = "0.10.235"
 DAGSTER_STATUS = {10: "SUCCESS", 20: "FAILURE", 30: "CANCELED"}
 DBT_CLOUD_AUTO_ENV = ("DBT_CLOUD_PROJECT_ID", "DBT_CLOUD_JOB_ID", "DBT_CLOUD_ENVIRONMENT_ID", "DBT_CLOUD_ACCOUNT_ID")
 DBT_CLOUD_RUNTIME_ENV = ("DBT_CLOUD_RUN_ID", "DBT_CLOUD_RUN_REASON", "DBT_CLOUD_RUN_REASON_CATEGORY", "DBT_CLOUD_PR_ID", "DBT_CLOUD_GIT_SHA",
@@ -292,7 +292,9 @@ def plan_job(j: dict[str, Any], export: dict[str, Any], ctx: dict[str, Any]) -> 
         D(diff("DBT_SELECTION", "same", f"the job keeps its dbt selection ({', '.join(f'{k}: {v!r}' for k, v in dbt_sel.items() if k != 'project')}) "
                "as `asset_job` `dbt_selection`: dbt's selector evaluates it against the project's manifest whenever definitions load, so a model "
                "added later that matches joins the job without converting again (dbt Cloud evaluated it at the start of every run; here at "
-               "every deploy / code location reload)"))
+               "every deploy / code location reload)"
+               + ("; its `path:` / `file:` terms are evaluated against the dbt project directory, as dbt Cloud did (registry 0.10.235)"
+                  if any(m in v for v in dbt_sel.values() for m in ("path:", "file:")) else "")))
     elif node_steps and not any(d["code"] == "SELECTION_ERROR" for d in p["differences"]):
         D(diff("SELECTION_RESOLVED", "changed", f"the job's dbt selection was resolved against the project's manifest at conversion time into a fixed "
                f"list of assets, because {why}. dbt Cloud re-evaluated it on every run. A model added later that matches the selection is NOT in "

@@ -42,44 +42,46 @@ def test_weekly_flags_and_job_env(jobs):
 
 
 def test_dbt_selection_per_job(jobs):
-    """Row 1: jobs keep their dbt selection (run + test steps merge into one); a path: selection keeps resolved keys."""
+    """Row 1: jobs keep their dbt selection (run + test steps merge into one). Row 1b (registry 0.10.235): a path: selection is
+    kept too, because the registry evaluates path: / file: against the dbt project directory, not the Dagster process's cwd."""
     assert jobs[2002]["dbt_selection"] == {"select": "tag:weekly+", "project": "jaffle_shop"}
     assert jobs[2003]["dbt_selection"] == {"select": "tag:finance", "project": "jaffle_shop"}
     assert jobs[2007]["dbt_selection"] == {"select": "stg_customers", "project": "jaffle_shop"}
-    assert not any("SELECTION_RESOLVED" in codes(jobs[i]) for i in (2001, 2002, 2003, 2007))
-    # dbt evaluates path: against the working directory, and the Dagster process does not run in the dbt project
     j = jobs[2004]
-    assert not j.get("dbt_selection") and "SELECTION_RESOLVED" in codes(j)
-    assert "path:models/staging" in next(d["text"] for d in j["differences"] if d["code"] == "SELECTION_RESOLVED")
+    assert j["dbt_selection"] == {"select": "path:models/staging,resource_type:test", "project": "jaffle_shop"}
+    assert j["checks"] and not j["assets"]
+    assert not any("SELECTION_RESOLVED" in codes(jobs[i]) for i in (2001, 2002, 2003, 2004, 2007))
+    text = next(d["text"] for d in j["differences"] if d["code"] == "DBT_SELECTION")
+    assert "evaluated against the dbt project directory" in text and "0.10.235" in text
 
 
-def test_cwd_dependent_terms():
-    from dbt_cloud_to_dagster.selection import cwd_dependent
-    assert all(cwd_dependent(t) for t in ("path:models/staging", "+file:models/orders.sql", "models/staging", "orders.sql", "tag:x,path:m"))
-    assert not any(cwd_dependent(t) for t in ("tag:finance", "marts.marketing", "+orders+", "source:jaffle_raw.raw_orders", "config.materialized:table"))
-
-
-def test_dbt_selection_resolves_like_the_conversion(plan, jobs):
+def test_dbt_selection_resolves_like_the_conversion(plan, jobs, tmp_path, monkeypatch):
     """The released registry's asset_job dbt_selection, resolved against the same manifest, gives exactly the assets and checks
-    the converter resolved step by step (dbt's indirect exclusion included: U1 is now the registry's)."""
+    the converter resolved step by step (dbt's indirect exclusion included: U1 is now the registry's). The dbt assets carry their
+    DbtProject (as DbtProjectComponent's do) and the process runs outside the dbt project, so the path: job (2004) proves row 1b."""
     from pathlib import Path
     import dagster as dg
-    from dagster_dbt import dbt_assets
+    from dagster_dbt import DbtProject, dbt_assets
     from dagster_community_components.schedules.asset_job.component import _dbt_lazy_selection
+    from conftest import JAFFLE
 
     manifest = next(p for p in plan["projects"] if p["id"] == 101)["manifest"]
 
-    @dbt_assets(manifest=Path(manifest))
+    @dbt_assets(manifest=Path(manifest), project=DbtProject(project_dir=JAFFLE))
     def jaffle(context):
         yield from ()
 
+    monkeypatch.chdir(tmp_path)
     graph = dg.Definitions(assets=[jaffle]).resolve_asset_graph()
+    checked = []
     for j in jobs.values():
         if not j.get("dbt_selection"):
             continue
         sel = _dbt_lazy_selection(j["dbt_selection"], j["dagster_job"])
         assert {k.to_user_string() for k in sel.resolve(graph)} == set(j["assets"]), j["id"]
         assert {f"{c.asset_key.to_user_string()}:{c.name}" for c in sel.resolve_checks(graph)} == set(j["checks"]), j["id"]
+        checked.append(j["id"])
+    assert 2004 in checked and jobs[2004]["checks"]
 
 
 def test_steps_that_are_not_one_selection_keep_resolved_keys(export, tmp_path):
