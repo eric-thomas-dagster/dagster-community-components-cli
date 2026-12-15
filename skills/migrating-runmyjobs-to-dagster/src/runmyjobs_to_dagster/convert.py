@@ -34,8 +34,12 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "needs review", "unmapped"
 # 0.10.232 (templates #215): runmyjobs_integration `api_style: inbound_rest` (POST /rest/v1/Job/<definition>/submit, X-API-KEY), `verify_ssl`; the
 # opt-in `convert --bridge` writes it for definitions the converter cannot translate. Its other changed defaults (wait_until_asset op name,
 # controlm_integration demo_mode/verify_ssl, sort stable, cross_tab concat) touch nothing the converter writes. Run: tests/test_bridge.py.
-VERIFIED_REGISTRY = "0.10.232"
-MIN_REGISTRY = "0.10.232"
+# 0.10.234 / 0.10.235 (templates #234, #248, #265): the Control-M SAP asks on sap_job_trigger_asset (job_count_selector, steps, variant_parameters,
+# events, monitor, restart, job log / spool, wait_for_child_jobs), the full SAP schema (job_class and target_server listed; SAP ids kept as text) and the
+# opt-in resource_gate on shell_command_asset, sql_asset and wait_until_asset. The converter now passes SAP_AbapRun's JOBCLASS as `job_class` (the field
+# is older; 0.10.235 lists it in the schema); the rest is not adopted (component-wishlist-open.md says why). Run: tests/test_registry_0_10_235.py.
+VERIFIED_REGISTRY = "0.10.235"
+MIN_REGISTRY = "0.10.235"
 
 # Every generated registry component takes its dry-run switch from the environment when the definitions load: gate 4 sets RMJ_DRY_RUN=1,
 # production leaves it unset (the expression is then false). Verified on 0.10.206 and 0.10.207: loads with the variable unset, set, and runs for real when unset.
@@ -360,7 +364,7 @@ _FOLDER_OBJECTS = {
 }
 
 # Call parameters of the SAP built-ins that reach SapJobTriggerAssetComponent (CLIENT belongs in the SAP connection, see the SAP note).
-_SAP_PASSED = {"background_job": {"JOBNAME", "ABAP_PROGRAM_NAME", "ABAP_VARIANT_NAME"}, "process_chain": {"NAME", "CLIENT"}}
+_SAP_PASSED = {"background_job": {"JOBNAME", "ABAP_PROGRAM_NAME", "ABAP_VARIANT_NAME", "JOBCLASS"}, "process_chain": {"NAME", "CLIENT"}}
 
 _UNMAPPED_REASONS = {
     "sap": "SAP connector job (a RunMyJobs SAP built-in): it needs an SAP integration, in Dagster or through the RunMyJobs connector",
@@ -480,7 +484,7 @@ def _plan_call(*, asset: str, proc: ProcessDef, call_params: dict, group: str,
         pv = {k.upper(): str(v) for k, v in params.items() if v not in ("", None)}
         if proc.name == "SAP_AbapRun" and pv.get("JOBNAME"):
             plan.integ = {"sap": {"target_type": "background_job", "job_name": pv["JOBNAME"], "program_name": pv.get("ABAP_PROGRAM_NAME"),
-                                  "variant_name": pv.get("ABAP_VARIANT_NAME")}}
+                                  "variant_name": pv.get("ABAP_VARIANT_NAME"), **({"job_class": pv["JOBCLASS"]} if pv.get("JOBCLASS") else {})}}
         elif proc.name == "SAP_BW_ProcessChain" and pv.get("NAME"):
             plan.integ = {"sap": {"target_type": "process_chain", "process_chain_id": pv["NAME"]}}
         if plan.integ.get("sap"):
@@ -857,7 +861,7 @@ def _sap_step(plan: Plan) -> dict | str:
     if sap.get("target_type") != "background_job":
         return "an SAP BW process chain (the task chain's sap_job step starts background jobs only)"
     return {"type": "sap_job", "resource_key": "sap_rfc", "job_name": sap["job_name"], "program_name": sap.get("program_name"), "variant_name": sap.get("variant_name"),
-            "success_statuses": ["F", "FINISHED"], "failure_statuses": ["A", "ABORTED", "CANCELLED"]}
+            "job_class": sap.get("job_class"), "success_statuses": ["F", "FINISHED"], "failure_statuses": ["A", "ABORTED", "CANCELLED"]}
 
 
 def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: dict[str, str], status: str, notes: list[str], sep: str = "__",
@@ -938,6 +942,7 @@ def _collapse_chain(chain: Chain, c_slug: str, model: Model, pkg: str, files: di
             sd = {"id": sid, **{k: v for k, v in _sap_step(plan).items() if v is not None}}
             step_notes.append("SAP job: the task chain's sap_job step starts it over XBP/RFC (sap_rfc resource: SAP_HOST, SAP_SYSNR, SAP_CLIENT, SAP_USER, SAP_PASSWORD) and "
                               "polls to completion; not run against a live SAP system by anyone yet"
+                              + (f"; job class {plan.integ['sap']['job_class']!r} is passed as job_class" if plan.integ["sap"].get("job_class") else "")
                               + (f"; call parameter(s) {', '.join(plan.integ['sap_dropped'])} are not passed (the step has no field for them): check them" if plan.integ.get("sap_dropped") else ""))
         elif plan.kind == "script":
             script, env = _script_body(plan.script_kind, plan.command, plan.params)
@@ -1234,6 +1239,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
             call_note = ("SAP job: SapJobTriggerAssetComponent starts it over XBP/RFC and polls to completion; set SAP_HOST, SAP_SYSNR, SAP_CLIENT, SAP_USER, SAP_PASSWORD; "
                          "not run against a live SAP system by anyone yet" + ("; the RunMyJobs CLIENT parameter belongs in the connection" if sap["target_type"] == "process_chain" else "")
                          + (f"; ABAP variant {sap['variant_name']!r} is passed as variant_name" if sap.get("variant_name") else "")
+                         + (f"; job class {sap['job_class']!r} is passed as job_class" if sap.get("job_class") else "")
                          + (f"; call parameter(s) {', '.join(plan.integ['sap_dropped'])} are not passed (the component has no field for them): check them" if plan.integ.get("sap_dropped") else ""))
             if not comp:
                 call_note += "; python output: written as a registry component in the chain's components/ folder (python output has no SAP form)"

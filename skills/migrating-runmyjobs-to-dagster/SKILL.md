@@ -8,7 +8,7 @@ description: Guide for migrating Redwood RunMyJobs (formerly SAP CPS / Redwood S
 ## Install first
 
 ```
-uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.232 or later: the converter writes fields first released there, and its tests and the generated projects were run on it)
+uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.235 or later: the converter writes fields first released there, and its tests and the generated projects were run on it)
 ```
 
 | Feature | Needs |
@@ -18,7 +18,7 @@ uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxm
 | `fetch-ext`, `extract-json` | `RMJ_API_KEY`; `fetch` needs `RMJ_PASSWORD` (source-side only, never needed at run time) |
 | SQL, mail, SAP and dbt Cloud steps in the generated project | `RMJ_CONN_<NAME>`, `SMTP_*`, `SAP_*`, `DBT_CLOUD_*` in your deployment's environment configuration or secret store; `env-example` lists the names the project reads |
 
-Tests: `uv run --extra dev pytest -q` (about 25 minutes on Windows; the `accept` tests need `dg`). On registry 0.10.232: 249 tests, none skipped on Windows with Git for Windows installed (the generated steps call Python, not POSIX tools; the Perl and ksh tests use the `perl` and `sh` on PATH and skip only where neither exists); on Linux the two CMD tests skip (they need cmd.exe); the `tests/test_sap_xbp.py` tests use a fake XBP system written from SAP's documentation, not a live SAP system.
+Tests: `uv run --extra dev pytest -q` (about 22 minutes on Windows; the `accept` tests need `dg`). On registry 0.10.235: 260 tests, none skipped on Windows with Git for Windows installed (the generated steps call Python, not POSIX tools; the Perl and ksh tests use the `perl` and `sh` on PATH and skip only where neither exists); on Linux the two CMD tests skip (they need cmd.exe); the `tests/test_sap_xbp.py` tests use a fake XBP system written from SAP's documentation, not a live SAP system.
 
 Migrate honestly and incrementally: RunMyJobs stays authoritative until parity is shown, every source object gets an explicit disposition, and semantic differences are documented, never papered over.
 

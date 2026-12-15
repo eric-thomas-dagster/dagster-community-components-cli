@@ -125,7 +125,7 @@ The open list is `migrating-snaplogic-to-dagster/reference/component-wishlist-op
 
 The open list is `migrating-runmyjobs-to-dagster/reference/component-wishlist-open.md` (five asks open since 2026-12-14, rows E to I below; asks A to D shipped in 0.10.230 and are adopted; the rest was closed by 0.10.227). The rest of this table comes from the skill's registry gap list. Tests: `tests/test_registry_0_10_230.py` (asks A and C), `tests/test_operations.py` (D), `tests/test_idiomatic.py` (B), `tests/test_registry_0_10_227.py` (one or more per row), `tests/test_convert.py`, `tests/test_registry_components.py`, `tests/test_cutover_and_snapshot.py`, `tests/test_sap_xbp.py`.
 
-**Adoption status (0.10.227 rows 1-11, 0.10.230 asks A-D; 2026-12-13; the skill pins `>=0.10.230`):**
+**Adoption status (0.10.227 rows 1-11, 0.10.230 asks A-D; 2026-12-13; the skill pins `>=0.10.235` since 2026-12-15: in the 0.10.234 / 0.10.235 round it passes SAP_AbapRun's `JOBCLASS` as `job_class` and does not adopt the SAP S1-S7 fields or `resource_gate`, with the reasons in its wishlist):**
 
 | # | Status | What the converter does now |
 |---|---|---|

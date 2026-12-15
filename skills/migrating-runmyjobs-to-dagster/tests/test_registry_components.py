@@ -72,9 +72,9 @@ def test_every_abap_variant_in_the_fixture_reaches_the_sap_component_in_both_out
 def test_sap_parameters_the_component_cannot_take_are_named_not_dropped():
     m = Model()
     m.chains["C"] = Chain(name="C", steps=[Step(name="s", calls=[Call(name="c", process="SAP_AbapRun",
-                                                                       params={"JOBNAME": "J", "ABAP_PROGRAM_NAME": "P", "JOBCLASS": "A"})])])
+                                                                       params={"JOBNAME": "J", "ABAP_PROGRAM_NAME": "P", "PRINTER": "LP01"})])])
     r = convert(m, output="components")
-    assert any("JOBCLASS are not passed" in n for i in r.items for n in i.notes)
+    assert any("PRINTER are not passed" in n for i in r.items for n in i.notes)
 
 
 # ---- 2. time-window preconditions ---------------------------------------------------------------------------------------------------------------------
