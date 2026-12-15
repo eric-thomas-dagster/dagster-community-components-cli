@@ -66,8 +66,8 @@ def _environ(overrides: dict[str, str]):
                 os.environ[k] = v
 
 
-class DbtCloudProjectComponent(DbtProjectComponent):
-    """A dagster_dbt.DbtProjectComponent that also applies the `dbt_cloud/cli_args` and `dbt_cloud/env` run tags."""
+class DbtCloudJobTags:
+    """Mixin for a DbtProjectComponent subclass: applies the `dbt_cloud/cli_args` and `dbt_cloud/env` run tags."""
 
     def get_cli_args(self, context: dg.AssetExecutionContext) -> list[str]:
         args = list(super().get_cli_args(context))
@@ -82,3 +82,7 @@ class DbtCloudProjectComponent(DbtProjectComponent):
             context.log.info(f"environment overrides from the migrated dbt Cloud job: {sorted(env)}")
         with _environ(env):
             yield from super().execute(context, dbt)
+
+
+class DbtCloudProjectComponent(DbtCloudJobTags, DbtProjectComponent):
+    """A dagster_dbt.DbtProjectComponent that also applies the `dbt_cloud/cli_args` and `dbt_cloud/env` run tags."""

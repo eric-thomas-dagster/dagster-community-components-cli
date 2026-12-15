@@ -37,3 +37,12 @@ def test_env_tag_and_environ(tmpl, monkeypatch):
 def test_component_is_a_dbt_project_component(tmpl):
     from dagster_dbt import DbtProjectComponent
     assert issubclass(tmpl.DbtCloudProjectComponent, DbtProjectComponent)
+    assert "enriched" not in tmpl.DbtCloudProjectComponent.__mro__[1].__module__   # the default is the official component
+
+
+def test_enriched_fallback_template_is_separate():
+    from pathlib import Path
+    src = (Path(__file__).parent.parent / "src" / "dbt_cloud_to_dagster" / "templates" / "dbt_cloud_enriched_project.py").read_text(encoding="utf-8")
+    assert "class DbtCloudEnrichedProjectComponent(DbtCloudJobTags, EnrichedDbtProjectComponent)" in src
+    # the module path: the package's top-level name is a lazy stub that cannot be subclassed
+    assert "from dagster_community_components.assets.dbt.enriched_dbt_project.component import EnrichedDbtProjectComponent" in src

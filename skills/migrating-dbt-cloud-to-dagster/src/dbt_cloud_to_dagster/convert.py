@@ -102,6 +102,19 @@ def _parse_with_duckdb(dbt_dir: Path, profile: str, work: Path, cause: Exception
     return parse_manifest(dbt_dir, work, profile, "parse", [], work)
 
 
+def enrichments(manifest: dict[str, Any]) -> dict[str, bool]:
+    """EnrichedDbtProjectComponent options for content the official DbtProjectComponent cannot show. Empty means the official
+    component (the default). Source freshness is not a reason: freshness_check already covers it."""
+    out: dict[str, bool] = {}
+    if manifest.get("exposures"):
+        out.update(include_exposures=True, emit_exposures_as_assets=True)       # dashboards / ML downstream, as Explorer showed them
+    if manifest.get("metrics"):
+        out["include_metrics"] = True
+    if manifest.get("semantic_models"):
+        out["include_semantic_models"] = True
+    return out
+
+
 def code_references(manifest: dict[str, Any], needle: str) -> list[str]:
     root = manifest.get("metadata", {}).get("project_name")
     hits = []
@@ -208,12 +221,16 @@ def plan_job(j: dict[str, Any], export: dict[str, Any], ctx: dict[str, Any]) -> 
         p.update(status="defer", **{"class": "NONE"},
                  reason="selection depends on run state (state:/result:/source_status: or --defer/--state), which needs a previous run's artifacts")
         D(diff("STATE_SELECTION", "lost", "dbt Cloud kept the deferred environment's artifacts and resolved state selectors against them. dbt Core needs "
-               "that manifest on disk (DbtProject state_path); Dagster does not keep dbt artifacts between runs (and Serverless runs are ephemeral). "
-               "Publish the production manifest to object storage from the production job and download it before this job, or select statically"))
+               "that manifest on disk; Dagster does not keep dbt artifacts between runs (and Serverless runs are ephemeral). dbt Core and the "
+               "dagster-dbt both support it once the manifest is there (DbtProject state_path, or the enriched fallback "
+               "DbtCloudEnrichedProjectComponent's `defer_config: {state_path: ...}`, which adds --state/--defer). Publish the production manifest to object storage from the production job and download it before this job, "
+               "or select statically"))
         return p
     if j.get("deferring_environment_id") or j.get("deferring_job_definition_id"):
-        D(diff("DEFERRAL", "lost", "the job deferred to another environment (dbt Cloud added --defer --state automatically): unselected parents "
-               "resolved to that environment's relations. The converted job builds against its own target only"))
+        D(diff("DEFERRAL", "changed", "the job deferred to another environment (dbt Cloud added --defer --state automatically): unselected parents "
+               "resolved to that environment's relations. The converted job builds against its own target only. To defer again, publish the "
+               "deferred-to environment's manifest.json, switch the project's component to DbtCloudEnrichedProjectComponent and set "
+               "`defer_config: {state_path: ...}` (adds --state --defer; it applies to every job of that component)"))
         p["class"] = "JUDG"
 
     # --- selection -----------------------------------------------------------------------------------------------
@@ -341,7 +358,8 @@ def plan_job(j: dict[str, Any], export: dict[str, Any], ctx: dict[str, Any]) -> 
             p["class"] = "JUDG"
     if j.get("generate_docs") or any(s.command == "docs generate" for s in steps):
         D(diff("DOCS", "lost", "dbt Cloud generated docs and fed dbt Explorer. Dagster's catalog shows each model's description, columns, SQL, "
-               "lineage and test results, but there is no hosted dbt docs site or Explorer: run `dbt docs generate` in CI and host target/ yourself if needed"))
+               "lineage and test results, but there is no hosted dbt docs site or Explorer: run `dbt docs generate` in CI and host target/ yourself if needed; "
+               "then the enriched fallback (DbtCloudEnrichedProjectComponent) takes `dbt_docs_url` so every asset links to its docs page"))
     for idx, s in enumerate(steps):
         if s.command == "run-operation":
             after = any(t.selects_nodes for t in steps[:idx])
@@ -473,8 +491,9 @@ def plan(export: dict[str, Any], *, dbt_projects: dict[int, str] | None = None, 
             pp["relation_from_primary"] = pp.get("parse_target", pf["default_target"]) == pf["default_target"]
             if resolver.has_semantic_layer() or pr["semantic_layer"]:
                 pp["differences"].append(diff("SEMANTIC_LAYER", "lost", "the dbt Semantic Layer (MetricFlow query APIs: JDBC, GraphQL, the BI "
-                                              "integrations) is a dbt Cloud service. Semantic models and metrics stay in the project and `mf` works "
-                                              "locally, but tools that queried the Semantic Layer APIs lose their source. No Dagster equivalent"))
+                                              "integrations) is a dbt Cloud service. Semantic models and metrics stay in the project, `mf` works locally, "
+                                              "and the enriched fallback attaches their definitions to the model assets as metadata, but tools that queried the Semantic Layer APIs lose their source. No Dagster equivalent"))
+            pp["enrichments"] = enrichments(resolver.manifest)
             ctx_refs = code_references(resolver.manifest, "target.name")
             auto = [n for n in DBT_CLOUD_AUTO_ENV if code_references(resolver.manifest, n)]
             rt = [n for n in DBT_CLOUD_RUNTIME_ENV if code_references(resolver.manifest, n)]
@@ -556,7 +575,8 @@ def merge_requirements(projects: list[dict[str, Any]]) -> list[str]:
 def account_differences(export: dict[str, Any]) -> list[dict[str, str]]:
     return [
         diff("EXPLORER", "lost", "dbt Explorer (hosted lineage, model performance, project recommendations) has no Dagster equivalent; Dagster's "
-             "asset catalog, lineage and Insights cover part of it"),
+             "asset catalog, lineage and Insights cover part of it; projects with exposures fall back to DbtCloudEnrichedProjectComponent, which shows "
+             "them as assets downstream of their models and can link each asset to a hosted docs site (`dbt_docs_url`)"),
         diff("IDE", "lost", "the dbt Cloud IDE / Studio and development environments: developers run dbt Core locally (profiles.yml, a dev "
              "target or the local_duckdb output) or in a cloud IDE of your choice"),
         diff("NOTIFICATIONS", "changed", "job notifications (email, Slack, webhooks) are not in the Admin API job export: recreate them as Dagster+ "
@@ -661,14 +681,18 @@ def write_project(pl: dict[str, Any], out_dir: str | Path, pkg: str, *, copy_pro
         # without a local checkout the component YAML waits in scripts/pending_defs/ (clone_dbt_projects.sh moves it into defs/),
         # so `dg check defs` passes before the clone
         dbt_defs = f"{base}/dbt/defs.yaml" if proj.get("dbt_dir") else f"scripts/pending_defs/{proj['slug']}/defs.yaml"
+        enriched = bool(proj.get("enrichments"))
         files[dbt_defs] = _dump([{
-            "type": f"{pkg}.components.dbt_cloud_project.DbtCloudProjectComponent",
+            "type": (f"{pkg}.components.dbt_cloud_enriched_project.DbtCloudEnrichedProjectComponent" if enriched
+                     else f"{pkg}.components.dbt_cloud_project.DbtCloudProjectComponent"),
             "attributes": {"project": {"project_dir": dbt_rel, "profiles_dir": f"{{{{ project_root }}}}/src/{pkg}/dbt_profiles/{proj['slug']}",
                                        "profile": proj["profile"]},
                            "translation": {"group_name": proj["slug"]},
-                           "op": {"name": f"{proj['slug']}_dbt"}}}],
+                           "op": {"name": f"{proj['slug']}_dbt"}, **proj.get("enrichments", {})}}],
             f"# dbt Cloud project {proj['id']} ({proj['name']}), run by dbt Core. Models, seeds and snapshots are assets; tests are asset checks.\n"
-            f"# The dbt project lives in src/{pkg}/dbt_projects/{proj['slug']} (copied, or cloned by scripts/clone_dbt_projects.sh).\n")
+            f"# The dbt project lives in src/{pkg}/dbt_projects/{proj['slug']} (copied, or cloned by scripts/clone_dbt_projects.sh).\n"
+            + ("# Base: the registry's EnrichedDbtProjectComponent (fallback; the default is dagster_dbt.DbtProjectComponent), because this "
+               "project has exposures, metrics or semantic models: components/dbt_cloud_enriched_project.py.\n" if enriched else ""))
         fresh: dict[str, dict[str, Any]] = {}
         for p in converted:
             if p["project_id"] != proj["id"]:
@@ -697,10 +721,16 @@ def write_project(pl: dict[str, Any], out_dir: str | Path, pkg: str, *, copy_pro
         dest = src / "dbt_projects" / proj["slug"]
         if proj["status"] != "defer" and copy_projects and proj.get("dbt_dir") and not dest.exists():
             shutil.copytree(proj["dbt_dir"], dest, ignore=COPY_IGNORE)
-    tmpl = Path(__file__).parent / "templates" / "dbt_cloud_project.py"
     (src / "components").mkdir(parents=True, exist_ok=True)
-    (src / "components" / "dbt_cloud_project.py").write_text(tmpl.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    names = ["dbt_cloud_project.py"] + (["dbt_cloud_enriched_project.py"] if _any_enriched(pl) else [])
+    for name in names:
+        tmpl = Path(__file__).parent / "templates" / name
+        (src / "components" / name).write_text(tmpl.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     return files
+
+
+def _any_enriched(pl: dict[str, Any]) -> bool:
+    return any(p.get("enrichments") and p["status"] != "defer" for p in pl["projects"])
 
 
 def _scaffold(pl: dict[str, Any], pkg: str, eager: bool) -> dict[str, str]:
@@ -742,7 +772,11 @@ def _scaffold(pl: dict[str, Any], pkg: str, eager: bool) -> dict[str, str]:
         f"src/{pkg}/__init__.py": "",
         f"src/{pkg}/definitions.py": defs_py,
         f"src/{pkg}/defs/__init__.py": "",
-        f"src/{pkg}/components/__init__.py": "from .dbt_cloud_project import DbtCloudProjectComponent\n\n__all__ = [\"DbtCloudProjectComponent\"]\n",
+        f"src/{pkg}/components/__init__.py": (
+            "from .dbt_cloud_project import DbtCloudProjectComponent\n"
+            + ("from .dbt_cloud_enriched_project import DbtCloudEnrichedProjectComponent\n\n"
+               "__all__ = [\"DbtCloudProjectComponent\", \"DbtCloudEnrichedProjectComponent\"]\n" if _any_enriched(pl)
+               else "\n__all__ = [\"DbtCloudProjectComponent\"]\n")),
         ".gitignore": "__pycache__/\n.venv/\n*.duckdb\n*.duckdb.wal\n.env\nsrc/*/dbt_projects/*/target/\nsrc/*/dbt_projects/*/dbt_packages/\n"
                       "src/*/dbt_projects/*/logs/\nsrc/*/defs/**/.local_defs_state/\n",
     }

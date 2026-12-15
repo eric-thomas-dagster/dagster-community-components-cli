@@ -88,3 +88,36 @@ def test_gate_4_runs_every_converted_job_on_duckdb(env):
 def test_job_yaml_targets_registry_components(project):
     d = list(yaml.safe_load_all((project / "src" / PKG / "defs" / "jaffle_analytics" / "jobs" / "grants_after_staging_refresh_2007" / "defs.yaml").read_text(encoding="utf-8")))
     assert [x["type"].split(".")[-1] for x in d] == ["AssetJobComponent", "DbtCommandAssetComponent"]
+
+
+EXPOSURE = """
+exposures:
+  - name: customer_dashboard
+    type: dashboard
+    owner: {name: Analytics, email: analytics@example.com}
+    depends_on: [ref('customers'), ref('orders')]
+"""
+
+
+def test_enriched_fallback_for_a_project_with_an_exposure(tmp_path, monkeypatch):
+    """A project with an exposure gets the enriched base; it loads, and the exposure is an asset downstream of its models."""
+    import json
+    import subprocess
+    dbt = tmp_path / "jaffle_with_exposure"
+    shutil.copytree(JAFFLE, dbt, ignore=shutil.ignore_patterns("target", "logs", "*.duckdb*"))
+    (dbt / "models" / "exposures.yml").write_text("version: 2\n" + EXPOSURE, encoding="utf-8")
+    out = tmp_path / "out"
+    pl = convert.plan(loader.load(EXPORT), dbt_projects={101: str(dbt)}, local_duckdb=True, parse_target="local_duckdb",
+                      projects=[101], work_dir=tmp_path / "work")
+    convert.write_project(pl, out, PKG)
+    defs = (out / "src" / PKG / "defs" / "jaffle_analytics" / "dbt" / "defs.yaml").read_text(encoding="utf-8")
+    assert "DbtCloudEnrichedProjectComponent" in defs and "emit_exposures_as_assets: true" in defs
+    db = out / "e2e.duckdb"
+    monkeypatch.setenv("PYTHONPATH", str(out / "src") + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    monkeypatch.setenv("DBT_TARGET", "local_duckdb")
+    monkeypatch.setenv("DBT_DUCKDB_PATH", str(db))
+    monkeypatch.setenv("DBT_FRESHNESS_SQLALCHEMY_URL_JAFFLE_ANALYTICS", f"duckdb:///{db.as_posix()}")
+    r = subprocess.run([validate._dg(), "list", "defs", "--json"], cwd=str(out), env=validate._env(), capture_output=True, text=True)
+    assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
+    assets = {a["asset_key"]: a for a in json.loads(r.stdout[r.stdout.index("{"):])["assets"]}
+    assert set(assets["customer_dashboard"]["dependency_keys"]) == {"customers", "orders"}

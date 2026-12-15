@@ -67,6 +67,7 @@ def test_project_and_account_differences(plan):
     assert {"EXPLORER", "IDE", "NOTIFICATIONS", "RUN_HISTORY"} <= {d["code"] for d in plan["account_differences"]}
     p102 = next(p for p in plan["projects"] if p["id"] == 102)
     assert p102["status"] == "partial" and "DBT_VERSION_UNIFIED" in {d["code"] for d in p102["differences"]}
+    assert p101["enrichments"] == {}            # jaffle_shop has no exposures / metrics / semantic models: the official component
     assert "dbt-core~=1.9.0" in plan["requirements"] and not any(r.startswith("dbt-core~=1.8") for r in plan["requirements"])
 
 
@@ -111,3 +112,18 @@ def test_every_schedule_and_sensor_is_stopped(plan, tmp_path):
                 assert doc["attributes"]["default_status"] == "STOPPED"
                 n += 1
     assert n == 4                                         # 3 schedules + 1 trigger sensor
+
+
+def test_enriched_fallback_only_for_content_the_official_component_cannot_show():
+    from dbt_cloud_to_dagster import convert
+    assert convert.enrichments({"sources": {"s": {"freshness": {"warn_after": {"count": 1, "period": "hour"}}}}}) == {}
+    assert convert.enrichments({"exposures": {"e": {}}, "metrics": {"m": {}}, "semantic_models": {"sm": {}}}) == {
+        "include_exposures": True, "emit_exposures_as_assets": True, "include_metrics": True, "include_semantic_models": True}
+
+
+def test_written_project_uses_the_official_component_by_default(plan, tmp_path):
+    from dbt_cloud_to_dagster import convert
+    convert.write_project(plan, tmp_path, "pkg")
+    d = (tmp_path / "src" / "pkg" / "defs" / "jaffle_analytics" / "dbt" / "defs.yaml").read_text(encoding="utf-8")
+    assert "pkg.components.dbt_cloud_project.DbtCloudProjectComponent" in d and "Enriched" not in d
+    assert not (tmp_path / "src" / "pkg" / "components" / "dbt_cloud_enriched_project.py").exists()
