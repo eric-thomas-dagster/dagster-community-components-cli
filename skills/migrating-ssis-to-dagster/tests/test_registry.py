@@ -110,7 +110,7 @@ def test_file_system_tasks_run_on_cloud_storage_copy_with_move_and_directory_ope
     assert (archive / "orders.csv").exists() and not (drop / "orders.csv").exists()      # MoveFile: copied, then the source deleted
     assert scratch.is_dir() and list(scratch.iterdir()) == []                            # DeleteDirectoryContent keeps the folder
     a = _yaml(registry, "fileops", "fileops__archive_orders")["attributes"]
-    assert a["copy_mode"] == "move" and a["sink_path"].endswith("~ '\\\\orders.csv' }}")
+    assert a["copy_mode"] == "move" and a["sink_path"].endswith("~ '/orders.csv' }}")
     if share is None:
         pytest.skip("\\\\localhost admin share not reachable: the move ran on the local path")
 
