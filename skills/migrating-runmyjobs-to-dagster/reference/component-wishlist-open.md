@@ -1,10 +1,25 @@
 # Open gaps for the components (handoff, gaps only)
 
-**2026-12-14: five asks open (rows E to I under "Open"), found on 0.10.230** while converting Redwood's public exports and re-reading the converter's remaining caveats. Asks A to D, found on 0.10.227, shipped in **0.10.230** and are adopted (table below); the three 0.10.227 rows further down are released and adopted too. The rest of this paragraph is the history of earlier checks.
+**2026-12-14: no registry asks open.** Rows E to I, found on 0.10.230, shipped in 0.10.232; F and G are adopted, E and I are not yet (see the table). They were found while converting Redwood's public exports and re-reading the converter's remaining caveats. Asks A to D, found on 0.10.227, shipped in **0.10.230** and are adopted (table below); the three 0.10.227 rows further down are released and adopted too. The rest of this paragraph is the history of earlier checks.
 
 Rows 2 and 3 added on **0.10.226** (read; the converter's tests run on it). Re-checked against `dagster-community-components` **0.10.216** (all 90 tests pass; `sql_asset` renamed `connection_env_var` to `connection_string_env_var` in 0.10.216 with `connection_env_var` and `connection_env` kept as aliases, and the converter now writes the new name, `task_chain_asset` steps keep `connection_env_var`, the cutover scan reads all three; 0.10.217 exists, read only, not adopted; the rest of this paragraph was checked on 0.10.210) (the released wheel, `~/airflow-eval-scratch/venvs/rmj207` upgraded in place, with dagster-dbt 0.29.32 and Dagster 1.13.32). "Run" means executed in that venv (mocked dbt Cloud HTTP, a fake SMTP resource; no live service); "read" means checked in `component.py` or `schema.json`. `component-wishlist.md` is the evidence file (history of what was asked and delivered); this file is only what is still open. Components do not share helpers, so each ask is per component. A field diff of every exported class between 0.10.209 and 0.10.210 shows no removed field for the classes this converter emits (`SqlAssetComponent.connection_env` is renamed `connection_env_var`, the old key kept as an alias).
 
 ## Open
+
+Nothing open on the registry side (checked 2026-12-14 against templates main and the released 0.10.232). Rows E to I below were the open asks; all five shipped in **0.10.232**. What is left is converter adoption, listed per row.
+
+## Closed in 0.10.232 (templates PRs #197, #198, #202), adoption status
+
+| # | Component | Shipped as (templates PR) | Converter adoption |
+|---|---|---|---|
+| E | `shell_command_asset`, `sql_asset`, `task_chain_asset`, `email_send_asset`, `sap_job_trigger_asset`, `dbt_cloud_trigger_job` (asset shape) | `partition_rows` (row-valued static partitions, `{partition.<column>}`) (#197) | **Not adopted yet.** `extract_car._loops` still maps a loop only when the looped step reads one column and is not an SAP step. Needs: write `partition_rows` for a multi-column loop and map SAP loops; test with the `ScriptingIntro_LoopOverSAPJobsTable` fixture against the fake XBP system |
+| F | `wait_until_asset` | `run_window*` + `on_window_closed` (#198) | **Adopted** (this CLI PR): a `System_Sleep` call with a time-window precondition is a `WaitUntilAssetComponent` with the window fields (the `not plan.run_window` condition is gone). **Run** in `tests/test_registry_0_10_232_adoption.py`: the window is written and the generated project loads |
+| G | `sql_asset`, `email_send_asset`, `sap_job_trigger_asset`, `dbt_cloud_trigger_job` (asset shape) | `continue_on_failure` / `failure_check` (#197) | **Adopted** (this CLI PR): mark-completed on a SQL, mail, SAP or dbt Cloud step written as a component sets `continue_on_failure: true` and `failure_check: warn`. Python output (`--output python`) keeps a note that the generated step still fails. **Run**: a failing SQL component with mark-completed materializes with `failed: true` |
+| H | `runmyjobs_integration` | `api_style: inbound_rest` and configurable paths | Adopted earlier as `convert --bridge`; the Inbound REST paths are still unverified against a real tenant |
+| I | `object_store_copy_asset`, `http_external_asset` | run-window fields + `on_window_closed` (#202) | **Not adopted**: no export sample has an FTP/SFTP/JCL_FTP or REST/SOAP definition, so the converter maps neither. Adopt once a sample exists |
+
+The original ask rows, kept for the history:
+
 
 Checked on 0.10.230 by reading the installed classes' `model_fields` (and `component.py` for H). Ordered by how much they would change converted output.
 

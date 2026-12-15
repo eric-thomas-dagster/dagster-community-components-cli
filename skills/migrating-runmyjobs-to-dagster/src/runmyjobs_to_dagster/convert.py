@@ -115,15 +115,22 @@ _MARK_COMPLETED_NOTE = ("on Error RunMyJobs marks this step completed: here the 
                         "0.10.230; generated Python: the runtime's rmj_tolerated_failure_check)")
 
 
-def _apply_mark_completed(step: Step, plan: "Plan", notes: list[str]) -> None:
+def _apply_mark_completed(step: Step, plan: "Plan", notes: list[str], comp: bool = False) -> None:
     """RunMyJobs 'mark completed' on Error: shell, script and Python steps record the failure and carry on (`continue_on_failure` on the shell component,
-    0.10.227; the runtime's ignore_failure in python output); other standalone components have no such field, so a failure still fails them (reported).
-    Inside a task chain every step type takes `continue_on_failure` (see _collapse_chain)."""
+    0.10.227; the runtime's ignore_failure in python output). SQL, mail, SAP and dbt Cloud steps do the same when written as a registry component
+    (`continue_on_failure` + `failure_check: warn` on those components since 0.10.232, templates #197); their generated Python has no such switch, so
+    there a failure still fails the step (reported). Inside a task chain every step type takes `continue_on_failure` (see _collapse_chain)."""
     if not _ignores_failure(step):
         return
     if plan.kind in ("os", "python", "hvr_refresh", "script"):
         plan.ignore_failure = True
         notes.append(_MARK_COMPLETED_NOTE)
+    elif plan.kind in ("sql", "mail", "sap", "dbt_cloud"):
+        plan.mark_completed = True
+        as_component = comp or plan.kind == "sap" or (plan.run_window and plan.kind in ("sql", "mail") and not plan.config_params)
+        notes.append(_MARK_COMPLETED_NOTE if as_component else
+                     f"on Error RunMyJobs marks this step completed; applied only where the step is a registry component (--output components: "
+                     f"continue_on_failure + failure_check: warn); this generated {plan.kind} step still fails on error")
     else:
         notes.append(f"on Error RunMyJobs marks this step completed; not applied to a {plan.kind} step (a failure still fails it)")
 
@@ -326,6 +333,7 @@ class Plan:
     script_kind: str = ""                                # kind "script": the definition type (perl, csh, ksh, powershell, cmd)
     fail_pattern: str = ""                               # fail_on_output_pattern (a JobFileSearch that sets Error)
     ignore_failure: bool = False    # RunMyJobs 'mark completed' on error: log the failure and carry on
+    mark_completed: bool = False    # the same on a sql / mail / sap / dbt_cloud step: applied on its registry component only (continue_on_failure, 0.10.232)
     config_params: list = field(default_factory=list)   # parameters with no value in the export: python output takes them as run config
     partitions: dict = field(default_factory=dict)      # the chain's hand-written run-date partitions (Chain.partitions)
     owners: list = field(default_factory=list)          # hand-written owners (the process's, else its chain's)
@@ -736,6 +744,8 @@ def _emit_component_attrs(plan: Plan, pkg: str, files: dict[str, str]) -> str | 
                     "asset_tags": {"runmyjobs_source": tag(plan.meta.get("runmyjobs_source", "")),
                                    **({"runmyjobs_application": tag(plan.meta["runmyjobs_application"])} if plan.meta.get("runmyjobs_application") else {})}}
     retry = {"retry_policy_max_retries": plan.retries, "retry_policy_delay_seconds": 60, "retry_policy_backoff": "linear"} if plan.retries else {}
+    # 'mark completed' on Error on a sql / mail / sap / dbt Cloud component (0.10.232, templates #197): record the failure, materialize, WARN check
+    tolerate = {"continue_on_failure": True, "failure_check": "warn"} if plan.mark_completed else {}
     if plan.kind == "dbt_cloud":
         # dbt_cloud_trigger_job in its asset form (0.10.207: pool, retry_policy_*, dry_run, step_timeout_seconds; works with dbt_cloud_resource;
         # 0.10.227: description, asset_tags and the run_window fields, so the post_processing for description and tags is gone and a window is enforced).
@@ -743,18 +753,19 @@ def _emit_component_attrs(plan: Plan, pkg: str, files: dict[str, str]) -> str | 
             "asset_name": plan.asset, "dbt_cloud_job_id": int(plan.integ["job_id"]), "dbt_cloud_resource_key": "dbt_cloud_resource", "wait_for_completion": True,
             "cause": "Triggered by Dagster (migrated from RunMyJobs)",
             "poll_timeout_seconds": plan.timeout, "step_timeout_seconds": plan.timeout,
-            "pool": plan.pool or None, **_window_attrs(plan), **retry, **common})
+            "pool": plan.pool or None, **_window_attrs(plan), **retry, **tolerate, **common})
     shell_common = {"success_exit_codes": plan.exit_codes or None, "continue_on_failure": True if plan.ignore_failure else None,
                     "failure_check": "warn" if plan.ignore_failure else None,      # a WARN check named tolerated_failure (0.10.230)
                     "fail_on_output_pattern": plan.fail_pattern or None, **_window_attrs(plan), **retry, **common, **_part_attrs(plan.partitions),
                     # the run-date parameter is also the RMJ_PARAM_* env var: template_vars substitutes {partition_key} into env_vars too
                     "template_vars": True if "{partition_key}" in plan.params.values() else None}
-    if plan.kind == "os" and (plan.integ.get("sleep_seconds") or 0) > 0 and not plan.run_window and not plan.ignore_failure:   # WaitUntil rejects delay 0
-        # System_Sleep: wait_until_asset (0.10.227 adds dry_run and pool, so gate 4 can run it); it has no run_window field, so a windowed sleep keeps the shell form
+    if plan.kind == "os" and (plan.integ.get("sleep_seconds") or 0) > 0 and not plan.ignore_failure:   # WaitUntil rejects delay 0
+        # System_Sleep: wait_until_asset (0.10.227 adds dry_run and pool, so gate 4 can run it; 0.10.232, templates #198, the run-window fields and
+        # on_window_closed, so a windowed sleep is the wait component too: a closed window does not wait and materializes skipped)
         secs = plan.integ["sleep_seconds"]
         return _component_doc("WaitUntilAssetComponent", {
             "asset_name": plan.asset, "condition": "delay", "delay_seconds": secs, "poll_seconds": max(1, min(30, round(secs / 10) or 1)),
-            "timeout_seconds": secs + 300, "pool": plan.pool or None, "kinds": ["wait"], **common})
+            "timeout_seconds": secs + 300, "pool": plan.pool or None, "kinds": ["wait"], **_window_attrs(plan), **common})
     if plan.kind in ("os", "hvr_refresh"):
         cmd, env = _env_split(_render_params(plan.command, plan.params), plan.params)
         return _component_doc("ShellCommandAssetComponent", {
@@ -780,7 +791,7 @@ def _emit_component_attrs(plan: Plan, pkg: str, files: dict[str, str]) -> str | 
             "asset_key": plan.asset, "sap_rfc_resource_key": "sap_rfc", **plan.integ["sap"], "kinds": ["sap"],
             # XBP's BAPI_XBP_JOB_STATUS_GET returns one character (SAP's XBP 6.10 documentation): F finished, A cancelled, R active, Y ready, S released, P scheduled
             **({"success_statuses": ["F", "FINISHED"], "failure_statuses": ["A", "ABORTED", "CANCELLED"]} if plan.integ["sap"]["target_type"] == "background_job" else {}),
-            "timeout_seconds": plan.timeout or None, "pool": plan.pool or None, **_window_attrs(plan), **retry, **common})
+            "timeout_seconds": plan.timeout or None, "pool": plan.pool or None, **_window_attrs(plan), **retry, **tolerate, **common})
     if plan.kind == "mail":
         p = {k.lower(): ("" if v is None else str(v)) for k, v in plan.params.items()}
         runtime_names = {n.lower() for n in plan.config_params}        # parameters with no value in the export: the caller supplies them
@@ -810,12 +821,12 @@ def _emit_component_attrs(plan: Plan, pkg: str, files: dict[str, str]) -> str | 
         return _component_doc("EmailSendAssetComponent", {
             "asset_key": plan.asset, "provider": "smtp", "resource_key": "smtp_resource", **fields,
             "body": None if runtime_body else ("This message is HTML." if html else text), "html_body": None if runtime_body else html,
-            "kinds": ["email"], "pool": plan.pool or None, **_window_attrs(plan), **retry, **common})
+            "kinds": ["email"], "pool": plan.pool or None, **_window_attrs(plan), **retry, **tolerate, **common})
     if plan.kind == "sql":
         return _component_doc("SqlAssetComponent", {
             "asset_key": plan.asset, "connection_string_env_var": plan.conn_env,
             "sql": _render_params(plan.command, plan.params), "kinds": ["sql"],
-            "pool": plan.pool or None, "timeout_seconds": plan.timeout, **_window_attrs(plan), **retry, **common, **_part_attrs(plan.partitions)})
+            "pool": plan.pool or None, "timeout_seconds": plan.timeout, **_window_attrs(plan), **retry, **tolerate, **common, **_part_attrs(plan.partitions)})
     return None
 
 
@@ -1425,7 +1436,7 @@ def convert(model: Model, output: str = "python", pkg: str = "rmj_migrated", cha
                         call_notes.append(f"run config: {', '.join(plan.config_params)} can be set at launch (blank keeps the default)")
                     asset = mirror_dbt(plan, set(names), call_notes)
                     proc_assets.setdefault(proc.name, []).append(asset)
-                    _apply_mark_completed(step, plan, call_notes)
+                    _apply_mark_completed(step, plan, call_notes, comp)
                     st = plan.status
                     if call_notes and st == CONVERTED:
                         st = REVIEW if any(m in n for n in call_notes for m in _REVIEW_MARKERS) else CONVERTED

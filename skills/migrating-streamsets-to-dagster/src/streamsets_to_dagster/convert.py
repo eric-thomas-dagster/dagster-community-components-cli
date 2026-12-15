@@ -24,6 +24,15 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
 REGISTRY_BASE, REGISTRY_NEXT = "0.10.206", "0.10.229"
 REGISTRY_CDC = "0.10.232"         # cdc_events_to_dataframe, mysql_cdc_monitor initial_offset / ignore_table_patterns / parquet transport, hive_table_sync (templates #196, #204)
 REGISTRY_RULES = "0.10.230"          # automation_condition_applicator: preset rules take allow_selection (templates PR #167)
+# The newest dagster-community-components release on PyPI. Raise it when a release lands: options gated on a later release switch on then.
+REGISTRY_RELEASED = "0.10.233"
+# xml_parser `flatten_leaves` (templates PR #256), the generic name of `streamsets_flatten`, which stays a deprecated alias. Until it is released the
+# converter keeps writing the old name, so a generated project never needs an unreleased registry.
+REGISTRY_GENERIC_NAMES = "0.10.234"
+
+
+def _released(version: str) -> bool:
+    return tuple(int(x) for x in REGISTRY_RELEASED.split(".")) >= tuple(int(x) for x in version.split("."))
 
 # The frame column a CDC-capable sink reads the record header `sdc.operation.type` from (rt.frame_sink writes it; the component strips it).
 OP_COLUMN = "__sdc_operation_type"
@@ -1506,7 +1515,7 @@ def _xml_split(p: Pipeline, order: list, split: tuple | None):
         return None
     if any(k != OP_COLUMN for k in (split[4] if len(split) > 4 else {})):
         return None                                       # e.g. an Elasticsearch index template evaluated per record could read a field the flattener adds
-    attrs = {"xml_column": src[1:], "streamsets_flatten": True, "flatten_style": "xml_flattener", "flatten_field_delimiter": c.get("fieldDelimiter") or ".",
+    attrs = {"xml_column": src[1:], ("flatten_leaves" if _released(REGISTRY_GENERIC_NAMES) else "streamsets_flatten"): True, "flatten_style": "xml_flattener", "flatten_field_delimiter": c.get("fieldDelimiter") or ".",
              "flatten_attribute_delimiter": c.get("attrDelimiter") or "#", **({"flatten_record_delimiter": c["recordDelimiter"]} if c.get("recordDelimiter") else {}),
              **({"flatten_ignore_attributes": True} if c.get("ignoreAttributes") else {}),
              "flatten_on_error": "fail" if (f.on_error or "TO_ERROR") == "STOP_PIPELINE" else "drop"}
@@ -2114,6 +2123,8 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
         deps += [f'"dagster-community-components>={REGISTRY_NEXT}"']          # templates PR #135 fields and behaviour (see REGISTRY_NEXT)
     if "AutomationConditionApplicatorComponent" in yamls:
         deps += [f'"dagster-community-components>={REGISTRY_RULES}"']
+    if "flatten_leaves:" in yamls:
+        deps += [f'"dagster-community-components>={REGISTRY_GENERIC_NAMES}"']          # xml_parser's generic option name (templates PR #256)
     if "HiveTableSyncComponent" in yamls:
         deps += [f'"dagster-community-components>={REGISTRY_CDC}"', '"pyhive[hive]"', '"fsspec"', '"requests"', '"pyarrow"']          # pyhive for HiveServer2, fsspec webhdfs
     if "HiveQueryAssetComponent" in yamls:
