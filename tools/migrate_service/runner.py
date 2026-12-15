@@ -3,7 +3,8 @@
 
 Written for the static_site `site_type: upload` page (a Vercel Sandbox runs it), and usable on its own:
 
-    python runner.py prepare --input DIR --work DIR [--tool auto|airflow|adf|streamsets|snaplogic|runmyjobs] [--pkg NAME]
+    python runner.py prepare --input DIR --work DIR [--tool auto|airflow|adf|streamsets|snaplogic|runmyjobs|
+                             alteryx|controlm|ssis|dbt_cloud] [--pkg NAME]
                              [--option NAME=VALUE ...]
     python runner.py check   --work DIR
 
@@ -42,11 +43,29 @@ TOOLS = {
     "streamsets": "migrating-streamsets-to-dagster",
     "snaplogic": "migrating-snaplogic-to-dagster",
     "runmyjobs": "migrating-runmyjobs-to-dagster",
+    "alteryx": "migrating-alteryx-to-dagster",
+    "controlm": "migrating-controlm-to-dagster",
+    "ssis": "migrating-ssis-to-dagster",
+    "dbt_cloud": "migrating-dbt-cloud-to-dagster",
 }
 LABELS = {"airflow": "Apache Airflow", "adf": "Azure Data Factory", "streamsets": "StreamSets", "snaplogic": "SnapLogic",
-          "runmyjobs": "Redwood RunMyJobs"}
+          "runmyjobs": "Redwood RunMyJobs", "alteryx": "Alteryx", "controlm": "Control-M", "ssis": "SSIS", "dbt_cloud": "dbt Cloud"}
+MODULES = {"adf": "adf_to_dagster", "streamsets": "streamsets_to_dagster", "snaplogic": "snaplogic_to_dagster",
+           "runmyjobs": "runmyjobs_to_dagster", "alteryx": "alteryx_to_dagster", "controlm": "controlm_to_dagster",
+           "ssis": "ssis_to_dagster", "dbt_cloud": "dbt_cloud_to_dagster"}
+# Skills whose package imports a sibling skill's package (ssis_to_dagster uses adf_to_dagster's shared gates).
+SIBLINGS = {"ssis": ["adf"]}
+# Row statuses beyond converted / stubbed / failed, and how the page colours them.
+STATUS_TONES = {"bridged": "warn", "deferred": "warn", "skipped": "warn", "removed": "good"}
+STATUS_WORDS = {"converted": "converted cleanly", "stubbed": "with stubs to finish by hand", "failed": "not converted",
+                "bridged": "bridged (the job stays in Control-M and Dagster orders it)", "deferred": "deferred with a reason",
+                "skipped": "skipped (deleted in the source)", "removed": "removed (dummy jobs, their dependencies rewired)"}
+WORKFLOW_SUFFIXES = {"alteryx": (".yxmd", ".yxmc", ".yxwz", ".yxzp", ".yxmz"), "ssis": (".dtsx", ".ispac", ".dtproj")}
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "site-packages"}
 MAX_LOG = 400
+# The page's secret fields (SKILL_SECRET_<NAME>), taken out of the environment when prepare starts, so no converter,
+# package install or converted code this runner starts can read them; only the step that needs one gets it.
+_SECRETS: dict[str, str] = {}
 
 
 # --- converter options ---------------------------------------------------------------------------------------------
@@ -86,6 +105,25 @@ OPTIONS: dict[str, dict[str, tuple]] = {
     },
     "adf": {},
     "snaplogic": {},
+    "alteryx": {},
+    "ssis": {},
+    "controlm": {
+        "timezone": ("convert", "--timezone", "text", r"[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}", "Control-M server time zone"),
+        "new_day": ("convert", "--new-day", "text", r"([01]\d|2[0-3])[0-5]\d", "New Day time (HHMM)"),
+        "partition_start": ("convert", "--partition-start", "text", _DATE, "First partition of the bridge assets"),
+        "run_as": ("convert", "--run-as", "choice", ("none", "sudo"), "Shell jobs run as"),
+    },
+    # dbt Cloud: the fetch step reads the account through the Admin API (GET only) with the token from the page's secret
+    # field dbt_cloud_token; the base URL must be a dbt Cloud access URL, so the token can only go to dbt Cloud.
+    "dbt_cloud": {
+        "dbt_account_id": ("fetch", "--account-id", "text", r"\d{1,12}", "dbt Cloud account ID"),
+        "dbt_base_url": ("fetch", "--base-url", "text", r"https://([a-z0-9-]+\.)*(getdbt\.com|dbt\.com)/?", "dbt Cloud access URL"),
+        "dbt_manifest_jobs": ("fetch", "--manifest-from-job", "pairs", r"\d+=\d+", "Manifests from jobs (PROJECT_ID=JOB_ID)"),
+        "dbt_projects": ("map", "--dbt-project", "pairs", r"\d+=" + _RELDIR, "dbt project folders (PROJECT_ID=FOLDER in the upload)"),
+        "dbt_environments": ("convert", "--environment", "pairs", r"\d+=\d+", "Environments (PROJECT_ID=ENVIRONMENT_ID)"),
+        "chaining": ("convert", "--chaining", "choice", ("sensor", "eager"), "Job-completion triggers"),
+        "local_duckdb": ("convert", None, "flag", ("--local-duckdb", None), "Add a local DuckDB output to profiles.yml"),
+    },
 }
 _TRUE, _FALSE = ("true", "1", "on", "yes"), ("false", "0", "off", "no")
 
@@ -115,6 +153,11 @@ def option_args(tool: str, values: dict[str, str]) -> dict[str, list[str]]:
             if value.startswith("-") or not re.fullmatch(allowed, value):
                 raise ValueError(f"{label} ({name}): {value!r} is not allowed")
             args = [flag, value]
+        elif kind == "pairs":                              # comma-separated items, each passed as its own flag
+            items = [x.strip() for x in value.split(",") if x.strip()]
+            if not items or any(not re.fullmatch(allowed, x) for x in items):
+                raise ValueError(f"{label} ({name}): {value!r} is not allowed")
+            args = [a for x in items for a in (flag, x)]
         else:
             low = value.lower()
             if low not in _TRUE + _FALSE:
@@ -155,11 +198,13 @@ def files_under(root: Path):
             yield Path(dirpath) / f
 
 
-def unpack(input_dir: Path) -> None:
-    """Unzip any .zip at the top of the input (a browser upload), refusing paths that escape the folder."""
+def unpack(input_dir: Path, tool: str = "") -> None:
+    """Unzip any .zip at the top of the input (a browser upload), refusing paths that escape the folder. A zip that
+    looks like a RunMyJobs CAR stays packed (only when the tool is RunMyJobs or not chosen: a zip of Control-M XML
+    looks the same)."""
     for z in list(input_dir.glob("*.zip")):
         if z.suffix.lower() == ".zip" and zipfile.is_zipfile(z):
-            if _looks_like_car(z):
+            if tool in ("", "auto", "runmyjobs") and _looks_like_car(z):
                 continue
             dest = input_dir / z.stem
             with zipfile.ZipFile(z) as zf:
@@ -193,6 +238,15 @@ def detect(input_dir: Path) -> tuple[str, dict]:
         if suf == ".car":
             score["runmyjobs"] += 5
             continue
+        if suf in WORKFLOW_SUFFIXES["alteryx"]:
+            score["alteryx"] += 5
+            continue
+        if suf in WORKFLOW_SUFFIXES["ssis"]:
+            score["ssis"] += 5
+            continue
+        if p.name in ("projects.json", "jobs.json", "environments.json") and (p.parent / "jobs.json").exists():
+            score["dbt_cloud"] += 3
+            continue
         if suf not in (".py", ".json", ".yaml", ".yml", ".xml"):
             continue
         try:
@@ -208,6 +262,10 @@ def detect(input_dir: Path) -> tuple[str, dict]:
                 score["adf"] += 3
             if '"pipelineConfig"' in head or ('"stages"' in head and '"stageName"' in head) or '"pipelineDefinition"' in head:
                 score["streamsets"] += 3
+            if re.search(r'"Type"\s*:\s*"(Folder|SimpleFolder|Job:[A-Za-z]+)', head):
+                score["controlm"] += 3
+        elif suf == ".xml" and re.search(r"<(DEFTABLE|FOLDER|SMART_FOLDER|TABLE)\b", head):
+            score["controlm"] += 3
         elif suf == ".xml" and re.search(r"redwood|JobDefinition|JobChain|ProcessDefinition", head, re.I):
             score["runmyjobs"] += 2
     best = max(score, key=lambda t: score[t])
@@ -366,11 +424,9 @@ def convert_airflow(inp: Path, project: Path, pkg: str, st: Status, extra: dict 
 
 
 def _skill_cli(tool: str) -> tuple[list, dict]:
-    src = SKILLS / TOOLS[tool] / "src"
-    mod = {"adf": "adf_to_dagster", "streamsets": "streamsets_to_dagster", "snaplogic": "snaplogic_to_dagster",
-           "runmyjobs": "runmyjobs_to_dagster"}[tool]
-    env = dict(os.environ, PYTHONPATH=str(src) + os.pathsep + os.environ.get("PYTHONPATH", ""))
-    return [sys.executable, "-c", f"from {mod}.cli import main; main()"], env
+    paths = [str(SKILLS / TOOLS[t] / "src") for t in [tool, *SIBLINGS.get(tool, [])]]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([*paths, os.environ.get("PYTHONPATH", "")]))
+    return [sys.executable, "-c", f"from {MODULES[tool]}.cli import main; main()"], env
 
 
 def _manifest_rows(project: Path) -> list[dict]:
@@ -395,9 +451,12 @@ def _manifest_rows(project: Path) -> list[dict]:
     return sorted(by.values(), key=lambda r: r["pipeline"])
 
 
-def convert_other(tool: str, inp: Path, project: Path, pkg: str, st: Status, extra: dict | None = None) -> list[dict]:
+def convert_other(tool: str, inp: Path, project: Path, pkg: str, st: Status, extra: dict | None = None) -> tuple[list[dict], dict]:
+    """Run the skill's own `convert` with the arguments it takes, then read its manifest or coverage report into rows.
+    Returns (rows, info): info holds what the summary should say beyond the counts (coverage, registry gaps, notes)."""
     base, env = _skill_cli(tool)
     more = list((extra or {}).get("convert", []))
+    info: dict = {}
     if tool == "snaplogic":
         r = sh(base + ["convert", inp, "--out", project, "--pkg", pkg, *more], st, env=env)
     elif tool == "runmyjobs":
@@ -409,11 +468,33 @@ def convert_other(tool: str, inp: Path, project: Path, pkg: str, st: Status, ext
         if "--output" not in more:
             more = ["--output", "components", *more]
         r = sh(base + ["convert", model, "--out-dir", project, "--pkg", pkg, *more], st, env=env)
+    elif tool == "alteryx":
+        found = [p for p in files_under(inp) if p.suffix.lower() in WORKFLOW_SUFFIXES["alteryx"]]
+        if not found:
+            raise RuntimeError("No Alteryx workflows found: upload .yxmd, .yxmc, .yxwz or .yxzp files (or a zip of them).")
+        # The upload's folders are searched for macros too, so a macro next to the workflow (or in a subfolder) resolves.
+        r = sh(base + ["convert", inp, "--out", project, "--pkg", pkg, "--macro-dir", inp, *more], st, env=env)
+    elif tool == "controlm":
+        # convert takes files, not folders: every Automation API JSON and DEFTABLE XML in the upload.
+        found = sorted(p for p in files_under(inp) if p.suffix.lower() in (".json", ".xml") and _looks_like_controlm(p))
+        if not found:
+            raise RuntimeError("No Control-M exports found: upload Automation API JSON or DEFTABLE XML files (or a zip of them).")
+        r = sh(base + ["convert", *found, "-o", project, "--package", pkg, "--force", *more], st, env=env)
+    elif tool == "ssis":
+        found = [p for p in files_under(inp) if p.suffix.lower() in WORKFLOW_SUFFIXES["ssis"]]
+        if not found:
+            raise RuntimeError("No SSIS packages found: upload .dtsx or .ispac files, or an SSDT project folder (zipped).")
+        # One .ispac or .dtproj is the project; otherwise the folder (the loader walks it for packages, .conmgr and .params).
+        projs = [p for p in found if p.suffix.lower() in (".ispac", ".dtproj")]
+        src = projs[0] if len(projs) == 1 and not any(p.suffix.lower() == ".dtsx" and projs[0].parent not in p.parents and p.parent != projs[0].parent
+                                                     for p in found) else inp
+        r = sh(base + ["convert", src, "--out-dir", project, "--pkg", pkg, *more], st, env=env)
+    elif tool == "dbt_cloud":
+        r, info = _convert_dbt_cloud(base, env, inp, project, pkg, st, extra or {})
     else:
         r = sh(base + ["convert", inp, "--out-dir", project, "--pkg", pkg, *more], st, env=env)
     if r.returncode != 0 or not (project / "pyproject.toml").exists():
         raise RuntimeError(f"the {LABELS[tool]} converter failed: " + (r.stderr or r.stdout)[-600:])
-    rows = _manifest_rows(project)
     if tool == "snaplogic" and (project / "coverage.json").exists():
         cov = json.loads((project / "coverage.json").read_text())
         rows = []
@@ -423,7 +504,177 @@ def convert_other(tool: str, inp: Path, project: Path, pkg: str, st: Status, ext
             rows.append({"pipeline": p.get("name") or p.get("pipeline"), "status": "stubbed" if stubs else "converted",
                          "reasons": [f"{s.get('label') or s.get('class')}: {s.get('status')}"
                                      + (f" ({'; '.join(s['todos'])})" if s.get("todos") else "") for s in stubs][:8]})
-    return rows
+        return rows, info
+    mapper = {"alteryx": _alteryx_rows, "controlm": _controlm_rows, "ssis": _ssis_rows, "dbt_cloud": _dbt_cloud_rows}.get(tool)
+    if mapper:
+        rows, more_info = mapper(project)
+        info.update(more_info)
+        return rows, info
+    return _manifest_rows(project), info
+
+
+def _looks_like_controlm(p: Path) -> bool:
+    """An Automation API JSON (objects with "Type": Folder / Job:... / ConnectionProfile:...) or a DEFTABLE / DEFCAL XML,
+    so a repo's package.json or pom.xml is not handed to the converter."""
+    try:
+        head = p.read_text(encoding="utf-8-sig", errors="ignore")[:200_000]
+    except OSError:
+        return False
+    if p.suffix.lower() == ".json":
+        return bool(re.search(r'"Type"\s*:\s*"(Folder|SimpleFolder|Job:|ConnectionProfile:|Calendar|Resource)', head)) or '"Defaults"' in head
+    return bool(re.search(r"<(DEFTABLE|DEFCAL|FOLDER|SMART_FOLDER|SUB_FOLDER|TABLE|SMART_TABLE)\b", head))
+
+
+def _alteryx_rows(project: Path) -> tuple[list[dict], dict]:
+    cov = json.loads((project / "coverage.json").read_text())
+    rows = []
+    for w in cov.get("per_workflow") or []:
+        name = w.get("workflow") or Path(str(w.get("source", "?")).split("!")[-1]).stem
+        if not w.get("slug"):
+            rows.append({"pipeline": name, "status": "failed", "reasons": [str(x)[:400] for x in (w.get("warnings") or ["did not load"])][:8]})
+            continue
+        c = w.get("counts") or {}
+        hard = [t for t in w.get("tools") or [] if t.get("status") in ("stub", "unsupported")]
+        todo = [t for t in w.get("tools") or [] if t.get("status") in ("python-with-todo", "component-with-todo")]
+        reasons = [f"{t.get('tool')} {t.get('label') or t.get('tool_id')}: {t.get('status')}"
+                   + (f" ({'; '.join(t.get('todos') or [])})" if t.get("todos") else "") for t in hard + todo]
+        reasons.append(f"{w.get('compute_tools', 0)} tools: {c.get('component', 0)} registry components, {c.get('python', 0)} Python, "
+                       f"{c.get('stub', 0) + c.get('unsupported', 0)} stubs ({w.get('component_pct', 0)}% components)")
+        rows.append({"pipeline": name, "status": "stubbed" if hard else "converted", "reasons": [x[:400] for x in reasons][:8]})
+    return rows, {"coverage": f"{cov.get('compute_tools', 0)} Alteryx tools: {cov.get('component_pct', 0)}% as registry components, "
+                              f"{cov.get('converted_pct', 0)}% converted"}
+
+
+def _controlm_rows(project: Path) -> tuple[list[dict], dict]:
+    m = json.loads((project / "migration_manifest.json").read_text())
+    status = {"converted": "converted", "converted with caveats": "converted", "bridged": "bridged", "stub": "stubbed", "removed": "removed"}
+    rows = []
+    for u in m.get("units") or []:
+        if u.get("kind") != "job":
+            continue
+        s = status.get(u.get("status"), "failed")
+        notes = [str(n) for n in u.get("notes") or []]
+        if u.get("status") == "converted with caveats":
+            notes = ["converted with caveats (review)"] + notes
+        rows.append({"pipeline": u.get("source"), "status": s, "component": u.get("component"),
+                     "reasons": [n[:400] for n in notes][:8]})
+    gaps = m.get("gaps") or []
+    return rows, {"gaps": [f"{g.get('component')}: {g.get('feature')}" for g in gaps],
+                  "notes": [str(w)[:300] for w in (m.get("warnings") or [])][:5]}
+
+
+def _ssis_rows(project: Path) -> tuple[list[dict], dict]:
+    m = json.loads((project / "migration_manifest.json").read_text())
+    rows = []
+    for u in m.get("units") or []:
+        if u.get("kind") != "package":
+            continue
+        c = u.get("coverage") or {}
+        stubs = [str(s.get("task") if isinstance(s, dict) else s) + (f": {s.get('reason')}" if isinstance(s, dict) and s.get("reason") else "")
+                 for s in u.get("stubs") or []]
+        reasons = stubs + [f"{c.get('tasks', 0)} tasks: {c.get('component', 0)} registry components, {c.get('python', 0)} Python, "
+                           f"{c.get('stub', 0)} stubs" + (f", {c['disabled']} disabled" if c.get("disabled") else "")]
+        rows.append({"pipeline": u.get("source"), "status": "stubbed" if (u.get("caveat") == "stub" or c.get("stub")) else "converted",
+                     "reasons": [x[:400] for x in reasons][:8]})
+    cov = m.get("coverage") or {}
+    info = {"coverage": f"{cov.get('tasks', 0)} SSIS tasks: {cov.get('component', 0)} registry components, {cov.get('python', 0)} Python, "
+                        f"{cov.get('stub', 0)} stubs"} if cov else {}
+    if m.get("secrets_dropped"):
+        info["notes"] = [f"{m['secrets_dropped']} secret value(s) in the packages were dropped (names kept)"]
+    return rows, info
+
+
+def _dbt_cloud_rows(project: Path) -> tuple[list[dict], dict]:
+    r = json.loads((project / "migration_report.json").read_text())
+    status = {"convert": "converted", "defer": "deferred", "skip": "skipped"}
+    rows = []
+    for j in r.get("jobs") or []:
+        s = status.get(j.get("status"), "failed")
+        diffs = [d for d in j.get("differences") or [] if isinstance(d, dict) and d.get("severity") != "equivalent"]
+        reasons = [str(j["reason"])] if j.get("reason") else []
+        if s == "converted":
+            reasons += [f"{d.get('code')}: {d.get('text')}" for d in diffs]
+        rows.append({"pipeline": f"{j.get('name')} (job {j.get('id')})", "status": s, "kind": j.get("kind"),
+                     "reasons": [x[:400] for x in reasons][:8]})
+    notes = []
+    for p in r.get("projects") or []:
+        for n in p.get("notes") or []:
+            notes.append(f"project {p.get('name')}: {n}"[:300])
+        if not p.get("dbt_dir") and p.get("manifest"):
+            notes.append(f"project {p.get('name')}: converted from a manifest; copy the dbt project ({p.get('repository') or 'its repository'}) "
+                         f"into dbt_projects/{p.get('slug')}/ as is")
+    return rows, {"notes": notes[:6]}
+
+
+def _find_dbt_export(inp: Path) -> Path | None:
+    for d in sorted({p.parent for p in files_under(inp) if p.name == "jobs.json"}, key=lambda d: len(d.parts)):
+        if (d / "projects.json").exists() and (d / "environments.json").exists():
+            return d
+    return None
+
+
+def _slug(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(s).lower()).strip("_")
+
+
+def _convert_dbt_cloud(base: list, env: dict, inp: Path, project: Path, pkg: str, st: Status, extra: dict) -> tuple:
+    """dbt Cloud reads the account's configuration (Admin API JSON), not dbt code: the dbt project needs no conversion
+    and is copied in as is. The export comes from the upload (a folder with projects.json, environments.json, jobs.json)
+    or, when the page's dbt Cloud fields are filled in, from the Admin API with the token the person gave. The dbt
+    project(s) come from the upload or the repo URL, matched to the export's projects."""
+    work = project.parent
+    export = _find_dbt_export(inp)
+    fetch = list(extra.get("fetch", []))
+    token = _SECRETS.get("SKILL_SECRET_DBT_CLOUD_TOKEN", "")
+    if export is None:
+        if "--account-id" not in fetch or not token:
+            raise RuntimeError("No dbt Cloud export found. Upload the Admin API export (projects.json, environments.json, jobs.json, ...; "
+                               "see the skill's docs/migration-intake.md), or fill in the dbt Cloud account ID, access URL and API token "
+                               "and give the dbt project as a zip or repo URL.")
+        export = work / "export"
+        r = sh(base + ["fetch", "--out", export, *fetch], st, env={**env, "DBT_CLOUD_API_TOKEN": token})
+        if r.returncode != 0 or not (export / "jobs.json").exists():
+            errs = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.startswith("Error:")]
+            hint = " (check the token: a read-only service token with Account Viewer and Job Viewer)" if any(
+                "401" in e or "403" in e for e in errs) else ""
+            raise RuntimeError("dbt Cloud fetch failed: " + (errs[-1][7:] if errs else (r.stderr or r.stdout)[-600:]) + hint)
+    elif fetch:
+        st.log("an export was uploaded, so the dbt Cloud account fields are not used")
+    projects = json.loads((export / "projects.json").read_text(encoding="utf-8-sig"))
+    projects = projects.get("data", projects) if isinstance(projects, dict) else projects
+    projects = [p for p in projects or [] if isinstance(p, dict) and p.get("state", 1) == 1]
+    skip = {"dbt_packages", "target", "dbt_modules", "logs"}
+    dbt_dirs = sorted({p.parent for p in files_under(inp) if p.name == "dbt_project.yml" and not skip & set(p.relative_to(inp).parts)
+                       and export not in p.parents}, key=lambda d: len(d.parts))
+    given: dict[str, Path] = {}
+    m = extra.get("map", [])
+    for pid, rel in (x.split("=", 1) for x in m[1::2]):     # PROJECT_ID=FOLDER, a folder inside the upload
+        d = (inp / rel).resolve()
+        if not (d / "dbt_project.yml").is_file():             # an uploaded zip unpacks into its own folder: match by suffix
+            d = next((x.resolve() for x in dbt_dirs if x.as_posix().rstrip("/").endswith("/" + rel.strip("/"))), d)
+        if inp.resolve() not in d.parents or not (d / "dbt_project.yml").is_file():
+            raise RuntimeError(f"dbt project folder {rel!r} (project {pid}) is not a folder with dbt_project.yml in the upload")
+        given[pid] = d
+    pairs, notes = [], []
+    for p in projects:
+        sub = str(p.get("dbt_project_subdirectory") or "").strip("/")
+        repo = _slug(str((p.get("repository") or {}).get("remote_url") or "").rstrip("/").split("/")[-1].removesuffix(".git"))
+        names = {_slug(p.get("name", "")), str(p.get("id"))} | ({repo} if repo else set())
+        # A GitHub download unpacks as <owner>-<repo>-<sha>/: the repo name is inside a folder name on the way down.
+        cands = [given[str(p["id"])]] if str(p["id"]) in given else [
+            d for d in dbt_dirs if (sub and d.as_posix().endswith("/" + sub)) or _slug(d.name) in names
+            or (repo and not sub and any(repo in _slug(x) for x in d.relative_to(inp).parts))]
+        if not cands and len(projects) == 1 and len(dbt_dirs) == 1:
+            cands = dbt_dirs
+        if len(cands) >= 1:
+            pairs += ["--dbt-project", f"{p['id']}={cands[0]}"]
+            st.log(f"dbt project for {p.get('name')} ({p['id']}): {cands[0].relative_to(inp)}")
+        elif not (export / "manifests" / f"{p['id']}.json").exists():
+            notes.append(f"no dbt project in the upload matched dbt Cloud project {p.get('name')} ({p['id']})"
+                         + (f"; dbt projects found: {', '.join(str(d.relative_to(inp)) for d in dbt_dirs)} (name one with the dbt project "
+                            "folders field, PROJECT_ID=FOLDER)" if dbt_dirs else ""))
+    r = sh(base + ["convert", export, "--out-dir", project, "--package", pkg, "--force", *pairs, *extra.get("convert", [])], st, env=env)
+    return r, {"notes": notes}
 
 
 # --- phases --------------------------------------------------------------------------------------------------------
@@ -433,15 +684,16 @@ def prepare(a) -> int:
     work.mkdir(parents=True, exist_ok=True)
     st = Status(work)
     st.set("converting", "Reading the upload", skill_commit=skill_commit(), progress=2)
+    _SECRETS.update({k: os.environ.pop(k) for k in list(os.environ) if k.startswith("SKILL_SECRET_")})
     try:
-        unpack(inp)
+        unpack(inp, a.tool)
         n = sum(1 for _ in files_under(inp))
         tool = a.tool
         if tool in ("", "auto"):
             tool, scores = detect(inp)
             st.log(f"detected: {tool or 'nothing recognised'} {scores}")
             if not tool:
-                raise RuntimeError("No Airflow DAGs, ADF pipelines, StreamSets or SnapLogic pipelines, or RunMyJobs exports found. Pick the tool by hand, or check the zip.")
+                raise RuntimeError("Nothing recognised (" + ", ".join(LABELS.values()) + "). Pick the tool by hand, or check the zip.")
         pkg = re.sub(r"[^a-z0-9_]", "_", (a.pkg or "migrated_pipelines").lower()).strip("_") or "migrated_pipelines"
         if pkg[0].isdigit():
             pkg = "p_" + pkg
@@ -454,13 +706,15 @@ def prepare(a) -> int:
             shutil.rmtree(project)
         st.set("converting", f"Converting {n} file(s) with the {TOOLS[tool]} skill", tool=tool, tool_label=LABELS[tool], pkg=pkg, progress=10)
         t0 = time.time()
-        rows = convert_airflow(inp, project, pkg, st, extra) if tool == "airflow" else convert_other(tool, inp, project, pkg, st, extra)
-        counts = {k: sum(1 for r in rows if r["status"] == k) for k in ("converted", "stubbed", "failed")}
+        rows, info = (convert_airflow(inp, project, pkg, st, extra), {}) if tool == "airflow" else convert_other(tool, inp, project, pkg, st, extra)
+        counts = count_rows(rows)
         report = {"title": f"{LABELS[tool]} to Dagster", "tool": tool, "pkg": pkg, "skill": TOOLS[tool], "skill_commit": skill_commit(),
                   "options": options, "files": n, "seconds_convert": round(time.time() - t0, 1), "counts": counts,
-                  "columns": ["pipeline", "status", "reasons"], "rows": rows}
+                  "columns": ["pipeline", "status", *[c for c in ("component", "kind") if any(r.get(c) for r in rows)], "reasons"],
+                  "rows": rows, "info": info,
+                  "status_tones": {k: v for k, v in STATUS_TONES.items() if k in counts}}
         (work / "report.json").write_text(json.dumps(report, indent=1))
-        st.set("installing", f"Converted: {counts['converted']} clean, {counts['stubbed']} with stubs, {counts['failed']} not converted. Installing the project's requirements", progress=35)
+        st.set("installing", f"Converted: {counts_phrase(counts)}. Installing the project's requirements", progress=35)
         # Requirements install against a frozen copy of the base environment: a DAG's old pin must never downgrade a
         # package Dagster needs (a six==1.7.3 pin broke dagster's import). A requirement that cannot fit is reported.
         wanted: list[str] = []
@@ -478,6 +732,19 @@ def prepare(a) -> int:
     except Exception as e:  # noqa: BLE001  the page shows the message
         st.set("failed", str(e)[:1500])
         return 1
+
+
+def count_rows(rows: list[dict]) -> dict[str, int]:
+    """converted / stubbed / failed always (the page and the agent prompt read them), then any other status a row has."""
+    counts = {k: sum(1 for r in rows if r["status"] == k) for k in ("converted", "stubbed", "failed")}
+    for r in rows:
+        if r["status"] not in counts:
+            counts[r["status"]] = sum(1 for x in rows if x["status"] == r["status"])
+    return counts
+
+
+def counts_phrase(counts: dict[str, int]) -> str:
+    return ", ".join(f"{n} {STATUS_WORDS.get(k, k)}" for k, n in counts.items() if n or k in ("converted", "stubbed", "failed"))
 
 
 def install_constrained(wanted: list[str], work: Path, st: Status) -> list[str]:
@@ -514,6 +781,20 @@ def _pyproject_deps(path: Path) -> list[str]:
         return []
 
 
+def _scan_env_names(project: Path) -> set[str]:
+    names: set[str] = set()
+    defaulted: set[str] = set()
+    for p in files_under(project):
+        if p.suffix in (".py", ".yaml", ".yml", ".example") or p.name.startswith(".env"):
+            txt = p.read_text(errors="ignore")
+            names |= set(re.findall(r"env\.([A-Z][A-Z0-9_]+)", txt)) | set(re.findall(r"EnvVar\(\s*['\"]([A-Z][A-Z0-9_]+)", txt))
+            names |= set(re.findall(r"environ(?:\.get)?\(\s*['\"]([A-Z][A-Z0-9_]+)", txt)) | set(re.findall(r"^([A-Z][A-Z0-9_]+)=", txt, re.M))
+            names |= set(re.findall(r"_env_var:\s*['\"]?([A-Z][A-Z0-9_]+)", txt))
+            names |= set(re.findall(r"env_var\(\s*['\"]{1,2}([A-Z][A-Z0-9_]+)['\"]{1,2}\s*\)", txt))   # dbt, no default
+            defaulted |= set(re.findall(r"env_var\(\s*['\"]{1,2}([A-Z][A-Z0-9_]+)['\"]{1,2}\s*,", txt))  # dbt, with a default
+    return names - defaulted          # a placeholder would replace a working default (DBT_TARGET picks the profile output)
+
+
 def placeholder_env(project: Path, work: Path, tool: str, st: Status) -> dict:
     """The check imports the converted code, so it runs the way the Airflow skill's `safe_validate.py --level static`
     does: credential variables removed, and every variable the project reads set to an inert placeholder (hosts under
@@ -525,16 +806,12 @@ def placeholder_env(project: Path, work: Path, tool: str, st: Status) -> dict:
         env, removed, names = sv.validation_env(project, rep if rep.exists() else None)
     except Exception as e:  # noqa: BLE001  fall back to a scan of the env names the project mentions
         st.log(f"safe_validate not usable ({e}); scanning for env names instead")
-        from importlib import import_module
         env, names = dict(os.environ), set()
-        for p in files_under(project):
-            if p.suffix in (".py", ".yaml", ".yml", ".example") or p.name.startswith(".env"):
-                txt = p.read_text(errors="ignore")
-                names |= set(re.findall(r"env\.([A-Z][A-Z0-9_]+)", txt)) | set(re.findall(r"EnvVar\(\s*['\"]([A-Z][A-Z0-9_]+)", txt))
-                names |= set(re.findall(r"environ(?:\.get)?\(\s*['\"]([A-Z][A-Z0-9_]+)", txt)) | set(re.findall(r"^([A-Z][A-Z0-9_]+)=", txt, re.M))
-                names |= set(re.findall(r"_env_var:\s*['\"]?([A-Z][A-Z0-9_]+)", txt))
-        env.update({n: "placeholder" for n in names})
-        names = sorted(names)
+    # Names safe_validate does not look for: dbt's env_var('NAME') in profiles.yml and dbt_project.yml (dbt parse fails on
+    # an unset one), and the NAME= lines of a converter's .env.example. Set only when unset, to the same inert kind of value.
+    extra = sorted(_scan_env_names(project) - set(env))
+    env.update({n: "placeholder" for n in extra})
+    names = sorted(set(names) | set(extra))
     # An all-digits placeholder for an ID (AZURE_TENANT_ID=0) reaches YAML as an int and fails a string field; an
     # all-zero GUID is still inert and stays a string.
     for k, v in list(env.items()):
@@ -550,12 +827,17 @@ def check(a) -> int:
     project = work / "project"
     report = json.loads((work / "report.json").read_text())
     st.set("checking", "Running dg check defs on the converted project", progress=75)
+    for k in [k for k in os.environ if k.startswith("SKILL_SECRET_")]:   # the check imports converted code: no secrets
+        os.environ.pop(k)
     env = placeholder_env(project, work, report.get("tool", ""), st)
     if report.get("tool") == "airflow":
         pins = pin_installed(project, report)
         st.log(f"pyproject.toml: {len(pins)} converted requirement(s) pinned to the checked versions")
     report["env_placeholders"] = write_env(project, env)
     env["DAGSTER_HOME"] = str(work / "dagster_home")
+    # The project is not installed into this environment: its own package (some register components from it, e.g. the dbt
+    # Cloud skill's DbtCloudProjectComponent) must still import, as it would after `uv sync` in the download.
+    env["PYTHONPATH"] = os.pathsep.join(x for x in (str(project / "src"), env.get("PYTHONPATH", "")) if x)
     (work / "dagster_home").mkdir(exist_ok=True)
     dg = shutil.which("dg") or str(Path(sys.executable).parent / "dg")
     t0 = time.time()
@@ -567,12 +849,11 @@ def check(a) -> int:
     # The tool page draws `checks` and `summary` for any job's report.
     report["checks"] = [{"name": "dg check defs", "passed": r.returncode == 0,
                          "detail": "" if r.returncode == 0 else out[-300:]}]
-    c = report["counts"]
-    report["summary"] = (f"{report['files']} file(s) read with the {report['skill']} skill: {c['converted']} pipeline(s) converted cleanly, "
-                         f"{c['stubbed']} with stubs to finish by hand, {c['failed']} not converted. The download is a Dagster project; "
-                         "REPORT.md inside it lists what to do next.")
+    report["counts"] = count_rows(report["rows"])               # the agent may have changed rows
+    report["migration_md"] = (project / "MIGRATION.md").exists()  # the skill's own report (not every skill writes one)
+    report["summary"] = summary(report)
     (work / "report.json").write_text(json.dumps(report, indent=1))
-    (project / "MIGRATION_REPORT.json").write_text(json.dumps(report, indent=1))
+    (project / "site_report.json").write_text(json.dumps(report, indent=1))
     (project / "REPORT.md").write_text(report_md(report))
     zpath = work / "result.zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -585,13 +866,31 @@ def check(a) -> int:
     return 0
 
 
+def summary(rep: dict) -> str:
+    unit = {"dbt_cloud": "job(s)", "controlm": "job(s)", "alteryx": "workflow(s)", "ssis": "package(s)"}.get(rep.get("tool"), "pipeline(s)")
+    out = (f"{rep['files']} file(s) read with the {rep['skill']} skill. {sum(rep['counts'].values())} {unit}: {counts_phrase(rep['counts'])}.")
+    info = rep.get("info") or {}
+    if info.get("coverage"):
+        out += f" {info['coverage']}."
+    if info.get("gaps"):
+        out += f" {len(info['gaps'])} registry gap(s) recorded for the component wishlist: {'; '.join(info['gaps'][:3])}."
+    out += " The download is a Dagster project; REPORT.md lists what to do next"
+    out += ", and the skill's MIGRATION.md explains every difference." if rep.get("migration_md") else "."
+    if info.get("notes"):
+        out += "\n\n" + " ".join(n.rstrip(".") + "." for n in info["notes"])
+    return out
+
+
 def report_md(rep: dict) -> str:
     c = rep["counts"]
     lines = [f"# {rep['title']}: migration report", "",
              f"Converted by the `{rep['skill']}` skill at commit `{rep.get('skill_commit', '')[:12]}` "
-             f"(https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/{rep.get('skill_commit') or 'main'}/skills/{rep['skill']}).", "",
-             f"- Pipelines converted cleanly: **{c['converted']}**", f"- Converted with stubs (marked steps that raise until written by hand): **{c['stubbed']}**",
-             f"- Not converted: **{c['failed']}**", ""]
+             f"(https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/{rep.get('skill_commit') or 'main'}/skills/{rep['skill']}).", ""]
+    lines += [f"- {STATUS_WORDS.get(k, k)[:1].upper() + STATUS_WORDS.get(k, k)[1:]}: **{n}**" for k, n in c.items()] + [""]
+    info = rep.get("info") or {}
+    lines += [x for x in (info.get("coverage"), *(f"Registry gap: {g}" for g in info.get("gaps") or []), *(info.get("notes") or [])) if x]
+    if rep.get("migration_md"):
+        lines += ["", "The skill's own report, `MIGRATION.md`, lists every unit and every difference from the source.", ""]
     if rep.get("options"):
         lines += ["Options: " + ", ".join(f"`{k}={v}`" for k, v in sorted(rep["options"].items())), ""]
     if "dg_check" in rep:
