@@ -2092,6 +2092,7 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     bucket = syn_ws.setdefault(ws, {"notebooks": {}, "jobs": {}, "linked_service": c.spec["linked_service"]})
                     d = bucket["notebooks" if c.kind == "synapse_notebook" else "jobs"].setdefault(c.spec["name"], [])
                     d += [x for x in dep_strs if x not in d]
+                    bucket.setdefault("keys", {})[(c.kind, c.spec["name"])] = c.spec.get("asset_key")
                     if c.spec.get("params"):
                         bucket.setdefault("params", {}).setdefault(c.spec["name"], c.spec["params"])
                 elif c.kind == "fabric_notebook":
@@ -2478,13 +2479,18 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files["defs/adf_ssis/defs.yaml"] = registry_doc("SsisWorkspaceComponent", attrs)
     for n, (ws, b) in enumerate(sorted(syn_ws.items()), 1):
         env = lambda v: "{{ env." + v + " or 'SET_" + v + "' }}"       # noqa: E731
-        ov = {f"synapse_notebook_{nb}": {"depends_on": d} for nb, d in b["notebooks"].items() if d}
-        ov.update({f"synapse_spark_job_{j}": {"depends_on": d} for j, d in b["jobs"].items() if d})
+        keys = b.get("keys", {})
+        nb_key = lambda nb: keys.get(("synapse_notebook", nb)) or f"synapse_notebook_{nb}"     # noqa: E731
+        job_key = lambda j: keys.get(("synapse_spark", j)) or f"synapse_spark_job_{j}"          # noqa: E731
+        ov = {nb_key(nb): {"depends_on": d} for nb, d in b["notebooks"].items() if d}
+        ov.update({job_key(j): {"depends_on": d} for j, d in b["jobs"].items() if d})
         attrs = {"subscription_id": env("AZURE_SUBSCRIPTION_ID"), "resource_group_name": env("AZURE_RESOURCE_GROUP"),
                  "workspace_name": ws or env("SYNAPSE_WORKSPACE"), "tenant_id": env("AZURE_TENANT_ID"), "client_id": env("AZURE_CLIENT_ID"),
                  "client_secret": env("AZURE_CLIENT_SECRET"), "import_pipelines": False, "import_notebooks": bool(b["notebooks"]),
                  "import_spark_jobs": bool(b["jobs"]), "generate_sensor": False, "group_name": "adf_synapse",
-                 "notebooks": [{"name": nb, **({"parameters": b["params"][nb]} if nb in b.get("params", {}) else {})} for nb in b["notebooks"]], "spark_jobs": [{"name": j} for j in b["jobs"]]}
+                 "notebooks": [{"name": nb, **({"asset_key": nb_key(nb)} if nb_key(nb) != f"synapse_notebook_{nb}" else {}),
+                                **({"parameters": b["params"][nb]} if nb in b.get("params", {}) else {})} for nb in b["notebooks"]],
+                 "spark_jobs": [{"name": j, **({"asset_key": job_key(j)} if job_key(j) != f"synapse_spark_job_{j}" else {})} for j in b["jobs"]]}
         if ov:
             attrs["asset_overrides"] = ov
         files[f"defs/adf_synapse_{n}/defs.yaml"] = registry_doc("AzureSynapseComponent", attrs)

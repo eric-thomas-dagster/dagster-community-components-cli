@@ -72,6 +72,7 @@
           SendMailTask:From="etl@example.com"
           SendMailTask:To="dataops@example.com;oncall@example.com"
           SendMailTask:Subject="Region stage purged"
+          SendMailTask:Priority="High"
           SendMailTask:MessageSource="The West region staging rows were purged." xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask" />
       </DTS:ObjectData>
     </DTS:Executable>

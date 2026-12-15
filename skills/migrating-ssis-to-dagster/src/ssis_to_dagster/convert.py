@@ -20,7 +20,7 @@ import yaml
 from . import expr as X
 from .model import Component, Executable, Package, Project
 
-REGISTRY_PIN = "dagster-community-components>=0.10.230"
+REGISTRY_PIN = "dagster-community-components>=0.10.232"   # 0.10.232: email_send_asset priority
 SQL_KINDS = ("OLEDB", "ADO.NET", "ODBC")
 
 
@@ -1007,8 +1007,11 @@ def component_for(proj: Project, pkg: Package, e: Executable) -> tuple[str | Non
             if pr.get(k):
                 attrs[k.lower()] = [a.strip() for a in re.split(r"[;,]", pr[k]) if a.strip()]
         notes = ["runs on email_send_asset through smtp_resource `ssis_smtp_" + slug(c.name) + "` (host from the SMTP connection, port 25)"]
-        if pr.get("Priority", "Normal") != "Normal":
-            notes.append(f"Priority {pr['Priority']} is not set on the message")
+        prio = str(pr.get("Priority", "Normal") or "Normal").strip().lower()
+        if prio in ("high", "low"):                     # registry 0.10.232 (templates #197): X-Priority / X-MSMail-Priority / Importance headers
+            attrs["priority"] = prio
+        elif prio != "normal":
+            notes.append(f"Priority {pr['Priority']} is not one the component sets; the message is sent at normal priority")
         return "EmailSendAssetComponent", attrs, notes
     if e.kind == "DataFlow" and e.dataflow is not None:
         comps = list(e.dataflow.components.values())
