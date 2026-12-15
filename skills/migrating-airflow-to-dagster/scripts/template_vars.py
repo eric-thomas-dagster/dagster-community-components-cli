@@ -131,13 +131,17 @@ def allowed_names(schedule: str | None, schedule_kind: str | None, partitioned: 
     return ALL_NAMES if daily or not schedule else ALL_NAMES - {"prev_ds", "next_ds", "prev_ds_nodash", "next_ds_nodash"}
 
 
-def unpartitioned_caveat(names: set[str], schedule: str | None, schedule_kind: str | None) -> str:
+def unpartitioned_caveat(names: set[str], schedule: str | None, schedule_kind: str | None, interval_tags: bool = False) -> str:
     """What an unpartitioned `template_vars` run means for the Airflow names it replaced (said once per DAG in the report)."""
     shown = ", ".join(f"`{{{{ {n} }}}}`" for n in sorted(names))
     base = (f"components output: {shown} are written as `template_vars: true` tokens (`{{name}}`; Dagster would render `{{{{ }}}}` itself when the YAML loads). This DAG is not partitioned, "
             "so a scheduled run takes them from its schedule tick (the dagster/scheduled_execution_time tag), with data_interval_start equal to data_interval_end")
     if not schedule:
         return base + "; it has no schedule, so every run takes the current UTC time, as Airflow's manual run does"
+    if schedule_kind == "cron_data_interval" and interval_tags:
+        return (f"components output: {shown} are written as `template_vars: true` tokens (`{{name}}`). This DAG is not partitioned; its schedule tags each run with "
+                f"`template_vars/interval_cron` ({schedule}), so ds, ts and data_interval_start are the previous tick and data_interval_end is this tick: Airflow 2's data interval "
+                "(registry 0.10.232). A run started by hand takes the interval that ended before the current time; a run started by trigger_job_asset has no schedule tags and takes the current UTC time")
     if schedule_kind == "cron_data_interval":
         return (base + f": NOT Airflow 2's data interval. Under the data-interval timetable Airflow's ds, ts and data_interval_start are the START of the interval that just ended, "
                 f"one schedule period ({schedule}) before the tick; here they are the tick itself (data_interval_end is the tick in both). Check every query that filters on ds: it now reads the "

@@ -81,6 +81,8 @@ def plan(dag: dict[str, Any], tasks: dict[str, dict[str, Any]], eff_up, eff_down
             return None, f"{tid}: another project or profiles directory"
         if c.vars or c.full_refresh or c.extra_args or c.cwd or any(DBT.has_jinja(v) for v in (c.select, c.exclude, c.project_dir, c.profiles_dir, c.target)):
             return None, f"{tid}: --vars, --full-refresh, another flag or a template"
+        if tasks[tid].get("depends_on_past") or tasks[tid].get("wait_for_downstream"):
+            return None, f"{tid}: depends_on_past (a DbtProjectComponent has no depends_on_past; each dbt task stays one dbt_command_asset, which has it on a partitioned DAG)"
         if (tasks[tid].get("retries") or 0) != (tasks[next(iter(calls))].get("retries") or 0) or tasks[tid].get("trigger_rule", "all_success") != "all_success":
             return None, f"{tid}: its retries or trigger rule differ from the other dbt tasks"
     targets = {c.target for c in calls.values() if c.command != "deps" and c.target}

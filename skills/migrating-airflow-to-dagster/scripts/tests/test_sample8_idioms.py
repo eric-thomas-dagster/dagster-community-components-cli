@@ -64,13 +64,62 @@ with DAG("ny_dag", start_date=pendulum.datetime(2024, 1, 1), schedule="30 4 * * 
 '''
 
 
-def test_a_template_component_never_reads_ds_from_the_tick_under_the_data_interval(tmp_path):
+def test_an_unpartitioned_template_component_reads_airflow_2s_interval_from_the_schedule_tags(tmp_path):
     rep, out = convert(tmp_path, {"n.py": WEEKDAYS})
     d = rep["dags"]["ny_dag"]
-    assert not d.get("ds_partition")
-    assert "load" in d["python_tasks"] and "schedule tick" in d["python_tasks"]["load"], d["python_tasks"]
-    text = "".join(p.read_text() for p in (out / "ny_dag").glob("*.py"))
-    assert "airflow_schedule(" in text and "'data_interval'" in text
+    assert not d.get("ds_partition") and "load" in d["component_tasks"], d["python_tasks"]
+    y = (out / "ny_dag" / "components" / "defs.yaml").read_text()
+    assert 'tags: {"template_vars/interval_cron": "30 4 * * 1-5", "template_vars/interval_timezone": "UTC"}' in y      # 0.10.232: ds = the previous tick
+    assert any("interval_cron" in c["reason"] and "Airflow 2's data interval" in c["reason"] for c in d["caveats"])
+
+
+DOP_SQL = '''
+from datetime import datetime
+from airflow import DAG
+from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
+with DAG("dop_sql", start_date=datetime(2024, 1, 1), schedule="0 6 * * *", catchup=False, default_args={"depends_on_past": True}) as dag:
+    SQLExecuteQueryOperator(task_id="load", conn_id="wh", sql="INSERT INTO t SELECT * FROM s WHERE d = '{{ ds }}'")
+'''
+
+
+def test_depends_on_past_on_a_partitioned_component_is_its_depends_on_past_field(tmp_path):
+    rep, out = convert(tmp_path, {"d.py": DOP_SQL})
+    d = rep["dags"]["dop_sql"]
+    assert d["component_tasks"] == ["load"], d["python_tasks"]
+    y = (out / "dop_sql" / "components" / "defs.yaml").read_text()
+    assert "depends_on_past: true" in y and 'partition_type: "daily"' in y
+    assert any("Report materialization" in c["reason"] for c in d["caveats"])
+
+
+UV_COMP = '''
+from datetime import datetime
+from airflow.decorators import dag, task
+
+@dag(schedule="@daily", start_date=datetime(2024, 1, 1), catchup=False)
+def uv_dag():
+    @task.virtualenv(requirements=["six==1.16.0"], system_site_packages=False)
+    def make(n: int) -> list:
+        return list(range(n))
+
+    @task.virtualenv(requirements=["six==1.16.0"], system_site_packages=False)
+    def size(rows: list, scale: int = 1) -> dict:
+        import six
+        return {"n": len(rows) * scale, "six": six.__version__}
+    size(make(3), scale=2)
+
+uv_dag()
+'''
+
+
+def test_virtualenv_tasks_are_uv_script_asset_components_passing_whole_values(tmp_path):
+    rep, out = convert(tmp_path, {"u.py": UV_COMP})
+    d = rep["dags"]["uv_dag"]
+    assert set(d["component_tasks"]) == {"make", "size"}, d.get("output_reason")
+    y = (out / "uv_dag" / "components" / "defs.yaml").read_text()
+    assert "UvScriptAssetComponent" in y and 'upstream_asset_keys: ["uv_dag__make"]' in y and '{"input": "uv_dag__make"}' in y and '"scale": {"literal": 2}' in y
+    script = (out.parent / "uv_scripts" / "uv_dag__size.py").read_text()
+    assert "pipes.report_custom_message(result)" in script and "def size(" in script
+    compile(script, "s.py", "exec")
 
 
 TRIGGER = {
