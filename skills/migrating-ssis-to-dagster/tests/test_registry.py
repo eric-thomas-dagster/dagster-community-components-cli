@@ -64,10 +64,14 @@ def test_registry_shapes_map_to_components(registry):
     assert became["ShapeOrders\\Shape Orders"] == "component dataframe_from_sql + dataframe_transform_chain + dataframe_to_table"
     assert became["ShapeOrders\\Match Customers"] == "component lookup + dataframe_to_table"
     assert became["DimProductScd\\Load DimProduct"] == "component scd_type_2"
-    # every component without a dry_run field reads a guarded env var name, and gate 4 skips it
-    assert "shapeorders__shape_orders__orders" in registry["manifest"]["no_dry_run"]
-    src = _yaml(registry, "shapeorders", "shapeorders__shape_orders__orders")["attributes"]
-    assert "SSIS_DRY_RUN_NO_CONNECTION" in src["database_url_env_var"] and "dry_run" not in src
+    # registry 0.10.235: the DataFrame components take dry_run too; gate 4 runs a DataFrame reader with the assets it loads
+    for pkg, key in (("shapeorders", "shapeorders__shape_orders__orders"), ("shapeorders", "shapeorders__shape_orders__bigorders"),
+                     ("shapeorders", "shapeorders__match_customers"), ("dimproductscd", "dimproductscd__load_dimproduct")):
+        a = _yaml(registry, pkg, key)["attributes"]
+        assert a["dry_run"] == "{{ env.SSIS_DRY_RUN == '1' }}", key
+    assert _yaml(registry, "shapeorders", "shapeorders__shape_orders__orders")["attributes"]["database_url_env_var"] == "SSIS_CONN_CMGR_DW"
+    w = registry["manifest"]["dry_run_with"]
+    assert "shapeorders__shape_orders__orders" in w["shapeorders__shape_orders__bigorders"] and "shapeorders__shape_orders__orders" not in w   # the source loads nothing
 
 
 # ---------------------------------------------------------------- row 6: literal File System tasks
@@ -97,6 +101,12 @@ def test_file_system_tasks_run_on_cloud_storage_copy_with_move_and_directory_ope
     r = _run(registry, "fileops__make_landing", "fileops__copy_orders", "fileops__archive_orders", "fileops__clear_scratch")
     assert r.success, _error(r)
     assert (landing / "orders.csv").read_bytes() == b"OrderNo,Customer\r\n1,a\r\n"      # CreateDirectory, then CopyFile into the folder
+    # Copy Orders has OverwriteDestination false: if_exists fail (0.10.235) fails on the existing copy and writes nothing
+    (drop / "orders.csv").write_bytes(b"changed")
+    r2 = _run(registry, "fileops__copy_orders")
+    assert not r2.success and (landing / "orders.csv").read_bytes() == b"OrderNo,Customer\r\n1,a\r\n"
+    (drop / "orders.csv").unlink()
+    assert _yaml(registry, "fileops", "fileops__copy_orders")["attributes"]["if_exists"] == "fail"
     assert (archive / "orders.csv").exists() and not (drop / "orders.csv").exists()      # MoveFile: copied, then the source deleted
     assert scratch.is_dir() and list(scratch.iterdir()) == []                            # DeleteDirectoryContent keeps the folder
     a = _yaml(registry, "fileops", "fileops__archive_orders")["attributes"]
@@ -261,13 +271,14 @@ def test_data_flows_run_on_transform_chain_lookup_and_excel_sinks(registry, db, 
     _ = dg
 
 
-def test_chain_components_stop_before_connecting_in_a_dry_run(registry, db, monkeypatch):
+def test_data_flow_pipelines_dry_run_end_to_end_without_a_connection(registry, db, tmp_path, monkeypatch):
     _exec(db, *SHAPE_DDL)
     monkeypatch.setenv("SSIS_DRY_RUN", "1")
-    monkeypatch.delenv("SSIS_DRY_RUN_NO_CONNECTION", raising=False)
-    r = _run(registry, "shapeorders__shape_orders__orders")
-    assert not r.success and "SSIS_DRY_RUN_NO_CONNECTION" in _error(r)
-    assert _rows(db, "SELECT COUNT(*) FROM BigOrders") == [(0,)]
+    monkeypatch.delenv("SSIS_CONN_CMGR_DW")                 # dry_run (0.10.235) reads no connection env var
+    monkeypatch.setenv("SSIS_FILE_REGION_WORKBOOK", str(tmp_path / "Regions.xlsx"))
+    r = _run(registry, *_shape_keys(registry), "dimproductscd__load_dimproduct")
+    assert r.success, _error(r)
+    assert _rows(db, "SELECT COUNT(*) FROM BigOrders") == [(0,)] and not (tmp_path / "Regions.xlsx").exists()
 
 
 # ---------------------------------------------------------------- row 7: SCD wizard on scd_type_2
@@ -322,3 +333,25 @@ def test_export_sales_runs_on_dataframe_to_excel_and_pivot(cookbook, tmp_path, m
     assert not r.success and "Mar" in _error(r)
     _exec(url, "DELETE FROM MonthlySales WHERE SalesMonth = 'Mar'", "INSERT INTO MonthlySales VALUES ('Bikes', 'Jan', 3)")
     assert not _run(cookbook, "exportsales__pivot_monthly_sales").success
+
+
+def test_cookbook_end_date_only_scd_runs_on_scd_type_2(cookbook, tmp_path, monkeypatch):
+    """DimCustomerScd's dimension has EndDate and no start date: effective_from_column null (registry 0.10.235)."""
+    url = f"sqlite:///{(tmp_path / 'dw.db').as_posix()}"
+    _exec(url, "CREATE TABLE StgCustomer (CustomerKey INTEGER, CompanyName TEXT, City TEXT, LoadDate TIMESTAMP)",
+          "CREATE TABLE DimCustomerHistory (CustomerKey INTEGER, CompanyName TEXT, City TEXT, EndDate TIMESTAMP)",
+          "INSERT INTO DimCustomerHistory VALUES (1, 'Contoso', 'Seattle', NULL), (2, 'Fabrikam', 'Boston', NULL), (3, 'Tailspin', 'Denver', NULL), "
+          "(3, 'Tailspin', 'Austin', '2020-01-01')",
+          "INSERT INTO StgCustomer VALUES (1, 'Contoso Ltd', 'Seattle', NULL), (2, 'Fabrikam', 'Chicago', NULL), (3, 'Tailspin', 'Denver', NULL), "
+          "(4, 'Northwind', 'Portland', NULL)")
+    monkeypatch.setenv("SSIS_CONN_CMGR_DW", url)
+    monkeypatch.delenv("SSIS_DRY_RUN", raising=False)
+    a = _yaml(cookbook, "dimcustomerscd", "dimcustomerscd__load_dimcustomer_scd")["attributes"]
+    assert a["effective_from_column"] is None and a["effective_to_column"] == "EndDate"
+    r = _run(cookbook, "dimcustomerscd__load_dimcustomer_scd")
+    assert r.success, _error(r)
+    rows = _rows(url, "SELECT CustomerKey, CompanyName, City, EndDate IS NULL FROM DimCustomerHistory ORDER BY CustomerKey, EndDate IS NULL, City")
+    assert rows == [(1, "Contoso Ltd", "Seattle", 1),                         # changing attribute: updated in place
+                    (2, "Fabrikam", "Boston", 0), (2, "Fabrikam", "Chicago", 1),   # historical: expired + new row
+                    (3, "Tailspin", "Austin", 0), (3, "Tailspin", "Denver", 1),     # unchanged
+                    (4, "Northwind", "Portland", 1)]                        # new

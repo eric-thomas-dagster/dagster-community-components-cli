@@ -20,7 +20,7 @@ import yaml
 from . import expr as X
 from .model import Component, Executable, Package, Project
 
-REGISTRY_PIN = "dagster-community-components>=0.10.234"   # 0.10.234: pivot on_unlisted / on_duplicate (0.10.232: the other mapped fields)
+REGISTRY_PIN = "dagster-community-components>=0.10.235"   # 0.10.235: dry_run on the DataFrame components, if_exists, end-date-only SCD
 SQL_KINDS = ("OLEDB", "ADO.NET", "ODBC")
 
 
@@ -1278,9 +1278,10 @@ def convert_package(proj: Project, pkg: Package, slugs: dict, callers: dict) -> 
                         a["dry_run"] = "{{ env.SSIS_DRY_RUN == '1' }}"
                     comps[pkey] = yaml.safe_dump({"type": f"dagster_community_components.{p.type}", "attributes": a}, sort_keys=False, default_flow_style=False,
                                                  allow_unicode=True, width=1000)
-                    assets.append({"asset": pkey, "deps": pd_ + reads, "kind": "component", "component": p.type, "dry_run": p.dry, "reads": reads})
+                    group = [pkey] + [key + x for x in p.extra]       # one (multi-)asset: selected together
+                    assets.append({"asset": pkey, "deps": pd_ + reads, "kind": "component", "component": p.type, "reads": reads, "group": group})
                     for x in p.extra:                    # further outputs of the same multi-asset: same upstreams
-                        assets.append({"asset": key + x, "deps": pd_ + reads, "kind": "component", "component": p.type, "dry_run": p.dry, "reads": reads})
+                        assets.append({"asset": key + x, "deps": pd_ + reads, "kind": "component", "component": p.type, "reads": reads, "group": group})
                 rids = sorted({R.RID[p.type] for p in parts if not p.resource}, key=lambda r: [R.RID[p.type] for p in parts if not p.resource].index(r))
                 for r in g.rows:
                     if r.path == f"{root.name}\\{c.name}":
@@ -1440,15 +1441,28 @@ def build_manifest(proj: Project, results: list[PkgResult]) -> dict:
                       "caveat": "stub" if r.stubs else "", "status": "pending", "stubs": [list(s) for s in r.stubs], "split": r.split,
                       "split_reason": r.split_reason, "coverage": coverage([r]), "expected": exp,
                       "stub_assets": sorted({a["asset"] for a in r.assets if a["kind"] == "python"}) if r.stubs else [],
-                      "no_dry_run": no_dry_run(r)})
+                      "dry_run_with": dry_run_with(r)})
     return {"version": 1, "project": proj.name, "units": units, "coverage": coverage(results), "secrets_dropped": len(proj.secrets),
-            "no_dry_run": sorted(a for u in units for a in u["no_dry_run"])}
+            "dry_run_with": {k: v for u in units for k, v in u["dry_run_with"].items()}}
 
 
-def no_dry_run(r: PkgResult) -> list[str]:
-    """Assets gate 4 cannot run on their own with SSIS_DRY_RUN=1: a component with no dry_run field (its connection env var name resolves to an unset
-    one, so it would fail, not connect), and every asset that loads another asset's DataFrame (a single-asset run has no upstream value)."""
-    return sorted(a["asset"] for a in r.assets if a["kind"] == "component" and (not a.get("dry_run", True) or a.get("reads")))
+def dry_run_with(r: PkgResult) -> dict:
+    """{asset: the other assets gate 4 selects with it}: the assets whose DataFrame it loads (transitively; a single-asset run has no upstream
+    value) and the other outputs of its multi-asset (which cannot be selected apart). Every one of them has dry_run, so the run still connects nowhere."""
+    by = {a["asset"]: a for a in r.assets}
+    out = {}
+    for a in r.assets:
+        sel, todo = set(), [a["asset"]]
+        while todo:
+            k = todo.pop()
+            if k in sel or k not in by:
+                continue
+            sel.add(k)
+            todo += by[k].get("reads", []) + by[k].get("group", [])
+        sel.discard(a["asset"])
+        if sel:
+            out[a["asset"]] = sorted(sel)
+    return out
 
 
 GLOBAL_DIFFS = [
@@ -1501,12 +1515,9 @@ def render_report(proj: Project, results: list[PkgResult], manifest: dict) -> st
         lines.append("")
     lines += ["## Run it", "", "```", "uv sync", "uv run dg check defs", "uv run dg dev", "```", "",
               "Set the variables in `.env.example` first. `SSIS_DRY_RUN=1` runs every asset without touching databases, files, mail or FTP.", ""]
-    if manifest.get("no_dry_run"):
-        lines[-2:] = [lines[-2][:-1] + ", except the DataFrame components below: with `SSIS_DRY_RUN=1` they read their connection URL from "
-                      "`SSIS_DRY_RUN_NO_CONNECTION` (leave it unset) and fail before connecting; validate gate 4 skips them and every asset that loads "
-                      "an upstream DataFrame (a single-asset run has no upstream value). Their registry components have no dry_run field yet "
-                      "(reference/component-wishlist-open.md).", "",
-                      "Skipped by gate 4: " + ", ".join(f"`{a}`" for a in manifest["no_dry_run"]) + ".", ""]
+    if manifest.get("dry_run_with"):
+        lines[-2:] = [lines[-2][:-1] + "; an asset that loads another asset's DataFrame is dry-run together with it (validate gate 4 selects them "
+                      "together: `dry_run_with` in migration_manifest.json).", ""]
     return "\n".join(lines)
 
 

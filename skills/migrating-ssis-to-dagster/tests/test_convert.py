@@ -11,7 +11,7 @@ def _rows(results, pkg):
 
 
 def test_coverage_on_the_samples(cookbook, wwi):
-    assert cookbook["manifest"]["coverage"] == {"tasks": 27, "component": 9, "python": 16, "stub": 1, "disabled": 1}
+    assert cookbook["manifest"]["coverage"] == {"tasks": 27, "component": 10, "python": 15, "stub": 1, "disabled": 1}
     assert wwi["manifest"]["coverage"] == {"tasks": 15, "component": 0, "python": 15, "stub": 0, "disabled": 0}
 
 
@@ -67,7 +67,7 @@ def test_unsupported_components_and_expressions_become_stubs_not_guesses(cookboo
 
 
 def test_generated_projects_pass_dg_check_and_all_gates(cookbook, wwi, registry):
-    for p, n_assets, n_stubs, n_skipped in ((cookbook, 11, 1, 7), (wwi, 1, 0, 0), (registry, 11, 0, 20)):
+    for p, n_assets, n_stubs, n_together in ((cookbook, 18, 1, 4), (wwi, 1, 0, 0), (registry, 31, 0, 16)):
         chk = subprocess.run(["uv", "run", "--quiet", "dg", "check", "defs"], cwd=p["out"], capture_output=True, text=True)
         assert chk.returncode == 0 and "All definitions loaded successfully" in chk.stdout + chk.stderr, chk.stderr[-2000:]
         g = validate(p["out"], p["manifest"])
@@ -75,7 +75,7 @@ def test_generated_projects_pass_dg_check_and_all_gates(cookbook, wwi, registry)
         ex = execute(p["out"])
         assert ex.ok, (ex.problem, ex.unexpected)
         assert len(ex.ran) == n_assets and len(ex.stubs) == n_stubs
-        assert len(ex.skipped) == n_skipped and not set(ex.skipped) & set(ex.ran)      # DataFrame components with no dry_run field
+        assert len(ex.together) == n_together      # a DataFrame reader runs with the assets it loads (dry_run on all, 0.10.235)
 
 
 def test_execute_process_maps_to_shell_command_asset_only_with_plain_exit_codes():

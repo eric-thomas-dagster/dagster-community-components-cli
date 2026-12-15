@@ -8,18 +8,17 @@ Each mapping returns a list of `Part`s: one defs.yaml each. A task becomes one p
 Placeholders filled in later: `@K@` the task's asset key (convert_package), `@SLUG@` the package folder (convert_package), `@PKG@` the Python
 package (write_project).
 
-Components with no `dry_run` field (dataframe_from_sql, dataframe_to_table, pivot, lookup, scd_type_2) read the connection's env var name through
-`guard()`: with SSIS_DRY_RUN=1 they look up SSIS_DRY_RUN_NO_CONNECTION (unset) and stop before connecting. Gate 4 skips their assets and every
-asset that reads one of them (listed in the manifest as `no_dry_run`).
+Every part with a connection gets `dry_run: "{{ env.SSIS_DRY_RUN == '1' }}"` (registry 0.10.235 added it to dataframe_from_sql, dataframe_to_table,
+lookup, pivot and scd_type_2: no connection opened, no env var read). dataframe_transform_chain needs none: it only reads its upstream assets.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
 
-GUARD_ENV = "SSIS_DRY_RUN_NO_CONNECTION"
 HAS_DRY_RUN = {"SqlAssetComponent", "SQLToDatabaseAssetComponent", "EmailSendAssetComponent", "ShellCommandAssetComponent", "FileToDatabaseAssetComponent",
-               "FtpTransferAssetComponent", "CloudStorageCopyAssetComponent", "DataframeToExcelComponent"}
+               "FtpTransferAssetComponent", "CloudStorageCopyAssetComponent", "DataframeToExcelComponent", "DataframeFromSqlComponent",
+               "DataframeToTableComponent", "LookupComponent", "PivotComponent", "ScdType2Component"}
 KEY_FIELD = {"SqlAssetComponent": "asset_key", "EmailSendAssetComponent": "asset_key", "CloudStorageCopyAssetComponent": "asset_key"}
 RID = {"SqlAssetComponent": "sql_asset", "SQLToDatabaseAssetComponent": "sql_to_database_asset", "EmailSendAssetComponent": "email_send_asset",
        "ShellCommandAssetComponent": "shell_command_asset", "FileToDatabaseAssetComponent": "file_to_database_asset",
@@ -43,11 +42,6 @@ class Part:
     @property
     def dry(self) -> bool:
         return self.type in HAS_DRY_RUN
-
-
-def guard(env: str) -> str:
-    """The env var name a dry-run-less component reads its URL from: unset (and nothing is connected) when SSIS_DRY_RUN=1."""
-    return "{{ '" + GUARD_ENV + "' if env.SSIS_DRY_RUN == '1' else '" + env + "' }}"
 
 
 def _lit(s: str) -> str:
@@ -144,14 +138,15 @@ def fs_task(proj, pkg, e):
         return [Part("", "CloudStorageCopyAssetComponent", attrs, terminal=True)], [f"runs on cloud_storage_copy_asset (file_operation {FS_OPS[op]})"]
     if op not in ("CopyFile", "MoveFile"):
         return None, f"{op} has no cloud_storage_copy_asset operation (copy, move, create / delete directory, delete directory contents)"
-    if not ow:
-        return None, "OverwriteDestination is False (cloud_storage_copy_asset replaces an existing file; it has no fail-if-exists switch)"
     dst = _literal_file_conn(proj, pkg, pr.get("TaskDestinationPath", ""))
     if dst is None:
         return None, "the destination is not a file connection without expressions"
     sink = path_tpl(dst, "\\" + _basename(src.conn_str)) if _is_folder(dst) else path_tpl(dst)
     attrs = {"source_path": path_tpl(src), "sink_path": sink, "copy_mode": "move" if op == "MoveFile" else "binary"}
     notes = [f"runs on cloud_storage_copy_asset (copy_mode {attrs['copy_mode']}): a byte copy" + (", then the source is deleted" if op == "MoveFile" else "")]
+    if not ow:                                          # registry 0.10.235: if_exists fail checks the destination first; a move keeps its source
+        attrs["if_exists"] = "fail"
+        notes.append("OverwriteDestination false: if_exists fail (an existing destination fails the task and nothing is copied or deleted)")
     if _is_folder(dst):
         notes.append(f"into the folder {dst.name!r} under the source's stored file name {_basename(src.conn_str)!r}")
     if src.conn_str.startswith("\\\\") or dst.conn_str.startswith("\\\\"):
@@ -315,14 +310,14 @@ def pivot_flow(proj, pkg, e):
     if str(pv.props.get("PassThroughUnmatchedPivotKeys", "false")).lower() == "true":
         return None, "PassThroughUnmatchedPivotKeys is true (the pivot component can drop or fail on an unlisted key, not pass it through)"
     c = proj.conn(next(iter(src.connections.values()), ""), pkg)
-    attrs = {"source": {"kind": "warehouse_query", "database_url_env_var": guard(env_conn(c.name)), "sql": sql},
+    attrs = {"source": {"kind": "warehouse_query", "database_url_env_var": env_conn(c.name), "sql": sql},
              "index_columns": usage[1], "pivot_column": usage[2][0], "value_column": usage[3][0], "agg_func": "first",
              "pivot_values": keys, "on_unlisted": "fail", "on_duplicate": "fail"}
     if pattern != "$N":
         attrs["column_naming_pattern"] = pattern
     notes = ["runs on pivot (source query read on the source connection): pivot_values " + ", ".join(keys) + "; on_unlisted fail "
              "(PassThroughUnmatchedPivotKeys false); on_duplicate fail (SSIS rejects a repeated set key + pivot key)",
-             "the pivoted rows are the asset's value (the Pivot's output is not connected in SSIS); no SSIS_DRY_RUN switch"]
+             "the pivoted rows are the asset's value (the Pivot's output is not connected in SSIS)"]
     return [Part("", "PivotComponent", attrs, terminal=True)], notes
 
 
@@ -401,9 +396,8 @@ def scd_flow(proj, pkg, e):
             return None, f"destination {d.name} writes {dt}, not the dimension {dim}"
         ext = {x["name"] for x in d.inputs[0].external} | {(_ext(d.inputs[0], c.external) if c.external else c.name) for c in d.inputs[0].columns}
         starts |= {x for x in ext if x not in {b for _, b in sel} and x.lower() != end_col.lower()}
-    if len(starts) != 1:
-        return None, ("the dimension has no start-date column the inserts write (scd_type_2 sets effective_from on every new version)" if not starts
-                      else f"more than one extra column is inserted ({sorted(starts)})")
+    if len(starts) > 1:
+        return None, f"more than one extra column is inserted ({sorted(starts)})"
     sc = proj.conn(next(iter(src.connections.values()), ""), pkg)
     ssql = _source_sql(src)
     if ssql is None or src.props.get("ParameterMapping"):
@@ -412,9 +406,9 @@ def scd_flow(proj, pkg, e):
     cols = ", ".join(f"[{a}] AS [{b}]" if a != b else f"[{a}]" for a, b in sel)
     sql = f"SELECT {cols} FROM ({body}) AS q" if body else f"SELECT {cols} FROM {ssql[len('SELECT * FROM '):]}"
     attrs = {"mode": "warehouse_merge", "merge_syntax": "update",
-             "source": {"kind": "warehouse_query", "database_url_env_var": guard(env_conn(sc.name)), "sql": sql},
+             "source": {"kind": "warehouse_query", "database_url_env_var": env_conn(sc.name), "sql": sql},
              "target_table": f"{schema}.{dim}" if schema else dim, "business_key_columns": groups[1],
-             "effective_from_column": next(iter(starts)), "effective_to_column": end_col, "is_current_column": None,
+             "effective_from_column": next(iter(starts)) if starts else None, "effective_to_column": end_col, "is_current_column": None,
              "current_row_where": "{t}." + end_col + " IS NULL"}
     if groups[2]:
         attrs["type1_columns"] = groups[2]
@@ -428,10 +422,12 @@ def scd_flow(proj, pkg, e):
     if sc.name != proj.conn(next(iter(scd.connections.values()), ""), pkg).name:
         return None, "the source and the dimension are on different connections (the merge runs in one database)"
     notes = [f"runs on scd_type_2 (warehouse_merge into {attrs['target_table']}): keys {groups[1]}, changing {groups[2]}, historical {groups[3]}, fixed {groups[4]}; "
-             f"current row: {end_col} IS NULL; new versions get {attrs['effective_from_column']} = CURRENT_TIMESTAMP (the wizard's derived column used "
-             "System::StartTime) and expired rows " + end_col + " = CURRENT_TIMESTAMP",
+             f"current row: {end_col} IS NULL; "
+             + (f"new versions get {attrs['effective_from_column']} = CURRENT_TIMESTAMP (the wizard's derived column used System::StartTime) and "
+                if starts else "end-date-only dimension (effective_from_column null, registry 0.10.235): ")
+             + "expired rows get " + end_col + " = CURRENT_TIMESTAMP",
              "the wizard's downstream components (OLE DB commands, derived columns, destinations) are replaced by the component's UPDATE / INSERT statements; "
-             "a row with both changing and historical changes also updates the changing columns of the row it expires; no SSIS_DRY_RUN switch"]
+             "a row with both changing and historical changes also updates the changing columns of the row it expires"]
     return [Part("", "ScdType2Component", attrs, terminal=True)], notes
 
 
@@ -531,7 +527,8 @@ def chain_flow(proj, pkg, e):
             elif k == "lookup":
                 alias = c["name"]
                 refs[alias] = f"__{slug(c['name'])}_ref"
-                parts.append(Part(refs[alias], "DataframeFromSqlComponent", {"query": c["sql"], "database_url_env_var": guard(env_conn(c["conn"]))}))
+                parts.append(Part(refs[alias], "DataframeFromSqlComponent", {"query": c["sql"], "database_url_env_var": env_conn(c["conn"]),
+                                                                           "column_lineage": _cols([b for _, b in c["joins"]] + [r for r, _ in c["copies"]])}))
                 st = {"type": "lookup", "name": c["name"], "reference": alias, "left_on": [a for a, _ in c["joins"]], "right_on": [b for _, b in c["joins"]],
                       "columns": [r for r, _ in c["copies"]], "multiple_match": "first"}
                 ren = {r: o for r, o in c["copies"] if r != o}
@@ -576,7 +573,8 @@ def chain_flow(proj, pkg, e):
         if steps:
             branches[name] = steps
     query = f"SELECT * FROM {src['table']}" if src["mode"] == "table" else src["sql"]
-    parts.insert(0, Part(srcx, "DataframeFromSqlComponent", {"query": query, "database_url_env_var": guard(env_conn(src["conn"]))}))
+    parts.insert(0, Part(srcx, "DataframeFromSqlComponent", {"query": query, "database_url_env_var": env_conn(src["conn"]),
+                                                          "column_lineage": _cols([a for a, _, *_ in src["columns"]])}))
     direct = (len(specs) == 2 and specs[1]["kind"] == "excel_dest" and not ren and all(a == b for a, b in specs[1]["map"]) and src["mode"] == "sql")
     if direct:
         d = specs[1]
@@ -598,7 +596,7 @@ def chain_flow(proj, pkg, e):
         else:
             from .convert import _table
             schema, table = _table(d["table"])
-            a = {"upstream_asset_key": "@K@" + outputs[oname], "table": table, "database_url_env_var": guard(env_conn(d["conn"])), "if_exists": "append"}
+            a = {"upstream_asset_key": "@K@" + outputs[oname], "table": table, "database_url_env_var": env_conn(d["conn"]), "if_exists": "append"}
             if schema:
                 a["schema"] = schema
             parts.append(Part(f"__{slug(d['name'])}", "DataframeToTableComponent", a, reads=[outputs[oname]], terminal=True))
@@ -614,10 +612,14 @@ def chain_flow(proj, pkg, e):
         notes.append("Row Count: the count is the chain's metadata row_count/<variable>, not an SSIS variable")
     if any(s["kind"] == "split" for s in specs):
         notes.append("split conditions are evaluated on every row (a NULL result fails even for a row an earlier condition took)")
-    notes.append("each destination is its own asset written after the chain; rows are appended with pandas to_sql (no fast load); no SSIS_DRY_RUN switch on "
-                 "the SQL source, chain and table sinks")
+    notes.append("each destination is its own asset written after the chain; rows are appended with pandas to_sql (no fast load)")
     parts[1].code = "\n".join(code)
     return parts, notes
+
+
+def _cols(names) -> dict:
+    """dataframe_from_sql column_lineage {column: [column]}: also the columns of the empty frame its dry run returns, so the chain's steps find them."""
+    return {n: [n] for n in dict.fromkeys(names)}
 
 
 def _split_err(e) -> str:
@@ -667,8 +669,8 @@ def lookup_flow(proj, pkg, e):
         if d is not None and (any(a != b for a, b in d["map"]) or sorted(a for a, _ in d["map"]) != sorted(want[k]) or not d.get("table")):
             return None, f"destination {d['name']} renames or drops columns (the lookup component's frame is written as it is)"
     mode = {"nomatch": "output", "ignore": "ignore", "fail": "fail"}[lk["no_match"]]
-    attrs = {"source": {"kind": "warehouse_query", "database_url_env_var": guard(env_conn(src["conn"])), "sql": src["sql"]},
-             "reference_query": lk["sql"], "database_url_env_var": guard(env_conn(lk["conn"])),
+    attrs = {"source": {"kind": "warehouse_query", "database_url_env_var": env_conn(src["conn"]), "sql": src["sql"]},
+             "reference_query": lk["sql"], "database_url_env_var": env_conn(lk["conn"]),
              "left_on": [a for a, _ in lk["joins"]], "right_on": [b for _, b in lk["joins"]], "columns_to_add": [r for r, _ in lk["copies"]],
              "multiple_match": "first", "no_match": mode}
     ren = {r: o for r, o in lk["copies"] if r != o}
@@ -684,7 +686,7 @@ def lookup_flow(proj, pkg, e):
         if d is None:
             continue
         schema, table = _table(d["table"])
-        a = {"upstream_asset_key": "@K@" + up, "table": table, "database_url_env_var": guard(env_conn(d["conn"])), "if_exists": "append",
+        a = {"upstream_asset_key": "@K@" + up, "table": table, "database_url_env_var": env_conn(d["conn"]), "if_exists": "append",
              "match_table_columns": True}
         if schema:
             a["schema"] = schema
@@ -692,5 +694,5 @@ def lookup_flow(proj, pkg, e):
     notes = [f"runs on lookup (source query and reference query read once per run; no_match {mode}"
              + (f", unmatched rows are the asset `<task>__no_match`" if mode == "output" else "") + ") and dataframe_to_table for "
              + ", ".join(d["name"] for d in (match_dest, nm_dest) if d),
-             "first reference row per key; no SSIS_DRY_RUN switch on the lookup and table sinks"]
+             "first reference row per key"]
     return parts, notes

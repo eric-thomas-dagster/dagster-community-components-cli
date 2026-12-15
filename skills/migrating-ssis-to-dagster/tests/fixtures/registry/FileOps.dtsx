@@ -100,7 +100,7 @@
           TaskOperationType="CopyFile"
           TaskSourcePath="{E4B59443-02E8-5DFF-A2A3-C1743E14A734}"
           TaskDestinationPath="{850B41E7-14B4-500A-BC58-98F7F7C94A24}"
-          TaskOverwriteDestFile="True" />
+          TaskOverwriteDestFile="False" />
       </DTS:ObjectData>
     </DTS:Executable>
     <DTS:Executable
