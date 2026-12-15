@@ -114,8 +114,8 @@ def account_for(label: str | None, ref_class: str | None) -> Account:
         key, pre = f"sl_snowflake_{base}", f"SL_SNOWFLAKE_{base.upper()}"
         attrs = {"resource_key": key, "account_env_var": pre + "_ACCOUNT", "user_env_var": pre + "_USER", "password_env_var": pre + "_PASSWORD"}
         return Account(key, label or tail, cls, "SnowflakeResourceComponent", [pre + "_ACCOUNT", pre + "_USER", pre + "_PASSWORD"],
-                       _doc("SnowflakeResourceComponent", attrs), "needs the dagster-snowflake package (listed in the project's pyproject.toml): the registry component imports it when the project loads, so "
-                       "the project does not load without it even if no Snowflake snap runs; key-pair auth is also available on the component")
+                       _doc("SnowflakeResourceComponent", attrs), "a real call needs the dagster-snowflake package (listed in the project's pyproject.toml); the project loads without it (the registry component "
+                       "imports it on first use since 0.10.232), so install it before a Snowflake snap runs; key-pair auth is also available on the component")
     if "salesforce" in cls:
         key, pre = f"sl_salesforce_{base}", f"SL_SALESFORCE_{base.upper()}"
         # consumer_secret_env_var is required by the registry component for auth_mode password (its build_defs raises without it)
@@ -1396,7 +1396,8 @@ def _rest_post(c: Ctx):
 # ---- Salesforce (SalesforceResourceComponent) --------------------------------------------------------------------------------------------
 # Setting keys confirmed from a public export (cward-snaplogic/git-workflow-demo First_Pipeline.slp) and SnapLogic's Salesforce Read/SOQL/Create docs.
 _SF_KNOWN = {"objectType", "salesforceApi", "batchSize", "passThrough", "ignoreEmptyResult", "processDateTime", "serviceVersion", "contentType", "numberOfRetries",
-             "pollingInterval", "pollingTimeout", "bulkAPISerialMode", "standardizeErrorOutput"}
+             "pollingInterval", "pollingTimeout", "bulkAPISerialMode", "standardizeErrorOutput", "includeDeleted"}
+# includeDeleted (boolean, "Include deleted records"): key read from the corpus exports (3 Salesforce Read / SOQL snaps, all false); true -> /queryAll
 
 
 def _sf_resource(c: Ctx) -> str | None:
@@ -1437,15 +1438,22 @@ def _sf_common(c: Ctx, what: str, default_api: str = "REST API") -> tuple[bool, 
 
 def _sf_query_loop(c: Ctx, res: str, query_py: str, pass_through: bool, ignore_empty: bool) -> None:
     bulk = _bulk(c.val("salesforceApi", "REST API"))
+    deleted = ", include_deleted=True" if c.val("includeDeleted", False) is True else ""
+    if deleted:
+        c.notes.append("Include deleted records: the query runs as queryAll (deleted and archived records too) through the registry resource's include_deleted")
+    elif c.s("includeDeleted") is not None and c.s("includeDeleted").expression:
+        c.stub = True
+        c.todo("Include deleted records is an expression; only a literal true / false is converted")
+        c.w("sl.caveat('Salesforce: Include deleted records as an expression is not converted')")
     c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
     c.w("OUT = []")
     c.w("for doc in X:")
     if bulk:
-        c.w(f"    recs = {res}.bulk_query({query_py})")
+        c.w(f"    recs = {res}.bulk_query({query_py}{deleted})")
         c.todo("Salesforce query with the Bulk API runs as a Bulk API 2.0 query job through the registry resource's bulk_query() (every CSV results page): every "
                "value is a string ('' for an empty field) and records have no `attributes` key; SnapLogic's output document shape was not compared")
     else:
-        c.w(f"    recs = list({res}.soql({query_py}))")
+        c.w(f"    recs = list({res}.soql({query_py}{deleted}))")
         c.todo("Salesforce records keep the REST API's `attributes` key and Salesforce's field names; SnapLogic's output document shape was not compared")
     c.w(f"    OUT.extend(sl.with_original(recs, doc, pass_through={pass_through and c.need_input()}, ignore_empty={ignore_empty}))")
     _all_views(c, "OUT")
@@ -1729,17 +1737,28 @@ def _family_insert(c: Ctx):
         c.w(f"schema, table = {c.py(c.s('schemaName'))}, {c.req('tableName')}")
         c.w("table = table.split('.')[-1].strip('\"`')")
         c.w("schema = schema.strip('\"`') if schema else None")
+    create = bool(c.val("createTable", False))
     if how in ("engine", "sqlurl"):
         c.w(f"sl.insert_rows({res}.get_engine(), schema, table, rows)")
+    elif fam in ("snowflake", "databricks"):
+        # registry insert_rows (0.10.232, templates #201): driver binding; plain names bare (Snowflake folds them to upper case, as the literal path
+        # did; Databricks names are case-insensitive), others quoted; createTable -> CREATE TABLE IF NOT EXISTS with types from the first row's values
+        c.w(f"sl.bound_insert({res}, {how!r}, schema, table, rows, {({'databricks': '`'}.get(fam))!r}, create_table={create!r})")
+        c.todo("Insert: the registry resource's insert_rows() with driver binding (objects and arrays as JSON text; a catalog-qualified schema such as "
+               "catalog.schema goes through one literal multi-row INSERT, where createTable is not applied)"
+               + ("; bare names fold to upper case (preserveCaseSensistiveness not applied)" if fam == "snowflake" else "")
+               + ("; createTable: CREATE TABLE IF NOT EXISTS first, column types inferred from the first non-null value of each column (SnapLogic reads them "
+                  "from the input view's schema)" if create else ""))
     else:
         quote = {"databricks": "`", "snowflake": None}.get(fam, '"')
         c.w(f"q = sl.insert_sql(schema, table, rows, {quote!r})")
         c.w(f"if q: sl.sql_run({res}, {how!r}, q)")
         c.todo("Insert: one literal multi-row INSERT (values inlined as SQL literals, objects as JSON text)" +
-               ("; bare names fold to upper case (preserveCaseSensistiveness not applied)" if fam == "snowflake" else ""))
-    if c.val("createTable", False):
+               "; PostgreSQL keeps it: the registry insert_rows leaves plain names unquoted, so a mixed-case column would fold to lower case")
+    if create and fam not in ("snowflake", "databricks"):
         c.todo("createTable is set in SnapLogic; here the table must already exist (creating it would guess column types)")
-    c.todo("Insert: the rows go into an existing table through SQLAlchemy (columns matched by name)")
+    if how in ("engine", "sqlurl"):
+        c.todo("Insert: the rows go into an existing table through SQLAlchemy (columns matched by name)")
     if c.linked:
         c.todo("insert snap output view (its result documents) is not converted")
         c.w("sl.caveat('insert snap output view is not converted')")
@@ -2731,15 +2750,15 @@ COMPONENT_DEPS = {"HTTPResourceComponent": ["requests"], "MssqlResourceComponent
                   "SnowflakeResourceComponent": ["dagster-snowflake"], "SalesforceResourceComponent": ["requests"], "S3ResourceComponent": ["dagster-aws", "boto3"],
                   "SFTPResourceComponent": ["paramiko"]}
 # the subset a registry component imports while the project LOADS (the others import theirs at the first real call): without it, no pipeline loads.
-# Registry ask (reference/component-wishlist-open.md, 2026-12-14): defer the dagster_snowflake import as S3 and Redshift do.
-LOAD_TIME_DEPS = {"SnowflakeResourceComponent": {"dagster-snowflake": "dagster_snowflake"}}
+# Empty since 0.10.232: SnowflakeResourceComponent defers its dagster_snowflake import too (templates #201).
+LOAD_TIME_DEPS: dict[str, dict[str, str]] = {}
 
 
 def project_deps(results: list[PipelineResult], emitted: dict[str, Account], has_tasks: bool = False) -> list[str]:
     """The generated project's dependencies: exactly what its code imports. dagster and the registry always; each emitted resource's packages; and the
     packages the generated ops reach through snaplogic_rt.py (boto3 for s3:// without an S3 account, sqlalchemy for SQL Server, ...). snaplogic_rt.py
     itself imports only the standard library at module level (tested)."""
-    out = ["dagster>=1.11", "dagster-community-components>=0.10.230"]
+    out = ["dagster>=1.11", "dagster-community-components>=0.10.232"]          # 0.10.232: Snowflake deferred import, insert_rows (templates #201)
     extra = {d for r in results for d in r.pip}
     for a in emitted.values():
         extra.update(COMPONENT_DEPS.get(a.component or "", []))

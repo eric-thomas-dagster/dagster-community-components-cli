@@ -1,6 +1,6 @@
 """Converter tests. Everything asserted is "converted and tested against documented behavior only": no SnapLogic engine exists locally.
 
-The load and run tests need a Python with dagster and dagster-community-components (plus dagster-snowflake for the corpus load test, and dagster-dg-cli for the rewrite gate `dg check defs`) (SNAPLOGIC_TEST_PY; default: ~/airflow-eval-scratch/venvs/reg206, Scripts/python.exe on Windows, bin/python elsewhere) and are skipped without one.
+The load and run tests need a Python with dagster and dagster-community-components (plus dagster-dg-cli for the rewrite gate `dg check defs`) (SNAPLOGIC_TEST_PY; default: ~/airflow-eval-scratch/venvs/reg206, Scripts/python.exe on Windows, bin/python elsewhere) and are skipped without one.
 The corpus test needs ~/snaplogic-corpus (local only, not redistributable) and is skipped without it.
 """
 import json
@@ -28,7 +28,7 @@ needs_dagster = pytest.mark.skipif(not _has("dagster_community_components"), rea
 
 
 # generated-project dependencies a registry component imports when its definitions are built (not at the first call), by import name
-BUILD_TIME_IMPORTS = {"dagster-snowflake": "dagster_snowflake"}
+BUILD_TIME_IMPORTS: dict[str, str] = {}          # empty since 0.10.232: SnowflakeResourceComponent imports dagster_snowflake on first use
 
 
 def _missing_build_deps(pyproject: Path) -> list[str]:

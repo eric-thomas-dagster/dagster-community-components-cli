@@ -147,7 +147,7 @@ def test_snowflake_elt_and_quoted_inserts(tmp_path):
     st = {o.label: o.status for o in proj.pipelines[0].outcomes}
     assert all(st[k] == "native-with-todo" for k in ("SfExec", "SfSel", "SfIns", "DbxIns", "EltSel", "EltT")), st
     src = (out / "src/snaplogic_project/defs/p/p.py").read_text(encoding="utf-8")
-    assert "sl.sql_run(context.resources.sl_snowflake_sf, 'ctx'," in src and "sl.insert_sql(schema, table, rows, '`')" in src
+    assert "sl.sql_run(context.resources.sl_snowflake_sf, 'ctx'," in src and "rows, '`', create_table=False)" in src and "create_table=True)" in src
     assert "'*, LOWER(\"city\") AS lcity'" in src
 
 
@@ -173,7 +173,7 @@ def test_elt_select_and_transform_compose_sql_on_dagster(tmp_path):
 
 
 def test_snowflake_project_declares_its_load_time_package(tmp_path):
-    """SnowflakeResourceComponent imports dagster_snowflake while the project loads: the project must list it, and CONNECTIONS.md must say so."""
+    """A real Snowflake call needs dagster_snowflake (the component imports it on first use since 0.10.232): the project lists it, and CONNECTIONS.md says so."""
     snaps = {"e": _with_account(_snap("e", "snowflake-execute", "SfExec", {"sqlStatement": _lit("select 1"), "passThrough": _lit(False)}, outs=()),
                                 "SF", "com-snaplogic-snap-api-sql-accounts-snowflakeazuredatabaseaccount")}
     (tmp_path / "p.slp").write_text(json.dumps(_slp(snaps, [])), encoding="utf-8")
@@ -181,4 +181,4 @@ def test_snowflake_project_declares_its_load_time_package(tmp_path):
     convert_files([tmp_path / "p.slp"], out)
     assert '"dagster-snowflake"' in (out / "pyproject.toml").read_text(encoding="utf-8")
     conn = (out / "CONNECTIONS.md").read_text(encoding="utf-8")
-    assert "needs the dagster-snowflake package" in conn and "pip install -e ." in conn and "no converted snap uses it yet" not in conn
+    assert "needs the dagster-snowflake package" in conn and "the project loads without it" in conn and "pip install -e ." in conn and "no converted snap uses it yet" not in conn

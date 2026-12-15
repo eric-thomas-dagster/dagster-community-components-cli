@@ -587,6 +587,20 @@ def insert_params(schema: str | None, table: str, rows: list[dict]):
     return f"INSERT INTO {target} ({', '.join(_ident(c) for c in cols)}) VALUES\n" + ",\n".join([row_sql] * len(rows)), params
 
 
+def bound_insert(res, how: str, schema: str | None, table: str, rows: list[dict], quote: str | None, create_table: bool = False) -> int:
+    """Insert through the registry resource's insert_rows() (Snowflake, Databricks SQL; 0.10.232): driver binding, plain names bare, others quoted, and
+    `create_table` runs CREATE TABLE IF NOT EXISTS with types from the rows. insert_rows quotes the schema as ONE identifier, so a dotted schema
+    (catalog.schema) goes through one literal multi-row INSERT instead (`insert_sql` with `quote`), where create_table is not applied."""
+    if not rows:
+        return 0
+    if schema and "." in schema:                     # createTable not applied here: the table must already exist (the snap's TODO says so)
+        q = insert_sql(schema, table, rows, quote)
+        if q:
+            sql_run(res, how, q)
+        return len(rows)
+    return res.insert_rows(schema, table, rows, create_table=create_table)
+
+
 def insert_rows(engine, schema: str | None, table: str, rows: list[dict]) -> int:
     """Insert into an EXISTING table through SQLAlchemy (columns are matched by name)."""
     if not rows:
