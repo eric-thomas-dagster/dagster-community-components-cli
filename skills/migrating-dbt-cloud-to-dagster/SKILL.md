@@ -10,7 +10,7 @@ description: Guide for moving a dbt Cloud account to dbt Core orchestrated by Da
 ## Install first
 
 ```
-uv sync --extra dev        # in this skill's directory: click, PyYAML, dagster, dagster-dbt, dbt-core, plus dg, the registry (0.10.231+), dbt-duckdb for tests
+uv sync --extra dev        # in this skill's directory: click, PyYAML, dagster, dagster-dbt, dbt-core, plus dg, the registry (0.10.233+), dbt-duckdb for tests
 ```
 
 | Feature | Needs |

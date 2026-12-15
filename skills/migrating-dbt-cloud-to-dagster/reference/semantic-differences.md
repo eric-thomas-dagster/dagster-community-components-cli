@@ -30,7 +30,7 @@ dbt Core runs the same project in every case. These differences are about what d
 | `RUN_AS_BUILD` | changed | dagster-dbt runs `dbt build` on the selected nodes. A `dbt run` job therefore also runs the selected models' tests (as asset checks), and a failing test skips that model's children in the same run. |
 | `STEPS_MERGED` | changed | Several node steps run as one `dbt build` over the union of their selections, in dependency order. In dbt Cloud they ran step by step: all seeds, then all models, then all tests. |
 | `TEST_ONLY` | same | A test-only job runs the selected asset checks without materializing their models. |
-| `CHECKS_ADDED` | changed | A Dagster job that selects an asset runs **all** of that asset's checks (`asset_job` uses `AssetSelection.assets`). A test dbt Cloud left out, typically because another parent was excluded, runs anyway. It tests against the excluded model's current relation, and fails if that model was never built. Registry ask: wishlist row 9. |
+| `CHECKS_ADDED` | same | A test dbt Cloud left out of a job (typically because another parent was excluded) would run in Dagster, since a job that selects an asset runs all of its checks. The converter writes such a job with `asset_job` `asset_checks: listed` (registry 0.10.233): the assets run without their own checks, plus exactly the tests dbt selected. The report names the tests left out. |
 | `TESTS_NOT_CHECKS` | changed | Source tests, and singular tests on several models, have no single asset. dbt runs them inside the build, and Dagster records them as observations, not checks. |
 | `EMPTY_SELECTION` | changed | A step selects nothing in the project as it is now. |
 | `SELECTION_ERROR` | lost | dbt could not evaluate a step's selection. That step is not converted. |
@@ -54,7 +54,7 @@ dbt Core runs the same project in every case. These differences are about what d
 | `TARGET_NAME` | same / changed | dbt Cloud let a job set its own `target.name`. In dbt Core `target.name` is the profiles.yml output name. This is "same" when the project never reads `target.name`, "changed" when it does (the places are listed). |
 | `TARGET_FLAG_DROPPED` | changed | `--target` in a step is not carried. Each Dagster deployment picks the output with `DBT_TARGET`. |
 | `TIMEOUT` | same | `dagster/max_runtime` run tag. It needs run monitoring on the Dagster instance. |
-| `NO_OVERLAP` | changed | dbt Cloud never ran two runs of one job at once. To get the same in Dagster, add a run-queue tag concurrency limit on `dbt_cloud/job_id`. |
+| `NO_OVERLAP` | changed | dbt Cloud never ran two runs of one job at once. The schedule and the completion trigger launch with `if_running: queue` (run tag `if_running/job: <job>`); add the instance run-queue limit `run_queue.tag_concurrency_limits: [{key: if_running/job, value: {applyLimitPerUniqueValue: true}, limit: 1}]` once and a new run waits, as in dbt Cloud. |
 | `RERUN` | same | "Rerun from failure" becomes Dagster's "Re-execute from failure". |
 | `JOB_DBT_VERSION` | changed | A job-level dbt version override. The project runs one dbt Core version. |
 | `SCHEDULE` / `SCHEDULE_INVALID` | same / lost | The cron runs in UTC (dbt Cloud schedules are UTC) and is created STOPPED. |
