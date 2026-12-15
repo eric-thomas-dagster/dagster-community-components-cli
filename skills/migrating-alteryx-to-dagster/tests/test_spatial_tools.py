@@ -303,3 +303,19 @@ def test_convert_spatial_input_helper(tmp_path):
     src = p.python[0].source
     assert "rt.read_spatial_file('${ALTERYX_DATA_DIR}/zones.shp', record_limit=5)" in src
     assert {"shapely", "pyproj", "pyshp"} <= r.ctx.deps and "ALTERYX_DATA_DIR" in p.env
+
+
+def test_st_constructors_from_the_weekly_challenge_corpus(rt):
+    """ST_CreatePoint (15 expressions in the Weekly Challenge corpus), ST_CreateLine (5), ST_ConvexHull, ST_Cut."""
+    p = rt.st_createpoint(pd.Series(["0", "1", None]), pd.Series(["0", "0", "1"]))
+    assert json.loads(p.iloc[0])["coordinates"] == [0.0, 0.0] and pd.isna(p.iloc[2])
+    line = rt.st_createline(p.iloc[0], p.iloc[1], pt(1, 1))
+    assert json.loads(line)["type"] == "LineString" and json.loads(line)["coordinates"] == [[0, 0], [1, 0], [1, 1]]
+    assert rt.st_createline(p.iloc[0]) is None
+    hull = json.loads(rt.st_convexhull(pt(0, 0), pt(1, 0), pt(0, 1)))
+    assert hull["type"] == "Polygon"
+    cut = rt.sp_geom(rt.st_cut(json.dumps({"type": "Polygon", "coordinates": [[[0, 0], [0.5, 0], [0.5, 1], [0, 1], [0, 0]]]}), SQUARE))
+    assert abs(cut.area - 0.5) < 1e-9  # object2 minus object1 (direction UNCONFIRMED)
+    assert rt.st_contains(SQUARE, pt(0.5, 0.5)) is True
+    from alteryx_to_dagster import formula as F
+    assert "st_createpoint" in F.translate("ST_CreatePoint([Longitude],[Latitude])").code

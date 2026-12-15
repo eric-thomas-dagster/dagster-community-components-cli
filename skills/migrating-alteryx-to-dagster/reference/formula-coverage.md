@@ -1,6 +1,6 @@
 # Formula language coverage
 
-Generated from `formula.py`'s `FUNCTIONS` table (77 functions). Functions are matched case-insensitively, as Designer does. Every translated expression is evaluated by `alteryx_rt`, never by pandas.
+Generated from `formula.py`'s `FUNCTIONS` table (104 functions). Functions are matched case-insensitively, as Designer does. Every translated expression is evaluated by `alteryx_rt`, never by pandas.
 
 ## Language
 
@@ -91,8 +91,25 @@ Generated from `formula.py`'s `FUNCTIONS` table (77 functions). Functions are ma
 | sqrt | 1 | `rt.sqrt` |  |
 | st_area | 1-2 | `rt.st_area` | geodesic area on WGS84 (pyproj), square miles unless a unit is given; spatial objects are GeoJSON text |
 | st_centroid | 1 | `rt.st_centroid` | planar centroid in longitude/latitude, as a GeoJSON point |
+| st_centroidx | 1 | `rt.st_centroidx` | longitude of the planar centroid |
+| st_centroidy | 1 | `rt.st_centroidy` | latitude of the planar centroid |
+| st_contains | 2 | `rt.st_contains` | planar test in longitude/latitude |
+| st_convexhull | 1-n | `rt.st_convexhull` | planar convex hull in longitude/latitude |
+| st_createline | 2-n | `rt.st_createline` | line through the points and lines in order; a polygon adds its outer ring (UNCONFIRMED) |
+| st_createpoint | 2 | `rt.st_createpoint` | point at (longitude, latitude), GeoJSON text |
+| st_cut | 2 | `rt.st_cut` | read as object2 minus object1 (UNCONFIRMED: the help's wording leaves the direction open) |
 | st_distance | 2-3 | `rt.st_distance` | shortest geodesic distance (pyproj), miles unless a unit is given; 0 when the objects touch |
+| st_intersection | 2 | `rt.st_intersection` | planar, in longitude/latitude |
+| st_intersects | 2 | `rt.st_intersects` | planar test in longitude/latitude |
 | st_length | 1-2 | `rt.st_length` | geodesic length (pyproj), miles unless a unit is given; a polygon gives its perimeter |
+| st_maxx | 1 | `rt.st_maxx` |  |
+| st_maxy | 1 | `rt.st_maxy` |  |
+| st_minx | 1 | `rt.st_minx` |  |
+| st_miny | 1 | `rt.st_miny` |  |
+| st_numparts | 1 | `rt.st_numparts` |  |
+| st_numpoints | 1 | `rt.st_numpoints` | a polygon ring's closing vertex is counted |
+| st_touches | 2 | `rt.st_touches` | planar test in longitude/latitude |
+| st_within | 2 | `rt.st_within` | planar test in longitude/latitude |
 | startswith | 2-3 | `rt.startswith` |  |
 | substring | 2-3 | `rt.substring` |  |
 | switch | 2-n | `rt.switch` |  |
@@ -108,7 +125,7 @@ Generated from `formula.py`'s `FUNCTIONS` table (77 functions). Functions are ma
 
 ## Not translated (the tool becomes a stub naming the function)
 
-- Spatial functions other than `ST_Area`, `ST_Length`, `ST_Distance` and `ST_Centroid` (the runtime has more, but their Alteryx names could not be confirmed).
+- Spatial functions not in the table above (ST_Buffer, ST_Union and others), and `SmartRound` (its rounding rule is not documented; community posts only guess at it). The Weekly Challenge corpus has 3 SmartRound expressions.
 - `GetVal`, `GetEnvironmentVariable`, `Message`.
 - `ConvertFromCodePage`.
 - `DateTimeFormat` / `DateTimeParse` with a language other than English.

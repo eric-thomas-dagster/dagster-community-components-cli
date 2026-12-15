@@ -1,4 +1,4 @@
-# dagster-community-components 0.10.231: can each component reproduce an Alteryx tool?
+# dagster-community-components 0.10.231 (0.10.232 changes noted per component): can each component reproduce an Alteryx tool?
 
 Read-only audit of the installed package. Paths are relative to
 `venv-reg/Lib/site-packages/dagster_community_components/`.
@@ -99,6 +99,8 @@ Anything else, such as `sum`, `mean`, `min`, `max`, `count`, `median`, `std`, `v
 ---
 
 ## SortComponent (assets/transforms/sort/component.py)
+
+> **0.10.232:** a `stable` field (default `true`, line 385) makes the default path `sort_values(..., kind="stable")` (line 623, :787). The instability described below applies to 0.10.231 and earlier; the converter now sets `stable: true` and `na_position: first` instead of the `na_position_per_column` workaround.
 
 **Fields:** `by` (line 344), `ascending`, `ascending_per_column` (a list of bools), `na_position` (default `last`), `na_position_per_column`, `reset_index` (default True), `limit`.
 
@@ -305,6 +307,8 @@ Non-overlapping right columns keep their bare names, which also matches Alteryx.
 ---
 
 ## CrossTabComponent (assets/transforms/cross_tab/component.py)
+
+> **0.10.232:** `concat` now joins the cell's non-Null values with `concat_separator` (default `,`, lines 361, 735-741); `merge_case_insensitive_headers` and `sanitize_headers` exist (365, 373); `fill_value` accepts null. Still as below: Null group keys are dropped and headers sort by code point.
 
 **Fields:**
 - `index_column` (str or list; multiple group fields are fine), `pivot_column`, `value_column` (str or list).

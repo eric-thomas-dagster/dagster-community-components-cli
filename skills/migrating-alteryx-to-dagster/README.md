@@ -15,7 +15,7 @@ uv run pytest            # unit, conversion and end-to-end tests; set ALTERYX_CO
 ## What it covers
 
 - **Workflow graph.** Tools, connections, wireless connections, multi-anchor tools (Filter T/F, Join J/L/R, Unique U/D, Find Replace and Dynamic Rename Targets/Source), connection order on Union, disabled containers, and saved field metadata.
-- **Expressions.** 77 functions, the operators, IF/IIF/Switch, `[Row-1:]` references and Null logic. Untranslated pieces are reported by name and the tool becomes a stub.
+- **Expressions.** 104 functions, the operators, IF/IIF/Switch, `[Row-1:]` references and Null logic. Untranslated pieces are reported by name and the tool becomes a stub.
 - **Tools.** About 45 Designer tools, In-DB chains (compiled to SQL), the Python and R tools, Run Command, standard macros (spliced inline), and the stock Cleanse / Select Records / Count Records macros.
 - **Rewrite route.** For workflows the converter stubs or leaves TODOs in: a facts-only spec and a prompt per workflow, acceptance gates for the hand- or Claude-written Dagster code, and an equivalence run against the converter (`SKILL.md`, "Two routes").
 - **Connections.** Files are resolved against `ALTERYX_DATA_DIR`. ODBC, OLE DB, native drivers and `aka:` aliases become environment variables. Secrets are never copied.
@@ -45,7 +45,7 @@ What changed, measured on the same public corpus (the prior parser reads it as 5
 | Expressions | regex rewrite to pandas syntax (AND binds tighter, case-sensitive `=`, NaN propagation), plus an optional LLM fallback | parser with Alteryx precedence, Null logic and case rules; no LLM |
 | Component expression errors | swallowed into NaN by the `formula`/`filter` components | raised (wrapped in `alteryx_rt`) |
 | In-DB | matched `AlteryxConnectorsGui.InDb*`, which the corpus does not use | `LockInGui.LockIn*`, compiled to SQL and run against SQLite in tests |
-| Tests | none | 147 (unit, conversion, end-to-end, reporting, spatial, rewrite route) |
+| Tests | none | 158 passed, 1 skipped (unit, conversion, end-to-end, reporting, spatial, rewrite route) |
 
 How to read the comparison:
 - The prior project's 845 is not a like-for-like count. Many of its mappings used a component whose behaviour differs from Alteryx (Join through `dataframe_join`, for example), so it scores higher on "component" and lower on fidelity.

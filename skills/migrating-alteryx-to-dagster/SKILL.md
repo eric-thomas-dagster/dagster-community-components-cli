@@ -17,10 +17,10 @@ Migrate honestly and incrementally. Three rules shape the work:
 
 ```
 uv sync --extra dev        # converter and tests (click, pyyaml, pandas, pytest)
-uv sync --extra registry   # dagster, dg, dagster-community-components>=0.10.231: needed to load and run generated projects
+uv sync --extra registry   # dagster, dg, dagster-community-components>=0.10.232: needed to load and run generated projects
 ```
 
-Check component names and fields against the installed package (`dagster-component schema <id>`, or the component source), never from memory. `reference/registry-audit.md` records what each component used here actually does, read from source at 0.10.231.
+Check component names and fields against the installed package (`dagster-component schema <id>`, or the component source), never from memory. `reference/registry-audit.md` records what each component used here actually does, read from source at 0.10.232.
 
 ## Hard rules
 
@@ -31,7 +31,7 @@ Check component names and fields against the installed package (`dagster-compone
 2. **Stubs are loud.** A tool that is not converted becomes an asset that raises `ALTERYX-CAVEAT: <reason>`, keeping its place in the graph. Never write a body that returns success.
 3. **Expressions are translated strictly or not at all.** `formula.py` translates the subset in `reference/formula-coverage.md`. Anything else makes the tool a stub that names the function. Never fall back to guessing or to pandas `eval`.
 4. **Do not invent Alteryx semantics.** `reference/semantics.md` tags every claim with its official help page and marks UNCONFIRMED items. To add behaviour, cite the documentation or a public workflow, add a test, and record it.
-5. **Never copy a secret.** Connection strings, ODBC passwords (including `__EncPwd`), Run Command arguments and credential headers are not copied. `CONNECTIONS.md` and `.env.example` give environment variable names only.
+5. **Never copy a secret.** Connection strings, ODBC passwords (including `__EncPwd`), Run Command arguments and credential headers are not copied. `CONNECTIONS.md` and `.env.example` give environment variable names only, and a name is built from the non-credential parts of the connection string (DSN, driver, server, database, alias), never from a user or password value.
 6. **Honest verdicts.** Tell apart:
    - "loads" (`dg check defs`);
    - "materializes on local data";
@@ -108,7 +108,7 @@ alteryx-to-dagster accept rewrite/<unit>.spec.json --project my_rewrite --pkg my
 alteryx-to-dagster equivalence rewrite/<unit>.spec.json --converter-project build/project --converter-pkg my_project --rewrite-project my_rewrite --rewrite-pkg my_rewrite --data-dir samples/
 ```
 
-The spec holds every computing tool with its configuration (redacted), expressions, inputs and saved output fields, the graph, the files and tables read and written, macros, app questions, and the converter's status, notes and TODOs per tool. The rewrite's header docstring accounts for every tool (`<id> (<type>): replaced by / folded into / merged into / dropped:`). Gates: `definitions_load`, `completeness`, `matches_spec` (assets exist, graph order kept, no output or result dropped), `no_stub_left`, `no_secret_values`, `materializes` (on a copy of the sample inputs), and `outputs_match_alteryx` when the files Alteryx wrote are given (otherwise it says `not run`, and the acceptance says behaviour was not compared with Alteryx). Results go to `<unit>.gates.json`. Detail, the measured trial and what was not run: `reference/rewrite-route.md`.
+The spec holds every computing tool with its configuration (redacted), expressions, inputs and saved output fields, the graph, the files and tables read and written, macros, app questions, and the converter's status, notes and TODOs per tool. The rewrite's header docstring accounts for every tool (`<id> (<type>): replaced by / folded into / merged into / dropped:`). Gates: `definitions_load`, `completeness`, `matches_spec` (assets exist, graph order kept, no output or result dropped), `no_stub_left`, `no_secret_values`, `materializes` (on a copy of the sample inputs), `matches_saved_answer` (when the workflow keeps its expected result as a Text Input that only a Browse reads), and `outputs_match_alteryx` when the files Alteryx wrote are given (otherwise it says `not run`, and the acceptance says behaviour was not compared with Alteryx). Results go to `<unit>.gates.json`. Detail, the measured trial and what was not run: `reference/rewrite-route.md`.
 
 ### Phase 4: Resolve and cut over
 For each workflow:

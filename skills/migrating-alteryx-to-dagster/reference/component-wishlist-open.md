@@ -1,6 +1,6 @@
 # Open registry gaps for Alteryx migration
 
-Only gaps that force a tool to Python or a stub. Every item was checked against **dagster-community-components 0.10.231**:
+Only gaps that force a tool to Python or a stub. Every item was checked against **dagster-community-components 0.10.232**:
 - by reading the component's source (`reference/registry-audit.md`, file and line);
 - and by running `dagster-component search "<query>" --json` (results in `reference/registry-search-evidence.tsv`, run 2026-12-14).
 
@@ -19,9 +19,9 @@ Each gap is listed in the order: what is missing, then what Alteryx does, then t
    - Today the component has no positional-concat fallback guard, coerces key dtypes, and collapses same-name keys (dataframe_join/component.py:812-912).
    - Search "join": `dataframe_join`, `warehouse_join`, `cross_join`, `lookup`; none has J/L/R anchors.
    - Corpus: Join is the most frequent python tool.
-3. **`sort`: stable sort and Alteryx dictionary order.**
-   - Today `sort_values` has no `kind=` (sort/component.py:752), so a single-column sort is unstable.
-   - Dictionary order (case-blind, digits as numbers) is not offered.
+3. **`sort`: Alteryx dictionary order.**
+   - Stability is fixed in 0.10.232: `stable: true` is the default (sort/component.py:385, :623), and the converter now relies on it.
+   - Dictionary order (case-blind, digits as numbers) is not offered, so a sort on a text field stays in `rt.sort`.
 4. **`summarize`: Null groups and Alteryx aggregations.**
    - Today: `dropna` drops Null group keys (line 987); whole-frame first/last raise (974); the concat separator is fixed (886); sum over numeric-looking `str` columns concatenates on pandas 3 (945-954). Sum over a group of only Nulls gives 0, where the converter's runtime gives Null (UNCONFIRMED in Alteryx's docs).
    - Because of the Null groups, every Summarize is now converted to `rt.summarize` (`SUMMARIZE_REGISTRY_NULL_SAFE = False` in tools_more.py); the switch flips back once the component keeps Null groups.
@@ -32,7 +32,7 @@ Each gap is listed in the order: what is missing, then what Alteryx does, then t
    - Today a multi-character delimiter is a regex (line 719), names are 0-based (751), and `strip_whitespace` is a no-op on pandas 3 (738).
    - Alteryx treats the delimiter as a set of characters and names columns `<field>1..n`.
 8. **`multi_row_formula`: expressions.** Today it has only fixed operations, and grouped rolling returns all NaN (multi_row_formula/component.py:696-705).
-9. **`cross_tab`.** Today `fill_value` defaults to 0, headers are not sanitized, and `concat` maps to `first` (cross_tab/component.py:707). Alteryx leaves missing cells Null (UNCONFIRMED) and merges headers that differ only by case.
+9. **`cross_tab`: Null groups and dictionary-ordered columns.** 0.10.232 added `concat` with `concat_separator` (cross_tab/component.py:361, :735-741), `merge_case_insensitive_headers` and `sanitize_headers`, and `fill_value: null` leaves missing cells empty. Still missing: `pd.pivot_table` drops rows whose group-by value is Null, and new columns come in code-point order (`a10` before `a9`, `B` before `a`), where Alteryx's saved outputs use dictionary order (checked on pandas 3 against 0.10.232). Ask: `dropna=False` on the group keys and a `column_order: dictionary` option. Until then Cross Tab stays `rt.crosstab`.
 10. **`find_replace`: find any part / beginning, case-insensitive, and an append mode.** Today it is exact-match only (find_replace/component.py:649-654).
 11. **`record_id`: position and padding.** Today the column always goes last (record_id/component.py:687-689), with no zero-padded string IDs.
 12. **`running_total`: Null as 0.** Today it outputs NaN on Null rows (running_total/component.py:706-710).
@@ -58,6 +58,10 @@ Each gap is listed in the order: what is missing, then what Alteryx does, then t
 32. **`loop_gate_asset`** repeats one callable without an upstream DataFrame fed back or outputs unioned. An iterative macro needs: run a sub-graph, feed its Iteration output back as input until it is empty, union the other outputs. The converter does that with `rt.run_iterative_macro` over a generated module.
 33. **`python_asset`.** A `print()` in the user code corrupts the pickled result (python_asset/component.py:112-118). That is why converted Python tools are emitted as plain `@asset` functions, not `python_asset` YAML.
 34. **`optimization`** (live) cannot hold an Alteryx Optimization problem in matrix mode. `method` is documented as `'linprog'` or `'milp'` (analytics/optimization/component.py:382) but the code always calls `linprog` (:724), so integer variables are solved as continuous; `b_ub` is read from a per-variable column (:722), the wrong shape whenever the number of constraints differs from the number of variables; only `<=` constraints exist. Evidence: the WeeklyChallenge213 rewrite (`reference/rewrite-route.md`) needs integer variables and one budget constraint over eight variables. Ask: call `milp` with `integrality` from a type column when `method: milp`; take constraints from a second upstream frame (constraint, dir, rhs) with `<=`, `>=`, `=`; return the objective value as well. With that, the converter could map the Optimization tool (matrix mode) to it instead of a stub.
+
+35. **`filter`, `formula`, `multi_row_formula`** collapse every whitespace run in the expression before `eval`, string literals included: `" ".join(condition.split())` (transforms/filter/component.py:702, transforms/formula/component.py:687, transforms/multi_row_formula/component.py:214). `StartsWith([Field_1], '  `')` became a test for one space, and a Packt workflow lost 24 rows (found by running the world-data chain against the file the book ships). The converter now writes whitespace runs inside literals as `\x20` / `\t` escapes. Ask: tokenize and collapse only outside string literals, or compile the expression as written (the YAML loader already joins folded lines).
+36. **`pearson_correlation`** (code) exists, but it uses pandas `.corr()`, which drops Nulls pair by pair. Alteryx's Pearson Correlation counts a Null as 0: Weekly Challenge 30's saved answer equals the Null-as-0 coefficient to every digit, and dropping Nulls gives -0.0337 instead of -0.0181. Its wide output also has no `FieldName` column. Ask: a `null_handling: zero | pairwise` field and an Alteryx wide shape (`FieldName` plus one column per field). With that, the converter could map the tool instead of a stub.
+37. **`dataframe_to_csv`** has no header-row option, no line-end option and no "no delimiter" mode. Alteryx writes header-less files, CRLF or LF, and `\0` (one field per line, written as is); a Packt chain's hand-off file needs all three. The converter writes these with `rt.write_delimited`, which reproduces that file byte for byte. Ask: `header: bool`, `line_terminator`, and an empty delimiter meaning "write the single column as is". `dataframe_from_csv` likewise has no header-row option, and nothing reads a file as one line per record.
 
 ## Missing components (search returned nothing that fits)
 

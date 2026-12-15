@@ -2,7 +2,7 @@
 
 Each converter either fills a registry component document (status component*), writes a Python asset that calls the
 generated `alteryx_rt` (status python*, with python_reason saying which registry gap forced it), or raises Stub. The
-component/Python choice for each tool rests on reference/registry-audit.md: what the 0.10.231 component actually does
+component/Python choice for each tool rests on reference/registry-audit.md: what the 0.10.231 component (0.10.232 changes noted there) actually does
 with order, nulls, case and errors, read from its source.
 """
 from __future__ import annotations
@@ -315,12 +315,12 @@ def h_sort(ctx, tool: Tool, p: ToolPlan) -> None:
         p.outputs["Output"] = name
         p.registry = ["sort"]
         p.docs.append(YamlDoc("SortComponent", {**_common(ctx, tool, name, p), "upstream_asset_key": up, "by": [k for k, _ in keys],
-                                                "ascending_per_column": [a for _, a in keys], "na_position_per_column": ["first"] * len(keys)}))
+                                                "ascending_per_column": [a for _, a in keys], "na_position": "first", "stable": True}))
         p.status = P.COMPONENT
-        p.notes.append("Sort on number/date fields -> sort. na_position_per_column is set so the component takes its stable (mergesort) path: Alteryx Sort is stable. Nulls first (Alteryx's docs do not say)")
+        p.notes.append("Sort on number/date fields -> sort, stable (the default since 0.10.232, set explicitly): Alteryx Sort is stable. Nulls first (Alteryx's docs do not say)")
         return
     _single(ctx, tool, p, f"return rt.sort(in0, {[k for k, _ in keys]!r}, {[a for _, a in keys]!r}, dictionary_order={dictionary!r})",
-            "sort compares text by code point (B before a) and a single-column sort is not stable; Alteryx uses dictionary order and a stable sort",
+            "sort compares text by code point (B before a); Alteryx's default dictionary order is case-blind with digit runs compared as numbers",
             notes=["Sort -> rt.sort: stable; " + ("dictionary order (case-blind with lower case first, digit runs as numbers)" if dictionary else "code-point order") + "; field types unknown or text"])
 
 
@@ -610,7 +610,8 @@ def _summ_actions(tool: Tool) -> list[tuple[str, str, str, dict]]:
         opts = {}
         if f.get("action", "").lower().startswith("concat"):
             opts = {"start": f.findtext("Concat_Start") or f.get("Concat_Start") or "",
-                    "sep": f.findtext("Separator") or f.get("separator") or ",",
+                    # an empty <Separator /> means no separator (WC313's base converter joins digits with it); "," only when absent
+                    "sep": (f.findtext("Separator") or "") if f.find("Separator") is not None else (f.get("separator") if f.get("separator") is not None else ","),
                     "end": f.findtext("Concat_End") or f.get("Concat_End") or ""}
         act = f.get("action", "")
         default = f.get("field", "") if act == "GroupBy" else f"{act}_{f.get('field')}"
@@ -664,9 +665,9 @@ def h_crosstab(ctx, tool: Tool, p: ToolPlan) -> None:
     methods = [m.get("method") for m in tool.config.findall("Methods/Method")]
     if len(methods) != 1:
         raise Stub(f"Cross Tab with {len(methods)} methods is not converted (method prefixes are not documented)")
-    sep = tool.text("Methods/Separator") or ","
+    sep = (tool.text("Methods/Separator") or "") if tool.config.find("Methods/Separator") is not None else ","
     _single(ctx, tool, p, f"return rt.crosstab(in0, {groups!r}, {header!r}, {data!r}, {methods[0]!r}, {sep!r})",
-            "cross_tab does not merge header values that differ by case, keeps special characters in column names, fills missing cells with 0 and maps concatenate to first",
+            "cross_tab (0.10.232: concatenate with a separator, case-merged and sanitized headers, fill_value null) still drops rows whose group-by value is Null and orders new columns by code point (a10 before a9), not Alteryx's dictionary order",
             notes=["new columns in dictionary order (the order in all 21 Cross Tab outputs saved by Alteryx in the public corpus) and Null for "
                    "missing cells (a public solution replaces the empty cells after Cross Tab); see reference/semantics.md"])
 
@@ -755,12 +756,18 @@ def h_text_to_columns(ctx, tool: Tool, p: ToolPlan) -> None:
     field = tool.text("Field")
     delims = tool.attr("Delimeters", "value")
     n = tool.attr("NumFields", "value") or "1"
-    to_rows = tool.flag("SplitToRows")
+    # Split to rows is not a separate element in the saved XML: in all 59 Text To Columns tools of the public corpus,
+    # split-to-columns saves ErrorHandling and RootName and split-to-rows saves neither (e.g. '\n' with one field, which
+    # splits a downloaded file into lines). A SplitToRows element, if a version writes one, still wins.
+    cfg = tool.config
+    shape_rows = cfg is not None and cfg.find("ErrorHandling") is None and cfg.find("RootName") is None
+    to_rows = tool.flag("SplitToRows") if (cfg is not None and cfg.find("SplitToRows") is not None) else shape_rows
     flags = int(tool.attr("Flags", "value") or "0")
     root = tool.text("RootName") or field
     extra = {"0": "leave"}.get(str(flags), "leave")
     if flags not in (0,):
-        p.todos.append(f"Flags={flags} (quote handling / skip empty / extra-column mode) is not decoded: extra text stays in the last column")
+        p.todos.append(f"Flags={flags}: the advanced options (ignore delimiters in quotes / single quotes / parentheses / "
+                       "brackets, skip empty columns) are saved as bits whose values are not documented, so none is applied")
     _single(ctx, tool, p, f"return rt.text_to_columns(in0, {field!r}, {delims!r}, {int(n)}, to_rows={to_rows!r}, extra={extra!r}, root={root!r})",
             "text_to_columns treats a multi-character delimiter as a regex and names columns <field>_0..; Alteryx splits on each character and names them <root>1..N",
             notes=[f"Text To Columns -> rt.text_to_columns ({'rows' if to_rows else n + ' columns'}, delimiters {delims!r})"])

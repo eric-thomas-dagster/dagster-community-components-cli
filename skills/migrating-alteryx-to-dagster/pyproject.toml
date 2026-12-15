@@ -14,7 +14,7 @@ dependencies = ["click>=8.0", "pyyaml", "pandas>=2", "numpy"]
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 # To load and run generated projects in tests (dg check defs, materialize):
-registry = ["dagster>=1.11", "dagster-dg-cli", "dagster-community-components>=0.10.231", "pyarrow", "openpyxl"]
+registry = ["dagster>=1.11", "dagster-dg-cli", "dagster-community-components>=0.10.232", "pyarrow", "openpyxl"]
 
 [project.scripts]
 alteryx-to-dagster = "alteryx_to_dagster.cli:main"

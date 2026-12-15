@@ -144,6 +144,33 @@ def test_accept_rejects_broken_rewrite(spec_dir, tmp_path):
     assert g["outputs_match_alteryx"]["result"] == "not run"
 
 
+ANSWER_NODE = """    <Node ToolID="9">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.TextInput.TextInput"><Position x="54" y="200"/></GuiSettings>
+      <Properties><Configuration><NumRows value="2"/>
+        <Fields><Field name="region" type="V_String" size="50"/><Field name="total_revenue" type="Double"/><Field name="total_quantity" type="Int64"/></Fields>
+        <Data><r><c>North</c><c>{n}</c><c>10</c></r><r><c>South</c><c>218.5</c><c>22</c></r></Data>
+      </Configuration></Properties>
+      <Annotation DefaultAnnotationText="answer"/>
+    </Node>
+  </Nodes>"""
+
+
+@pytest.mark.parametrize("north,ok", [("55", True), ("56", False)])
+def test_saved_answer_gate(tmp_path, north, ok):
+    wf = tmp_path / "sample_workflow.yxmd"
+    wf.write_text(SAMPLE.read_text(encoding="utf-8").replace("  </Nodes>", ANSWER_NODE.format(n=north), 1), encoding="utf-8")
+    write_specs(convert_paths([wf], tmp_path / "conv", "conv_pkg", []), tmp_path / "rewrite")
+    spec = json.loads((tmp_path / "rewrite" / "sample_workflow.spec.json").read_text(encoding="utf-8"))
+    assert [a["tool_id"] for a in spec["saved_answers"]] == ["9"] and "9" in spec["accounting"]
+    code = GOOD.replace('5 (DbFileOutput)', '9 (TextInput): dropped: the saved answer, checked by the gate\n5 (DbFileOutput)', 1)
+    proj = _project(tmp_path / "p", code)
+    (tmp_path / "data").mkdir()
+    g = accept(tmp_path / "rewrite" / "sample_workflow.spec.json", proj, "rw_pkg", tmp_path / "data", None)["gates"]
+    assert g["completeness"]["result"] == "pass"
+    assert g["matches_saved_answer"]["result"] == ("pass" if ok else "FAIL"), g["matches_saved_answer"]
+    assert ("equals `region_summary`" in g["matches_saved_answer"]["detail"]) == ok
+
+
 def test_compare_normalises():
     import pandas as pd
     a = pd.DataFrame({"x": ["1", None], "y": ["2024-01-02 00:00:00", "b"]})

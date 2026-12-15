@@ -21,6 +21,7 @@ from ..convert import WorkflowResult
 OUTPUT_TOOLS = {"DbFileOutput", "PortfolioComposerRender", "LockInWrite", "LockInStreamOut_Write", "Email", "AlteryxPlugin_SdPrint"}
 INPUT_TOOLS = {"DbFileInput", "TextInput", "MongoInput", "Directory", "LockInInput", "BlobInput", "DynamicInput", "Download"}
 CONFIG_LIMIT = 4000
+SAVED_ROWS = 5000
 NO_ASSET = (P.DROPPED, P.INLINED)
 
 MUST_PRESERVE = [
@@ -40,10 +41,20 @@ ACCEPTABLE = [
 ]
 
 
+_USER = re.compile(r"(?i)\b(uid|user id|userid|user|username|user name)\s*=\s*([^;|\"'&<]*)")
+
+
+def _red(text):
+    """P.redact (passwords, encrypted values) plus the user name in a connection string: the spec goes to a model and to
+    reviewers, and needs neither."""
+    t = P.redact(text)
+    return _USER.sub(lambda m: m.group(1) + "=***", t) if isinstance(t, str) else t
+
+
 def _config_text(tool) -> str:
     raw = ET.tostring(tool.config, encoding="unicode")
     raw = re.sub(r"\s+\n", "\n", raw)
-    txt = P.redact(raw)
+    txt = _red(raw)
     if len(txt) > CONFIG_LIMIT:
         txt = txt[:CONFIG_LIMIT] + f"\n<!-- truncated: {len(raw)} characters in the workflow file -->"
     return txt
@@ -63,14 +74,15 @@ def build_spec(r: WorkflowResult) -> dict:
     for tid in computing:
         t, p = ctx.by_id[tid], plans[tid]
         tools.append({
-            "tool_id": tid, "type": p.tool, "plugin": t.plugin or t.macro, "label": p.label,
+            "tool_id": tid, "type": p.tool, "plugin": t.plugin or t.macro, "label": _red(p.label),
             "inputs": [{"from": c.origin, "anchor": c.origin_anchor, "to_anchor": c.dest_anchor, "name": c.name}
                        for c in wf.inputs_of(tid)],
             "output_fields": _fields(t),
             "config": _config_text(t),
-            "expressions": [{"field": f.get("field"), "alteryx": P.redact(f.get("alteryx", ""))} for f in p.formulas],
-            "converter": {"status": p.status, "assets": p.outputs, "registry": p.registry, "notes": p.notes, "todos": p.todos,
-                          "python_reason": p.python_reason, "env": p.env, "setup": p.setup},
+            "expressions": [{"field": f.get("field"), "alteryx": _red(f.get("alteryx", ""))} for f in p.formulas],
+            "converter": {"status": p.status, "assets": p.outputs, "registry": p.registry, "notes": [_red(n) for n in p.notes],
+                          "todos": [_red(n) for n in p.todos], "python_reason": _red(p.python_reason), "env": p.env,
+                          "setup": [_red(n) for n in p.setup]},
             "role": "output" if p.tool in OUTPUT_TOOLS else ("input" if p.tool in INPUT_TOOLS else "transform"),
         })
     pairs = sorted({(c.origin, c.dest) for c in wf.connections if c.origin in comp and c.dest in comp and c.origin != c.dest},
@@ -78,27 +90,36 @@ def build_spec(r: WorkflowResult) -> dict:
     dropped = [{"tool_id": tid, "type": p.tool, "why": (p.notes[-1] if p.notes else "")} for tid, p in plans.items() if p.status in NO_ASSET]
     stubbed = [tid for tid in computing if plans[tid].status in (P.STUB, P.UNSUPPORTED)]
     todo = [tid for tid in computing if plans[tid].todos]
-    outputs = [{"tool_id": t["tool_id"], "type": t["type"], "target": P.redact(ctx.by_id[t["tool_id"]].text("File")),
+    outputs = [{"tool_id": t["tool_id"], "type": t["type"], "target": _red(ctx.by_id[t["tool_id"]].text("File")),
                 "converter_assets": list(t["converter"]["assets"].values())} for t in tools if t["role"] == "output"]
     def source(tid, typ):
         tl = ctx.by_id[tid]
         if typ == "TextInput":
             return f"inline data ({tl.attr('NumRows') or len(tl.config.findall('Data/r'))} rows)"
-        return P.redact(tl.text("File") or tl.text("Connection") or tl.text("Query") or "")
+        return _red(tl.text("File") or tl.text("Connection") or tl.text("Query") or "")
     inputs = [{"tool_id": t["tool_id"], "type": t["type"], "source": source(t["tool_id"], t["type"])} for t in tools if t["role"] == "input"]
     has_next = {a for a, _ in pairs}
     results = [{"tool_id": t["tool_id"], "type": t["type"], "converter_assets": list(t["converter"]["assets"].values())}
                for t in tools if t["role"] != "output" and t["tool_id"] not in has_next and t["role"] != "input"]
+    saved = []
+    for t in tools:  # a Text Input nothing but a Browse reads: the answer the author typed in to check against
+        if t["type"] == "TextInput" and t["tool_id"] not in has_next:
+            tl = ctx.by_id[t["tool_id"]]
+            names = [f.get("name") for f in tl.config.findall("Fields/Field")]
+            data = [[(c.text or "") for c in r.findall("c")] for r in tl.config.findall("Data/r")][:SAVED_ROWS]
+            if names and data:
+                saved.append({"tool_id": t["tool_id"], "label": t["label"], "fields": names,
+                              "rows": [[_red(v) for v in d] + [""] * (len(names) - len(d)) for d in data]})
     env = sorted({e for t in tools for e in t["converter"]["env"]})
     return {
         "unit": r.name, "unit_id": r.wslug, "source": r.source, "kind": wf.kind,
         "tools": tools, "order_pairs": [list(p) for p in pairs], "accounting": computing,
-        "outputs": outputs, "results": results, "inputs": inputs, "env": env,
-        "constants": [{"name": f"{k.namespace}.{k.name}", "value": P.redact(k.value)} for k in wf.constants if k.namespace == "User"],
-        "app_questions": {k: P.redact(v) for k, v in wf.question_defaults.items()},
+        "outputs": outputs, "results": results, "inputs": inputs, "saved_answers": saved, "env": env,
+        "constants": [{"name": f"{k.namespace}.{k.name}", "value": _red(k.value)} for k in wf.constants if k.namespace == "User"],
+        "app_questions": {k: _red(v) for k, v in wf.question_defaults.items()},
         "macros": [{k: v for k, v in m.items() if not k.startswith("_")} for m in r.macros],
         "not_computing": dropped,
-        "warnings": [P.redact(w) for w in r.warnings],
+        "warnings": [_red(w) for w in r.warnings],
         "converter": {"stubbed": stubbed, "with_todos": todo, "counts": r.counts(),
                       "assets": sorted({a for t in tools for a in t["converter"]["assets"].values()})},
         "must_preserve": MUST_PRESERVE, "acceptable_differences": ACCEPTABLE,
@@ -122,6 +143,10 @@ def render_md(spec: dict) -> str:
     L += [f"- tool {o['tool_id']} ({o['type']}): `{o['target']}`" for o in spec["outputs"]] or ["- none (no Output tool)"]
     L += ["", "## Results (tools nothing else reads: what a Browse shows, or the end of a branch; keep them as assets)", ""]
     L += [f"- tool {x['tool_id']} ({x['type']})" for x in spec["results"]] or ["- none"]
+    if spec.get("saved_answers"):
+        L += ["", "## Saved answers (Text Inputs nothing but a Browse reads: the expected result typed into the workflow)", ""]
+        L += [f"- tool {a['tool_id']}{' (' + a['label'] + ')' if a['label'] else ''}: fields {', '.join(a['fields'])}; {len(a['rows'])} rows. "
+              "Some asset of the rewrite must equal it (gate `matches_saved_answer`); the Text Input itself may be dropped." for a in spec["saved_answers"]]
     L += ["", "## Inputs", ""]
     L += [f"- tool {i['tool_id']} ({i['type']}): `{i['source']}`" for i in spec["inputs"]] or ["- none"]
     if spec["constants"] or spec["app_questions"]:
@@ -156,14 +181,24 @@ def render_md(spec: dict) -> str:
 def build_estate(specs: list[dict]) -> dict:
     """How the workflows relate: a file one writes and another reads, a macro several call."""
     def base(p):
-        return re.split(r"[\\/]", p or "")[-1].split("|||")[0].lower()
-    writes = {s["unit_id"]: {base(o["target"]) for o in s["outputs"] if o["target"]} for s in specs}
-    reads = {s["unit_id"]: {base(i["source"]) for i in s["inputs"] if i["source"]} for s in specs}
+        """A file by its name; a database target by its table ("table <name>"), never by the connection string, which is
+        shared by every table on the server and may name a user; a connection with no table is not a link."""
+        p = p or ""
+        if re.match(r"(?i)(odbc|oledb|aka|snowbl|spark|oci|sqlite|mongodb|[a-z]+db)?:", p) and not re.match(r"(?i)[a-z]:[\\/]", p):
+            if "|||" not in p:
+                return None
+            t = p.split("|||", 1)[1].strip().strip('"[]`').split("|||")[0]
+            if not t or re.match(r"(?is)\s*(select|with)\b", t):
+                return None
+            return "table " + re.split(r"[.\\/]", t.replace('"', "").replace("[", "").replace("]", ""))[-1].lower()
+        return re.split(r"[\\/]", p)[-1].split("|||")[0].lower() or None
+    writes = {s["unit_id"]: {base(o["target"]) for o in s["outputs"] if o["target"]} - {None} for s in specs}
+    reads = {s["unit_id"]: {base(i["source"]) for i in s["inputs"] if i["source"]} - {None} for s in specs}
     links = [{"writer": w, "reader": rd, "file": f} for w, fs in writes.items() for rd, rs in reads.items() if w != rd for f in sorted(fs & rs)]
     macros: dict[str, list[str]] = {}
     for s in specs:
         for m in s["macros"]:
-            macros.setdefault(base(m.get("macro", "")), []).append(s["unit_id"])
+            macros.setdefault(re.split(r"[\\/]", m.get("macro", ""))[-1].lower(), []).append(s["unit_id"])
     return {"units": [s["unit_id"] for s in specs], "file_links": links,
             "shared_macros": {k: sorted(set(v)) for k, v in macros.items() if len(set(v)) > 1}}
 

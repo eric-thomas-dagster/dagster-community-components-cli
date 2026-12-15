@@ -60,6 +60,8 @@ passes every gate (a gate that cannot run fails):
 6. **materializes**: every asset named in the header materializes on a copy of the sample inputs (`--data-dir`, with `ALTERYX_DATA_DIR` pointing at it).
 7. **outputs_match_alteryx** (when `--expected` is given): each output file the rewrite writes equals the file Alteryx wrote from the same inputs (same
    fields, same rows, values normalised). Without `--expected` this gate says `not run`, and the acceptance says behaviour was not compared with Alteryx.
+8. **matches_saved_answer** (when the workflow holds one; {len(spec.get('saved_answers', []))} here): an asset of the rewrite, other than the one the saved
+   Text Input itself became, has the answer's fields with the same rows (order ignored, values normalised). Keep the result the answer checks as an asset.
 
 A rewrite that fails a gate is not accepted; the converter's output stays what ships. Fix the cause and run the gates again; never edit the gate results.
 Then compare the two routes: `alteryx-to-dagster equivalence rewrite/{uid}.spec.json --converter-project <converter project> --converter-pkg <pkg>

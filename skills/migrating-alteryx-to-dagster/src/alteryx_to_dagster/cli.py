@@ -171,7 +171,12 @@ def accept_cmd(spec, project, pkg, data_dir, expected, python):
         st.advance(current=r["unit_id"], deferred=0 if r["accepted"] else 1)
     for k, g in r["gates"].items():
         click.echo(f"{g['result']:>8}  {k}: {g['detail']}")
-    click.echo(("ACCEPTED " if r["accepted"] else "NOT ACCEPTED ") + r["unit_id"] + (" (behaviour not compared with Alteryx: no --expected)" if r["gates"]["outputs_match_alteryx"]["result"] == "not run" else ""))
+    g = r["gates"]
+    note = ""
+    if g["outputs_match_alteryx"]["result"] == "not run":
+        note = (" (output files not compared with Alteryx: no --expected; checked against the answer saved in the workflow)"
+                if g.get("matches_saved_answer", {}).get("result") == "pass" else " (behaviour not compared with Alteryx: no --expected)")
+    click.echo(("ACCEPTED " if r["accepted"] else "NOT ACCEPTED ") + r["unit_id"] + note)
     raise SystemExit(0 if r["accepted"] else 1)
 
 

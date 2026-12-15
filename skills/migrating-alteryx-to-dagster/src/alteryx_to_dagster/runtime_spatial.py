@@ -603,3 +603,63 @@ def sd_print(df, field):
             raise FormulaError(f"SdPrint: {field!r} is not a BSON document: {e}") from e
     out[field + "_DebugPrint"] = vals
     return out
+
+
+# ---------------------------------------------------------------- object constructors (Formula ST_ functions)
+
+@_lift
+def st_createpoint(x, y):
+    """ST_CreatePoint(x, y): a point at longitude x, latitude y. A Null or non-numeric coordinate gives Null."""
+    if _null(x) or _null(y):
+        return None
+    try:
+        xv, yv = float(_s(x)), float(_s(y))
+    except (TypeError, ValueError):
+        return None
+    if xv != xv or yv != yv:  # NaN
+        return None
+    return sp_text(_sp_need("shapely.geometry").Point(xv, yv))
+
+
+def _sp_coords(objs):
+    pts = []
+    for o in objs:
+        g = sp_geom(o)
+        if g is None:
+            continue
+        if g.geom_type == "Point":
+            pts.append((g.x, g.y))
+        elif g.geom_type in ("LineString", "LinearRing"):
+            pts.extend(g.coords)
+        elif g.geom_type == "Polygon":
+            pts.extend(g.exterior.coords)
+        elif hasattr(g, "geoms"):
+            pts.extend(_sp_coords([sp_text(x) for x in g.geoms]))
+    return pts
+
+
+@_lift
+def st_createline(*objs):
+    """ST_CreateLine(obj1, obj2, ...): a line connecting the given points and lines in sequence (Alteryx 2023.1 help). A
+    polygon contributes its outer ring (UNCONFIRMED). Fewer than two vertices give Null."""
+    pts = _sp_coords(objs)
+    return sp_text(_sp_need("shapely.geometry").LineString(pts)) if len(pts) >= 2 else None
+
+
+@_lift
+def st_convexhull(*objs):
+    """ST_ConvexHull(obj1, ...): the convex hull of the objects together."""
+    geoms = [g for g in (sp_geom(o) for o in objs) if g is not None]
+    if not geoms:
+        return None
+    return sp_text(_sp_need("shapely.ops").unary_union(geoms).convex_hull)
+
+
+@_lift
+def st_cut(a, b):
+    """ST_Cut(object1, object2): "the result of cutting object1 from object2" (Alteryx help), read as object2 minus object1.
+    UNCONFIRMED: the direction is not shown by an example; the Spatial Process tool documents both directions."""
+    ga, gb = sp_geom(a), sp_geom(b)
+    if ga is None or gb is None:
+        return None
+    return sp_text(gb.difference(ga))

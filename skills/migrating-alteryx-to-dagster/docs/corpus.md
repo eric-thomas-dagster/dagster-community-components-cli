@@ -16,6 +16,10 @@ No proprietary or customer content is used or committed.
 | Alteryx Weekly Challenges solutions: 22 files (7 `.yxmd`, 3 `.yxwz`, 12 `.yxzp`) holding 24 workflows | [Szymon-Czuszek/Alteryx-Weekly-Challenges](https://github.com/Szymon-Czuszek/Alteryx-Weekly-Challenges) | MIT for the solutions. The challenge **input data inside the packages belongs to Alteryx's Community challenges**, so the packages are not committed. |
 | Data Engineering with Alteryx (Packt): 34 workflows (plus their macros) | [PacktPublishing/Data-Engineering-with-Alteryx](https://github.com/PacktPublishing/Data-Engineering-with-Alteryx) | MIT. Not committed, to keep the repository small. Most of these workflows need external systems (Snowflake, REST APIs, MongoDB, Alteryx Server), so they were converted and loaded but not materialized. |
 
+| Alteryx Weekly Challenges 1-322 (310 challenge folders; 276 with an official solution package) | [WillHolbrook/alteryx-weekly-challenges](https://github.com/WillHolbrook/alteryx-weekly-challenges) (2022) | MIT for the repository. The packages are Alteryx's own challenge files: **their data and the official solutions belong to Alteryx**, so nothing from them is committed, quoted or copied into tests. Only the solution and start files were fetched (sparse clone, 874 MB). |
+
+Other public sets were checked and not used: petersilv (MIT, 19 files, mostly the same challenges), tpandiang (CC BY-NC-SA) and several repositories with no licence.
+
 To reproduce, clone both repositories into one folder and run:
 
 ```
@@ -81,3 +85,63 @@ The Packt Chapter 10 Server-usage workflows are large (423 and 429 tools) and do
 **Committed tests (CI-safe):**
 - `tests/test_end_to_end.py` materializes the synthetic and prior-art fixtures and checks hand-worked expected values, including an In-DB chain run against SQLite.
 - The prior project's `region_summary.csv` expectations (North 55.0/10, South 218.5/22) match.
+
+## Weekly Challenge harness (2026-12-14, dagster-community-components 0.10.232)
+
+A scratch harness (not committed) converts each challenge's official solution, materializes it with `execute_in_process`,
+and compares every table it computes with the challenge's answer. The answer is taken from what the author saved:
+- a Text Input labelled output / expected / answer / result / solution / desired;
+- a Text Input that feeds only Browse tools, or nothing;
+- a start-file Text Input that the solution does not read;
+- a `.yxdb`, `.csv` or `.xlsx` file with one of those labels.
+
+The comparison:
+- skips Text Inputs whose fields equal an input's;
+- matches columns case-blind, then by position when the headers differ;
+- ignores input assets as candidates.
+
+| Measure | Run 1 | Run 2 (after the fixes below) |
+|---|---|---|
+| Challenges run | 246 | 273 |
+| Converter or run errors | 28 | 0 |
+| A computed table equals the saved answer | 44 | 60 (3 of them by position) |
+| Every step materialized | 86 | 103 |
+| Matches lost from run 1 | | 0 |
+
+34 challenges have no official solution in the set, 2 packages hold no workflow, and 1 timed out.
+
+**Fixes from run 1, each with a test:**
+- a tool wired twice to the same upstream got two AssetIns (Dagster: "Input 'in1' … has no way of being resolved"; 14 challenges);
+- a batch macro seed overwrote its input with None through the second name;
+- Summarize "… - Ignore 0's" (AvgNo0);
+- an empty `<Separator />` element means no separator, in Summarize Concat and Cross Tab;
+- Text Input values with a leading zero stay text;
+- DateTime `yyyy` reads two-digit years;
+- spatial functions ST_CreatePoint, ST_CreateLine, ST_ConvexHull, ST_Cut and the ST_* accessors.
+
+**Fixes made after run 2 started, so not reflected in its numbers:**
+- Text To Columns split to rows (decoded from the config shape: 28 corpus tools had been split to columns);
+- Boost regular expressions (`\<`, `\>`, POSIX classes, `\Q…\E`);
+- whitespace inside expression strings that the registry collapses;
+- no-delimiter and header-less text files;
+- connection env var names.
+
+**What the misses are:**
+- tools with no converter mapping yet: Report Map 13, Distance 11, Poly-Build 8, Poly-Split 7, Map Input 7, Header macro 6, Spatial Info, Blob Convert, Overlay, and the predictive macros not in the set;
+- reporting HTML that cannot equal a saved table;
+- 25 same-shape mismatches, not yet investigated: WC010 seconds, WC015 sums, WC016 newline, WC081 and WC222 empty fields, WC289 counts, WC072.
+
+## Estate trial (prompt followed, 2026-12-14)
+
+1. **WC302-305** (International Bank of Awesome Data, parts I-IV): `analyze` on the four solutions finds no file one part writes and another reads, and no shared macro. Each part ships its own copy of its inputs, so there is no chain to order.
+2. **Packt, 34 workflows:** `analyze` finds two real chains:
+   - `World_data_prep` writes `world_data.txt` and `Import_World_Information` reads it;
+   - `Transforming and Profiling Places` writes `places.csv` and `Destination Examples` reads it.
+   - It also finds 10 shared macros.
+   - The first run also matched 9 "links" between workflows that only share a Snowflake DSN. Links are now matched by table, and a connection string never is. That run showed the DSN user name in the estate view and in the specs, so user names are now masked too, and env var names no longer include connection-string credentials (a short connection string used to put its password in the name; a test now checks every generated file).
+3. **World chain converted together and run:**
+   - the reader now depends on the writer (`deps`), and the writer ran first;
+   - 73 of 73 steps materialize;
+   - the `world_data.txt` it writes is byte-identical to the one the book ships (BOM, CRLF, 5,330 lines).
+   - Getting there needed four fixes: the cross-workflow dependency, reading a `.sql` file as delimited text with no delimiter, writing a header-less file with no delimiter, and the registry whitespace collapse.
+   - The second workflow had two more bugs, now fixed: Text To Columns split to rows, and Boost `\<\>` anchors. It has no saved output to compare with.

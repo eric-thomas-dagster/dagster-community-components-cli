@@ -1,6 +1,6 @@
 # Alteryx tool -> Dagster mapping
 
-What each Alteryx tool becomes, checked against dagster-community-components **0.10.231**.
+What each Alteryx tool becomes, checked against dagster-community-components **0.10.232**.
 
 - **Why a tool is Python** comes from `reference/registry-audit.md`, a line-by-line reading of each component's source.
 - **Alteryx behaviour** comes from `reference/semantics.md` (official help.alteryx.com pages, each claim tagged; UNCONFIRMED items marked).
@@ -18,11 +18,11 @@ Every expression (Formula, Filter, Multi-Row, Multi-Field, Generate Rows, Dynami
 
 | Alteryx tool | Becomes | Differences |
 |---|---|---|
-| Text Input | `inline_dataframe` (component) | Types from the saved field types (`Int*` -> Int64, numbers -> float64, Bool -> boolean). When no type was saved, a column whose values are all integers becomes Int64 and all numbers Double, as Alteryx infers at run time (note, not TODO; the original engine's T/F to Bool is not applied). Dates stay text in Alteryx's `yyyy-mm-dd` form (alteryx_rt compares and formats them as dates). |
+| Text Input | `inline_dataframe` (component) | Types from the saved field types (`Int*` -> Int64, numbers -> float64, Bool -> boolean). When no type was saved, a column whose values are all integers becomes Int64 and all numbers Double, as Alteryx infers at run time; a value with a leading zero (`0990930`) keeps the column text (WC046's saved answer depends on it) (note, not TODO; the original engine's T/F to Bool is not applied). Dates stay text in Alteryx's `yyyy-mm-dd` form (alteryx_rt compares and formats them as dates). |
 | Input Data, CSV | `dataframe_from_csv`; python `rt.read_delimited` when the file has no header row | The reader returns an **empty frame** on a missing file, and "" becomes Null (Alteryx keeps empty strings). Alteryx's 254-character field-length truncation is not applied. A wildcard path is concatenated by the reader, as Alteryx unions the files. No header row: fields named as saved (Field_1..n by default). "Output File Name as Field" (any file format): `rt.add_file_name` after the reader. |
 | Input Data, Excel | `dataframe_from_excel` | The sheet comes from the `|||Sheet$` suffix. Named ranges and SQL against Excel are a TODO. |
 | Input Data, yxdb | `dataframe_from_yxdb` | Needs `import-yxdb` (added to the generated pyproject). |
-| Input Data, ODBC / OLE DB / alias (`aka:`) / native drivers | `dataframe_from_sql` with `ALTERYX_CONN_<name>` | The connection string is never copied, and passwords are redacted from every file. The query is kept as written in the source dialect. |
+| Input Data, ODBC / OLE DB / alias (`aka:`) / native drivers | `dataframe_from_sql` with `ALTERYX_CONN_<name>` | The connection string is never copied, and passwords are redacted from every file. `<name>` comes from the DSN, driver, server, database or alias; user and password values are left out (before this fix a short connection string put its password into the name). The query is kept as written in the source dialect. |
 | Input Data, shapefile | python `rt.read_spatial_file` (pyshp; reprojected to WGS84 when the .prj names another system) | Attribute fields then `SpatialObj` as GeoJSON text. Other spatial formats through geopandas when installed. |
 | Output Data, CSV / Excel / Parquet | `dataframe_to_csv` / `dataframe_to_excel` / `dataframe_to_parquet`; python `rt.write_multifile` with "Take File/Table Name From Field" | pandas formatting (floats, bools). Excel "append/overwrite sheet" options: the component overwrites the file (TODO). One file per field value: whole path or changed file name; prefix/suffix modes add no separator (TODO to check). |
 | Output Data, yxdb | `dataframe_to_parquet` (`.yxdb` -> `.parquet`) | No registry component writes yxdb. Inputs of the same conversion that read the file are switched to the Parquet file (`file_ingestion`); readers outside Dagster must move (note). |
@@ -43,7 +43,7 @@ Every expression (Formula, Filter, Multi-Row, Multi-Field, Generate Rows, Dynami
 | Multi-Row Formula | python `rt.multi_row` | A row loop per group, in input order. `[Row-1:X]` reads values computed so far. "0 or Empty" / "Null" / "Nearest" handled. The registry `multi_row_formula` has no expressions, and its grouped rolling returns NaN. |
 | Multi-Field Formula | python `rt.multi_field` | `[_CurrentField_]` and `[_CurrentFieldName_]`, copy-output prefix/suffix, and the output type. |
 | Sample (First/Last/Skip/1-in-N, no groups) | `sample` | Grouped samples are python (`sample` has no group_by). |
-| Sort | `sort` when every key is a number or date (stable path forced with `na_position_per_column`). python `rt.sort` otherwise. | Alteryx dictionary order (case-blind, digits as numbers) is in alteryx_rt only. The component sorts by code point and is unstable for single-column sorts. |
+| Sort | `sort` when every key is a number or date (`stable: true`, the default since 0.10.232; `na_position: first`). python `rt.sort` otherwise. | Alteryx dictionary order (case-blind, digits as numbers) is in alteryx_rt only. The component sorts by code point. |
 | Unique | `unique_dedup` (U and/or D anchors) | Output keeps input order. Alteryx's original engine sorts by the unique fields (AMP does not guarantee order). |
 | Record ID | python `rt.record_id` | The component appends the column last and has no zero-padded text IDs. |
 | Auto Field | python `rt.autofield` | Integer-looking text becomes Int64, other numbers float64. Alteryx's smallest-size choice is not modelled. |
@@ -74,7 +74,7 @@ Every expression (Formula, Filter, Multi-Row, Multi-Field, Generate Rows, Dynami
 | RegEx | python `rt.regex_tool` (parse / replace / match / tokenize) | Case-insensitive unless unchecked. The match is full-string. |
 | DateTime | python `rt.datetime_tool` | Alteryx `%` format codes translated. English only (other languages are a stub). |
 | Summarize | python `rt.summarize` (every Summarize; `summarize` drops Null groups and sums all-Null to 0) | Alteryx keeps a Null group and sorts by key. Concat start/separator/end. Count vs Count Non Null. Sum of only Nulls is Null. Spatial Combine / Convex Hull / Bounding Rectangle with shapely. |
-| Cross Tab | python `rt.crosstab` | Headers that differ only by case merge, and special characters become `_`. Missing cells are Null (UNCONFIRMED). The component fills 0. |
+| Cross Tab | python `rt.crosstab` | Headers that differ only by case merge, and special characters become `_`. Missing cells are Null (UNCONFIRMED). `cross_tab` 0.10.232 can do all of that and concatenate, but drops Null group keys and orders new columns by code point, not dictionary order. |
 | Transpose | python `rt.transpose` (row-major Name/Value) | `transpose` is a matrix `.T`, and `unpivot` comes out column-major. |
 | Running Total | python `rt.running_total` | Null counts as 0. The component outputs NaN on Null rows. |
 

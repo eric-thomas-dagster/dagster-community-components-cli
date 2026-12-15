@@ -447,8 +447,8 @@ single-threaded Engine and AMP, which is multi-threaded. AMP can change output r
   - Extra characters: "Leave extra in last column", "Drop extra with warning", "Drop extra without warning", or Error.
   - Output names are the root name plus an increasing integer.
   - The default root name (the source field name) and whether numbering starts at 1 are UNCONFIRMED.
-- **Split to rows.** Supported. [T2C]
-- **Advanced options.** Ignore delimiters in quotes, single quotes, parentheses or brackets, and "Skip Empty Columns". [T2C]
+- **Split to rows.** Supported. [T2C] **How it is saved** (observed): no `SplitToRows` element is written. In all 59 Text To Columns tools of the public corpus, split to columns saves `ErrorHandling` and `RootName`, and split to rows saves neither (28 tools; e.g. delimiter `\n` with one field, which splits a downloaded file into lines). The converter decodes it that way; before this, every split-to-rows tool was split to columns.
+- **Advanced options.** Ignore delimiters in quotes, single quotes, parentheses or brackets, and "Skip Empty Columns". [T2C] They are saved as bits of `Flags`, whose values are not documented. Observed values: 0 (90), 1 (3), 8 (2), 16 (2). One inference, UNCONFIRMED: in Packt `Import_World_Information` (Flags 8), the Multi-Field Formula's saved field list stops at column 15, and the 16th column appears only on rows with a comma inside single quotes (`'Constitutional Monarchy, Federation'`), so 8 is probably "ignore delimiters in single quotes". The converter applies no Flags bit and leaves a TODO.
 
 ### RegEx tool
 
@@ -460,6 +460,7 @@ single-threaded Engine and AMP, which is multi-threaded. AMP can change output r
   - Match: appends a column with **1 or 0**. The name is user-provided, and "Error if not Matched" is optional.
 - **Default match column name.** (e.g. `<Field>_Matched`) UNCONFIRMED.
 - **Match semantics.** Whether Match is full-string like REGEX_Match is UNCONFIRMED.
+- **Regex syntax.** Alteryx uses Boost (Perl syntax). `rt.boost_re` translates what Python's `re` reads differently, for the RegEx tool and the REGEX_* functions: the word anchors `\<` and `\>` (Python reads a literal `<` `>`; a Packt workflow's Parse matched nothing until this), POSIX classes such as `[[:alpha:]]`, `\Q…\E` literal text, and `\h`. Other differences (Boost `\Z`, `\l`/`\u` classes, recursion) are not translated.
 
 ### DateTime tool
 
@@ -608,4 +609,8 @@ single-threaded Engine and AMP, which is multi-threaded. AMP can change output r
   - How Bool serializes to CSV is UNCONFIRMED.
 - **SpatialObj.** Point, line, polyline or polygon. [TYPES]
 - **Text Input typing.** The original Engine auto-converts "T"/"F" Text Input values to Bool. AMP does not. [AMPDIFF]
+  - A column with a leading-zero value stays text: Weekly Challenge 46's solution applies `Left([date],1) == "0"` to `0990930` and its saved answer is 1999-09-30, which only holds if the zero was kept (observed in a saved Alteryx answer, not documented).
+- **Summarize "... - Ignore 0's" actions** (XML `AvgNo0`): the action over the non-zero values; Nulls are excluded as for every numeric action. [Alteryx Summarize tool help] Seen in the XML only for Average; the same suffix is assumed for the others.
+- **Pearson Correlation counts Null as 0** (observed, not documented): Weekly Challenge 30's saved answer for Hitter Rank against 2015 Team Rank is -0.0180529218961043, which equals the Pearson coefficient with the 104 empty Hitter Rank cells as 0 to every digit; dropping them gives -0.0337. The output field names of the tool's matrix are not documented.
+- **An empty `<Separator />`** on Summarize Concatenate or Cross Tab means no separator (Weekly Challenge 313 joins digits with it, and its saved answer is `ff`, not `f,f`); `,` applies only when the element is missing.
 - **AMP string and integer sizes.** AMP creates maximum-size string and integer fields, so there is less truncation downstream. [AMPDIFF]

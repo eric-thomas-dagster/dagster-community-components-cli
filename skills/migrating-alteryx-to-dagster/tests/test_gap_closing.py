@@ -145,3 +145,98 @@ def test_action_formula_reads_destination_and_answer():
     assert _eval_action_formula('IIF(Length([Text Box Result]) == 0, "True", "False")', "x") == "False"
     assert _eval_action_formula("Replace([Destination], 'localhost', [#1])", "srv", "http://localhost/a") == "http://srv/a"
     assert _eval_action_formula("[A] + [B]", "x") is None  # two questions: not evaluated
+
+
+# ---- found by the Weekly Challenge corpus (WillHolbrook/alteryx-weekly-challenges, official solutions with saved answers)
+
+def test_summarize_ignore_zeros_and_empty_separator():
+    s = pd.Series(["0", "2", "4", None, "0"])
+    assert rt._agg(s, "AvgNo0", {}) == 3.0 and rt._agg(s, "Avg", {}) == 1.5
+    assert rt._agg(pd.Series(["0"]), "AvgNo0", {}) is None
+    assert rt._agg(pd.Series(["f", "f"]), "Concat", {"start": "", "sep": "", "end": ""}) == "ff"
+
+
+def test_empty_separator_element_is_no_separator():
+    import xml.etree.ElementTree as ET
+    from alteryx_to_dagster.model import Tool
+    import alteryx_to_dagster.tools  # noqa: F401  (tools imports tools_more; importing tools_more first is circular)
+    from alteryx_to_dagster.tools_more import _summ_actions
+    cfg = ET.fromstring('<Configuration><SummarizeFields>'
+                        '<SummarizeField field="r" action="Concat" rename="a"><Concat_Start /><Separator /><Concat_End /></SummarizeField>'
+                        '<SummarizeField field="r" action="Concat" rename="b" /></SummarizeFields></Configuration>')
+    t = Tool(tool_id="1", plugin="AlteryxBasePluginsGui.Summarize.Summarize", config=cfg)
+    acts = _summ_actions(t)
+    assert acts[0][3]["sep"] == "" and acts[1][3]["sep"] == ","
+
+
+def test_datetime_tool_reads_two_digit_years():
+    out = rt.datetime_tool(pd.DataFrame({"dob": ["5/27/92", "12/01/2001", "x"]}), "dob", "MM/dd/yyyy", False)
+    assert out["DateTime_Out"].tolist()[:2] == ["1992-05-27", "2001-12-01"] and pd.isna(out["DateTime_Out"].tolist()[2])
+
+
+def test_repeated_upstream_gets_one_asset_in():
+    from alteryx_to_dagster.tools import _ins_code
+    insd, args, prelude = _ins_code(["a", "b", "a"])
+    assert insd.count("AssetIn") == 2 and '"in2"' not in insd
+    assert args == ["context: dg.AssetExecutionContext", "in0: pd.DataFrame", "in1: pd.DataFrame"]
+    assert prelude == "in2 = in0.copy()\n"
+
+
+def test_connection_env_name_never_holds_a_credential(tmp_path):
+    """The env var name was a slug of the first 30 characters of the connection string, so a short one put the password
+    in the name (and from there in code, YAML, .env.example and reports)."""
+    from alteryx_to_dagster import plan as P
+    from alteryx_to_dagster.convert import convert_paths
+    assert P.conn_env_name("DSN=a;UID=b;PWD=hunter2") == "ALTERYX_CONN_DSN_A"
+    assert "SA" not in P.conn_env_name("Server=h;Database=d;User Id=sa;Password=p").split("_")
+    assert "ENCPWD" not in P.conn_env_name("Server=h;pwd=__EncPwd1__abcdef")
+    wf = tmp_path / "leak.yxmd"
+    wf.write_text('<?xml version="1.0"?><AlteryxDocument yxmdVer="2020.1"><Nodes><Node ToolID="1"><GuiSettings '
+                  'Plugin="AlteryxBasePluginsGui.DbFileInput.DbFileInput"><Position x="0" y="0"/></GuiSettings><Properties><Configuration>'
+                  '<File>odbc:DSN=a;UID=bob;PWD=hunter2|||sales</File></Configuration></Properties></Node></Nodes><Connections/></AlteryxDocument>',
+                  encoding="utf-8")
+    convert_paths([wf], tmp_path / "out", "leakpkg", [])
+    for f in (tmp_path / "out").rglob("*"):
+        if f.is_file() and f.suffix in (".py", ".yaml", ".md", ".json", ".example", ".toml", ".txt"):
+            assert "hunter2" not in f.read_text(encoding="utf-8", errors="replace").lower(), f
+
+
+def test_text_to_columns_split_to_rows_from_config_shape():
+    """No SplitToRows element is saved: split-to-rows is the config without ErrorHandling and RootName (corpus: 28 tools)."""
+    import xml.etree.ElementTree as ET
+    import alteryx_to_dagster.tools  # noqa: F401  (import order: tools before tools_more)
+    from alteryx_to_dagster import tools_more as TM
+    from alteryx_to_dagster.model import Tool
+    from alteryx_to_dagster.plan import ToolPlan
+
+    class Ctx:
+        pkg, wslug, macro_mode = "p", "w", False
+        def asset_name(self, tool, anchor="Output"):
+            return "w__t1_" + anchor.lower()
+        def inputs(self, *a, **k):
+            return []
+    rows = ET.fromstring('<Configuration><Field>Values</Field><Delimeters value="," /><NumFields value="1" /><Flags value="8" /></Configuration>')
+    cols = ET.fromstring('<Configuration><Field>V</Field><NumFields value="3" /><ErrorHandling>Last</ErrorHandling>'
+                         '<RootName>V</RootName><Delimeters value="," /><Flags value="0" /></Configuration>')
+    seen = {}
+    orig = TM._single
+    try:
+        TM._single = lambda ctx, tool, p, body, *a, **k: seen.setdefault(tool.tool_id, body)
+        for tid, cfg in (("1", rows), ("2", cols)):
+            TM.h_text_to_columns(Ctx(), Tool(tool_id=tid, plugin="AlteryxBasePluginsGui.TextToColumns.TextToColumns", config=cfg), ToolPlan(tid, "TextToColumns", ""))
+    finally:
+        TM._single = orig
+    assert "to_rows=True" in seen["1"] and "to_rows=False" in seen["2"]
+
+
+def test_boost_regex_word_anchors_posix_classes_and_quoting():
+    """Boost syntax Python reads differently: \\< \\> were literal < >, so a workflow's RegEx parsed nothing."""
+    import re
+    from alteryx_to_dagster import runtime as rt
+    pat = r"`(\<\w+\>)`\sVALUES\s\((.*)\);"
+    m = re.search(rt.boost_re(pat), "`city` VALUES (1,'Kabul');")
+    assert m and m.group(1) == "city" and m.group(2) == "1,'Kabul'"
+    assert re.fullmatch(rt.boost_re(r"[[:alpha:]]+[[:digit:]]"), "abc1")
+    assert re.fullmatch(rt.boost_re(r"\Q1.5+\E"), "1.5+") and not re.fullmatch(rt.boost_re(r"\Q1.5\E"), "125")
+    assert rt.boost_re(r"\\<") == r"\\<"  # an escaped backslash then a literal <
+    assert bool(rt.regex_match("cat dog", r".*\<dog\>")) and not bool(rt.regex_match("catdog", r".*\<dog\>"))

@@ -175,7 +175,7 @@ def convert(ctx, tool: Tool, p) -> None:
             p.todos.append("'Sort records before streaming out' is set: add the ORDER BY of the Data Stream Out's sort fields")
         name = ctx.asset_name(tool, "Output")
         p.outputs["Output"] = name
-        env = "ALTERYX_CONN_" + slug(conn or "indb", 30).upper()
+        env = P.conn_env_name(conn or "indb")
         p.env.append(env)
         p.setup.append(f"set {env} to a SQLAlchemy URL for the In-DB connection {conn!r} (credentials are not copied)")
         p.registry = ["dataframe_from_sql"]

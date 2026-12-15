@@ -15,6 +15,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pandas as pd
+
 from .compare import compare, read_table
 
 RUNNER = Path(__file__).with_name("runner.py")
@@ -159,7 +161,7 @@ def accept(spec_path: Path, project: Path, pkg: str, data_dir: Path | None = Non
     gates["no_secret_values"] = {"result": "FAIL" if secrets else "pass", "detail": "; ".join(secrets[:5]) or "pattern scan found none (not a proof)"}
 
     unit_assets = sorted({a for h in header.values() for a in h["assets"] if a in graph})
-    work = None
+    work, res = None, None
     if data_dir is None:
         gates["materializes"] = {"result": "FAIL", "detail": "no --data-dir: the sample inputs are needed to materialize the unit"}
     elif not unit_assets:
@@ -177,6 +179,48 @@ def accept(spec_path: Path, project: Path, pkg: str, data_dir: Path | None = Non
             gates["materializes"] = {"result": "FAIL" if bad or fails else "pass",
                                      "detail": f"{len(unit_assets) - len(bad)} of {len(unit_assets)} assets materialized"
                                      + ("; " + "; ".join(f"{x['step']}: {x['error'][0][:160]}" for x in fails[:8]) if fails else "")}
+
+    answers = spec.get("saved_answers") or []
+    if not answers:
+        gates["matches_saved_answer"] = {"result": "not run", "detail": "the workflow holds no saved answer (a Text Input nothing but a Browse reads)"}
+    elif work is None or res is None:
+        gates["matches_saved_answer"] = {"result": "FAIL", "detail": "the unit did not materialize, so the saved answers cannot be compared"}
+    else:
+        lines, ok = [], True
+        for a in answers:
+            own = set((header.get(a["tool_id"]) or {}).get("assets", []))
+            exp = pd.DataFrame(a["rows"], columns=a["fields"])
+            want = [c.lower() for c in a["fields"]]
+            hit, tried = None, []
+            for key, v in res.items():
+                if key == "__failures__" or key in own or not str(v.get("file", "")).endswith(".parquet"):
+                    continue
+                got = pd.read_parquet(v["file"])
+                cmap = {str(c).lower(): c for c in got.columns}
+                if not all(c in cmap for c in want):
+                    continue
+                got = got[[cmap[c] for c in want]]
+                got.columns = a["fields"]
+                c = compare(exp, got)
+                if c["verdict"] != "differs":
+                    hit = key
+                    break
+                tried.append(f"`{key}` ({c['detail'][:160]})")
+            pos = None
+            if hit is None:  # saved answers are often retyped with other headers: same column count, same rows, by position
+                for key, v in res.items():
+                    if key == "__failures__" or key in own or not str(v.get("file", "")).endswith(".parquet"):
+                        continue
+                    got = pd.read_parquet(v["file"])
+                    if len(got.columns) == len(a["fields"]):
+                        got.columns = a["fields"]
+                        if compare(exp, got)["verdict"] != "differs":
+                            pos = key
+                            break
+            ok = ok and (hit is not None or pos is not None)
+            lines.append(f"tool {a['tool_id']}: " + (f"equals `{hit}`" if hit else f"equals `{pos}` by position (the answer's headers differ)" if pos else
+                         ("no asset has its fields " + ", ".join(a["fields"]) if not tried else "differs from " + "; ".join(tried[:3]))))
+        gates["matches_saved_answer"] = {"result": "pass" if ok else "FAIL", "detail": "; ".join(lines)}
 
     if expected is None:
         gates["outputs_match_alteryx"] = {"result": "not run", "detail": "no --expected folder of files Alteryx wrote: behaviour is not compared with Alteryx"}

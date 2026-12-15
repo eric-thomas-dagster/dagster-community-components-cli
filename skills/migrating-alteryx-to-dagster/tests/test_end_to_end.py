@@ -151,3 +151,27 @@ def test_indb_chain_runs_in_sqlite(tmp_path):
     assert sorted(val(res, "synthetic_indb__tn9_lockinstreamout")["id"].tolist()) == [3]
     plans = results[0].ctx.plans
     assert plans["2"].status == "inlined" and plans["5"].status == "component" and plans["5"].setup  # connection env var: a setup step, not a TODO
+
+
+def test_self_join_one_upstream_two_inputs(tmp_path):
+    """One Text Input wired to both sides of a Join: Dagster cannot take two inputs with one key, so the converter emits one
+    AssetIn and copies it (found on Weekly Challenge 12, where one asset feeds two macro inputs)."""
+    wf = (SAMPLES / "sample_workflow.yxmd").read_text(encoding="utf-8")
+    join = """    <Node ToolID="9">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Join.Join"><Position x="300" y="300"/></GuiSettings>
+      <Properties><Configuration joinByRecordPos="False">
+        <JoinInfo connection="Left"><Field field="region"/></JoinInfo>
+        <JoinInfo connection="Right"><Field field="region"/></JoinInfo>
+        <SelectConfiguration><Configuration outputConnection="Join"><OrderChanged value="False"/>
+          <SelectFields><SelectField field="*Unknown" selected="True"/></SelectFields></Configuration></SelectConfiguration>
+      </Configuration></Properties>
+    </Node>
+  </Nodes>"""
+    conns = """    <Connection><Origin ToolID="1" Connection="Output"/><Destination ToolID="9" Connection="Left"/></Connection>
+    <Connection><Origin ToolID="1" Connection="Output"/><Destination ToolID="9" Connection="Right"/></Connection>
+  </Connections>"""
+    p = tmp_path / "selfjoin.yxmd"
+    p.write_text(wf.replace("  </Nodes>", join, 1).replace("  </Connections>", conns, 1), encoding="utf-8")
+    results, res, _ = _materialize(tmp_path, [p], "selfjoin_pkg")
+    j = val(res, "selfjoin__tn9_join")
+    assert len(j) == 8 and "Right_product" in j.columns  # 2 rows per region on each side: 2x2 per region

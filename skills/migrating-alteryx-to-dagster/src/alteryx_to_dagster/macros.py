@@ -311,7 +311,10 @@ def build_module(mctx, macro_name: str, inputs: dict[str, str], outputs: dict[st
             calls.append("\n".join([f"_r = {fn}({args})"] + [f"f[{n!r}] = _r.get({anc!r})" for n, anc in outs.items()]))
     order = _order_calls(mctx.macro_steps, set(inputs.values()))
     calls = [calls[i] for i in order]
-    seed = "\n".join(f"f[{asset!r}] = inputs.get({name!r})" for name, asset in inputs.items())
+    names_of: dict[str, list[str]] = {}
+    for name, asset in inputs.items():  # a Macro Input is keyed by its name and by its abbreviation: take whichever the caller passed
+        names_of.setdefault(asset, []).append(name)
+    seed = "\n".join(f"f[{asset!r}] = next((inputs[k] for k in {names!r} if inputs.get(k) is not None), None)" for asset, names in names_of.items())
     ret = "{" + ", ".join(f"{name!r}: f.get({asset!r})" for name, asset in outputs.items()) + "}"
     inner = "\n\n".join(funcs) + "\n\ndef run(inputs, context=None):\n" + textwrap.indent(
         "f = {}\n" + seed + "\n" + "\n".join(calls) + f"\nreturn {ret}", "    ") + "\n\nreturn run"

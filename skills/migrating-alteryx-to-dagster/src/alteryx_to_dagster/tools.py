@@ -104,23 +104,36 @@ def _one_input(ctx, tool: Tool, anchor: str | None = None) -> str:
     return ins[0]
 
 
+def _ins_code(ins: list[str]) -> tuple[str, list[str], str]:
+    """AssetIn entries, function arguments and a body prelude. Dagster cannot resolve two inputs with one key (a self-join, or one
+    asset wired to two macro inputs), so a repeated upstream gets one AssetIn and the later parameter is a copy of it."""
+    first: dict[str, int] = {}
+    entries, args, prelude = [], ["context: dg.AssetExecutionContext"], []
+    for i, a in enumerate(ins):
+        if a in first:
+            prelude.append(f"in{i} = in{first[a]}.copy()")
+            continue
+        first[a] = i
+        entries.append(f'"in{i}": dg.AssetIn(key={a!r})')
+        args.append(f"in{i}: pd.DataFrame")
+    return ", ".join(entries), args, "".join(x + "\n" for x in prelude)
+
+
 def _py_asset(ctx, tool: Tool, name: str, ins: list[str], params: list[str], body: str, anchor: str = "Output", kinds=("pandas",)) -> str:
-    args = ["context: dg.AssetExecutionContext"] + [f"in{i}: pd.DataFrame" for i in range(len(ins))]
-    insd = ", ".join(f'"in{i}": dg.AssetIn(key={a!r})' for i, a in enumerate(ins))
+    insd, args, prelude = _ins_code(ins)
     desc = _desc(tool, f"Output anchor {anchor}." if anchor not in ("Output",) else "")
     if getattr(ctx, "macro_mode", False):  # a step of a batch/iterative macro: a plain function (macros.py)
         fn = _ident(name)
         ctx.macro_steps.append((fn, list(ins), {name: None}))
         return f"def {fn}({', '.join(['context'] + [f'in{i}' for i in range(len(ins))])}):\n" + textwrap.indent(body.strip("\n"), "    ") + "\n"
-    body = textwrap.indent(body.strip("\n"), "    ")
+    body = textwrap.indent(prelude + body.strip("\n"), "    ")
     return (f"@dg.asset(\n    name={name!r},\n    group_name={ctx.wslug!r},\n    ins={{{insd}}},\n    kinds={set(kinds)!r},\n"
             f"    description={desc!r},\n)\ndef {_ident(name)}({', '.join(args)}) -> pd.DataFrame:\n{body}\n")
 
 
 def _py_multi(ctx, tool: Tool, names: dict[str, str], ins: list[str], body: str) -> str:
     """A multi_asset with one output per Alteryx anchor; body must return a dict anchor -> frame."""
-    args = ["context: dg.AssetExecutionContext"] + [f"in{i}: pd.DataFrame" for i in range(len(ins))]
-    insd = ", ".join(f'"in{i}": dg.AssetIn(key={a!r})' for i, a in enumerate(ins))
+    insd, args, prelude = _ins_code(ins)
     outs = ", ".join(f'{_ident(n)!r}: dg.AssetOut(key={n!r}, group_name={ctx.wslug!r}, kinds={{"pandas"}}, is_required=False)' for n in names.values())
     fn = _ident(list(names.values())[0]) + "_multi"
     if getattr(ctx, "macro_mode", False):
@@ -128,7 +141,7 @@ def _py_multi(ctx, tool: Tool, names: dict[str, str], ins: list[str], body: str)
         return f"def {fn}({', '.join(['context'] + [f'in{i}' for i in range(len(ins))])}):\n" + textwrap.indent(body.strip("\n") + "\nreturn res", "    ") + "\n"
     yields = "\n".join(f"if {a!r} in res and context.op_execution_context.selected_output_names and {_ident(n)!r} in context.op_execution_context.selected_output_names:\n    yield dg.Output(res[{a!r}], output_name={_ident(n)!r}, metadata={{'dagster/row_count': len(res[{a!r}])}})"
                        for a, n in names.items())
-    body = textwrap.indent(body.strip("\n") + "\n" + yields, "    ")
+    body = textwrap.indent(prelude + body.strip("\n") + "\n" + yields, "    ")
     return (f"@dg.multi_asset(\n    name={fn!r},\n    ins={{{insd}}},\n    outs={{{outs}}},\n    can_subset=True,\n"
             f"    description={_desc(tool)!r},\n)\ndef {fn}({', '.join(args)}):\n{body}\n")
 
@@ -146,9 +159,43 @@ def _formula_expr(ctx, p: ToolPlan, field: str, src: str, mode="vector", current
         return None
 
 
+_WS_ESC = {" ": "\\x20", "\t": "\\t", "\n": "\\n", "\r": "\\r"}
+_STR_LIT = re.compile(r"(?s)^([A-Za-z]*)(['\"])(.*)\2$")
+
+
+def _ws_safe(code: str) -> str:
+    """The registry filter, formula and multi_row_formula collapse every whitespace run in the expression before eval
+    (`" ".join(expr.split())`), inside string literals too: StartsWith([F], '  `') became a test for ' `'. A run of two or
+    more whitespace characters, or a tab or newline, inside a string literal is written with escapes (\\x20, \\t, \\n),
+    which survive the collapse and mean the same string."""
+    import io
+    import tokenize
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO(code).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return code
+    offs = [0]
+    for ln in code.splitlines(keepends=True):
+        offs.append(offs[-1] + len(ln))
+    out, last = [], 0
+    for t in toks:
+        if t.type != tokenize.STRING or not re.search(r"\s\s|[\t\n\r]", t.string):
+            continue
+        m = _STR_LIT.match(t.string)
+        if not m or "r" in m.group(1).lower() or m.group(3).startswith(m.group(2) * 2):
+            continue  # raw and triple-quoted literals are left as they are
+        a = offs[t.start[0] - 1] + t.start[1]
+        b = offs[t.end[0] - 1] + t.end[1]
+        body = re.sub(r"\s{2,}|[\t\n\r]", lambda w: "".join(_WS_ESC.get(c, "\\x%02x" % ord(c)) for c in w.group(0)), m.group(3))
+        out.append(code[last:a] + m.group(1) + m.group(2) + body + m.group(2))
+        last = b
+    return "".join(out) + code[last:] if out else code
+
+
 def _wrap(ctx, kind: str, code: str, extra: str = "") -> str:
-    """Expression string for the registry formula/filter: evaluated through alteryx_rt so an error fails the run (not NaN)."""
-    return f'__import__("{ctx.pkg}.alteryx_rt", fromlist=["_"]).{kind}(df, lambda df, rt: {code}{extra})'
+    """Expression string for the registry formula/filter: evaluated through alteryx_rt so an error fails the run (not NaN).
+    Whitespace runs inside string literals are escaped (_ws_safe): the registry collapses them before eval."""
+    return f'__import__("{ctx.pkg}.alteryx_rt", fromlist=["_"]).{kind}(df, lambda df, rt: {_ws_safe(code)}{_ws_safe(extra) if extra else extra})'
 
 
 def _fields_meta(tool: Tool, anchor="Output") -> list[FieldInfo]:
@@ -374,6 +421,8 @@ def h_textinput(ctx, tool: Tool, p: ToolPlan) -> None:
         if c in types:
             continue
         vals = [r[j] for r in rows if j < len(r) and r[j].strip() != ""]
+        if any(re.fullmatch(r"[+-]?0\d+(\.\d*)?", v.strip()) for v in vals):
+            continue  # a leading zero keeps the field text: WC046's saved answer reads 0990930 as text (Left gives "0")
         if vals and all(re.fullmatch(r"[+-]?\d{1,18}", v.strip()) for v in vals):
             dtypes[c], inferred[c] = "Int64", "Int64"
         elif vals and all(re.fullmatch(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", v.strip()) for v in vals):
@@ -398,6 +447,9 @@ def _file_target(tool: Tool) -> tuple[str, str, dict]:
     return raw, fmt, (el.attrib if el is not None else {})
 
 
+KNOWN_FILE_EXTS = {"csv", "txt", "tsv", "xlsx", "xls", "xlsm", "yxdb", "parquet", "json", "shp", "zip", "avro", "xml", "sav", "dbf"}
+
+
 def classify_source(raw: str, fmt: str) -> tuple[str, str, str]:
     """(kind, location, detail): kind file:<ext> | db:<driver> | alias | unknown."""
     low = raw.lower()
@@ -411,6 +463,8 @@ def classify_source(raw: str, fmt: str) -> tuple[str, str, str]:
     path = raw.split("|||")[0]
     m = re.search(r"\.([A-Za-z0-9]+)$", path)
     ext = (m.group(1).lower() if m else "") or fmt
+    if fmt and ext not in KNOWN_FILE_EXTS:
+        ext = fmt  # the saved FileFormat decides for an extension the converter does not know (a .sql file read as delimited text)
     return "file:" + ext, path, (raw.split("|||")[1] if "|||" in raw else "")
 
 
@@ -453,7 +507,7 @@ def h_input(ctx, tool: Tool, p: ToolPlan) -> None:
             if header.strip().lower() == "false":
                 # dataframe_from_csv has no header option: read in the runtime with Alteryx's Field_1..n names
                 p.python.append(PyAsset(name, _py_asset(ctx, tool, name, [], [],
-                    f"return rt.read_delimited({path!r}, {chr(9) if delim == chr(92) + 't' else delim!r}, header=False, nrows={int(limit) if limit else None!r}, fields={fields!r})")))
+                    f"return rt.read_delimited({path!r}, {chr(9) if delim == chr(92) + 't' else delim!r}, header=False, nrows={int(limit) if limit else None!r}, fields={fields!r}, field_len={int(field_len) if field_len.isdigit() else None!r})")))
                 p.python_reason = "dataframe_from_csv has no option for a file without a header row"
                 p.notes.append("CSV input without a header row -> rt.read_delimited: fields named as Alteryx saved them (Field_1..n by default), all text")
                 p.status = P.PYTHON
@@ -509,7 +563,7 @@ def h_input(ctx, tool: Tool, p: ToolPlan) -> None:
         p.status = P.COMPONENT_TODO if p.todos else P.COMPONENT
         return
     # databases
-    env = "ALTERYX_CONN_" + slug(loc, 30).upper()
+    env = P.conn_env_name(loc)
     p.env.append(env)
     table_or_query = detail.strip()
     if not table_or_query:
@@ -541,6 +595,19 @@ def h_output(ctx, tool: Tool, p: ToolPlan) -> None:
         if ext in ("csv", "txt"):
             fso = tool.config.find("FormatSpecificOptions")
             delim = (fso.findtext("Delimeter") if fso is not None else None) or ","
+            hdr = ((fso.findtext("HeaderRow") if fso is not None else None) or "True").strip().lower() != "false"
+            if not hdr or delim in ("\\0", ""):
+                bom = ((fso.findtext("WriteBOM") if fso is not None else None) or "False").strip().lower() == "true"
+                crlf = ((fso.findtext("LineEndStyle") if fso is not None else None) or "CRLF").strip().upper() != "LF"
+                fq = ((fso.findtext("ForceQuotes") if fso is not None else None) or "Never").strip().lower() == "always"
+                d = chr(9) if delim == chr(92) + "t" else delim
+                p.python.append(PyAsset(name, _py_asset(ctx, tool, name, [up], [],
+                    f"rt.write_delimited(in0, {path!r}, {d!r}, header={hdr!r}, bom={bom!r}, crlf={crlf!r}, force_quotes={fq!r})\nreturn in0")))
+                p.python_reason = "dataframe_to_csv has no header-row or line-end option" + (" and no 'no delimiter' mode" if delim in ("\\0", "") else "")
+                p.notes.append("CSV output " + ("without a header row" if not hdr else "") + (" with no delimiter (one field per line)" if delim in ("\\0", "") else "")
+                               + " -> rt.write_delimited (BOM, line ends and quoting as saved)")
+                p.status = P.PYTHON
+                return
             a = {**_common(ctx, tool, name, p), "upstream_asset_key": up, "file_path": path, "delimiter": "\t" if delim == "\\t" else delim}
             p.registry = ["dataframe_to_csv"]
             p.docs.append(YamlDoc("DataframeToCsvComponent", a))
@@ -587,7 +654,7 @@ def h_output(ctx, tool: Tool, p: ToolPlan) -> None:
             return
         p.status = P.COMPONENT_TODO if p.todos else P.COMPONENT
         return
-    env = "ALTERYX_CONN_" + slug(loc, 30).upper()
+    env = P.conn_env_name(loc)
     p.env.append(env)
     table = detail.strip()
     if not table:

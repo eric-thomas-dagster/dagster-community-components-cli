@@ -93,3 +93,21 @@ def redact_plan(p: "ToolPlan") -> None:
         d.comment = redact(d.comment) if d.comment else d.comment
     for a in p.python:
         a.source = redact(a.source)
+
+
+_CRED_KEY = re.compile(r"(?i)^\s*(pwd|password|passwd|pass|uid|user\s*id|userid|user|username|user\s*name|token|secret|key|apikey|api_key|accesskey|access_key|secretkey|secret_key|account\s*key)\s*$")
+
+
+def conn_env_name(loc: str) -> str:
+    """The environment variable for a connection, named from the parts of the connection string that are not credentials
+    (DSN, driver, server, database, alias...). Password and user values, and Alteryx-encrypted values, never reach the name:
+    a name is copied into code, YAML, .env.example and reports."""
+    from .model import slug
+    text = _ENC.sub("", loc or "")
+    parts = []
+    for seg in re.split(r"[;&]", text):
+        k, eq, _v = seg.partition("=")
+        if eq and _CRED_KEY.match(k):
+            continue
+        parts.append(seg)
+    return "ALTERYX_CONN_" + slug(";".join(parts) or "db", 30).upper()

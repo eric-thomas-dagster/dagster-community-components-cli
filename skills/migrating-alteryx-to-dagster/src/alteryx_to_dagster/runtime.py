@@ -568,11 +568,72 @@ def _re_flags(icase):
     return re.IGNORECASE if _ci(icase) else 0
 
 
+_POSIX = {"alpha": "a-zA-Z", "digit": "0-9", "alnum": "a-zA-Z0-9", "upper": "A-Z", "lower": "a-z", "space": r"\s",
+          "blank": r" \t", "punct": r"!-/:-@\[-`{-~", "xdigit": "0-9A-Fa-f", "word": r"\w", "cntrl": r"\x00-\x1f\x7f",
+          "print": r"\x20-\x7e", "graph": r"\x21-\x7e"}
+_BOOST_CACHE: dict = {}
+
+
+def boost_re(pattern):
+    """Alteryx's regular expressions are Boost (Perl syntax). Most read the same in Python's re; these do not and are
+    translated: the word anchors \\< and \\> (start and end of a word; Python reads a literal < and >), POSIX classes
+    [[:alpha:]] inside brackets, \\Q...\\E literal text and \\h (horizontal space). Everything else is passed through."""
+    p = _s(pattern)
+    if p in _BOOST_CACHE:
+        return _BOOST_CACHE[p]
+    out, i, n, in_cls = [], 0, len(p), False
+    while i < n:
+        c = p[i]
+        if c == "\\" and i + 1 < n:
+            d = p[i + 1]
+            if d == "Q":
+                j = p.find("\\E", i + 2)
+                lit = p[i + 2:] if j < 0 else p[i + 2:j]
+                out.append(re.escape(lit))
+                i = n if j < 0 else j + 2
+                continue
+            if not in_cls and d == "<":
+                out.append(r"\b(?=\w)")
+            elif not in_cls and d == ">":
+                out.append(r"\b(?<=\w)")
+            elif d == "h":
+                out.append(r" \t" if in_cls else r"[ \t]")
+            else:
+                out.append(c + d)
+            i += 2
+            continue
+        if in_cls and p.startswith("[:", i):
+            j = p.find(":]", i + 2)
+            name = p[i + 2:j] if j > 0 else ""
+            if name in _POSIX:
+                out.append(_POSIX[name])
+                i = j + 2
+                continue
+        if c == "[" and not in_cls:
+            in_cls = True
+            out.append(c)
+            i += 1
+            if i < n and p[i] == "^":
+                out.append("^")
+                i += 1
+            if i < n and p[i] == "]":  # a ] first in the class is a literal
+                out.append(r"\]")
+                i += 1
+            continue
+        if c == "]" and in_cls:
+            in_cls = False
+        out.append(c)
+        i += 1
+    r = "".join(out)
+    _BOOST_CACHE[p] = r
+    return r
+
+
 @_lift
 def regex_match(s, pattern, icase=1):
     if _null(s):
         return False
-    return re.fullmatch(_s(pattern), _s(s), _re_flags(icase) | re.S) is not None
+    return re.fullmatch(boost_re(pattern), _s(s), _re_flags(icase) | re.S) is not None
 
 
 def _dollar_groups(r):
@@ -583,14 +644,14 @@ def _dollar_groups(r):
 def regex_replace(s, pattern, repl, icase=1):
     if _null(s):
         return None
-    return re.sub(_s(pattern), _dollar_groups("" if _null(repl) else _s(repl)), _s(s), flags=_re_flags(icase))
+    return re.sub(boost_re(pattern), _dollar_groups("" if _null(repl) else _s(repl)), _s(s), flags=_re_flags(icase))
 
 
 @_lift
 def regex_countmatches(s, pattern, icase=1):
     if _null(s):
         return 0
-    return len(re.findall(_s(pattern), _s(s), _re_flags(icase)))
+    return len(re.findall(boost_re(pattern), _s(s), _re_flags(icase)))
 
 
 @_lift
@@ -1069,17 +1130,8 @@ def datetimeformat(dt, fmt, lang=None):
     return d.strftime(f)
 
 
-@_lift
-def datetimeparse(s, fmt, lang=None):
-    """Python strptime with Alteryx's '/'=='-' and whitespace rules. %Y and %y both read 4 or 2 digits, as Alteryx's
-    docs give it; 2 digits fall in the current year -66 .. +33. Month abbreviations must be exact. A mismatch gives
-    Null (Alteryx also warns)."""
-    if _null(s):
-        return None
-    f = _translate_fmt(_s(fmt), True)
-    txt = re.sub(r"\s+", " ", _s(s).strip()).replace("/", "-")
-    f = re.sub(r"\s+", " ", f).replace("/", "-")
-    d = None
+def _strptime_years(txt, f):
+    """strptime where %Y and %y each read 4 or 2 digits; 2 digits fall in the current year -66 .. +33. None on a mismatch."""
     tries = [(f, False)]
     if "%y" in f or "%Y" in f:
         tries = [(f.replace("%y", "%Y"), False), (f.replace("%Y", "%y"), True)]
@@ -1091,7 +1143,21 @@ def datetimeparse(s, fmt, lang=None):
         if two:
             base = _dt.date.today().year - 66
             d = d.replace(year=base + ((d.year % 100 - base) % 100))
-        break
+        return d
+    return None
+
+
+@_lift
+def datetimeparse(s, fmt, lang=None):
+    """Python strptime with Alteryx's '/'=='-' and whitespace rules. %Y and %y both read 4 or 2 digits, as Alteryx's
+    docs give it; 2 digits fall in the current year -66 .. +33. Month abbreviations must be exact. A mismatch gives
+    Null (Alteryx also warns)."""
+    if _null(s):
+        return None
+    f = _translate_fmt(_s(fmt), True)
+    txt = re.sub(r"\s+", " ", _s(s).strip()).replace("/", "-")
+    f = re.sub(r"\s+", " ", f).replace("/", "-")
+    d = _strptime_years(txt, f)
     if d is None:
         return None
     has_time = any(c in f for c in ("%H", "%I", "%M", "%S"))
@@ -1439,6 +1505,11 @@ def _concat(s, start="", sep=",", end=""):
 
 def _agg(s, action, opts):
     a = action.lower()
+    if a.endswith("no0") and len(a) > 3:
+        # "<action> - Ignore 0's" (Alteryx Summarize docs): the same action over the non-zero values. AvgNo0 is the XML name
+        # seen in saved workflows; the same suffix is assumed for Median, Mode, Percentile, StdDev and Variance (UNCONFIRMED).
+        v = _as_num(s)
+        return _agg(s[~(v == 0).fillna(False)], action[:-3], opts)
     if a in ("spatialobjcombine", "spatialobjconvexhull", "spatialobjbbox", "spatialobjboundingrectangle"):
         # Summarize's spatial actions over the group's objects (GeoJSON text; runtime_spatial). Combine is a union.
         geoms = [g for g in (sp_geom(v) for v in s.tolist()) if g is not None]
@@ -2077,7 +2148,7 @@ def regex_tool(df, field, pattern, method, case_insensitive=True, outputs=None, 
                match_field=None, tokenize_n=None, tokenize_to_rows=False, root=None):
     """RegEx tool: 'match' appends a True/False field (full match, UNCONFIRMED); 'parse' writes one column per group;
     'replace' rewrites the field; 'tokenize' splits matches into columns or rows."""
-    rx = re.compile(pattern, re.IGNORECASE if case_insensitive else 0)
+    rx = re.compile(boost_re(pattern), re.IGNORECASE if case_insensitive else 0)
     out = df.copy()
     vals = out[field].tolist()
     m = method.lower()
@@ -2161,11 +2232,9 @@ def datetime_tool(df, field, fmt, to_string, out_field="DateTime_Out", out_type=
                 res.append(None)
                 continue
             txt = re.sub(r"\s+", " ", _s(v).strip()).replace("/", "-")
-            try:
-                d = _dt.datetime.strptime(txt, re.sub(r"\s+", " ", f).replace("/", "-"))
-                res.append(d.strftime("%H:%M:%S") if out_type == "Time" else _fmt_dt(d, out_type == "Date" or not has_time))
-            except ValueError:
-                res.append(None)
+            # yyyy also reads a 2-digit year (WC277: 5/27/92 with MM/dd/yyyy is 1992 in the saved answer), M and MM 1 or 2 digits
+            d = _strptime_years(txt, re.sub(r"\s+", " ", f).replace("/", "-"))
+            res.append(None if d is None else d.strftime("%H:%M:%S") if out_type == "Time" else _fmt_dt(d, out_type == "Date" or not has_time))
         out[out_field] = res
     return out
 
@@ -2482,15 +2551,50 @@ def write_multifile(df, base_path, field, mode="Path", keep_field=False, fmt="cs
     return pd.DataFrame(rows, columns=["path", "records"])
 
 
-def read_delimited(path, delimiter=",", header=True, nrows=None, fields=None):
+def read_delimited(path, delimiter=",", header=True, nrows=None, fields=None, field_len=None):
     """Input Data for a delimited text file, every field as text like Alteryx. Without a header row Alteryx names the
-    fields Field_1..Field_n (or the saved field names when the workflow kept them). An empty cell stays an empty string."""
+    fields Field_1..Field_n (or the saved field names when the workflow kept them). An empty cell stays an empty string.
+    Delimiter \\0 means none: each line is one field. field_len truncates every value, as Alteryx's Field Length does."""
     p = path.replace("${ALTERYX_DATA_DIR}", os.environ.get("ALTERYX_DATA_DIR", "."))
+    if delimiter in ("\\0", "\0", ""):
+        with open(p, encoding="utf-8-sig", newline="") as fh:
+            lines = fh.read().splitlines()
+        if header and lines:
+            name, lines = lines[0], lines[1:]
+        else:
+            name = (list(fields)[0] if fields and len(fields) == 1 else "Field_1")
+        if nrows is not None:
+            lines = lines[: int(nrows)]
+        df = pd.DataFrame({name: lines}, dtype=object)
+        return df.map(lambda v: v[: int(field_len)]) if field_len else df
     df = pd.read_csv(p, sep=delimiter, header=0 if header else None, dtype=str, keep_default_na=False, nrows=nrows)
+    if field_len:
+        df = df.map(lambda v: v[: int(field_len)] if isinstance(v, str) else v)
     if not header:
         names = list(fields) if fields and len(fields) == len(df.columns) else [f"Field_{i + 1}" for i in range(len(df.columns))]
         df.columns = names
     return df
+
+
+def write_delimited(df, path, delimiter=",", header=True, bom=False, crlf=True, force_quotes=False):
+    """Output Data to a delimited text file with Alteryx's options: header row on or off, delimiter \\0 (none: one field per
+    line, written as is), BOM, CRLF or LF line ends, quoting forced or only where needed. Returns None (a sink)."""
+    import csv
+    p = path.replace("${ALTERYX_DATA_DIR}", os.environ.get("ALTERYX_DATA_DIR", "."))
+    os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
+    eol = "\r\n" if crlf else "\n"
+    with open(p, "w", encoding="utf-8-sig" if bom else "utf-8", newline="") as fh:
+        if delimiter in ("\\0", "\0", ""):
+            rows = ([list(df.columns)] if header else []) + df.astype(object).where(df.notna(), "").values.tolist()
+            for r in rows:
+                fh.write("".join(_s(v) for v in r) + eol)
+            return None
+        w = csv.writer(fh, delimiter=delimiter, lineterminator=eol, quoting=csv.QUOTE_ALL if force_quotes else csv.QUOTE_MINIMAL)
+        if header:
+            w.writerow(list(df.columns))
+        for r in df.astype(object).where(df.notna(), "").values.tolist():
+            w.writerow([_s(v) for v in r])
+    return None
 
 
 # ====================================================================== batch and iterative macros

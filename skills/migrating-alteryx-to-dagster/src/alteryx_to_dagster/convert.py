@@ -22,7 +22,7 @@ from .loader import WorkflowError, load, load_bundle
 from .model import Connection, Tool, Workflow, slug
 from .plan import PyAsset, ToolPlan, YamlDoc
 
-REGISTRY_MIN = "0.10.231"
+REGISTRY_MIN = "0.10.232"
 # runtime.py plus every runtime_<area>.py module (reporting, spatial, ...), concatenated into the generated alteryx_rt.py
 RUNTIME_SOURCE = "\n\n".join(f.read_text(encoding="utf-8") for f in [Path(__file__).parent / "runtime.py",
                                                                         *sorted(Path(__file__).parent.glob("runtime_*.py"))])
@@ -513,6 +513,7 @@ def convert_paths(paths: list[Path], out_dir: Path, pkg: str = "alteryx_migrated
             stubbed = any(p.status in (P.STUB, P.UNSUPPORTED) for r in results[-len(wfs):] for p in r.ctx.plans.values())
             status.advance(current=f.name, stubbed=1 if stubbed else 0)
     _relink_yxdb(results)
+    _link_file_chains(results)
     write_project(results, out_dir, pkg)
     cleanup(tmp)
     return results
@@ -535,6 +536,61 @@ def _relink_yxdb(results: list[WorkflowResult]) -> None:
                         d.attributes.pop("nrows", None)
                         p.registry = ["file_ingestion" if x == "dataframe_from_yxdb" else x for x in p.registry]
                         p.notes.append("reads the Parquet file another converted workflow writes in place of this .yxdb")
+
+
+_DEPS_READERS = {"DataframeFromCsvComponent", "DataframeFromYxdbComponent", "FileIngestionComponent", "DataframeFromExcelComponent"}
+
+
+def _file_base(raw: str) -> str:
+    path = (raw or "").split("|||")[0]
+    if re.match(r"(?i)^[a-z]{2,}:", path) and not re.match(r"(?i)^[a-z]:[\\/]", path):
+        return ""  # a database connection, not a file
+    return PureWindowsPath(path.replace("/", "\\")).name.lower()
+
+
+def _asset_names(p) -> list[str]:
+    names = [d.attributes.get("asset_name") for d in p.docs if d.attributes.get("asset_name")]
+    for a in p.python:
+        m = re.search(r"name='([^']+)'", a.source) or re.search(r'name="([^"]+)"', a.source)
+        if m:
+            names.append(m.group(1))
+    return names
+
+
+def _link_file_chains(results: list[WorkflowResult]) -> None:
+    """A file one converted workflow writes and another reads (an estate's chain): the reader's asset gets a lineage-only
+    dependency on the writer's, so Dagster runs the writer first and the graph shows the chain. Matched by file name,
+    as the estate view does; a reader that is a component without a deps field gets a note instead."""
+    writers: dict[str, list[tuple[str, str]]] = {}
+    for r in results:
+        for p in r.ctx.plans.values():
+            if p.tool in ("DbFileOutput",):
+                for raw in p.connections:
+                    b = _file_base(raw)
+                    if b:
+                        for n in _asset_names(p)[-1:]:
+                            writers.setdefault(b, []).append((r.wslug, n))
+    if not writers:
+        return
+    for r in results:
+        for p in r.ctx.plans.values():
+            if p.tool not in ("DbFileInput",):
+                continue
+            ups = sorted({n for raw in p.connections for (w, n) in writers.get(_file_base(raw), []) if w != r.wslug})
+            if not ups:
+                continue
+            linked = False
+            for d in p.docs:
+                if d.component in _DEPS_READERS:
+                    d.attributes["deps"] = sorted(set(d.attributes.get("deps") or []) | set(ups))
+                    linked = True
+            for a in p.python:
+                if "    deps=" not in a.source:
+                    new = re.sub(r"(\n    ins=\{[^\n]*\},\n)", lambda m: m.group(1) + f"    deps={ups!r},\n", a.source, count=1)
+                    linked = linked or new != a.source
+                    a.source = new
+            p.notes.append(("depends on " if linked else "reads a file written by ") + ", ".join(f"`{u}`" for u in ups)
+                           + " (another converted workflow writes the file it reads)" + ("" if linked else ": order the runs by hand"))
 
 
 def write_project(results: list[WorkflowResult], out_dir: Path, pkg: str) -> None:
