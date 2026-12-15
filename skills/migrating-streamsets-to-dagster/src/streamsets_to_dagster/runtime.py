@@ -1849,12 +1849,14 @@ def frame_origin(run: Run, inst: str, df, *, outputs, drop=(), batch: int = 1000
 _CDC_OP = {"insert": 1, "delete": 2, "update": 3}
 
 
-def cdc_frame_origin(run: Run, inst: str, df, *, outputs, batch: int = 1000):
+def cdc_frame_origin(run: Run, inst: str, df, *, outputs, batch: int = 1000, meta_prefix: str = ""):
     """MySQL Binary Log origin on the registry's cdc_events_to_dataframe asset: each change (a row of image columns, `_cdc_op` and the table, schema, log_file
     and log_pos metadata columns) becomes a record shaped like the stage's: /Type, /Table, /Database, /BinLogFilename, /BinLogPosition, and /Data (insert,
     update) or /OldData (delete), with the attribute sdc.operation.type 1 / 2 / 3. Rows of several tables share one frame: a column that is null in every row
-    of a table is taken as not belonging to that table and left out of its records."""
-    meta = {"_cdc_op", "table", "schema", "log_file", "log_pos"}
+    of a table is taken as not belonging to that table and left out of its records. `meta_prefix` is the asset's metadata_prefix (`_sdc_` gives
+    `_sdc_table`, ...), so a source column named `table` stays in the image."""
+    tcol, scol, fcol, pcol = (meta_prefix + n for n in ("table", "schema", "log_file", "log_pos"))
+    meta = {"_cdc_op", tcol, scol, fcol, pcol}
 
     def gen():
         if run.dry or df is None:
@@ -1865,17 +1867,17 @@ def cdc_frame_origin(run: Run, inst: str, df, *, outputs, batch: int = 1000):
         d = df.astype(object).where(df.notna(), None)
         cols = [c for c in d.columns if c not in meta]
         own = {}
-        if "table" in d.columns:
-            for t, part in d.groupby(d["table"].astype(str), sort=False):
+        if tcol in d.columns:
+            for t, part in d.groupby(d[tcol].astype(str), sort=False):
                 own[t] = [c for c in cols if part[c].notna().any()]
         recs = []
         for row in d.to_dict("records"):
             op = str(row.get("_cdc_op") or "").lower()
-            table = str(row.get("table") or "")
-            if "." in table and row.get("schema"):
+            table = str(row.get(tcol) or "")
+            if "." in table and row.get(scol):
                 table = table.split(".", 1)[1]               # schema-qualified when the monitor tracks several databases
-            image = {c: row[c] for c in own.get(str(row.get("table")), cols)}
-            value = {"Type": op.upper(), "Table": table, "Database": row.get("schema"), "BinLogFilename": row.get("log_file"), "BinLogPosition": row.get("log_pos"),
+            image = {c: row[c] for c in own.get(str(row.get(tcol)), cols)}
+            value = {"Type": op.upper(), "Table": table, "Database": row.get(scol), "BinLogFilename": row.get(fcol), "BinLogPosition": row.get(pcol),
                      ("OldData" if op == "delete" else "Data"): image}
             recs.append(Record(value, {"sdc.operation.type": str(_CDC_OP.get(op, 1))}))
         for i in range(0, len(recs), batch):

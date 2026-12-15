@@ -47,6 +47,7 @@ def test_binlog_origin_becomes_the_monitor_sensor_and_the_changes_asset(tmp_path
     asset, sensor = _docs(res)
     assert asset["type"].endswith("CdcEventsToDataframeComponent")
     assert asset["attributes"]["metadata_columns"] == ["table", "schema", "log_file", "log_pos"]
+    assert asset["attributes"]["metadata_prefix"] == "_sdc_" and asset["attributes"]["on_metadata_collision"] == "fail"
     a = sensor["attributes"]
     assert sensor["type"].endswith("MySQLCDCMonitorSensorComponent")
     assert a["op_name"] == asset["attributes"]["asset_name"] and a["default_status"] == "stopped"
@@ -56,7 +57,7 @@ def test_binlog_origin_becomes_the_monitor_sensor_and_the_changes_asset(tmp_path
     unit = next(i for i in res.items if i.kind == "pipeline")
     assert unit.status == "review" and "continuous origin" not in " ".join(unit.notes)
     assert res.meta["pipelines"][CDC]["origin_component"] == asset["attributes"]["asset_name"]
-    assert "dagster-community-components>=0.10.232" in (tmp_path / "r232_yaml" / "pyproject.toml").read_text()
+    assert "dagster-community-components>=0.10.234" in (tmp_path / "r232_yaml" / "pyproject.toml").read_text()
 
 
 def test_include_ignore_tables_and_initial_offset_cross_to_the_sensor(tmp_path, fix):
@@ -113,12 +114,12 @@ def test_hive_drift_with_a_literal_table_runs_on_hive_table_sync_parquet_and_hiv
     s = sync["attributes"]
     assert (s["database"], s["table"], s["location"], s["partition_columns"]) == ("default", "shipping", "/user/hive/warehouse/shipping", ["dt"])
     assert s["upstream_asset_key"] == "ss_drift_synchronization_for_hive"
-    assert pq["attributes"]["file_path"] == "${SDC_WEBHDFS_URL_HADOOPFS_01}/user/hive/warehouse/shipping/dt={row.dt}/sdc.parquet"
+    assert pq["attributes"]["file_path"] == "${SDC_WEBHDFS_URL_HADOOPFS_01}/user/hive/warehouse/shipping/dt={row.dt}/sdc-{run_id}.parquet"
     assert pq["attributes"]["upstream_asset_key"] == s["asset_name"] and q["attributes"]["deps"] == [pq["attributes"]["asset_name"]]
     assert q["attributes"]["hql"] == "INVALIDATE METADATA default.shipping"
     assert not [i for i in res.items if i.status == "unmapped"]
     toml = (tmp_path / "r232_hive" / "pyproject.toml").read_text()
-    assert "dagster-community-components>=0.10.232" in toml and "impyla" in toml
+    assert "dagster-community-components>=0.10.234" in toml and "impyla" in toml
 
     # run it: SQLite source, the Hive DDL as a dry run, WebHDFS replaced by a local directory
     full = tmp_path / "r232_hive" / "src" / "r232_hive" / path
@@ -166,12 +167,16 @@ def test_hive_drift_with_a_literal_table_runs_on_hive_table_sync_parquet_and_hiv
     import pandas as pd
     files = sorted(out.rglob("*.parquet"))
     assert [f.parent.name for f in files] == ["dt=2026-01-01", "dt=2026-01-02"]
+    assert {f.name for f in files} == {f"sdc-{r.run_id}.parquet"}                    # {run_id} filled (registry 0.10.234, ask R4)
     assert pd.read_parquet(files[0]).to_dict("records") == [{"id": 1, "city": "Oslo"}]
     ddl = [x for x in ran if not x.startswith("SHOW")]
     assert ddl[0] == ("CREATE EXTERNAL TABLE IF NOT EXISTS `default`.`shipping` (`id` BIGINT, `city` STRING) PARTITIONED BY (`dt` STRING) "
                       "STORED AS PARQUET LOCATION '/user/hive/warehouse/shipping'")
     assert [x.split("PARTITION ")[1] for x in ddl[1:]] == ["(`dt`='2026-01-01') LOCATION '/user/hive/warehouse/shipping/dt=2026-01-01'",
                                                            "(`dt`='2026-01-02') LOCATION '/user/hive/warehouse/shipping/dt=2026-01-02'"]
+    r2 = defs.resolve_implicit_global_asset_job_def().execute_in_process(asset_selection=keys, instance=dg.DagsterInstance.ephemeral())
+    assert r2.success                                                                   # a second run adds a file per partition, as StreamSets did
+    assert sorted(f.name for f in (out / "user/hive/warehouse/shipping/dt=2026-01-01").iterdir()) == sorted([f"sdc-{r.run_id}.parquet", f"sdc-{r2.run_id}.parquet"])
 
 
 def test_hive_drift_with_a_per_record_table_name_keeps_its_stubs_and_says_why(tmp_path, fix):
