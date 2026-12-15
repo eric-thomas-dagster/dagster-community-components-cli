@@ -274,7 +274,9 @@ COMPONENT_META_FIELDS: dict[str, set[str]] = {
 
 
 # How each registry component runs, as its execution kind (after the systems the operator names; dagster_idioms.kinds_for).
-DOP_COMPONENTS = {"SqlAssetComponent", "ShellCommandAssetComponent", "DbtCommandAssetComponent"}     # 0.10.232: `depends_on_past: true` (#219); more in the next release (#222)
+DOP_COMPONENTS = {"SqlAssetComponent", "ShellCommandAssetComponent", "DbtCommandAssetComponent",     # 0.10.232: `depends_on_past: true` (#219)
+                  "SparkSubmitAssetComponent", "HiveQueryAssetComponent", "EmailSendAssetComponent",  # 0.10.233: the same field (#222)
+                  "TriggerJobAssetComponent", "SSHAssetComponent", "TaskChainAssetComponent"}
 COMPONENT_EXEC_KIND = {"ShellCommandAssetComponent": "shell", "PythonCallableAssetComponent": "python", "WaitUntilAssetComponent": "sensor", "K8sJobAssetComponent": "kubernetes",
                        "TriggerJobAssetComponent": "dagster", "SqlAssetComponent": "sql", "EmailSendAssetComponent": "email", "DbtCommandAssetComponent": "dbt",
                        "SparkSubmitAssetComponent": "spark", "HiveQueryAssetComponent": "hive", "UvScriptAssetComponent": "python"}
@@ -2243,7 +2245,7 @@ requires-python = ">=3.10,<3.15"
 version = "0.1.0"
 dependencies = [
     "dagster",
-    "dagster-community-components>=0.10.232",
+    "dagster-community-components>=0.10.233",
 ]
 
 [dependency-groups]
@@ -3438,7 +3440,7 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
     job_tags_ = {**({"airflow/dag_id": dag_id} if summary.get("max_active_runs") else {}), **({"dagster/max_runtime": str(summary["run_timeout_s"])} if summary.get("run_timeout_s") else {})}
     ctx_py_ = bool(summary.get("uses_context")) and dsp is None and any("af_context(" in f_ for f_ in step_fns)    # a Python step renders Airflow templates: it needs Airflow's dates as run tags (template_vars components read the schedule tick)
     if dop_refused_:
-        return refuse("; ".join(f"{t_}: {dop_caveat_[t_]}" for t_ in sorted(dop_refused_)) + (" (depends_on_past needs a time-partitioned DAG and sql_asset, shell_command_asset or dbt_command_asset)"), dop_refused_)
+        return refuse("; ".join(f"{t_}: {dop_caveat_[t_]}" for t_ in sorted(dop_refused_)) + (" (depends_on_past needs a time-partitioned DAG and a component that carries it: sql, shell, dbt command, spark-submit, Hive, email, trigger, SSH or task chain)"), dop_refused_)
     if dop_comp_:
         step_caveats.append({"task": dop_comp_[0], "kind": "degraded", "reason": "components output: depends_on_past is `depends_on_past: true` on " + ", ".join(sorted(dop_comp_))
                              + ": each asset depends on its own previous partition, and a partition fails before doing any work when the previous one is not materialized (Airflow waits instead). "
@@ -9184,7 +9186,7 @@ def main(argv: list[str] | None = None) -> int:
                          "and <dag>_steps.py for the tasks that do not (a DAG with no component form at all is defs/<dag>/<dag>.py); the report says per task which it is and why. "
                          "python: generated Python only, one defs/<dag>.py per DAG (also AIRFLOW_MIGRATION_OUTPUT=python)")
     ap.add_argument("--scaffold", action="store_true",
-                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.232, dagster-dg-cli), "
+                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.233, dagster-dg-cli), "
                          "<package>/__init__.py, <package>/definitions.py (load_from_defs_folder) and tests/__init__.py, in the shape `create-dagster project` writes; existing files are never overwritten. "
                          "Use with --out-dir <project>/src/<package>/defs")
     ap.add_argument("--dbt-dir", default="dbt", help="where the dbt projects of converted Cosmos DAGs are expected, relative to the package (default dbt): the converter "

@@ -91,6 +91,28 @@ def test_depends_on_past_on_a_partitioned_component_is_its_depends_on_past_field
     assert any("Report materialization" in c["reason"] for c in d["caveats"])
 
 
+DOP_MORE = '''
+from datetime import datetime
+from airflow import DAG
+from airflow.operators.email import EmailOperator
+from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
+with DAG("dop_more", start_date=datetime(2024, 1, 1), schedule="0 6 * * *", catchup=False, default_args={"depends_on_past": True}) as dag:
+    load = SQLExecuteQueryOperator(task_id="load", conn_id="wh", sql="INSERT INTO t SELECT * FROM s WHERE d = '{{ ds }}'")
+    mail = EmailOperator(task_id="mail", to="ops@example.com", subject="loaded {{ ds }}", html_content="done")
+    load >> mail
+'''
+
+
+def test_depends_on_past_reaches_the_components_registry_0_10_233_added(tmp_path):
+    """0.10.233 (templates #222): email / spark-submit / Hive / trigger components carry depends_on_past too."""
+    rep, out = convert(tmp_path, {"d.py": DOP_MORE})
+    d = rep["dags"]["dop_more"]
+    assert set(d["component_tasks"]) == {"load", "mail"}, d["python_tasks"]
+    y = (out / "dop_more" / "components" / "defs.yaml").read_text()
+    mail_doc = next(doc for doc in y.split("---") if "EmailSendAssetComponent" in doc)
+    assert "depends_on_past: true" in mail_doc
+
+
 UV_COMP = '''
 from datetime import datetime
 from airflow.decorators import dag, task
