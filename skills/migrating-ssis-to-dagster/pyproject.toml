@@ -20,7 +20,7 @@ dev = [
     "pytest>=8",
     "dagster>=1.11",
     "dagster-dg-cli",
-    "dagster-community-components>=0.10.235",
+    "dagster-community-components>=0.10.237",
     "sqlalchemy>=2",
     "pandas>=2.3.3",
     "openpyxl>=3.1.5",

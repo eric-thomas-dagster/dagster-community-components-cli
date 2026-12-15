@@ -17,7 +17,7 @@ Migrate honestly and incrementally. Three rules shape the work:
 
 ```
 uv sync --extra dev        # converter and tests (click, pyyaml, pandas, pytest)
-uv sync --extra registry   # dagster, dg, dagster-community-components>=0.10.235: needed to load and run generated projects
+uv sync --extra registry   # dagster, dg, dagster-community-components>=0.10.237: needed to load and run generated projects
 ```
 
 Check component names and fields against the installed package (`dagster-component schema <id>`, or the component source), never from memory. `reference/registry-audit.md` records what each component used here actually does, read from source at 0.10.232.

@@ -45,7 +45,7 @@ def test_the_released_wheel_has_what_the_converter_calls():
     from dagster_community_components.asset_checks.soda_check.component import SodaCheckComponent
     assert callable(parse_bteq_import) and hasattr(TeradataSession, "import_bteq") and hasattr(TeradataResource, "import_vartext")
     assert "strict_outcomes" in SodaCheckComponent.model_fields
-    assert '"dagster-community-components>=0.10.235",' in (HERE.parent / "convert_ir.py").read_text(encoding="utf-8")
+    assert '"dagster-community-components>=0.10.237",' in (HERE.parent / "convert_ir.py").read_text(encoding="utf-8")
 
 
 # ---- row 18: BTEQ .IMPORT VARTEXT -------------------------------------------------------------------------------------------------------------------------------

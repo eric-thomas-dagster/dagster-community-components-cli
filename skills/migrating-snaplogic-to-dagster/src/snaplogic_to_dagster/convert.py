@@ -2755,7 +2755,7 @@ def project_deps(results: list[PipelineResult], emitted: dict[str, Account], has
     """The generated project's dependencies: exactly what its code imports. dagster and the registry always; each emitted resource's packages; and the
     packages the generated ops reach through snaplogic_rt.py (boto3 for s3:// without an S3 account, sqlalchemy for SQL Server, ...). snaplogic_rt.py
     itself imports only the standard library at module level (tested)."""
-    out = ["dagster>=1.11", "dagster-community-components>=0.10.235"]          # 0.10.235: insert_rows quote_identifiers, execute none_if_no_result_set (templates #267)
+    out = ["dagster>=1.11", "dagster-community-components>=0.10.237"]          # 0.10.235: insert_rows quote_identifiers, execute none_if_no_result_set (templates #267)
     extra = {d for r in results for d in r.pip}
     for a in emitted.values():
         extra.update(COMPONENT_DEPS.get(a.component or "", []))

@@ -84,7 +84,7 @@ def test_snowflake_and_databricks_insert_emit_insert_rows(tmp_path):
     assert "sl.bound_insert(context.resources.sl_databricks_dbx, 'dbapi', schema, table, rows, '`', create_table=False)" in src
     todos = " ".join(t for o in proj.pipelines[0].outcomes for t in o.todos)
     assert "createTable: CREATE TABLE IF NOT EXISTS first" in todos and "here the table must already exist" not in todos
-    assert '"dagster-community-components>=0.10.235"' in (out / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"dagster-community-components>=0.10.237"' in (out / "pyproject.toml").read_text(encoding="utf-8")
 
 
 # The generated project, with dagster_snowflake blocked (the stand-in loads) and the stand-in's connection replaced by a recording fake.

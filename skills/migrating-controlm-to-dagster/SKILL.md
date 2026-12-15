@@ -8,7 +8,7 @@ description: Guide for migrating BMC Control-M job definitions (Automation API "
 ## Install first
 
 ```
-uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.236 or later)
+uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.237 or later)
 ```
 
 | Feature | Needs |

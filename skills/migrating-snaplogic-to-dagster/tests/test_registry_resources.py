@@ -471,9 +471,9 @@ def test_pyproject_lists_only_what_the_generated_code_needs(tmp_path):
         text = (out / "pyproject.toml").read_text(encoding="utf-8")
         return [d.strip(' "') for d in text.split("dependencies = [", 1)[1].split("]", 1)[0].split(",")]
     gen = {"g": _snap("g", "transform-jsongenerator", "Gen", {"editable_content": _lit("[{}]")})}
-    assert deps(gen) == ["dagster>=1.11", "dagster-community-components>=0.10.235"]          # no boto3, no requests, no sqlalchemy
+    assert deps(gen) == ["dagster>=1.11", "dagster-community-components>=0.10.237"]          # no boto3, no requests, no sqlalchemy
     local = {**gen, "f": _fmt("f"), "w": _writer("w", "out.json")}
-    assert deps(local, [("g", "output0", "f", "input0"), ("f", "output0", "w", "input0")]) == ["dagster>=1.11", "dagster-community-components>=0.10.235"]
+    assert deps(local, [("g", "output0", "f", "input0"), ("f", "output0", "w", "input0")]) == ["dagster>=1.11", "dagster-community-components>=0.10.237"]
     s3 = {**gen, "f": _fmt("f"), "w": _snap("w", "binary-write", "W", {"filename": _ex("'s3://b/' + _k"), "fileAction": _lit("OVERWRITE")}, ins=("input0",), outs=())}
     assert "boto3" in deps(s3, [("g", "output0", "f", "input0"), ("f", "output0", "w", "input0")])       # an expression path could be s3://, read with boto3
     ms = {**gen, "i": _with_account(_snap("i", "sqlserver-insert", "Ins", {"tableName": _lit("t")}, ins=("inputRows",), outs=()), "SQL", "com-snaplogic-snap-api-sql-accounts-sqlserverdatabaseaccount")}
