@@ -22,7 +22,8 @@ from .loader import WorkflowError, load, load_bundle
 from .model import Connection, Tool, Workflow, slug
 from .plan import PyAsset, ToolPlan, YamlDoc
 
-REGISTRY_MIN = "0.10.232"
+from . import registry_version as RV
+from .registry_version import REGISTRY_MIN  # noqa: F401  (re-exported)
 # runtime.py plus every runtime_<area>.py module (reporting, spatial, ...), concatenated into the generated alteryx_rt.py
 RUNTIME_SOURCE = "\n\n".join(f.read_text(encoding="utf-8") for f in [Path(__file__).parent / "runtime.py",
                                                                         *sorted(Path(__file__).parent.glob("runtime_*.py"))])
@@ -611,7 +612,7 @@ def write_project(results: list[WorkflowResult], out_dir: Path, pkg: str) -> Non
             # one folder per Alteryx workflow under defs/: components/defs.yaml (registry components) and python_assets.py
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
         '''), encoding="utf-8")
-    deps = {"dagster", f"dagster-community-components>={REGISTRY_MIN}", "pandas", "numpy"}
+    deps = {"dagster", f"dagster-community-components>={RV.REGISTRY_MIN}", "pandas", "numpy"}
     for r in results:
         if not r.wslug:
             continue

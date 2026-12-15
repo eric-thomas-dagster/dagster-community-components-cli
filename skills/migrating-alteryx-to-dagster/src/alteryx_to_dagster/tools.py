@@ -14,6 +14,7 @@ from pathlib import PureWindowsPath
 
 from . import formula as F
 from . import plan as P
+from . import registry_version as RV
 from .model import FieldInfo, Tool, slug
 from .plan import PyAsset, ToolPlan, YamlDoc
 
@@ -504,7 +505,27 @@ def h_input(ctx, tool: Tool, p: ToolPlan) -> None:
                 a["dtype"] = {f: "str" for f in fields}
             else:
                 p.todos.append("no saved field list: the CSV reader infers types, Alteryx reads every field as text (V_String)")
-            if header.strip().lower() == "false":
+            no_header = header.strip().lower() == "false"
+            default_names = [f"Field_{i + 1}" for i in range(len(fields))]
+            if RV.has(RV.REGISTRY_NEXT) and (delim in ("\\0", "") or (no_header and fields and fields == default_names)) and not limit:
+                # dataframe_from_csv has_header / read_mode lines (registry 0.10.234): Field_1..n names, text, "" kept
+                a = {**_common(ctx, tool, name, p), "file_path": path, "keep_default_na": False}
+                if delim in ("\\0", ""):
+                    a["read_mode"] = "lines"
+                    if no_header:
+                        a["has_header"] = False
+                        a["line_column_name"] = fields[0] if len(fields) == 1 else "Field_1"
+                else:
+                    a["has_header"] = False
+                    a["delimiter"] = "\t" if delim == "\\t" else delim
+                    a["dtype"] = {f: "str" for f in fields}
+                p.registry = ["dataframe_from_csv"]
+                p.docs.append(YamlDoc("DataframeFromCsvComponent", a))
+                p.notes.append("CSV input " + ("read one line per record" if delim in ("\\0", "") else "without a header row") + " -> dataframe_from_csv "
+                               + ("(read_mode lines)" if delim in ("\\0", "") else "(has_header false: Field_1..n, all text)") + f"; Alteryx truncates text to {field_len} characters (the reader does not)")
+                p.status = P.COMPONENT_TODO if p.todos else P.COMPONENT
+                return
+            if no_header:
                 # dataframe_from_csv has no header option: read in the runtime with Alteryx's Field_1..n names
                 p.python.append(PyAsset(name, _py_asset(ctx, tool, name, [], [],
                     f"return rt.read_delimited({path!r}, {chr(9) if delim == chr(92) + 't' else delim!r}, header=False, nrows={int(limit) if limit else None!r}, fields={fields!r}, field_len={int(field_len) if field_len.isdigit() else None!r})")))
@@ -596,6 +617,23 @@ def h_output(ctx, tool: Tool, p: ToolPlan) -> None:
             fso = tool.config.find("FormatSpecificOptions")
             delim = (fso.findtext("Delimeter") if fso is not None else None) or ","
             hdr = ((fso.findtext("HeaderRow") if fso is not None else None) or "True").strip().lower() != "false"
+            if RV.has(RV.REGISTRY_NEXT) and (not hdr or delim in ("\\0", "")) and not tool.flag("MultiFile"):
+                bom = ((fso.findtext("WriteBOM") if fso is not None else None) or "False").strip().lower() == "true"
+                crlf = ((fso.findtext("LineEndStyle") if fso is not None else None) or "CRLF").strip().upper() != "LF"
+                fq = ((fso.findtext("ForceQuotes") if fso is not None else None) or "Never").strip().lower() == "always"
+                flat = delim in ("\\0", "")
+                if not fq and (not flat or len(upstream_fields(ctx, tool)) == 1):
+                    # dataframe_to_csv header / line_terminator / empty delimiter (registry 0.10.234)
+                    a = {**_common(ctx, tool, name, p), "upstream_asset_key": up, "file_path": path, "header": hdr,
+                         "delimiter": "" if flat else ("\t" if delim == "\\t" else delim), "line_terminator": "\r\n" if crlf else "\n"}
+                    if bom:
+                        a["encoding"] = "utf-8-sig"
+                    p.registry = ["dataframe_to_csv"]
+                    p.docs.append(YamlDoc("DataframeToCsvComponent", a))
+                    p.notes.append("CSV output" + (" without a header row" if not hdr else "") + (" with no delimiter (one field per line)" if flat else "")
+                                   + " -> dataframe_to_csv (line ends and BOM as saved; numbers as pandas writes them)")
+                    p.status = P.COMPONENT
+                    return
             if not hdr or delim in ("\\0", ""):
                 bom = ((fso.findtext("WriteBOM") if fso is not None else None) or "False").strip().lower() == "true"
                 crlf = ((fso.findtext("LineEndStyle") if fso is not None else None) or "CRLF").strip().upper() != "LF"
@@ -638,6 +676,18 @@ def h_output(ctx, tool: Tool, p: ToolPlan) -> None:
             mode = tool.text("MultiFileType") or "Path"
             if not field:
                 raise Stub("Output Data takes the file name from a field, but the field is not saved")
+            reg_mode = {"ChangeFileName": "replace_name", "AppendSuffix": "suffix", "PrependPrefix": "prefix"}.get(mode)
+            if RV.has(RV.REGISTRY_NEXT) and reg_mode and p.docs:
+                # file writers' file_name_from_field (registry 0.10.234). Mode Path stays in the runtime: its values are
+                # Alteryx machine paths that rt.write_multifile maps under ALTERYX_DATA_DIR.
+                p.todos = [t for t in p.todos if "overwrites the file" not in t]
+                p.docs[-1].attributes.update({"file_name_from_field": field, "file_name_mode": reg_mode, "keep_file_name_field": tool.flag("KeepField")})
+                p.notes.append(f"Output Data with file names from the field {field!r} ({mode}) -> {p.registry[0]} file_name_from_field: one file per value"
+                               + ("" if mode == "ChangeFileName" else "; how Alteryx joins the value to the saved name is not documented (no separator is added)"))
+                if mode != "ChangeFileName":
+                    p.todos.append(f"file name mode {mode}: check the file names against an Alteryx run")
+                p.status = P.COMPONENT_TODO if p.todos else P.COMPONENT
+                return
             fso = tool.config.find("FormatSpecificOptions")
             delim = (fso.findtext("Delimeter") if fso is not None else None) or ","
             sheet = (detail or "Sheet1").strip("`$") or "Sheet1"
