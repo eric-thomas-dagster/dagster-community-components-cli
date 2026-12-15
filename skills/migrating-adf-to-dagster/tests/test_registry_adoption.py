@@ -128,7 +128,7 @@ def test_gate4_and_generated_project_have_no_project_components_module(tmp_path)
     out = tmp_path / "o"
     write_project(result, out, pkg)
     assert not (out / "src" / pkg / "components.py").exists()
-    assert "dagster-community-components>=0.10.232" in (out / "pyproject.toml").read_text()
+    assert "dagster-community-components>=0.10.234" in (out / "pyproject.toml").read_text()
 
 
 def test_a_second_pipeline_calling_the_same_procedure_with_other_parameters_stays_inline(tmp_path):
@@ -970,14 +970,20 @@ def test_json_lines_and_excel_to_sql_run_on_adls_to_database_asset_and_keep_adf_
     assert _read_frame(io.BytesIO(xb.getvalue()), "Excel", {"header": True})["note"].tolist() == ["NA", "ok"]
 
 
-@pytest.mark.parametrize("coll", [None, "$['orders']"])
+@pytest.mark.parametrize("coll", [None, "$['orders']", "odd keys"])
 def test_json_path_mappings_to_sql_run_on_adls_to_database_asset_and_match_the_inline_copy(tmp_path, monkeypatch, coll):
     """Registry 0.10.232 (templates #207): `json_path_mappings` + `collection_reference` read a JSON file with ADF's TabularTranslator path mappings; the
     component's rows equal the inline copy's (`_read_frame` with paths, `hierarchical_rows`), one row per document or per element of the collection."""
     import io
     from adf_to_dagster.runtime import _read_frame
     env = {"ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}
-    if coll:
+    if coll == "odd keys":
+        # registry 0.10.234 (templates #228): a relative key with a dot, a space or a quote is written in bracket form and reaches the component as written
+        coll = "$['orders']"
+        maps = [("['unit price']", "price"), ("['a.b']", "ab"), ("[\"it's\"]", "its"), ("['2024']", "id")]
+        doc = b'{"orders": [{"unit price": 1.5, "a.b": "x", "it\'s": "q", "2024": "y1"}, {"unit price": 2, "a.b": null, "it\'s": "r", "2024": "y2"}]}'
+        want = [(1.5, "x", "q", "y1"), (2.0, None, "r", "y2")]
+    elif coll:
         maps = [("$['customer']['id']", "id"), ("['sku']", "sku"), ("['qty']", "qty")]
         doc = b'{\n  "customer": {"id": 7},\n  "orders": [{"sku": "A1", "qty": 2}, {"sku": "B2", "qty": null}]\n}'
         want = [(7, "A1", 2), (7, "B2", None)]
@@ -988,6 +994,8 @@ def test_json_path_mappings_to_sql_run_on_adls_to_database_asset_and_match_the_i
     tr = {"type": "TabularTranslator", "mappings": [{"source": {"path": p}, "sink": {"name": c}} for p, c in maps], **({"collectionReference": coll} if coll else {})}
     text, rows, cols = _run_adls(tmp_path, monkeypatch, {"daily/f.json": doc}, env, {}, fmt="Json", file="f.json", translator=tr)
     assert "json_path_mappings:" in text and ("collection_reference:" in text) == bool(coll)
+    if coll and "unit price" in str(maps):
+        assert "path: '[''unit price'']'" in text and "path: '[\"it''s\"]'" in text
     assert cols == [c for _, c in maps] and rows == want
     inline = _read_frame(io.BytesIO(doc), "Json", {"paths": [(p, c) for p, c in maps], "collection": coll})
     assert [tuple(None if v != v else v for v in r) for r in inline.astype(object).itertuples(index=False)] == want

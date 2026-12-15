@@ -708,7 +708,7 @@
  "converter": {
   "disposition": "stubbed",
   "stubbed": [
-   "Copy 'Copy to warehouse': LakehouseTableSource -> SqlDWSink (datasets in: Load_Sales__Copy_to_warehouse__source; out: Load_Sales__Copy_to_warehouse__sink) (Copy is translated for same-format file copies (blob, ADLS Gen2, S3, file server), REST to file, delimited text to SQL and SQL to delimited text; other pairs have no translation yet)",
+   "Copy 'Copy to warehouse': the pipeline is not split into assets because Mail on failure depends on Load fact sales with Failed (only Succeeded dependencies survive a split) (Copy is translated for same-format file copies (blob, ADLS Gen2, S3, file server), REST to file, delimited text to SQL and SQL to delimited text; other pairs have no translation yet)",
    "PBISemanticModelRefresh 'Refresh sales model': the pipeline is not split into assets because Mail on failure depends on Load fact sales with Failed (only Succeeded dependencies survive a split) (SemanticModelRefreshAssetComponent (registry) refreshes a semantic model; it needs a literal operation type and literal options, and a pipeline that can be split)"
   ],
   "degraded": [],

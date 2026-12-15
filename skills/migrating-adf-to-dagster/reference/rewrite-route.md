@@ -44,7 +44,7 @@ Fixes went into the spec builder or the gates, not into the unit:
 - **Stored procedures marked local**: a procedure exists only in the source database; such steps are now external, with that reason.
 - **A bare schema name as a text to keep** (`dbo`): schema and table are now one `schema.table` text.
 - **T-SQL with schemas on SQLite**: SQLite has no `dbo`; `--sql-engine duckdb` was added (DuckDB has schemas), and `Load Sales` materializes its row count against it.
-- **`{{ env.X }}` is None when the variable is unset**, and `SemanticModelRefreshAssetComponent` rejects None, so the project did not load (`dg check defs` failed). The rewrite uses `{{ env.X or 'unset-X' }}`, which loads and fails visibly at run time; the header says so. A gap worth closing in the component (an `*_env_var` field for the ids): listed in `component-wishlist-open.md`.
+- **`{{ env.X }}` is None when the variable is unset**, and `SemanticModelRefreshAssetComponent` rejects None, so the project did not load (`dg check defs` failed). The rewrite first used `{{ env.X or 'unset-X' }}`; since registry 0.10.234 (templates #232) it writes `workspace_id_env_var` / `dataset_id_env_var`, read when the refresh runs, so the project loads with them unset and a run names the missing variable.
 
 Two bugs in the measurement itself, found when equivalence first said the converter's schedules differ from the source on 3 of the 4: a schedule that targets assets directly runs an anonymous asset job that is not in `defs.jobs`, and a partitioned job's schedule has no cron until the repository is resolved. Introspection now reads schedules from the resolved repository with their own asset lists (`test_a_schedule_that_targets_assets_directly_counts`); the converter was right.
 

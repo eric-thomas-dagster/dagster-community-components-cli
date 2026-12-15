@@ -106,7 +106,7 @@ def test_a_synapse_notebook_with_a_valid_name_and_literal_parameters_runs_on_azu
 
 def test_synapse_and_fabric_projects_pass_the_gates(tmp_path):
     """Gate 1 (compiles), gate 2 (`dg list defs` loads), gate 3 (assets / schedules match) and gate 4 (a dry run: only the loud stubs fail)."""
-    for src, stubs in (("synapse", {"score_sales"}), ("fabric", {"load_sales", "score_events"})):
+    for src, stubs in (("synapse", {"score_sales"}), ("fabric", {"load_sales"})):
         _, _, out, _ = _project(tmp_path / src, FIX / src)
         g = validate(out, mf.load(out / "migration_manifest.json"))
         assert g.ok, (src, g)
@@ -250,10 +250,13 @@ def test_fabric_conversion_report(tmp_path):
     assert "run_notify_team(" in code                                                    # InvokePipeline in the same workspace runs the converted pipeline
     assert "adf_env('ADF_HTTP_CONNECTION_E18DA205_URL')" in code
     other = (out / "src" / pkg / "defs" / "score_events" / "pipeline.py").read_text()
-    assert "adf_fabric_run(ctx, 'Score', 'sparkjob', 'aa11bb22-cc33-4d44-8e55-ff6677889900', '84912f9a-8d9a-43d0-a945-99e74142a0f2'" in other
+    assert "adf_fabric_run(ctx, 'Score', 'SparkJobDefinition', 'aa11bb22-cc33-4d44-8e55-ff6677889900', '84912f9a-8d9a-43d0-a945-99e74142a0f2'" in other
     rows = {i.source: i for i in result.items}
-    assert "LakehouseTableSource -> SqlDWSink" in "; ".join(rows["Load Sales"].notes)                # no Lakehouse table copy yet: a stub that says so
-    assert any("KustoQueryLanguage" in n for n in rows["Score Events"].notes) and any("InvokeCopyJob" in n for n in rows["Score Events"].notes)
+    # the Lakehouse -> Warehouse copy would run as fabric_lakehouse_warehouse_copy (0.10.232), but a Failed dependency keeps the pipeline whole: a stub that says so
+    assert "Copy 'Copy to warehouse': the pipeline is not split into assets because Mail on failure depends on Load fact sales with Failed" in "; ".join(rows["Load Sales"].notes)
+    # registry 0.10.232 / 0.10.234: the KQL command is kusto_command_asset (wishlist row 11), the Copy job a FabricWorkspaceResource run (row 13)
+    assert any("runs as kusto_command_asset" in n for n in rows["Score Events"].notes) and any("job type CopyJob" in n for n in rows["Score Events"].notes)
+    assert "adf_fabric_run(ctx, 'Daily copy job', 'CopyJob'" in other
 
 
 def test_fabric_teams_message_goes_to_the_webhook(tmp_path, monkeypatch):
@@ -267,8 +270,10 @@ def test_fabric_teams_message_goes_to_the_webhook(tmp_path, monkeypatch):
     defs = dg.load_from_defs_folder(path_within_project=out / "src" / pkg)
     r = defs.get_implicit_global_asset_job_def().execute_in_process(asset_selection=[dg.AssetKey("notify_team")], raise_on_error=True)
     assert r.success
-    (post,) = [s for s in sent if s["method"] == "POST"]
+    (post,) = [s for s in sent if s["method"].upper() == "POST"]
     assert post["url"] == "https://contoso.webhook.office.com/webhookb2/x" and "Sales load finished: 0 rows" in str(post.get("data") or post.get("json"))
+    # registry 0.10.232 (templates #207): sent by msteams_resource's post_teams_message, a MessageCard (wishlist row 12)
+    assert post["json"]["@type"] == "MessageCard" and "Sales load finished: 0 rows" in post["json"]["text"]
 
 
 def test_fabric_load_sales_runs_until_its_stub_with_stand_ins(tmp_path, monkeypatch):

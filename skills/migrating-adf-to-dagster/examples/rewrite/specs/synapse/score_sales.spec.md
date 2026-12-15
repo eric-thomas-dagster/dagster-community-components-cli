@@ -114,4 +114,4 @@ Score Sales
 
 ## What the converter does with this unit today
 
-Disposition `stubbed`; stubbed: SparkJob 'Score': 'Score Sales' is not a valid Dagster name and AzureSynapseComponent uses it unchanged in the asset name (registry gap: no asset name override) (a Synapse Spark job definition run has no component yet), SparkJob 'Score with override': Spark job overrides (args, driverSize, executorSize, numExecutors, targetBigDataPool) cannot be passed: AzureSynapseComponent runs the job definition as saved (a Synapse Spark job definition run has no component yet); degraded: none; assets: `score_sales`.
+Disposition `stubbed`; stubbed: SparkJob 'Score with override': Spark job override args is an expression, which the component's configuration cannot take (it holds no run-time value) (a Synapse Spark job definition run has no component yet); degraded: none; assets: `score_sales`, `synapse_spark_job_Score_Sales`.

@@ -117,7 +117,7 @@ Source: `pipeline/Notify Team`. Facts read from the source; a sentence marked *i
 
 ## What the converter does with this unit today
 
-Disposition `degraded`; stubbed: none; degraded: Post to channel: Fabric posts this message as the connection's user to channelId 19:a1b2c3d4e5f6@thread.tacv2, groupId 11111111-2222-4333-8444-555555555555; here it is posted to the Teams incoming webhook (or Workflows webhook) URL in ADF_TEAMS_WEBHOOK_POST_TO_CHANNEL, so it appears as the webhook's sender, and an @mention or adaptive card is sent as HTML text; assets: `notify_team`.
+Disposition `degraded`; stubbed: none; degraded: Post to channel: Fabric posts this message as the connection's user to channelId 19:a1b2c3d4e5f6@thread.tacv2, groupId 11111111-2222-4333-8444-555555555555; here it is posted to the Teams incoming webhook (or Workflows webhook) URL in ADF_TEAMS_WEBHOOK_POST_TO_CHANNEL with the registry's post_teams_message (msteams_resource) as a MessageCard whose title is the subject, so it appears as the webhook's sender, and an @mention or adaptive card is sent as text; assets: `notify_team`.
 
 
 ## 3. What to build

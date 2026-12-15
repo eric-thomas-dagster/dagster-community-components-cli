@@ -253,7 +253,7 @@ def test_databricks_notebook_is_translated_with_cluster_and_parameters(syn, monk
     item = next(i for i in result.items if i.source == "Notebook")
     assert not any("libraries" in n for n in item.notes)
     py = (out / "pyproject.toml").read_text()
-    assert "databricks-sdk" in py and "dagster-community-components>=0.10.232" in py
+    assert "databricks-sdk" in py and "dagster-community-components>=0.10.234" in py
     ls = next(i for i in result.items if i.source == "DbxLS")
     assert "DATABRICKS_TOKEN" in ls.artifact and "adb-123" in " ".join(ls.notes)
 
@@ -790,9 +790,9 @@ def test_fabric_notebook_with_expression_parameters_runs_through_the_registry_cl
     assert ctx.statuses["Run"] == "Failed" and ctx.statuses["Notify"] == "Succeeded"
     assert mails and mails[0][0] == "ops@example.invalid" and mails[0][1] == "Notebook failed" and mails[0][2].startswith("<b>")
     item = next(i for i in result.items if i.source == "FabricPbi")
-    assert item.status == "review" and "does not name the workspace or the semantic model" in " ".join(item.notes)
+    assert item.status == "review" and "does not give the workspace or the semantic model as a deployed id" in " ".join(item.notes)
     text = "".join(f.read_text() for f in (out / "src").rglob("adf_pbi_*/defs.yaml"))
-    assert "type: dagster_community_components.SemanticModelRefreshAssetComponent" in text and "SET_PBI_WORKSPACE_ID" in text and "dry_run:" in text
+    assert "type: dagster_community_components.SemanticModelRefreshAssetComponent" in text and "workspace_id_env_var: PBI_WORKSPACE_ID" in text and "dataset_id_env_var: PBI_DATASET_ID_FABRICPBI_REFRESH" in text and "dry_run:" in text and "{{ env.PBI" not in text
 
 
 def test_current_workspace_expression_reads_the_environment(monkeypatch):

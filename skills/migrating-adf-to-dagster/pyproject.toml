@@ -23,13 +23,15 @@ dev = [
     "fsspec>=2026.9.0",
     "adlfs>=2026.8.0",
     "s3fs>=2026.9.0",
-    "dagster-community-components>=0.10.232",
+    "dagster-community-components>=0.10.234",
     "azure-identity>=1.27.0",
     "azure-synapse-artifacts>=0.22.0",
     "azure-mgmt-synapse>=2.0.0",
     "pandas>=2.3.3",
     "pyarrow>=25.0.1",
     "openpyxl>=3.1.5",
+    "azure-batch~=14.2",
+    "deltalake>=1.0",
 ]
 
 [project.scripts]
