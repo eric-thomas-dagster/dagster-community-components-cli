@@ -1,8 +1,8 @@
 # Open registry gaps for Alteryx migration
 
-Only gaps that force a tool to Python or a stub. Updated 2026-12-14 after templates PRs #236, #238, #241, #242 and #243 (next release, 0.10.234) on top of 0.10.232/0.10.233.
+Only gaps that force a tool to Python or a stub. Updated 2026-12-15: templates PRs #236, #238, #241, #242 and #243 are released in 0.10.234 (on PyPI 2026-12-15), and the converter now pins it.
 
-Every item of the earlier list (37 behaviour items and most of the missing-components table) is now delivered by the registry. `component-wishlist.md` lists each one with its templates PR and whether the converter uses it. The converter switches that need 0.10.234 are written behind `registry_version.REGISTRY_NEXT` and turn on when `REGISTRY_MIN` is raised to that release.
+Every item of the earlier list (37 behaviour items and most of the missing-components table) is now delivered by the registry. `component-wishlist.md` lists each one with its templates PR and whether the converter uses it. The converter switches that needed 0.10.234 (written behind `registry_version.REGISTRY_NEXT`) are on: `REGISTRY_MIN` is 0.10.234.
 
 ## Missing components (still open)
 
@@ -23,7 +23,7 @@ Every item of the earlier list (37 behaviour items and most of the missing-compo
 
 These are not registry asks. They are listed here so the gap list is complete.
 - Adopting the delivered options: most rows of `component-wishlist.md` say "not switched yet". Each switch needs the converter's output compared with the runtime's on the corpus before the runtime path is retired.
-- Raising `REGISTRY_MIN` to 0.10.234 once it is on PyPI (turns on the gated sort, summarize, CSV read/write and per-value file switches).
+- ~~Raising `REGISTRY_MIN` to 0.10.234 once it is on PyPI~~ ADOPTED 2026-12-15: `REGISTRY_MIN = "0.10.234"`, and generated projects and the skill's `registry` extra pin `dagster-community-components>=0.10.234`. Text sort (`dictionary_order_style: by_character`), Summarize (`dropna_groups: false`, `sum_all_null: null`), headerless / no-delimiter CSV read (`has_header`, `read_mode: lines`), CSV write (`header`, `line_terminator`, empty `delimiter`) and per-value output file names (`file_name_from_field`) now go to registry components. **Run**: `tests/test_registry_next.py` (each plan, and `test_gated_components_materialize_on_the_released_registry`, which materializes headerless CSV in -> text sort -> CSV out and a per-value split on the released 0.10.234 and checks the files; the sort order equals `rt.sort`'s), and the whole skill suite with the gate on (`tests/test_end_to_end.py` materializes the synthetic workflow's Summarize and Sort on the components). The gate stays in `registry_version.py` for the next release.
 - Predictive / Intelligence Suite models.
 - Report Map, Table pivot mode, Render batch mode, and the spatial options that raise a stub (drive time, eliminate overlap).
 - Batch macros with a group-by mapping, and control parameters that drive actions other than Update Value.

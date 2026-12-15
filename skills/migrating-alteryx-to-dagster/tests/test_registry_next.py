@@ -1,5 +1,5 @@
-"""Tools that switch from alteryx_rt to registry components once REGISTRY_MIN reaches REGISTRY_NEXT (0.10.234).
-Until then the runtime conversion is kept, so a generated project never needs an unreleased registry."""
+"""Tools that switched from alteryx_rt to registry components when REGISTRY_MIN reached REGISTRY_NEXT (0.10.234, on PyPI 2026-12-15): text sort,
+summarize with Null groups, headerless / one-field CSV read and write, and per-value output file names. The gate stays in the code for the next release."""
 import pytest
 
 from alteryx_to_dagster import plan as P
@@ -21,8 +21,9 @@ TI = _ti([("a", "V_String")])
 
 
 @pytest.fixture
-def next_registry(monkeypatch):
-    monkeypatch.setattr(RV, "REGISTRY_MIN", RV.REGISTRY_NEXT)
+def next_registry():
+    """The pinned release includes these options now; kept so each test names the gate it depends on."""
+    assert RV.has(RV.REGISTRY_NEXT)
 
 
 def _plan(tmp_path, body, conns, tid="2"):
@@ -39,13 +40,12 @@ SORT = ('<Node ToolID="2"><GuiSettings Plugin="AlteryxBasePluginsGui.Sort.Sort" 
         '<Field field="a" order="Descending" /></SortInfo></Configuration></Properties></Node>')
 
 
-def test_gate_is_off_for_the_pinned_release():
-    assert not RV.has(RV.REGISTRY_NEXT) or RV.REGISTRY_MIN == RV.REGISTRY_NEXT
+def test_pinned_release_includes_the_gated_options():
+    assert RV.REGISTRY_MIN == "0.10.234" and RV.has(RV.REGISTRY_NEXT)
 
 
-def test_text_sort_stays_runtime_before_next(tmp_path):
-    if RV.has(RV.REGISTRY_NEXT):
-        pytest.skip("REGISTRY_MIN already includes the next release")
+def test_text_sort_stays_runtime_when_the_gate_is_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(RV, "REGISTRY_MIN", "0.10.232")
     assert _plan(tmp_path, TI + SORT, _conn(1, 2)).status == P.PYTHON
 
 
@@ -113,3 +113,23 @@ def test_file_name_from_field_suffix(tmp_path, next_registry):
     a = _doc(p)
     assert a["file_name_from_field"] == "a" and a["file_name_mode"] == "suffix" and a["keep_file_name_field"] is False
     assert not p.python
+
+
+def test_gated_components_materialize_on_the_released_registry(tmp_path, next_registry):
+    """Headerless CSV in -> text sort -> headerless CSV out, and a per-value file name output, run on dagster-community-components 0.10.234."""
+    from test_end_to_end import _materialize, val
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "in.csv").write_text("b10,x\nB2,y\na,z\n", encoding="utf-8")
+    sort = ('<Node ToolID="2"><GuiSettings Plugin="AlteryxBasePluginsGui.Sort.Sort" /><Properties><Configuration><SortInfo locale="1033">'
+            '<Field field="Field_1" order="Ascending" /></SortInfo></Configuration></Properties></Node>')
+    out = _csv_out("C:\\data\\out.csv", "False").replace('ToolID="2"', 'ToolID="3"')
+    split = _csv_out("C:\\data\\part.csv", "True", ",", "<MultiFile value=\"True\" /><MultiFileField>Field_2</MultiFileField>"
+                     "<MultiFileType>AppendSuffix</MultiFileType><KeepField value=\"False\" />").replace('ToolID="2"', 'ToolID="4"')
+    wf = _wf(tmp_path, _csv_in("C:\\data\\in.csv", "False") + sort + out + split, _conn(1, 2) + _conn(2, 3) + _conn(2, 4))
+    results, res, data = _materialize(tmp_path, [wf], "regnext_e2e")
+    plans = results[0].ctx.plans
+    assert [plans[t].registry for t in ("1", "2", "3", "4")] == [["dataframe_from_csv"], ["sort"], ["dataframe_to_csv"], ["dataframe_to_csv"]]
+    assert [plans[t].status for t in ("1", "2", "3", "4")] == [P.COMPONENT] * 3 + [P.COMPONENT_TODO]          # 4: separator undocumented
+    assert (data / "out.csv").read_text(encoding="utf-8").splitlines() == ["a,z", "b10,x", "B2,y"]     # by-character order, as rt.sort gives
+    assert sorted(p.name for p in data.glob("part*.csv")) == ["partx.csv", "party.csv", "partz.csv"]
+    assert (data / "partx.csv").read_text(encoding="utf-8").splitlines() == ["Field_1", "b10"]
