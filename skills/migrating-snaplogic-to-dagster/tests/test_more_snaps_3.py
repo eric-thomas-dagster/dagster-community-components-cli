@@ -147,7 +147,7 @@ def test_snowflake_elt_and_quoted_inserts(tmp_path):
     st = {o.label: o.status for o in proj.pipelines[0].outcomes}
     assert all(st[k] == "native-with-todo" for k in ("SfExec", "SfSel", "SfIns", "DbxIns", "EltSel", "EltT")), st
     src = (out / "src/snaplogic_project/defs/p/p.py").read_text(encoding="utf-8")
-    assert "sl.sql_run(context.resources.sl_snowflake_sf, 'ctx'," in src and "rows, '`', create_table=False)" in src and "create_table=True)" in src
+    assert "sl.sql_run(context.resources.sl_snowflake_sf, 'ctx'," in src and "rows, '`', create_table=False)" in src and "create_table=True, quote_identifiers=False)" in src
     assert "'*, LOWER(\"city\") AS lcity'" in src
 
 

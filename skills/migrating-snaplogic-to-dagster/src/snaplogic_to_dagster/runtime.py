@@ -504,35 +504,15 @@ def sa_execute(engine, sql: str) -> tuple[list[dict], bool]:
 
 
 def sql_run(res, how: str, sql: str) -> tuple[list[dict], bool]:
-    """One statement through a registry SQL resource: 'engine' (get_engine(): Oracle, SQL Server), 'sqlurl' (SQLUrlResource.execute: JDBC / MySQL as a
-    SQLAlchemy URL), 'dbapi' (get_connection(): PostgreSQL, Databricks SQL)."""
+    """One statement through a registry SQL resource, as (rows as dicts, returned a result set). 'engine' (get_engine(): Oracle, SQL Server); 'sqlurl'
+    (JDBC / MySQL as a SQLAlchemy URL), 'dbapi' (PostgreSQL, Databricks SQL) and 'ctx' (Snowflake) go through the resource's
+    execute(sql, fetch_dicts=True, none_if_no_result_set=True) (registry 0.10.235): None for a statement with no result set, [] for a query with no rows."""
     if how == "engine":
         return sa_execute(res.get_engine(), sql)
-    if how == "sqlurl":
-        rows = res.execute(sql)
+    if how in ("sqlurl", "dbapi", "ctx"):
+        rows = res.execute(sql, fetch_dicts=True, none_if_no_result_set=True)
         return (list(rows), True) if rows is not None else ([], False)
-    if how == "ctx":                                   # dagster-snowflake: get_connection() is a context manager
-        with res.get_connection() as conn:
-            cur = conn.cursor()
-            cur.execute(sql)
-            if cur.description:
-                cols = [d[0] for d in cur.description]
-                return [dict(zip(cols, r)) for r in cur.fetchall()], True
-            return [], False
-    conn = res.get_connection()
-    try:
-        cur = conn.cursor()
-        cur.execute(sql)
-        if cur.description:
-            cols = [d[0] for d in cur.description]
-            rows, ret = [dict(zip(cols, r)) for r in cur.fetchall()], True
-        else:
-            rows, ret = [], False
-        if hasattr(conn, "commit"):
-            conn.commit()
-        return rows, ret
-    finally:
-        conn.close()
+    raise ValueError(f"sql_run: unknown access path {how!r}")
 
 
 def _ident(name: str) -> str:
@@ -587,18 +567,19 @@ def insert_params(schema: str | None, table: str, rows: list[dict]):
     return f"INSERT INTO {target} ({', '.join(_ident(c) for c in cols)}) VALUES\n" + ",\n".join([row_sql] * len(rows)), params
 
 
-def bound_insert(res, how: str, schema: str | None, table: str, rows: list[dict], quote: str | None, create_table: bool = False) -> int:
-    """Insert through the registry resource's insert_rows() (Snowflake, Databricks SQL; 0.10.232): driver binding, plain names bare, others quoted, and
-    `create_table` runs CREATE TABLE IF NOT EXISTS with types from the rows. insert_rows quotes the schema as ONE identifier, so a dotted schema
-    (catalog.schema) goes through one literal multi-row INSERT instead (`insert_sql` with `quote`), where create_table is not applied."""
+def bound_insert(res, how: str, schema: str | None, table: str, rows: list[dict], quote: str | None, create_table: bool = False, **kw) -> int:
+    """Insert through the registry resource's insert_rows() (Postgres, Snowflake, Databricks SQL, Oracle, SQL URL; 0.10.232, `quote_identifiers` in `kw`
+    from 0.10.235): driver binding, `create_table` runs CREATE TABLE IF NOT EXISTS with types from the rows. On 'dbapi' / 'ctx' insert_rows quotes the schema
+    as ONE identifier, so a dotted schema (catalog.schema) goes through one literal multi-row INSERT instead (`insert_sql` with `quote`), where
+    create_table is not applied. Called with keywords: the SQL URL resource's positional order differs."""
     if not rows:
         return 0
-    if schema and "." in schema:                     # createTable not applied here: the table must already exist (the snap's TODO says so)
+    if schema and "." in schema and how in ("dbapi", "ctx"):          # createTable not applied here: the table must already exist (the snap's TODO says so)
         q = insert_sql(schema, table, rows, quote)
         if q:
             sql_run(res, how, q)
         return len(rows)
-    return res.insert_rows(schema, table, rows, create_table=create_table)
+    return res.insert_rows(schema=schema, table=table, rows=rows, create_table=create_table, **kw)
 
 
 def insert_rows(engine, schema: str | None, table: str, rows: list[dict]) -> int:

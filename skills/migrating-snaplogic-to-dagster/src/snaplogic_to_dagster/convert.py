@@ -1738,27 +1738,24 @@ def _family_insert(c: Ctx):
         c.w("table = table.split('.')[-1].strip('\"`')")
         c.w("schema = schema.strip('\"`') if schema else None")
     create = bool(c.val("createTable", False))
-    if how in ("engine", "sqlurl"):
-        c.w(f"sl.insert_rows({res}.get_engine(), schema, table, rows)")
-    elif fam in ("snowflake", "databricks"):
-        # registry insert_rows (0.10.232, templates #201): driver binding; plain names bare (Snowflake folds them to upper case, as the literal path
-        # did; Databricks names are case-insensitive), others quoted; createTable -> CREATE TABLE IF NOT EXISTS with types from the first row's values
-        c.w(f"sl.bound_insert({res}, {how!r}, schema, table, rows, {({'databricks': '`'}.get(fam))!r}, create_table={create!r})")
-        c.todo("Insert: the registry resource's insert_rows() with driver binding (objects and arrays as JSON text; a catalog-qualified schema such as "
-               "catalog.schema goes through one literal multi-row INSERT, where createTable is not applied)"
-               + ("; bare names fold to upper case (preserveCaseSensistiveness not applied)" if fam == "snowflake" else "")
-               + ("; createTable: CREATE TABLE IF NOT EXISTS first, column types inferred from the first non-null value of each column (SnapLogic reads them "
-                  "from the input view's schema)" if create else ""))
-    else:
-        quote = {"databricks": "`", "snowflake": None}.get(fam, '"')
-        c.w(f"q = sl.insert_sql(schema, table, rows, {quote!r})")
-        c.w(f"if q: sl.sql_run({res}, {how!r}, q)")
-        c.todo("Insert: one literal multi-row INSERT (values inlined as SQL literals, objects as JSON text)" +
-               "; PostgreSQL keeps it: the registry insert_rows leaves plain names unquoted, so a mixed-case column would fold to lower case")
-    if create and fam not in ("snowflake", "databricks"):
-        c.todo("createTable is set in SnapLogic; here the table must already exist (creating it would guess column types)")
-    if how in ("engine", "sqlurl"):
-        c.todo("Insert: the rows go into an existing table through SQLAlchemy (columns matched by name)")
+    preserve = c.val("preserveCaseSensistiveness", False) is True
+    # registry insert_rows (0.10.232, templates #201; quote_identifiers 0.10.235, templates #267) on every family: driver binding, createTable ->
+    # CREATE TABLE IF NOT EXISTS with types from the rows. Names: PostgreSQL quotes every name (quote_identifiers=True, as the literal INSERT did: a
+    # mixed-case column keeps its case); Snowflake and Oracle leave plain names bare (folded to upper case) unless Preserve case sensitivity is set;
+    # SQL URL (JDBC, MySQL) quotes as its SQLAlchemy dialect does unless Preserve case sensitivity is set; Databricks names are case-insensitive.
+    quote_ids = {"postgres": True, "databricks": None}.get(fam, preserve)
+    kw = "" if quote_ids is None else f", quote_identifiers={quote_ids!r}"
+    lit_quote = {"databricks": "`", "snowflake": None}.get(fam, '"')
+    c.w(f"sl.bound_insert({res}, {how!r}, schema, table, rows, {lit_quote!r}, create_table={create!r}{kw})")
+    names = {"postgres": "every name double-quoted (case kept)", "databricks": "names as written (case-insensitive)",
+             "sqlurl": "names quoted as the SQLAlchemy dialect needs" if not preserve else "every name quoted (Preserve case sensitivity)"}
+    name_note = names.get(fam, names["sqlurl"] if how == "sqlurl" else
+                          ("every name double-quoted (Preserve case sensitivity)" if preserve else "plain names bare, so they fold to upper case"))
+    c.todo(f"Insert: the registry resource's insert_rows() with driver binding (objects and arrays as JSON text); {name_note}"
+           + ("; a catalog-qualified schema (catalog.schema) goes through one literal multi-row INSERT, where createTable is not applied"
+              if how in ("dbapi", "ctx") else "")
+           + ("; createTable: CREATE TABLE IF NOT EXISTS first, column types inferred from the first non-null value of each column (SnapLogic reads them "
+              "from the input view's schema)" if create else "; the table must exist"))
     if c.linked:
         c.todo("insert snap output view (its result documents) is not converted")
         c.w("sl.caveat('insert snap output view is not converted')")
@@ -2758,7 +2755,7 @@ def project_deps(results: list[PipelineResult], emitted: dict[str, Account], has
     """The generated project's dependencies: exactly what its code imports. dagster and the registry always; each emitted resource's packages; and the
     packages the generated ops reach through snaplogic_rt.py (boto3 for s3:// without an S3 account, sqlalchemy for SQL Server, ...). snaplogic_rt.py
     itself imports only the standard library at module level (tested)."""
-    out = ["dagster>=1.11", "dagster-community-components>=0.10.232"]          # 0.10.232: Snowflake deferred import, insert_rows (templates #201)
+    out = ["dagster>=1.11", "dagster-community-components>=0.10.235"]          # 0.10.235: insert_rows quote_identifiers, execute none_if_no_result_set (templates #267)
     extra = {d for r in results for d in r.pip}
     for a in emitted.values():
         extra.update(COMPONENT_DEPS.get(a.component or "", []))
