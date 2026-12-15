@@ -141,7 +141,7 @@ def fs_task(proj, pkg, e):
     dst = _literal_file_conn(proj, pkg, pr.get("TaskDestinationPath", ""))
     if dst is None:
         return None, "the destination is not a file connection without expressions"
-    sink = path_tpl(dst, "\\" + _basename(src.conn_str)) if _is_folder(dst) else path_tpl(dst)
+    sink = path_tpl(dst, "/" + _basename(src.conn_str)) if _is_folder(dst) else path_tpl(dst)   # "/" joins on Linux and on Windows (UNC included); "\\" names a file "folder\\x" on Linux
     attrs = {"source_path": path_tpl(src), "sink_path": sink, "copy_mode": "move" if op == "MoveFile" else "binary"}
     notes = [f"runs on cloud_storage_copy_asset (copy_mode {attrs['copy_mode']}): a byte copy" + (", then the source is deleted" if op == "MoveFile" else "")]
     if not ow:                                          # registry 0.10.235: if_exists fail checks the destination first; a move keeps its source
