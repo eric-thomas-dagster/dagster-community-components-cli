@@ -49,9 +49,6 @@ def env_example(pl: dict[str, Any]) -> str:
                     lines.append(f"{n}=    # secret: value not exported" + (" (stored in clear text in dbt Cloud; treated as secret)" if v["clear_text_secret"] else ""))
                 else:
                     lines.append(f"{n}={'' if v['value'] is None else v['value']}")
-        if any(j["freshness"] for j in pl["jobs"] if j["status"] == "convert" and j["project_id"] == proj["id"]):
-            lines += ["", f"# SQLAlchemy URL of {proj['name']}'s warehouse, for the source freshness checks (e.g. snowflake://..., bigquery://...)",
-                      f"DBT_FRESHNESS_SQLALCHEMY_URL_{proj['slug'].upper()}="]
     return "\n".join(lines) + "\n"
 
 
@@ -127,7 +124,7 @@ def migration_md(pl: dict[str, Any], pkg: str) -> str:
             L += [f"**Not converted** ({j['class']}): {j['reason']}", ""]
         else:
             L += [f"**Dagster job `{j['dagster_job']}`** ({j['class']}): {len(j['assets'])} assets, {len(j['checks'])} asset checks"
-                  + (f", {sum(len(f['rules']) for f in j['freshness'])} freshness checks" if j["freshness"] else "")
+                  + (f", {len(j['freshness'])} freshness checks" if j["freshness"] else "")
                   + (f", {len(j['run_operations'])} run-operation assets" if j["run_operations"] else ""),
                   f"- Trigger: " + (f"schedule `{j['schedule']['cron']}` UTC" if j["schedule"] else "") +
                   ("; " if j["schedule"] and j["triggers"] else "") +

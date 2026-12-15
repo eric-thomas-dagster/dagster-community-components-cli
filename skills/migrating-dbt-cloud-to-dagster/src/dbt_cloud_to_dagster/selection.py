@@ -19,6 +19,19 @@ from .steps import Step
 ASSET_TYPES = {"model", "seed", "snapshot"}
 COMMAND_TYPES = {"build": {"model", "seed", "snapshot", "test"}, "run": {"model"}, "seed": {"seed"}, "snapshot": {"snapshot"}, "test": {"test"}}
 PERIOD_MINUTES = {"minute": 1, "hour": 60, "day": 1440}
+FILE_SUFFIXES = (".sql", ".py", ".csv", ".yml", ".yaml", ".md")
+
+
+def cwd_dependent(term: str) -> bool:
+    """dbt evaluates `path:` / `file:` (and bare terms that look like paths) against the current working directory. The registry's
+    dbt_selection resolves in the Dagster process, whose working directory is not the dbt project, so such terms select nothing there."""
+    for part in term.split(","):
+        part = part.lstrip("+@").rstrip("+")
+        part = part.split("+", 1)[-1] if part[:1].isdigit() else part
+        method = part.split(":", 1)[0] if ":" in part else None
+        if method in ("path", "file") or (method is None and ("/" in part or "\\" in part or part.endswith(FILE_SUFFIXES))):
+            return True
+    return False
 
 
 @contextlib.contextmanager
@@ -85,6 +98,61 @@ class Resolver:
             elif rtype == "test":
                 (checks.append(self.check_key[uid]) if uid in self.check_key else unmapped.append(uid))
         return {"assets": assets, "checks": checks, "unmapped_tests": unmapped}
+
+    def resolve_selection(self, select: list[str], exclude: list[str], selector: str | None) -> dict[str, Any]:
+        """Asset and check keys of one dbt selection over every resource type (what `dbt build` would select), the way the
+        registry's `asset_job` `dbt_selection` resolves it: dbt's selector, plus dbt's indirect exclusion of tests."""
+        uids = self.unique_ids(select, exclude, selector)
+        return {"assets": sorted(self.asset_key[u] for u in uids if u in self.asset_key),
+                "checks": sorted(self.check_key[u] for u in uids if u in self.check_key)}
+
+    def dbt_selection_for(self, steps: list[Step], assets: list[str], checks: list[str]) -> tuple[dict[str, str] | None, str]:
+        """(`{select, exclude, selector}`, "") for one dbt selection that selects exactly `assets` + `checks` (the union of the steps,
+        resolved per step), or (None, why) when the steps cannot be written as one dbt selection the registry evaluates the same way
+        (the field takes a single selection, with one global exclude and no resource-type filter of its own)."""
+        if not steps or any(s.error or s.uses_state for s in steps):
+            return None, "a step could not be read or uses run state"
+        paths = sorted({t for s in steps for t in s.select + s.exclude if cwd_dependent(t)})
+        if paths:
+            return None, (f"the selection uses path-based terms {paths}, which dbt evaluates against the working directory: the registry's "
+                          "dbt_selection resolves in the Dagster process, outside the dbt project, where they would select nothing")
+        selectors = {s.selector for s in steps if s.selector}
+        if selectors:
+            if len(steps) != 1 or steps[0].select:
+                return None, "several steps, one of them with --selector"
+            candidates = [{"selector": steps[0].selector}]
+        else:
+            exclude = [x for s in steps for x in s.exclude]
+            exclude = list(dict.fromkeys(exclude))
+            plain = list(dict.fromkeys(t for s in steps for t in (s.select or ["fqn:*"])))
+            typed: list[str] = []
+            for s in steps:
+                types = set(COMMAND_TYPES.get(s.command, set()))
+                if s.resource_types:
+                    types &= set(s.resource_types) | ({"test"} if "test" in s.resource_types else set())
+                terms = s.select or ["fqn:*"]
+                if types >= COMMAND_TYPES["build"]:
+                    typed += terms
+                else:
+                    typed += [f"{t},resource_type:{rt}" if t != "fqn:*" else f"resource_type:{rt}" for t in terms for rt in sorted(types)]
+            typed = list(dict.fromkeys(typed))
+            candidates = [{"select": " ".join(c), **({"exclude": " ".join(exclude)} if exclude else {})}
+                          for c in (plain, typed) if c]
+        want = {"assets": sorted(set(assets)), "checks": sorted(set(checks))}
+        for cand in candidates:
+            sel = cand.get("select", "").split()
+            exc = cand.get("exclude", "").split()
+            try:
+                got = self.resolve_selection(sel, exc, cand.get("selector"))
+            except Exception:                    # noqa: BLE001 - a candidate dbt cannot evaluate is just not used
+                continue
+            if got == want:
+                return cand, ""
+        return None, ("the steps cannot be written as one dbt selection (one global --exclude, no per-step resource type) that selects "
+                      "exactly what they did")
+
+    def project_name(self) -> str | None:
+        return (self.manifest.get("metadata") or {}).get("project_name")
 
     def freshness_sources(self, select: list[str] | None = None, exclude: list[str] | None = None) -> list[dict[str, Any]]:
         """Sources with a freshness rule (what `dbt source freshness` checks), optionally narrowed by a selection."""

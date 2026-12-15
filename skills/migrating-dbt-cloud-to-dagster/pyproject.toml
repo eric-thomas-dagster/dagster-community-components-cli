@@ -20,7 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # grpcio-health-checking<1.76: with protobuf 6.x, 1.76+ ships gencode that fails at import (seen with dbt-core 1.12 + dagster 1.13).
-dev = ["pytest>=8", "dagster-dg-cli", "dagster-webserver", "dagster-community-components>=0.10.233", "dbt-duckdb>=1.10", "duckdb-engine",
+dev = ["pytest>=8", "dagster-dg-cli", "dagster-webserver", "dagster-community-components>=0.10.234", "dbt-duckdb>=1.10", "duckdb-engine",
        "sqlalchemy>=2", "croniter", "grpcio-health-checking<1.76"]
 
 [project.scripts]

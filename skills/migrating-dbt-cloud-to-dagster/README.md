@@ -21,7 +21,7 @@ The generated project contains:
 
 - one `DbtCloudProjectComponent` per dbt Cloud project, a thin subclass of `DbtProjectComponent` that applies per-job flags and environment overrides (projects with exposures, metrics or semantic models fall back to `DbtCloudEnrichedProjectComponent`, the same subclass on the registry's `EnrichedDbtProjectComponent`);
 - one `profiles.yml` per project, with one output per deployment environment and credentials as `env_var()` names only;
-- per job, from the registry: an `asset_job` over exactly the nodes its steps select (resolved by dbt's own selector), a `cron_schedule` for its schedule, an `event_automation` run-status sensor for each job-completion trigger, a `dbt_command_asset` for each `run-operation` step and `freshness_check`s for source freshness. Every schedule and sensor is created STOPPED;
+- per job, from the registry: an `asset_job` that keeps the job's dbt selection (`dbt_selection`, evaluated by dbt's selector when definitions load), or lists the nodes its steps selected when they are not one selection, a `cron_schedule` for its schedule, an `event_automation` run-status sensor for each job-completion trigger, a `dbt_command_asset` for each `run-operation` step and `freshness_check`s for source freshness. Every schedule and sensor is created STOPPED;
 - `MIGRATION.md`: per job, every semantic difference from dbt Cloud. CI jobs, deferral and state selection, the Semantic Layer, Explorer, the IDE and docs hosting have no direct equivalent, and the report says so;
 - `migration_manifest.json`, `.env.example`, and `ci/dbt-slim-ci.yml` when the account has CI jobs.
 

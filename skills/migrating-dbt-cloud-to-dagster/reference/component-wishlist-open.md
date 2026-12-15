@@ -1,15 +1,19 @@
 # Open gaps for the components (handoff, gaps only)
 
-Re-checked 2026-12-14 against `dagster-community-components` **0.10.233** (released) and templates main (unreleased: #233). Every components-repo row (1 to 9) is now done in the registry. Rows 5, 6 and 9 are adopted by the converter (pin `>=0.10.233`). Rows 1 and 4b wait for the next release. Rows 2, 3, 7 and 8 are not adopted, each for the reason given. The original asks are kept under **Closed** for their evidence.
+Re-checked 2026-12-15 against `dagster-community-components` **0.10.234** (released; fields read in the installed wheel's `asset_job` and `freshness_check` `component.py`). Every components-repo row (1 to 9) is done in the registry. Rows 1, 4b, 5, 6 and 9 are adopted by the converter (pin `>=0.10.234`). Rows 2, 3, 7 and 8 are not adopted, each for the reason given. One new ask (1b) came out of adopting row 1. The original asks are kept under **Closed** for their evidence.
 
 ## Open: components repo
 
-None. What is left is converter adoption:
+| # | Component | What happens (0.10.234, run) | Ask |
+|---|---|---|---|
+| 1b | `asset_job` `dbt_selection` | dbt evaluates `path:` / `file:` terms (and bare path-like terms such as `models/staging`) against the current working directory. `DbtLazyAssetSelection` resolves in the Dagster process, whose working directory is the Dagster project, not the dbt project, so `select: path:models/staging,resource_type:test` selected **no** checks (fixture job 2004; dbt also logged "does not match any enabled nodes"), with no error. | Resolve the selection with the dbt project directory as the working directory (the project from `get_manifest_and_translator_from_dbt_assets` has `project_dir`), as the converter's `Resolver.unique_ids` does. Until then the converter keeps resolved keys for a job whose selection has such a term (`SELECTION_RESOLVED` names the term; `selection.cwd_dependent`). |
+
+Converter adoption status:
 
 | # | Registry change | Converter status |
 |---|---|---|
-| 1 | `asset_job` `dbt_selection` (templates #233, unreleased) | **Adopt with the next release:** write `dbt_selection: {select, exclude, selector, project}` instead of the resolved `asset_keys` / `asset_check_keys`. `SELECTION_RESOLVED` then goes away, and `validate` gate 3 no longer needs to check drift. The resolution runs dagster-dbt's selection against the loaded manifest. A test with an excluded parent is dropped (the registry enforces dbt's indirect exclusion, so U1's workaround moves there). Run on dbt-duckdb in templates #233. |
-| 4b | `freshness_check` `evaluation: dbt` (templates #233, unreleased) | **Adopt with the next release:** `evaluation: dbt` with `dbt_source`, `dbt_project_dir` and `dbt_profiles_dir` replaces the `DBT_FRESHNESS_SQLALCHEMY_URL_<PROJECT>` credential. Sources with `loaded_at_query` (`FRESHNESS_QUERY`) can then be checked, and the check runs through dbt's own adapter. |
+| 1 | `asset_job` `dbt_selection` (templates #233, **in 0.10.234**) | **ADOPTED.** A job is written with `dbt_selection: {select, exclude, selector, project}` (plus `asset_keys` only for its run-operation assets and `asset_check_keys` only for its freshness checks) when one selection, evaluated as the registry evaluates it, gives exactly the assets and tests its steps selected; the converter checks that at conversion time (`Resolver.dbt_selection_for`: the steps' selections joined, then typed with `resource_type:` for `run` / `test` / `seed` steps). All fixture jobs but 2004 keep their selection: 2001 `fqn:*` minus `tag:weekly`, 2002 `tag:weekly+`, 2003 `run` + `test` of `tag:finance` as `tag:finance`, 2007 `stg_customers`. `SELECTION_RESOLVED` stays only for a job that is not one selection (different `--exclude` per step, several `--selector` steps, a `path:` term: row 1b), with the reason in its text, and `validate` gate 3 checks drift only for those. `project` is the manifest's project name (resolved keys are kept if two converted projects share it). Tests: `test_dbt_selection_per_job`, `test_dbt_selection_resolves_like_the_conversion` (resolves every written `dbt_selection` with the released wheel against the fixture manifest), `test_steps_that_are_not_one_selection_keep_resolved_keys`, `test_drift_is_detected` (e2e) and `test_gate_4_runs_every_converted_job_on_duckdb` (e2e: the nightly job runs first on an empty DuckDB, which only works because the registry drops the `relationships` test whose parent `customers` is excluded). |
+| 4b | `freshness_check` `evaluation: dbt` (templates #233, **in 0.10.234**) | **ADOPTED.** One check per source: `evaluation: dbt`, `dbt_source`, `dbt_project_dir` / `dbt_profiles_dir` (`{{ project_root }}/src/<pkg>/...`) and `dbt_profile`. The `DBT_FRESHNESS_SQLALCHEMY_URL_<PROJECT>` variable, the `sql_url_resource` and the `sqlalchemy` requirement are gone, and `FRESHNESS_QUERY` is gone: a `loaded_at_query` source is checked by dbt (fixture source `jaffle_raw.raw_payments`). dbt's warn / error status gives the check's WARN / ERROR. Tests: `test_nightly_selection_resolved_by_dbt`, `test_registry_0_10_233_and_0_10_234_fields_are_written`, and e2e `test_gate_4_runs_every_converted_job_on_duckdb`, which reads both checks' evaluations from the Dagster instance (`dbt_status: warn`, WARN severity, on dbt-duckdb). |
 | 2, 3 | `dbt_artifacts_store`, `dbt_docs_site` (templates #214, in 0.10.233) | **Not adopted.** Both need an object-storage URL (S3 / GCS / ADLS) that the dbt Cloud export does not carry. Writing a placeholder would give a project that fails at run time. The report keeps `STATE_SELECTION` / `DEFERRAL` / `DOCS` and names these components. Jobs with `state:` / `--defer` stay deferred. |
 | 7 | `event_automation` `monitor_all_code_locations` / cross-location `monitored_jobs` (templates #211, in 0.10.233) | **Not needed yet.** The converter writes one code location for the whole account, so every trigger is local. Use it once projects are split into code locations. |
 | 8 | `asset_job` `tags_from_env` (templates #213, in 0.10.233) | **Not adopted for `JOB_SECRET_OVERRIDE`.** Tag values are visible in the UI, so a secret must never go there. A non-secret job override already goes in the `dbt_cloud/env` tag. The difference stays `lost` for secrets. |
@@ -18,7 +22,7 @@ None. What is left is converter adoption:
 
 | # | Where | Finding | Workaround here |
 |---|---|---|---|
-| U1 | `dagster_dbt.utils.select_unique_ids` | It keeps tests that have an excluded parent. `dbt ls --exclude tag:weekly` drops the `relationships` test from `orders` to the excluded `customers` model (indirect exclusion); `select_unique_ids` keeps it. The converted job then ran a test whose parent it never built, and failed on a fresh database. | `Resolver.unique_ids` removes tests with an excluded parent (test: `test_nightly_selection_resolved_by_dbt`). |
+| U1 | `dagster_dbt.utils.select_unique_ids` | It keeps tests that have an excluded parent. `dbt ls --exclude tag:weekly` drops the `relationships` test from `orders` to the excluded `customers` model (indirect exclusion); `select_unique_ids` keeps it. The converted job then ran a test whose parent it never built, and failed on a fresh database. | For jobs with `dbt_selection` the registry applies it (0.10.234). `Resolver.unique_ids` keeps its workaround because the converter still resolves every selection at conversion time (to check that `dbt_selection` gives the same result, for the report, the eager rules and the jobs that list keys) (test: `test_nightly_selection_resolved_by_dbt`). |
 | U2 | `DbtProjectComponent` | `cli_args` templating cannot read run tags, so per-job flags (`--full-refresh`, `--vars`) need a subclass. | `DbtCloudProjectComponent` (`get_cli_args` / `execute` overrides, with an allowlist). |
 | U3 | Dagster run tags | A JSON list stored as a run tag value comes back re-serialized and fails `json.loads` in `execute`. | Tags are shell-style strings parsed with `shlex`. |
 
@@ -35,17 +39,17 @@ The Semantic Layer APIs, dbt Explorer, the dbt Cloud IDE and dbt Cloud run histo
 
 | # | Ask | Registry | Converter |
 |---|---|---|---|
-| 1 | `asset_job` `dbt_selection` resolved at load | templates #233 (unreleased) | adopt with the next release (above) |
+| 1 | `asset_job` `dbt_selection` resolved at load | templates #233 (0.10.234) | **adopted** (above); `path:` terms keep resolved keys (open row 1b) |
 | 2 | `dbt_artifacts_store` | templates #214 (0.10.233) | not adopted: no storage URL in the export |
 | 3 | `dbt_docs_site` | templates #214 (0.10.233) | not adopted: no storage URL in the export |
-| 4a | `freshness_check` `dbt_source` + `dbt_manifest_path` | templates #205 (0.10.233) | superseded by 4b once released |
-| 4b | `freshness_check` `evaluation: dbt` (`dbt source freshness`, `sources.json`) | templates #233 (unreleased) | adopt with the next release (above) |
+| 4a | `freshness_check` `dbt_source` + `dbt_manifest_path` | templates #205 (0.10.233) | superseded by 4b |
+| 4b | `freshness_check` `evaluation: dbt` (`dbt source freshness`, `sources.json`) | templates #233 (0.10.234) | **adopted** (above) |
 | 5 | `cron_schedule` / `event_automation` `if_running: allow \| skip \| queue` | templates #209, #211 (0.10.233) | **adopted**: the schedule and the trigger's `launch_job` write `if_running: queue`, and `NO_OVERLAP` names the instance limit on `if_running/job` |
 | 6 | `dbt_command_asset` `profile` | templates #205 (0.10.233) | **adopted**: run-operations write `profile:` instead of `extra_args: [--profile, ...]` |
 | 7 | `event_automation` cross-location `when` | templates #211 (0.10.233) | not needed while there is one code location |
 | 8 | `asset_job` `tags_from_env` | templates #213 (0.10.233) | not used for secrets (visible tags) |
-| 9 | `asset_job` `asset_checks: all \| listed` | templates #213 (0.10.233) | **adopted**: a job with `CHECKS_ADDED` is written `asset_checks: listed`. The difference is now `same`; the test left out is named |
-| U1 | `select_unique_ids` keeps a test with an excluded parent | the registry's `dbt_selection` drops it (templates #233). dagster-dbt 0.29.33 with dbt-core 1.12.8 already dropped it in the #233 test project | `Resolver.unique_ids` keeps its workaround until row 1 is adopted |
+| 9 | `asset_job` `asset_checks: all \| listed` | templates #213 (0.10.233) | **adopted**: a job with `CHECKS_ADDED` that lists keys is written `asset_checks: listed` (a `dbt_selection` job does not need it). The difference is now `same`; the test left out is named |
+| U1 | `select_unique_ids` keeps a test with an excluded parent | the registry's `dbt_selection` drops it (templates #233, 0.10.234) | jobs with `dbt_selection` rely on the registry; `Resolver.unique_ids` keeps the workaround for the conversion-time resolution |
 
 ### The original asks (for the evidence)
 

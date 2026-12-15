@@ -26,7 +26,7 @@ from .loader import RUN_STATUS
 from .selection import Resolver
 from .steps import Step, parse_steps
 
-REGISTRY_MIN = "0.10.233"
+REGISTRY_MIN = "0.10.234"
 DAGSTER_STATUS = {10: "SUCCESS", 20: "FAILURE", 30: "CANCELED"}
 DBT_CLOUD_AUTO_ENV = ("DBT_CLOUD_PROJECT_ID", "DBT_CLOUD_JOB_ID", "DBT_CLOUD_ENVIRONMENT_ID", "DBT_CLOUD_ACCOUNT_ID")
 DBT_CLOUD_RUNTIME_ENV = ("DBT_CLOUD_RUN_ID", "DBT_CLOUD_RUN_REASON", "DBT_CLOUD_RUN_REASON_CATEGORY", "DBT_CLOUD_PR_ID", "DBT_CLOUD_GIT_SHA",
@@ -256,13 +256,26 @@ def plan_job(j: dict[str, Any], export: dict[str, Any], ctx: dict[str, Any]) -> 
         if not r["assets"] and not r["checks"]:
             D(diff("EMPTY_SELECTION", "changed", f"step {s.raw!r} selects nothing in the current project"))
     p["assets"], p["checks"] = assets, checks
-    # asset_job selects assets with ALL their checks (AssetSelection.assets): tests dbt left out still run
+    # the job keeps dbt's selection (asset_job dbt_selection, evaluated when definitions load) when the steps can be written as one
+    # dbt selection that selects exactly what they did; otherwise it lists the keys resolved now
+    dbt_sel = None
+    if node_steps and not any(d["code"] == "SELECTION_ERROR" for d in p["differences"]):
+        if pctx.get("project_name_shared"):
+            why = f"another converted project has the same dbt project name ({pctx.get('project_name')!r}), so a dbt_selection could not tell them apart"
+        else:
+            dbt_sel, why = res.dbt_selection_for(node_steps, assets, checks)
+        if dbt_sel is not None:
+            if pctx.get("project_name"):
+                dbt_sel["project"] = pctx["project_name"]
+            p["dbt_selection"] = dbt_sel
+    # asset_job selects assets with ALL their checks (AssetSelection.assets): tests dbt left out would still run
     added = sorted(c for c in res.check_key.values() if c.split(":", 1)[0] in assets and c not in checks)
     if added:
         p["checks_added"] = added
         D(diff("CHECKS_ADDED", "same", f"{len(added)} tests dbt Cloud did not run in this job (their other parent was excluded) are left out "
-               "in Dagster too: the job is written with `asset_checks: listed`, so it runs the selected assets without their own checks plus "
-               "exactly the tests dbt selected: " + ", ".join(added[:5])))
+               "in Dagster too: " + ("the job's `dbt_selection` applies dbt's indirect exclusion (registry 0.10.234)" if dbt_sel else
+                                     "the job is written with `asset_checks: listed`, so it runs the selected assets without their own checks plus "
+                                     "exactly the tests dbt selected") + ": " + ", ".join(added[:5])))
     cmds = [s.command for s in node_steps]
     if any(c in ("run", "seed", "snapshot") for c in cmds):
         D(diff("RUN_AS_BUILD", "changed", f"dbt Cloud ran `{' / '.join(sorted(set(cmds)))}`; dagster-dbt runs `dbt build` on the selected nodes, so the "
@@ -275,10 +288,15 @@ def plan_job(j: dict[str, Any], export: dict[str, Any], ctx: dict[str, Any]) -> 
     if unmapped:
         D(diff("TESTS_NOT_CHECKS", "changed", f"{len(unmapped)} selected tests have no single model to attach to (source tests, or singular tests on "
                "several models); dagster-dbt runs them inside `dbt build` but reports them as observations, not checks: " + ", ".join(unmapped[:5])))
-    if node_steps:
-        D(diff("SELECTION_RESOLVED", "changed", "the job's dbt selection was resolved against the project's manifest at conversion time into a fixed "
-               "list of assets; dbt Cloud re-evaluated it on every run. A model added later that matches the selection is NOT in the job until "
-               "you convert again; `dbt-cloud-to-dagster validate` (gate 3) fails when the list drifts from the selection"))
+    if dbt_sel is not None:
+        D(diff("DBT_SELECTION", "same", f"the job keeps its dbt selection ({', '.join(f'{k}: {v!r}' for k, v in dbt_sel.items() if k != 'project')}) "
+               "as `asset_job` `dbt_selection`: dbt's selector evaluates it against the project's manifest whenever definitions load, so a model "
+               "added later that matches joins the job without converting again (dbt Cloud evaluated it at the start of every run; here at "
+               "every deploy / code location reload)"))
+    elif node_steps and not any(d["code"] == "SELECTION_ERROR" for d in p["differences"]):
+        D(diff("SELECTION_RESOLVED", "changed", f"the job's dbt selection was resolved against the project's manifest at conversion time into a fixed "
+               f"list of assets, because {why}. dbt Cloud re-evaluated it on every run. A model added later that matches the selection is NOT in "
+               "the job until you convert again; `dbt-cloud-to-dagster validate` (gate 3) fails when the list drifts from the selection"))
     carried, dropped = _uniform_flags(node_steps)
     if dropped:
         D(diff("STEP_FLAGS_DROPPED", "lost", f"flags only some steps used were dropped (they would apply to the whole merged build): {dropped}"))
@@ -348,16 +366,16 @@ def plan_job(j: dict[str, Any], export: dict[str, Any], ctx: dict[str, Any]) -> 
         sel = [x for s in fresh_steps for x in s.select] or None
         exc = [x for s in fresh_steps for x in s.exclude] or None
         p["freshness"] = res.freshness_sources(sel, exc)
-        skipped = [f["name"] for f in p["freshness"] if f.get("loaded_at_query") or not f.get("loaded_at_field")]
-        p["freshness"] = [f for f in p["freshness"] if f["name"] not in skipped]
         D(diff("SOURCE_FRESHNESS", "changed" if fresh_steps else "same",
-               f"`dbt source freshness` -> {sum(len(f['rules']) for f in p['freshness'])} freshness_check asset checks on the source assets "
-               "(max(loaded_at_field) against warn_after / error_after), run with this job. " +
+               f"`dbt source freshness` -> {len(p['freshness'])} freshness_check asset checks on the source assets (`evaluation: dbt`: each runs "
+               "`dbt source freshness --select source:<source>` with the project's profiles.yml, so dbt applies loaded_at_field / loaded_at_query, "
+               "the filter and warn_after (WARN) / error_after (ERROR) as in dbt Cloud), run with this job. " +
                ("The explicit step stopped the dbt Cloud job on an error; the checks do not block the models" if fresh_steps
                 else "Like the dbt Cloud checkbox, a stale source does not stop the job")))
-        if skipped:
-            D(diff("FRESHNESS_QUERY", "lost", f"sources with loaded_at_query or no loaded_at_field are not checked: {skipped}"))
-            p["class"] = "JUDG"
+        metadata_only = [f["name"] for f in p["freshness"] if not (f.get("loaded_at_field") or f.get("loaded_at_query"))]
+        if metadata_only:
+            D(diff("FRESHNESS_METADATA", "same", f"sources with no loaded_at_field / loaded_at_query use dbt's warehouse-metadata freshness, as in "
+                   f"dbt Cloud (adapters without it give no result, and the check fails): {metadata_only}"))
     if j.get("generate_docs") or any(s.command == "docs generate" for s in steps):
         D(diff("DOCS", "lost", "dbt Cloud generated docs and fed dbt Explorer. Dagster's catalog shows each model's description, columns, SQL, "
                "lineage and test results, but there is no hosted dbt docs site or Explorer: run `dbt docs generate` in CI and host target/ yourself if needed; "
@@ -485,12 +503,10 @@ def plan(export: dict[str, Any], *, dbt_projects: dict[int, str] | None = None, 
                 mpath = str(_parse_with_duckdb(dbt_dir, profile_name, work / f"{pslug}_duckdb", exc))
                 pp["parse_target"] = "duckdb (fallback)"
                 pp["notes"].append(f"the {tgt!r} output's adapter is not installed here, so the project was parsed with a throwaway DuckDB "
-                                   "profile; selections do not depend on the adapter, but install the adapter (or pass --manifest) for "
-                                   "warehouse relation names in the freshness checks")
+                                   "profile; selections do not depend on the adapter")
         if mpath:
             resolver = Resolver(mpath, dbt_dir)
             pp["manifest"] = mpath
-            pp["relation_from_primary"] = pp.get("parse_target", pf["default_target"]) == pf["default_target"]
             if resolver.has_semantic_layer() or pr["semantic_layer"]:
                 pp["differences"].append(diff("SEMANTIC_LAYER", "lost", "the dbt Semantic Layer (MetricFlow query APIs: JDBC, GraphQL, the BI "
                                               "integrations) is a dbt Cloud service. Semantic models and metrics stay in the project, `mf` works locally, "
@@ -517,6 +533,12 @@ def plan(export: dict[str, Any], *, dbt_projects: dict[int, str] | None = None, 
             pp["status"] = "partial"
         ctx["projects"][pid] = {"primary_env_id": env["id"], "primary_env_name": env["name"], "resolver": resolver,
                                 "target_name_refs": ctx_refs, "auto_env_refs": auto}
+    # asset_job dbt_selection names its dbt project by the manifest's project_name: only usable when that name is unique here
+    names = [c["resolver"].project_name() for c in ctx["projects"].values() if c.get("resolver")]
+    for c in ctx["projects"].values():
+        if c.get("resolver"):
+            c["project_name"] = c["resolver"].project_name()
+            c["project_name_shared"] = names.count(c["project_name"]) > 1
     out["requirements"] = merge_requirements(out["projects"])
     for j in sorted(export["jobs"].values(), key=lambda x: x["id"]):
         if projects is not None and j.get("project_id") not in projects:
@@ -624,11 +646,16 @@ def job_docs(p: dict[str, Any], proj: dict[str, Any], pkg: str) -> list[dict[str
         docs.append({"type": "dagster_community_components.DbtCommandAssetComponent", "attributes": attrs})
         asset_keys.append(name)
     job: dict[str, Any] = {"job_name": p["dagster_job"], "description": f"dbt Cloud job {p['id']}: {p['name']} ({p['environment']})"}
+    if p.get("dbt_selection"):
+        # dbt's selection, evaluated when definitions load; asset_keys / asset_check_keys only add the run-operations and freshness checks
+        job["dbt_selection"] = dict(p["dbt_selection"])
+        asset_keys = [k for k in asset_keys if k not in p["assets"]]
+        check_keys = [k for k in check_keys if k not in p["checks"]]
     if asset_keys:
         job["asset_keys"] = asset_keys
     if check_keys:
         job["asset_check_keys"] = check_keys
-    if p.get("checks_added"):
+    if p.get("checks_added") and not p.get("dbt_selection"):
         job["asset_checks"] = "listed"   # only the tests dbt selected, not every check of a selected asset
     job["tags"] = dict(p["tags"])
     docs.insert(0, {"type": "dagster_community_components.AssetJobComponent", "attributes": job})
@@ -648,23 +675,21 @@ def job_docs(p: dict[str, Any], proj: dict[str, Any], pkg: str) -> list[dict[str
 
 
 def freshness_checks(f: dict[str, Any]) -> list[dict[str, Any]]:
-    table = f["asset_key"].replace("/", "_")
-    return [{"name": f"{table}_freshness_{'warn' if lvl == 'warn_after' else 'error'}", "severity": "WARN" if lvl == "warn_after" else "ERROR",
-             "minutes": minutes} for lvl, minutes in sorted(f["rules"].items(), key=lambda kv: kv[0] != "warn_after")]
+    """One check per source: dbt itself returns pass / warn (warn_after, WARN severity) / error (error_after, ERROR)."""
+    return [{"name": f"{f['asset_key'].replace('/', '_')}_freshness"}]
 
 
-def freshness_docs(proj: dict[str, Any], sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rk = f"{proj['slug']}_warehouse"
-    docs: list[dict[str, Any]] = [{"type": "dagster_community_components.SQLUrlResourceComponent",
-                                   "attributes": {"resource_key": rk, "connection_url_env_var": f"DBT_FRESHNESS_SQLALCHEMY_URL_{proj['slug'].upper()}"}}]
+def freshness_docs(proj: dict[str, Any], sources: list[dict[str, Any]], pkg: str) -> list[dict[str, Any]]:
+    """freshness_check `evaluation: dbt` (registry 0.10.234): `dbt source freshness` with the project's own profiles.yml, so there is no
+    second warehouse credential and loaded_at_query, filters and thresholds are dbt's own."""
+    docs: list[dict[str, Any]] = []
     for f in sources:
-        table = f["relation_name"] if proj.get("relation_from_primary", True) and f.get("relation_name") else f["name"].split(".", 1)[1]
         for c in freshness_checks(f):
-            a = {"asset_key": f["asset_key"], "check_name": c["name"], "resource_key": rk, "table_name": table, "timestamp_column": f["loaded_at_field"],
-                 "max_lag_minutes": int(c["minutes"]), "severity": c["severity"], "blocking": False}
-            if f.get("filter"):
-                a["where_clause"] = f["filter"]
-            docs.append({"type": "dagster_community_components.FreshnessCheckComponent", "attributes": a})
+            docs.append({"type": "dagster_community_components.FreshnessCheckComponent", "attributes": {
+                "asset_key": f["asset_key"], "check_name": c["name"], "evaluation": "dbt", "dbt_source": f["name"],
+                "dbt_project_dir": f"{{{{ project_root }}}}/src/{pkg}/dbt_projects/{proj['slug']}",
+                "dbt_profiles_dir": f"{{{{ project_root }}}}/src/{pkg}/dbt_profiles/{proj['slug']}",
+                "dbt_profile": proj["profile"], "severity": "ERROR", "blocking": False}})
     return docs
 
 
@@ -710,7 +735,7 @@ def write_project(pl: dict[str, Any], out_dir: str | Path, pkg: str, *, copy_pro
                     eager_rules.append({"name": f"{p['dagster_job']}_after_{t['upstream_job']}", "selection": _key_selection(p["assets"]),
                                         "preset": "eager", "allow_selection": _key_selection(by_job[t["upstream_job"]]["assets"])})
         if fresh:
-            files[f"{base}/freshness/defs.yaml"] = _dump(freshness_docs(proj, list(fresh.values())),
+            files[f"{base}/freshness/defs.yaml"] = _dump(freshness_docs(proj, list(fresh.values()), pkg),
                                                          "# dbt source freshness as asset checks on the source assets (run by the jobs that ran `dbt source freshness`).\n")
     if eager_rules:
         files[f"src/{pkg}/defs/dbt_cloud_automation/defs.yaml"] = _dump(
@@ -739,8 +764,6 @@ def _any_enriched(pl: dict[str, Any]) -> bool:
 
 def _scaffold(pl: dict[str, Any], pkg: str, eager: bool) -> dict[str, str]:
     reqs: list[str] = list(pl.get("requirements") or merge_requirements(pl["projects"]))
-    if any(p["freshness"] for p in pl["jobs"] if p["status"] == "convert"):
-        reqs.append("sqlalchemy>=2")
     deps = ["dagster", "dagster-webserver", "dagster-dg-cli", "dagster-dbt", f"dagster-community-components>={REGISTRY_MIN}", "pyyaml"] + reqs
     pyproject = (
         "[project]\n"

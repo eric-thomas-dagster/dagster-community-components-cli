@@ -10,7 +10,7 @@ description: Guide for moving a dbt Cloud account to dbt Core orchestrated by Da
 ## Install first
 
 ```
-uv sync --extra dev        # in this skill's directory: click, PyYAML, dagster, dagster-dbt, dbt-core, plus dg, the registry (0.10.233+), dbt-duckdb for tests
+uv sync --extra dev        # in this skill's directory: click, PyYAML, dagster, dagster-dbt, dbt-core, plus dg, the registry (0.10.234+), dbt-duckdb for tests
 ```
 
 | Feature | Needs |
@@ -20,7 +20,7 @@ uv sync --extra dev        # in this skill's directory: click, PyYAML, dagster, 
 | `validate` | the `dev` extra (`dg`, `dagster-community-components`); `--execute` also needs the generated project installed in the same environment and a DuckDB target |
 | running the generated project | its own `pyproject.toml` (dbt-core and the adapter pinned to the dbt Cloud environment's version) and the credential env var NAMES listed in `.env.example` |
 
-Tests: `uv run --extra dev pytest -q`. The end-to-end tests (`-m e2e`, a few minutes) convert the Admin API fixtures, run `dg check defs`, and materialize jaffle_shop on DuckDB through the converted jobs. On registry 0.10.231, dagster 1.13.33, dagster-dbt 0.29.33, dbt-core 1.12.8 and dbt-duckdb 1.12.0: 52 passed on Windows (46 unit tests in about a minute; the 6 e2e tests in about 16 minutes). If importing dagster fails with a protobuf `VersionError` from `grpc_health`, pin `grpcio-health-checking<1.76` (the dev extra does).
+Tests: `uv run --extra dev pytest -q`. The end-to-end tests (`-m e2e`, a few minutes) convert the Admin API fixtures, run `dg check defs`, and materialize jaffle_shop on DuckDB through the converted jobs. On registry 0.10.234, dagster 1.13.33, dagster-dbt 0.29.33, dbt-core 1.12.8 and dbt-duckdb 1.12.0: 57 passed on Windows (51 unit tests in about a minute and a half; the 6 e2e tests in about 20 minutes). If importing dagster fails with a protobuf `VersionError` from `grpc_health`, pin `grpcio-health-checking<1.76` (the dev extra does).
 
 ## Hard rules
 
@@ -31,7 +31,7 @@ Tests: `uv run --extra dev pytest -q`. The end-to-end tests (`-m e2e`, a few min
 5. **Official and registry components first.** dbt work goes through `DbtProjectComponent` (via a documented subclass that only adds per-job flags and environment values). Jobs, schedules, triggers and freshness use registry components (`asset_job`, `cron_schedule`, `event_automation`, `freshness_check`, `sql_url_resource`, `dbt_command_asset`, `automation_condition_applicator`). Before you claim a gap, run `dagster-component search "<words>" --json`. Record a real gap in `reference/component-wishlist-open.md`; don't hand-write a component for it.
 6. **Everything starts STOPPED.** Schedules and sensors are created with `default_status: STOPPED`. They are turned on at cutover, job by job, once the matching dbt Cloud job is off. Never run both at once against the same warehouse.
 7. **Never run against production without approval.** `validate --execute` refuses any target that is not DuckDB unless `--allow-target <name>` is given, and that needs the owner's explicit approval. Validate on the `local_duckdb` output (`convert --local-duckdb`) or a scratch schema.
-8. **Fix classes, not instances.** If the same conversion is wrong for many jobs, fix the converter and convert again. Never hand-edit the generated job YAML one job at a time (`validate` gate 3 compares it with the selection anyway).
+8. **Fix classes, not instances.** If the same conversion is wrong for many jobs, fix the converter and convert again. Never hand-edit the generated job YAML one job at a time (`validate` gate 3 compares a job that lists keys with its selection anyway).
 
 ## Workflow
 
@@ -63,9 +63,9 @@ dbt-cloud-to-dagster convert export/ --out-dir migrated/ --dbt-project 101=../an
 ```
 
 - One Dagster project for the whole account. Each dbt Cloud project gets `defs/<project>/dbt/defs.yaml` (the component), `dbt_profiles/<project>/profiles.yml` and a copy of the dbt project under `dbt_projects/<project>/`.
-- Each converted job gets `defs/<project>/jobs/<job>_<id>/defs.yaml`. That file holds an `asset_job` over exactly the assets and checks its steps select, a `cron_schedule` (UTC, STOPPED) if it ran on a schedule, an `event_automation` run-status sensor (STOPPED) for each job-completion trigger, and a `dbt_command_asset` for each `run-operation` step. Per-job flags (`--full-refresh`, `--vars`, `--threads`) and job-level environment overrides become run tags (`dbt_cloud/cli_args`, `dbt_cloud/env`), which `DbtCloudProjectComponent` applies at run time.
+- Each converted job gets `defs/<project>/jobs/<job>_<id>/defs.yaml`. That file holds an `asset_job` that keeps the job's dbt selection (`dbt_selection`, evaluated by dbt's selector when definitions load) when one selection gives exactly what its steps selected, and otherwise lists the assets and checks resolved at conversion time (`SELECTION_RESOLVED` says why), a `cron_schedule` (UTC, STOPPED) if it ran on a schedule, an `event_automation` run-status sensor (STOPPED) for each job-completion trigger, and a `dbt_command_asset` for each `run-operation` step. Per-job flags (`--full-refresh`, `--vars`, `--threads`) and job-level environment overrides become run tags (`dbt_cloud/cli_args`, `dbt_cloud/env`), which `DbtCloudProjectComponent` applies at run time.
 - The project's component is `DbtCloudProjectComponent`, on the official `dagster_dbt.DbtProjectComponent`: the default. A project whose manifest has exposures, metrics or semantic models gets a fallback base instead: `DbtCloudEnrichedProjectComponent`, the same job-tag handling on the registry's `EnrichedDbtProjectComponent` (itself a `DbtProjectComponent` subclass), written to `components/dbt_cloud_enriched_project.py` only when some project needs it. The converter turns on only the options that content needs: exposures as assets downstream of their models, metric and semantic-model definitions as asset metadata. Source freshness is not a reason to fall back (`freshness_check` covers it). The enriched component also has options you can turn on by hand: `dbt_docs_url`, `derive_freshness_policies`, `emit_contract_checks`, `external_packages` (dbt Mesh) and `defer_config` (`--state` / `--defer`).
-- "Run source freshness" and `dbt source freshness` steps become `freshness_check` asset checks on the source assets (`defs/<project>/freshness/`). These run `max(loaded_at_field)` through a SQLAlchemy URL named `DBT_FRESHNESS_SQLALCHEMY_URL_<PROJECT>`.
+- "Run source freshness" and `dbt source freshness` steps become `freshness_check` asset checks on the source assets (`defs/<project>/freshness/`). Each runs `dbt source freshness --select source:<source>` with the project's profiles.yml (`evaluation: dbt`), so `loaded_at_query`, filters and both thresholds are dbt's own and no second credential is needed.
 - `--environment PID=EID` converts for a non-production deployment environment. By default the converter uses the production environment, and jobs in other environments are deferred with instructions: the same code runs as another Dagster deployment, with `DBT_TARGET` picking that environment's output.
 - `--chaining eager` turns a success-only job-completion trigger into an asset automation rule instead of a sensor. The report states what changes: the downstream job runs when the upstream assets update, not once per upstream run, and the job's tags are not applied.
 - Outputs: `MIGRATION.md`, `migration_report.json`, `migration_manifest.json`, `.env.example`, and, if the account has CI jobs, `ci/dbt-slim-ci.yml`.
@@ -82,7 +82,7 @@ The gates:
 
 1. **Files.** Every YAML parses, and profiles.yml holds no literal credential.
 2. **Definitions.** `dg check defs` passes. It is run with placeholder credentials, which is enough for `dbt parse`.
-3. **Selection drift.** Each job's dbt selection is evaluated again against the dbt project as it is now and must still give the job's asset list. dbt Cloud evaluated selections on every run, while the converted job lists keys, so this gate is how a newly added model gets noticed. When it fails, convert again.
+3. **Selection drift.** For each job that lists keys (`SELECTION_RESOLVED`), the dbt selection is evaluated again against the dbt project as it is now and must still give the job's asset list, so a newly added model gets noticed. When it fails, convert again. Jobs written with `dbt_selection` are skipped: the registry evaluates their selection whenever definitions load.
 4. **Execution** (`--execute` only). Every converted job runs with `dg launch --job`. The gate refuses to run on a non-DuckDB target unless `--allow-target` is given.
 
 Then compare results with dbt Cloud: row counts of the job's models in the scratch target against the last dbt Cloud run. Record the evidence with `status advance`.
@@ -117,12 +117,12 @@ dbt-cloud-to-dagster status defer   migrated/migration_manifest.json job:2005 --
 | Project + repository | the dbt project copied into the package; `DbtCloudProjectComponent` (subclass of `DbtProjectComponent`), or `DbtCloudEnrichedProjectComponent` (registry `EnrichedDbtProjectComponent`) as the fallback for projects with exposures, metrics or semantic models |
 | Deployment environment (connection + credentials + dbt version) | one `profiles.yml` output per environment (named by its target name), selected with `DBT_TARGET`; `dbt-core~=X.Y` and the adapter pinned |
 | Environment variables (project / environment / job scopes) | the effective value of the primary environment in the deployment's environment (`.env.example`); job overrides go in the `dbt_cloud/env` run tag; secrets are names only |
-| Job steps (`dbt build/run/test/seed/snapshot --select ...`) | one `asset_job` over the nodes dbt's selector resolves (union of steps), run as one `dbt build` |
+| Job steps (`dbt build/run/test/seed/snapshot --select ...`) | one `asset_job` with `dbt_selection` (dbt's selector at load), or the nodes it resolved at conversion when the steps are not one selection; run as one `dbt build` |
 | Job flags (`--full-refresh`, `--vars`, threads) | `dbt_cloud/cli_args` run tag |
 | `run-operation` step | `dbt_command_asset` in the same job |
 | Schedule (cron, UTC) | `cron_schedule`, UTC, STOPPED |
 | Job completion trigger | `event_automation` run-status sensor (or an eager applicator rule) |
-| Run source freshness / `dbt source freshness` | `freshness_check` asset checks on the source assets |
+| Run source freshness / `dbt source freshness` | `freshness_check` asset checks on the source assets (`evaluation: dbt`) |
 | Timeout | `dagster/max_runtime` run tag |
 | CI job, merge job, deferral, state selection, Semantic Layer, Explorer, IDE, docs | no direct equivalent: deferred with a reason, see the report |
 
