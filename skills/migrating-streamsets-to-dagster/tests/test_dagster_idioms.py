@@ -74,8 +74,10 @@ def test_every_pipeline_asset_has_the_error_record_check_and_a_stopped_schedule(
     scheds = {s.name: s for s in defs.schedules}
     assert scheds and all(s.default_status == dg.DefaultScheduleStatus.STOPPED for s in scheds.values())
     assert scheds["ss_salesforce_accounts_to_databricks_delta_lake_schedule"].cron_schedule == "0 0 * * *"   # bounded pipeline: daily until the owner sets it
-    assert DISB + "_schedule" not in scheds and {s.name for s in defs.sensors} == {DISB + "_sensor", "ss_aws_marketplace_data_sensor"}   # S3 origins: sensors
-    assert "ss_mysql_cdc_to_delta_lake_schedule" not in scheds                              # its origin is a stub: nothing to schedule
+    assert DISB + "_schedule" not in scheds and {s.name for s in defs.sensors} == {DISB + "_sensor", "ss_aws_marketplace_data_sensor",
+                                                                                              "ss_mysql_cdc_to_delta_lake_binlog_sensor"}   # S3 origins and the binlog monitor
+    assert all(s.default_status == dg.DefaultSensorStatus.STOPPED for s in defs.sensors)
+    assert "ss_mysql_cdc_to_delta_lake_schedule" not in scheds                              # the monitor sensor starts it: no schedule
 
 
 def test_kinds_tags_pool_and_retry(built):

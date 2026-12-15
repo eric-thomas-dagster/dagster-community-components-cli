@@ -119,6 +119,10 @@ def checklist(title: str, manifest: dict) -> str:
           ("- [ ] What starts the pipeline today (Control Hub schedule, external scheduler, manual) and how often: ______. The export holds no schedule: "
            + (f"`{meta.get('asset')}_schedule` was generated STOPPED with cron `{meta['schedule'][0]}` ({meta['schedule'][1]}); edit the cron, and turn it on only after approval"
               if meta.get("trigger") == "schedule" and meta.get("schedule") else
+              f"`{meta.get('sensor_name')}` (the registry's mysql_cdc_monitor) was generated STOPPED: each tick reads the binlog from its stored position and starts one run "
+              "of the changes asset and the pipeline. Set its initial_offset to the Data Collector's last committed offset (file:position) at cutover, so no change is "
+              "lost or applied twice; turn it on only after approval"
+              if meta.get("trigger") == "sensor" and str(meta.get("sensor_name", "")).endswith("_binlog_sensor") else
               f"`{meta.get('asset')}_sensor` was generated STOPPED (one run when new input lands after the stored offset); turn it on only after approval"
               if meta.get("trigger") == "sensor" else
               f"it runs when {', '.join(meta.get('upstream_pipelines') or [])} materialize (eager, the rule in defs/streamsets_automation/defs.yaml); the automation condition sensor must be on"

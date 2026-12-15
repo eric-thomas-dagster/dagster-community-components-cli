@@ -33,7 +33,8 @@ def test_checklist_per_pipeline_names_resources_and_requires_approval(manifest, 
     md = (tmp_path / "cutover" / "cutover-aws_marketplace_data.md").read_text()
     assert "`aws_s3_resource`" in md and "`sql_url_resource`" in md and "explicit approval" in md
     cdc = (tmp_path / "cutover" / "cutover-mysql_cdc_to_delta_lake.md").read_text()
-    assert "BLOCKERS" in cdc and "keep it on StreamSets" in cdc
+    assert "BLOCKERS" in cdc and "mysql_cdc_monitor) was generated STOPPED" in cdc and "initial_offset" in cdc          # a micro-batch on the monitor sensor (0.10.232)
+    assert "keep it on StreamSets" not in cdc
 
 
 def test_no_hosted_only_wording_in_generated_files(manifest, tmp_path):

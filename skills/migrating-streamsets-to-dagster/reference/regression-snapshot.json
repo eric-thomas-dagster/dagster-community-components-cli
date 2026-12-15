@@ -21,11 +21,9 @@
    ]
   },
   "MySQL CDC to Delta Lake": {
-   "components": 0,
-   "shape": "unbounded",
-   "stubs": [
-    "MySQLBinaryLog_01"
-   ]
+   "components": 1,
+   "shape": "polling",
+   "stubs": []
   },
   "MySQL Schema replication to Delta Lake": {
    "components": 0,
@@ -52,8 +50,8 @@
    "class": "JUDG"
   },
   "pipeline|MySQL CDC to Delta Lake": {
-   "caveat": "stubs",
-   "class": "NONE"
+   "caveat": "caveats",
+   "class": "JUDG"
   },
   "pipeline|MySQL Schema replication to Delta Lake": {
    "caveat": "caveats",
@@ -76,10 +74,6 @@
    "class": "NONE"
   },
   "stage|Drift Synchronization for Hive / HiveQuery_01 (HiveQueryDExecutor)": {
-   "caveat": "stub",
-   "class": "NONE"
-  },
-  "stage|MySQL CDC to Delta Lake / MySQLBinaryLog_01 (MysqlDSource)": {
    "caveat": "stub",
    "class": "NONE"
   }
