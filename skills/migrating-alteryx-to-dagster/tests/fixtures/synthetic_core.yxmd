@@ -1,0 +1,215 @@
+<?xml version="1.0"?>
+<AlteryxDocument yxmdVer="2023.1">
+  <Nodes>
+    <Node ToolID="1">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.TextInput.TextInput"><Position x="0" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><NumRows value="6" /><Fields><Field name="id" type="Int32" /><Field name="region" type="V_String" size="20" /><Field name="product" type="V_String" size="20" /><Field name="qty" type="Int32" /><Field name="price" type="Double" /><Field name="order_date" type="Date" /></Fields><Data><r><c>1</c><c>North</c><c>Widget</c><c>10</c><c>5.5</c><c>2024-01-15</c></r><r><c>2</c><c>North</c><c>Gadget</c><c>3</c><c>12</c><c>2024-01-20</c></r><r><c>3</c><c>South</c><c>Widget</c><c>1</c><c>5.5</c><c>2024-02-01</c></r><r><c>4</c><c>South</c><c>Gadget</c><c>15</c><c>12</c><c>2024-02-11</c></r><r><c>5</c><c>East</c><c>Widget</c><c /><c>5.5</c><c>2024-03-05</c></r><r><c>6</c><c>West</c><c>Gizmo</c><c>4</c><c>20</c><c>2024-03-09</c></r></Data></Configuration>
+        <Annotation DisplayMode="0"><Name /><DefaultAnnotationText>orders</DefaultAnnotationText></Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="2">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.TextInput.TextInput"><Position x="0" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><NumRows value="3" /><Fields><Field name="region" type="V_String" size="20" /><Field name="manager" type="V_String" size="20" /></Fields><Data><r><c>North</c><c>Ann</c></r><r><c>South</c><c>Bob</c></r><r><c>Central</c><c>Cy</c></r></Data></Configuration>
+        <Annotation DisplayMode="0"><Name /><DefaultAnnotationText>regions</DefaultAnnotationText></Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="3">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Filter.Filter"><Position x="100" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><Mode>Simple</Mode><Simple><Operator>&gt;</Operator><Field>qty</Field><Operands><Operand>2</Operand></Operands></Simple></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="4">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Formula.Formula"><Position x="200" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><FormulaFields><FormulaField field="revenue" type="Double" size="8" expression="[qty] * [price]" /><FormulaField field="tier" type="V_String" size="10" expression='IF [revenue] &gt;= 100 THEN "big" ELSEIF [revenue] &gt;= 50 THEN "mid" ELSE "small" ENDIF' /><FormulaField field="month" type="V_String" size="7" expression='DateTimeFormat([order_date], "%Y-%m")' /><FormulaField field="is_north" type="Bool" expression='[region] = "NORTH" || [region] = "west" &amp;&amp; [qty] &gt; 100' /></FormulaFields></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="5">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Join.Join"><Position x="300" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><JoinInfo connection="Left"><Field field="region" /></JoinInfo><JoinInfo connection="Right"><Field field="region" /></JoinInfo><SelectConfiguration><Configuration outputConnection="Join"><OrderChanged value="False" /><SelectFields><SelectField field="Right_region" selected="False" input="Right_" /><SelectField field="*Unknown" selected="True" /></SelectFields></Configuration></SelectConfiguration></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="6">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Summarize.Summarize"><Position x="400" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><SummarizeFields><SummarizeField field="region" action="GroupBy" rename="region" /><SummarizeField field="revenue" action="Sum" rename="Sum_revenue" /><SummarizeField field="id" action="Count" rename="Count" /></SummarizeFields></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="7">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Sort.Sort"><Position x="500" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><SortInfo locale="0"><Field field="Sum_revenue" order="Descending" /></SortInfo></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="8">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Union.Union"><Position x="400" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><Mode>ByName</Mode><ByName_ErrorMode>Warning</ByName_ErrorMode><ByName_OutputMode>All</ByName_OutputMode><SetOutputOrder value="False" /></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="9">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Unique.Unique"><Position x="100" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><UniqueFields><Field field="product" /></UniqueFields></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="10">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.RecordID.RecordID"><Position x="200" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><FieldName>RecordID</FieldName><StartValue>1</StartValue><FieldType>Int32</FieldType><FieldSize>4</FieldSize><Position>0</Position></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="11">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Sample.Sample"><Position x="100" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><Mode>First</Mode><N>2</N><GroupFields orderChanged="False" /></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="12">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.CrossTab.CrossTab"><Position x="300" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><GroupFields><Field field="region" /></GroupFields><HeaderField field="product" /><DataField field="revenue" /><Methods><Method method="Sum" /><Separator>,</Separator></Methods></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="13">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Transpose.Transpose"><Position x="100" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><KeyFields><Field field="id" /></KeyFields><DataFields><Field field="qty" selected="True" /><Field field="price" selected="True" /><Field field="*Unknown" selected="False" /></DataFields></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="14">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.MultiRowFormula.MultiRowFormula"><Position x="100" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><UpdateField value="False" /><UpdateField_Name>qty</UpdateField_Name><CreateField_Name>running</CreateField_Name><CreateField_Type>Int32</CreateField_Type><CreateField_Size>4</CreateField_Size><OtherRows>0 or Empty</OtherRows><NumRows value="1" /><Expression>IIF(IsNull([qty]), 0, [qty]) + [Row-1:running]</Expression><GroupByFields /></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="15">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.AlteryxSelect.AlteryxSelect"><Position x="300" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><OrderChanged value="False" /><SelectFields><SelectField field="price" selected="False" /><SelectField field="qty" selected="True" rename="quantity" /><SelectField field="*Unknown" selected="True" /></SelectFields></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="16">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput"><Position x="600" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration><File FileFormat="0" MaxRecords="">out\region_totals.csv</File><Passwords /><FormatSpecificOptions><LineEndStyle>CRLF</LineEndStyle><Delimeter>,</Delimeter><ForceQuotes>False</ForceQuotes><HeaderRow>True</HeaderRow><CodePage>28591</CodePage></FormatSpecificOptions><MultiFile value="False" /></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+    <Node ToolID="17">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.BrowseV2.BrowseV2"><Position x="500" y="54" /></GuiSettings>
+      <Properties>
+        <Configuration></Configuration>
+        
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" />
+    </Node>
+  </Nodes>
+  <Connections>
+    <Connection>
+      <Origin ToolID="1" Connection="Output" />
+      <Destination ToolID="3" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="3" Connection="True" />
+      <Destination ToolID="4" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="4" Connection="Output" />
+      <Destination ToolID="5" Connection="Left" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="5" Connection="Right" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="5" Connection="Join" />
+      <Destination ToolID="6" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="6" Connection="Output" />
+      <Destination ToolID="7" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="7" Connection="Output" />
+      <Destination ToolID="16" Connection="Input" />
+    </Connection>
+    <Connection name="#1">
+      <Origin ToolID="3" Connection="False" />
+      <Destination ToolID="8" Connection="Input" />
+    </Connection>
+    <Connection name="#2">
+      <Origin ToolID="5" Connection="Left" />
+      <Destination ToolID="8" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="8" Connection="Output" />
+      <Destination ToolID="17" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="1" Connection="Output" />
+      <Destination ToolID="9" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="9" Connection="Unique" />
+      <Destination ToolID="10" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="1" Connection="Output" />
+      <Destination ToolID="11" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="4" Connection="Output" />
+      <Destination ToolID="12" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="1" Connection="Output" />
+      <Destination ToolID="13" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="1" Connection="Output" />
+      <Destination ToolID="14" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="4" Connection="Output" />
+      <Destination ToolID="15" Connection="Input" />
+    </Connection>
+  </Connections>
+  <Properties>
+    <MetaInfo><Name>synthetic</Name></MetaInfo>
+    <Constants></Constants>
+  </Properties>
+</AlteryxDocument>

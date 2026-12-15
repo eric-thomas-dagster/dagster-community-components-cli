@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "alteryx-to-dagster"
+version = "0.1.0"
+description = "Migrate Alteryx Designer workflows (.yxmd, .yxwz, .yxmc, .yxzp) to Dagster: loader, formula translator, deterministic converter onto dagster-community-components, per-tool report. Tested against documented behaviour only."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["click>=8.0", "pyyaml", "pandas>=2", "numpy"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# To load and run generated projects in tests (dg check defs, materialize):
+registry = ["dagster>=1.11", "dagster-dg-cli", "dagster-community-components>=0.10.232", "pyarrow", "openpyxl"]
+
+[project.scripts]
+alteryx-to-dagster = "alteryx_to_dagster.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/alteryx_to_dagster"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
