@@ -25,10 +25,13 @@ REGISTRY_BASE, REGISTRY_NEXT = "0.10.206", "0.10.229"
 REGISTRY_CDC = "0.10.232"         # cdc_events_to_dataframe, mysql_cdc_monitor initial_offset / ignore_table_patterns / parquet transport, hive_table_sync (templates #196, #204)
 REGISTRY_RULES = "0.10.230"          # automation_condition_applicator: preset rules take allow_selection (templates PR #167)
 # The newest dagster-community-components release on PyPI. Raise it when a release lands: options gated on a later release switch on then.
-REGISTRY_RELEASED = "0.10.233"
-# xml_parser `flatten_leaves` (templates PR #256), the generic name of `streamsets_flatten`, which stays a deprecated alias. Until it is released the
-# converter keeps writing the old name, so a generated project never needs an unreleased registry.
-REGISTRY_GENERIC_NAMES = "0.10.234"
+REGISTRY_RELEASED = "0.10.234"
+# 0.10.234 (templates #229, #239, #256): xml_parser `flatten_leaves` (the generic name of `streamsets_flatten`, now a deprecated alias),
+# cdc_events_to_dataframe `metadata_prefix` / `on_metadata_collision` and nullable Int64 columns, dataframe_to_parquet `{run_id}` in file_path.
+REGISTRY_234 = "0.10.234"
+REGISTRY_GENERIC_NAMES = REGISTRY_234
+# The prefix the MySQL Binary Log route gives cdc_events_to_dataframe's metadata columns, so a source column named `table` or `schema` is kept.
+CDC_META_PREFIX = "_sdc_"
 
 
 def _released(version: str) -> bool:
@@ -1406,15 +1409,19 @@ def _mysql_cdc(p: Pipeline, s: Stage) -> tuple[dict | None, list[str]]:
               "an insert or update) or /OldData (the row a delete removed), and the attribute sdc.operation.type (1 insert, 2 delete, 3 update). An update's before image is not "
               "carried (/OldData is empty on an update)",
               "values cross the run_config as strings for decimals, dates and bytes; for typed values set batch_transport: parquet and a batch_path both the sensor and the run can "
-              "read (object storage in Dagster+). Rows of several tables share one frame, so a column one table lacks is dropped from that table's records only when it is null "
-              "in every one of them (registry ask R2)",
+              "read (object storage in Dagster+). An integer column that is null in some rows stays integer (nullable Int64, registry 0.10.234). Rows of several "
+              "tables share one frame, so a column one table lacks is dropped from that table's records only when it is null in every one of them",
+              f"the metadata columns are named {CDC_META_PREFIX}table, {CDC_META_PREFIX}schema, {CDC_META_PREFIX}log_file, {CDC_META_PREFIX}log_pos (metadata_prefix, "
+              f"registry {REGISTRY_234}), so a source column named table or schema keeps its value; a source column with one of those prefixed names fails the run "
+              "(on_metadata_collision: fail) instead of being overwritten",
               f"set {pw_env} (the replication user's password)"
               + "".join(f", SDC_PARAM_{n}" for n in re.findall(r"env\.SDC_PARAM_(\w+)", json.dumps(mon))) + ". Not run against a real MySQL; the monitor is not live-validated"]
     for k in ("config.connectTimeout", "config.enableKeepAlive", "config.maxWaitTime"):
         if c.get(k) not in (None, "", False):
             notes.append(f"{k.split('.', 1)[1]} has no equivalent on the monitor and is not applied")
             break
-    return {"metadata_columns": ["table", "schema", "log_file", "log_pos"], "_monitor": mon}, notes
+    return {"metadata_columns": ["table", "schema", "log_file", "log_pos"], "metadata_prefix": CDC_META_PREFIX, "on_metadata_collision": "fail",
+            "_monitor": mon}, notes
 
 
 _VALUE_EL = re.compile(r"\$\{\s*record:value\(\s*'/([A-Za-z_][\w]*)'\s*\)\s*\}")
@@ -1466,7 +1473,7 @@ def _hive_split(p: Pipeline, order: list) -> tuple[dict | None, str]:
         conn.update(auth="LDAP", username="{{ env." + f"SDC_HIVE_USER_{e}" + " or 'SET_" + f"SDC_HIVE_USER_{e}" + "' }}", password_env_var=_stage_env(m, "PASSWORD"))
     sync = {**conn, "database": db, "table": table, "location": loc, "storage_format": "PARQUET", "create_table": True, "add_columns": True, "add_partitions": True,
             **({"partition_columns": parts} if parts else {}), "driver": "pyhive"}
-    pq = {"file_path": "${" + web_env + "}" + loc + "".join(f"/{x}={{row.{x}}}" for x in parts) + "/sdc.parquet", "drop_routing_columns": bool(parts),
+    pq = {"file_path": "${" + web_env + "}" + loc + "".join(f"/{x}={{row.{x}}}" for x in parts) + "/sdc-{run_id}.parquet", "drop_routing_columns": bool(parts),
           "compression": "snappy"}
     notes = [f"Hive drift synchronization runs as registry components (needs dagster-community-components>={REGISTRY_CDC}): hive_table_sync creates {db}.{table} "
              "if it is missing, adds the columns a new field needs and registers new partitions, from the pipeline's frame; then dataframe_to_parquet writes the frame "
@@ -1475,9 +1482,8 @@ def _hive_split(p: Pipeline, order: list) -> tuple[dict | None, str]:
              f"webhdfs://namenode:9870, for {hdfs.conf.get('hdfsTargetConfigBean.hdfsUri')!r}); Kerberos needs auth: KERBEROS and storage_options",
              f"files are Parquet (StreamSets wrote {hdfs.conf.get('hdfsTargetConfigBean.dataFormat') or 'its data format'}); a table hive_table_sync creates is EXTERNAL, "
              "STORED AS PARQUET",
-             "each run REPLACES sdc.parquet in every " + ("partition directory it writes" if parts else "run: the table holds only the last run's rows")
-             + ", where StreamSets added new files. dataframe_to_parquet accepts {run_id} in file_path but does not fill it in (registry ask R4); until it does, give each run "
-             "its own directory or file name before relying on this for an incremental source",
+             "each run adds a new file sdc-<run id>.parquet " + ("in every partition directory it writes" if parts else "to the table's directory")
+             + f", as StreamSets added new files (dataframe_to_parquet fills {{run_id}} in file_path from registry {REGISTRY_234}); a re-executed run writes its own new file",
              "column types come from the frame's pandas dtypes, not from the JDBC precision/scale headers the processor read; set column_types to pin one",
              "a column type change is not applied (StreamSets fails the record; here the file holds the new type and Hive reads it as the old)",
              "not run against a Hive or HDFS cluster (the DDL is checked with plan() in the tests)"]
@@ -1515,7 +1521,7 @@ def _xml_split(p: Pipeline, order: list, split: tuple | None):
         return None
     if any(k != OP_COLUMN for k in (split[4] if len(split) > 4 else {})):
         return None                                       # e.g. an Elasticsearch index template evaluated per record could read a field the flattener adds
-    attrs = {"xml_column": src[1:], ("flatten_leaves" if _released(REGISTRY_GENERIC_NAMES) else "streamsets_flatten"): True, "flatten_style": "xml_flattener", "flatten_field_delimiter": c.get("fieldDelimiter") or ".",
+    attrs = {"xml_column": src[1:], "flatten_leaves": True, "flatten_style": "xml_flattener", "flatten_field_delimiter": c.get("fieldDelimiter") or ".",
              "flatten_attribute_delimiter": c.get("attrDelimiter") or "#", **({"flatten_record_delimiter": c["recordDelimiter"]} if c.get("recordDelimiter") else {}),
              **({"flatten_ignore_attributes": True} if c.get("ignoreAttributes") else {}),
              "flatten_on_error": "fail" if (f.on_error or "TO_ERROR") == "STOP_PIPELINE" else "drop"}
@@ -1679,7 +1685,8 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
             for t in osplit[3]:
                 caveats.append(f"{s.instance}: {t}")
             if osplit[1] == "CdcEventsToDataframeComponent":
-                lines.append(f"    rt.cdc_frame_origin(run, {s.instance!r}, sdc_origin, outputs={s.outputs!r})")
+                lines.append(f"    rt.cdc_frame_origin(run, {s.instance!r}, sdc_origin, outputs={s.outputs!r}, "
+                             f"meta_prefix={osplit[2].get('metadata_prefix', '')!r})")
                 continue
             drop = ['_id', '_score'] if osplit[1] == "ElasticsearchReaderComponent" else []          # the reader's own columns; MongoDB's _id is part of the document
             lines.append(f"    rt.frame_origin(run, {s.instance!r}, sdc_origin, outputs={s.outputs!r}, drop={drop!r})")
@@ -2123,8 +2130,8 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
         deps += [f'"dagster-community-components>={REGISTRY_NEXT}"']          # templates PR #135 fields and behaviour (see REGISTRY_NEXT)
     if "AutomationConditionApplicatorComponent" in yamls:
         deps += [f'"dagster-community-components>={REGISTRY_RULES}"']
-    if "flatten_leaves:" in yamls:
-        deps += [f'"dagster-community-components>={REGISTRY_GENERIC_NAMES}"']          # xml_parser's generic option name (templates PR #256)
+    if any(x in yamls for x in ("flatten_leaves:", "metadata_prefix:", "{run_id}.parquet")):
+        deps += [f'"dagster-community-components>={REGISTRY_234}"']          # xml_parser flatten_leaves, cdc metadata_prefix, parquet {run_id} (templates #239, #256)
     if "HiveTableSyncComponent" in yamls:
         deps += [f'"dagster-community-components>={REGISTRY_CDC}"', '"pyhive[hive]"', '"fsspec"', '"requests"', '"pyarrow"']          # pyhive for HiveServer2, fsspec webhdfs
     if "HiveQueryAssetComponent" in yamls:

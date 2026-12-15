@@ -42,9 +42,9 @@ def _ok(pkg):
     return r
 
 
-def _pins(out):
+def _pins(out, version="0.10.229"):
     text = (out / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"dagster-community-components>=0.10.229"' in text and text.count("dagster-community-components") == 1
+    assert f'"dagster-community-components>={version}"' in text and text.count("dagster-community-components") == 1
     return text
 
 
@@ -209,7 +209,7 @@ def _component_rows(docs, **attrs):
     @dg.asset(name="u")
     def u():
         return pd.DataFrame([{"xml": d} for d in docs])
-    comp = XmlParser(asset_name="x", upstream_asset_key="u", xml_column="xml", streamsets_flatten=True, flatten_style="xml_flattener", **attrs)
+    comp = XmlParser(asset_name="x", upstream_asset_key="u", xml_column="xml", flatten_leaves=True, flatten_style="xml_flattener", **attrs)
     df = dg.materialize([u, *comp.build_defs(None).assets]).asset_value("x")
     return [{k: v for k, v in row.items() if v is not None and v == v} for row in df.to_dict("records")]
 
@@ -244,7 +244,7 @@ def test_xml_flattener_before_a_registry_sink_runs_as_xml_parser(project, monkey
     code = pipeline_code(out / "src" / pkg / "defs")
     assert "rt.xml_flatten(" not in code and "rt.frame_sink(run, 'XMLFlattener_01', inputs=['l1'])" in code
     assert "ss_xml_flat_xmlflattener_01" in json.loads((out / "sink_components.json").read_text(encoding="utf-8"))   # not run in dry mode
-    _pins(out)
+    _pins(out, cv.REGISTRY_234)          # xml_parser flatten_leaves
     url = f"sqlite:///{tmp_path / 'xml.db'}"
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCPRODUCER_01", url)
     _ok(pkg)
@@ -253,18 +253,13 @@ def test_xml_flattener_before_a_registry_sink_runs_as_xml_parser(project, monkey
     assert [(r["n"], r["item#id"], r["item.v"], r["item.v(0)"], r["item.v(1)"]) for r in got] == [(1, "1", "a", None, None), (1, "2", None, "b", "c")]
 
 
-def test_xml_parser_option_name_follows_the_released_registry(project, monkeypatch):
-    """xml_parser's generic `flatten_leaves` (templates #256, 0.10.234) is written only once that release is the newest on PyPI; until then the
-    released name `streamsets_flatten` (now a deprecated alias) is, so the generated project never needs an unreleased registry."""
+def test_xml_parser_option_name_follows_the_released_registry(project):
+    """xml_parser's generic `flatten_leaves` (templates #256, released in 0.10.234) is written, not the deprecated alias `streamsets_flatten`, and the
+    project pins 0.10.234."""
     out = project(_xml_pipeline(), PFX + "xmlname")
     x = _yaml(out, PFX + "xmlname", "XmlParser")["attributes"]
-    assert x["streamsets_flatten"] is True and "flatten_leaves" not in x
-    _pins(out)
-    monkeypatch.setattr(cv, "REGISTRY_RELEASED", cv.REGISTRY_GENERIC_NAMES)
-    out = project(_xml_pipeline(), PFX + "xmlname2")
-    x = _yaml(out, PFX + "xmlname2", "XmlParser")["attributes"]
     assert x["flatten_leaves"] is True and "streamsets_flatten" not in x
-    assert f'"dagster-community-components>={cv.REGISTRY_GENERIC_NAMES}"' in (out / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'"dagster-community-components>={cv.REGISTRY_234}"' in (out / "pyproject.toml").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("flat", [{"keepOriginalFields": False}, {"outputField": "/flat"}, {"fromField": "/a/xml"}])
