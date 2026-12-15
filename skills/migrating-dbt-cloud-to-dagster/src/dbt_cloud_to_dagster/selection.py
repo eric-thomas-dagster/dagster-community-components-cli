@@ -19,19 +19,6 @@ from .steps import Step
 ASSET_TYPES = {"model", "seed", "snapshot"}
 COMMAND_TYPES = {"build": {"model", "seed", "snapshot", "test"}, "run": {"model"}, "seed": {"seed"}, "snapshot": {"snapshot"}, "test": {"test"}}
 PERIOD_MINUTES = {"minute": 1, "hour": 60, "day": 1440}
-FILE_SUFFIXES = (".sql", ".py", ".csv", ".yml", ".yaml", ".md")
-
-
-def cwd_dependent(term: str) -> bool:
-    """dbt evaluates `path:` / `file:` (and bare terms that look like paths) against the current working directory. The registry's
-    dbt_selection resolves in the Dagster process, whose working directory is not the dbt project, so such terms select nothing there."""
-    for part in term.split(","):
-        part = part.lstrip("+@").rstrip("+")
-        part = part.split("+", 1)[-1] if part[:1].isdigit() else part
-        method = part.split(":", 1)[0] if ":" in part else None
-        if method in ("path", "file") or (method is None and ("/" in part or "\\" in part or part.endswith(FILE_SUFFIXES))):
-            return True
-    return False
 
 
 @contextlib.contextmanager
@@ -112,10 +99,6 @@ class Resolver:
         (the field takes a single selection, with one global exclude and no resource-type filter of its own)."""
         if not steps or any(s.error or s.uses_state for s in steps):
             return None, "a step could not be read or uses run state"
-        paths = sorted({t for s in steps for t in s.select + s.exclude if cwd_dependent(t)})
-        if paths:
-            return None, (f"the selection uses path-based terms {paths}, which dbt evaluates against the working directory: the registry's "
-                          "dbt_selection resolves in the Dagster process, outside the dbt project, where they would select nothing")
         selectors = {s.selector for s in steps if s.selector}
         if selectors:
             if len(steps) != 1 or steps[0].select:

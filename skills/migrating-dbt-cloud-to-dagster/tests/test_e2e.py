@@ -49,7 +49,10 @@ def test_gates_1_to_3(env):
 def test_drift_is_detected(env):
     import json
     rep = json.loads((env / "migration_report.json").read_text(encoding="utf-8"))
-    staging = next(j for j in rep["jobs"] if j["id"] == 2004)    # path: selection: resolved keys, so it can drift
+    # every fixture job keeps its dbt selection since 0.10.235 (row 1b: path: too); a job written with resolved keys (two steps
+    # with different --exclude, say) is the one that can drift: treat 2004 as one
+    staging = next(j for j in rep["jobs"] if j["id"] == 2004)
+    staging.pop("dbt_selection")
     staging["checks"] = staging["checks"][1:]                     # as if the project gained a staging test since conversion
     finance = next(j for j in rep["jobs"] if j["id"] == 2003)    # dbt_selection: evaluated at load, never drifts
     finance["assets"] = []
