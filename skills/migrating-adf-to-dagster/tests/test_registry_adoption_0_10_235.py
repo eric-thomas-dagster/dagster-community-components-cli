@@ -144,7 +144,7 @@ def test_row20_a_custom_activity_s_reference_objects_become_reference_files_with
     result, out, pkg = _project(tmp_path, acts, linked_services=ls, datasets=ds)
     assert result.meta["pipelines"]["P"]["stubs"] == []
     text = next((out / "src").rglob("adf_batch_*/defs.yaml")).read_text()
-    assert "reference_files:" in text and "ADF_BATCH_BATCH_POOL_OS" in text and "DefaultEndpointsProtocol" not in text
+    assert "reference_files:" in text and "os: auto" in text and "POOL_OS" not in text and "DefaultEndpointsProtocol" not in text
     notes = " ".join(next(i for i in result.items if i.source == "P").notes)
     assert "Blob.connectionString" in notes                    # the dropped secret is reported, not written
     seen = []
@@ -155,10 +155,11 @@ def test_row20_a_custom_activity_s_reference_objects_become_reference_files_with
             self.task = types.SimpleNamespace(add=lambda job_id, task: seen.append(task),
                                               get=lambda j, t: types.SimpleNamespace(state="completed", execution_info=types.SimpleNamespace(exit_code=0, result="success", failure_info=None)))
             self.file = types.SimpleNamespace(get_from_task=lambda j, t, n: [b""])
+            self.pool = types.SimpleNamespace(get=lambda p: types.SimpleNamespace(       # a Windows pool, as most ADF Custom pools are (os: auto, 0.10.236)
+                virtual_machine_configuration=types.SimpleNamespace(node_agent_sku_id="batch.node.windows amd64"), cloud_service_configuration=None))
     monkeypatch.setattr(azure.batch, "BatchServiceClient", Client)
     monkeypatch.setenv("ADF_BATCH_BATCH_ACCESS_KEY", "k")
     monkeypatch.setenv("ADF_BATCH_BLOB_APPS_CONTAINER_URL", "https://x.blob.core.windows.net/apps?sv=1")
-    monkeypatch.delenv("ADF_BATCH_BATCH_POOL_OS", raising=False)         # unset: a Windows pool, as most ADF Custom pools are
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     _materialize(_defs(monkeypatch, out, pkg), "p_run_exe")             # the load-time check refuses literal credentials: it passed
     (task,) = seen

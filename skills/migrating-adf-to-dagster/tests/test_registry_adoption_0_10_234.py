@@ -396,7 +396,7 @@ def test_row7_a_custom_activity_runs_as_a_batch_task_on_a_faked_batch_client(tmp
     assert result.meta["pipelines"]["P"]["stubs"] == []
     text = next((out / "src").rglob("adf_batch_*/defs.yaml")).read_text()
     assert "AzureBatchTaskAssetComponent" in text and "ADF_BATCH_BATCH_ACCESS_KEY" in text and "blob_prefix: etl/v2/" in text
-    assert "ADF_BATCH_BATCH_POOL_OS" in " ".join(result.questions["P"])
+    assert "POOL_OS" not in " ".join(result.questions["P"]) and "os: auto" in text          # 0.10.236: the pool's OS is read from Batch
     seen = []
 
     class Client:
@@ -407,9 +407,10 @@ def test_row7_a_custom_activity_runs_as_a_batch_task_on_a_faked_batch_client(tmp
                                               get=lambda j, t: types.SimpleNamespace(state="completed", execution_info=types.SimpleNamespace(
                                                   exit_code=exit_code, result="success" if exit_code == 0 else "failure", failure_info=None)))
             self.file = types.SimpleNamespace(get_from_task=lambda j, t, n: [b"done\n"])
+            self.pool = types.SimpleNamespace(get=lambda p: types.SimpleNamespace(       # os: auto reads the pool's node agent SKU (0.10.236)
+                virtual_machine_configuration=types.SimpleNamespace(node_agent_sku_id="batch.node.ubuntu 22.04"), cloud_service_configuration=None))
     monkeypatch.setattr(azure.batch, "BatchServiceClient", Client)
     monkeypatch.setenv("ADF_BATCH_BATCH_ACCESS_KEY", "k")
-    monkeypatch.setenv("ADF_BATCH_BATCH_POOL_OS", "linux")
     monkeypatch.setenv("ADF_BATCH_BLOB_APPS_CONTAINER_URL", "https://x.blob.core.windows.net/apps?sv=1")
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     _materialize(_defs(monkeypatch, out, pkg), "p_run_exe", ok=exit_code == 0)

@@ -1821,18 +1821,19 @@ def _batch(f: Factory, a: Activity, pipe_slug: str) -> Comp:
         attrs["extended_properties"] = _keep_str(ep)
     if ep or any(ref.get(k) for k in ("linkedServices", "datasets")):
         # registry 0.10.235 (templates #270): ADF's activity.json / linkedServices.json / datasets.json, written into the task's working directory by
-        # wrapping the command line (the pool's OS picks the shell); a literal credential in them is refused at load, so secrets are dropped here first
+        # wrapping the command line (the pool's OS picks the shell); a literal credential in them is refused at load, so secrets are dropped here first.
+        # os: auto (registry 0.10.236, templates #274): the component reads the pool's node agent SKU from Batch when the task is added (an ADF export
+        # does not record the OS). It is read only for command-line delivery, which is what this converter emits (no upload_container_url_env_var).
         lss, dss, dropped = _batch_reference_objects(f, ref)
-        rf: dict = {"activity": True, "activity_name": a.name, "os": "{{ env." + base + "_POOL_OS or 'windows' }}"}
+        rf: dict = {"activity": True, "activity_name": a.name, "os": "auto"}
         if ref.get("linkedServices"):
             rf["linked_services"] = lss
         if ref.get("datasets"):
             rf["datasets"] = dss
         attrs["reference_files"] = rf
-        envs.append(base + "_POOL_OS")
         notes.append("ADF's reference files are written into the task's working directory before the command runs (reference_files): activity.json"
-                     + (", linkedServices.json" if lss else "") + (", datasets.json" if dss else "") + f"; the command is wrapped for the pool's OS ({base}_POOL_OS, "
-                     "windows unless set to linux)" + ("; extendedProperties are also in ACTIVITY_EXTENDED_PROPERTIES" if ep else ""))
+                     + (", linkedServices.json" if lss else "") + (", datasets.json" if dss else "") + f"; the command is wrapped for the pool's OS (os: auto, read "
+                     f"from pool {pool}'s node agent SKU when the task is added; if Batch reports none, set reference_files.os to windows or linux)" + ("; extendedProperties are also in ACTIVITY_EXTENDED_PROPERTIES" if ep else ""))
         if dropped:
             notes.append(f"secret values are not written to linkedServices.json ({', '.join(dropped)}): the program must read them from the task's environment "
                          "or Key Vault (a Key Vault reference is kept)")
@@ -1843,8 +1844,7 @@ def _batch(f: Factory, a: Activity, pipe_slug: str) -> Comp:
         if str(au.get("scope", "Pool")).lower() != "pool":
             raise NotEligible("an admin auto-user with task scope: the component's run_elevated is pool scope")
         attrs["run_elevated"] = True
-    q = (f"Custom activity {a.name}: set {' and '.join(envs)}." + (f" Is pool {pool} Windows or Linux ({base}_POOL_OS: the reference files are written by a "
-         "PowerShell or /bin/sh wrapper around the command)?" if attrs.get("reference_files") else " Does the program read activity.json? ADF writes it on every run; "
+    q = (f"Custom activity {a.name}: set {' and '.join(envs)}." + ("" if attrs.get("reference_files") else " Does the program read activity.json? ADF writes it on every run; "
          "here it is written only when the activity has extendedProperties or referenceObjects")
          + (" Secret values were left out of linkedServices.json: how does the program get them?" if any("secret values" in n for n in notes) else ""))
     return Comp("registry", a.name, [], {"type": "AzureBatchTaskAssetComponent", "folder": "adf_batch", "key_field": "asset_name", "attrs": attrs,
