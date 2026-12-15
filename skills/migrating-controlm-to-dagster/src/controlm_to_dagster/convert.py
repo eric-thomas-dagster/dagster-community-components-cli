@@ -25,7 +25,7 @@ from . import schedule as sch
 from .model import Job, Model
 from .variables import render
 
-MIN_REGISTRY = "0.10.236"
+MIN_REGISTRY = "0.10.237"
 DRY = "{{ env.CTM_DRY_RUN == '1' }}"
 # notes that describe a faithful conversion (they do not make the job a caveat)
 INFO_NOTES = ("runs on the Dagster code location", "ODATE variables", "%%", "runs the SAP job over RFC",

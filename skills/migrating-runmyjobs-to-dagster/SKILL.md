@@ -8,7 +8,7 @@ description: Guide for migrating Redwood RunMyJobs (formerly SAP CPS / Redwood S
 ## Install first
 
 ```
-uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.235 or later: the converter writes fields first released there, and its tests and the generated projects were run on it)
+uv sync --extra dev        # in this skill's directory: click, PyYAML, defusedxml, plus dagster, dagster-dg-cli and dagster-community-components (0.10.237 or later: the converter writes fields first released there, and its tests and the generated projects were run on it)
 ```
 
 | Feature | Needs |

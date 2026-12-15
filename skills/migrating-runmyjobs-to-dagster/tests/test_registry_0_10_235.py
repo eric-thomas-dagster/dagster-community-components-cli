@@ -34,7 +34,7 @@ def _model(params: dict) -> Model:
 
 
 def test_the_pin_is_0_10_235():
-    assert MIN_REGISTRY == VERIFIED_REGISTRY == "0.10.235"
+    assert MIN_REGISTRY == VERIFIED_REGISTRY == "0.10.237"
 
 
 @pytest.mark.parametrize("output", ["components", "python"])

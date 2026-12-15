@@ -1,6 +1,6 @@
 # Alteryx tool -> Dagster mapping
 
-What each Alteryx tool becomes, checked against dagster-community-components **0.10.232** (the 0.10.234 switches noted per row; generated projects pin 0.10.235).
+What each Alteryx tool becomes, checked against dagster-community-components **0.10.232** (the 0.10.234 switches noted per row; generated projects pin 0.10.237).
 
 - **Why a tool is Python** comes from `reference/registry-audit.md`, a line-by-line reading of each component's source.
 - **Alteryx behaviour** comes from `reference/semantics.md` (official help.alteryx.com pages, each claim tagged; UNCONFIRMED items marked).

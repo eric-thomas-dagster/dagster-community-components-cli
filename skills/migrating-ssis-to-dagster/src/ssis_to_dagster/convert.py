@@ -20,7 +20,7 @@ import yaml
 from . import expr as X
 from .model import Component, Executable, Package, Project
 
-REGISTRY_PIN = "dagster-community-components>=0.10.235"   # 0.10.235: dry_run on the DataFrame components, if_exists, end-date-only SCD
+REGISTRY_PIN = "dagster-community-components>=0.10.237"   # 0.10.235: dry_run on the DataFrame components, if_exists, end-date-only SCD
 SQL_KINDS = ("OLEDB", "ADO.NET", "ODBC")
 
 

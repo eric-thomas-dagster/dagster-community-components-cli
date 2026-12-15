@@ -2245,7 +2245,7 @@ requires-python = ">=3.10,<3.15"
 version = "0.1.0"
 dependencies = [
     "dagster",
-    "dagster-community-components>=0.10.235",
+    "dagster-community-components>=0.10.237",
 ]
 
 [dependency-groups]

@@ -38,8 +38,8 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "needs review", "unmapped"
 # events, monitor, restart, job log / spool, wait_for_child_jobs), the full SAP schema (job_class and target_server listed; SAP ids kept as text) and the
 # opt-in resource_gate on shell_command_asset, sql_asset and wait_until_asset. The converter now passes SAP_AbapRun's JOBCLASS as `job_class` (the field
 # is older; 0.10.235 lists it in the schema); the rest is not adopted (component-wishlist-open.md says why). Run: tests/test_registry_0_10_235.py.
-VERIFIED_REGISTRY = "0.10.235"
-MIN_REGISTRY = "0.10.235"
+VERIFIED_REGISTRY = "0.10.237"
+MIN_REGISTRY = "0.10.237"
 
 # Every generated registry component takes its dry-run switch from the environment when the definitions load: gate 4 sets RMJ_DRY_RUN=1,
 # production leaves it unset (the expression is then false). Verified on 0.10.206 and 0.10.207: loads with the variable unset, set, and runs for real when unset.
