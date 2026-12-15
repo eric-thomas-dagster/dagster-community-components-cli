@@ -20,8 +20,9 @@ file, line and table, so a `warn:` / `fail:` threshold, a `schema:` check, a `fa
 (`_unenumerated_soda_results`, fails with the scan's outcome and names the blocks in its metadata), so a `filter <dataset> [name]:` block with its `checks for <dataset> [name]:` block beside plain
 blocks is no longer a silent pass (verified by run, soda exit 2 and component run failed), and a wildcard or include/exclude `for each dataset` is reported by the aggregate check with the scan's
 outcome (no per-check detail). The converter writes the component for those, and the shell command still stays when a file cannot be found, does not parse, has a top-level block that is not one of
-those, has a check type that was not verified with the component, or an attribute other than `name`, `warn`, `fail` (and `fail query` / `fail condition` on `failed rows`): `attributes:` (a severity
-there makes a failed check a warning, which the shell command's exit code 2 would not), 
+those, has a check type that was not verified with the component, or an attribute other than `name`, `warn`, `fail`, `attributes` (and `fail query` / `fail condition` on `failed rows`).
+An `attributes:` block (e.g. `severity: warn`) is a component since 0.10.234 with `strict_outcomes: true` (templates PR #235): the attribute would otherwise make a failed check a WARN, which
+does not fail the run, while `soda scan` exits 2 and fails the task; with `strict_outcomes` a `fail` / `error` outcome stays ERROR (verified by run, soda-core 3.5.6 on DuckDB).
 (0.10.216, verified by run: a `checks for <dataset> [name]:` whose filter is not defined in the same file (soda exit 3) now fails the run through the catch-all check; a `warn:` threshold inside a
 filter-scoped or wildcard block, and both kinds of block in one scan, fail the run with `severity_override: ERROR`, as `soda scan` fails the task; those three kept the shell command up to 0.10.210).
 
@@ -53,7 +54,7 @@ FOR_EACH = re.compile(r"^for\s+each\s+dataset\s+\S+\s*$", re.IGNORECASE)
 FILTER_HEADER = re.compile(r"^filter\s+(\S+)\s+\[([^\]\s]+)\]\s*$", re.IGNORECASE)                  # `filter orders [big]:` (the body is a `where:`)
 SCOPED_HEADER = re.compile(r"^checks\s+for\s+(\S+)\s+\[([^\]\s]+)\]\s*$", re.IGNORECASE)             # `checks for orders [big]:` (a filter or partition name)
 WILDCARD = re.compile(r"[%*]|^\s*(include|exclude)\b")
-CHECK_ATTRS = {"name", "warn", "fail"}
+CHECK_ATTRS = {"name", "warn", "fail", "attributes"}          # attributes: 0.10.234 strict_outcomes keeps a failed check at ERROR
 FAILED_ROWS_ATTRS = CHECK_ATTRS | {"fail query", "fail condition"}
 
 
@@ -72,6 +73,7 @@ class SodaCall:
     warns: bool = False                              # set by inspect_checks: a check has a `warn:` threshold (exit code 1 fails a BashOperator; the component's WARN does not)
     scoped: bool = False                             # set by inspect_checks: a `filter` header / filter-scoped `checks for <dataset> [filter]:` block (reported by the component's catch-all check, 0.10.210)
     wild: bool = False                               # set by inspect_checks: a wildcard or include/exclude `for each dataset` block (reported by the component's aggregate check)
+    attributes: bool = False                         # set by inspect_checks: a check has an `attributes:` block (a `severity:` there would turn a failure into a WARN; 0.10.234 strict_outcomes)
 
 
 def parse(command: str, cwd: str | None = None) -> SodaCall | None:
@@ -227,6 +229,10 @@ def _check_items(f: Path, header: str, items: Any, call: SodaCall, scoped: bool 
                 else:
                     if "warn" in attrs:
                         call.warns = True
+                    if "attributes" in attrs:
+                        if not isinstance(attrs["attributes"], dict):
+                            bad = f"the check `{check[:50]}` has an `attributes:` that is not a mapping"
+                        call.attributes = True
                     if bad is None and "name" in attrs and not isinstance(attrs["name"], str):
                         bad = f"the check `{check[:50]}` has a `name:` that is not text"
         else:
@@ -279,7 +285,7 @@ def _file_problem(f: Path, call: SodaCall) -> str | None:
 def inspect_checks(call: SodaCall, roots: list[Path]) -> tuple[list[str], str | None]:
     """(the files read, None) when every file is one the component reports faithfully, else (the files read, the reason the shell command stays). Sets `call.warns` when a check has a `warn:` threshold."""
     read: list[str] = []
-    call.warns = call.scoped = call.wild = False
+    call.warns = call.scoped = call.wild = call.attributes = False
     for p in call.paths:
         loc = locate(p, call.working_directory, roots)
         if loc is None:

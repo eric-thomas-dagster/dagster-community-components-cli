@@ -1158,7 +1158,7 @@ SHELL_TOOL_NOTES = [
 ]
 SODA_SHELL_NOTE = ("runs `soda scan` as a shell command, kept as written: {why}. The command's exit code, `-v` variables, a directory of checks and a configuration path relative to the working directory all behave as before; soda-core and its "
                    "data-source package must be installed in the code location. `--output components` runs a `soda scan -d <source> -c <configuration> [-v NAME=value] <checks>` as the registry `SodaCheckComponent` when the checks files "
-                   "(read at conversion time) hold only `checks for <dataset>:` blocks (plain, or filter-scoped; a scoped header with no filter in the file is a soda error that fails the run since 0.10.216), `for each dataset` blocks (a literal list, or a wildcard) of verified check types with `name`, `warn` or `fail` attributes.")
+                   "(read at conversion time) hold only `checks for <dataset>:` blocks (plain, or filter-scoped; a scoped header with no filter in the file is a soda error that fails the run since 0.10.216), `for each dataset` blocks (a literal list, or a wildcard) of verified check types with `name`, `warn`, `fail` or `attributes` attributes (an `attributes:` block adds `strict_outcomes: true`, 0.10.234).")
 SODA_PY_NOTE = ("runs `soda scan` as a shell command, kept as written in this output (the Python route has no place for an asset check). The line is one the registry `SodaCheckComponent` runs (checks files read: {files}): "
                 "`--output components` converts it to blocking asset checks, one per SodaCL check, on a gate asset.")
 SODA_COMPONENT_NOTE = ("runs `soda scan` through the registry component `soda_check` (SodaCheckComponent, `blocking: true`): one asset check per SodaCL check on the asset key `{key}` (derived from the DAG and task id; the checks files read at conversion: {files}). "
@@ -2245,7 +2245,7 @@ requires-python = ">=3.10,<3.15"
 version = "0.1.0"
 dependencies = [
     "dagster",
-    "dagster-community-components>=0.10.233",
+    "dagster-community-components>=0.10.234",
 ]
 
 [dependency-groups]
@@ -9186,7 +9186,7 @@ def main(argv: list[str] | None = None) -> int:
                          "and <dag>_steps.py for the tasks that do not (a DAG with no component form at all is defs/<dag>/<dag>.py); the report says per task which it is and why. "
                          "python: generated Python only, one defs/<dag>.py per DAG (also AIRFLOW_MIGRATION_OUTPUT=python)")
     ap.add_argument("--scaffold", action="store_true",
-                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.233, dagster-dg-cli), "
+                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.234, dagster-dg-cli), "
                          "<package>/__init__.py, <package>/definitions.py (load_from_defs_folder) and tests/__init__.py, in the shape `create-dagster project` writes; existing files are never overwritten. "
                          "Use with --out-dir <project>/src/<package>/defs")
     ap.add_argument("--dbt-dir", default="dbt", help="where the dbt projects of converted Cosmos DAGs are expected, relative to the package (default dbt): the converter "

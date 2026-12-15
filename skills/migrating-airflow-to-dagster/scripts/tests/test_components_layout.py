@@ -67,7 +67,7 @@ def test_the_default_output_is_a_folder_per_dag_with_components_beside_small_pyt
 def test_the_scaffold_has_the_shape_create_dagster_writes(sample):
     proj, _, _ = sample
     py = (proj / "pyproject.toml").read_text()
-    for needle in ('[tool.dg]\ndirectory_type = "project"', 'root_module = "acme"', '"dagster-community-components>=0.10.232"', '"dagster-dg-cli"', 'requires = ["hatchling"]'):
+    for needle in ('[tool.dg]\ndirectory_type = "project"', 'root_module = "acme"', '"dagster-community-components>=0.10.234"', '"dagster-dg-cli"', 'requires = ["hatchling"]'):
         assert needle in py, needle
     assert "load_from_defs_folder(path_within_project=Path(__file__).parent)" in (proj / "src" / "acme" / "definitions.py").read_text()
     assert (proj / "tests" / "__init__.py").exists() and (proj / "tests" / "test_crm_sync.py").exists()        # the generated tests import defs/<dag>/<dag>.py
