@@ -204,6 +204,7 @@
   "post_command",
   "pre_command",
   "recursive",
+  "resource_gate",
   "retry_policy_backoff",
   "retry_policy_delay_seconds",
   "retry_policy_max_retries",
@@ -268,6 +269,7 @@
   "port",
   "private_key_env_var",
   "private_key_path_env_var",
+  "resource_gate",
   "retry_policy_backoff",
   "retry_policy_delay_seconds",
   "retry_policy_max_retries",
@@ -494,6 +496,7 @@
   "py_files",
   "queue",
   "repositories",
+  "resource_gate",
   "retry_policy_backoff",
   "retry_policy_delay_seconds",
   "retry_policy_max_retries",
@@ -617,6 +620,7 @@
   "owners",
   "poll_seconds",
   "pool",
+  "resource_gate",
   "retry_exit_code",
   "retry_policy_backoff",
   "retry_policy_delay_seconds",
@@ -641,5 +645,5 @@
   "timeout_seconds",
   "timezone"
  ],
- "_registry_version": "0.10.234"
+ "_registry_version": "0.10.235"
 }

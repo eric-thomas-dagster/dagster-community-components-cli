@@ -80,7 +80,7 @@ def migration_md(result: Result, sources, pkg: str) -> str:
             out += [f"- `{p}`: {lim}", "", "  ```", f"  dagster instance concurrency set {p} <limit>", "  ```"]
     if result.gate:
         out += ["", "## Resource gate (Control-M resources a pool cannot express)", "",
-                "Shell and SQL jobs that take several units, several resources or a shared lock hold them through the "
+                "Jobs that take several units, several resources or a shared lock (every type but SAP and bridged plug-ins) hold them through the "
                 "`ResourceGateResourceComponent` in `defs/ctm_resources`. Set each counter's capacity to the Control-M maximum "
                 "before turning schedules on (written as the largest quantity one job asks for):", ""]
         out += [f"- `{n}`: {q}" for n, q in sorted(result.gate.items())]

@@ -25,7 +25,7 @@ from . import schedule as sch
 from .model import Job, Model
 from .variables import render
 
-MIN_REGISTRY = "0.10.234"
+MIN_REGISTRY = "0.10.235"
 DRY = "{{ env.CTM_DRY_RUN == '1' }}"
 # notes that describe a faithful conversion (they do not make the job a caveat)
 INFO_NOTES = ("runs on the Dagster code location", "ODATE variables", "%%", "runs the SAP job over RFC",
@@ -34,7 +34,10 @@ INFO_NOTES = ("runs on the Dagster code location", "ODATE variables", "%%", "run
               "SQL script parameters", "On output pattern -> Set-To-OK", "exit codes ", "MinimalAge", "MaximalAge",
               "Control-M resources held through resource_gate", "runs on Control-M agent host", "daily partitions")
 SHELL_TYPES = ("command", "script", "embedded", "hdfs")
-GATE_TYPES = SHELL_TYPES + ("sql_script", "stored_procedure", "embedded_query")   # shell_command_asset / sql_asset have resource_gate
+# every job type whose component has resource_gate: shell_command_asset / sql_asset (0.10.234), ssh_asset, wait_until_asset,
+# object_store_copy_asset, spark_submit_asset (0.10.235). SAP (sap_job_trigger_asset) and the bridge have none.
+GATE_TYPES = SHELL_TYPES + ("sql_script", "stored_procedure", "embedded_query", "filewatcher_create", "filewatcher_delete",
+                            "file_transfer", "spark")
 GATE_KEY = "ctm_resource_gate"
 FIELDS = json.loads((Path(__file__).parent / "registry_fields.json").read_text(encoding="utf-8"))
 
@@ -76,8 +79,8 @@ class Result:
     gaps: list = field(default_factory=list)          # (component, field-or-feature, why) seen on this export
     needs_input: list = field(default_factory=list)
     pools: dict = field(default_factory=dict)          # pool -> limit text
-    gate: dict = field(default_factory=dict)
-    options: dict = field(default_factory=dict)        # converter options the report mentions           # resource_gate counter -> largest quantity one job asks for
+    gate: dict = field(default_factory=dict)           # resource_gate counter -> largest quantity one job asks for
+    options: dict = field(default_factory=dict)        # converter options the report mentions
     env: dict = field(default_factory=dict)            # env var -> what it is
     warnings: list = field(default_factory=list)
 
@@ -108,7 +111,7 @@ class Converter:
         self.run_as = run_as
         self.remote = remote                 # ssh: shell jobs with an agent host run there through ssh_asset (opt-in)
         self.partitions = partitions         # daily: scheduled runs are daily-partitioned (ODATE = partition key; opt-in)
-        self.resource_gate = resource_gate   # resources a pool cannot express -> resource_gate (shell / SQL jobs)
+        self.resource_gate = resource_gate   # resources a pool cannot express -> resource_gate (every component that has it)
         self.gated = set()                   # resource names held through the gate
         self.gate_counters = OrderedDict()   # counter -> largest quantity one job asks for
         self.part_tz = {}                    # partitioned asset -> its partition time zone
@@ -304,6 +307,8 @@ class Converter:
         pool = self.resources_for(j, it)
         if pool:
             common["pool"] = pool
+        if self.gate_for.get(j.key):
+            common["resource_gate"] = self.gate_for[j.key]
         retry = self.retry_for(j, it)
         common.update(retry)
         window = self.window_for(j, tz, it)
@@ -434,8 +439,6 @@ class Converter:
                             + (f"; on the code location, not on agent host {j.host}" if j.host else ""))
         attrs.update(common)
         attrs.update(self.exit_handling(j, it))
-        if self.gate_for.get(j.key):
-            attrs["resource_gate"] = self.gate_for[j.key]
         self.put(it, "ShellCommandAssetComponent", attrs, out)
         self.finish(it)
 
@@ -481,7 +484,7 @@ class Converter:
         it.notes.append(f"stub: {reason}")
         attrs = OrderedDict([("asset_name", self.asset[j.key]),
                              ("command", "echo " + _q(msg) + " >&2; exit 1")])
-        attrs.update({k: v for k, v in common.items() if k not in ("dry_run",)})
+        attrs.update({k: v for k, v in common.items() if k not in ("dry_run", "resource_gate")})
         attrs["description"] = (common.get("description", "") + f" STUB ({reason}). Source: " + (source_text or json.dumps(j.raw, default=str))[:1500])
         self.put(it, "ShellCommandAssetComponent", attrs, out)
 
@@ -594,8 +597,6 @@ class Converter:
         if str(f.get("OutputSQLOutput", "")).upper() in ("Y", "YES", "TRUE"):
             attrs["fetch_last_statement_rows"] = True
         attrs.update(common)
-        if self.gate_for.get(j.key):
-            attrs["resource_gate"] = self.gate_for[j.key]
         self.put(it, "SqlAssetComponent", attrs, out)
         self.finish(it)
 
@@ -886,9 +887,9 @@ class Converter:
                 return "the job has no SapJobName"
             attrs["job_name"] = f["SapJobName"]
             if jc == "SpecificJob" and f.get("JobCountSpecificName"):
-                # Dagster renders YAML strings with Jinja's NativeTemplate, which turns '12345678' into an int that
-                # job_count (a str field) rejects; a quoted literal evaluates back to the string
-                attrs["job_count"] = repr(str(f["JobCountSpecificName"])) if str(f["JobCountSpecificName"]).strip().isdigit() else str(f["JobCountSpecificName"])
+                # Dagster's native Jinja turns '12345678' into an int; sap_job_trigger_asset accepts it since 0.10.235
+                # (re-padded to 8 digits), so the quoted-literal workaround of 0.10.234 is gone
+                attrs["job_count"] = str(f["JobCountSpecificName"])
             elif jc in self.SAP_SELECTOR:
                 attrs["job_count_selector"] = self.SAP_SELECTOR[jc]
                 notes.append(f"SAP job count resolved at run time: JobCount {jc} -> job_count_selector {self.SAP_SELECTOR[jc]} (BAPI_XBP_JOB_SELECT)")
@@ -1016,18 +1017,19 @@ class Converter:
 
     # ---------------------------------------------------------------------------------------------------- common pieces
     # Control-M resources: a Dagster pool (one slot per step, one pool per step) when that is exact; otherwise the
-    # project's resource_gate (several units, several resources, shared / exclusive) on shell and SQL jobs (0.10.234).
+    # project's resource_gate (several units, several resources, shared / exclusive): shell and SQL jobs since 0.10.234,
+    # ssh / file watcher / transfer / Spark jobs since 0.10.235; SAP and bridged jobs keep the pool.
     @staticmethod
     def _needs_gate(j):
         return (any(q > 1 for _, q in j.pools) or any(not t.lower().startswith("excl") for _, t in j.locks)
                 or len(j.pools) + len(j.locks) > 1)
 
     def _gate_capable(self, j):
-        return self.resource_gate and j.type in GATE_TYPES and not self._ssh(j)
+        return self.resource_gate and j.type in GATE_TYPES
 
     def plan_resources(self):
-        """Which resources go through the gate: every resource of a shell / SQL job that needs it. Then every shell / SQL
-        job touching one of them takes all its resources from the gate too, so holders exclude each other."""
+        """Which resources go through the gate: every resource of a gate-capable job (GATE_TYPES) that needs it. Then every
+        gate-capable job touching one of them takes all its resources from the gate too, so holders exclude each other."""
         self.gate_for = {}
         for j in self.m.jobs:
             if self.asset.get(j.key) and self._gate_capable(j) and self._needs_gate(j):
@@ -1069,9 +1071,9 @@ class Converter:
         comp = self._component_of(j)
         held = sorted({n for n, _ in j.pools + j.locks} & self.gated)
         if held:
-            it.notes.append(f"resources {held} are held through the project's resource_gate by shell / SQL jobs, but {comp} has no resource_gate: "
+            it.notes.append(f"resources {held} are held through the project's resource_gate by other jobs, but {comp} has no resource_gate: "
                             "this job takes a pool slot (if any) and does not wait for the gate's holders")
-            self.gap(comp, "resource_gate", "Control-M resources shared with shell / SQL jobs that hold them through resource_gate")
+            self.gap(comp, "resource_gate", "Control-M resources shared with jobs that hold them through resource_gate")
             it.status = CAVEAT if it.status == CONVERTED else it.status
         excl = [n for n, t in j.locks if t.lower().startswith("excl")]
         shared = [n for n, t in j.locks if not t.lower().startswith("excl")]
@@ -1087,7 +1089,7 @@ class Converter:
                 it.notes.append(f"resource {pools[0][0]} quantity {pools[0][1]}: a Dagster pool slot is 1 per step; set the pool limit to max/{pools[0][1]} if every user takes {pools[0][1]}")
                 it.status = CAVEAT if it.status == CONVERTED else it.status
                 if self.resource_gate:
-                    self.gap(comp, "resource_gate", "Control-M quantitative resources with Quantity > 1 (resource_gate is on shell_command_asset / sql_asset only)")
+                    self.gap(comp, "resource_gate", "Control-M quantitative resources with Quantity > 1 (SAP jobs and bridged plug-ins have no resource_gate)")
         rest = excl[1:] + [n for n, _ in pools[1:] if not excl] + ([pools[0][0]] if excl and pools else [])
         if rest:
             it.notes.append(f"resources {rest} are not enforced (one pool per step)")
