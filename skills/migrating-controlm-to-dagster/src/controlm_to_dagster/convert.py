@@ -25,7 +25,7 @@ from . import schedule as sch
 from .model import Job, Model
 from .variables import render
 
-MIN_REGISTRY = "0.10.235"
+MIN_REGISTRY = "0.10.236"
 DRY = "{{ env.CTM_DRY_RUN == '1' }}"
 # notes that describe a faithful conversion (they do not make the job a caveat)
 INFO_NOTES = ("runs on the Dagster code location", "ODATE variables", "%%", "runs the SAP job over RFC",
@@ -35,7 +35,8 @@ INFO_NOTES = ("runs on the Dagster code location", "ODATE variables", "%%", "run
               "Control-M resources held through resource_gate", "runs on Control-M agent host", "daily partitions")
 SHELL_TYPES = ("command", "script", "embedded", "hdfs")
 # every job type whose component has resource_gate: shell_command_asset / sql_asset (0.10.234), ssh_asset, wait_until_asset,
-# object_store_copy_asset, spark_submit_asset (0.10.235). SAP (sap_job_trigger_asset) and the bridge have none.
+# object_store_copy_asset, spark_submit_asset (0.10.235), and sap_job_trigger_asset (0.10.236, SAP jobs exported as
+# Automation API JSON: see _sap_job). The bridge has none (a bridged job runs in Control-M, which still enforces them).
 GATE_TYPES = SHELL_TYPES + ("sql_script", "stored_procedure", "embedded_query", "filewatcher_create", "filewatcher_delete",
                             "file_transfer", "spark")
 GATE_KEY = "ctm_resource_gate"
@@ -735,6 +736,14 @@ class Converter:
             if why is None:
                 return
             it.notes.append(f"not converted to sap_job_trigger_asset: {why}")
+            if self.gate_for.get(j.key):
+                # planned for the gate as an SAP job, but bridged: the job runs in Control-M, which enforces its resources;
+                # Dagster's resource_gate does not see it, so Dagster jobs gated on the same resources do not wait for it
+                it.notes[:] = [n for n in it.notes if not n.startswith("Control-M resources held through resource_gate")]
+                del self.gate_for[j.key]
+                held = sorted({n for n, _ in j.pools + j.locks})
+                it.notes.append(f"resources {held} are enforced by Control-M for this bridged job, not by the project's resource_gate: "
+                                "Dagster jobs holding them through the gate do not wait for it")
         elif j.source == "xml" and "SAP" in j.raw_type.upper():
             it.notes.append("DEFTABLE SAP job: its %%SAPR3-* parameters are not read yet; export the folder as Automation API JSON "
                             "to convert it to sap_job_trigger_asset")
@@ -1018,14 +1027,19 @@ class Converter:
     # ---------------------------------------------------------------------------------------------------- common pieces
     # Control-M resources: a Dagster pool (one slot per step, one pool per step) when that is exact; otherwise the
     # project's resource_gate (several units, several resources, shared / exclusive): shell and SQL jobs since 0.10.234,
-    # ssh / file watcher / transfer / Spark jobs since 0.10.235; SAP and bridged jobs keep the pool.
+    # ssh / file watcher / transfer / Spark jobs since 0.10.235, SAP jobs since 0.10.236 (wishlist row 26); bridged jobs
+    # keep the pool.
+    @staticmethod
+    def _sap_job(j):
+        return j.type == "plugin" and j.raw_type.lower().startswith("job:sap:") and j.source == "json"
+
     @staticmethod
     def _needs_gate(j):
         return (any(q > 1 for _, q in j.pools) or any(not t.lower().startswith("excl") for _, t in j.locks)
                 or len(j.pools) + len(j.locks) > 1)
 
     def _gate_capable(self, j):
-        return self.resource_gate and j.type in GATE_TYPES
+        return self.resource_gate and (j.type in GATE_TYPES or self._sap_job(j))
 
     def plan_resources(self):
         """Which resources go through the gate: every resource of a gate-capable job (GATE_TYPES) that needs it. Then every
@@ -1056,6 +1070,8 @@ class Converter:
     def _component_of(self, j):
         if self._ssh(j):
             return "SSHAssetComponent"
+        if self._sap_job(j):
+            return "SapJobTriggerAssetComponent"
         return {"filewatcher_create": "WaitUntilAssetComponent", "filewatcher_delete": "WaitUntilAssetComponent",
                 "file_transfer": "ObjectStoreCopyAssetComponent", "spark": "SparkSubmitAssetComponent",
                 "plugin": "SapJobTriggerAssetComponent / ControlMIntegrationComponent"}.get(
@@ -1089,7 +1105,7 @@ class Converter:
                 it.notes.append(f"resource {pools[0][0]} quantity {pools[0][1]}: a Dagster pool slot is 1 per step; set the pool limit to max/{pools[0][1]} if every user takes {pools[0][1]}")
                 it.status = CAVEAT if it.status == CONVERTED else it.status
                 if self.resource_gate:
-                    self.gap(comp, "resource_gate", "Control-M quantitative resources with Quantity > 1 (SAP jobs and bridged plug-ins have no resource_gate)")
+                    self.gap(comp, "resource_gate", "Control-M quantitative resources with Quantity > 1 (bridged plug-ins have no resource_gate)")
         rest = excl[1:] + [n for n, _ in pools[1:] if not excl] + ([pools[0][0]] if excl and pools else [])
         if rest:
             it.notes.append(f"resources {rest} are not enforced (one pool per step)")

@@ -331,6 +331,7 @@
   "pool",
   "process_chain_id",
   "program_name",
+  "resource_gate",
   "restart_failed_chain_attempts",
   "retry_policy_backoff",
   "retry_policy_delay_seconds",
@@ -645,5 +646,5 @@
   "timeout_seconds",
   "timezone"
  ],
- "_registry_version": "0.10.235"
+ "_registry_version": "0.10.236"
 }

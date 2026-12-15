@@ -239,14 +239,15 @@ ADOPT_234 = {
                      "PostJobAction": {"JobLog": "CopyToOutput", "Spool": "CopyToFile", "SpoolFile": "/tmp/spool.txt"},
                      "DetectSpawnedJob": {"DetectAndCreate": "CurrentJobDefinition", "JobCompletionStatusDependsOnChildJobsStatus": True}},
           "Copy": {"Type": "Job:SAP:R3:COPY", "ConnectionProfile": "SAPX", "SapJobName": "ZT", "JobCount": "FirstScheduled",
-                   "DBConn": {"Type": "Resource:Semaphore", "Quantity": "1"}},   # SAP: no resource_gate, keeps the pool
+                   "DBConn": {"Type": "Resource:Semaphore", "Quantity": "1"}},   # SAP: resource_gate since 0.10.236 (row 26)
           "Mon": {"Type": "Job:SAP:R3:MonitorSapJob", "ConnectionProfile": "SAPX", "SapJobName": "ZM",
                   "JobCount": "SpecificJob", "JobCountSpecificName": "123"},
           "Raise": {"Type": "Job:SAP:R3:TriggerSapEvent", "ConnectionProfile": "SAPX", "EventId": "Z_DONE", "Parameter": "x"},
           "WatchEv": {"Type": "Job:SAP:R3:WatchSapEvent", "ConnectionProfile": "SAPX", "EventId": "Z_IN"},
           "Temp": {"Type": "Job:SAP:R3:CREATE", "ConnectionProfile": "SAPX", "SapJobName": "ZTMP",
                    "Steps": [{"StepType": "ABAP", "ProgramName": "ZT", "VariantName": "V",
-                              "TemporaryVariantParameters": [{"Type": "Simple", "Name": "P", "Value": "1"}]}]},
+                              "TemporaryVariantParameters": [{"Type": "Simple", "Name": "P", "Value": "1"}]}],
+                   "DBConn": {"Type": "Resource:Semaphore", "Quantity": "2"}},   # bridged (S3): Control-M enforces it
           "Flow": {"Type": "Flow", "Sequence": ["Create", "Copy", "Mon", "Raise", "WatchEv", "Temp"]}}}
 
 
@@ -261,8 +262,8 @@ def _adopt_234(tmp_path, **kw):
 
 def test_resource_gate_for_resources_a_pool_cannot_express_0_10_234(tmp_path):
     """Wishlist row 13: Quantity > 1, shared locks and several resources become one ResourceGateResourceComponent and a
-    resource_gate on shell_command_asset / sql_asset (0.10.234) and, since 0.10.235 (row 25), wait_until_asset too; a component
-    without resource_gate (sap_job_trigger_asset) keeps its pool and a gap row."""
+    resource_gate on shell_command_asset / sql_asset (0.10.234), since 0.10.235 (row 25) wait_until_asset too, and since
+    0.10.236 (row 26) sap_job_trigger_asset; a bridged SAP job holds nothing in Dagster (Control-M enforces it), noted."""
     c = _adopt_234(tmp_path)
     a = c.attrs_by_asset
     assert a["f__extract"]["resource_gate"] == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 3}} and "pool" not in a["f__extract"]
@@ -271,13 +272,19 @@ def test_resource_gate_for_resources_a_pool_cannot_express_0_10_234(tmp_path):
     w = a["f__watch"]
     assert w["resource_gate"] == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 1}} and "pool" not in w
     assert ("WaitUntilAssetComponent", "resource_gate") not in [g[:2] for g in c.r.gaps]
-    assert "resource_gate" not in a["s__copy"] and a["s__copy"]["pool"] == "ctm_dbconn"
-    assert ("SapJobTriggerAssetComponent / ControlMIntegrationComponent", "resource_gate") in [g[:2] for g in c.r.gaps]
+    assert a["s__copy"]["resource_gate"] == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 1}} and "pool" not in a["s__copy"]
+    assert not [n for n in c.items["S/Copy"].notes if "has no resource_gate" in n or "pool slot" in n]
+    assert not [g for g in c.r.gaps if g[1] == "resource_gate"]
+    t = c.items["S/Temp"]                                     # bridged SAP job: no Dagster hold, says so
+    assert t.component.startswith("ControlMIntegrationComponent") and "s__temp" not in a
+    assert not [n for n in t.notes if n.startswith("Control-M resources held through resource_gate")]
+    assert any("enforced by Control-M for this bridged job" in n for n in t.notes)
     res = c.docs["ctm_resources"][0]
     assert res.typ.endswith("ResourceGateResourceComponent") and res.attrs == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 3}}
     assert c.r.gate == {"DBConn": 3}
     off = _adopt_234(tmp_path, resource_gate=False).attrs_by_asset         # --no-resource-gate: pools only, as before
     assert "resource_gate" not in off["f__extract"] and off["f__extract"]["pool"] == "ctm_dbconn"
+    assert "resource_gate" not in off["s__copy"] and off["s__copy"]["pool"] == "ctm_dbconn"
 
 
 def test_remote_ssh_runs_agent_host_jobs_through_ssh_asset_0_10_234(tmp_path):
