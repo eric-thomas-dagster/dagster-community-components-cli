@@ -7,7 +7,7 @@ dbt Core runs the dbt project unchanged. This table covers what dbt Cloud did ar
 | dbt Cloud | Field (API) | Dagster / dbt Core | Verified |
 |---|---|---|---|
 | Account | `account.id`, `name` | One Dagster project (a code location) for the account | report only |
-| Project | `projects[].name`, `dbt_project_subdirectory`, `repository.remote_url` | `defs/<project>/dbt/defs.yaml` (`DbtCloudProjectComponent`, a subclass of `dagster_dbt.DbtProjectComponent`); the dbt project copied to `src/<pkg>/dbt_projects/<project>`, or cloned by `scripts/clone_dbt_projects.sh` | e2e (jaffle_shop) |
+| Project | `projects[].name`, `dbt_project_subdirectory`, `repository.remote_url` | `defs/<project>/dbt/defs.yaml` (`DbtCloudProjectComponent`, a subclass of `dagster_dbt.DbtProjectComponent`; the fallback `DbtCloudEnrichedProjectComponent` on the registry's `EnrichedDbtProjectComponent` when the manifest has exposures, metrics or semantic models); the dbt project copied to `src/<pkg>/dbt_projects/<project>`, or cloned by `scripts/clone_dbt_projects.sh` | e2e (jaffle_shop) |
 | Deleted project / environment / job | `state: 2` | Skipped and listed | unit |
 | Deployment environment | `type: deployment`, `deployment_type` (production / staging / general) | One profiles.yml output per environment, named by `credentials.target_name`. The production environment is primary and the default of `target: "{{ env_var('DBT_TARGET', '<prod target>') }}"` | unit |
 | Development environment | `type: development` | Not converted: developers keep a local profile (`--local-duckdb` adds a DuckDB output) | unit |
@@ -42,7 +42,7 @@ dbt Core runs the dbt project unchanged. This table covers what dbt Cloud did ar
 | `job_completion_trigger_condition.condition` {job_id, statuses [10, 20, 30]} | | Registry `event_automation` (run_status SUCCESS / FAILURE / CANCELED → launch_job), STOPPED. With `--chaining eager`, an `automation_condition_applicator` rule (eager, `allow_selection` on the upstream job's assets) | e2e (loads) |
 | `job_type: ci`, `triggers.github_webhook` / `git_provider_webhook` | | Deferred; `ci/dbt-slim-ci.yml` template | unit |
 | `job_type: merge`, `triggers.on_merge` | | Deferred; the `on_deploy_if_code_changed` snippet in MIGRATION.md | unit |
-| `deferring_environment_id` / `deferring_job_definition_id` | | Not carried (`DEFERRAL`) | unit |
+| `deferring_environment_id` / `deferring_job_definition_id` | | Not carried (`DEFERRAL`); re-created by publishing the deferred-to manifest and setting `defer_config.state_path` on the enriched component | unit |
 | `execution.timeout_seconds` | | `dagster/max_runtime` run tag | unit |
 | `dbt_version` on the job | | Reported (`JOB_DBT_VERSION`) | unit |
 | Run status codes 1/2/3/10/20/30 | | QUEUED / STARTING / RUNNING / SUCCESS / ERROR / CANCELLED; 10/20/30 map to Dagster run statuses SUCCESS / FAILURE / CANCELED | unit |
