@@ -59,7 +59,7 @@ that no longer depends on its upstream (`matches_spec`), a stub left in (`no_stu
 Found while writing the WC213 rewrite, now in `component-wishlist-open.md`: the registry's `optimization` component (live) cannot
 hold the problem. It always calls `linprog` (integer variables are ignored although `method: milp` is documented) and reads the
 right-hand side from a per-variable column, which has the wrong shape whenever the number of constraints differs from the number of
-variables. The rewrite used SciPy directly and says why in its header. Fixed in the registry by templates #241 (next release, 0.10.234):
+variables. The rewrite used SciPy directly and says why in its header. Fixed in the registry by templates #241 (released in 0.10.234):
 `method: milp` calls `scipy.optimize.milp` with `variable_type_column`, constraints come from a second upstream (`constraints_asset_key`),
 and `objective_value_column` returns the objective; see `component-wishlist.md` row 34.
 

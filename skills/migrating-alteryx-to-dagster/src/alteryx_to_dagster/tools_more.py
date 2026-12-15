@@ -657,8 +657,8 @@ def h_summarize(ctx, tool: Tool, p: ToolPlan) -> None:
     others = [x for x in acts if x[1] != "GroupBy"]
     numeric_ok = all(_field_type(ctx, tool, f) in NUMERIC_TYPES for f, a, _, _ in others if a in ("Sum", "Avg", "Median", "Min", "Max"))
     # The registry summarize drops rows whose group-by value is Null (pandas groupby dropna, summarize/component.py:987)
-    # and sums only-Null groups to 0, where Alteryx keeps a Null group and gives Null: it reproduces Alteryx only with a
-    # null-safe group-by option (wishlist). Until then every Summarize runs through rt.summarize.
+    # and sums only-Null groups to 0, where Alteryx keeps a Null group and gives Null. From registry 0.10.234
+    # dropna_groups: false / sum_all_null: null fix both; grids the component cannot express still run through rt.summarize.
     registry_ok = summarize_registry_null_safe() and (groups and numeric_ok and all(_SUMM_REGISTRY.get(a) for _, a, _, _ in others)
                                                    and [a for a in acts if a[1] == "GroupBy"] == acts[: len(groups)])
     if registry_ok:

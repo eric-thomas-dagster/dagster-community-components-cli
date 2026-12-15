@@ -17,7 +17,7 @@ Migrate honestly and incrementally. Three rules shape the work:
 
 ```
 uv sync --extra dev        # converter and tests (click, pyyaml, pandas, pytest)
-uv sync --extra registry   # dagster, dg, dagster-community-components>=0.10.232: needed to load and run generated projects
+uv sync --extra registry   # dagster, dg, dagster-community-components>=0.10.234: needed to load and run generated projects
 ```
 
 Check component names and fields against the installed package (`dagster-component schema <id>`, or the component source), never from memory. `reference/registry-audit.md` records what each component used here actually does, read from source at 0.10.232.
@@ -136,7 +136,7 @@ When working through units by hand, report your own steps:
 - `reference/semantics.md`: Alteryx behaviour with sources.
 - `reference/registry-audit.md`: what the registry components actually do (file and line).
 - `reference/component-wishlist-open.md`: open gaps, with search evidence.
-- `reference/component-wishlist.md`: asks the registry delivered (templates PR) and whether the converter uses them; switches gated on the next registry release are in `registry_version.py`.
+- `reference/component-wishlist.md`: asks the registry delivered (templates PR) and whether the converter uses them; `registry_version.py` pins 0.10.234 and holds the gate for options in a later release.
 - `docs/DESIGN.md`: design decisions, and what was kept from and fixed in the prior project.
 - `docs/corpus.md`: where every test sample comes from, and the results.
 - `reference/rewrite-route.md`: the rewrite route's gates, the measured trial and its limits.
