@@ -1,0 +1,182 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:Description="SSIS Package Object"
+  DTS:DTSID="{8054F000-FFEC-5AAE-B74F-776A5E32CC59}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:PackageType="5"
+  DTS:ProtectionLevel="0"
+  DTS:LocaleID="-1"
+  DTS:ObjectName="FileOps">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[Landing Folder]"
+      DTS:CreationName="FILE"
+      DTS:DTSID="{850B41E7-14B4-500A-BC58-98F7F7C94A24}"
+      DTS:ObjectName="Landing Folder">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:FileUsageType="3"
+          DTS:ConnectionString="C:\ETL\Landing" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[Orders File]"
+      DTS:CreationName="FILE"
+      DTS:DTSID="{E4B59443-02E8-5DFF-A2A3-C1743E14A734}"
+      DTS:ObjectName="Orders File">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:FileUsageType="0"
+          DTS:ConnectionString="C:\ETL\Drop\orders.csv" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[Archive Share]"
+      DTS:CreationName="FILE"
+      DTS:DTSID="{4BB4B0BD-14E6-511C-A0D5-EC88E85B6A50}"
+      DTS:ObjectName="Archive Share">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:FileUsageType="2"
+          DTS:ConnectionString="\\fileserver\etl\archive" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[Scratch Folder]"
+      DTS:CreationName="FILE"
+      DTS:DTSID="{5D57DBB4-CC3B-52F1-BFC7-79F669F65637}"
+      DTS:ObjectName="Scratch Folder">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:FileUsageType="2"
+          DTS:ConnectionString="C:\ETL\Scratch" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[Marker File]"
+      DTS:CreationName="FILE"
+      DTS:DTSID="{6597D076-1F7D-5A51-B38B-B85E9461C911}"
+      DTS:ObjectName="Marker File">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:FileUsageType="0"
+          DTS:ConnectionString="C:\ETL\Drop\ready.flag" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+  <DTS:Variables />
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Make Landing"
+      DTS:CreationName="Microsoft.FileSystemTask"
+      DTS:Description="File System Task"
+      DTS:DTSID="{14B7B010-C4D3-532B-B39E-6FDA22517F48}"
+      DTS:ExecutableType="Microsoft.FileSystemTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Make Landing">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <FileSystemData
+          TaskOperationType="CreateDirectory"
+          TaskSourcePath="{850B41E7-14B4-500A-BC58-98F7F7C94A24}"
+          TaskOverwriteDestFile="False" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Copy Orders"
+      DTS:CreationName="Microsoft.FileSystemTask"
+      DTS:Description="File System Task"
+      DTS:DTSID="{5AFF6654-EB81-5556-8899-7B646344D1A5}"
+      DTS:ExecutableType="Microsoft.FileSystemTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Copy Orders">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <FileSystemData
+          TaskOperationType="CopyFile"
+          TaskSourcePath="{E4B59443-02E8-5DFF-A2A3-C1743E14A734}"
+          TaskDestinationPath="{850B41E7-14B4-500A-BC58-98F7F7C94A24}"
+          TaskOverwriteDestFile="True" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Archive Orders"
+      DTS:CreationName="Microsoft.FileSystemTask"
+      DTS:Description="File System Task"
+      DTS:DTSID="{4DB35B32-A89B-5107-824D-0769539C81D6}"
+      DTS:ExecutableType="Microsoft.FileSystemTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Archive Orders">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <FileSystemData
+          TaskOperationType="MoveFile"
+          TaskSourcePath="{E4B59443-02E8-5DFF-A2A3-C1743E14A734}"
+          TaskDestinationPath="{4BB4B0BD-14E6-511C-A0D5-EC88E85B6A50}"
+          TaskOverwriteDestFile="True" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Clear Scratch"
+      DTS:CreationName="Microsoft.FileSystemTask"
+      DTS:Description="File System Task"
+      DTS:DTSID="{FB3E915E-1A86-530D-B013-EADA51EC9F67}"
+      DTS:ExecutableType="Microsoft.FileSystemTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Clear Scratch">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <FileSystemData
+          TaskOperationType="DeleteDirectoryContent"
+          TaskSourcePath="{5D57DBB4-CC3B-52F1-BFC7-79F669F65637}"
+          TaskOverwriteDestFile="True" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Remove Marker"
+      DTS:CreationName="Microsoft.FileSystemTask"
+      DTS:Description="File System Task"
+      DTS:DTSID="{2A6F33BF-26BF-5C75-8555-DDEEDE3120F1}"
+      DTS:ExecutableType="Microsoft.FileSystemTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Remove Marker">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <FileSystemData
+          TaskOperationType="DeleteFile"
+          TaskSourcePath="{6597D076-1F7D-5A51-B38B-B85E9461C911}"
+          TaskOverwriteDestFile="True" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+  <DTS:PrecedenceConstraints>
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint]"
+      DTS:CreationName=""
+      DTS:DTSID="{76FAFD06-C6B2-58D2-B104-6FA6219181F5}"
+      DTS:From="Package\Make Landing"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint"
+      DTS:To="Package\Copy Orders" />
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint 1]"
+      DTS:CreationName=""
+      DTS:DTSID="{2C51F7AD-E861-5A25-9F1B-1196F1B274F7}"
+      DTS:From="Package\Copy Orders"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint 1"
+      DTS:To="Package\Archive Orders" />
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint 2]"
+      DTS:CreationName=""
+      DTS:DTSID="{5C1A44BA-F1AF-5050-8413-54F1E1AC1360}"
+      DTS:From="Package\Archive Orders"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint 2"
+      DTS:To="Package\Remove Marker" />
+  </DTS:PrecedenceConstraints>
+</DTS:Executable>

@@ -46,7 +46,7 @@ def test_data_flow_components_are_steps_with_path_ids(cookbook):
     assert not st["Pivot Monthly Sales"]["external"]                      # an OLE DB source and a Pivot: the gate may run it on SQLite
     texts = {t["id"]: t["text"] for t in s["texts"]}
     assert texts["Pivot Monthly Sales/Monthly#sql"] == "SELECT CategoryName, SalesMonth, Amount FROM MonthlySales"
-    assert s["converter"]["disposition"] == "stubbed" and "Pivot" in s["converter"]["stubbed"][0]
+    assert s["converter"]["disposition"] == "converted" and not s["converter"]["stubbed"]      # the Pivot runs on the pivot component (registry 0.10.234)
 
 
 def test_handlers_failure_constraints_and_scripts(cookbook):

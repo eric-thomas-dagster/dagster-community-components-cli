@@ -1,0 +1,670 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:Description="SSIS Package Object"
+  DTS:DTSID="{8054F000-FFEC-5AAE-B74F-776A5E32CC59}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:PackageType="5"
+  DTS:ProtectionLevel="0"
+  DTS:LocaleID="-1"
+  DTS:ObjectName="DimProductScd">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:Variables />
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Load DimProduct"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{A5C85FDF-B4E9-5219-BFA3-E5230D07ED52}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Load DimProduct">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Load DimProduct\StgProduct"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="StgProduct"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[StgProduct]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">0</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimProduct\StgProduct.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductCode]"
+                      dataType="wstr"
+                      length="10"
+                      externalMetadataColumnId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].ExternalColumns[ProductCode]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductCode]"
+                      name="ProductCode" />
+                    <outputColumn
+                      refId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductName]"
+                      dataType="wstr"
+                      length="50"
+                      externalMetadataColumnId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].ExternalColumns[ProductName]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductName]"
+                      name="ProductName" />
+                    <outputColumn
+                      refId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[Color]"
+                      dataType="wstr"
+                      length="15"
+                      externalMetadataColumnId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].ExternalColumns[Color]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[Color]"
+                      name="Color" />
+                    <outputColumn
+                      refId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[Category]"
+                      dataType="wstr"
+                      length="20"
+                      externalMetadataColumnId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].ExternalColumns[Category]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[Category]"
+                      name="Category" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].ExternalColumns[ProductCode]"
+                      dataType="wstr"
+                      length="10"
+                      name="ProductCode" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].ExternalColumns[ProductName]"
+                      dataType="wstr"
+                      length="50"
+                      name="ProductName" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].ExternalColumns[Color]"
+                      dataType="wstr"
+                      length="15"
+                      name="Color" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].ExternalColumns[Category]"
+                      dataType="wstr"
+                      length="20"
+                      name="Category" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load DimProduct\Slowly Changing Dimension"
+              componentClassID="Microsoft.SCD"
+              contactInfo="Slowly Changing Dimension;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Slowly Changing Dimension"
+              name="Slowly Changing Dimension"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT [ProductCode], [ProductName], [Color], [Category], [StartDate], [EndDate] FROM [DimProduct]</property>
+                <property
+                  dataType="System.String"
+                  name="CurrentRowWhere">[EndDate] IS NULL</property>
+                <property
+                  dataType="System.Boolean"
+                  name="UpdateChangingAttributeHistory">false</property>
+                <property
+                  dataType="System.Boolean"
+                  name="FailOnFixedAttributeChange">true</property>
+                <property
+                  dataType="System.Boolean"
+                  name="EnableInferredMember">false</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimProduct\Slowly Changing Dimension.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Slowly Changing Dimension Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].Columns[ProductCode]"
+                      cachedDataType="wstr"
+                      cachedLength="10"
+                      cachedName="ProductCode"
+                      externalMetadataColumnId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[ProductCode]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductCode]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="ColumnType">1</property>
+                      </properties>
+                    </inputColumn>
+                    <inputColumn
+                      refId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].Columns[ProductName]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="ProductName"
+                      externalMetadataColumnId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[ProductName]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductName]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="ColumnType">2</property>
+                      </properties>
+                    </inputColumn>
+                    <inputColumn
+                      refId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].Columns[Color]"
+                      cachedDataType="wstr"
+                      cachedLength="15"
+                      cachedName="Color"
+                      externalMetadataColumnId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[Color]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[Color]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="ColumnType">3</property>
+                      </properties>
+                    </inputColumn>
+                    <inputColumn
+                      refId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].Columns[Category]"
+                      cachedDataType="wstr"
+                      cachedLength="20"
+                      cachedName="Category"
+                      externalMetadataColumnId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[Category]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[Category]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="ColumnType">4</property>
+                      </properties>
+                    </inputColumn>
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[ProductCode]"
+                      dataType="wstr"
+                      length="10"
+                      name="ProductCode" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[ProductName]"
+                      dataType="wstr"
+                      length="50"
+                      name="ProductName" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[Color]"
+                      dataType="wstr"
+                      length="15"
+                      name="Color" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input].ExternalColumns[Category]"
+                      dataType="wstr"
+                      length="20"
+                      name="Category" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load DimProduct\Slowly Changing Dimension.Outputs[Unchanged Output]"
+                  synchronousInputId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Unchanged Output">
+                </output>
+                <output
+                  refId="Package\Load DimProduct\Slowly Changing Dimension.Outputs[New Output]"
+                  synchronousInputId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="New Output">
+                </output>
+                <output
+                  refId="Package\Load DimProduct\Slowly Changing Dimension.Outputs[Fixed Attribute Output]"
+                  synchronousInputId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Fixed Attribute Output">
+                </output>
+                <output
+                  refId="Package\Load DimProduct\Slowly Changing Dimension.Outputs[Changing Attribute Updates Output]"
+                  synchronousInputId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Changing Attribute Updates Output">
+                </output>
+                <output
+                  refId="Package\Load DimProduct\Slowly Changing Dimension.Outputs[Historical Attribute Inserts Output]"
+                  synchronousInputId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Historical Attribute Inserts Output">
+                </output>
+                <output
+                  refId="Package\Load DimProduct\Slowly Changing Dimension.Outputs[Inferred Member Updates Output]"
+                  synchronousInputId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+                  name="Inferred Member Updates Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load DimProduct\Start New"
+              componentClassID="Microsoft.DerivedColumn"
+              contactInfo="Derived Column;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Derived Column"
+              name="Start New"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Load DimProduct\Start New.Inputs[Derived Column Input]"
+                  name="Derived Column Input">
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load DimProduct\Start New.Outputs[Derived Column Output]"
+                  synchronousInputId="Package\Load DimProduct\Start New.Inputs[Derived Column Input]"
+                  name="Derived Column Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load DimProduct\Start New.Outputs[Derived Column Output].Columns[StartDate]"
+                      dataType="dbTimeStamp"
+                      lineageId="Package\Load DimProduct\Start New.Outputs[Derived Column Output].Columns[StartDate]"
+                      name="StartDate">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="Expression">@[System::StartTime]</property>
+                        <property
+                          dataType="System.String"
+                          name="FriendlyExpression">@[System::StartTime]</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load DimProduct\Insert New"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="Insert New"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[DimProduct]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimProduct\Insert New.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].Columns[ProductCode]"
+                      cachedDataType="wstr"
+                      cachedLength="10"
+                      cachedName="ProductCode"
+                      externalMetadataColumnId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[ProductCode]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductCode]" />
+                    <inputColumn
+                      refId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].Columns[ProductName]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="ProductName"
+                      externalMetadataColumnId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[ProductName]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductName]" />
+                    <inputColumn
+                      refId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].Columns[Color]"
+                      cachedDataType="wstr"
+                      cachedLength="15"
+                      cachedName="Color"
+                      externalMetadataColumnId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[Color]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[Color]" />
+                    <inputColumn
+                      refId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].Columns[Category]"
+                      cachedDataType="wstr"
+                      cachedLength="20"
+                      cachedName="Category"
+                      externalMetadataColumnId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[Category]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[Category]" />
+                    <inputColumn
+                      refId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].Columns[StartDate]"
+                      cachedDataType="dbTimeStamp"
+                      cachedName="StartDate"
+                      externalMetadataColumnId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[StartDate]"
+                      lineageId="Package\Load DimProduct\Start New.Outputs[Derived Column Output].Columns[StartDate]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[ProductCode]"
+                      dataType="wstr"
+                      length="10"
+                      name="ProductCode" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[ProductName]"
+                      dataType="wstr"
+                      length="50"
+                      name="ProductName" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[Color]"
+                      dataType="wstr"
+                      length="15"
+                      name="Color" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[Category]"
+                      dataType="wstr"
+                      length="20"
+                      name="Category" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input].ExternalColumns[StartDate]"
+                      dataType="dbTimeStamp"
+                      name="StartDate" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+            <component
+              refId="Package\Load DimProduct\Update Changing"
+              componentClassID="Microsoft.OLEDBCommand"
+              contactInfo="OLE DB Command;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Command"
+              name="Update Changing"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">UPDATE [DimProduct] SET [ProductName] = ? WHERE [ProductCode] = ? AND [EndDate] IS NULL</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimProduct\Update Changing.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load DimProduct\Update Changing.Inputs[OLE DB Command Input]"
+                  name="OLE DB Command Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load DimProduct\Update Changing.Inputs[OLE DB Command Input].Columns[ProductName]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="ProductName"
+                      externalMetadataColumnId="Package\Load DimProduct\Update Changing.Inputs[OLE DB Command Input].ExternalColumns[Param_0]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductName]" />
+                    <inputColumn
+                      refId="Package\Load DimProduct\Update Changing.Inputs[OLE DB Command Input].Columns[ProductCode]"
+                      cachedDataType="wstr"
+                      cachedLength="10"
+                      cachedName="ProductCode"
+                      externalMetadataColumnId="Package\Load DimProduct\Update Changing.Inputs[OLE DB Command Input].ExternalColumns[Param_1]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductCode]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Update Changing.Inputs[OLE DB Command Input].ExternalColumns[Param_0]"
+                      dataType="wstr"
+                      length="50"
+                      name="Param_0" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Update Changing.Inputs[OLE DB Command Input].ExternalColumns[Param_1]"
+                      dataType="wstr"
+                      length="10"
+                      name="Param_1" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load DimProduct\Update Changing.Outputs[OLE DB Command Output]"
+                  synchronousInputId="Package\Load DimProduct\Update Changing.Inputs[OLE DB Command Input]"
+                  name="OLE DB Command Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load DimProduct\Expire Version"
+              componentClassID="Microsoft.OLEDBCommand"
+              contactInfo="OLE DB Command;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Command"
+              name="Expire Version"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">UPDATE [DimProduct] SET [EndDate] = CURRENT_TIMESTAMP WHERE [ProductCode] = ? AND [EndDate] IS NULL</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimProduct\Expire Version.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load DimProduct\Expire Version.Inputs[OLE DB Command Input]"
+                  name="OLE DB Command Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load DimProduct\Expire Version.Inputs[OLE DB Command Input].Columns[ProductCode]"
+                      cachedDataType="wstr"
+                      cachedLength="10"
+                      cachedName="ProductCode"
+                      externalMetadataColumnId="Package\Load DimProduct\Expire Version.Inputs[OLE DB Command Input].ExternalColumns[Param_0]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductCode]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Expire Version.Inputs[OLE DB Command Input].ExternalColumns[Param_0]"
+                      dataType="wstr"
+                      length="10"
+                      name="Param_0" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load DimProduct\Expire Version.Outputs[OLE DB Command Output]"
+                  synchronousInputId="Package\Load DimProduct\Expire Version.Inputs[OLE DB Command Input]"
+                  name="OLE DB Command Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load DimProduct\Start Version"
+              componentClassID="Microsoft.DerivedColumn"
+              contactInfo="Derived Column;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Derived Column"
+              name="Start Version"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Load DimProduct\Start Version.Inputs[Derived Column Input]"
+                  name="Derived Column Input">
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load DimProduct\Start Version.Outputs[Derived Column Output]"
+                  synchronousInputId="Package\Load DimProduct\Start Version.Inputs[Derived Column Input]"
+                  name="Derived Column Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load DimProduct\Start Version.Outputs[Derived Column Output].Columns[StartDate]"
+                      dataType="dbTimeStamp"
+                      lineageId="Package\Load DimProduct\Start Version.Outputs[Derived Column Output].Columns[StartDate]"
+                      name="StartDate">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="Expression">@[System::StartTime]</property>
+                        <property
+                          dataType="System.String"
+                          name="FriendlyExpression">@[System::StartTime]</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load DimProduct\Insert Version"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="Insert Version"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[DimProduct]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load DimProduct\Insert Version.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].Columns[ProductCode]"
+                      cachedDataType="wstr"
+                      cachedLength="10"
+                      cachedName="ProductCode"
+                      externalMetadataColumnId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].ExternalColumns[ProductCode]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductCode]" />
+                    <inputColumn
+                      refId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].Columns[ProductName]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="ProductName"
+                      externalMetadataColumnId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].ExternalColumns[ProductName]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[ProductName]" />
+                    <inputColumn
+                      refId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].Columns[Color]"
+                      cachedDataType="wstr"
+                      cachedLength="15"
+                      cachedName="Color"
+                      externalMetadataColumnId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].ExternalColumns[Color]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[Color]" />
+                    <inputColumn
+                      refId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].Columns[Category]"
+                      cachedDataType="wstr"
+                      cachedLength="20"
+                      cachedName="Category"
+                      externalMetadataColumnId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].ExternalColumns[Category]"
+                      lineageId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output].Columns[Category]" />
+                    <inputColumn
+                      refId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].Columns[StartDate]"
+                      cachedDataType="dbTimeStamp"
+                      cachedName="StartDate"
+                      externalMetadataColumnId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].ExternalColumns[StartDate]"
+                      lineageId="Package\Load DimProduct\Start Version.Outputs[Derived Column Output].Columns[StartDate]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].ExternalColumns[ProductCode]"
+                      dataType="wstr"
+                      length="10"
+                      name="ProductCode" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].ExternalColumns[ProductName]"
+                      dataType="wstr"
+                      length="50"
+                      name="ProductName" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].ExternalColumns[Color]"
+                      dataType="wstr"
+                      length="15"
+                      name="Color" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].ExternalColumns[Category]"
+                      dataType="wstr"
+                      length="20"
+                      name="Category" />
+                    <externalMetadataColumn
+                      refId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input].ExternalColumns[StartDate]"
+                      dataType="dbTimeStamp"
+                      name="StartDate" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Load DimProduct.Paths[a]"
+              endId="Package\Load DimProduct\Slowly Changing Dimension.Inputs[Slowly Changing Dimension Input]"
+              name="a"
+              startId="Package\Load DimProduct\StgProduct.Outputs[OLE DB Source Output]" />
+            <path
+              refId="Package\Load DimProduct.Paths[b]"
+              endId="Package\Load DimProduct\Start New.Inputs[Derived Column Input]"
+              name="b"
+              startId="Package\Load DimProduct\Slowly Changing Dimension.Outputs[New Output]" />
+            <path
+              refId="Package\Load DimProduct.Paths[c]"
+              endId="Package\Load DimProduct\Insert New.Inputs[OLE DB Destination Input]"
+              name="c"
+              startId="Package\Load DimProduct\Start New.Outputs[Derived Column Output]" />
+            <path
+              refId="Package\Load DimProduct.Paths[d]"
+              endId="Package\Load DimProduct\Update Changing.Inputs[OLE DB Command Input]"
+              name="d"
+              startId="Package\Load DimProduct\Slowly Changing Dimension.Outputs[Changing Attribute Updates Output]" />
+            <path
+              refId="Package\Load DimProduct.Paths[e]"
+              endId="Package\Load DimProduct\Expire Version.Inputs[OLE DB Command Input]"
+              name="e"
+              startId="Package\Load DimProduct\Slowly Changing Dimension.Outputs[Historical Attribute Inserts Output]" />
+            <path
+              refId="Package\Load DimProduct.Paths[f]"
+              endId="Package\Load DimProduct\Start Version.Inputs[Derived Column Input]"
+              name="f"
+              startId="Package\Load DimProduct\Expire Version.Outputs[OLE DB Command Output]" />
+            <path
+              refId="Package\Load DimProduct.Paths[g]"
+              endId="Package\Load DimProduct\Insert Version.Inputs[OLE DB Destination Input]"
+              name="g"
+              startId="Package\Load DimProduct\Start Version.Outputs[Derived Column Output]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>

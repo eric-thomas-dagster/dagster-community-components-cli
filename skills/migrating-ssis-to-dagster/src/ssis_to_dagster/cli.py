@@ -78,7 +78,7 @@ def validate(project, do_exec):
     if do_exec and ok:
         ex = execute(Path(project))
         click.echo(f"gate 4 (dry run): {len(ex.ran) - len(ex.stubs) - len(ex.unexpected)} ok, {len(ex.stubs)} stub, {len(ex.unexpected)} unexpected"
-                   + (f"; {ex.problem}" if ex.problem else ""))
+                   + (f", {len(ex.skipped)} skipped (no dry run: DataFrame components)" if ex.skipped else "") + (f"; {ex.problem}" if ex.problem else ""))
         for a, err in ex.unexpected.items():
             click.echo(f"  {a}: {err[:300]}")
         ok = ok and ex.ok

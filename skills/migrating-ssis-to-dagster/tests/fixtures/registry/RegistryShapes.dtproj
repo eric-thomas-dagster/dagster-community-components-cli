@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <DeploymentModel>Project</DeploymentModel>
+  <ProductVersion>15.0.2000.170</ProductVersion>
+  <SchemaVersion>9.0.1.0</SchemaVersion>
+  <DeploymentModelSpecificContent>
+    <Manifest>
+      <SSIS:Project SSIS:ProtectionLevel="DontSaveSensitive" xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+    <SSIS:Properties>
+      <SSIS:Property SSIS:Name="ID">{7AD9ADB8-D048-5084-A11D-80FBAC53300C}</SSIS:Property>
+      <SSIS:Property SSIS:Name="Name">RegistryShapes</SSIS:Property>
+    </SSIS:Properties>
+    <SSIS:Packages>
+      <SSIS:Package SSIS:Name="FileOps.dtsx" SSIS:EntryPoint="1" />
+      <SSIS:Package SSIS:Name="FtpOps.dtsx" SSIS:EntryPoint="1" />
+      <SSIS:Package SSIS:Name="SqlResults.dtsx" SSIS:EntryPoint="1" />
+      <SSIS:Package SSIS:Name="LoadOrders.dtsx" SSIS:EntryPoint="1" />
+      <SSIS:Package SSIS:Name="ShapeOrders.dtsx" SSIS:EntryPoint="1" />
+      <SSIS:Package SSIS:Name="DimProductScd.dtsx" SSIS:EntryPoint="1" />
+    </SSIS:Packages>
+    <SSIS:ConnectionManagers>
+      <SSIS:ConnectionManager SSIS:Name="cmgr_DW.conmgr" />
+    </SSIS:ConnectionManagers>
+  </SSIS:Project>
+    </Manifest>
+  </DeploymentModelSpecificContent>
+</Project>

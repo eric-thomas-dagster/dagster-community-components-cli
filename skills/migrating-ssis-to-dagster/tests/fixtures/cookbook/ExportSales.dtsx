@@ -243,7 +243,8 @@
                       name="CategoryName" />
                     <outputColumn
                       refId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[SalesMonth]"
-                      dataType="i4"
+                      dataType="wstr"
+                      length="3"
                       externalMetadataColumnId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].ExternalColumns[SalesMonth]"
                       lineageId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[SalesMonth]"
                       name="SalesMonth" />
@@ -263,7 +264,8 @@
                       name="CategoryName" />
                     <externalMetadataColumn
                       refId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].ExternalColumns[SalesMonth]"
-                      dataType="i4"
+                      dataType="wstr"
+                      length="3"
                       name="SalesMonth" />
                     <externalMetadataColumn
                       refId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].ExternalColumns[Amount]"
@@ -289,6 +291,43 @@
                 <input
                   refId="Package\Pivot Monthly Sales\Pivot.Inputs[Pivot Default Input]"
                   name="Pivot Default Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Pivot Monthly Sales\Pivot.Inputs[Pivot Default Input].Columns[CategoryName]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="CategoryName"
+                      lineageId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[CategoryName]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="PivotUsage">1</property>
+                      </properties>
+                    </inputColumn>
+                    <inputColumn
+                      refId="Package\Pivot Monthly Sales\Pivot.Inputs[Pivot Default Input].Columns[SalesMonth]"
+                      cachedDataType="wstr"
+                      cachedLength="3"
+                      cachedName="SalesMonth"
+                      lineageId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[SalesMonth]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="PivotUsage">2</property>
+                      </properties>
+                    </inputColumn>
+                    <inputColumn
+                      refId="Package\Pivot Monthly Sales\Pivot.Inputs[Pivot Default Input].Columns[Amount]"
+                      cachedDataType="numeric"
+                      cachedName="Amount"
+                      lineageId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[Amount]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="PivotUsage">3</property>
+                      </properties>
+                    </inputColumn>
+                  </inputColumns>
                 </input>
               </inputs>
               <outputs>
@@ -301,17 +340,41 @@
                       dataType="wstr"
                       length="50"
                       lineageId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output].Columns[CategoryName]"
-                      name="CategoryName" />
+                      name="CategoryName">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="SourceColumn">#{Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[CategoryName]}</property>
+                      </properties>
+                    </outputColumn>
                     <outputColumn
                       refId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output].Columns[Jan]"
                       dataType="numeric"
                       lineageId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output].Columns[Jan]"
-                      name="Jan" />
+                      name="Jan">
+                      <properties>
+                        <property
+                          dataType="System.String"
+                          name="PivotKeyValue">Jan</property>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="SourceColumn">#{Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[Amount]}</property>
+                      </properties>
+                    </outputColumn>
                     <outputColumn
                       refId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output].Columns[Feb]"
                       dataType="numeric"
                       lineageId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output].Columns[Feb]"
-                      name="Feb" />
+                      name="Feb">
+                      <properties>
+                        <property
+                          dataType="System.String"
+                          name="PivotKeyValue">Feb</property>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="SourceColumn">#{Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[Amount]}</property>
+                      </properties>
+                    </outputColumn>
                   </outputColumns>
                 </output>
               </outputs>

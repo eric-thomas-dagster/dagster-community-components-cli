@@ -662,12 +662,18 @@ def cookbook() -> dict:
                        "ext": [("CategoryName", "wstr", 50), ("Products", "r8", 0), ("AvgPrice", "r8", 0)]}])
     exp1 = dataflow(d4, "Export Category Summary", [ado.xml(), xl.xml()], [("a", ado.out_ref("ADO NET Source Output"), xl.in_ref("Excel Destination Input"))])
     d5 = "Package\\Pivot Monthly Sales"
+    mcols = [("CategoryName", "wstr", 50), ("SalesMonth", "wstr", 3), ("Amount", "numeric", 0)]
     s5 = Comp(d5, "Monthly", "Microsoft.OLEDBSource", "OLE DB Source", p={"SqlCommand": "SELECT CategoryName, SalesMonth, Amount FROM MonthlySales", "AccessMode": 2},
               conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", dw_id),
-              outputs=[{"name": "OLE DB Source Output", "cols": [("CategoryName", "wstr", 50), ("SalesMonth", "i4", 0), ("Amount", "numeric", 0)],
-                        "ext": [("CategoryName", "wstr", 50), ("SalesMonth", "i4", 0), ("Amount", "numeric", 0)]}])
-    pv = Comp(d5, "Pivot", "Microsoft.Pivot", "Pivot", p={"PassThroughUnmatchedPivotKeys": False}, inputs=[{"name": "Pivot Default Input"}],
-              outputs=[{"name": "Pivot Default Output", "cols": [("CategoryName", "wstr", 50), ("Jan", "numeric", 0), ("Feb", "numeric", 0)]}])
+              outputs=[{"name": "OLE DB Source Output", "cols": mcols, "ext": mcols}])
+    # PivotUsage: 1 set key, 2 pivot key, 3 pivot value; each pivoted output names its PivotKeyValue and SourceColumn (the value column's lineage)
+    so5 = "OLE DB Source Output"
+    pv = Comp(d5, "Pivot", "Microsoft.Pivot", "Pivot", p={"PassThroughUnmatchedPivotKeys": False},
+              inputs=[{"name": "Pivot Default Input", "cols": [(c, s5.col(so5, c), t, ln, {"PivotUsage": u}) for (c, t, ln), u in zip(mcols, (1, 2, 3))]}],
+              outputs=[{"name": "Pivot Default Output", "cols": [
+                  ("CategoryName", "wstr", 50, {"SourceColumn": "#{" + s5.col(so5, "CategoryName") + "}"}),
+                  ("Jan", "numeric", 0, {"PivotKeyValue": "Jan", "SourceColumn": "#{" + s5.col(so5, "Amount") + "}"}),
+                  ("Feb", "numeric", 0, {"PivotKeyValue": "Feb", "SourceColumn": "#{" + s5.col(so5, "Amount") + "}"})]}])
     exp2 = dataflow(d5, "Pivot Monthly Sales", [s5.xml(), pv.xml()], [("a", s5.out_ref("OLE DB Source Output"), pv.in_ref("Pivot Default Input"))])
     adocm = conmgr("DW ADO.NET", "ADO.NET:System.Data.SqlClient.SqlConnection, System.Data, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
                    "Data Source=.;Initial Catalog=AdventureWorksLTDW2016;Integrated Security=True;")
@@ -700,9 +706,227 @@ def cookbook() -> dict:
     note = Exe("Package\\Tell Data Ops", "Tell Data Ops", "Microsoft.SendMailTask", "Send Mail Task",
                data=f'        <SendMailTask:SendMailTaskData\n          SendMailTask:SMTPServer={a(gid("cm", "SMTP"))}\n          SendMailTask:From="etl@example.com"\n'
                     '          SendMailTask:To="dataops@example.com;oncall@example.com"\n          SendMailTask:Subject="Region stage purged"\n'
+                    '          SendMailTask:Priority="High"\n'
                     '          SendMailTask:MessageSource="The West region staging rows were purged." xmlns:SendMailTask="www.microsoft.com/sqlserver/dts/tasks/sendmailtask" />')
     files["NotifyLoad.dtsx"] = package("NotifyLoad", [purge2, note], [Con(purge2.ref, note.ref)], cms=[smtp2], variables=[("Region", 8, "West")])
     files["Legacy2012.dtsx"] = package("Legacy2012", [clear, df6], [Con(clear.ref, df6.ref)], variables=[("LoadID", 3, 42)], fmt=6)
+    return files
+
+
+# ======================================================================= registry shapes
+
+def fs_task(ref, name, op, src, dst=None, overwrite=True):
+    dd = f"\n          TaskDestinationPath={a(gid('cm', dst))}" if dst else ""
+    return Exe(ref, name, "Microsoft.FileSystemTask", "File System Task",
+               data=f'        <FileSystemData\n          TaskOperationType={a(op)}\n          TaskSourcePath={a(gid("cm", src))}{dd}\n'
+                    f'          TaskOverwriteDestFile={a(str(overwrite))} />')
+
+
+def ftp_task(ref, name, conn, op, local, remote, overwrite=True, ascii=False):
+    return Exe(ref, name, "Microsoft.FtpTask", "FTP Task",
+               data=f'        <FtpData\n          ConnectionName={a(gid("cm", conn))}\n          TaskOperationType={a(op)}\n          TaskLocalPath={a(local)}\n'
+                    f'          TaskRemotePath={a(remote)}\n          TaskOverwriteDest={a(str(overwrite))}\n          TaskTransferAscii={a(str(ascii))} />')
+
+
+def dest(df_ref, name, table, src_cols, conn_id, p=None):
+    """OLE DB destination: src_cols = [(input column, upstream lineage, type, length, destination column)]."""
+    return Comp(df_ref, name, "Microsoft.OLEDBDestination", "OLE DB Destination", p={"OpenRowset": f"[{table}]", "AccessMode": 3, **(p or {})},
+                conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", conn_id),
+                inputs=[{"name": "OLE DB Destination Input", "cols": [(c, lin, t, ln, {}, e) for c, lin, t, ln, e in src_cols],
+                         "ext": [(e, t, ln) for c, lin, t, ln, e in src_cols]}])
+
+
+def registry() -> dict:
+    """Small split packages, one per registry component shape the converter maps (file / FTP tasks, result sets, flat file loads, parameterized and
+    fast-load copies, a data flow on dataframe_transform_chain, a SQL lookup, an SCD wizard flow). Not from a sample repo: written for the tests."""
+    dw_id = gid("cm", "cmgr_DW")
+    files = {
+        "cmgr_DW.conmgr": project_conmgr("cmgr_DW", "OLEDB", "Data Source=.;Initial Catalog=SalesDW;Provider=SQLNCLI11.1;Integrated Security=SSPI;"),
+        "Project.params": '<?xml version="1.0"?>\n<SSIS:Parameters xmlns:SSIS="www.microsoft.com/SqlServer/SSIS" />\n',
+    }
+    pkgs = [("FileOps.dtsx", True), ("FtpOps.dtsx", True), ("SqlResults.dtsx", True), ("LoadOrders.dtsx", True), ("ShapeOrders.dtsx", True),
+            ("DimProductScd.dtsx", True)]
+    files["RegistryShapes.dtproj"] = dtproj("RegistryShapes", pkgs, ["cmgr_DW"])
+
+    def folder(name, path, usage=2):
+        return conmgr(name, "FILE", path, inner_attrs=f'\n      DTS:FileUsageType="{usage}"')
+
+    # ---- FileOps: literal File System tasks (create, copy, move to a UNC share, empty a folder) and one the components do not cover (DeleteFile)
+    cms = [folder("Landing Folder", "C:\\ETL\\Landing", 3), folder("Orders File", "C:\\ETL\\Drop\\orders.csv", 0),
+           folder("Archive Share", "\\\\fileserver\\etl\\archive"), folder("Scratch Folder", "C:\\ETL\\Scratch"), folder("Marker File", "C:\\ETL\\Drop\\ready.flag", 0)]
+    t = [fs_task("Package\\Make Landing", "Make Landing", "CreateDirectory", "Landing Folder", overwrite=False),
+         fs_task("Package\\Copy Orders", "Copy Orders", "CopyFile", "Orders File", "Landing Folder"),
+         fs_task("Package\\Archive Orders", "Archive Orders", "MoveFile", "Orders File", "Archive Share"),
+         fs_task("Package\\Clear Scratch", "Clear Scratch", "DeleteDirectoryContent", "Scratch Folder"),
+         fs_task("Package\\Remove Marker", "Remove Marker", "DeleteFile", "Marker File")]
+    files["FileOps.dtsx"] = package("FileOps", t, [Con(t[0].ref, t[1].ref), Con(t[1].ref, t[2].ref, n=1), Con(t[2].ref, t[4].ref, n=2)], cms=cms)
+
+    # ---- FtpOps: literal FTP send and receive
+    ftp_cm = conmgr("Partner FTP", "FTP", "ftp.partner.example:21",
+                    inner_extra='      <DTS:FtpConnection\n        DTS:ServerName="ftp.partner.example"\n        DTS:ServerPort="21"\n        DTS:ServerUserName="etl"\n'
+                                '        DTS:UsePassiveMode="True">\n        <DTS:Property\n          DTS:Name="ServerPassword"\n          Sensitive="1"\n'
+                                '          Encrypted="1">AQAAANCMnd8BFdERjHoAwE</DTS:Property>\n      </DTS:FtpConnection>\n')
+    t = [ftp_task("Package\\Send Report", "Send Report", "Partner FTP", "Send", "Outbox File", "/inbound"),
+         ftp_task("Package\\Fetch Orders", "Fetch Orders", "Partner FTP", "Receive", "Inbox Folder", "/outbound/orders_*.csv", overwrite=False)]
+    files["FtpOps.dtsx"] = package("FtpOps", t, [Con(t[0].ref, t[1].ref)],
+                                   cms=[ftp_cm, folder("Outbox File", "C:\\ETL\\Out\\report.csv", 0), folder("Inbox Folder", "C:\\ETL\\In")])
+
+    # ---- SqlResults: Execute SQL with a single-row and a full result set (variables no other task reads)
+    t = [sql_task("Package\\Count Customers", "Count Customers", dw_id, "SELECT COUNT(*) AS Customers FROM DimCustomer", "ResultSetType_SingleRow",
+                  [("0", "User::CustomerCount")]),
+         sql_task("Package\\List Regions", "List Regions", dw_id, "SELECT RegionCode, RegionName FROM DimRegion ORDER BY RegionCode", "ResultSetType_Rowset",
+                  [("0", "User::Regions")])]
+    files["SqlResults.dtsx"] = package("SqlResults", t, [Con(t[0].ref, t[1].ref)], variables=[("CustomerCount", 3, 0), ("Regions", 13, "")])
+
+    # ---- LoadOrders: flat file -> table, then a parameterized fast-load copy
+    d1 = "Package\\Load Orders File"
+    ffcols = [("OrderNo", 129, 10), ("Customer", 129, 50), ("Amount", 129, 12), ("Region", 129, 4), ("Status", 129, 8)]
+    orders_cm = flat_cm("Orders CSV", "C:\\ETL\\Drop\\orders.csv", ffcols)
+    ff = Comp(d1, "Orders CSV", "Microsoft.FlatFileSource", "Flat File Source", p={"RetainNulls": True},
+              conn=("FlatFileConnection", "Package.ConnectionManagers[Orders CSV]", gid("cm", "Orders CSV")),
+              outputs=[{"name": "Flat File Source Output", "cols": [(c, "str", w) for c, _, w in ffcols], "ext": [(c, "str", w) for c, _, w in ffcols]}])
+    fo = "Flat File Source Output"
+    st = dest(d1, "StageOrders", "StageOrders", [(c, ff.col(fo, c), "str", w, e) for (c, _, w), e in
+                                                 zip(ffcols, ["OrderNumber", "Customer", "Amount", "Region", "Status"])], dw_id)
+    load = dataflow(d1, "Load Orders File", [ff.xml(), st.xml()], [("a", ff.out_ref(fo), st.in_ref("OLE DB Destination Input"))])
+    d2 = "Package\\Copy Paid Orders"
+    pcols = [("OrderNumber", "wstr", 10), ("Customer", "wstr", 50), ("Amount", "wstr", 12)]
+    src = Comp(d2, "Paid Orders", "Microsoft.OLEDBSource", "OLE DB Source",
+               p={"SqlCommand": "SELECT OrderNumber, Customer, Amount FROM StageOrders WHERE Status = ?", "AccessMode": 2,
+                  "ParameterMapping": f'"Parameter0:Input",{gid("var", "Status")};'},
+               conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", dw_id), outputs=[{"name": "OLE DB Source Output", "cols": pcols, "ext": pcols}])
+    so = "OLE DB Source Output"
+    pd2 = dest(d2, "PaidOrders", "PaidOrders", [(c, src.col(so, c), t_, ln, c) for c, t_, ln in pcols], dw_id,
+               p={"FastLoadOptions": "TABLOCK,CHECK_CONSTRAINTS", "FastLoadKeepIdentity": True, "FastLoadKeepNulls": False, "FastLoadMaxInsertCommitSize": 500})
+    copy = dataflow(d2, "Copy Paid Orders", [src.xml(), pd2.xml()], [("a", src.out_ref(so), pd2.in_ref("OLE DB Destination Input"))])
+    files["LoadOrders.dtsx"] = package("LoadOrders", [load, copy], [Con(load.ref, copy.ref)], cms=[orders_cm], variables=[("Status", 8, "PAID")])
+
+    # ---- ShapeOrders: derived column -> lookup -> conditional split -> sort / row count (dataframe_transform_chain), aggregate -> multicast -> table and
+    #      Excel sheet, and a plain SQL lookup with a no-match output (lookup)
+    d3 = "Package\\Shape Orders"
+    ocols = [("OrderNumber", "wstr", 10), ("Customer", "wstr", 50), ("Amount", "i4", 0), ("Region", "wstr", 4)]
+    s3 = Comp(d3, "Orders", "Microsoft.OLEDBSource", "OLE DB Source", p={"SqlCommand": "SELECT OrderNumber, Customer, Amount, Region FROM Orders", "AccessMode": 2},
+              conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", dw_id), outputs=[{"name": so, "cols": ocols, "ext": ocols}])
+    dv = Comp(d3, "Normalize", "Microsoft.DerivedColumn", "Derived Column", inputs=[{"name": "Derived Column Input"}],
+              outputs=[{"name": "Derived Column Output", "sync": "Derived Column Input", "cols": [
+                  ("CustomerUpper", "wstr", 50, {"Expression": f"UPPER(TRIM(#{{{s3.col(so, 'Customer')}}}))", "FriendlyExpression": "UPPER(TRIM(Customer))"}),
+                  ("AmountBand", "wstr", 5, {"Expression": f'#{{{s3.col(so, "Amount")}}} >= 100 ? "big" : "small"', "FriendlyExpression": 'Amount >= 100 ? "big" : "small"'})]}])
+    do = "Derived Column Output"
+    lk = Comp(d3, "Region Names", "Microsoft.Lookup", "Lookup",
+              p={"SqlCommand": "SELECT RegionCode, RegionName FROM DimRegion", "ConnectionType": 0, "CacheType": 0, "NoMatchBehavior": 1},
+              conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", dw_id),
+              inputs=[{"name": "Lookup Input", "cols": [("Region", s3.col(so, "Region"), "wstr", 4, {"JoinToReferenceColumn": "RegionCode"})]}],
+              outputs=[{"name": "Lookup Match Output", "sync": "Lookup Input", "excl": 1, "cols": [("RegionName", "wstr", 30, {"CopyFromReferenceColumn": "RegionName"})]},
+                       {"name": "Lookup No Match Output", "sync": "Lookup Input", "excl": 1},
+                       {"name": "Lookup Error Output", "error": True, "sync": "Lookup Input", "excl": 1}])
+    sp = Comp(d3, "By Band", "Microsoft.ConditionalSplit", "Conditional Split",
+              inputs=[{"name": "Conditional Split Input", "cols": [("AmountBand", dv.col(do, "AmountBand"), "wstr", 5)]}],
+              outputs=[{"name": "Big", "sync": "Conditional Split Input", "excl": 1,
+                        "props": {"Expression": f'#{{{dv.col(do, "AmountBand")}}} == "big"', "FriendlyExpression": 'AmountBand == "big"', "EvaluationOrder": 0}},
+                       {"name": "Small", "sync": "Conditional Split Input", "excl": 1, "props": {"IsDefaultOut": "true"}}])
+    srt = Comp(d3, "Sort Big", "Microsoft.Sort", "Sort", p={"EliminateDuplicates": False},
+               inputs=[{"name": "Sort Input", "cols": [("Amount", s3.col(so, "Amount"), "i4", 0, {"NewSortKeyPosition": -1})]}],
+               outputs=[{"name": "Sort Output"}])
+    rc = Comp(d3, "Count Small", "Microsoft.RowCount", "Row Count", p={"VariableName": "User::SmallCount"},
+              inputs=[{"name": "Row Count Input 1"}], outputs=[{"name": "Row Count Output 1", "sync": "Row Count Input 1"}])
+    shaped = [("OrderNumber", s3.col(so, "OrderNumber"), "wstr", 10, "OrderNumber"), ("CustomerUpper", dv.col(do, "CustomerUpper"), "wstr", 50, "Customer"),
+              ("Amount", s3.col(so, "Amount"), "i4", 0, "Amount"), ("RegionName", lk.col("Lookup Match Output", "RegionName"), "wstr", 30, "RegionName")]
+    big = dest(d3, "BigOrders", "BigOrders", shaped, dw_id)
+    small = dest(d3, "SmallOrders", "SmallOrders", shaped, dw_id)
+    orphan = dest(d3, "UnknownRegion", "UnknownRegionOrders", [("OrderNumber", s3.col(so, "OrderNumber"), "wstr", 10, "OrderNumber"),
+                                                               ("Region", s3.col(so, "Region"), "wstr", 4, "Region")], dw_id)
+    comps = [s3, dv, lk, sp, srt, rc, big, small, orphan]
+    paths = [("a", s3.out_ref(so), dv.in_ref("Derived Column Input")), ("b", dv.out_ref(do), lk.in_ref("Lookup Input")),
+             ("c", lk.out_ref("Lookup Match Output"), sp.in_ref("Conditional Split Input")), ("d", sp.out_ref("Big"), srt.in_ref("Sort Input")),
+             ("e", srt.out_ref("Sort Output"), big.in_ref("OLE DB Destination Input")), ("f", sp.out_ref("Small"), rc.in_ref("Row Count Input 1")),
+             ("g", rc.out_ref("Row Count Output 1"), small.in_ref("OLE DB Destination Input")),
+             ("h", lk.out_ref("Lookup No Match Output"), orphan.in_ref("OLE DB Destination Input"))]
+    shape = dataflow(d3, "Shape Orders", [c.xml() for c in comps], paths)
+    d4 = "Package\\Summarize Regions"
+    s4 = Comp(d4, "Orders", "Microsoft.OLEDBSource", "OLE DB Source", p={"OpenRowset": "[Orders]", "AccessMode": 0},
+              conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", dw_id), outputs=[{"name": so, "cols": ocols, "ext": ocols}])
+    ag = Comp(d4, "Per Region", "Microsoft.Aggregate", "Aggregate",
+              inputs=[{"name": "Aggregate Input 1", "cols": [("Region", s4.col(so, "Region"), "wstr", 4), ("Amount", s4.col(so, "Amount"), "i4", 0)]}],
+              outputs=[{"name": "Aggregate Output 1", "cols": [
+                  ("Region", "wstr", 4, {"AggregationType": 0, "AggregationColumnId": "#{" + f"{d4}\\Per Region.Inputs[Aggregate Input 1].Columns[Region]" + "}"}),
+                  ("Orders", "i8", 0, {"AggregationType": 2}),
+                  ("Total", "i8", 0, {"AggregationType": 4, "AggregationColumnId": "#{" + f"{d4}\\Per Region.Inputs[Aggregate Input 1].Columns[Amount]" + "}"})]}])
+    ao = "Aggregate Output 1"
+    mc = Comp(d4, "Fan Out", "Microsoft.Multicast", "Multicast", inputs=[{"name": "Multicast Input 1"}],
+              outputs=[{"name": "Multicast Output 1", "sync": "Multicast Input 1"}, {"name": "Multicast Output 2", "sync": "Multicast Input 1"}])
+    rsum = dest(d4, "RegionSummary", "RegionSummary", [(c, ag.col(ao, c), t_, ln, c) for c, t_, ln in [("Region", "wstr", 4), ("Orders", "i8", 0), ("Total", "i8", 0)]], dw_id)
+    xl = Comp(d4, "Region Sheet", "Microsoft.ExcelDestination", "Excel Destination", p={"OpenRowset": "Regions$", "AccessMode": 0},
+              conn=("OleDbConnection", "Package.ConnectionManagers[Region Workbook]", gid("cm", "Region Workbook")),
+              inputs=[{"name": "Excel Destination Input", "cols": [(c, ag.col(ao, c), t_, ln, {}, e) for c, t_, ln, e in
+                                                                   [("Region", "wstr", 4, "Region"), ("Total", "i8", 0, "Total Amount")]],
+                       "ext": [("Region", "wstr", 4), ("Total Amount", "r8", 0)]}])
+    summ = dataflow(d4, "Summarize Regions", [s4.xml(), ag.xml(), mc.xml(), rsum.xml(), xl.xml()],
+                    [("a", s4.out_ref(so), ag.in_ref("Aggregate Input 1")), ("b", ag.out_ref(ao), mc.in_ref("Multicast Input 1")),
+                     ("c", mc.out_ref("Multicast Output 1"), rsum.in_ref("OLE DB Destination Input")), ("d", mc.out_ref("Multicast Output 2"), xl.in_ref("Excel Destination Input"))])
+    d5 = "Package\\Match Customers"
+    mcols = [("OrderNumber", "wstr", 10), ("Customer", "wstr", 50)]
+    s5 = Comp(d5, "Orders", "Microsoft.OLEDBSource", "OLE DB Source", p={"SqlCommand": "SELECT OrderNumber, Customer FROM Orders", "AccessMode": 2},
+              conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", dw_id), outputs=[{"name": so, "cols": mcols, "ext": mcols}])
+    lk5 = Comp(d5, "Find Customer", "Microsoft.Lookup", "Lookup",
+               p={"SqlCommand": "SELECT CustomerName, CustomerKey FROM DimCustomer", "ConnectionType": 0, "CacheType": 0, "NoMatchBehavior": 1},
+               conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", dw_id),
+               inputs=[{"name": "Lookup Input", "cols": [("Customer", s5.col(so, "Customer"), "wstr", 50, {"JoinToReferenceColumn": "CustomerName"})]}],
+               outputs=[{"name": "Lookup Match Output", "sync": "Lookup Input", "excl": 1, "cols": [("CustomerKey", "i4", 0, {"CopyFromReferenceColumn": "CustomerKey"})]},
+                        {"name": "Lookup No Match Output", "sync": "Lookup Input", "excl": 1},
+                        {"name": "Lookup Error Output", "error": True, "sync": "Lookup Input", "excl": 1}])
+    oc = dest(d5, "OrderCustomer", "OrderCustomer", [("OrderNumber", s5.col(so, "OrderNumber"), "wstr", 10, "OrderNumber"), ("Customer", s5.col(so, "Customer"), "wstr", 50, "Customer"),
+                                                     ("CustomerKey", lk5.col("Lookup Match Output", "CustomerKey"), "i4", 0, "CustomerKey")], dw_id)
+    oo = dest(d5, "OrphanOrders", "OrphanOrders", [("OrderNumber", s5.col(so, "OrderNumber"), "wstr", 10, "OrderNumber"), ("Customer", s5.col(so, "Customer"), "wstr", 50, "Customer")], dw_id)
+    match = dataflow(d5, "Match Customers", [s5.xml(), lk5.xml(), oc.xml(), oo.xml()],
+                     [("a", s5.out_ref(so), lk5.in_ref("Lookup Input")), ("b", lk5.out_ref("Lookup Match Output"), oc.in_ref("OLE DB Destination Input")),
+                      ("c", lk5.out_ref("Lookup No Match Output"), oo.in_ref("OLE DB Destination Input"))])
+    xlcm = conmgr("Region Workbook", "EXCEL", 'Provider=Microsoft.ACE.OLEDB.12.0;Data Source=C:\\ETL\\Reports\\Regions.xlsx;Extended Properties="Excel 12.0 XML;HDR=YES";')
+    files["ShapeOrders.dtsx"] = package("ShapeOrders", [shape, summ, match], [Con(shape.ref, summ.ref), Con(summ.ref, match.ref, n=1)], cms=[xlcm],
+                                        variables=[("SmallCount", 3, 0)])
+
+    # ---- DimProductScd: the SCD wizard's flow with start / end dates (new and historical rows get StartDate from a derived column)
+    d6 = "Package\\Load DimProduct"
+    pc = [("ProductCode", "wstr", 10), ("ProductName", "wstr", 50), ("Color", "wstr", 15), ("Category", "wstr", 20)]
+    s6 = Comp(d6, "StgProduct", "Microsoft.OLEDBSource", "OLE DB Source", p={"OpenRowset": "[StgProduct]", "AccessMode": 0},
+              conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", dw_id), outputs=[{"name": so, "cols": pc, "ext": pc}])
+    scd = Comp(d6, "Slowly Changing Dimension", "Microsoft.SCD", "Slowly Changing Dimension",
+               p={"SqlCommand": "SELECT [ProductCode], [ProductName], [Color], [Category], [StartDate], [EndDate] FROM [DimProduct]",
+                  "CurrentRowWhere": "[EndDate] IS NULL", "UpdateChangingAttributeHistory": False, "FailOnFixedAttributeChange": True, "EnableInferredMember": False},
+               conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", dw_id),
+               inputs=[{"name": "Slowly Changing Dimension Input", "cols": [(c, s6.col(so, c), t_, ln, {"ColumnType": k}, c) for (c, t_, ln), k in zip(pc, (1, 2, 3, 4))],
+                        "ext": pc}],
+               outputs=[{"name": n, "sync": "Slowly Changing Dimension Input"} for n in ("Unchanged Output", "New Output", "Fixed Attribute Output",
+                                                                                        "Changing Attribute Updates Output", "Historical Attribute Inserts Output",
+                                                                                        "Inferred Member Updates Output")])
+    start_new = Comp(d6, "Start New", "Microsoft.DerivedColumn", "Derived Column", inputs=[{"name": "Derived Column Input"}],
+                     outputs=[{"name": "Derived Column Output", "sync": "Derived Column Input", "cols": [
+                         ("StartDate", "dbTimeStamp", 0, {"Expression": "@[System::StartTime]", "FriendlyExpression": "@[System::StartTime]"})]}])
+    upd = Comp(d6, "Update Changing", "Microsoft.OLEDBCommand", "OLE DB Command",
+               p={"SqlCommand": "UPDATE [DimProduct] SET [ProductName] = ? WHERE [ProductCode] = ? AND [EndDate] IS NULL"},
+               conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", dw_id),
+               inputs=[{"name": "OLE DB Command Input", "cols": [("ProductName", s6.col(so, "ProductName"), "wstr", 50, {}, "Param_0"),
+                                                                 ("ProductCode", s6.col(so, "ProductCode"), "wstr", 10, {}, "Param_1")],
+                        "ext": [("Param_0", "wstr", 50), ("Param_1", "wstr", 10)]}],
+               outputs=[{"name": "OLE DB Command Output", "sync": "OLE DB Command Input"}])
+    expire = Comp(d6, "Expire Version", "Microsoft.OLEDBCommand", "OLE DB Command",
+                  p={"SqlCommand": "UPDATE [DimProduct] SET [EndDate] = CURRENT_TIMESTAMP WHERE [ProductCode] = ? AND [EndDate] IS NULL"},
+                  conn=("OleDbConnection", "Project.ConnectionManagers[cmgr_DW]", dw_id),
+                  inputs=[{"name": "OLE DB Command Input", "cols": [("ProductCode", s6.col(so, "ProductCode"), "wstr", 10, {}, "Param_0")], "ext": [("Param_0", "wstr", 10)]}],
+                  outputs=[{"name": "OLE DB Command Output", "sync": "OLE DB Command Input"}])
+    start_ver = Comp(d6, "Start Version", "Microsoft.DerivedColumn", "Derived Column", inputs=[{"name": "Derived Column Input"}],
+                     outputs=[{"name": "Derived Column Output", "sync": "Derived Column Input", "cols": [
+                         ("StartDate", "dbTimeStamp", 0, {"Expression": "@[System::StartTime]", "FriendlyExpression": "@[System::StartTime]"})]}])
+    ins_cols = [(c, s6.col(so, c), t_, ln, c) for c, t_, ln in pc]
+    ins_new = dest(d6, "Insert New", "DimProduct", ins_cols + [("StartDate", start_new.col("Derived Column Output", "StartDate"), "dbTimeStamp", 0, "StartDate")], dw_id)
+    ins_ver = dest(d6, "Insert Version", "DimProduct", ins_cols + [("StartDate", start_ver.col("Derived Column Output", "StartDate"), "dbTimeStamp", 0, "StartDate")], dw_id)
+    comps6 = [s6, scd, start_new, ins_new, upd, expire, start_ver, ins_ver]
+    paths6 = [("a", s6.out_ref(so), scd.in_ref("Slowly Changing Dimension Input")), ("b", scd.out_ref("New Output"), start_new.in_ref("Derived Column Input")),
+              ("c", start_new.out_ref("Derived Column Output"), ins_new.in_ref("OLE DB Destination Input")),
+              ("d", scd.out_ref("Changing Attribute Updates Output"), upd.in_ref("OLE DB Command Input")),
+              ("e", scd.out_ref("Historical Attribute Inserts Output"), expire.in_ref("OLE DB Command Input")),
+              ("f", expire.out_ref("OLE DB Command Output"), start_ver.in_ref("Derived Column Input")),
+              ("g", start_ver.out_ref("Derived Column Output"), ins_ver.in_ref("OLE DB Destination Input"))]
+    files["DimProductScd.dtsx"] = package("DimProductScd", [dataflow(d6, "Load DimProduct", [c.xml() for c in comps6], paths6)])
     return files
 
 
@@ -737,6 +961,7 @@ def main():
     write("wwi_daily_etl", wwi())
     cb = cookbook()
     write("cookbook", cb)
+    write("registry", registry())
     # the same WWI project as a deployment file (.ispac): a zip of the packages, connection managers, parameters and manifest
     w = wwi()
     with zipfile.ZipFile(ROOT / "Daily ETL.ispac", "w", zipfile.ZIP_DEFLATED) as z:

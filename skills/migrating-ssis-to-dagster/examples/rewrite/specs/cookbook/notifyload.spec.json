@@ -57,6 +57,7 @@
      "From": "etl@example.com",
      "To": "dataops@example.com;oncall@example.com",
      "Subject": "Region stage purged",
+     "Priority": "High",
      "MessageSource": "The West region staging rows were purged."
     },
     "description": "Send Mail Task"
