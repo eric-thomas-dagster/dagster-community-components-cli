@@ -113,10 +113,7 @@ def _synapse(f: Factory, a: Activity) -> Comp:
                  if tp.get(k)]
     else:
         name, kind, prefix, params = _ref_name(tp.get("sparkJob")), "synapse_spark", "synapse_spark_job_", {}
-        over = [k for k in ("args", "file", "className", "conf", "driverSize", "executorSize", "numExecutors", "targetBigDataPool", "targetSparkConfiguration",
-                            "scanFolder", "files", "pythonCodeReference", "filesV2", "configurationType") if tp.get(k)]
-        if over:
-            raise NotEligible(f"Spark job overrides ({', '.join(over)}) cannot be passed: AzureSynapseComponent runs the job definition as saved")
+        params = _spark_job_overrides(tp)
         extra = []
     if not name:
         raise NotEligible("the notebook or job reference is an expression or missing")
@@ -129,6 +126,63 @@ def _synapse(f: Factory, a: Activity) -> Comp:
         notes.append(f"asset key {key} ({name!r} is not a valid Dagster name)")
     return Comp(kind, a.name, [key], {"name": name, "asset_key": key, "workspace": _synapse_ws(f, a), "linked_service": a.linked_service,
                                       "params": params}, notes)
+
+
+_SPARK_SIZES = {"small": "Small", "medium": "Medium", "large": "Large", "xlarge": "XLarge", "xxlarge": "XXLarge"}
+
+
+def _yaml_text_ok(v: str) -> bool:
+    """A string Dagster's template rendering keeps a string, or turns into a number the component's str() gives back unchanged."""
+    import ast
+    try:
+        val = ast.literal_eval(v.strip())
+    except (ValueError, SyntaxError):
+        return True
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and str(val) == v
+
+
+def _spark_job_overrides(tp: dict) -> dict:
+    """A SparkJob activity's literal overrides as AzureSynapseComponent's declared Spark job fields (registry 0.10.234, templates #232: the saved definition is
+    changed in memory and submitted with begin_debug_spark_job_definition; the saved definition is not changed). An expression (an argument read from
+    @pipeline().parameters, as in the sample `Score with override`) cannot be passed, because the YAML holds no run-time value: not eligible."""
+    rest = [k for k in ("targetSparkConfiguration", "scanFolder", "files", "pythonCodeReference", "filesV2", "configurationType", "jars", "pyFiles")
+            if tp.get(k) not in (None, "", [], {})]
+    if rest:
+        raise NotEligible(f"Spark job overrides ({', '.join(rest)}) have no field on AzureSynapseComponent's declared Spark job")
+    out: dict = {}
+    for adf, fld in (("args", "args"), ("file", "file"), ("className", "class_name"), ("conf", "conf"), ("driverSize", "driver_size"),
+                     ("executorSize", "executor_size"), ("numExecutors", "num_executors"), ("targetBigDataPool", "target_big_data_pool")):
+        v = tp.get(adf)
+        if v in (None, "", [], {}):
+            continue
+        if is_dynamic(v):
+            raise NotEligible(f"Spark job override {adf} is an expression, which the component's configuration cannot take (it holds no run-time value)")
+        if adf == "args":
+            if not isinstance(v, list) or not all(isinstance(x, (str, int, float)) and not isinstance(x, bool) for x in v):
+                raise NotEligible("Spark job args are not a list of literal values")
+            v = [str(x) for x in v]
+            if not all(_yaml_text_ok(x) for x in v):
+                raise NotEligible("a Spark job argument reads as a Python literal, which Dagster's YAML rendering would change")
+        elif adf == "conf":
+            if not isinstance(v, dict) or not all(isinstance(x, (str, int, float, bool)) for x in v.values()):
+                raise NotEligible("Spark job conf is not a map of literal values")
+        elif adf in ("driverSize", "executorSize"):
+            if str(v).lower() not in _SPARK_SIZES:
+                raise NotEligible(f"{adf} {v!r} is not a Synapse node size (Small to XXLarge)")
+            v = _SPARK_SIZES[str(v).lower()]
+        elif adf == "numExecutors":
+            try:
+                v = int(v)
+            except (TypeError, ValueError):
+                raise NotEligible(f"numExecutors {v!r} is not a number")
+        elif adf == "targetBigDataPool":
+            v = _ref_name(v)
+            if not v:
+                raise NotEligible("the target Spark pool is an expression or not a pool reference")
+        elif not isinstance(v, str) or not _yaml_text_ok(v):
+            raise NotEligible(f"Spark job override {adf} is not a plain literal")
+        out[fld] = v
+    return out
 
 
 def _column_mapping(tr) -> dict:
@@ -157,7 +211,9 @@ _JSON_TOKEN = re.compile(r"""\[\s*'([^']*)'\s*\]|\[\s*"([^"]*)"\s*\]|\[\s*(-?\d+
 def _yaml_safe_json_path(path: str) -> str:
     """The path as the component's YAML can carry it. Dagster renders every string attribute as a native Jinja template, which turns a string that reads as a
     Python literal ("['sku']", "1") into that value, so a path relative to the collection element is written dotted ('sku', 'price.amount', 'a[0].b'), which the
-    component parses the same way; a key that dotted form cannot spell (a dot, a space, a quote) is not eligible."""
+    component parses the same way. A key that dotted form cannot spell (a dot, a space, a quote, a leading digit) is written in bracket form ("['unit price']"):
+    the template turns it into a list, which the component (registry 0.10.234, templates #228) turns back into the path as written. A key holding both quote
+    characters is not eligible."""
     import ast
     p = path.strip()
     if p.startswith("$"):
@@ -170,9 +226,14 @@ def _yaml_safe_json_path(path: str) -> str:
                 raise NotEligible(f"JSON path {path!r} is not one the component reads")
             tokens.append(int(m.group(3)) if m.group(3) is not None else next(g for g in (m.group(1), m.group(2), m.group(4)) if g is not None))
             i = m.end()
-        if not tokens or not isinstance(tokens[0], str) or not all(isinstance(t, int) or _JSON_KEY.match(t) for t in tokens):
-            raise NotEligible(f"JSON path {path!r} has a key the component's YAML cannot carry (a dot, a space, a quote, or a leading index)")
-        out = "".join((f"[{t}]" if isinstance(t, int) else (t if k == 0 else "." + t)) for k, t in enumerate(tokens))
+        if not tokens:
+            raise NotEligible(f"JSON path {path!r} is empty")
+        if isinstance(tokens[0], str) and all(isinstance(t, int) or _JSON_KEY.match(t) for t in tokens):
+            out = "".join((f"[{t}]" if isinstance(t, int) else (t if k == 0 else "." + t)) for k, t in enumerate(tokens))
+        else:
+            if any(isinstance(t, str) and "'" in t and '"' in t for t in tokens):
+                raise NotEligible(f"JSON path {path!r} has a key with both quote characters, which the component's path syntax cannot spell")
+            return "".join(f"[{t}]" if isinstance(t, int) else (f'["{t}"]' if "'" in t else f"['{t}']") for t in tokens)
     try:
         ast.literal_eval(out)
     except (ValueError, SyntaxError):
@@ -1376,14 +1437,19 @@ def _fabric_notebook(a: Activity, pipe_slug: str) -> Comp:
                 ["the notebook is named after this activity because the pipeline holds only its id; the run goes through fabric_workspace, which can read the notebook's exit value from OneLake (exit_value_file)"])
 
 
-_PBI_KNOWN = {"method", "waitOnCompletion", "operationType", "commitMode", "refreshType", "maxParallelism", "retryCount", "applyRefreshPolicy", "effectiveDate", "objects"}
+_PBI_KNOWN = {"method", "waitOnCompletion", "operationType", "commitMode", "refreshType", "maxParallelism", "retryCount", "applyRefreshPolicy", "effectiveDate", "objects",
+              "groupId", "workspaceId", "datasetId", "itemName", "itemType", "sameWorkspace"}
+_ZERO = "00000000-0000-0000-0000-000000000000"
 _PBI_COMMIT = {"transactional": "transactional", "partialbatch": "partialBatch"}
 _PBI_TYPE = {"full": "Full", "clearvalues": "ClearValues", "calculate": "Calculate", "dataonly": "DataOnly", "automatic": "Automatic", "defragment": "Defragment"}
 
 
 def _pbi(a: Activity, pipe_slug: str) -> Comp:
-    """PBISemanticModelRefresh -> SemanticModelRefreshAssetComponent. The export names no workspace or model (ADF keeps them in the activity's
-    connection), so the ids are environment variables to set; every other property that has a field is carried over."""
+    """PBISemanticModelRefresh -> SemanticModelRefreshAssetComponent. A literal workspace (groupId) and semantic model (datasetId) GUID are written as the
+    component's `workspace_id` / `dataset_id` (registry 0.10.232 documents and tests literal ids). An id the export does not hold (ADF keeps them in the
+    activity's connection), the current workspace, or a model that is in a Fabric git export (whose id there is a logicalId, not the deployed id) is read at
+    run time from the environment variable named by `workspace_id_env_var` / `dataset_id_env_var` (0.10.234, templates #232: `dg check defs` loads with
+    them unset and a dry run needs neither). Every other property that has a field is carried over."""
     tp = a.props if isinstance(a.props, dict) else {}
     if str(tp.get("operationType", "SemanticModelRefresh")) != "SemanticModelRefresh":
         raise NotEligible(f"operation type {tp.get('operationType')!r} is not a semantic model refresh")
@@ -1403,11 +1469,19 @@ def _pbi(a: Activity, pipe_slug: str) -> Comp:
         attrs[field] = v
     extra = sorted(k for k in tp if k not in _PBI_KNOWN)
     slug = f"{pipe_slug}_{_slug(a.name)}"
-    notes = ["the export does not name the workspace or the semantic model (ADF keeps them in the activity's connection): set the two environment variables in its defs.yaml; "
-             "the refresh runs through the Power BI REST API with a service principal that is a member of the workspace"]
+    ws, ds = tp.get("groupId", tp.get("workspaceId")), tp.get("datasetId")
+    ws_lit = ws if isinstance(ws, str) and _GUID.match(ws) and ws != _ZERO else None
+    ds_lit = ds if isinstance(ds, str) and _GUID.match(ds) and not tp.get("itemName") else None
+    missing = [w for w, lit in (("workspace", ws_lit), ("semantic model", ds_lit)) if not lit]
+    notes = []
+    if missing:
+        notes.append(f"the export does not give the {' or the '.join(missing)} as a deployed id (ADF keeps them in the activity's connection; the current workspace "
+                     "or a model in a Fabric git export is not one): set the environment variable(s) its defs.yaml names (workspace_id_env_var / dataset_id_env_var, "
+                     "read when the refresh runs)")
+    notes.append("the refresh runs through the Power BI REST API with a service principal that is a member of the workspace")
     if extra:
         notes.append(f"{', '.join(extra)} are not carried over")
-    return Comp("pbi_refresh", a.name, [f"pbi_refresh_{slug}"], {"attrs": attrs, "slug": slug}, notes)
+    return Comp("pbi_refresh", a.name, [f"pbi_refresh_{slug}"], {"attrs": attrs, "slug": slug, "workspace_id": ws_lit, "dataset_id": ds_lit}, notes)
 
 _REST_SRC_OK = {"type", "httpRequestTimeout", "requestInterval", "requestMethod", "additionalHeaders", "requestBody", "paginationRules"}
 _REST_RULE = re.compile(r"AbsoluteUrl(\.\{\w+\})?|QueryParameters\.(\{\w+\}|[\w-]+)|EndCondition:\$(\.\w+)+|MaxRequestNumber")
@@ -1497,11 +1571,444 @@ def _rest(f: Factory, a: Activity) -> Comp:
     return Comp("rest", a.name, [], {"attrs": attrs}, notes, [dsi.linked_service] + ([dso.linked_service] if cred_note else []))
 
 
+# ---- registry 0.10.232 / 0.10.234 components emitted through one generic kind ("registry") ----------------------------------------------------------
+# spec: {"type": component class, "folder": defs folder prefix, "key_field": asset key attribute, "attrs": {...}, "resources": {key: (class, attrs)},
+#        "deps": [python requirements], "question": text for questions.py}
+
+_SECRET_HEADER = re.compile(r"(?i)auth|key|token|secret|signature|password|cookie|credential")
+_TIMESPAN = re.compile(r"^(?:\d+\.)?\d{1,2}:\d{2}:\d{2}$")
+
+
+def _env_part(s: str) -> str:
+    return re.sub(r"\W", "_", s).upper()
+
+
+def _keep_str(o):
+    """Strings in a YAML value Dagster's template rendering would turn into numbers, booleans or lists (it literal_evals every rendered string): written
+    as their Python literal ('5' -> "'5'"), which renders back to the same string."""
+    import ast
+    if isinstance(o, dict):
+        return {k: _keep_str(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_keep_str(v) for v in o]
+    if isinstance(o, str):
+        try:
+            val = ast.literal_eval(o.strip())
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            return o
+        return o if isinstance(val, str) and val == o else repr(o)
+    return o
+
+
+def _webhook(f: Factory, a: Activity, pipe_slug: str) -> Comp:
+    """WebHook -> WebhookCallbackAssetComponent (registry 0.10.234, templates #237): POST with callBackUri in the body, wait up to `timeout` for the callback,
+    reportStatusOnCallBack fails on a callback StatusCode >= 400 or Error. The callback reaches the asset directly (listen mode); the deployment gives it a
+    reachable route (ADF_WEBHOOK_<PIPELINE>_<ACTIVITY>_CALLBACK_BASE_URL, _LISTEN_PORT). A header whose name reads like a secret comes from an environment
+    variable (header_env_vars); authentication other than headers has no field."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    if tp.get("authentication"):
+        raise NotEligible(f"authentication type {(tp['authentication'] or {}).get('type', '?')!r}: webhook_callback_asset sends no auth of its own, only headers")
+    extra = sorted(k for k in tp if k not in {"url", "method", "headers", "body", "timeout", "reportStatusOnCallBack", "disableCertValidation"})
+    if extra:
+        raise NotEligible(f"{', '.join(extra)} have no field on webhook_callback_asset")
+    url = tp.get("url")
+    if not isinstance(url, str) or not url or not _literal(url) or not url.lower().startswith(("http://", "https://")):
+        raise NotEligible("the url is an expression or not an http(s) url, which the component's configuration cannot take")
+    method = str(tp.get("method", "POST")).upper()
+    if method not in ("POST", "PUT", "PATCH"):
+        raise NotEligible(f"method {method} is not one the component sends (POST, PUT, PATCH)")
+    body = tp.get("body")
+    if is_dynamic(body):
+        raise NotEligible("the body is an expression, which the component's configuration cannot take")
+    if isinstance(body, str):
+        try:
+            body = json.loads(body) if body.strip() else None
+        except ValueError:
+            raise NotEligible("the body is not a JSON object")
+    if body is not None and not isinstance(body, dict):
+        raise NotEligible("the body is not a JSON object (the callback URL is added to an object)")
+    base = f"ADF_WEBHOOK_{_env_part(pipe_slug)}_{_env_part(a.name)}"
+    headers, header_env = {}, {}
+    for k, v in (tp.get("headers") or {}).items():
+        if is_dynamic(v):
+            raise NotEligible(f"header {k!r} is an expression, which the component's configuration cannot take")
+        if _SECRET_HEADER.search(k) or not isinstance(v, str):
+            header_env[k] = f"{base}_{_env_part(k)}"
+        else:
+            headers[k] = v
+    attrs: dict = {"url": url, "method": method, "callback_mode": "listen",
+                   "callback_base_url": "{{ env." + base + "_CALLBACK_BASE_URL or '' }}", "listen_port": "{{ env." + base + "_LISTEN_PORT or 0 }}"}
+    if body:
+        attrs["body"] = _keep_str(body)
+    if headers:
+        attrs["headers"] = _keep_str(headers)
+    if header_env:
+        attrs["header_env_vars"] = header_env
+    t = tp.get("timeout", "00:10:00")
+    if not isinstance(t, str) or not _TIMESPAN.match(t.strip()):
+        raise NotEligible(f"timeout {t!r} is not a literal timespan")
+    attrs["timeout"] = t.strip()
+    rs = tp.get("reportStatusOnCallBack", False)
+    if is_dynamic(rs):
+        raise NotEligible("reportStatusOnCallBack is an expression")
+    if str(rs).lower() == "true":
+        attrs["report_status_on_callback"] = True
+    notes = [f"runs as webhook_callback_asset: {method} {url} with callBackUri in the body, then waits up to {attrs['timeout']} for the callback"
+             + (" and fails on a callback StatusCode >= 400 or Error" if attrs.get("report_status_on_callback") else ""),
+             f"the asset listens for the callback itself: set {base}_CALLBACK_BASE_URL to the public URL that reaches its port and {base}_LISTEN_PORT to that port "
+             "(unset: any free port on 127.0.0.1, reachable from this machine only); the callback's Output is the asset's metadata, not an activity output"]
+    if header_env:
+        notes.append(f"header(s) {', '.join(header_env)} are read from {', '.join(header_env.values())} (never written to YAML)")
+    if tp.get("disableCertValidation"):
+        notes.append("disableCertValidation is not carried over: the certificate is checked")
+    q = (f"WebHook {a.name}: which public URL can {url} call back on? Set {base}_CALLBACK_BASE_URL to a route (load balancer, ingress or tunnel) to this run's "
+         f"listener and {base}_LISTEN_PORT to the port behind it; or run a webhook_inbox_receiver and switch callback_mode to inbox"
+         + (f". Set {', '.join(header_env.values())}" if header_env else ""))
+    return Comp("registry", a.name, [], {"type": "WebhookCallbackAssetComponent", "folder": "adf_webhook", "key_field": "asset_name", "attrs": attrs,
+                                         "deps": ["requests"], "question": q}, notes)
+
+
+def _azureml(f: Factory, a: Activity, pipe_slug: str) -> Comp:
+    """AzureMLExecutePipeline -> AzureMLPipelineJobAssetComponent (registry 0.10.234, templates #244). The export names the workspace (linked service) and
+    the published pipeline or pipeline endpoint id but not its REST endpoint URL, so the URL is derived from the region (an environment variable) and the
+    id; a question asks to check it against the endpoint Azure ML studio shows."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    ls = f.linked_services.get(a.linked_service)
+    if ls is None or ls.type != "AzureMLService":
+        raise NotEligible(f"linked service {a.linked_service!r} is not an AzureMLService linked service in the export")
+    lp = ls.props
+    sub, rg, ws = lp.get("subscriptionId"), lp.get("resourceGroupName"), lp.get("mlWorkspaceName")
+    if not all(isinstance(x, str) and x and _literal(x) for x in (sub, rg, ws)):
+        raise NotEligible("the linked service's subscription, resource group or workspace is not literal")
+    extra = sorted(k for k in tp if k not in {"mlPipelineId", "mlPipelineEndpointId", "version", "experimentName", "mlPipelineParameters", "dataPathAssignments",
+                                              "mlParentRunId", "continueOnStepFailure"})
+    if extra:
+        raise NotEligible(f"{', '.join(extra)} have no field on azure_ml_pipeline_job_asset")
+    if is_dynamic(tp):
+        raise NotEligible("an id, the experiment or a parameter is an expression, which the component's configuration cannot take")
+    if tp.get("mlParentRunId") not in (None, ""):
+        raise NotEligible("mlParentRunId (a child run of an existing Azure ML run) has no field on azure_ml_pipeline_job_asset")
+    if tp.get("continueOnStepFailure") not in (None, False, "false"):
+        raise NotEligible("continueOnStepFailure has no field on azure_ml_pipeline_job_asset")
+    pid, eid = tp.get("mlPipelineId"), tp.get("mlPipelineEndpointId")
+    if not (isinstance(pid, str) and pid) and not (isinstance(eid, str) and eid):
+        raise NotEligible("neither mlPipelineId nor mlPipelineEndpointId is set")
+    exp = tp.get("experimentName")
+    if not isinstance(exp, str) or not exp:
+        raise NotEligible("no experimentName (the component needs the experiment the run is recorded under)")
+    base = f"ADF_AZUREML_{_env_part(ls.name)}"
+    attrs: dict = {"subscription_id": sub, "resource_group": rg, "workspace_name": ws,
+                   "region": "{{ env." + base + "_REGION or 'SET_" + base + "_REGION' }}", "experiment_name": exp}
+    if isinstance(pid, str) and pid:
+        attrs["published_pipeline_id"] = pid
+    else:
+        attrs["pipeline_endpoint_id"] = eid
+        if tp.get("version") not in (None, ""):
+            attrs["pipeline_version"] = str(tp["version"])
+    params = tp.get("mlPipelineParameters") or {}
+    if params:
+        if not isinstance(params, dict):
+            raise NotEligible("mlPipelineParameters is not a map")
+        attrs["parameters"] = _keep_str({k: (v if isinstance(v, str) else json.dumps(v)) for k, v in params.items()})
+    if tp.get("dataPathAssignments"):
+        attrs["data_path_assignments"] = _keep_str(tp["dataPathAssignments"])
+    auth = str(lp.get("authentication", "")).lower()
+    notes = [f"runs as azure_ml_pipeline_job_asset: the pipeline run is submitted to the Azure ML REST endpoint derived from {base}_REGION and the "
+             f"{'published pipeline' if pid else 'pipeline endpoint'} id, then polled with azure-ai-ml until it ends"]
+    if auth == "msi" or not (lp.get("servicePrincipalId") or lp.get("tenant")):
+        notes.append("the linked service uses a managed identity (or names no service principal): the run authenticates with azure-identity's DefaultAzureCredential")
+    else:
+        attrs.update({"tenant_id_env_var": base + "_TENANT_ID", "client_id_env_var": base + "_CLIENT_ID", "client_secret_env_var": base + "_CLIENT_SECRET"})
+        notes.append(f"service principal: set {base}_TENANT_ID, {base}_CLIENT_ID and {base}_CLIENT_SECRET (never copied from ADF)")
+    q = (f"Azure ML pipeline {a.name}: which region is workspace {ws} in (set {base}_REGION)? ADF does not keep the pipeline's REST endpoint: compare the URL "
+         "the component derives with the REST endpoint Azure ML studio shows for the published pipeline / pipeline endpoint, and if they differ set "
+         "pipeline_rest_endpoint in its defs.yaml to the studio URL")
+    return Comp("registry", a.name, [], {"type": "AzureMLPipelineJobAssetComponent", "folder": "adf_azureml", "key_field": "asset_name", "attrs": attrs,
+                                         "deps": ["requests", "azure-identity", "azure-ai-ml"], "question": q}, notes, [])
+
+
+def _batch(f: Factory, a: Activity, pipe_slug: str) -> Comp:
+    """Custom -> AzureBatchTaskAssetComponent (registry 0.10.234, templates #244): the command as a Batch task on the linked service's pool (a job made per
+    run), the resource folder as a resource file (a container SAS URL from an environment variable plus the folder as blob_prefix), extendedProperties as
+    JSON in ACTIVITY_EXTENDED_PROPERTIES, retentionTimeInDays. ADF also writes activity.json / linkedServices.json / datasets.json, which the component does
+    not: referenceObjects are not eligible."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    ls = f.linked_services.get(a.linked_service)
+    if ls is None or ls.type != "AzureBatch":
+        raise NotEligible(f"linked service {a.linked_service!r} is not an AzureBatch linked service in the export")
+    lp = ls.props
+    url, acct, pool = lp.get("batchUri"), lp.get("accountName"), lp.get("poolName")
+    if not all(isinstance(x, str) and x and _literal(x) for x in (url, acct, pool)):
+        raise NotEligible("the Batch linked service's batchUri, accountName or poolName is not literal")
+    extra = sorted(k for k in tp if k not in {"command", "resourceLinkedService", "folderPath", "referenceObjects", "extendedProperties", "retentionTimeInDays",
+                                              "autoUserSpecification"})
+    if extra:
+        raise NotEligible(f"{', '.join(extra)} have no field on azure_batch_task_asset")
+    if is_dynamic(tp):
+        raise NotEligible("the command or a setting is an expression, which the component's configuration cannot take")
+    ref = tp.get("referenceObjects") or {}
+    if any(ref.get(k) for k in ("linkedServices", "datasets")):
+        raise NotEligible("referenceObjects: ADF writes linkedServices.json / datasets.json for the program, which azure_batch_task_asset does not")
+    cmd = tp.get("command")
+    if not isinstance(cmd, str) or not cmd.strip():
+        raise NotEligible("no command")
+    base = f"ADF_BATCH_{_env_part(ls.name)}"
+    attrs: dict = {"batch_account_url": url, "batch_account_name": acct, "batch_account_key_env_var": base + "_ACCESS_KEY", "pool_id": pool, "command_line": cmd}
+    notes = [f"runs as azure_batch_task_asset: the command is a task on pool {pool} in a job made for the run (deleted after); a non-zero exit fails the asset",
+             f"set {base}_ACCESS_KEY to the Batch account key (never copied from ADF)"]
+    envs = [base + "_ACCESS_KEY"]
+    if tp.get("folderPath"):
+        rls = f.linked_services.get(_ref_name(tp.get("resourceLinkedService")))
+        if rls is None or rls.type not in ("AzureBlobStorage", "AzureStorage"):
+            raise NotEligible("the resource linked service is not a blob storage linked service in the export")
+        cont, _, prefix = str(tp["folderPath"]).strip("/").partition("/")
+        cenv = f"ADF_BATCH_{_env_part(rls.name)}_{_env_part(cont)}_CONTAINER_URL"
+        attrs["resource_files"] = [{"storage_container_url_env_var": cenv, **({"blob_prefix": prefix.rstrip("/") + "/"} if prefix else {})}]
+        envs.append(cenv)
+        notes.append(f"the resource folder is downloaded from container {cont!r}" + (f" (blob_prefix {prefix.rstrip('/')}/)" if prefix else "")
+                     + f": set {cenv} to the container's URL with a SAS token (read and list); Batch keeps each blob's path under the task's working directory")
+    ep = tp.get("extendedProperties")
+    if ep:
+        if not isinstance(ep, dict) or any(isinstance(v, dict) and (v.get("type") == "SecureString" or "redacted" in v) for v in ep.values()):
+            raise NotEligible("a secure extendedProperty would be written to YAML: not carried over (no secrets in the generated project)")
+        attrs["extended_properties"] = _keep_str(ep)
+        notes.append("extendedProperties reach the task as JSON in ACTIVITY_EXTENDED_PROPERTIES; ADF writes them to activity.json, which the component does not: "
+                     "a program that reads activity.json needs a wrapper that writes it from that variable")
+    if tp.get("retentionTimeInDays") not in (None, ""):
+        attrs["retention_days"] = float(tp["retentionTimeInDays"])
+    au = tp.get("autoUserSpecification") or {}
+    if str(au.get("elevationLevel", "")).lower() == "admin":
+        if str(au.get("scope", "Pool")).lower() != "pool":
+            raise NotEligible("an admin auto-user with task scope: the component's run_elevated is pool scope")
+        attrs["run_elevated"] = True
+    q = (f"Custom activity {a.name}: set {' and '.join(envs)}. Does the program read activity.json, linkedServices.json or datasets.json? The Batch task gets "
+         "extendedProperties only as JSON in ACTIVITY_EXTENDED_PROPERTIES, so such a program needs a small wrapper")
+    return Comp("registry", a.name, [], {"type": "AzureBatchTaskAssetComponent", "folder": "adf_batch", "key_field": "asset_name", "attrs": attrs,
+                                         "deps": ["azure-batch~=14.2"], "question": q}, notes, [])
+
+
+def _kusto(f: Factory, a: Activity, pipe_slug: str) -> Comp:
+    """KustoQueryLanguage (Fabric KQL activity) or AzureDataExplorerCommand -> KustoCommandAssetComponent (registry 0.10.232, templates #207): a control
+    command run with execute_mgmt, commandTimeout as its server timeout. A query (not starting with '.') is not a control command: not eligible."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    ls = f.linked_services.get(a.linked_service)
+    if ls is None:
+        raise NotEligible(f"linked service {a.linked_service!r} is not in the export")
+    lp = ls.props
+    cluster, db = lp.get("endpoint"), lp.get("database")
+    if not all(isinstance(x, str) and x and _literal(x) for x in (cluster, db)):
+        raise NotEligible("the linked service's endpoint or database is not literal")
+    if not cluster.lower().startswith("https://"):
+        cluster = "https://" + cluster
+    cmd = tp.get("command")
+    if not isinstance(cmd, str) or not _literal(cmd):
+        raise NotEligible("the command is an expression, which the component's configuration cannot take")
+    if not cmd.strip().startswith("."):
+        raise NotEligible("the command is a query, not a control command ('.'): kusto_command_asset runs control commands (dataframe_from_kusto reads a query)")
+    extra = sorted(k for k in tp if k not in {"command", "commandTimeout"})
+    if extra:
+        raise NotEligible(f"{', '.join(extra)} have no field on kusto_command_asset")
+    fabric = bool(lp.get("fabric"))
+    base = "AZURE" if fabric else f"ADF_KUSTO_{_env_part(ls.name)}"
+    attrs: dict = {"cluster_url": cluster, "database": db, "command": cmd.strip(), "tenant_id_env_var": base + "_TENANT_ID",
+                   "client_id_env_var": base + "_CLIENT_ID", "client_secret_env_var": base + "_CLIENT_SECRET"}
+    t = tp.get("commandTimeout")
+    if t not in (None, ""):
+        if not isinstance(t, str) or not _TIMESPAN.match(t.strip()):
+            raise NotEligible(f"commandTimeout {t!r} is not a literal timespan")
+        attrs["command_timeout"] = t.strip()
+    notes = [f"runs as kusto_command_asset: the control command runs on {cluster}, database {db}, with azure-kusto-data's execute_mgmt",
+             f"service principal from {base}_TENANT_ID, {base}_CLIENT_ID and {base}_CLIENT_SECRET (unset: the az CLI login)"]
+    q = f"KQL command {a.name}: set {base}_TENANT_ID, {base}_CLIENT_ID and {base}_CLIENT_SECRET for a principal allowed to run it on database {db}"
+    if _GUID.match(db):
+        notes.append(f"the database is written as the export names it ({db}); if that is the KQL database's item id rather than its name, set its name in defs.yaml")
+        q += f"; {db} looks like an item id: is it the KQL database's name? If not, write the name in defs.yaml"
+    return Comp("registry", a.name, [], {"type": "KustoCommandAssetComponent", "folder": "adf_kusto", "key_field": "asset_name", "attrs": attrs,
+                                         "deps": ["azure-kusto-data"], "question": q}, notes, [])
+
+
+def _sf_domain(env_url) -> str:
+    u = str(env_url or "https://login.salesforce.com").strip().rstrip("/").lower()
+    host = re.sub(r"^https?://", "", u).split("/")[0]
+    if host in ("login.salesforce.com", ""):
+        return "login"
+    if host == "test.salesforce.com":
+        return "test"
+    m = re.fullmatch(r"(.+)\.salesforce\.com", host)
+    if not m:
+        raise NotEligible(f"environmentUrl {env_url!r} is not a salesforce.com login host the resource's domain field can name")
+    return m.group(1)
+
+
+def _salesforce(f: Factory, a: Activity) -> Comp:
+    """Copy, Salesforce (SOQL) -> one delimited text file in blob or ADLS Gen2 -> SalesforceToFileAssetComponent with a SalesforceResourceComponent per linked
+    service (registry 0.10.234, templates #237). The linked service's user name / password / security token is the resource's SOAP login (auth_mode: soap).
+    SalesforceV2's OAuth 2.0 client-credentials authentication has no auth mode on salesforce_resource (password, jwt_bearer, soap): not eligible."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    src, snk = tp.get("source") or {}, tp.get("sink") or {}
+    if not a.inputs or not a.outputs:
+        raise NotEligible("no input or output dataset")
+    dsi, dso = f.datasets.get(_ref_name(a.inputs[0])), f.datasets.get(_ref_name(a.outputs[0]))
+    if dsi is None or dso is None:
+        raise NotEligible("an input or output dataset is not in the export")
+    if is_dynamic(a.inputs[0].get("parameters")) or is_dynamic(a.outputs[0].get("parameters")) or is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src) or is_dynamic(snk):
+        raise NotEligible("the query, object or file come from expressions, which a component's configuration cannot take")
+    ls = f.linked_services.get(dsi.linked_service)
+    if ls is None or ls.type not in ("Salesforce", "SalesforceV2"):
+        raise NotEligible(f"linked service {dsi.linked_service!r} is not a Salesforce linked service in the export")
+    lp = ls.props
+    if ls.type == "SalesforceV2" or str(lp.get("authenticationType", "")).lower().startswith("oauth2"):
+        raise NotEligible("SalesforceV2 authenticates with OAuth 2.0 client credentials (clientId / clientSecret), which salesforce_resource has no auth mode for "
+                          "(password, jwt_bearer, soap)")
+    user = lp.get("username")
+    if not isinstance(user, str) or not user or not _literal(user):
+        raise NotEligible("the linked service names no literal username")
+    extra = sorted(k for k in src if k not in {"type", "query", "readBehavior", "includeDeletedObjects"})
+    if extra:
+        raise NotEligible(f"source settings {', '.join(extra)} have no field on salesforce_to_file_asset")
+    q = src.get("query")
+    if not q:
+        raise NotEligible(f"no SOQL query: ADF reads every field of object {dsi.props.get('objectApiName')!r}; salesforce_to_file_asset needs the query with its fields")
+    if not isinstance(q, str):
+        raise NotEligible("the query is not literal SOQL")
+    include_deleted = str(src.get("readBehavior", "")).lower() == "queryall" or str(src.get("includeDeletedObjects", "")).lower() == "true"
+    if dso.type != "DelimitedText":
+        raise NotEligible(f"sink dataset type {dso.type} is not delimited text")
+    if tp.get("translator"):
+        raise NotEligible("a column mapping is not translated for salesforce_to_file_asset")
+    if any(k not in ("type",) for k in (snk.get("formatSettings") or {})) or any(k not in _COPY_SNK_STORE_OK for k in (snk.get("storeSettings") or {})):
+        raise NotEligible("sink settings (rows per file, file name prefix, metadata) are not covered by salesforce_to_file_asset")
+    po = dso.props
+    if str(po.get("compressionCodec") or "none").lower() != "none":
+        raise NotEligible("a compressed delimited text sink is not covered")
+    delim, quote, rd = po.get("columnDelimiter", ","), po.get("quoteChar", '"'), po.get("rowDelimiter") or "\r\n"
+    if not isinstance(delim, str) or len(delim) != 1 or not isinstance(quote, str) or len(quote) != 1 or rd not in _ROW_DELIMS:
+        raise NotEligible("the sink's delimiter, quote or row delimiter is not one the component's writer takes")
+    try:
+        enc = codecs.lookup(str(po.get("encodingName") or "UTF-8").strip().lower().replace(" without bom", "")).name
+    except LookupError:
+        raise NotEligible(f"encoding {po.get('encodingName')!r} is not known to Python")
+    dls, cont, fold, fname, _ = _blob_location(f, dso, "sink")
+    if not fname:
+        raise NotEligible("the sink names no file (ADF generates a name)")
+    cred, cred_note = _blob_credentials(dls)
+    rk = "salesforce_" + _slug(ls.name)
+    base = f"ADF_SALESFORCE_{_env_part(ls.name)}"
+    attrs: dict = {"resource_key": rk, "soql_query": q.strip(), "sink_path": "abfs://" + "/".join(x for x in (cont, fold, fname) if x), "sink_format": "csv",
+                   "csv_line_terminator": _ROW_DELIMS[rd], "csv_null_value": po.get("nullValue", ""), **cred}
+    if include_deleted:
+        attrs["include_deleted"] = True
+    if po.get("firstRowAsHeader") is not True:
+        attrs["csv_header"] = False
+    if delim != ",":
+        attrs["csv_delimiter"] = delim
+    if quote != '"':
+        attrs["csv_quotechar"] = quote
+    if enc != "utf-8":
+        attrs["csv_encoding"] = enc
+    res = {"resource_key": rk, "username": user, "auth_mode": "soap", "password_env_var": base + "_PASSWORD", "security_token_env_var": base + "_SECURITY_TOKEN",
+           "domain": _sf_domain(lp.get("environmentUrl"))}
+    if lp.get("apiVersion"):
+        res["api_version"] = str(lp["apiVersion"])
+    notes = ["runs as salesforce_to_file_asset on a salesforce_resource: the SOQL query's records (relationship fields as dotted columns, Salesforce's attributes "
+             "dropped) are written as one delimited text file" + (" including deleted records (queryAll)" if include_deleted else ""),
+             f"Salesforce login: user {user}, password from {base}_PASSWORD and security token from {base}_SECURITY_TOKEN (SOAP login, as the Salesforce linked "
+             f"service's basic authentication); sink credentials: set {cred_note}"]
+    q_ = (f"Salesforce copy {a.name}: set {base}_PASSWORD and {base}_SECURITY_TOKEN for {user}, and {cred_note}. Compare the file with one ADF wrote: "
+          "values are written as Salesforce's JSON returns them")
+    return Comp("registry", a.name, [], {"type": "SalesforceToFileAssetComponent", "folder": "adf_salesforce", "key_field": "asset_key", "attrs": attrs,
+                                         "resources": {rk: ("SalesforceResourceComponent", res)}, "deps": ["requests", "pandas", "fsspec", "adlfs"], "question": q_},
+                notes, [])
+
+
+def _lakehouse_copy(f: Factory, a: Activity) -> Comp:
+    """Copy, Fabric Lakehouse table -> Warehouse / SQL table (or the reverse) -> FabricLakehouseWarehouseCopyComponent (registry 0.10.232, templates #216):
+    the Delta table through deltalake (OneLake, service principal AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET), the SQL side through the
+    converter's ADF_CONN_<LS> SQLAlchemy URL. preCopyScript, tableOption autoCreate and the Lakehouse sink's Append / Overwrite carry over."""
+    tp = a.props if isinstance(a.props, dict) else {}
+    src, snk = tp.get("source") or {}, tp.get("sink") or {}
+    if not a.inputs or not a.outputs:
+        raise NotEligible("no input or output dataset")
+    dsi, dso = f.datasets.get(_ref_name(a.inputs[0])), f.datasets.get(_ref_name(a.outputs[0]))
+    if dsi is None or dso is None:
+        raise NotEligible("an input or output dataset is not in the export")
+    if is_dynamic(dsi.props) or is_dynamic(dso.props) or is_dynamic(src) or is_dynamic(snk):
+        raise NotEligible("a table, query or setting is an expression, which the component's configuration cannot take")
+    to_sql = str(src.get("type")) == "LakehouseTableSource"
+    lh_ds, sql_ds = (dsi, dso) if to_sql else (dso, dsi)
+    lh_ls, sql_ls = f.linked_services.get(lh_ds.linked_service), f.linked_services.get(sql_ds.linked_service)
+    if lh_ls is None or lh_ls.props.get("fabric") != "Lakehouse":
+        raise NotEligible("the Lakehouse side's linked service is not a Fabric Lakehouse in the export")
+    if sql_ls is None or sql_ls.type not in SQL_LS:
+        raise NotEligible(f"linked service {sql_ds.linked_service!r} is not a SQL linked service in the export")
+    table = lh_ds.props.get("table")
+    if not isinstance(table, str) or not table:
+        raise NotEligible("the Lakehouse dataset names no table")
+    ws = lh_ls.props.get("workspaceId")
+    here = not ws or ws == "00000000-0000-0000-0000-000000000000"
+    attrs: dict = {"direction": "lakehouse_to_sql" if to_sql else "sql_to_lakehouse",
+                   "workspace": "{{ env.FABRIC_WORKSPACE_ID or 'SET_FABRIC_WORKSPACE_ID' }}" if here else ws,
+                   "lakehouse": lh_ls.props.get("lakehouse"),                   # the display name: a git export's artifactId is a logicalId, not a deployed id
+                   "lakehouse_table": table, "database_url_env_var": "ADF_CONN_" + _env_part(sql_ls.name),
+                   "tenant_id_env_var": "AZURE_TENANT_ID", "client_id_env_var": "AZURE_CLIENT_ID", "client_secret_env_var": "AZURE_CLIENT_SECRET"}
+    if lh_ds.props.get("schema"):
+        attrs["lakehouse_schema"] = lh_ds.props["schema"]
+    sch, tab = _ds_table(sql_ds)
+    notes = []
+    if to_sql:
+        if not tab:
+            raise NotEligible("the SQL sink dataset names no table")
+        ok = {"type", "fabricType", "datasetSettings", "preCopyScript", "tableOption", "allowCopyCommand", "writeBehavior", "copyCommandSettings", "maxConcurrentConnections",
+              "disableMetricsCollection"}
+        extra = sorted(k for k in snk if k not in ok) + sorted(k for k in src if k not in ("type", "datasetSettings") and src.get(k))
+        if extra:
+            raise NotEligible(f"settings {', '.join(extra)} have no field on fabric_lakehouse_warehouse_copy")
+        if str(snk.get("writeBehavior", "insert")).lower() != "insert":
+            raise NotEligible(f"writeBehavior {snk.get('writeBehavior')!r}: the component appends (insert) or overwrites")
+        attrs["sql_table"] = tab
+        if sch:
+            attrs["sql_schema"] = sch
+        if snk.get("preCopyScript"):
+            attrs["pre_copy_script"] = snk["preCopyScript"]
+        attrs["table_option"] = "auto_create" if str(snk.get("tableOption", "")).lower() == "autocreate" else "none"
+        if snk.get("allowCopyCommand"):
+            notes.append("allowCopyCommand is not carried over: rows are inserted through SQLAlchemy (pandas to_sql), not with COPY INTO")
+    else:
+        q = source_query(src)
+        if q and not isinstance(q, str):
+            raise NotEligible("the query is not literal text")
+        extra = sorted(k for k in src if k not in ("type", "fabricType", "datasetSettings", "sqlReaderQuery", "query", "queryTimeout", "partitionOption"))
+        extra += sorted(k for k in snk if k not in ("type", "datasetSettings", "tableActionOption"))
+        if extra or str(src.get("partitionOption", "None")) != "None":
+            raise NotEligible(f"settings {', '.join(extra or ['partitionOption'])} have no field on fabric_lakehouse_warehouse_copy")
+        if q:
+            attrs["sql_query"] = q
+        elif tab:
+            attrs["sql_table"] = tab
+            if sch:
+                attrs["sql_schema"] = sch
+        else:
+            raise NotEligible("the SQL source names no table and the Copy has no query")
+        attrs["write_mode"] = "overwrite" if str(snk.get("tableActionOption", "Append")).lower() == "overwrite" else "append"
+    tr = tp.get("translator") or {}
+    if tr.get("mappings"):
+        raise NotEligible("a column mapping is not covered by fabric_lakehouse_warehouse_copy")
+    if tr.get("typeConversionSettings"):
+        notes.append("the translator's type conversion settings are not carried over: pandas and the database convert the types")
+    notes.insert(0, f"runs as fabric_lakehouse_warehouse_copy ({attrs['direction']}): the Delta table {lh_ls.props.get('lakehouse')}.Lakehouse/Tables/{table} "
+                    f"through deltalake (OneLake), the SQL side through ADF_CONN_{_env_part(sql_ls.name)}; set AZURE_TENANT_ID, AZURE_CLIENT_ID and "
+                    "AZURE_CLIENT_SECRET for OneLake" + (" and FABRIC_WORKSPACE_ID" if here else ""))
+    q_ = (f"Lakehouse copy {a.name}: set ADF_CONN_{_env_part(sql_ls.name)} to a SQLAlchemy URL for the Warehouse's SQL endpoint (mssql+pyodbc) and a service "
+          "principal (AZURE_*) with access to the Lakehouse; the rows go through pandas, so check column types on the target")
+    return Comp("registry", a.name, [], {"type": "FabricLakehouseWarehouseCopyComponent", "folder": "adf_lakehouse", "key_field": "asset_key", "attrs": attrs,
+                                         "deps": ["deltalake", "pandas", "sqlalchemy"], "question": q_}, notes, [sql_ls.name])
+
+
 def candidate(a: Activity) -> bool:
     if a.inactive:
         return False                                                               # deactivated in ADF: run_activities skips it
     if a.type in ("ExecuteSSISPackage", "SynapseNotebook", "SparkJob", "TridentNotebook", "ExecuteDataFlow", "PBISemanticModelRefresh", "SqlServerStoredProcedure",
-                  "Delete", "Validation", "Script", "HDInsightSpark"):
+                  "Delete", "Validation", "Script", "HDInsightSpark", "WebHook", "AzureMLExecutePipeline", "Custom", "KustoQueryLanguage", "AzureDataExplorerCommand"):
         return True
     if a.type == "Copy" and isinstance(a.props, dict):
         s, k = a.props.get("source"), a.props.get("sink")
@@ -1518,6 +2025,10 @@ def candidate(a: Activity) -> bool:
             return True                                                            # REST to a JSON file (0.10.229)
         if st in SQL_SOURCES and kt in _DYNAMICS_SINKS:
             return True                                                            # SQL to Dynamics / Dataverse (0.10.230)
+        if st in ("SalesforceSource", "SalesforceV2Source") and kt == "DelimitedTextSink":
+            return True                                                            # Salesforce to a delimited text file (0.10.234)
+        if (st == "LakehouseTableSource" and kt in SQL_SINKS) or (st in SQL_SOURCES and kt == "LakehouseTableSink"):
+            return True                                                            # Fabric Lakehouse table <-> SQL (0.10.232)
         return (st in SQL_SOURCES or st in ("DelimitedTextSource", "JsonSource", "ExcelSource")) and kt in SQL_SINKS
     return False
 
@@ -1535,12 +2046,20 @@ def component_for(f: Factory, a: Activity, pipe_slug: str, shared: dict) -> Comp
         return _sproc(f, a, shared)
     if a.type == "ExecuteDataFlow":
         return _dataflow(f, a, pipe_slug)
+    if a.type in ("WebHook", "AzureMLExecutePipeline", "Custom", "KustoQueryLanguage", "AzureDataExplorerCommand"):
+        c = {"WebHook": _webhook, "AzureMLExecutePipeline": _azureml, "Custom": _batch, "KustoQueryLanguage": _kusto, "AzureDataExplorerCommand": _kusto}[a.type](f, a, pipe_slug)
+        c.key = [f"{pipe_slug}_{_slug(a.name)}"]
+        return c
     if a.type in ("Delete", "Validation", "Script", "HDInsightSpark"):
         c = {"Delete": _delete, "Validation": _validation, "Script": _script, "HDInsightSpark": _hdi_spark}[a.type](f, a)
         c.key = [f"{pipe_slug}_{_slug(a.name)}"]
         c.spec["attrs"]["asset_key" if a.type == "Script" else "asset_name"] = c.key[0]
         return c
     st, kt = str((a.props.get("source") or {}).get("type")), str((a.props.get("sink") or {}).get("type"))
+    if st in ("SalesforceSource", "SalesforceV2Source") or st == "LakehouseTableSource" or kt == "LakehouseTableSink":
+        c = _salesforce(f, a) if st.startswith("Salesforce") else _lakehouse_copy(f, a)
+        c.key = [f"{pipe_slug}_{_slug(a.name)}"]
+        return c
     if st == "RestSource":
         c = _rest(f, a)
     elif kt in ("ParquetSink", "DelimitedTextSink") and st in SQL_SOURCES:
@@ -1586,6 +2105,15 @@ def _text(a: Activity) -> str:
     return json.dumps(a.props, default=str)
 
 
+def _registry_only(a: Activity) -> bool:
+    """A Copy only a registry component covers (Salesforce source, Fabric Lakehouse table): the inline copy has no translation, so a reason it is not eligible
+    is the stub's reason."""
+    if a.type != "Copy" or not isinstance(a.props, dict):
+        return False
+    st, kt = str((a.props.get("source") or {}).get("type")), str((a.props.get("sink") or {}).get("type"))
+    return st in ("SalesforceSource", "SalesforceV2Source", "LakehouseTableSource") or kt == "LakehouseTableSink"
+
+
 def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, called: bool, partitioned: bool, shared: dict):
     """(nodes or None, hints {activity name: reason it stays a stub}, components by activity name)."""
     top = {a.name for a in p.activities}
@@ -1602,7 +2130,7 @@ def plan(f: Factory, p: Pipeline, order: list[Activity], pipe_slug: str, *, call
                     del comps[a.name]
                     raise NotEligible("the same procedure is called twice in this pipeline: one asset stands for one procedure")
             except NotEligible as e:
-                if a.type not in OPTIONAL:
+                if a.type not in OPTIONAL or _registry_only(a):
                     hints[a.name] = str(e)
     for a in _walk_nested(p.activities):
         if candidate(a) and a.name not in top and a.type not in OPTIONAL:

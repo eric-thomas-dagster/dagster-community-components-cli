@@ -24,7 +24,7 @@ from .questions import pipeline_questions, render_questions
 from .split import plan as plan_split
 
 CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
-REGISTRY_PIN = "dagster-community-components>=0.10.232"       # the release the converter's emitted fields and resource calls were run against (0.10.232: the Dynamics upsert's dry run reads no source)
+REGISTRY_PIN = "dagster-community-components>=0.10.234"       # the release the converter's emitted fields and resource calls were run against (0.10.234: semantic model ids read at run time, Synapse Spark job overrides, webhook callback, Azure ML, Batch and Salesforce file components)
 
 RUNTIME_SOURCE = (resources.files("adf_to_dagster") / "runtime.py").read_text(encoding="utf-8-sig")
 DFLOW_SOURCE = (resources.files("adf_to_dagster") / "dflow.py").read_text(encoding="utf-8-sig")
@@ -46,7 +46,7 @@ STUB_HINT = {
     "TridentNotebook": "a Fabric notebook needs its notebookId and workspace in the export",
     "SparkJob": "a Synapse Spark job definition run has no component yet",
     "KustoQueryLanguage": "a KQL command against a Fabric KQL database (Eventhouse) has no translation: dataframe_from_kusto (registry) runs a read query as its own asset, but not a management command inside a pipeline",
-    "InvokeCopyJob": "a Fabric Copy job is its own item with its own source and destination; its definition (copyjob-content.json) is not converted",
+    "InvokeCopyJob": "a Fabric Copy job runs as its own item through FabricWorkspaceResource (job type CopyJob); it needs a copyJobId in the export",
     "Teams": "a Teams message needs a message body",
     "HDInsightSpark": "SparkLivyBatchAssetComponent (registry) submits it to an existing HDInsight cluster's Livy endpoint; it needs the cluster URI, the entry file's storage account and literal settings in the export, and a pipeline that can be split",
     "DatabricksNotebook": "needs an AzureDatabricks linked service with an existing cluster id or basic new-cluster settings in the export",
@@ -709,7 +709,7 @@ class PipeGen:
             self.uses_http = True
             return [f"return adf_web(ctx, {a.name!r}, {self._tr(tp['url'])}, {str(tp.get('method', 'GET'))!r}, "
                     f"{self._tr(tp.get('headers') or {})}, {self._tr(tp.get('body')) if tp.get('body') is not None else 'None'}{auth}{extra})"]
-        if t in ("TridentNotebook", "RefreshDataflow", "FabricSparkJobDefinition", "InvokePipeline"):
+        if t in ("TridentNotebook", "RefreshDataflow", "FabricSparkJobDefinition", "InvokePipeline", "InvokeCopyJob"):
             return self._fabric_item(a, tp)
         if t == "SynapseNotebook":
             return self._synapse_notebook(a, tp)
@@ -724,7 +724,8 @@ class PipeGen:
             env = "ADF_TEAMS_WEBHOOK_" + re.sub(r"\W", "_", a.name).upper()
             self.uses_http = True
             self.notes.append(f"{a.name}: Fabric posts this message as the connection's user to {where}; here it is posted to the Teams incoming webhook "
-                              f"(or Workflows webhook) URL in {env}, so it appears as the webhook's sender, and an @mention or adaptive card is sent as HTML text")
+                              f"(or Workflows webhook) URL in {env} with the registry's post_teams_message (msteams_resource) as a MessageCard whose title is the subject, so it "
+                              f"appears as the webhook's sender, and an @mention or adaptive card is sent as text")
             return [f"return adf_teams(ctx, {a.name!r}, {env!r}, {self._tr(msg)}, {self._tr(b['subject']) if b.get('subject') else repr('')})"]
         if t == "Office365Outlook":
             inp = tp.get("inputs") if isinstance(tp.get("inputs"), dict) else {}
@@ -1775,17 +1776,29 @@ class PipeGen:
         looked up by its display name in the target workspace when the activity runs (FABRIC_ITEM_<NAME> overrides the lookup with an id)."""
         t = a.type
         key, run_type, lookup = {"TridentNotebook": ("notebookId", "Notebook", "Notebook"), "RefreshDataflow": ("dataflowId", "Dataflow", "Dataflow"),
-                                 "FabricSparkJobDefinition": ("sparkJobDefinitionId", "sparkjob", "SparkJobDefinition"),
-                                 "InvokePipeline": ("pipelineId", "DataPipeline", "DataPipeline")}[t]
+                                 "FabricSparkJobDefinition": ("sparkJobDefinitionId", "SparkJobDefinition", "SparkJobDefinition"),
+                                 "InvokePipeline": ("pipelineId", "DataPipeline", "DataPipeline"), "InvokeCopyJob": ("copyJobId", "CopyJob", "CopyJob")}[t]
         iid = tp.get(key)
         if not iid:
             raise _Stub(f"the activity names no {key}")
         if t == "InvokePipeline" and str(tp.get("operationType", "InvokeFabricPipeline")) != "InvokeFabricPipeline":
             raise _Stub(f"invoke operation {tp.get('operationType')!r}: only a Fabric pipeline is translated (an ADF or Synapse pipeline through a connection is not)")
+        exec_data = []
         if t == "FabricSparkJobDefinition":
-            over = [k for k in ("mainClass", "commandLineArguments", "environment", "environmentId", "defaultLakehouse", "additionalLakehouses", "conf") if tp.get(k)]
+            # registry 0.10.232 (templates #195): FabricWorkspaceResource.trigger_item_run sends a Spark job definition's overrides as the run's
+            # executionData (mainClass, commandLineArguments, environmentArtifactId, defaultLakehouseId); the rest has no executionData key
+            over = [k for k in ("additionalLakehouses", "conf", "mainDefinitionFile", "additionalLibraryUris") if tp.get(k)]
             if over:
-                raise _Stub(f"Spark job definition overrides ({', '.join(over)}) are not carried over: FabricWorkspaceResource runs the definition as saved")
+                raise _Stub(f"Spark job definition overrides ({', '.join(over)}) have no executionData key FabricWorkspaceResource sends; mainClass, "
+                            "commandLineArguments, environment and defaultLakehouse are carried over")
+            for adf_key, fab in (("mainClass", "mainClass"), ("commandLineArguments", "commandLineArguments"), ("environmentId", "environmentArtifactId"),
+                                 ("environment", "environmentArtifactId"), ("defaultLakehouse", "defaultLakehouseId")):
+                v = tp.get(adf_key)
+                if v in (None, ""):
+                    continue
+                if isinstance(v, dict) and v.get("type") != "Expression":
+                    raise _Stub(f"Spark job definition override {adf_key} is an object ({', '.join(sorted(v))}), not an id or an expression")
+                exec_data.append(f"{fab!r}: {self._tr(v)}")
         if t == "RefreshDataflow" and tp.get("dataflowType") not in (None, "", "Dataflow-Gen2", "DataflowFabric"):
             raise _Stub(f"dataflow type {tp.get('dataflowType')!r}: only a Dataflow Gen2 refresh is translated")
         ws = tp.get("workspaceId")
@@ -1802,6 +1815,12 @@ class PipeGen:
         self.uses_fabric = True
         if t == "TridentNotebook":
             self.notes.append(f"{a.name}: the notebook runs through the registry's FabricWorkspaceResource and the run's exit value is not available from the job API, so an expression reading output.result.exitValue fails on a real run")
+        if exec_data:
+            self.notes.append(f"{a.name}: the Spark job definition's overrides are sent as the run's executionData (FabricWorkspaceResource, registry 0.10.232); "
+                              "the saved definition is not changed")
+        if t == "InvokeCopyJob":
+            self.notes.append(f"{a.name}: the Copy job runs as its own Fabric item (job type CopyJob) through FabricWorkspaceResource; its source and destination are "
+                              "the item's own, not converted")
         if t == "InvokePipeline" and not tp.get("waitOnCompletion", True):
             self.notes.append(f"{a.name}: Fabric starts the pipeline without waiting; this waits for it to finish")
         if t == "RefreshDataflow" and tp.get("notifyOption") not in (None, "", "NoNotification"):
@@ -1809,7 +1828,7 @@ class PipeGen:
         if name:
             self.notes.append(f"{a.name}: {lookup} {name!r} is looked up by display name in the workspace when the activity runs (the export holds a git logicalId)")
         timeout = _dur_seconds((a.policy or {}).get("timeout"), 1800)
-        extra = f", item_name={name!r}, lookup_type={lookup!r}" if name else ""
+        extra = (f", item_name={name!r}, lookup_type={lookup!r}" if name else "") + (f", execution_data={{{', '.join(exec_data)}}}" if exec_data else "")
         return [f"return adf_fabric_run(ctx, {a.name!r}, {run_type!r}, {self._tr(iid)}, {ws_code}, {{{', '.join(items)}}}, {min(timeout, 86400)}{extra})"]
 
     def _stub_reason(self, a: Activity) -> str:
@@ -1966,6 +1985,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
     http_downloads: list[dict] = []                    # an HTTP file copied byte for byte to blob / ADLS Gen2, as HttpFileDownloadAssetComponent (0.10.232)
     dyn_upserts: list[dict] = []                       # SQL to Dynamics / Dataverse, as DynamicsCrmRecordUpsertComponent (0.10.230)
     dyn_resources: dict[str, dict] = {}                # its DynamicsCrmResourceComponent, one per Dynamics linked service
+    reg_comps: list[tuple[dict, dict]] = []            # split.py's "registry" kind (0.10.232 / 0.10.234): (spec, attrs) per activity
+    reg_resources: dict[str, tuple[str, dict]] = {}    # their resources (salesforce_resource), one per linked service
     validations: list[dict] = []                       # Validation over blob or ADLS Gen2, as WaitUntilAssetComponent
     blob_sensors: list[dict] = []                      # BlobEventsTrigger, as ADLSMonitorSensorComponent
     event_sensors: list[dict] = []                     # CustomEventsTrigger, as EventGridSensorComponent
@@ -2094,7 +2115,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     d += [x for x in dep_strs if x not in d]
                     bucket.setdefault("keys", {})[(c.kind, c.spec["name"])] = c.spec.get("asset_key")
                     if c.spec.get("params"):
-                        bucket.setdefault("params", {}).setdefault(c.spec["name"], c.spec["params"])
+                        prev = bucket.setdefault("params" if c.kind == "synapse_notebook" else "job_params", {}).setdefault(c.spec["name"], c.spec["params"])
+                        if prev != c.spec["params"]:
+                            g.notes.append(f"{c.activity}: {c.spec['name']!r} also runs elsewhere with other "
+                                           f"{'parameters' if c.kind == 'synapse_notebook' else 'overrides'}; one asset stands for both and the first are used")
                 elif c.kind == "fabric_notebook":
                     bucket = fabric_ws.setdefault(c.spec["workspace"], {"notebooks": {}})
                     e = bucket["notebooks"].setdefault(c.spec["name"], {"id": c.spec["id"], "params": c.spec["params"], "deps": []})
@@ -2102,9 +2126,10 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                 elif c.kind == "pbi_refresh":
                     attrs = {"asset_key": keystr(c.key), **c.spec["attrs"], "group_name": "adf_fabric"}
                     env_slug = c.spec["slug"].upper()
-                    attrs.update({"workspace_id": "{{ env.PBI_WORKSPACE_ID or 'SET_PBI_WORKSPACE_ID' }}",
-                                  "dataset_id": "{{ env.PBI_DATASET_ID_" + env_slug + " or 'SET_PBI_DATASET_ID_" + env_slug + "' }}",
-                                  "tenant_id_env_var": "AZURE_TENANT_ID", "client_id_env_var": "AZURE_CLIENT_ID", "client_secret_env_var": "AZURE_CLIENT_SECRET"})
+                    # a literal id from the export, else an env var read at run time (registry 0.10.234, templates #232)
+                    attrs.update({"workspace_id": c.spec["workspace_id"]} if c.spec.get("workspace_id") else {"workspace_id_env_var": "PBI_WORKSPACE_ID"})
+                    attrs.update({"dataset_id": c.spec["dataset_id"]} if c.spec.get("dataset_id") else {"dataset_id_env_var": "PBI_DATASET_ID_" + env_slug})
+                    attrs.update({"tenant_id_env_var": "AZURE_TENANT_ID", "client_id_env_var": "AZURE_CLIENT_ID", "client_secret_env_var": "AZURE_CLIENT_SECRET"})
                     if dep_strs:
                         attrs["deps"] = dep_strs
                     pbi_comps.append((c.spec["slug"], attrs))
@@ -2136,6 +2161,13 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                     {"delete": deletes, "validate": validations, "livy": livy_batches, "rest": rest_calls, "dynamics": dyn_upserts, "http_download": http_downloads}[c.kind].append(attrs)
                     if c.kind == "dynamics":
                         dyn_resources[c.spec["resource"]["resource_key"]] = c.spec["resource"]
+                elif c.kind == "registry":
+                    attrs = dict(c.spec["attrs"])
+                    attrs.update({c.spec["key_field"]: keystr(c.key), "group_name": "adf"})
+                    if dep_strs:
+                        attrs["deps"] = dep_strs
+                    reg_comps.append((c.spec, attrs))
+                    reg_resources.update(c.spec.get("resources") or {})
                 elif c.kind == "script":
                     attrs = dict(c.spec["attrs"])
                     attrs.update({"asset_key": keystr(c.key), "group_name": "adf"})
@@ -2453,7 +2485,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
             "web_auth": g.web_auth, "uses_identity": g.uses_identity, "uses_fabric": g.uses_fabric, "uses_synapse": g.uses_synapse, "uses_http": g.uses_http, "uses_pandas": g.uses_pandas, "uses_parquet": g.uses_parquet, "uses_excel": g.uses_excel, "uses_mail": g.uses_mail, "used_fn": dict(g.used_fn), "used_dbx": sorted(g.used_dbx), "used_flows": sorted(g.used_flows), "flow_components": sorted(g.flow_components), "used_fs": dict(g.used_fs), "called": p.name in called, "triggers": [t.name for t, _ in by_pipe.get(p.name, [])],
             "partitioned": has_part, "types": sorted({t for t, _, _ in g.stubs}), "split": nodes is not None, "activity_assets": act_assets,
             "coverage": coverage(g.total, sum(1 for n in nodes if n.kind == "component") if nodes is not None else 0, len(g.stubs)),
-            "components": [{"kind": c.kind, "activity": c.activity, "key": keystr(c.key), "workspace": c.spec.get("workspace", ""), "linked_service": c.spec.get("linked_service", "")} for c in comps.values()] if nodes is not None else [],
+            "components": [{"kind": c.kind, "activity": c.activity, "key": keystr(c.key), "workspace": c.spec.get("workspace", ""), "linked_service": c.spec.get("linked_service", ""),
+                            **({"type": c.spec["type"], "question": c.spec["question"]} if c.kind == "registry" else {})} for c in comps.values()] if nodes is not None else [],
         }
         pipe_chunks.append((p.name, asset, c0, len(code), s0, len(sched_code)))
 
@@ -2490,7 +2523,8 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
                  "import_spark_jobs": bool(b["jobs"]), "generate_sensor": False, "group_name": "adf_synapse",
                  "notebooks": [{"name": nb, **({"asset_key": nb_key(nb)} if nb_key(nb) != f"synapse_notebook_{nb}" else {}),
                                 **({"parameters": b["params"][nb]} if nb in b.get("params", {}) else {})} for nb in b["notebooks"]],
-                 "spark_jobs": [{"name": j, **({"asset_key": job_key(j)} if job_key(j) != f"synapse_spark_job_{j}" else {})} for j in b["jobs"]]}
+                 "spark_jobs": [{"name": j, **({"asset_key": job_key(j)} if job_key(j) != f"synapse_spark_job_{j}" else {}),
+                                 **b.get("job_params", {}).get(j, {})} for j in b["jobs"]]}         # literal SparkJob overrides (registry 0.10.234)
         if ov:
             attrs["asset_overrides"] = ov
         files[f"defs/adf_synapse_{n}/defs.yaml"] = registry_doc("AzureSynapseComponent", attrs)
@@ -2556,9 +2590,15 @@ def convert(factory: Factory, pkg: str = "adf_migrated") -> Result:
         files[f"defs/adf_sproc_{slug_}/defs.yaml"] = registry_doc("SqlServerStoredProcedureWorkspaceComponent", attrs)
     for attrs in flow_comps:
         files[_home(attrs['asset_name'], f"adf_flow_{attrs['asset_name']}")] = registry_doc("WarehousePipelineComponent", attrs)
+    for spec, attrs in reg_comps:
+        k = attrs[spec["key_field"]]
+        files[_home(k, f"{spec['folder']}_{k}")] = registry_doc(spec["type"], attrs)
+    for rk, (typ, attrs) in sorted(reg_resources.items()):
+        files[f"defs/{rk}_resource/defs.yaml"] = registry_doc(typ, attrs, dry=False)
     meta["component_files"] = sorted(files)
     meta["uses"] = {"ssis": bool(ssis_pkgs), "synapse": bool(syn_ws), "sqlcopy": bool(sql_copies), "adlscopy": bool(adls_copies), "adlscopy_excel": any(a.get("file_format") == "excel" for a in adls_copies), "filecopy": bool(file_copies), "sqlfile": bool(sql_files), "filecopy_df": any(a.get("copy_mode") == "dataframe" for a in file_copies), "filecopy_s3": any(str(a.get("source_path", "")).startswith("s3") or str(a.get("sink_path", "")).startswith("s3") for a in file_copies),
-                    "delete": bool(deletes), "rest": bool(rest_calls), "httpdl": bool(http_downloads), "dynamics": bool(dyn_upserts), "dynamics_identity": any(r.get("auth_type") for r in dyn_resources.values()), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws)}
+                    "delete": bool(deletes), "rest": bool(rest_calls), "httpdl": bool(http_downloads), "dynamics": bool(dyn_upserts), "dynamics_identity": any(r.get("auth_type") for r in dyn_resources.values()), "delete_s3": any(str(a.get("path", "")).startswith("s3") for a in deletes), "validate": bool(validations), "blobsensor": bool(blob_sensors), "eventsensor": bool(event_sensors), "script": bool(scripts), "livy": bool(livy_batches), "sproc": bool(sprocs), "flow": bool(flow_comps), "pbi": bool(pbi_comps), "fabric": bool(fabric_ws),
+                    "registry_deps": sorted({d for spec, _ in reg_comps for d in spec.get("deps", [])})}
 
     # triggers as units
     for t in factory.triggers.values():
@@ -2958,6 +2998,8 @@ def write_project(result: Result, out_dir: Path, pkg: str, factory_name: str = "
             deps += ', "pandas", "pyarrow", "fsspec", "adlfs"'
         if uses.get("fabric") or uses.get("pbi"):
             deps += ', "azure-identity", "requests"'
+        for d in uses.get("registry_deps") or []:
+            deps += f', "{d}"'
     deps = ", ".join(dict.fromkeys(x.strip() for x in deps.split(",") if x.strip()))      # one entry per requirement
     root = out_dir / "src" / pkg
     (root / "defs").mkdir(parents=True, exist_ok=True)

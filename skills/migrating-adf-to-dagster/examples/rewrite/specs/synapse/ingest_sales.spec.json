@@ -386,30 +386,32 @@
   "stubbed": [],
   "degraded": [
    "partitionOption is not applied (it only parallelises the read; the rows are the same)",
-   "Transform sales: not carried over: sparkPool (the notebook runs on the pool and session settings it was saved with)",
-   "Transform sales: the notebook runs inline in workspace contosows through azure-synapse-artifacts (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET or DefaultAzureCredential); its exit value is output.status.Output.result.exitValue when the run reports one",
+   "Transform sales: sparkPool, conf are not carried over (the component runs the notebook as saved)",
+   "Transform sales: asset key synapse_notebook_Transform_Sales ('Transform Sales' is not a valid Dagster name)",
    "Update statistics: runs as sql_asset: each script block is one statement, run in order in one transaction committed at the end",
    "Update statistics: nothing reads the activity's output (result sets, recordsAffected), which the asset does not return",
    "Update statistics: scriptBlockExecutionTimeout is not enforced",
-   "split into assets around Update statistics (ingest_sales_update_statistics); the Python parts run as separate assets, and a run of the pipeline is a run of all of them"
+   "split into assets around Transform sales (synapse_notebook_Transform_Sales), Update statistics (ingest_sales_update_statistics); the Python parts run as separate assets, and a run of the pipeline is a run of all of them"
   ],
   "call_assets": {
    "Copy orders to lake": [
-    "ingest_sales"
+    "ingest_sales__part1"
    ],
    "Transform sales": [
-    "ingest_sales"
+    "synapse_notebook_Transform_Sales"
    ],
    "Load fact sales": [
-    "ingest_sales"
+    "ingest_sales__part2"
    ],
    "Update statistics": [
     "ingest_sales_update_statistics"
    ]
   },
   "assets": [
-   "ingest_sales",
-   "ingest_sales_update_statistics"
+   "ingest_sales__part1",
+   "ingest_sales__part2",
+   "ingest_sales_update_statistics",
+   "synapse_notebook_Transform_Sales"
   ]
  },
  "manifest_units": [

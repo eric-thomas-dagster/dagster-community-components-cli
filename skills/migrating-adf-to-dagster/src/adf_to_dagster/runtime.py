@@ -862,16 +862,30 @@ def _http_resource(auth: dict | None, timeout: float, *, poll: bool = False):
         if user is None or pwd is None:
             raise AdfExprError(f"set {a['user_env']} and {a['password_env']} (the web call's basic authentication; ADF keeps them in Key Vault or the factory)")
         kw.update(auth_type="basic", auth_username=user, auth_password=pwd)
-    elif a.get("type") == "ServicePrincipalCert" or (a.get("type") == "ServicePrincipal" and a.get("client_id")):
-        # a literal client id (the export's username) or a certificate: the token is taken here and sent as the bearer header
-        kw.update(auth_header_value=rest_auth_headers(a).get("Authorization", ""))
+    elif a.get("type") == "ServicePrincipalCert":
+        # registry 0.10.232 (templates #195): the resource's own azure_client_certificate auth (azure-identity's CertificateCredential), with the tenant,
+        # the client id (literal, as the export's username, or from its environment variable) and the certificate (a .pfx path or base64 PKCS#12)
+        tenant = str(a.get("tenant") or "").strip()
+        cid = a.get("client_id") or _conn_url(a.get("client_id_env") or "")
+        cert = _conn_url(a["cert_env"])
+        if not tenant or not cid or not cert:
+            raise AdfExprError(f"set {a['cert_env']} to the service principal's certificate (a .pfx path or its base64 PKCS#12 content)"
+                               + (f" and {a['client_id_env']}" if a.get("client_id_env") else "") + " (the web call's service principal)")
+        kw.update(auth_type="azure_client_certificate", azure_scope=str(a["resource"]).rstrip("/") + "/.default", azure_tenant_id=tenant,
+                  azure_client_id=str(cid), azure_client_certificate=cert, azure_client_certificate_password=_conn_url(a.get("password_env") or "") or "")
     elif a.get("type") == "ServicePrincipal":
+        # OAuth2 client credentials on the resource; a literal client id (the export's username) is the resource's oauth2_client_id (registry
+        # 0.10.232, templates #195), else it is read from its environment variable. AZURE_AUTHORITY_HOST (azure-identity's own setting, for a
+        # sovereign cloud) changes the token endpoint's host.
         tenant = str(a.get("tenant") or "").strip()
         if not tenant:
             raise AdfExprError("the service principal authentication names no tenant")
-        kw.update(auth_type="oauth2_client_credentials", oauth2_token_url=f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
-                  oauth2_client_id_env_var=a["client_id_env"], oauth2_client_secret_env_var=a["secret_env"],
-                  oauth2_scope=str(a["resource"]).rstrip("/") + "/.default")
+        host = os.environ.get("AZURE_AUTHORITY_HOST", "https://login.microsoftonline.com").rstrip("/")
+        if "://" not in host:
+            host = "https://" + host
+        kw.update(auth_type="oauth2_client_credentials", oauth2_token_url=f"{host}/{tenant}/oauth2/v2.0/token",
+                  oauth2_client_secret_env_var=a["secret_env"], oauth2_scope=str(a["resource"]).rstrip("/") + "/.default",
+                  **({"oauth2_client_id": str(a["client_id"])} if a.get("client_id") else {"oauth2_client_id_env_var": a["client_id_env"]}))
     elif a.get("type") == "MSI":
         kw.update(auth_type="azure_managed_identity", azure_scope=str(a["resource"]))
         if a.get("client_id_env"):
@@ -1598,10 +1612,10 @@ def _jpath(obj, path: str):
     if p.startswith("$"):
         p = p[1:]
     cur = obj
-    for m in re.finditer(r"\.?\[['\"]([^'\"]+)['\"]\]|\[(\d+)\]|\.([A-Za-z_@][\w@-]*)", p):
-        key = m.group(1) or m.group(3)
+    for m in re.finditer(r"\.?\['([^']+)'\]|\.?\[\"([^\"]+)\"\]|\[(\d+)\]|\.([A-Za-z_@][\w@-]*)", p):       # a key in '' may hold ", one in "" may hold '
+        key = next((g for g in (m.group(1), m.group(2), m.group(4)) if g is not None), None)
         try:
-            cur = cur[key] if key is not None else cur[int(m.group(2))]
+            cur = cur[key] if key is not None else cur[int(m.group(3))]
         except (KeyError, IndexError, TypeError):
             return None
     return cur
@@ -2041,12 +2055,13 @@ _ADF_TYPES = {"int": "int_", "integer": "int_", "float": "float_", "double": "fl
 
 
 def adf_fabric_run(ctx: Ctx, name: str, item_type: str, item_id, workspace_id, params: dict | None = None, timeout_s: int = 1800, poll_s: int = 15,
-                   item_name: str = "", lookup_type: str = "") -> Out:
+                   item_name: str = "", lookup_type: str = "", execution_data: dict | None = None) -> Out:
     """Run a Fabric notebook, pipeline, Dataflow Gen2 or Spark job definition through the registry's FabricWorkspaceResource (the client behind
     fabric_workspace, which picks the right parameter shape per item type) and wait for it. Auth is azure-identity: AZURE_TENANT_ID / AZURE_CLIENT_ID /
     AZURE_CLIENT_SECRET when all are set, else DefaultAzureCredential. A run that does not end Completed fails the activity. The notebook's exit value is
     not available from the job API. `item_name` (an item that was in a Fabric git export, whose id there is a logicalId) is looked up by display name in
-    the workspace; FABRIC_ITEM_<NAME> set to an item id skips the lookup."""
+    the workspace; FABRIC_ITEM_<NAME> set to an item id skips the lookup. A Copy job is item type CopyJob; `execution_data` (a Spark job definition's
+    overrides) is sent as the run's executionData."""
     ctx.log(f"[{ctx.pipeline}] {name}: Fabric {item_type} {item_name or item_id} in workspace {workspace_id} params={params or {}}" + (" (dry run, not started)" if dry_run() else ""))
     if dry_run():
         return Out()
@@ -2063,7 +2078,8 @@ def adf_fabric_run(ctx: Ctx, name: str, item_type: str, item_id, workspace_id, p
             if not found:
                 raise AdfFail(f"{name}: no {lookup_type or item_type} named {item_name!r} in workspace {workspace_id}")
             item_id = found[0]["id"]
-    url = res.trigger_item_run(str(item_id), item_type, params or None)
+    # registry 0.10.232: a CopyJob item runs with job type CopyJob; a Spark job definition's overrides are its executionData
+    url = res.trigger_item_run(str(item_id), item_type, params or None, **({"execution_data": dict(execution_data)} if execution_data else {}))
     state = res.wait_for_run(url, max_wait_seconds=int(timeout_s), poll_interval=int(poll_s), log=SimpleNamespace(info=lambda m: ctx.log(f"[{ctx.pipeline}] {name}: {m}")))
     if state.get("status") != "Completed":
         raise AdfFail(f"{name}: Fabric {item_type} run ended {state.get('status')}: {state.get('failureReason') or state}")
@@ -2113,18 +2129,22 @@ def adf_env(name: str) -> str:
 
 
 def adf_teams(ctx: Ctx, name: str, webhook_env: str, message, subject="") -> Out:
-    """A Fabric Teams activity, posted to the Teams incoming webhook (or Workflows webhook) URL in `webhook_env` through the registry's HTTPResource.
-    Fabric posts as the connection's user; a webhook posts as itself. A webhook answers with plain text ("1"), so the body is not parsed."""
-    url = os.environ.get(webhook_env, "")
-    text = (f"<b>{fx.string(subject)}</b><br/>" if subject else "") + fx.string(message)
+    """A Fabric Teams activity, posted to the Teams incoming webhook (or Workflows webhook) URL in `webhook_env` with the registry's
+    `post_teams_message` (msteams_resource, 0.10.232): a MessageCard whose title is the subject and whose text is the message. Fabric posts as the
+    connection's user; a webhook posts as itself. A non-2xx answer fails the activity."""
+    text = fx.string(message)
     ctx.log(f"[{ctx.pipeline}] {name}: Teams message to the webhook in {webhook_env}" + (" (dry run, not sent)" if dry_run() else ""))
     if dry_run():
         return Out()
-    if not url:
+    if not os.environ.get(webhook_env):
         raise AdfExprError(f"set {webhook_env} to the Teams channel's incoming webhook URL")
-    res = _http_resource(None, float(os.environ.get("ADF_WEB_TIMEOUT", "60")), poll=False)
-    body, hdrs, status = _http_call(res, name, "POST", url, {"Content-Type": "application/json"}, _json.dumps({"text": text}).encode())
-    return Out({"statusCode": status, "response": body})
+    from dagster_community_components import post_teams_message
+    try:
+        status = post_teams_message(text, webhook_url_env_var=webhook_env, title=fx.string(subject) if subject else None,
+                                    timeout_seconds=float(os.environ.get("ADF_WEB_TIMEOUT", "60")))
+    except RuntimeError as e:                                                   # the helper's non-2xx error (it names the status, never the URL)
+        raise AdfFail(f"{name}: {e}")
+    return Out({"statusCode": status})
 
 
 def adf_mail(ctx: Ctx, name: str, to, subject, body, from_: str = "", cc="", bcc="", html: bool = True) -> Out:

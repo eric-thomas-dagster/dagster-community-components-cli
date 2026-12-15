@@ -59,12 +59,15 @@ def pipeline_questions(f: Factory, meta: dict) -> dict[str, list[str]]:
             elif c["kind"].startswith("synapse"):
                 q.append(f"Synapse {c['activity']}: set AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP, AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET (a service principal with access to workspace "
                          f"{c['workspace'] or '(name it: SYNAPSE_WORKSPACE)'}). The registry component polls the run to its final state and fails the asset if the notebook or job fails")
+            elif c["kind"] == "registry" and c.get("question"):
+                q.append(c["question"])
             elif c["kind"] == "fabric_notebook":
                 q.append(f"Fabric notebook {c['activity']}: set AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET (a service principal that is a member of the workspace), and FABRIC_WORKSPACE_ID if the "
                          "notebook is in the pipeline's own workspace. It runs through fabric_workspace; the asset is named after the activity because the pipeline holds only the notebook's id. "
                          "Does anything read the notebook's exit value? That needs the component's exit_value_file and lakehouse_id")
             elif c["kind"] == "pbi_refresh":
-                q.append(f"Semantic model refresh {c['activity']}: which workspace and model does it refresh? Set PBI_WORKSPACE_ID and the model's PBI_DATASET_ID_* variable named in its defs.yaml, plus AZURE_TENANT_ID, "
+                q.append(f"Semantic model refresh {c['activity']}: which workspace and model does it refresh? Its defs.yaml writes the ids the export gives; for any other, set the "
+                         "variable it names (workspace_id_env_var PBI_WORKSPACE_ID, dataset_id_env_var PBI_DATASET_ID_*; read when the refresh runs), plus AZURE_TENANT_ID, "
                          "AZURE_CLIENT_ID and AZURE_CLIENT_SECRET for a service principal that is a workspace member and allowed to use the Power BI APIs (a tenant admin setting)")
             elif c["kind"] == "warehouse_flow":
                 q.append(f"Data flow {c['activity']}: set the SQLAlchemy URL named in its defs.yaml (database_url_env_var) for the database it reads and writes. It runs as the warehouse_pipeline "

@@ -133,7 +133,7 @@ Score Sales
 
 ## What the converter does with this unit today
 
-Disposition `stubbed`; stubbed: SparkJob 'Score': 'Score Sales' is not a valid Dagster name and AzureSynapseComponent uses it unchanged in the asset name (registry gap: no asset name override) (a Synapse Spark job definition run has no component yet), SparkJob 'Score with override': Spark job overrides (args, driverSize, executorSize, numExecutors, targetBigDataPool) cannot be passed: AzureSynapseComponent runs the job definition as saved (a Synapse Spark job definition run has no component yet); degraded: none; assets: `score_sales`.
+Disposition `stubbed`; stubbed: SparkJob 'Score with override': Spark job override args is an expression, which the component's configuration cannot take (it holds no run-time value) (a Synapse Spark job definition run has no component yet); degraded: none; assets: `score_sales`, `synapse_spark_job_Score_Sales`.
 
 
 ## 3. What to build
@@ -193,7 +193,7 @@ A rewrite that fails a gate stays **deferred** with the failure recorded; fix th
 
 ## 6. The converter's output (reference and fallback)
 
-The converter's output for this unit is under `converter output (adf-to-dagster convert)` (disposition `stubbed`; stubbed: SparkJob 'Score': 'Score Sales' is not a valid Dagster name and AzureSynapseComponent uses it unchanged in the asset name (registry gap: no asset name override) (a Synapse Spark job definition run has no component yet), SparkJob 'Score with override': Spark job overrides (args, driverSize, executorSize, numExecutors, targetBigDataPool) cannot be passed: AzureSynapseComponent runs the job definition as saved (a Synapse Spark job definition run has no component yet)). Read it as a reference draft: it translates the source one step at a time. Do not copy its structure; use it to check you have not lost behavior.
+The converter's output for this unit is under `converter output (adf-to-dagster convert)` (disposition `stubbed`; stubbed: SparkJob 'Score with override': Spark job override args is an expression, which the component's configuration cannot take (it holds no run-time value) (a Synapse Spark job definition run has no component yet)). Read it as a reference draft: it translates the source one step at a time. Do not copy its structure; use it to check you have not lost behavior.
 
 If the rewrite cannot pass the gates, the converter's output ships. Say plainly in your final message what you could not preserve or verify.
 

@@ -175,15 +175,18 @@
  ],
  "inferred": [],
  "converter": {
-  "disposition": "stubbed",
-  "stubbed": [
-   "KustoQueryLanguage 'Summarize events': no automatic translation (a KQL command against a Fabric KQL database (Eventhouse) has no translation: dataframe_from_kusto (registry) runs a read query as its own asset, but not a management command inside a pipeline)",
-   "InvokeCopyJob 'Daily copy job': no automatic translation (a Fabric Copy job is its own item with its own source and destination; its definition (copyjob-content.json) is not converted)"
+  "disposition": "degraded",
+  "stubbed": [],
+  "degraded": [
+   "Summarize events: runs as kusto_command_asset: the control command runs on https://trd-abc123.z1.kusto.fabric.microsoft.com, database 8e9f0a1b-2c3d-4e5f-8a9b-0c1d2e3f4a5b, with azure-kusto-data's execute_mgmt",
+   "Summarize events: service principal from AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET (unset: the az CLI login)",
+   "Summarize events: the database is written as the export names it (8e9f0a1b-2c3d-4e5f-8a9b-0c1d2e3f4a5b); if that is the KQL database's item id rather than its name, set its name in defs.yaml",
+   "Daily copy job: the Copy job runs as its own Fabric item (job type CopyJob) through FabricWorkspaceResource; its source and destination are the item's own, not converted",
+   "split into assets around Summarize events (score_events_summarize_events); the Python parts run as separate assets, and a run of the pipeline is a run of all of them"
   ],
-  "degraded": [],
   "call_assets": {
    "Summarize events": [
-    "score_events"
+    "score_events_summarize_events"
    ],
    "Score": [
     "score_events"
@@ -193,7 +196,8 @@
    ]
   },
   "assets": [
-   "score_events"
+   "score_events",
+   "score_events_summarize_events"
   ]
  },
  "manifest_units": [

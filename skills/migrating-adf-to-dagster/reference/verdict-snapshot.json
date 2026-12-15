@@ -48,10 +48,10 @@
   "outcome": "split"
  },
  "synapse::Score Sales": {
-  "class": "NONE",
-  "stubs": 2,
-  "notes": 5,
-  "outcome": "stub"
+  "class": "JUDG",
+  "stubs": 1,
+  "notes": 6,
+  "outcome": "split"
  },
  "synthetic::01-Numbered": {
   "class": "JUDG",
@@ -158,7 +158,7 @@
  "synthetic::FabricPbi": {
   "class": "JUDG",
   "stubs": 0,
-  "notes": 2,
+  "notes": 3,
   "outcome": "split"
  },
  "synthetic::FailurePath": {

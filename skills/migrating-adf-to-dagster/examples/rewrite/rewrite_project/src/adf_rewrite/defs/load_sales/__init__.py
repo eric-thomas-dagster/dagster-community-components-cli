@@ -23,7 +23,7 @@ Registry: SqlAssetComponent (sql_asset, tier unit), SemanticModelRefreshAssetCom
 FabricWorkspaceResource (from fabric_workspace, live) for the notebook and dataflow runs. event_automation (live) can mail on run failure; it was not used because its trigger types
 were not checked for a condition on the failed step. teams_notification_job posts to a webhook as a job, not as a step of this chain.
 Not preserved or not verified: Notify's Teams post goes to an incoming webhook (NOTIFY_TEAM_TEAMS_WEBHOOK), so it posts as the webhook, not as the Fabric connection's user; the
-copy's type conversion settings (allowDataTruncation) are not reproduced by INSERT ... SELECT; the semantic model refresh reads its workspace and model ids at load time
-(`{{ env.X }}` is None when unset and the component refuses None, so an unset variable becomes a visible `unset-<NAME>` placeholder that fails the refresh, not the load); nothing ran against Fabric. Only load_sales_row_count is materialized by the gate
+copy's type conversion settings (allowDataTruncation) are not reproduced by INSERT ... SELECT; the semantic model refresh reads its workspace and model ids when it runs
+(`workspace_id_env_var` / `dataset_id_env_var`, registry 0.10.234: an unset variable fails the refresh and names the variable, not the load); nothing ran against Fabric. Only load_sales_row_count is materialized by the gate
 (against DuckDB, with a seed that creates dbo.fact_sales).
 """

@@ -774,9 +774,12 @@ def test_web_service_principal_certificate_converts_and_sends_a_bearer_token(tmp
     assert r.meta["pipelines"]["Calls"]["uses_identity"]          # puts azure-identity in the generated pyproject
     import adf_to_dagster.runtime as rt
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
-    monkeypatch.setattr(rt, "rest_auth_headers", lambda a: {"Authorization": "Bearer T-" + a["client_id"]})
+    # registry 0.10.232: the resource's own azure_client_certificate auth (the token request itself runs in tests/test_registry_adoption_0_10_234.py, row 3)
+    monkeypatch.setenv("X", "/certs/sp.pfx")
+    monkeypatch.setenv("Y", "pw")
     res = rt._http_resource({"type": "ServicePrincipalCert", "tenant": "tid", "resource": "https://r/", "client_id": "app-id", "cert_env": "X", "password_env": "Y"}, 30)
-    assert res.auth_header_value == "Bearer T-app-id" and res.auth_type == "none"
+    assert (res.auth_type, res.azure_tenant_id, res.azure_client_id, res.azure_client_certificate, res.azure_scope) == (
+        "azure_client_certificate", "tid", "app-id", "/certs/sp.pfx", "https://r/.default")
 
 
 def test_a_whole_activity_reference_is_its_name_status_output_and_error():
