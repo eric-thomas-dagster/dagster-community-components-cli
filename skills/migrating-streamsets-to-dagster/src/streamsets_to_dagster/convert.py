@@ -25,7 +25,7 @@ REGISTRY_BASE, REGISTRY_NEXT = "0.10.206", "0.10.229"
 REGISTRY_CDC = "0.10.232"         # cdc_events_to_dataframe, mysql_cdc_monitor initial_offset / ignore_table_patterns / parquet transport, hive_table_sync (templates #196, #204)
 REGISTRY_RULES = "0.10.230"          # automation_condition_applicator: preset rules take allow_selection (templates PR #167)
 # The newest dagster-community-components release on PyPI. Raise it when a release lands: options gated on a later release switch on then.
-REGISTRY_RELEASED = "0.10.234"
+REGISTRY_RELEASED = "0.10.235"
 # 0.10.234 (templates #229, #239, #256): xml_parser `flatten_leaves` (the generic name of `streamsets_flatten`, now a deprecated alias),
 # cdc_events_to_dataframe `metadata_prefix` / `on_metadata_collision` and nullable Int64 columns, dataframe_to_parquet `{run_id}` in file_path.
 REGISTRY_234 = "0.10.234"

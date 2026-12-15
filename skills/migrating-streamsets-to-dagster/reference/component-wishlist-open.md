@@ -24,7 +24,7 @@ All seven asks below were answered in 0.10.232. The converter now emits them; ge
 
 ## Open
 
-Nothing open on the registry side.
+Nothing open on the registry side. **0.10.235** (2026-12-15, templates #264-#271) answers no StreamSets ask: `REGISTRY_RELEASED` and the skill's dev extra move to 0.10.235 (suite run on it); generated projects keep the floor of the newest registry feature they use (at most 0.10.234), since nothing they emit needs 0.10.235.
 
 ## Adopted from 0.10.234 (templates PRs #228, #229, #239, #256; asks R1 to R4 and the generic option names)
 
