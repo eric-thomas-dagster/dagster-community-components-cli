@@ -1,12 +1,15 @@
-# Added for the migration tests (not in dbt-labs/jaffle_shop): a source with freshness over a seed table,
-# so the converter has a dbt source freshness rule to turn into Dagster freshness checks.
+# Added for the migration tests (not in dbt-labs/jaffle_shop): sources with freshness over seed tables,
+# so the converter has dbt source freshness rules to turn into Dagster freshness checks
+# (one with loaded_at_field, one with loaded_at_query).
 version: 2
 sources:
   - name: jaffle_raw
     schema: main
-    loaded_at_field: "cast(order_date as timestamp)"
     freshness:
       warn_after: {count: 1000, period: day}
       error_after: {count: 36500, period: day}
     tables:
       - name: raw_orders
+        loaded_at_field: "cast(order_date as timestamp)"
+      - name: raw_payments
+        loaded_at_query: "select max(cast(o.order_date as timestamp)) from main.raw_payments p join main.raw_orders o on o.id = p.order_id"

@@ -32,7 +32,6 @@ def env(project, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(project / "src") + os.pathsep + os.environ.get("PYTHONPATH", ""))
     monkeypatch.setenv("DBT_TARGET", "local_duckdb")
     monkeypatch.setenv("DBT_DUCKDB_PATH", str(db))
-    monkeypatch.setenv("DBT_FRESHNESS_SQLALCHEMY_URL_JAFFLE_ANALYTICS", f"duckdb:///{db.as_posix()}")
     home = project / "dagster_home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("DAGSTER_HOME", str(home))
@@ -50,10 +49,12 @@ def test_gates_1_to_3(env):
 def test_drift_is_detected(env):
     import json
     rep = json.loads((env / "migration_report.json").read_text(encoding="utf-8"))
-    finance = next(j for j in rep["jobs"] if j["id"] == 2003)
-    finance["assets"] = []                                   # as if the project gained a tag:finance model since conversion
+    staging = next(j for j in rep["jobs"] if j["id"] == 2004)    # path: selection: resolved keys, so it can drift
+    staging["checks"] = staging["checks"][1:]                     # as if the project gained a staging test since conversion
+    finance = next(j for j in rep["jobs"] if j["id"] == 2003)    # dbt_selection: evaluated at load, never drifts
+    finance["assets"] = []
     problems = validate.gate_drift(env, rep)
-    assert len(problems) == 1 and "job 2003" in problems[0]
+    assert len(problems) == 1 and "job 2004" in problems[0]
 
 
 def test_execute_refuses_a_warehouse_target(env, monkeypatch):
@@ -66,6 +67,11 @@ def test_execute_refuses_a_warehouse_target(env, monkeypatch):
 def test_gate_4_runs_every_converted_job_on_duckdb(env):
     import json
     rep = json.loads((env / "migration_report.json").read_text(encoding="utf-8"))
+    # on an empty database, the nightly job (dbt_selection with --exclude tag:weekly) must leave out the orders -> customers
+    # relationships test, as dbt does (indirect exclusion, now applied by the registry): customers does not exist yet
+    (first,) = validate.gate_execute(env, rep, jobs=[2001])
+    assert first["ok"], first["tail"]
+    assert "relationships_orders_customer_id" not in first["tail"]
     # production already has every model: build them all once first (the nightly job also runs the orders -> customers
     # relationships test, CHECKS_ADDED, and customers is built only by the weekly job)
     import json as _json
@@ -83,6 +89,16 @@ def test_gate_4_runs_every_converted_job_on_duckdb(env):
     assert con.execute("select count(*) from main.customers").fetchone()[0] == 100
     assert con.execute("select count(*) from main.orders").fetchone()[0] == 99
     con.close()
+    # source freshness ran through dbt (freshness_check evaluation: dbt), for the loaded_at_field and the loaded_at_query source
+    import dagster as dg
+    inst = dg.DagsterInstance.get()
+    for table in ("raw_orders", "raw_payments"):
+        key = dg.AssetCheckKey(dg.AssetKey(["jaffle_raw", table]), f"jaffle_raw_{table}_freshness")
+        (rec,) = inst.event_log_storage.get_asset_check_execution_history(key, limit=1)
+        ev = rec.event.dagster_event.event_specific_data
+        # order dates are in 2018: older than warn_after (1000 days), younger than error_after (36500 days)
+        assert ev.metadata["dbt_status"].value == "warn" and not ev.passed and ev.severity == dg.AssetCheckSeverity.WARN, ev.metadata
+    inst.dispose()
 
 
 def test_job_yaml_targets_registry_components(project):
@@ -116,7 +132,6 @@ def test_enriched_fallback_for_a_project_with_an_exposure(tmp_path, monkeypatch)
     monkeypatch.setenv("PYTHONPATH", str(out / "src") + os.pathsep + os.environ.get("PYTHONPATH", ""))
     monkeypatch.setenv("DBT_TARGET", "local_duckdb")
     monkeypatch.setenv("DBT_DUCKDB_PATH", str(db))
-    monkeypatch.setenv("DBT_FRESHNESS_SQLALCHEMY_URL_JAFFLE_ANALYTICS", f"duckdb:///{db.as_posix()}")
     r = subprocess.run([validate._dg(), "list", "defs", "--json"], cwd=str(out), env=validate._env(), capture_output=True, text=True)
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
     assets = {a["asset_key"]: a for a in json.loads(r.stdout[r.stdout.index("{"):])["assets"]}

@@ -36,7 +36,7 @@ dbt Core runs the dbt project unchanged. This table covers what dbt Cloud did ar
 | `settings.threads` | | `--threads` in `dbt_cloud/cli_args` when it differs from the environment's | unit |
 | `settings.target_name` | | Not carried (see `TARGET_NAME`) | unit |
 | `dbt run-operation <macro> --args '{...}'` | | Registry `dbt_command_asset` (`command: run-operation`, `macro_args`), in the job's selection, depending on the job's nodes if it ran after them | e2e (job 2007) |
-| `dbt source freshness`, `run_generate_sources: true` | | Registry `freshness_check` per rule on the source asset (`dagster_dbt` source key), plus a `sql_url_resource` | e2e (job 2001) |
+| `dbt source freshness`, `run_generate_sources: true` | | Registry `freshness_check` per source on the source asset (`dagster_dbt` source key), `evaluation: dbt` (`dbt source freshness --select source:<x>` with the project's profiles.yml; registry 0.10.234) | e2e (job 2001: a `loaded_at_field` and a `loaded_at_query` source, both evaluated by dbt) |
 | `generate_docs`, `dbt docs generate` | | Not run (`DOCS`) | unit |
 | `triggers.schedule` + `schedule.cron` | | Registry `cron_schedule`, `execution_timezone: UTC`, `default_status: STOPPED` | e2e (loads) |
 | `job_completion_trigger_condition.condition` {job_id, statuses [10, 20, 30]} | | Registry `event_automation` (run_status SUCCESS / FAILURE / CANCELED → launch_job), STOPPED. With `--chaining eager`, an `automation_condition_applicator` rule (eager, `allow_selection` on the upstream job's assets) | e2e (loads) |

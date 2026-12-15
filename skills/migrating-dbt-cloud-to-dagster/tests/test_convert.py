@@ -19,13 +19,17 @@ def test_nightly_selection_resolved_by_dbt(jobs):
     assert "orders:unique_orders_order_id" in j["checks"]
     # like dbt, a test with an excluded parent (customers, tag:weekly) is excluded too
     assert "orders:relationships_orders_customer_id__customer_id__ref_customers_" not in j["checks"]
-    # ...but an asset_job runs every check of a selected asset, so the report names it
+    # the report names it; the job keeps dbt's selection, whose indirect exclusion the registry applies
     assert j["checks_added"] == ["orders:relationships_orders_customer_id__customer_id__ref_customers_"] and "CHECKS_ADDED" in codes(j)
-    assert {"STEPS_MERGED", "RUN_AS_BUILD", "SELECTION_RESOLVED", "SOURCE_FRESHNESS", "DOCS", "SCHEDULE", "TIMEOUT"} <= codes(j)
+    assert j["dbt_selection"] == {"select": "fqn:*", "exclude": "tag:weekly", "project": "jaffle_shop"}
+    assert {"STEPS_MERGED", "RUN_AS_BUILD", "DBT_SELECTION", "SOURCE_FRESHNESS", "DOCS", "SCHEDULE", "TIMEOUT"} <= codes(j)
+    assert "SELECTION_RESOLVED" not in codes(j)
     assert j["schedule"] == {"cron": "0 6 * * *", "timezone": "UTC"}
     assert j["tags"]["dagster/max_runtime"] == "3600"
-    (f,) = j["freshness"]
-    assert f["asset_key"] == "jaffle_raw/raw_orders" and set(f["rules"]) == {"warn_after", "error_after"}
+    # the loaded_at_query source is checked too (dbt evaluates it): no FRESHNESS_QUERY any more
+    fr = {f["asset_key"]: f for f in j["freshness"]}
+    assert set(fr) == {"jaffle_raw/raw_orders", "jaffle_raw/raw_payments"} and fr["jaffle_raw/raw_payments"]["loaded_at_query"]
+    assert all(set(f["rules"]) == {"warn_after", "error_after"} for f in fr.values()) and "FRESHNESS_QUERY" not in codes(j)
 
 
 def test_weekly_flags_and_job_env(jobs):
@@ -35,6 +39,61 @@ def test_weekly_flags_and_job_env(jobs):
     assert j["tags"]["dbt_cloud/env"] == "DBT_SOURCE_DATABASE=RAW_BACKFILL"
     assert {"FULL_REFRESH", "JOB_ENV", "JOB_SECRET_OVERRIDE"} <= codes(j)
     assert j["class"] == "JUDG"
+
+
+def test_dbt_selection_per_job(jobs):
+    """Row 1: jobs keep their dbt selection (run + test steps merge into one); a path: selection keeps resolved keys."""
+    assert jobs[2002]["dbt_selection"] == {"select": "tag:weekly+", "project": "jaffle_shop"}
+    assert jobs[2003]["dbt_selection"] == {"select": "tag:finance", "project": "jaffle_shop"}
+    assert jobs[2007]["dbt_selection"] == {"select": "stg_customers", "project": "jaffle_shop"}
+    assert not any("SELECTION_RESOLVED" in codes(jobs[i]) for i in (2001, 2002, 2003, 2007))
+    # dbt evaluates path: against the working directory, and the Dagster process does not run in the dbt project
+    j = jobs[2004]
+    assert not j.get("dbt_selection") and "SELECTION_RESOLVED" in codes(j)
+    assert "path:models/staging" in next(d["text"] for d in j["differences"] if d["code"] == "SELECTION_RESOLVED")
+
+
+def test_cwd_dependent_terms():
+    from dbt_cloud_to_dagster.selection import cwd_dependent
+    assert all(cwd_dependent(t) for t in ("path:models/staging", "+file:models/orders.sql", "models/staging", "orders.sql", "tag:x,path:m"))
+    assert not any(cwd_dependent(t) for t in ("tag:finance", "marts.marketing", "+orders+", "source:jaffle_raw.raw_orders", "config.materialized:table"))
+
+
+def test_dbt_selection_resolves_like_the_conversion(plan, jobs):
+    """The released registry's asset_job dbt_selection, resolved against the same manifest, gives exactly the assets and checks
+    the converter resolved step by step (dbt's indirect exclusion included: U1 is now the registry's)."""
+    from pathlib import Path
+    import dagster as dg
+    from dagster_dbt import dbt_assets
+    from dagster_community_components.schedules.asset_job.component import _dbt_lazy_selection
+
+    manifest = next(p for p in plan["projects"] if p["id"] == 101)["manifest"]
+
+    @dbt_assets(manifest=Path(manifest))
+    def jaffle(context):
+        yield from ()
+
+    graph = dg.Definitions(assets=[jaffle]).resolve_asset_graph()
+    for j in jobs.values():
+        if not j.get("dbt_selection"):
+            continue
+        sel = _dbt_lazy_selection(j["dbt_selection"], j["dagster_job"])
+        assert {k.to_user_string() for k in sel.resolve(graph)} == set(j["assets"]), j["id"]
+        assert {f"{c.asset_key.to_user_string()}:{c.name}" for c in sel.resolve_checks(graph)} == set(j["checks"]), j["id"]
+
+
+def test_steps_that_are_not_one_selection_keep_resolved_keys(export, tmp_path):
+    """Two steps with different --exclude cannot be one dbt_selection (one global exclude): the job lists keys, SELECTION_RESOLVED."""
+    import copy
+    from dbt_cloud_to_dagster import convert
+    from conftest import JAFFLE
+    ex = copy.deepcopy(export)
+    ex["jobs"][2003]["execute_steps"] = ["dbt build --select tag:weekly", "dbt build --select tag:finance --exclude stg_orders+"]
+    pl = convert.plan(ex, dbt_projects={101: str(JAFFLE)}, local_duckdb=True, parse_target="local_duckdb", projects=[101], work_dir=tmp_path)
+    j = next(j for j in pl["jobs"] if j["id"] == 2003)
+    assert not j.get("dbt_selection") and "SELECTION_RESOLVED" in codes(j) and j["assets"]
+    (doc,) = [d for d in convert.job_docs(j, next(p for p in pl["projects"] if p["id"] == 101), "pkg") if d["type"].endswith("AssetJobComponent")]
+    assert "dbt_selection" not in doc["attributes"] and set(doc["attributes"]["asset_keys"]) == set(j["assets"])
 
 
 def test_completion_trigger(jobs):
@@ -129,17 +188,30 @@ def test_written_project_uses_the_official_component_by_default(plan, tmp_path):
     assert not (tmp_path / "src" / "pkg" / "components" / "dbt_cloud_enriched_project.py").exists()
 
 
-def test_registry_0_10_233_fields_are_written(plan, tmp_path):
-    """asset_checks: listed (row 9), dbt_command_asset profile (row 6), if_running: queue (row 5)."""
+def test_registry_0_10_233_and_0_10_234_fields_are_written(plan, tmp_path):
+    """dbt_selection (row 1), freshness_check evaluation: dbt (row 4b), dbt_command_asset profile (row 6), if_running: queue (row 5)."""
     import yaml
     from dbt_cloud_to_dagster import convert
     convert.write_project(plan, tmp_path, "migrated", copy_projects=False)
     docs = [d for f in (tmp_path / "src" / "migrated" / "defs").rglob("defs.yaml")
             for d in yaml.safe_load_all(f.read_text(encoding="utf-8"))]
     jobs = {d["attributes"]["job_name"]: d["attributes"] for d in docs if d["type"].endswith("AssetJobComponent")}
-    listed = [a for a in jobs.values() if a.get("asset_checks") == "listed"]
-    assert listed and all("orders:relationships_orders_customer_id__customer_id__ref_customers_" not in a.get("asset_check_keys", [])
-                          for a in listed)
+    nightly = jobs["dbt_cloud_nightly_build"]
+    assert nightly["dbt_selection"] == {"select": "fqn:*", "exclude": "tag:weekly", "project": "jaffle_shop"}
+    # only the freshness checks are listed; no resolved dbt keys, no asset_checks: listed (row 9 is only for jobs that list keys)
+    assert "asset_keys" not in nightly and "asset_checks" not in nightly
+    assert sorted(nightly["asset_check_keys"]) == ["jaffle_raw/raw_orders:jaffle_raw_raw_orders_freshness",
+                                                   "jaffle_raw/raw_payments:jaffle_raw_raw_payments_freshness"]
+    grants = jobs["dbt_cloud_grants_after_staging_refresh"]
+    assert grants["dbt_selection"]["select"] == "stg_customers" and grants["asset_keys"] == ["dbt_cloud_grants_after_staging_refresh_grant_select"]
+    fresh = [d["attributes"] for d in docs if d["type"].endswith("FreshnessCheckComponent")]
+    assert {a["dbt_source"] for a in fresh} == {"jaffle_raw.raw_orders", "jaffle_raw.raw_payments"}
+    for a in fresh:
+        assert a["evaluation"] == "dbt" and a["dbt_project_dir"].endswith("/dbt_projects/jaffle_analytics") and a["dbt_profile"]
+        assert "resource_key" not in a and not any(k in a for k in ("table_name", "timestamp_column", "max_lag_minutes"))
+    assert not any(d["type"].endswith("SQLUrlResourceComponent") for d in docs)
+    text = "".join(f.read_text(encoding="utf-8") for f in tmp_path.rglob("*") if f.is_file())
+    assert "DBT_FRESHNESS_SQLALCHEMY_URL" not in text and "sqlalchemy" not in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
     for d in docs:
         a = d["attributes"]
         if d["type"].endswith("DbtCommandAssetComponent"):

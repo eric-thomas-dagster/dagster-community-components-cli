@@ -2,8 +2,9 @@
 
 1. files: every defs.yaml and profiles.yml parses; profiles.yml holds no literal credential (only env_var() references).
 2. defs: `dg check defs` passes in the project (the dbt project is parsed with placeholder credentials).
-3. selection drift: each converted job's dbt selection, re-evaluated against the dbt project as it is now, still gives exactly the
-   assets and checks in the job's defs.yaml (dbt Cloud re-evaluated selections every run; the converted jobs list keys).
+3. selection drift: for the jobs that list resolved keys (SELECTION_RESOLVED), the dbt selection re-evaluated against the dbt project
+   as it is now still gives exactly the assets and checks in the job's defs.yaml. Jobs written with `asset_job` `dbt_selection` are
+   skipped: the registry evaluates their selection whenever definitions load, so they cannot drift.
 4. execute (only with --execute): launch every converted job with `dg launch --job`. Refused unless the profiles.yml output that
    DBT_TARGET selects is DuckDB, or --allow-target names it: never run against a production warehouse without explicit approval.
 """
@@ -84,6 +85,8 @@ def gate_drift(root: Path, report: dict[str, Any], target: str | None = None) ->
         if proj["status"] == "defer":
             continue
         dbt_dir = root / "src" / pkg / "dbt_projects" / proj["slug"]
+        if not any(j["status"] == "convert" and j["project_id"] == proj["id"] and not j.get("dbt_selection") for j in report["jobs"]):
+            continue                            # every job keeps its dbt selection: nothing to drift
         if not (dbt_dir / "dbt_project.yml").is_file():
             if not any(j["status"] == "convert" and j["project_id"] == proj["id"] for j in report["jobs"]):
                 continue                        # inventoried only (not cloned yet): no converted job to drift
@@ -95,7 +98,7 @@ def gate_drift(root: Path, report: dict[str, Any], target: str | None = None) ->
         mf = parse_manifest(dbt_dir, pdir, proj["profile"], target or proj.get("parse_target") or proj["default_target"], creds, work)
         res = Resolver(mf, dbt_dir)
         for j in report["jobs"]:
-            if j["status"] != "convert" or j["project_id"] != proj["id"]:
+            if j["status"] != "convert" or j["project_id"] != proj["id"] or j.get("dbt_selection"):
                 continue
             assets: list[str] = []
             checks: list[str] = []

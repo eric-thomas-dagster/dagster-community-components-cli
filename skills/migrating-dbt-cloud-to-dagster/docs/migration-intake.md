@@ -36,6 +36,5 @@ For each dbt Cloud project: the git URL, the branch production deploys (environm
 - **CI.** Which git provider runs the PR checks, and is a production `manifest.json` published anywhere? The CI template needs one for `state:modified+`.
 - **Semantic Layer and Explorer users.** Which BI tools or people query the Semantic Layer APIs, or rely on Explorer? There is no replacement in Dagster: plan for it, or keep that part of dbt Cloud.
 - **Secrets.** Where will the warehouse credentials live for Dagster (Dagster+ environment variables, a cloud secret manager, Kubernetes secrets)? The names are in `.env.example`.
-- **The warehouse for freshness checks.** A SQLAlchemy URL for each project (`DBT_FRESHNESS_SQLALCHEMY_URL_<PROJECT>`), with read access to the source tables.
 - **A scratch target for validation.** A schema the converted jobs may write to during validation, or agreement to validate on DuckDB only.
 - **The cutover window.** Who turns dbt Cloud schedules off (a person, in dbt Cloud), and when.
