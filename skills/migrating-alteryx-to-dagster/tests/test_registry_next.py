@@ -41,7 +41,7 @@ SORT = ('<Node ToolID="2"><GuiSettings Plugin="AlteryxBasePluginsGui.Sort.Sort" 
 
 
 def test_pinned_release_includes_the_gated_options():
-    assert RV.REGISTRY_MIN == "0.10.234" and RV.has(RV.REGISTRY_NEXT)
+    assert RV.REGISTRY_MIN == "0.10.235" and RV.has(RV.REGISTRY_NEXT)
 
 
 def test_text_sort_stays_runtime_when_the_gate_is_off(tmp_path, monkeypatch):

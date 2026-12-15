@@ -4,7 +4,7 @@
 
 Row numbers are the item numbers of `component-wishlist-open.md` as it stood on 2026-12-14 (37 behaviour items plus the missing-components table). Every PR below is squash-merged in `eric-thomas-dagster/dagster-component-templates`.
 - **0.10.232** (released): #194, #200, #206, #208, #212. **0.10.233** (released): #227.
-- **0.10.234** (released 2026-12-15): #236, #238, #241, #242, #243.
+- **0.10.234** (released 2026-12-15): #236, #238, #241, #242, #243. **0.10.235** (released 2026-12-15; templates #264-#271): no Alteryx ask; generated projects pin it.
 
 "Converter" says what the converter does with it. A switch marked **ADOPTED (0.10.234)** was written behind `registry_version.REGISTRY_NEXT` and is on since `REGISTRY_MIN` was raised to 0.10.234 (2026-12-15); `tests/test_registry_next.py` covers those paths, including a materialization on the released package.
 
