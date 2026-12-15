@@ -16,7 +16,7 @@ WANT = {
     "SparkSubmitAssetComponent", "ControlMIntegrationComponent", "CronScheduleComponent", "IntervalScheduleComponent",
     "AutomationConditionApplicatorComponent", "ExternalAssetCatalogComponent", "EventAutomationComponent",
     "EmailSendAssetComponent", "SSHAssetComponent", "HumanApprovalGateComponent",
-    "SapJobTriggerAssetComponent", "SapRFCResourceComponent",
+    "SapJobTriggerAssetComponent", "SapRFCResourceComponent", "ResourceGateResourceComponent",
 }
 root = Path(dcc.__file__).parent
 out = {"_registry_version": md.version("dagster-community-components")}
@@ -27,7 +27,12 @@ for schema in root.rglob("schema.json"):
         continue
     t = str(s.get("component_type", "")).rsplit(".", 1)[-1]
     if t in WANT:
-        out[t] = sorted(s.get("attributes", {}).keys())
+        fields = set(s.get("attributes", {}).keys())
+        # schema.json can lag the component's model (0.10.234: sap_job_trigger_asset's job_count_selector and steps are
+        # only in component.py), so add the pydantic model's own fields
+        cls = getattr(dcc, t, None)
+        fields |= set(getattr(cls, "model_fields", {}) or {})
+        out[t] = sorted(fields)
 missing = WANT - set(out)
 assert not missing, f"not found in the installed registry: {missing}"
 dest = Path(__file__).parent.parent / "src/controlm_to_dagster/registry_fields.json"

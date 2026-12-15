@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "dagster>=1.11", "dagster-dg-cli", "dagster-community-components>=0.10.232", "sqlparse", "sqlalchemy>=2"]
+dev = ["pytest>=8", "dagster>=1.11", "dagster-dg-cli", "dagster-community-components>=0.10.234", "sqlparse", "sqlalchemy>=2"]
 
 [project.scripts]
 controlm-to-dagster = "controlm_to_dagster.cli:main"

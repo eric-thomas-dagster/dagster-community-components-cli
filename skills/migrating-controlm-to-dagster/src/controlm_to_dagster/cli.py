@@ -42,11 +42,20 @@ def extract(inputs):
 @click.option("--package", default="ctm_migrated", show_default=True, help="Python package name of the project.")
 @click.option("--timezone", default="UTC", show_default=True, help="IANA time zone of the Control-M server (schedules).")
 @click.option("--new-day", default="0000", show_default=True, help="Control-M New Day time HHMM (jobs without FromTime fire then).")
-@click.option("--partition-start", default="2026-01-01", show_default=True, help="First partition of the bridge assets.")
+@click.option("--partition-start", default="2026-01-01", show_default=True, help="First partition (bridge assets, and --partitions daily).")
 @click.option("--force", is_flag=True, help="Replace an existing output directory.")
 @click.option("--run-as", "run_as", type=click.Choice(["none", "sudo"]), default="none", show_default=True,
               help="sudo: shell jobs run as their Control-M Run-As user (shell_command_asset run_as_user; needs sudoers NOPASSWD, POSIX).")
-def convert(inputs, out, package, timezone, new_day, partition_start, force, run_as):
+@click.option("--remote", type=click.Choice(["none", "ssh"]), default="none", show_default=True,
+              help="ssh: shell jobs with a Control-M agent host run on that host as their Run-As login through ssh_asset "
+                   "(host / login / key path from env vars). Default: every step runs on the code location.")
+@click.option("--partitions", type=click.Choice(["none", "daily"]), default="none", show_default=True,
+              help="daily: the assets of each scheduled run get daily partitions and the schedule (restricted-day crons too) "
+                   "runs the partition of its own day, so the partition key is the ODATE. Default: unpartitioned.")
+@click.option("--resource-gate/--no-resource-gate", default=True, show_default=True,
+              help="Shell / SQL jobs whose Control-M resources a pool cannot express (Quantity > 1, shared locks, several "
+                   "resources) hold them through one ResourceGateResourceComponent. --no-resource-gate keeps pools only.")
+def convert(inputs, out, package, timezone, new_day, partition_start, force, run_as, remote, partitions, resource_gate):
     """Write a Dagster project made of registry components, plus MIGRATION.md and migration_manifest.json."""
     out = Path(out)
     if out.exists() and any(out.iterdir()):
@@ -54,7 +63,8 @@ def convert(inputs, out, package, timezone, new_day, partition_start, force, run
             raise click.ClickException(f"{out} is not empty (use --force to replace it)")
         shutil.rmtree(out)
     m = load(inputs)
-    r = do_convert(m, pkg=package, timezone=timezone, new_day=new_day, partition_start=partition_start, run_as=run_as)
+    r = do_convert(m, pkg=package, timezone=timezone, new_day=new_day, partition_start=partition_start, run_as=run_as,
+                   remote=remote, partitions=partitions, resource_gate=resource_gate)
     report.write(r, m.sources, package)
     for rel, text in r.files.items():
         p = out / rel

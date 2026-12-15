@@ -21,7 +21,7 @@ def manifest(result: Result, sources) -> dict:
                       "state": "complete" if it.classification == "MECH" else "pending"})
     return {"tool": "controlm-to-dagster", "sources": list(sources), "units": units,
             "gaps": [{"component": c, "feature": f, "why": w} for c, f, w in result.gaps],
-            "pools": result.pools, "env": sorted(result.env), "warnings": result.warnings}
+            "pools": result.pools, "resource_gate": result.gate, "env": sorted(result.env), "warnings": result.warnings}
 
 
 def migration_md(result: Result, sources, pkg: str) -> str:
@@ -44,8 +44,10 @@ def migration_md(result: Result, sources, pkg: str) -> str:
             "through reruns and across midnight. The project is unpartitioned: `%%ODATE`-style variables become run-time "
             "`template_vars` tokens built from the run's logical date (the schedule tick in the schedule's time zone; now, for a "
             "manual run). A run started after midnight, a manual rerun of yesterday's work, or a job that waits into the next day "
-            "gets the new date. To pin a date, run with the `dagster/scheduled_execution_time` tag, or partition the project daily "
-            "(the bridge assets already are).",
+            "gets the new date. To pin a date, run with the `dagster/scheduled_execution_time` tag, or convert with "
+            "`--partitions daily`: the assets of each scheduled run are then partitioned daily and the partition key is the ODATE "
+            "(file watchers, transfers and the bridge stay unpartitioned)." + (" **This project was converted with `--partitions daily`.**"
+                                                                                if result.options.get("partitions") == "daily" else ""),
             "- **Ordering vs scheduling.** Control-M orders jobs at New Day and submits them when time window, conditions and "
             "resources allow. Here a schedule starts a run of a folder's jobs that share days; jobs that wait for another folder, "
             "an external condition or a job that is not scheduled are started by automation rules (`ctm_conditions`). "
@@ -53,7 +55,13 @@ def migration_md(result: Result, sources, pkg: str) -> str:
             "- **Conditions are asset dependencies.** An in-condition added by a job in the export is a dependency on that job's "
             "asset; one nothing adds is an external asset someone must report. Condition dates other than ODAT, OR, and deleting "
             "conditions are listed per job.",
-            "- **Run-As and agent host.** Every step runs on the Dagster code location as its user.",
+            "- **Run-As and agent host.** " + {
+                "ssh": "Converted with `--remote ssh`: shell jobs with an agent host run there over SSH (`ssh_asset`) as their Run-As "
+                       "login; every other step runs on the Dagster code location as its user.",
+                "sudo": "Converted with `--run-as sudo`: shell jobs run on the code location as their Run-As user through sudo; "
+                        "every other step runs on the code location as its user.",
+            }.get(result.options.get("host_mode"), "Every step runs on the Dagster code location as its user (`--run-as sudo` "
+                  "or `--remote ssh` change that for shell jobs)."),
             "- **Retention / Active Jobs.** A failed run does not stay \"waiting\" for an operator to rerun; rerun it from the UI "
             "(re-execute from failure).", ""]
     out += ["## Jobs", "", "| Job | Control-M type | Dagster artifact | Component | Status | Differences and notes |", "|---|---|---|---|---|---|"]
@@ -70,6 +78,12 @@ def migration_md(result: Result, sources, pkg: str) -> str:
                 "Dagster pools limit how many steps hold a slot at once. Set each limit before turning schedules on:", ""]
         for p, lim in sorted(result.pools.items()):
             out += [f"- `{p}`: {lim}", "", "  ```", f"  dagster instance concurrency set {p} <limit>", "  ```"]
+    if result.gate:
+        out += ["", "## Resource gate (Control-M resources a pool cannot express)", "",
+                "Shell and SQL jobs that take several units, several resources or a shared lock hold them through the "
+                "`ResourceGateResourceComponent` in `defs/ctm_resources`. Set each counter's capacity to the Control-M maximum "
+                "before turning schedules on (written as the largest quantity one job asks for):", ""]
+        out += [f"- `{n}`: {q}" for n, q in sorted(result.gate.items())]
     stubs = [i for i in jobs if i.status in (STUB,)]
     if stubs or result.env:
         out += ["", "## Needs your input", ""]

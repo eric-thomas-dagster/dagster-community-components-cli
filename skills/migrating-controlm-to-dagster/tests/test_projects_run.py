@@ -124,3 +124,38 @@ def test_file_watcher_times_out_when_the_file_never_comes(runnable):
         "r = job.execute_in_process(asset_selection=[dg.AssetKey('run_local__waitinput')], raise_on_error=False)\n"
         "print('OK', r.success)\n"), env={"CTM_DRY_RUN": ""})
     assert "OK False" in out
+
+
+def test_ssh_partitions_and_resource_gate_project_runs_0_10_234(tmp_path):
+    """--remote ssh --partitions daily on the 0.10.234 sample: the project loads; the weekday schedule ticks a run of its
+    own day's partition; a dry run renders the ssh_asset command for that ODATE without connecting; the gated shell and
+    SQL steps really run, holding the resource_gate (SQLite under DAGSTER_HOME)."""
+    from test_convert import ADOPT_234
+    src = tmp_path / "a234.json"
+    src.write_text(json.dumps(ADOPT_234), encoding="utf-8")
+    proj = convert_to(tmp_path / "proj", src, extra=("--remote", "ssh", "--partitions", "daily"))
+    rc, out = dg_check(proj)
+    assert rc == 0, out[-4000:]
+    db = (tmp_path / "db.sqlite").as_posix()
+    out = run_in_project(proj, (
+        "import datetime, json\n"
+        "sch = defs.get_schedule_def('f_schedule_1')\n"
+        "ctx = dg.build_schedule_context(instance=dg.DagsterInstance.ephemeral(), repository_def=defs.get_repository_def(),\n"
+        "    scheduled_execution_time=datetime.datetime(2026, 3, 2, 6, 0, tzinfo=datetime.timezone.utc))\n"
+        "print('TICK', [rr.partition_key for rr in sch.evaluate_tick(ctx).run_requests])\n"
+        "pjob = defs.get_job_def(sch.job_name)\n"
+        "r = pjob.execute_in_process(partition_key='2026-03-02', raise_on_error=False)\n"
+        "print('DRY', r.success, sorted(e.step_key for e in r.all_events if e.event_type_value == 'STEP_FAILURE'))\n"
+        "mats = [e.event_specific_data.materialization for e in r.all_events if e.event_type_value == 'ASSET_MATERIALIZATION']\n"
+        "print('SSHMETA', json.dumps({k: str(v.value) for m in mats if m.asset_key.to_user_string() == 'f__extract' for k, v in m.metadata.items()}))\n"),
+        env={"CTM_DRY_RUN": "1", "CTM_CONN_DB": f"sqlite:///{db}"})
+    assert "TICK ['2026-03-02']" in out, out            # a Monday tick runs the Monday partition (partition_end_offset 1)
+    assert "DRY True []" in out, out
+    assert "20260302" in out.split("SSHMETA ", 1)[1], out   # %%$ODATE -> the partition's day, rendered by ssh_asset's dry run
+    out = run_in_project(proj, (
+        "sch = defs.get_schedule_def('f_schedule_1')\n"
+        "pjob = defs.get_job_def(sch.job_name)\n"
+        "r = pjob.execute_in_process(partition_key='2026-03-03', asset_selection=[dg.AssetKey('f__report'), dg.AssetKey('f__close')])\n"
+        "print('REAL', r.success)\n"), env={"CTM_DRY_RUN": "", "CTM_CONN_DB": f"sqlite:///{db}"})
+    assert "REAL True" in out, out
+    assert (proj / ".dagster_home" / "resource_gate.db").exists()       # the gate's holds table, SQLite under DAGSTER_HOME
