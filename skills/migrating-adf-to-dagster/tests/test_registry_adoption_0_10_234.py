@@ -338,14 +338,6 @@ def test_row6_a_webhook_runs_as_webhook_callback_asset_and_waits_for_the_callbac
         assert md["callback_output"].data == {"rows": 42}
 
 
-def test_row6_webhook_authentication_stays_a_loud_stub(tmp_path):
-    acts = [{"name": "Hook", "type": "WebHook", "typeProperties": {"url": "https://x.example/h", "method": "POST", "body": {},
-             "authentication": {"type": "MSI", "resource": "https://management.azure.com/"}}}]
-    result, _, _ = _project(tmp_path, acts)
-    (stub,) = result.meta["pipelines"]["P"]["stubs"]
-    assert "MSI" in str(stub) and "webhook_callback_asset" in str(stub)
-
-
 # ---- row 7: AzureMLExecutePipeline -> azure_ml_pipeline_job_asset; Custom -> azure_batch_task_asset ---------------------------------------------------
 
 def test_row7_an_azure_ml_pipeline_runs_on_the_derived_endpoint_and_is_polled_with_a_faked_ml_client(tmp_path, monkeypatch):
@@ -404,7 +396,7 @@ def test_row7_a_custom_activity_runs_as_a_batch_task_on_a_faked_batch_client(tmp
     assert result.meta["pipelines"]["P"]["stubs"] == []
     text = next((out / "src").rglob("adf_batch_*/defs.yaml")).read_text()
     assert "AzureBatchTaskAssetComponent" in text and "ADF_BATCH_BATCH_ACCESS_KEY" in text and "blob_prefix: etl/v2/" in text
-    assert "activity.json" in " ".join(result.questions["P"])
+    assert "ADF_BATCH_BATCH_POOL_OS" in " ".join(result.questions["P"])
     seen = []
 
     class Client:
@@ -417,23 +409,18 @@ def test_row7_a_custom_activity_runs_as_a_batch_task_on_a_faked_batch_client(tmp
             self.file = types.SimpleNamespace(get_from_task=lambda j, t, n: [b"done\n"])
     monkeypatch.setattr(azure.batch, "BatchServiceClient", Client)
     monkeypatch.setenv("ADF_BATCH_BATCH_ACCESS_KEY", "k")
+    monkeypatch.setenv("ADF_BATCH_BATCH_POOL_OS", "linux")
     monkeypatch.setenv("ADF_BATCH_BLOB_APPS_CONTAINER_URL", "https://x.blob.core.windows.net/apps?sv=1")
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     _materialize(_defs(monkeypatch, out, pkg), "p_run_exe", ok=exit_code == 0)
     assert seen[0] == ("client", "contosobatch", "k", "https://contosobatch.westeurope.batch.azure.com") and seen[1][0] == "job" and seen[1][2] == "etl-pool"
     task = seen[2][1]
-    assert task.command_line == "cmd /c run.cmd"
+    # 0.10.235: extendedProperties also go to activity.json, written by a wrapper for the pool's OS (tests/test_registry_adoption_0_10_235.py decodes it)
+    assert task.command_line.startswith("/bin/sh -c '") and task.command_line.endswith(" && cmd /c run.cmd'")
     (rf,) = task.resource_files
     assert rf.storage_container_url == "https://x.blob.core.windows.net/apps?sv=1" and rf.blob_prefix == "etl/v2/"
     assert {e.name: e.value for e in task.environment_settings} == {"ACTIVITY_EXTENDED_PROPERTIES": json.dumps({"day": "2026-12-01"})}
     assert task.constraints.retention_time.days == 2 and seen[-1][0] == "delete"
-
-
-def test_row7_custom_reference_objects_stay_a_loud_stub(tmp_path):
-    acts, ls = _batch_factory(referenceObjects={"linkedServices": [_ref("Blob", "LinkedServiceReference")], "datasets": []})
-    result, _, _ = _project(tmp_path, acts, linked_services=ls)
-    (stub,) = result.meta["pipelines"]["P"]["stubs"]
-    assert "linkedServices.json" in str(stub)
 
 
 # ---- row 8: Salesforce copy -> salesforce_to_file_asset on a salesforce_resource ------------------------------------------------------------------
@@ -484,14 +471,6 @@ def test_row8_a_salesforce_copy_runs_on_salesforce_resource_s_soap_login_and_wri
     assert logins == [("etl@contoso.com", "pw", "tok", "contoso.my")] and len(calls) == 1
     text = open(f"{root}/raw/sf/contacts.csv", newline="").read()
     assert text.splitlines()[0] == "Id,Name,Account.Name" and "003A,Ann,Acme" in text
-
-
-def test_row8_salesforce_v2_client_credentials_stay_a_loud_stub(tmp_path):
-    acts, ls, ds = _sf_factory("SalesforceV2", {"environmentUrl": "https://contoso.my.salesforce.com", "authenticationType": "OAuth2ClientCredential",
-                                                "clientId": "cid", "clientSecret": {"type": "SecureString", "value": "x"}})
-    result, _, _ = _project(tmp_path, acts, linked_services=ls, datasets=ds)
-    (stub,) = result.meta["pipelines"]["P"]["stubs"]
-    assert "client credentials" in str(stub) and "salesforce_resource" in str(stub)
 
 
 # ---- row 10: Fabric Lakehouse table -> Warehouse copy -> fabric_lakehouse_warehouse_copy -----------------------------------------------------------

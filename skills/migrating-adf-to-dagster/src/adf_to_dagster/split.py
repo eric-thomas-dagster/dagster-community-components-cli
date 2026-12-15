@@ -1604,11 +1604,10 @@ def _webhook(f: Factory, a: Activity, pipe_slug: str) -> Comp:
     """WebHook -> WebhookCallbackAssetComponent (registry 0.10.234, templates #237): POST with callBackUri in the body, wait up to `timeout` for the callback,
     reportStatusOnCallBack fails on a callback StatusCode >= 400 or Error. The callback reaches the asset directly (listen mode); the deployment gives it a
     reachable route (ADF_WEBHOOK_<PIPELINE>_<ACTIVITY>_CALLBACK_BASE_URL, _LISTEN_PORT). A header whose name reads like a secret comes from an environment
-    variable (header_env_vars); authentication other than headers has no field."""
+    variable (header_env_vars). `authentication` (registry 0.10.235, templates #270) is an http_resource of the activity's own, named in resource_key
+    (see _webhook_auth)."""
     tp = a.props if isinstance(a.props, dict) else {}
-    if tp.get("authentication"):
-        raise NotEligible(f"authentication type {(tp['authentication'] or {}).get('type', '?')!r}: webhook_callback_asset sends no auth of its own, only headers")
-    extra = sorted(k for k in tp if k not in {"url", "method", "headers", "body", "timeout", "reportStatusOnCallBack", "disableCertValidation"})
+    extra = sorted(k for k in tp if k not in {"url", "method", "headers", "body", "timeout", "reportStatusOnCallBack", "disableCertValidation", "authentication"})
     if extra:
         raise NotEligible(f"{', '.join(extra)} have no field on webhook_callback_asset")
     url = tp.get("url")
@@ -1661,11 +1660,61 @@ def _webhook(f: Factory, a: Activity, pipe_slug: str) -> Comp:
         notes.append(f"header(s) {', '.join(header_env)} are read from {', '.join(header_env.values())} (never written to YAML)")
     if tp.get("disableCertValidation"):
         notes.append("disableCertValidation is not carried over: the certificate is checked")
+    resources, auth_envs, deps = {}, [], ["requests"]
+    if tp.get("authentication"):
+        rk = f"webhook_{_slug(pipe_slug)}_{_slug(a.name)}"
+        res, auth_envs, auth_note = _webhook_auth(tp["authentication"], base)
+        resources[rk] = ("HTTPResourceComponent", {"resource_key": rk, **res})
+        attrs["resource_key"] = rk
+        notes.append(f"authentication: {auth_note}, on http_resource {rk} (resource_key); " + (f"set {', '.join(auth_envs)} (never copied from ADF)" if auth_envs else "no secret"))
+        if res.get("auth_type") in ("azure_managed_identity", "azure_client_certificate"):
+            deps.append("azure-identity")
     q = (f"WebHook {a.name}: which public URL can {url} call back on? Set {base}_CALLBACK_BASE_URL to a route (load balancer, ingress or tunnel) to this run's "
          f"listener and {base}_LISTEN_PORT to the port behind it; or run a webhook_inbox_receiver and switch callback_mode to inbox"
-         + (f". Set {', '.join(header_env.values())}" if header_env else ""))
+         + (f". Set {', '.join([*header_env.values(), *auth_envs])}" if header_env or auth_envs else ""))
     return Comp("registry", a.name, [], {"type": "WebhookCallbackAssetComponent", "folder": "adf_webhook", "key_field": "asset_name", "attrs": attrs,
-                                         "deps": ["requests"], "question": q}, notes)
+                                         "resources": resources, "deps": deps, "question": q}, notes)
+
+
+def _webhook_auth(auth, base: str) -> tuple[dict, list, str]:
+    """A WebHook's `authentication` as http_resource settings (the mapping in webhook_callback_asset's README, registry 0.10.235): (attrs, env vars to set,
+    what it is). Every secret is an environment variable named after the activity; the tenant, client id and resource are literal, as in the export."""
+    if not isinstance(auth, dict) or is_dynamic({k: v for k, v in auth.items() if k not in ("password", "pfx")}):
+        raise NotEligible("the WebHook's authentication is an expression, which a component's configuration cannot take")
+    typ = str(auth.get("type", ""))
+    resource = auth.get("resource")
+    scope = (str(resource).rstrip("/") + "/.default") if isinstance(resource, str) and resource else None
+    if auth.get("credential"):
+        if typ.lower() != "msi":
+            raise NotEligible(f"authentication {typ} through a credential reference: the export holds no client id or secret for it")
+    if typ.lower() == "msi":
+        if not scope:
+            raise NotEligible("MSI authentication names no resource")
+        attrs = {"auth_type": "azure_managed_identity", "azure_scope": scope}
+        envs = []
+        if auth.get("credential"):                                  # a user-assigned identity: the export holds a credential reference, not its client id
+            attrs["azure_managed_identity_client_id"] = "{{ env." + base + "_MI_CLIENT_ID or '' }}"
+            envs.append(base + "_MI_CLIENT_ID")
+        return attrs, envs, f"managed identity for {resource}" + (" (user-assigned: its client id from " + base + "_MI_CLIENT_ID)" if envs else "")
+    if typ == "ServicePrincipal":
+        tenant = auth.get("userTenant") or auth.get("tenant")
+        cid = auth.get("username") or auth.get("servicePrincipalId")
+        if not all(isinstance(x, str) and x for x in (tenant, cid)) or not scope:
+            raise NotEligible("the service principal authentication names no literal tenant, client id or resource")
+        if auth.get("pfx") or str(auth.get("servicePrincipalCredentialType", "")).lower() == "serviceprincipalcert":
+            return ({"auth_type": "azure_client_certificate", "azure_tenant_id": tenant, "azure_client_id": cid, "azure_scope": scope,
+                     "azure_client_certificate_env_var": base + "_PFX", "azure_client_certificate_password_env_var": base + "_PFX_PASSWORD"},
+                    [base + "_PFX", base + "_PFX_PASSWORD"], f"service principal {cid} with a certificate (azure_client_certificate) for {resource}")
+        return ({"auth_type": "oauth2_client_credentials", "oauth2_token_url": "{{ env.AZURE_AUTHORITY_HOST or 'https://login.microsoftonline.com' }}/" + tenant + "/oauth2/v2.0/token",
+                 "oauth2_client_id": cid, "oauth2_client_secret_env_var": base + "_CLIENT_SECRET", "oauth2_scope": scope},
+                [base + "_CLIENT_SECRET"], f"service principal {cid} with a secret (oauth2_client_credentials) for {resource}")
+    if typ == "Basic":
+        return ({"auth_type": "basic", "auth_username_env_var": base + "_USERNAME", "auth_password_env_var": base + "_PASSWORD"},
+                [base + "_USERNAME", base + "_PASSWORD"], "basic authentication" + (f" (user {auth['username']} in the export)" if isinstance(auth.get("username"), str) else ""))
+    if typ == "ClientCertificate":
+        return ({"client_cert_pfx_env_var": base + "_PFX", "client_cert_password_env_var": base + "_PFX_PASSWORD"}, [base + "_PFX", base + "_PFX_PASSWORD"],
+                "a client certificate (mutual TLS)")
+    raise NotEligible(f"authentication type {typ!r} has no http_resource mapping")
 
 
 def _azureml(f: Factory, a: Activity, pipe_slug: str) -> Comp:
@@ -1747,8 +1796,6 @@ def _batch(f: Factory, a: Activity, pipe_slug: str) -> Comp:
     if is_dynamic(tp):
         raise NotEligible("the command or a setting is an expression, which the component's configuration cannot take")
     ref = tp.get("referenceObjects") or {}
-    if any(ref.get(k) for k in ("linkedServices", "datasets")):
-        raise NotEligible("referenceObjects: ADF writes linkedServices.json / datasets.json for the program, which azure_batch_task_asset does not")
     cmd = tp.get("command")
     if not isinstance(cmd, str) or not cmd.strip():
         raise NotEligible("no command")
@@ -1772,8 +1819,23 @@ def _batch(f: Factory, a: Activity, pipe_slug: str) -> Comp:
         if not isinstance(ep, dict) or any(isinstance(v, dict) and (v.get("type") == "SecureString" or "redacted" in v) for v in ep.values()):
             raise NotEligible("a secure extendedProperty would be written to YAML: not carried over (no secrets in the generated project)")
         attrs["extended_properties"] = _keep_str(ep)
-        notes.append("extendedProperties reach the task as JSON in ACTIVITY_EXTENDED_PROPERTIES; ADF writes them to activity.json, which the component does not: "
-                     "a program that reads activity.json needs a wrapper that writes it from that variable")
+    if ep or any(ref.get(k) for k in ("linkedServices", "datasets")):
+        # registry 0.10.235 (templates #270): ADF's activity.json / linkedServices.json / datasets.json, written into the task's working directory by
+        # wrapping the command line (the pool's OS picks the shell); a literal credential in them is refused at load, so secrets are dropped here first
+        lss, dss, dropped = _batch_reference_objects(f, ref)
+        rf: dict = {"activity": True, "activity_name": a.name, "os": "{{ env." + base + "_POOL_OS or 'windows' }}"}
+        if ref.get("linkedServices"):
+            rf["linked_services"] = lss
+        if ref.get("datasets"):
+            rf["datasets"] = dss
+        attrs["reference_files"] = rf
+        envs.append(base + "_POOL_OS")
+        notes.append("ADF's reference files are written into the task's working directory before the command runs (reference_files): activity.json"
+                     + (", linkedServices.json" if lss else "") + (", datasets.json" if dss else "") + f"; the command is wrapped for the pool's OS ({base}_POOL_OS, "
+                     "windows unless set to linux)" + ("; extendedProperties are also in ACTIVITY_EXTENDED_PROPERTIES" if ep else ""))
+        if dropped:
+            notes.append(f"secret values are not written to linkedServices.json ({', '.join(dropped)}): the program must read them from the task's environment "
+                         "or Key Vault (a Key Vault reference is kept)")
     if tp.get("retentionTimeInDays") not in (None, ""):
         attrs["retention_days"] = float(tp["retentionTimeInDays"])
     au = tp.get("autoUserSpecification") or {}
@@ -1781,10 +1843,55 @@ def _batch(f: Factory, a: Activity, pipe_slug: str) -> Comp:
         if str(au.get("scope", "Pool")).lower() != "pool":
             raise NotEligible("an admin auto-user with task scope: the component's run_elevated is pool scope")
         attrs["run_elevated"] = True
-    q = (f"Custom activity {a.name}: set {' and '.join(envs)}. Does the program read activity.json, linkedServices.json or datasets.json? The Batch task gets "
-         "extendedProperties only as JSON in ACTIVITY_EXTENDED_PROPERTIES, so such a program needs a small wrapper")
+    q = (f"Custom activity {a.name}: set {' and '.join(envs)}." + (f" Is pool {pool} Windows or Linux ({base}_POOL_OS: the reference files are written by a "
+         "PowerShell or /bin/sh wrapper around the command)?" if attrs.get("reference_files") else " Does the program read activity.json? ADF writes it on every run; "
+         "here it is written only when the activity has extendedProperties or referenceObjects")
+         + (" Secret values were left out of linkedServices.json: how does the program get them?" if any("secret values" in n for n in notes) else ""))
     return Comp("registry", a.name, [], {"type": "AzureBatchTaskAssetComponent", "folder": "adf_batch", "key_field": "asset_name", "attrs": attrs,
                                          "deps": ["azure-batch~=14.2"], "question": q}, notes, [])
+
+
+_BATCH_SECRET_KEYS = {"password", "secret", "clientsecret", "accountkey", "connectionstring", "sastoken", "sasuri", "serviceprincipalkey", "apikey",
+                      "accesstoken", "token", "encryptedcredential", "privatekey"}       # azure_batch_task_asset's _SECRET_KEYS (0.10.235): refused as literal strings
+
+
+def _batch_reference_objects(f: Factory, ref: dict) -> tuple[list, list, list]:
+    """(linked service objects, dataset objects, dropped secret paths) for reference_files, in ADF's {name, properties} shape. The export's values are already
+    redacted (loader.redact); every redacted value and every literal string under a credential-looking key is dropped, a Key Vault reference is restored as one."""
+    dropped: list[str] = []
+
+    def clean(o, path):
+        if isinstance(o, dict):
+            if "redacted" in o:
+                if o["redacted"] == "AzureKeyVaultSecret":
+                    return {"type": "AzureKeyVaultSecret", "secretName": o.get("secretName"), "store": {"referenceName": o.get("store"), "type": "LinkedServiceReference"}}
+                dropped.append(path)
+                return None
+            out = {}
+            for k, v in o.items():
+                if isinstance(v, str) and (v == "<redacted>" or k.lower() in _BATCH_SECRET_KEYS):
+                    dropped.append(f"{path}.{k}")
+                    continue
+                c = clean(v, f"{path}.{k}")
+                if c is not None:
+                    out[k] = c
+            return out
+        if isinstance(o, list):
+            return [x for x in (clean(v, f"{path}[{i}]") for i, v in enumerate(o)) if x is not None]
+        return o
+    lss, dss = [], []
+    for r in ref.get("linkedServices") or []:
+        ls = f.linked_services.get(_ref_name(r))
+        if ls is None:
+            raise NotEligible(f"referenceObjects names linked service {_ref_name(r)!r}, which is not in the export")
+        lss.append({"name": ls.name, "properties": {"type": ls.type, "typeProperties": clean(ls.props, ls.name)}})
+    for r in ref.get("datasets") or []:
+        ds = f.datasets.get(_ref_name(r))
+        if ds is None:
+            raise NotEligible(f"referenceObjects names dataset {_ref_name(r)!r}, which is not in the export")
+        dss.append({"name": ds.name, "properties": {"type": ds.type, "linkedServiceName": {"referenceName": ds.linked_service, "type": "LinkedServiceReference"},
+                                                    "typeProperties": clean(ds.props, ds.name)}})
+    return _keep_str(lss), _keep_str(dss), dropped
 
 
 def _kusto(f: Factory, a: Activity, pipe_slug: str) -> Comp:
@@ -1857,11 +1964,16 @@ def _salesforce(f: Factory, a: Activity) -> Comp:
     if ls is None or ls.type not in ("Salesforce", "SalesforceV2"):
         raise NotEligible(f"linked service {dsi.linked_service!r} is not a Salesforce linked service in the export")
     lp = ls.props
-    if ls.type == "SalesforceV2" or str(lp.get("authenticationType", "")).lower().startswith("oauth2"):
-        raise NotEligible("SalesforceV2 authenticates with OAuth 2.0 client credentials (clientId / clientSecret), which salesforce_resource has no auth mode for "
-                          "(password, jwt_bearer, soap)")
+    v2 = ls.type == "SalesforceV2" or str(lp.get("authenticationType", "")).lower().startswith("oauth2")
     user = lp.get("username")
-    if not isinstance(user, str) or not user or not _literal(user):
+    if v2:
+        if str(lp.get("authenticationType", "OAuth2ClientCredential")) != "OAuth2ClientCredential":
+            raise NotEligible(f"SalesforceV2 authentication {lp.get('authenticationType')!r} has no salesforce_resource auth mode (client_credentials covers OAuth2ClientCredential)")
+        domain = _sf_domain(lp.get("environmentUrl"))
+        if not (domain.endswith(".my") or ".my." in domain + "."):
+            raise NotEligible(f"environmentUrl {lp.get('environmentUrl')!r} is not a My Domain host: salesforce_resource's client_credentials login needs the org's "
+                              "My Domain (Salesforce serves that grant only there)")
+    elif not isinstance(user, str) or not user or not _literal(user):
         raise NotEligible("the linked service names no literal username")
     extra = sorted(k for k in src if k not in {"type", "query", "readBehavior", "includeDeletedObjects"})
     if extra:
@@ -1906,16 +2018,27 @@ def _salesforce(f: Factory, a: Activity) -> Comp:
         attrs["csv_quotechar"] = quote
     if enc != "utf-8":
         attrs["csv_encoding"] = enc
-    res = {"resource_key": rk, "username": user, "auth_mode": "soap", "password_env_var": base + "_PASSWORD", "security_token_env_var": base + "_SECURITY_TOKEN",
-           "domain": _sf_domain(lp.get("environmentUrl"))}
+    if v2:
+        # registry 0.10.235 (templates #270): auth_mode client_credentials, the Connected App's consumer key and secret, on the org's My Domain
+        res = {"resource_key": rk, "auth_mode": "client_credentials", "consumer_key_env_var": base + "_CLIENT_ID", "consumer_secret_env_var": base + "_CLIENT_SECRET",
+               "domain": _sf_domain(lp.get("environmentUrl"))}
+        cid = lp.get("clientId")
+        login = (f"Salesforce login: OAuth 2.0 client credentials on My Domain {res['domain']}, consumer key from {base}_CLIENT_ID"
+                 + (f" (the export names {cid})" if isinstance(cid, str) and cid and _literal(cid) else "") + f" and secret from {base}_CLIENT_SECRET; the Connected "
+                 "App's Run As user reads the records")
+        ask = f"set {base}_CLIENT_ID and {base}_CLIENT_SECRET (the Connected App's consumer key and secret)"
+    else:
+        res = {"resource_key": rk, "username": user, "auth_mode": "soap", "password_env_var": base + "_PASSWORD", "security_token_env_var": base + "_SECURITY_TOKEN",
+               "domain": _sf_domain(lp.get("environmentUrl"))}
+        login = (f"Salesforce login: user {user}, password from {base}_PASSWORD and security token from {base}_SECURITY_TOKEN (SOAP login, as the Salesforce linked "
+                 "service's basic authentication)")
+        ask = f"set {base}_PASSWORD and {base}_SECURITY_TOKEN for {user}"
     if lp.get("apiVersion"):
         res["api_version"] = str(lp["apiVersion"])
     notes = ["runs as salesforce_to_file_asset on a salesforce_resource: the SOQL query's records (relationship fields as dotted columns, Salesforce's attributes "
              "dropped) are written as one delimited text file" + (" including deleted records (queryAll)" if include_deleted else ""),
-             f"Salesforce login: user {user}, password from {base}_PASSWORD and security token from {base}_SECURITY_TOKEN (SOAP login, as the Salesforce linked "
-             f"service's basic authentication); sink credentials: set {cred_note}"]
-    q_ = (f"Salesforce copy {a.name}: set {base}_PASSWORD and {base}_SECURITY_TOKEN for {user}, and {cred_note}. Compare the file with one ADF wrote: "
-          "values are written as Salesforce's JSON returns them")
+             f"{login}; sink credentials: set {cred_note}"]
+    q_ = (f"Salesforce copy {a.name}: {ask}, and {cred_note}. Compare the file with one ADF wrote: values are written as Salesforce's JSON returns them")
     return Comp("registry", a.name, [], {"type": "SalesforceToFileAssetComponent", "folder": "adf_salesforce", "key_field": "asset_key", "attrs": attrs,
                                          "resources": {rk: ("SalesforceResourceComponent", res)}, "deps": ["requests", "pandas", "fsspec", "adlfs"], "question": q_},
                 notes, [])
