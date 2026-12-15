@@ -59,8 +59,9 @@ def test_bound_insert_uses_insert_rows_and_a_dotted_schema_the_literal_insert():
             calls.append((schema, table, rows, create_table))
             return len(rows)
 
-        def get_connection(self):
-            return _Conn(log)
+        def execute(self, sql, **kw):                     # sl.sql_run (registry 0.10.235: none_if_no_result_set)
+            log.append(("execute", sql, None))
+            return None
 
     rows = [{"a": 1, "b": {"x": 1}}]
     assert sl.bound_insert(Res(), "dbapi", "ops", "stg", rows, "`", create_table=True) == 1
@@ -79,11 +80,11 @@ def test_snowflake_and_databricks_insert_emit_insert_rows(tmp_path):
                                                                            "useUnityCatalog": _lit(False)}, ins=("input0",), outs=()), *DBX)}
     out, proj = _convert(tmp_path, snaps, [("g", "output0", "i", "input0"), ("g", "output0", "d", "input0")], params=[("schema_name", "S"), ("table_name", "T")])
     src = (out / "src/snaplogic_project/defs/p1/p1.py").read_text(encoding="utf-8")
-    assert "'ctx', schema, table, rows, None, create_table=True)" in src
+    assert "'ctx', schema, table, rows, None, create_table=True, quote_identifiers=False)" in src
     assert "sl.bound_insert(context.resources.sl_databricks_dbx, 'dbapi', schema, table, rows, '`', create_table=False)" in src
     todos = " ".join(t for o in proj.pipelines[0].outcomes for t in o.todos)
     assert "createTable: CREATE TABLE IF NOT EXISTS first" in todos and "here the table must already exist" not in todos
-    assert '"dagster-community-components>=0.10.232"' in (out / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"dagster-community-components>=0.10.235"' in (out / "pyproject.toml").read_text(encoding="utf-8")
 
 
 # The generated project, with dagster_snowflake blocked (the stand-in loads) and the stand-in's connection replaced by a recording fake.
