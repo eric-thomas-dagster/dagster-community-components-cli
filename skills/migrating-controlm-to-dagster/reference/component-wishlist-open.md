@@ -48,8 +48,8 @@ Found while adopting these (asks for the registry, not blocking):
 
 | # | Component | Gap | Effect here | Ask |
 |---|---|---|---|---|
-| 23 | `sap_job_trigger_asset` | `schema.json` in the 0.10.234 wheel has no `job_count_selector` or `steps` (they are in `component.py`'s model) | the converter's field snapshot (`tools/snapshot_registry_fields.py`) dropped them until it also read the pydantic model's fields | regenerate the component's `schema.json` from the model |
-| 24 | `sap_job_trigger_asset` (and any `str` field) | Dagster renders YAML strings with Jinja's `NativeTemplate`, so `job_count: '12345678'` reaches the model as an int and fails `Optional[str]` | the converter writes a numeric job count as `"'12345678'"` (evaluates back to the string); before this, every R3 COPY with `SpecificJob` failed to load (only unit-tested) | coerce numeric input to `str` in `job_count` (a `field_validator(mode="before")`) |
+| 23 | `sap_job_trigger_asset` | `schema.json` in the 0.10.234 wheel has no `job_count_selector` or `steps` (they are in `component.py`'s model) | the converter's field snapshot (`tools/snapshot_registry_fields.py`) dropped them until it also read the pydantic model's fields | regenerate the component's `schema.json` from the model. **Fixed in the registry, pending the next release** (templates #265): `schema.json` now lists `job_count_selector` and `steps` |
+| 24 | `sap_job_trigger_asset` (and any `str` field) | Dagster renders YAML strings with Jinja's `NativeTemplate`, so `job_count: '12345678'` reaches the model as an int and fails `Optional[str]` | the converter writes a numeric job count as `"'12345678'"` (evaluates back to the string); before this, every R3 COPY with `SpecificJob` failed to load (only unit-tested) | coerce numeric input to `str` in `job_count` (a `field_validator(mode="before")`). **Fixed in the registry, pending the next release** (templates #265): a numeric `job_count` is turned back into text and left-padded to 8 digits; the other SAP id/name fields (`job_name`, `variant_name`, `process_chain_id`, `event_id`, `target_server`, ...) are coerced to strings too. Keep the quoted workaround until a release with #265 is on PyPI, then drop it |
 
 ## SAP: what the converter uses, and asks for `sap_job_trigger_asset`
 
@@ -86,7 +86,7 @@ validation), rows 23 and 24 above, and one follow-on of row 13:
 
 | # | Component | Gap | Effect on a Control-M migration today | Ask |
 |---|---|---|---|---|
-| 25 | `ssh_asset`, `spark_submit_asset`, `object_store_copy_asset`, `wait_until_asset` | no `resource_gate` (templates #248 put it on `shell_command_asset` / `sql_asset` only) | a job of these types that shares a gated Control-M resource keeps a pool slot and does not wait for the gate's holders (noted per job, gap row in MIGRATION.md); `--remote ssh` jobs with such resources lose the gate | the same opt-in `resource_gate` on these components |
+| 25 | `ssh_asset`, `spark_submit_asset`, `object_store_copy_asset`, `wait_until_asset` | no `resource_gate` (templates #248 put it on `shell_command_asset` / `sql_asset` only) | a job of these types that shares a gated Control-M resource keeps a pool slot and does not wait for the gate's holders (noted per job, gap row in MIGRATION.md); `--remote ssh` jobs with such resources lose the gate | the same opt-in `resource_gate` on these components. **Fixed in the registry, pending the next release** (templates #265): the opt-in `resource_gate` is now on all four; adopt after the release |
 
 
 ## Converter follow-ups (the registry already has the piece; not asks)
