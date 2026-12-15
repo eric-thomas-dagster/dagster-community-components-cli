@@ -755,7 +755,7 @@ def registry() -> dict:
     cms = [folder("Landing Folder", "C:\\ETL\\Landing", 3), folder("Orders File", "C:\\ETL\\Drop\\orders.csv", 0),
            folder("Archive Share", "\\\\fileserver\\etl\\archive"), folder("Scratch Folder", "C:\\ETL\\Scratch"), folder("Marker File", "C:\\ETL\\Drop\\ready.flag", 0)]
     t = [fs_task("Package\\Make Landing", "Make Landing", "CreateDirectory", "Landing Folder", overwrite=False),
-         fs_task("Package\\Copy Orders", "Copy Orders", "CopyFile", "Orders File", "Landing Folder"),
+         fs_task("Package\\Copy Orders", "Copy Orders", "CopyFile", "Orders File", "Landing Folder", overwrite=False),
          fs_task("Package\\Archive Orders", "Archive Orders", "MoveFile", "Orders File", "Archive Share"),
          fs_task("Package\\Clear Scratch", "Clear Scratch", "DeleteDirectoryContent", "Scratch Folder"),
          fs_task("Package\\Remove Marker", "Remove Marker", "DeleteFile", "Marker File")]

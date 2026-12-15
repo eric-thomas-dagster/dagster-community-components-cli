@@ -473,29 +473,29 @@
   "degraded": [],
   "call_assets": {
    "Load DimCustomer SCD": [
-    "dimcustomerscd"
+    "dimcustomerscd__load_dimcustomer_scd"
    ],
    "Load DimCustomer SCD/StgCustomer": [
-    "dimcustomerscd"
+    "dimcustomerscd__load_dimcustomer_scd"
    ],
    "Load DimCustomer SCD/Slowly Changing Dimension": [
-    "dimcustomerscd"
+    "dimcustomerscd__load_dimcustomer_scd"
    ],
    "Load DimCustomer SCD/Insert New": [
-    "dimcustomerscd"
+    "dimcustomerscd__load_dimcustomer_scd"
    ],
    "Load DimCustomer SCD/Update Changing": [
-    "dimcustomerscd"
+    "dimcustomerscd__load_dimcustomer_scd"
    ],
    "Load DimCustomer SCD/Expire Current": [
-    "dimcustomerscd"
+    "dimcustomerscd__load_dimcustomer_scd"
    ],
    "Load DimCustomer SCD/Insert History": [
-    "dimcustomerscd"
+    "dimcustomerscd__load_dimcustomer_scd"
    ]
   },
   "assets": [
-   "dimcustomerscd"
+   "dimcustomerscd__load_dimcustomer_scd"
   ]
  },
  "manifest_units": [
