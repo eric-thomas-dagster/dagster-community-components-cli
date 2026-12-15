@@ -1,6 +1,6 @@
 # Open gaps for the components (handoff, gaps only)
 
-**2026-12-14, first written on `dagster-community-components` 0.10.231, re-checked on 0.10.232; 2026-12-15 re-checked on 0.10.234 and 0.10.235** (installed from PyPI; the converter's tests run on it, and the converter's floor is `>=0.10.235`).
+**2026-12-14, first written on `dagster-community-components` 0.10.231, re-checked on 0.10.232; 2026-12-15 re-checked on 0.10.234, 0.10.235 and 0.10.236** (installed from PyPI; the converter's tests run on it, and the converter's floor is `>=0.10.236`).
 Found while converting the samples in `tests/fixtures/`. "Run" means seen in a generated project executed by the
 tests (stand-ins, no live Control-M); "read" means checked in the component's `component.py` / `schema.json`.
 Rows 1-15 come from the converter's gap list; rows 16-22 from running the generated projects. Each row was searched first with `dagster-component search "<words>" --json` (the searches are named) so none is
@@ -80,16 +80,22 @@ DEFTABLE (XML) SAP jobs keep their parameters in `%%SAPR3-*` AUTOEDIT variables,
 |---|---|---|---|
 | 23 | `sap_job_trigger_asset` `schema.json` had no `job_count_selector` or `steps` (only in `component.py`) | `schema.json` lists both | **confirmed**: the regenerated `registry_fields.json` gets both from `schema.json`. `tools/snapshot_registry_fields.py` keeps its pydantic-model fallback as a guard against the next schema/model drift (it adds nothing on 0.10.235 for these components except `ShellCommandAssetComponent.automation_condition`) |
 | 24 | a numeric `job_count` reached the model as an int (Dagster's native Jinja) and failed `Optional[str]` | `job_count` accepts an int and pads it to 8 digits | **adopted**: the quoted `"'12345678'"` workaround is gone; `job_count` is written as plain text. Tests: `test_sap_fields_adopted_from_0_10_234` (asserts `job_count: "123"`), `test_ssh_partitions_and_resource_gate_project_runs_0_10_234` (the project with that MonitorSapJob loads in `dg check defs` and its dry run passes) |
-| 25 | no `resource_gate` on `ssh_asset`, `spark_submit_asset`, `object_store_copy_asset`, `wait_until_asset` | the same opt-in `resource_gate` on all four | **adopted**: every gate-capable job type (shell, SQL, `--remote ssh`, file watchers, file transfers, Spark) takes its resources from the gate when one of them needs it; the pool fallback and gap row now remain only for SAP jobs (row 26). Tests: `test_resource_gate_for_resources_a_pool_cannot_express_0_10_234` (file watcher gated, SAP keeps the pool), `test_remote_ssh_runs_agent_host_jobs_through_ssh_asset_0_10_234` (ssh job gated), `test_resource_gate_on_transfer_and_spark_jobs_0_10_235`, `test_ssh_partitions_and_resource_gate_project_runs_0_10_234` (gated ssh and watcher steps load and dry-run; gated shell and SQL steps really run) |
+| 25 | no `resource_gate` on `ssh_asset`, `spark_submit_asset`, `object_store_copy_asset`, `wait_until_asset` | the same opt-in `resource_gate` on all four | **adopted**: every gate-capable job type (shell, SQL, `--remote ssh`, file watchers, file transfers, Spark) takes its resources from the gate when one of them needs it; the pool fallback and gap row then remained only for SAP jobs (row 26, closed in 0.10.236). Tests: `test_resource_gate_for_resources_a_pool_cannot_express_0_10_234` (file watcher gated, SAP keeps the pool), `test_remote_ssh_runs_agent_host_jobs_through_ssh_asset_0_10_234` (ssh job gated), `test_resource_gate_on_transfer_and_spark_jobs_0_10_235`, `test_ssh_partitions_and_resource_gate_project_runs_0_10_234` (gated ssh and watcher steps load and dry-run; gated shell and SQL steps really run) |
 
-## Open (still, on 0.10.235)
+## Landed in 0.10.236 (templates #273; checked against the installed 0.10.236; adopted)
+
+| # | Asked (found adopting 0.10.235) | What landed | Converter |
+|---|---|---|---|
+| 26 | no `resource_gate` on `sap_job_trigger_asset` (row 25 covered the four other step components): an SAP job sharing a gated Control-M resource kept a pool slot and did not wait for the gate's holders | the same opt-in `resource_gate` (`resource_key` default `resource_gate`, `counters`, `locks`, `timeout_seconds`), held from before the first RFC call until the SAP job ends; unset means none. Confirmed in the 0.10.236 wheel's `schema.json` and in the regenerated `registry_fields.json` | **adopted in this PR**: an SAP job exported as Automation API JSON is gate-capable like shell / SQL / ssh / watcher / transfer / Spark jobs, so when it needs the gate (Quantity > 1, a shared lock, several resources) or touches a gated resource it gets `resource_gate: {resource_key: ctm_resource_gate, counters, locks}` instead of a pool, and the SAP gap row is gone. An SAP job that falls back to the bridge (e.g. S3 temporary variants) holds nothing in Dagster: Control-M enforces its resources, and the job's note says gated Dagster jobs do not wait for it. `--no-resource-gate` still keeps pools only. Tests: `test_resource_gate_for_resources_a_pool_cannot_express_0_10_234` (R3 COPY gated, bridged CREATE noted, pools with `--no-resource-gate`), `test_ssh_partitions_and_resource_gate_project_runs_0_10_234` (the project with the gated `sap_job_trigger_asset` loads in `dg check defs` and its dry run passes) |
+
+## Open (still, on 0.10.236)
 
 Outside the SAP table (S3 temporary variants, S5 InfoPackages, S7 archiving / batch input / profiles, S8 live
 validation):
 
 | # | Component | Gap | Effect on a Control-M migration today | Ask |
 |---|---|---|---|---|
-| 26 | `sap_job_trigger_asset` | no `resource_gate` (row 25 covered the four other step components) | an SAP job that shares a gated Control-M resource keeps a pool slot and does not wait for the gate's holders (noted per job, gap row in MIGRATION.md) | the same opt-in `resource_gate` on `sap_job_trigger_asset`. Bridged plug-in jobs need none: Control-M enforces their resources itself |
+| - | | none: row 26 landed in 0.10.236 (above) | | |
 
 
 ## Converter follow-ups (the registry already has the piece; not asks)

@@ -53,7 +53,7 @@ def extract(inputs):
               help="daily: the assets of each scheduled run get daily partitions and the schedule (restricted-day crons too) "
                    "runs the partition of its own day, so the partition key is the ODATE. Default: unpartitioned.")
 @click.option("--resource-gate/--no-resource-gate", default=True, show_default=True,
-              help="Jobs (all but SAP / bridged) whose Control-M resources a pool cannot express (Quantity > 1, shared locks, several "
+              help="Converted jobs (every type, SAP included; not bridged ones) whose Control-M resources a pool cannot express (Quantity > 1, shared locks, several "
                    "resources) hold them through one ResourceGateResourceComponent. --no-resource-gate keeps pools only.")
 def convert(inputs, out, package, timezone, new_day, partition_start, force, run_as, remote, partitions, resource_gate):
     """Write a Dagster project made of registry components, plus MIGRATION.md and migration_manifest.json."""
