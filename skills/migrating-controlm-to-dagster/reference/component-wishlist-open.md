@@ -1,6 +1,6 @@
 # Open gaps for the components (handoff, gaps only)
 
-**2026-12-14, first written on `dagster-community-components` 0.10.231, re-checked on 0.10.232** (installed from PyPI; the converter's tests run on it).
+**2026-12-14, first written on `dagster-community-components` 0.10.231, re-checked on 0.10.232; 2026-12-15 re-checked on 0.10.234** (installed from PyPI; the converter's tests run on it, and the converter's floor is `>=0.10.234`).
 Found while converting the samples in `tests/fixtures/`. "Run" means seen in a generated project executed by the
 tests (stand-ins, no live Control-M); "read" means checked in the component's `component.py` / `schema.json`.
 Rows 1-15 come from the converter's gap list; rows 16-22 from running the generated projects. Each row was searched first with `dagster-component search "<words>" --json` (the searches are named) so none is
@@ -11,8 +11,8 @@ from the converter's own list, so a real export shows which of these it hits.
 
 ## Landed in 0.10.232 (checked against the installed 0.10.232; converter adoption status)
 
-0.10.232 closed every row below except 13. "Adopted" means the converter now writes the new field and the tests run it;
-"not yet" means the field exists but the converter does not use it (rows 10 and 21 only).
+0.10.232 closed every row below except 13. "Adopted" means the converter now writes the new field and the tests run it.
+Rows 10 and 21 were "not yet" here; they are adopted on 0.10.234 and moved to the section below, with row 13.
 
 | # | What landed (field / behaviour) | Converter |
 |---|---|---|
@@ -25,7 +25,6 @@ from the converter's own list, so a real export shows which of these it hits.
 | 7 | `wait_until_asset` `template_vars`, `min_age_seconds` / `max_age_seconds`, `run_window*`, `retry_policy_*` | **adopted**: dated watchers use `template_vars` (no longer stubs); `MinimalAge` / `MaximalAge` become `min_age_seconds` / `max_age_seconds`; `run_window` kept |
 | 8 | `object_store_copy_asset` `template_vars`, `*_storage_options_env_vars`, `pre_command` / `post_command`, `run_window*`, `freshness_*` | **adopted**: dated transfers use `template_vars`; SFTP/FTP credentials are `*_storage_options_env_vars` (read at run time, no longer resolved into the YAML at load); `PreCommand*` / `PostCommand*` become `pre_command` / `post_command` (noted when the side is not local: they run on the code location) |
 | 9 | `spark_submit_asset` `pre_commands` / `post_commands`, `run_window*`, `freshness_*` | **adopted**: Hadoop `PreCommands` / `PostCommands` become `pre_commands` / `post_commands` (`hdfs dfs -<op> <arg>`) |
-| 10 | `ssh_asset` `template_vars`, `run_window*`, `pool`, `dry_run`, `success_exit_codes` | not yet: Run-As shell jobs can run as that user with `--run-as sudo` (row 14); a remote agent host still runs on the code location (noted) |
 | 11 | `sql_asset` `script_variables` | **adopted**: SQLScript `Parameters` become `script_variables` |
 | 12 | `shell_command_asset` `succeed_on_output_pattern` | **adopted**: On output pattern -> Set-To-OK becomes `succeed_on_output_pattern` |
 | 14 | `shell_command_asset` `run_as_user` | **adopted, opt-in**: `convert --run-as sudo` writes `run_as_user` on shell jobs (sudoers NOPASSWD needed, POSIX only); off by default |
@@ -35,8 +34,22 @@ from the converter's own list, so a real export shows which of these it hits.
 | 18 | per-component extras (`dagster-community-components[sql-asset]`, `[object-store-copy-asset]`, `[sftp]`) | **adopted**: the generated `pyproject.toml` depends on `dagster-community-components[sql-asset,object-store-copy-asset,sftp]` |
 | 19 | `template_vars` `retry_number` / `try_number`, day/hour/week offsets (`{ds:-3d}`), the `template_vars/logical_date` run tag | **adopted**: `%%RUNCOUNT` -> `{try_number}`, `%%RERUN_OCCUR` -> `{retry_number}`, `%%$CALCDATE %%$ODATE ±N` -> `{ds_nodash:±Nd}`, `%%$CALCDATE %%$DATE ±N` -> `{ts:±Nd:%Y%m%d}` |
 | 20 | `automation_condition_applicator` `if_not_applied` (`warn` default, `error`) | **adopted**: the applicator is written with `if_not_applied: error`; the rewrite gates now load the project's `definitions.py` |
-| 21 | `cron_schedule` restricted-day crons with daily partitions | not yet (the converter keeps unpartitioned schedules) |
 | 22 | `object_store_copy_asset` `text_mode` / `newline` | **adopted**: ASCII transfers set `text_mode: true` (`newline: lf`; noted for Windows destinations) |
+
+## Landed in 0.10.234 (checked against the installed 0.10.234; adopted)
+
+| # | What landed (field / behaviour) | Converter |
+|---|---|---|
+| 10 | `ssh_asset` `template_vars`, `run_window*`, `pool`, `dry_run`, `success_exit_codes` (0.10.232) | **adopted, opt-in** (`convert --remote ssh`; default unchanged): a shell job with a Control-M agent host becomes `ssh_asset` on that host as its Run-As login. Connection settings are env var names only (`CTM_SSH_HOST_<HOST>`, `CTM_SSH_USER_<RUNAS>`, `CTM_SSH_KEY_PATH_<RUNAS>`), `known_hosts_check: true`, `timeout_seconds: 86400`, embedded scripts as a heredoc. `template_vars`, `run_window*`, `pool`, `dry_run`, `success_exit_codes` come over from the shell path. `ssh_asset` has no `succeed_on_output_pattern` / `fail_on_output_pattern` / `resource_gate`: a job using them gets the usual dropped-field caveat. Tests: `test_remote_ssh_runs_agent_host_jobs_through_ssh_asset_0_10_234`, `test_ssh_partitions_and_resource_gate_project_runs_0_10_234` (dry run renders the remote command for the partition's ODATE; no SSH server) |
+| 13 | `resource_gate_resource` + `resource_gate` on `shell_command_asset` / `sql_asset` (templates PR #248) | **adopted** (on by default where a pool cannot express the resources; `--no-resource-gate` keeps pools only): shell and SQL jobs with `Quantity > 1`, a shared control resource or several resources get `resource_gate: {resource_key: ctm_resource_gate, counters, locks}`, and every shell / SQL job touching a gated resource uses the gate too (so holders exclude each other). One `ResourceGateResourceComponent` in `defs/ctm_resources`. Counter capacity is written as the largest quantity one job asks for and listed in MIGRATION.md ("Resource gate") to set to the Control-M maximum. Holds live in SQLite under `$DAGSTER_HOME` (no URL in YAML). Not on `ssh_asset`, `wait_until_asset`, `object_store_copy_asset`, `spark_submit_asset` or SAP: those keep the pool, with a note and a gap row when they share a gated resource. Tests: `test_resource_gate_for_resources_a_pool_cannot_express_0_10_234`, `test_ssh_partitions_and_resource_gate_project_runs_0_10_234` (a gated shell step and a gated SQL step really run) |
+| 21 | `cron_schedule` restricted-day crons with daily partitions (0.10.232): with `partition_type: daily`, a cron like `M H * * 1-5` / `M H 1,15 * *` is accepted and each tick targets the partition window as of that tick | **adopted, opt-in** (`convert --partitions daily`; default unchanged): each scheduled run's schedule gets `partition_type: daily`, `partition_start` (`--partition-start`), `partition_timezone` (the schedule's time zone, replacing `execution_timezone`, which the partitioned path ignores) and `partition_end_offset: 1`, keeping its restricted-day cron. The run's assets get the same partitions, so the partition key is the ODATE. Components without partition fields (`wait_until_asset`, `object_store_copy_asset`) and the bridge stay unpartitioned (noted). Tests: `test_partitions_daily_restricted_day_schedule_0_10_234`, `test_ssh_partitions_and_resource_gate_project_runs_0_10_234` (a Monday 06:00 tick of `0 6 * * 1,2,3,4,5` requests partition `2026-03-02`) |
+
+Found while adopting these (asks for the registry, not blocking):
+
+| # | Component | Gap | Effect here | Ask |
+|---|---|---|---|---|
+| 23 | `sap_job_trigger_asset` | `schema.json` in the 0.10.234 wheel has no `job_count_selector` or `steps` (they are in `component.py`'s model) | the converter's field snapshot (`tools/snapshot_registry_fields.py`) dropped them until it also read the pydantic model's fields | regenerate the component's `schema.json` from the model |
+| 24 | `sap_job_trigger_asset` (and any `str` field) | Dagster renders YAML strings with Jinja's `NativeTemplate`, so `job_count: '12345678'` reaches the model as an int and fails `Optional[str]` | the converter writes a numeric job count as `"'12345678'"` (evaluates back to the string); before this, every R3 COPY with `SpecificJob` failed to load (only unit-tested) | coerce numeric input to `str` in `job_count` (a `field_validator(mode="before")`) |
 
 ## SAP: what the converter uses, and asks for `sap_job_trigger_asset`
 
@@ -50,31 +63,30 @@ Converted (JSON exports): `Job:SAP:R3:CREATE` with one ABAP step (`program_name`
 `job_class`), `Job:SAP:R3:COPY` with `JobCount: SpecificJob` (`copy_job`), `Job:SAP:BW:ProcessChain` (`process_chain_id`).
 Everything else stays on the Control-M bridge, with the reason in the report. Asks, so those convert too:
 
-**Templates PR #234 (merged 2026-12-14, in no release yet: next is 0.10.234) answers S1 to S7 in `sap_job_trigger_asset`, all opt-in.** Tier stays `code`: run against a fake XBP client only, not a live SAP system. The XBP parameter names for the newer calls could not be checked against SAP's reference, so every call takes an override (see the component README, "Control-M SAP job types"). The converter still bridges these jobs; adopting them needs a converter change gated on 0.10.234.
+**Templates PR #234 answers S1 to S7 in `sap_job_trigger_asset`, all opt-in; released in 0.10.234 and adopted by the converter (2026-12-15).** Tier stays `code`: run against a fake XBP client only, not a live SAP system, so the converted jobs are marked "converted with caveats" where they use the new calls. Control-M key names were checked against BMC's public `ctm-python-client` (`src/aapi/job.py`) and `ctm-vscode-extension` snippets. Test: `test_sap_fields_adopted_from_0_10_234` (and the JSON sample's dry run, which now runs `ArchiveSpool` with `job_count_selector` instead of bridging it).
 
-| # | Ask | Control-M | Today | Registry status |
+| # | Ask | Control-M | Converter (0.10.234) | Registry status |
 |---|---|---|---|---|
-| S1 | `job_count` resolved by name at run time (`first_scheduled` / `last_scheduled` / first / last) | R3 COPY `JobCount` other than `SpecificJob` | bridged | **done (#234)**: `job_count_selector` (`first_scheduled` / `last_scheduled` / `first` / `last`), resolved through `BAPI_XBP_JOB_SELECT` (`job_select_params` overrides) |
-| S2 | create a job with several steps, and ExternalCommand / ExternalProgram steps | R3 CREATE `Steps` | bridged unless exactly one ABAP step | **done (#234)**: `steps` (ABAP, `external_command`, `external_program`), `BAPI_XBP_JOB_ADD_EXT_STEP` for the external ones |
-| S3 | variant parameters set at run time (`VariantParameters` / `TemporaryVariantParameters`) | R3 CREATE steps | bridged | **done (#234)** for `VariantParameters`: `variant_parameters` through `BAPI_XBP_VARIANT_CHANGE` (SELINFO rows; function and table overridable). **Open**: `TemporaryVariantParameters` (no confirmed XBP call for a temporary variant) |
-| S4 | start after an SAP event (`StartCondition: AfterEvent` + parameters), and trigger / watch SAP events | R3 jobs, `Job:SAP:R3:TriggerSapEvent` / `WatchSapEvent` | bridged | **done (#234)**: `start_condition: after_event` (`start_event_id`, `start_event_param`), `operation: raise_event` (`BAPI_XBP_EVENT_RAISE`) and `operation: watch_event` (`BAPI_XBP_BTC_EVTHISTORY_GET`) |
-| S5 | BW InfoPackages; restart a process chain from the failed step | `Job:SAP:BW:InfoPackage`, `RerunOption` | InfoPackage bridged; restart is a note (a retry restarts the chain) | **restart done (#234)**: `restart_failed_chain_attempts` (`RSPC_API_CHAIN_RESTART`). **Open**: InfoPackages (no SAP-documented RFC to start one; wrap it in a process chain) |
-| S6 | copy the spool / job log to a file or the run log; spawned-job detection | `PostJobAction`, `DetectSpawnedJob` | note | **done (#234)**: `job_log_to_run_log`, `job_log_path`, `spool_path` / `spool_step_number`, `wait_for_child_jobs` (`BAPI_XBP_JOB_CHILDREN_GET`) |
-| S7 | Data Archiving, batch input sessions, SAP profile (de)activation, monitor an existing SAP job | the other `Job:SAP:*` types | bridged | **monitor done (#234)**: `operation: monitor` watches an existing job by name/count. **Open**: Data Archiving and batch input sessions run as `steps` of a created job; SAP profile (de)activation has no confirmed XBP call |
+| S1 | `job_count` resolved by name at run time (`first_scheduled` / `last_scheduled` / first / last) | R3 COPY `JobCount` other than `SpecificJob` | **adopted**: `FirstScheduled` / `LastScheduled` / `First` / `Last` -> `job_count_selector` (also `Job:SAP:R3:MonitorSapJob` -> `operation: monitor`) | **done (#234)**: `job_count_selector` (`first_scheduled` / `last_scheduled` / `first` / `last`), resolved through `BAPI_XBP_JOB_SELECT` (`job_select_params` overrides) |
+| S2 | create a job with several steps, and ExternalCommand / ExternalProgram steps | R3 CREATE `Steps` | **adopted**: several steps or `ExternalCommand` / `ExternalProgram` steps -> `steps` (`ProgramName`, `Parameters`, `TargetHost`, `UserName` -> `sap_user`); one ABAP step keeps `program_name` | **done (#234)**: `steps` (ABAP, `external_command`, `external_program`), `BAPI_XBP_JOB_ADD_EXT_STEP` for the external ones |
+| S3 | variant parameters set at run time (`VariantParameters` / `TemporaryVariantParameters`) | R3 CREATE steps | **adopted** for `VariantParameters` (`Range` rows -> `{low, high, sign, option, kind: S}`, `Simple` -> a value); `TemporaryVariantParameters` still bridged (noted) | **done (#234)** for `VariantParameters`: `variant_parameters` through `BAPI_XBP_VARIANT_CHANGE` (SELINFO rows; function and table overridable). **Open**: `TemporaryVariantParameters` (no confirmed XBP call for a temporary variant) |
+| S4 | start after an SAP event (`StartCondition: AfterEvent` + parameters), and trigger / watch SAP events | R3 jobs, `Job:SAP:R3:TriggerSapEvent` / `WatchSapEvent` | **adopted**: `StartCondition: AfterEvent` + `AfterEvent` / `AfterEventParameters` -> `start_condition: after_event`, `start_event_id`, `start_event_param`; `EventId` / `Parameter` -> `operation: raise_event` / `watch_event`, `event_id`, `event_param` | **done (#234)**: `start_condition: after_event` (`start_event_id`, `start_event_param`), `operation: raise_event` (`BAPI_XBP_EVENT_RAISE`) and `operation: watch_event` (`BAPI_XBP_BTC_EVTHISTORY_GET`) |
+| S5 | BW InfoPackages; restart a process chain from the failed step | `Job:SAP:BW:InfoPackage`, `RerunOption` | **adopted** for `RerunOption: RestartFromFailiurePoint` -> `restart_failed_chain_attempts: 1`; InfoPackage still bridged | **restart done (#234)**: `restart_failed_chain_attempts` (`RSPC_API_CHAIN_RESTART`). **Open**: InfoPackages (no SAP-documented RFC to start one; wrap it in a process chain) |
+| S6 | copy the spool / job log to a file or the run log; spawned-job detection | `PostJobAction`, `DetectSpawnedJob` | **adopted**: `JobLog` CopyToOutput -> `job_log_to_run_log`, CopyToFile -> `job_log_path`; `Spool` CopyToFile -> `spool_path`; `DetectSpawnedJob.DetectAndCreate` -> `wait_for_child_jobs` (children are waited for, not created as assets). Spool CopyToOutput, SpoolSaveToPDF, SpoolListRecipient: noted | **done (#234)**: `job_log_to_run_log`, `job_log_path`, `spool_path` / `spool_step_number`, `wait_for_child_jobs` (`BAPI_XBP_JOB_CHILDREN_GET`) |
+| S7 | Data Archiving, batch input sessions, SAP profile (de)activation, monitor an existing SAP job | the other `Job:SAP:*` types | monitor **adopted** (`Job:SAP:R3:MonitorSapJob`); Data Archiving, batch input sessions, SAP profile jobs still bridged (no Control-M sample of them as `steps`) | **monitor done (#234)**: `operation: monitor` watches an existing job by name/count. **Open**: Data Archiving and batch input sessions run as `steps` of a created job; SAP profile (de)activation has no confirmed XBP call |
 | S8 | live validation of `sap_job_trigger_asset` (tier `code`) | | dry run only here | **open**: no SAP system available; the tier stays `code` |
 
 DEFTABLE (XML) SAP jobs keep their parameters in `%%SAPR3-*` AUTOEDIT variables, which the converter does not read yet
 (no public sample to check the names against); they stay bridged and the report says to export the folder as JSON.
 
-## Open (still, on 0.10.232)
+## Open (still, on 0.10.234)
 
-Nothing open outside the SAP table. Row 13 is answered on templates main:
+Outside the SAP table (S3 temporary variants, S5 InfoPackages, S7 archiving / batch input / profiles, S8 live
+validation), rows 23 and 24 above, and one follow-on of row 13:
 
-## Done on templates main, not released (next: 0.10.234)
-
-| # | Answer | Converter change once released |
-|---|---|---|
-| 13 | **Templates PR #248**: new `resource_gate_resource` (named counters with a capacity, and shared / exclusive locks, in a SQL table: SQLite by default, Postgres for several hosts; leases renewed while the step runs) and an opt-in `resource_gate: {resource_key, counters: {name: qty}, locks: {name: shared\|exclusive}, timeout_seconds}` on `shell_command_asset` and `sql_asset`. Tier `code`: run with SQLite across 4 processes, not on Postgres. Not yet on `ssh_asset`, `spark_submit_asset`, `object_store_copy_asset` or `wait_until_asset` | Quantitative resources (`Quantity > 1`), control resources (shared / exclusive) and jobs with several resources become a `resource_gate` on shell and SQL jobs, with one `ResourceGateResourceComponent` in the project; gate on 0.10.234 |
+| # | Component | Gap | Effect on a Control-M migration today | Ask |
+|---|---|---|---|---|
+| 25 | `ssh_asset`, `spark_submit_asset`, `object_store_copy_asset`, `wait_until_asset` | no `resource_gate` (templates #248 put it on `shell_command_asset` / `sql_asset` only) | a job of these types that shares a gated Control-M resource keeps a pool slot and does not wait for the gate's holders (noted per job, gap row in MIGRATION.md); `--remote ssh` jobs with such resources lose the gate | the same opt-in `resource_gate` on these components |
 
 
 ## Converter follow-ups (the registry already has the piece; not asks)
@@ -85,7 +97,7 @@ Found while building this skill; they need converter work here, not registry wor
   / `Shout LATESUB` -> `absence` trigger**. Today they are notes (late end already becomes a freshness policy).
 - **Event-driven file watchers -> `filesystem_monitor` / `s3_monitor` sensors** as an opt-in alternative to the
   blocking `wait_until_asset` step (one run per file instead of a slot held while waiting).
-- **Run-As / agent host -> `ssh_asset`** as an opt-in mode once row 10 is closed.
+- ~~**Run-As / agent host -> `ssh_asset`** as an opt-in mode once row 10 is closed.~~ Done: `convert --remote ssh` (row 10).
 
 ## Not gaps (checked)
 

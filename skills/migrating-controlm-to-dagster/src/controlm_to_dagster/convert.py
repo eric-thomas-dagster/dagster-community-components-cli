@@ -25,13 +25,17 @@ from . import schedule as sch
 from .model import Job, Model
 from .variables import render
 
-MIN_REGISTRY = "0.10.232"
+MIN_REGISTRY = "0.10.234"
 DRY = "{{ env.CTM_DRY_RUN == '1' }}"
 # notes that describe a faithful conversion (they do not make the job a caveat)
 INFO_NOTES = ("runs on the Dagster code location", "ODATE variables", "%%", "runs the SAP job over RFC",
               "the watched path is rendered at run time", "transfer paths are rendered at run time",
               "source credentials are read at run time", "destination credentials are read at run time",
-              "SQL script parameters", "On output pattern -> Set-To-OK", "exit codes ", "MinimalAge", "MaximalAge")
+              "SQL script parameters", "On output pattern -> Set-To-OK", "exit codes ", "MinimalAge", "MaximalAge",
+              "Control-M resources held through resource_gate", "runs on Control-M agent host", "daily partitions")
+SHELL_TYPES = ("command", "script", "embedded", "hdfs")
+GATE_TYPES = SHELL_TYPES + ("sql_script", "stored_procedure", "embedded_query")   # shell_command_asset / sql_asset have resource_gate
+GATE_KEY = "ctm_resource_gate"
 FIELDS = json.loads((Path(__file__).parent / "registry_fields.json").read_text(encoding="utf-8"))
 
 CONVERTED, CAVEAT, STUB, BRIDGED, REMOVED, MANUAL = "converted", "converted with caveats", "stub", "bridged", "removed", "converted (manual)"
@@ -72,6 +76,8 @@ class Result:
     gaps: list = field(default_factory=list)          # (component, field-or-feature, why) seen on this export
     needs_input: list = field(default_factory=list)
     pools: dict = field(default_factory=dict)          # pool -> limit text
+    gate: dict = field(default_factory=dict)
+    options: dict = field(default_factory=dict)        # converter options the report mentions           # resource_gate counter -> largest quantity one job asks for
     env: dict = field(default_factory=dict)            # env var -> what it is
     warnings: list = field(default_factory=list)
 
@@ -96,11 +102,20 @@ def _yaml_docs(docs) -> str:
 
 
 class Converter:
-    def __init__(self, model: Model, *, pkg="ctm_migrated", timezone="UTC", new_day="0000", partition_start="2026-01-01", run_as="none"):
+    def __init__(self, model: Model, *, pkg="ctm_migrated", timezone="UTC", new_day="0000", partition_start="2026-01-01", run_as="none",
+                 remote="none", partitions="none", resource_gate=True):
         self.m, self.pkg, self.tz, self.new_day, self.partition_start = model, pkg, timezone, new_day, partition_start
         self.run_as = run_as
+        self.remote = remote                 # ssh: shell jobs with an agent host run there through ssh_asset (opt-in)
+        self.partitions = partitions         # daily: scheduled runs are daily-partitioned (ODATE = partition key; opt-in)
+        self.resource_gate = resource_gate   # resources a pool cannot express -> resource_gate (shell / SQL jobs)
+        self.gated = set()                   # resource names held through the gate
+        self.gate_counters = OrderedDict()   # counter -> largest quantity one job asks for
+        self.part_tz = {}                    # partitioned asset -> its partition time zone
+        self.gate_for = {}                   # job key -> its resource_gate attribute
         self.sap_profiles = OrderedDict()   # Control-M SAP connection profile -> resource key
         self.r = Result(warnings=list(model.warnings))
+        self.r.options = {"partitions": partitions, "host_mode": "ssh" if remote == "ssh" else ("sudo" if run_as == "sudo" else "none")}
         self.asset = {}            # job key -> asset name (None for removed dummies)
         self.items = {}            # job key -> Item
         self.deps = defaultdict(list)       # job key -> [(upstream job key, condition, date)]
@@ -270,9 +285,10 @@ class Converter:
         tz, tz_note = self.job_tz(j)
         if tz_note:
             it.notes.append(tz_note)
-        if (j.host or j.run_as) and j.type != "plugin" and not (self.run_as == "sudo" and j.run_as and j.type in ("command", "script", "embedded", "hdfs")):
+        if (j.host or j.run_as) and j.type != "plugin" and not self._ssh(j) and not (self.run_as == "sudo" and j.run_as and j.type in SHELL_TYPES):
             it.notes.append(f"runs on the Dagster code location as its user, not on Control-M agent host {j.host or '?'} as {j.run_as or '?'} "
-                            "(convert with --run-as sudo to run shell jobs as the Run-As user through sudo; a remote agent host needs ssh_asset or a remote executor)")
+                            "(convert with --run-as sudo to run shell jobs as the Run-As user through sudo, or --remote ssh to run shell jobs "
+                            "with an agent host on that host through ssh_asset)")
         common = OrderedDict()
         common["group_name"] = slug("__".join(j.path))
         desc = (j.description + " " if j.description else "") + f"[Control-M: {'/'.join(j.path)}/{j.name}, {j.raw_type}]"
@@ -285,7 +301,7 @@ class Converter:
             tags["controlm_sub_application"] = slug(j.sub_application)[:63]
         common["asset_tags"] = tags
         common["kinds"] = ["controlm"]
-        pool = self.pool_for(j, it)
+        pool = self.resources_for(j, it)
         if pool:
             common["pool"] = pool
         retry = self.retry_for(j, it)
@@ -330,7 +346,8 @@ class Converter:
             for c in f.get("Commands", []) or []:
                 for k, v in c.items():
                     cmds.append(f"hdfs dfs -{k} {v}")
-            it.notes.append("HDFS commands run through the `hdfs dfs` CLI on the code location (needs the Hadoop client and its config)")
+            where = f"agent host {j.host}" if self._ssh(j) else "the code location"
+            it.notes.append(f"HDFS commands run through the `hdfs dfs` CLI on {where} (needs the Hadoop client and its config)")
             return " && ".join(cmds), None
         else:
             script = str(f.get("Script", "")).replace("\\n", "\n")
@@ -341,7 +358,53 @@ class Converter:
             cmd = "\n".join(x for x in [str(pre) if pre else "", cmd, "rc=$?" if post else "", str(post) if post else "", "exit $rc" if post else ""] if x)
         return cmd, None
 
+    def _ssh(self, j):
+        """--remote ssh: a shell job with a Control-M agent host runs on that host through ssh_asset."""
+        return self.remote == "ssh" and bool(j.host) and j.type in SHELL_TYPES
+
+    def c_ssh(self, j, it, common, out):
+        """Shell job on agent host j.host as Run-As user j.run_as -> SSHAssetComponent (ssh_asset, 0.10.234 fields:
+        template_vars, run_window*, pool, dry_run, success_exit_codes). Connection settings are env var names only."""
+        cmd, script = self.shell_text(j, it)
+        text = script if script is not None else cmd
+        r = render(text, j, shell=True)
+        if r.unresolved:
+            return self.stub(j, it, common, out, f"variables with no Dagster equivalent: {', '.join(sorted(set(r.unresolved)))}", source_text=text)
+        for ev, src in r.env.items():
+            self.r.env[ev] = f"value of Control-M variable %%{src} (read by the remote shell on the agent host; the step fails if it is unset there)"
+            it.notes.append(f"%%{src} is read from env var {ev} by the shell on agent host {j.host} (unset there: the step fails)")
+        it.notes.extend(r.notes)
+        if r.odate:
+            it.notes.append("ODATE variables use the run's logical date (the schedule tick in the schedule's time zone); a manual run takes today, a run after midnight the new day")
+        if script is not None:
+            interp, body = _interpreter(script, j.fields.get("FileName") or j.fields.get("SCRIPT_FILE_NAME") or "")
+            body = r.text if body is None else render(body, j, shell=True).text
+            command = f"{interp or 'sh'} <<'CTM_EOF'\n{body.rstrip(chr(10))}\nCTM_EOF"
+            it.component = "SSHAssetComponent (script)"
+        else:
+            command = r.text
+            it.component = "SSHAssetComponent"
+        host, user = re.sub(r"[^A-Za-z0-9]", "_", j.host).upper(), re.sub(r"[^A-Za-z0-9]", "_", j.run_as or "default").upper()
+        attrs = OrderedDict([("asset_name", self.asset[j.key]), ("commands", [jinja_safe(command)]),
+                             ("host_env_var", f"CTM_SSH_HOST_{host}"), ("username_env_var", f"CTM_SSH_USER_{user}"),
+                             ("private_key_path_env_var", f"CTM_SSH_KEY_PATH_{user}"), ("known_hosts_check", True),
+                             ("timeout_seconds", 86400)])
+        if r.template:
+            attrs["template_vars"] = True
+        self.r.env[f"CTM_SSH_HOST_{host}"] = f"host name of Control-M agent {j.host} (ssh_asset)"
+        self.r.env[f"CTM_SSH_USER_{user}"] = f"SSH login for Control-M Run-As user {j.run_as or '(none: the agent default)'}"
+        self.r.env[f"CTM_SSH_KEY_PATH_{user}"] = f"path to the SSH private key of that login on the code location"
+        it.notes.append(f"runs on Control-M agent host {j.host} as {j.run_as or 'the SSH login'} over SSH (ssh_asset, --remote ssh): host, login and key "
+                        f"path come from env vars CTM_SSH_HOST_{host} / CTM_SSH_USER_{user} / CTM_SSH_KEY_PATH_{user}; the host key must be in the "
+                        "code location's known_hosts (known_hosts_check); each command times out after 24 h")
+        attrs.update(common)
+        attrs.update(self.exit_handling(j, it))
+        self.put(it, "SSHAssetComponent", attrs, out)
+        self.finish(it)
+
     def c_shell(self, j, it, common, out):
+        if self._ssh(j):
+            return self.c_ssh(j, it, common, out)
         cmd, script = self.shell_text(j, it)
         attrs = OrderedDict([("asset_name", self.asset[j.key])])
         text = script if script is not None else cmd
@@ -371,6 +434,8 @@ class Converter:
                             + (f"; on the code location, not on agent host {j.host}" if j.host else ""))
         attrs.update(common)
         attrs.update(self.exit_handling(j, it))
+        if self.gate_for.get(j.key):
+            attrs["resource_gate"] = self.gate_for[j.key]
         self.put(it, "ShellCommandAssetComponent", attrs, out)
         self.finish(it)
 
@@ -529,6 +594,8 @@ class Converter:
         if str(f.get("OutputSQLOutput", "")).upper() in ("Y", "YES", "TRUE"):
             attrs["fetch_last_statement_rows"] = True
         attrs.update(common)
+        if self.gate_for.get(j.key):
+            attrs["resource_gate"] = self.gate_for[j.key]
         self.put(it, "SqlAssetComponent", attrs, out)
         self.finish(it)
 
@@ -702,6 +769,102 @@ class Converter:
         self.sap_profiles[prof_name] = (key, attrs)
         return key, None
 
+    SAP_SELECTOR = {"FirstScheduled": "first_scheduled", "LastScheduled": "last_scheduled", "First": "first", "Last": "last"}
+
+    @staticmethod
+    def _sap_variant(params):
+        """Control-M VariantParameters [{Type: Range|Simple, Name, Low, High, Option, Sign, Value}] -> variant_parameters."""
+        out = OrderedDict()
+        for p_ in params or []:
+            if not isinstance(p_, dict) or not p_.get("Name"):
+                continue
+            if str(p_.get("Type", "")).lower() == "range" or "Low" in p_:
+                row = OrderedDict([("low", str(p_.get("Low", "")))])
+                if p_.get("High") not in (None, ""):
+                    row["high"] = str(p_["High"])
+                row["sign"], row["option"], row["kind"] = str(p_.get("Sign") or "I"), str(p_.get("Option") or "EQ"), "S"
+                out[str(p_["Name"])] = dict(row)
+            else:
+                out[str(p_["Name"])] = str(p_.get("Value", ""))
+        return dict(out)
+
+    def _sap_steps(self, steps, notes):
+        """Control-M R3 CREATE Steps -> sap_job_trigger_asset steps (0.10.234). Returns (steps, reason-to-bridge)."""
+        out = []
+        for i, st in enumerate(steps):
+            kind = str(st.get("StepType", "ABAP")).replace(" ", "").lower()
+            if st.get("TemporaryVariantParameters"):
+                self.gap("SapJobTriggerAssetComponent", "temporary variant parameters", "Control-M R3 CREATE TemporaryVariantParameters")
+                return None, "a step sets TemporaryVariantParameters (no confirmed XBP call for a temporary variant)"
+            if kind == "abap":
+                if not st.get("ProgramName"):
+                    return None, f"ABAP step {i + 1} has no ProgramName"
+                row = OrderedDict([("type", "abap"), ("program", st["ProgramName"])])
+                if st.get("VariantName"):
+                    row["variant"] = st["VariantName"]
+                if st.get("VariantParameters"):
+                    if not st.get("VariantName"):
+                        return None, f"ABAP step {i + 1} sets VariantParameters without a VariantName"
+                    row["variant_parameters"] = self._sap_variant(st["VariantParameters"])
+                if st.get("UserName"):
+                    row["sap_user"] = st["UserName"]
+                if st.get("Language"):
+                    row["language"] = str(st["Language"])
+                extra = sorted(k for k in st if k not in ("StepType", "ProgramName", "VariantName", "VariantParameters", "UserName", "Language"))
+                if extra:
+                    notes.append(f"step {i + 1} print/archive settings {extra} are not set (SAP uses the user's defaults)")
+            elif kind in ("externalcommand", "externalprogram"):
+                prog = st.get("ProgramName") or st.get("CommandName") or st.get("Command") or st.get("Program")
+                if not prog:
+                    return None, f"{st.get('StepType')} step {i + 1} has no ProgramName"
+                ext = "external_command" if kind == "externalcommand" else "external_program"
+                row = OrderedDict([("type", ext), ("command" if ext == "external_command" else "program", prog)])
+                if st.get("Parameters"):
+                    row["parameters"] = str(st["Parameters"])
+                if st.get("TargetHost"):
+                    row["target_host"] = st["TargetHost"]
+                if ext == "external_command" and st.get("OperatingSystem"):
+                    row["operating_system"] = st["OperatingSystem"]
+                if st.get("UserName"):
+                    notes.append(f"step {i + 1} user {st['UserName']}: an external step runs as SAP's external user")
+            else:
+                return None, f"step type {st.get('StepType')!r} is not ABAP, ExternalCommand or ExternalProgram"
+            out.append(dict(row))
+        return out, None
+
+    def _sap_post(self, f, attrs, notes):
+        """PostJobAction / DetectSpawnedJob / SpoolListRecipient -> 0.10.234 fields (job log, spool, child jobs)."""
+        pja = f.get("PostJobAction") or {}
+        if isinstance(pja, dict) and pja:
+            jl, jl_file = pja.get("JobLog") or pja.get("Joblog"), pja.get("JobLogFile") or pja.get("JoblogFile")
+            if jl == "CopyToOutput":
+                attrs["job_log_to_run_log"] = True
+                notes.append("SAP job log copied into the run log (PostJobAction JobLog CopyToOutput -> job_log_to_run_log)")
+            elif jl == "CopyToFile" and jl_file:
+                attrs["job_log_path"] = str(jl_file)
+                notes.append(f"SAP job log written to {jl_file} on the code location (job_log_path)")
+            sp, sp_file = pja.get("Spool"), pja.get("SpoolFile")
+            if sp == "CopyToFile" and sp_file:
+                attrs["spool_path"] = str(sp_file)
+                notes.append(f"SAP spool list of step 1 written to {sp_file} on the code location (spool_path)")
+            elif sp == "CopyToOutput":
+                notes.append("PostJobAction Spool CopyToOutput: the component writes the spool to a file (spool_path), not to the run log; not converted")
+            if pja.get("SpoolSaveToPDF"):
+                notes.append("SpoolSaveToPDF is not converted (the spool is written as text)")
+            if pja.get("JobCompletionStatusWillDependOnApplicationStatus"):
+                notes.append("JobCompletionStatusWillDependOnApplicationStatus is not converted (the SAP job status decides)")
+        elif pja:
+            notes.append(f"PostJobAction {pja!r} is not converted")
+        dsj = f.get("DetectSpawnedJob") or {}
+        if isinstance(dsj, dict) and dsj and dsj.get("DetectAndCreate") not in (None, "", "Comment"):
+            attrs["wait_for_child_jobs"] = True
+            notes.append("spawned SAP jobs: the run waits for the children and fails if one fails (wait_for_child_jobs); "
+                         "they are not created as separate Dagster assets (Control-M DetectAndCreate)")
+        elif dsj and not isinstance(dsj, dict):
+            notes.append(f"DetectSpawnedJob {dsj!r} is not converted")
+        if f.get("SpoolListRecipient"):
+            notes.append("SpoolListRecipient is not converted (spool recipients stay in SAP)")
+
     def c_sap(self, j, it, common, out):
         """SAP R/3 and BW jobs -> SapJobTriggerAssetComponent (XBP / process chains over RFC). Returns None when converted,
         else the reason the job stays bridged."""
@@ -713,63 +876,102 @@ class Converter:
                 return "the process chain has no Id"
             attrs["target_type"], attrs["process_chain_id"] = "process_chain", str(f["Id"])
             if f.get("RerunOption") and "fail" in str(f["RerunOption"]).lower():
-                notes.append(f"RerunOption {f['RerunOption']}: a Dagster retry starts the chain again from the beginning")
+                attrs["restart_failed_chain_attempts"] = 1
+                notes.append(f"RerunOption {f['RerunOption']}: a failed chain is restarted once from the failed process "
+                             "(restart_failed_chain_attempts: 1); a Dagster retry still starts the chain from the beginning")
             comp = "SapJobTriggerAssetComponent (process_chain)"
-        elif t == "job:sap:r3:copy":
+        elif t in ("job:sap:r3:copy", "job:sap:r3:monitorsapjob"):
             jc = str(f.get("JobCount", ""))
-            if jc != "SpecificJob" or not f.get("JobCountSpecificName"):
-                self.gap("SapJobTriggerAssetComponent", "job_count FirstScheduled/LastScheduled/First/Last",
-                         "Control-M R3 COPY resolves the template job's count by name at run time; the component needs a fixed job_count")
-                return f"JobCount {jc or '(unset)'} is resolved by name at run time; the component needs a fixed job count"
-            attrs["job_name"], attrs["job_count"], attrs["copy_job"] = f.get("SapJobName"), str(f["JobCountSpecificName"]), True
-            if f.get("NewJobName"):
-                attrs["copy_target_job_name"] = f["NewJobName"]
-            if f.get("CopyFromStep") and str(f["CopyFromStep"]) not in ("1", ""):
-                return f"CopyFromStep {f['CopyFromStep']}: the component copies the whole job"
-            comp = "SapJobTriggerAssetComponent (copy_job)"
+            if not f.get("SapJobName"):
+                return "the job has no SapJobName"
+            attrs["job_name"] = f["SapJobName"]
+            if jc == "SpecificJob" and f.get("JobCountSpecificName"):
+                # Dagster renders YAML strings with Jinja's NativeTemplate, which turns '12345678' into an int that
+                # job_count (a str field) rejects; a quoted literal evaluates back to the string
+                attrs["job_count"] = repr(str(f["JobCountSpecificName"])) if str(f["JobCountSpecificName"]).strip().isdigit() else str(f["JobCountSpecificName"])
+            elif jc in self.SAP_SELECTOR:
+                attrs["job_count_selector"] = self.SAP_SELECTOR[jc]
+                notes.append(f"SAP job count resolved at run time: JobCount {jc} -> job_count_selector {self.SAP_SELECTOR[jc]} (BAPI_XBP_JOB_SELECT)")
+            else:
+                return f"JobCount {jc or '(unset)'} has no job count to run"
+            if t == "job:sap:r3:copy":
+                attrs["copy_job"] = True
+                if f.get("NewJobName"):
+                    attrs["copy_target_job_name"] = f["NewJobName"]
+                if f.get("CopyFromStep") and str(f["CopyFromStep"]) not in ("1", ""):
+                    return f"CopyFromStep {f['CopyFromStep']}: the component copies the whole job"
+                comp = "SapJobTriggerAssetComponent (copy_job)"
+            else:
+                attrs["operation"] = "monitor"
+                comp = "SapJobTriggerAssetComponent (monitor)"
         elif t == "job:sap:r3:create":
             steps = f.get("Steps") or []
-            if len(steps) != 1 or str(steps[0].get("StepType", "ABAP")).upper() != "ABAP":
-                self.gap("SapJobTriggerAssetComponent", "multi-step / external-command job creation",
-                         "Control-M R3 CREATE jobs with several steps or ExternalCommand / ExternalProgram steps")
-                return f"{len(steps)} step(s) ({', '.join(str(s_.get('StepType')) for s_ in steps)}): the component creates one-ABAP-step jobs"
+            if not steps:
+                return "the job has no Steps"
             st = steps[0]
-            if st.get("VariantParameters") or st.get("TemporaryVariantParameters"):
-                self.gap("SapJobTriggerAssetComponent", "variant parameters", "Control-M R3 CREATE (Temporary)VariantParameters")
-                return "the step sets variant parameters at run time; the component runs a saved variant"
-            if not st.get("ProgramName"):
-                return "the ABAP step has no ProgramName"
-            attrs["job_name"], attrs["program_name"] = f.get("SapJobName") or j.name, st["ProgramName"]
-            if st.get("VariantName"):
-                attrs["variant_name"] = st["VariantName"]
+            single = len(steps) == 1 and str(st.get("StepType", "ABAP")).upper() == "ABAP" and not st.get("TemporaryVariantParameters")
+            attrs["job_name"] = f.get("SapJobName") or j.name
+            if single:
+                if not st.get("ProgramName"):
+                    return "the ABAP step has no ProgramName"
+                attrs["program_name"] = st["ProgramName"]
+                if st.get("VariantName"):
+                    attrs["variant_name"] = st["VariantName"]
+                if st.get("VariantParameters"):
+                    if not st.get("VariantName"):
+                        return "the ABAP step sets VariantParameters without a VariantName"
+                    attrs["variant_parameters"] = self._sap_variant(st["VariantParameters"])
+                    notes.append("VariantParameters are set on the variant before the step runs (variant_parameters, BAPI_XBP_VARIANT_CHANGE; "
+                                 "check variant_change_function / variant_change_table on your release)")
+                print_keys = sorted(k for k in st if k not in ("StepType", "ProgramName", "VariantName", "VariantParameters", "UserName", "Language"))
+                if print_keys:
+                    notes.append(f"step print/archive settings {print_keys} are not set (SAP uses the user's defaults)")
+                if st.get("UserName"):
+                    notes.append(f"step user {st['UserName']}: the step runs as the RFC user")
+            else:
+                conv, why = self._sap_steps(steps, notes)
+                if why:
+                    return why
+                attrs["steps"] = conv
+                notes.append(f"{len(conv)} steps created in one SAP job (steps: ABAP / external; check the XBP parameter names on your release)")
             if f.get("JobClass"):
                 attrs["job_class"] = str(f["JobClass"])[:1]
-            print_keys = sorted(k for k in st if k not in ("StepType", "ProgramName", "VariantName", "UserName", "Language"))
-            if print_keys:
-                notes.append(f"step print/archive settings {print_keys} are not set (SAP uses the user's defaults)")
-            if st.get("UserName"):
-                notes.append(f"step user {st['UserName']}: the step runs as the RFC user")
             comp = "SapJobTriggerAssetComponent (background_job)"
+        elif t in ("job:sap:r3:triggersapevent", "job:sap:r3:watchsapevent"):
+            if not f.get("EventId"):
+                return "the job has no EventId"
+            raise_ = t.endswith("triggersapevent")
+            attrs["operation"] = "raise_event" if raise_ else "watch_event"
+            attrs["event_id"] = str(f["EventId"])
+            if f.get("Parameter"):
+                attrs["event_param"] = str(f["Parameter"])
+            notes.append(f"SAP event {f['EventId']}: " + ("raised (BAPI_XBP_EVENT_RAISE)" if raise_ else
+                         "the step waits until it is raised after the run starts (event history, XBP 3.0)"))
+            comp = f"SapJobTriggerAssetComponent ({attrs['operation']})"
         else:
             self.gap("SapJobTriggerAssetComponent", j.raw_type, f"Control-M {j.raw_type} jobs")
             return f"{j.raw_type} has no sap_job_trigger_asset mode"
-        if t.startswith("job:sap:r3:"):
+        if t in ("job:sap:r3:create", "job:sap:r3:copy"):
             if f.get("Target"):
                 attrs["target_server"] = f["Target"]
             sc = str(f.get("StartCondition", "Immediate"))
-            if sc not in ("Immediate", "ASAP", ""):
-                return f"StartCondition {sc}: the component starts the job immediately"
+            if sc == "AfterEvent":
+                if not f.get("AfterEvent"):
+                    return "StartCondition AfterEvent without an AfterEvent"
+                attrs["start_condition"], attrs["start_event_id"] = "after_event", str(f["AfterEvent"])
+                if f.get("AfterEventParameters"):
+                    attrs["start_event_param"] = str(f["AfterEventParameters"])
+                notes.append(f"SAP event start: the job is released to start when SAP event {f['AfterEvent']} is raised (start_condition: after_event)")
+            elif sc not in ("Immediate", "ASAP", ""):
+                return f"StartCondition {sc}: the component starts the job immediately or after an event"
+        if t != "job:sap:r3:triggersapevent" and t != "job:sap:r3:watchsapevent":
+            self._sap_post(f, attrs, notes)
         key, err = self._sap_resource(f.get("ConnectionProfile", ""))
         if err:
             return err
         attrs["sap_rfc_resource_key"] = key
-        for k in ("PostJobAction", "DetectSpawnedJob", "SpoolListRecipient"):
-            if f.get(k):
-                notes.append(f"{k} is not converted (spool/job log copies, spawned-job detection and spool recipients stay in SAP)")
         it.status, it.component = CONVERTED, comp
         it.notes.extend(notes)
-        if notes:
-            it.status = CAVEAT
         it.notes.append(f"runs the SAP job over RFC (needs pyrfc and the SAP NW RFC SDK on the code location); connection profile "
                         f"{f.get('ConnectionProfile')} -> resource {key}")
         attrs.update(common)
@@ -813,7 +1015,64 @@ class Converter:
                 it.status = CAVEAT
 
     # ---------------------------------------------------------------------------------------------------- common pieces
-    def pool_for(self, j, it):
+    # Control-M resources: a Dagster pool (one slot per step, one pool per step) when that is exact; otherwise the
+    # project's resource_gate (several units, several resources, shared / exclusive) on shell and SQL jobs (0.10.234).
+    @staticmethod
+    def _needs_gate(j):
+        return (any(q > 1 for _, q in j.pools) or any(not t.lower().startswith("excl") for _, t in j.locks)
+                or len(j.pools) + len(j.locks) > 1)
+
+    def _gate_capable(self, j):
+        return self.resource_gate and j.type in GATE_TYPES and not self._ssh(j)
+
+    def plan_resources(self):
+        """Which resources go through the gate: every resource of a shell / SQL job that needs it. Then every shell / SQL
+        job touching one of them takes all its resources from the gate too, so holders exclude each other."""
+        self.gate_for = {}
+        for j in self.m.jobs:
+            if self.asset.get(j.key) and self._gate_capable(j) and self._needs_gate(j):
+                self.gated.update(n for n, _ in j.pools + j.locks)
+        for j in self.m.jobs:
+            names = {n for n, _ in j.pools + j.locks}
+            if not (self.asset.get(j.key) and self._gate_capable(j) and names & self.gated):
+                continue
+            g = OrderedDict([("resource_key", GATE_KEY)])
+            counters = OrderedDict()
+            for n, q in j.pools:
+                counters[n] = max(counters.get(n, 0), q)
+                self.gate_counters[n] = max(self.gate_counters.get(n, 0), q)
+            locks = OrderedDict()
+            for n, t in j.locks:
+                mode = "exclusive" if t.lower().startswith("excl") else "shared"
+                locks[n] = "exclusive" if locks.get(n) == "exclusive" else mode
+            if counters:
+                g["counters"] = dict(counters)
+            if locks:
+                g["locks"] = dict(locks)
+            self.gate_for[j.key] = g
+
+    def _component_of(self, j):
+        if self._ssh(j):
+            return "SSHAssetComponent"
+        return {"filewatcher_create": "WaitUntilAssetComponent", "filewatcher_delete": "WaitUntilAssetComponent",
+                "file_transfer": "ObjectStoreCopyAssetComponent", "spark": "SparkSubmitAssetComponent",
+                "plugin": "SapJobTriggerAssetComponent / ControlMIntegrationComponent"}.get(
+                    j.type, "ShellCommandAssetComponent" if j.type in SHELL_TYPES else "SqlAssetComponent")
+
+    def resources_for(self, j, it):
+        g = self.gate_for.get(j.key)
+        if g:
+            parts = [f"{n} x{q}" for n, q in g.get("counters", {}).items()] + [f"{n} ({m})" for n, m in g.get("locks", {}).items()]
+            it.notes.append(f"Control-M resources held through resource_gate {GATE_KEY}: {', '.join(parts)} (the step waits until all are free, "
+                            "then holds them while it runs; set each counter's capacity in defs/ctm_resources)")
+            return None
+        comp = self._component_of(j)
+        held = sorted({n for n, _ in j.pools + j.locks} & self.gated)
+        if held:
+            it.notes.append(f"resources {held} are held through the project's resource_gate by shell / SQL jobs, but {comp} has no resource_gate: "
+                            "this job takes a pool slot (if any) and does not wait for the gate's holders")
+            self.gap(comp, "resource_gate", "Control-M resources shared with shell / SQL jobs that hold them through resource_gate")
+            it.status = CAVEAT if it.status == CONVERTED else it.status
         excl = [n for n, t in j.locks if t.lower().startswith("excl")]
         shared = [n for n, t in j.locks if not t.lower().startswith("excl")]
         pools = list(j.pools)
@@ -827,13 +1086,17 @@ class Converter:
             if pools[0][1] > 1:
                 it.notes.append(f"resource {pools[0][0]} quantity {pools[0][1]}: a Dagster pool slot is 1 per step; set the pool limit to max/{pools[0][1]} if every user takes {pools[0][1]}")
                 it.status = CAVEAT if it.status == CONVERTED else it.status
+                if self.resource_gate:
+                    self.gap(comp, "resource_gate", "Control-M quantitative resources with Quantity > 1 (resource_gate is on shell_command_asset / sql_asset only)")
         rest = excl[1:] + [n for n, _ in pools[1:] if not excl] + ([pools[0][0]] if excl and pools else [])
         if rest:
             it.notes.append(f"resources {rest} are not enforced (one pool per step)")
-            self.gap("(Dagster core)", "several pools per step", "Control-M jobs that take several resources at once")
+            self.gap(comp if self.resource_gate else "(Dagster core)", "resource_gate" if self.resource_gate else "several pools per step",
+                     "Control-M jobs that take several resources at once")
         if shared:
             it.notes.append(f"shared control resources {shared} have no Dagster equivalent (a shared lock only excludes exclusive holders); not enforced")
-            self.gap("(Dagster core) / rpa_queue_concurrency_lock", "shared/exclusive lock", "Control-M control resources of type Shared")
+            self.gap(comp if self.resource_gate else "(Dagster core) / rpa_queue_concurrency_lock", "resource_gate" if self.resource_gate else "shared/exclusive lock",
+                     "Control-M control resources of type Shared")
         return chosen
 
     def retry_for(self, j, it):
@@ -1047,11 +1310,18 @@ class Converter:
                 if k not in roots:
                     self.time_gate(jobs[k], start, tz)
             assets = [self.asset[k] for k in members if self.asset.get(k)] + [g for k in members for g in self.gates.get(k, [])]
+            partitioned = self.partitions == "daily" and res.specs and self.partition_group(members, tz, jobs)
             for spec in res.specs:
                 n += 1
                 sname = f"{slug(folder_name)}_schedule_{n}"
                 attrs = OrderedDict([("schedule_name", sname), ("cron_expression", spec.cron), ("asset_keys", sorted(assets)),
                                      ("execution_timezone", tz), ("default_status", "STOPPED")])
+                if partitioned:
+                    # 0.10.234 (wishlist row 21): a restricted-day cron ('0 18 * * 1-5') with daily partitions; each tick
+                    # targets its own day (partition_end_offset: 1), so the partition key is the ODATE
+                    del attrs["execution_timezone"]          # the partitioned path evaluates the cron in partition_timezone
+                    attrs.update(OrderedDict([("partition_type", "daily"), ("partition_start", self.partition_start),
+                                              ("partition_timezone", tz), ("partition_end_offset", 1)]))
                 if spec.calendar_condition:
                     attrs["calendar_condition"] = spec.calendar_condition
                 if spec.holidays:
@@ -1066,6 +1336,9 @@ class Converter:
                             artifact=f"schedule {sname}: `{spec.cron}` {tz}" + (f" + calendar_condition {spec.calendar_condition}" if spec.calendar_condition else ""),
                             component="CronScheduleComponent", folder=folder_name)
                 item.notes.extend(res.caveats)
+                if partitioned:
+                    item.notes.append(f"daily partitions (--partitions daily): each tick runs the partition of its own day in {tz}; "
+                                      "backfill past ODATEs from the UI")
                 if not res.exact:
                     item.status = CAVEAT
                 self.put(item, "CronScheduleComponent", attrs, docs)
@@ -1078,6 +1351,31 @@ class Converter:
                 it = self.items.get(k)
                 if it:
                     it.notes.append(f"starts in the scheduled run of {', '.join(jobs[r].name for r in roots)} ({'; '.join(s.cron for s in res.specs) or 'no schedule'})")
+
+    def partition_group(self, members, tz, jobs):
+        """--partitions daily: give the group's assets daily partitions in the schedule's time zone (components without
+        partition fields stay unpartitioned and run once per partition run). False when an asset is already partitioned
+        in another time zone (the run's job would hold two partitions definitions)."""
+        names = [self.asset[k] for k in members if self.asset.get(k)]
+        if any(self.part_tz.get(nm, tz) != tz for nm in names):
+            for k in members:
+                self.items[k].notes.append("not partitioned: it shares assets with a run in another time zone")
+            return False
+        for k in members:
+            name, it = self.asset.get(k), self.items.get(k)
+            attrs = self.attrs_by_asset.get(name)
+            typ = it.component.split(" (")[0] if it else ""
+            if attrs is None or "partition_type" not in FIELDS.get(typ, []):
+                if it:
+                    it.notes.append(f"daily partitions: {typ or 'this component'} has no partition fields, so it stays unpartitioned "
+                                    "and runs in every partition run (its ODATE is the run's date)")
+                continue
+            attrs.update(OrderedDict([("partition_type", "daily"), ("partition_start", self.partition_start),
+                                      ("partition_timezone", tz), ("partition_end_offset", 1)]))
+            self.part_tz[name] = tz
+            it.notes.append(f"daily partitions (--partitions daily): the partition key ({tz}) is the ODATE, so template_vars dates "
+                            "and reruns keep their day")
+        return True
 
     def emit_rules(self, jobs, sched):
         by_cond = defaultdict(list)
@@ -1289,6 +1587,7 @@ class Converter:
         self.build_graph()
         self.resolve_dummies()
         self.name_assets()
+        self.plan_resources()
         for j in self.m.jobs:
             self.convert_job(j, self.docs[slug(j.folder)])
         jobs, down, sched = self.plan_schedules()
@@ -1324,6 +1623,20 @@ class Converter:
             self.docs["ctm_conditions"] = cond_docs
         if self.automations:
             self.docs["ctm_actions"] = _merge_automations(self.automations)
+        if self.gate_for:
+            attrs = OrderedDict([("resource_key", GATE_KEY)])
+            if self.gate_counters:
+                attrs["counters"] = dict(self.gate_counters)
+            self.r.gate = dict(self.gate_counters)
+            self.docs["ctm_resources"] = [_Doc("dagster_community_components.ResourceGateResourceComponent", attrs,
+                                               "Control-M quantitative and control resources that a Dagster pool cannot express (several units, several\n"
+                                               "resources per job, shared / exclusive). Each counter is written with the largest quantity one job asks for:\n"
+                                               "set it to the resource's maximum in Control-M (`ctm run resources::get`). The holds live in SQLite under\n"
+                                               "$DAGSTER_HOME; for steps on several hosts add database_url_env_var (a Postgres URL in that env var).")]
+            self.r.items.append(Item("resource", ", ".join(sorted(self.gated)), artifact=f"resource {GATE_KEY} (defs/ctm_resources)",
+                                     component="ResourceGateResourceComponent", status=CAVEAT,
+                                     notes=[f"counter capacities {dict(self.gate_counters)} are the largest quantity one job asks for: set the Control-M maximum"]
+                                     if self.gate_counters else ["control resources only (locks need no capacity)"]))
         if self.sap_profiles:
             self.docs["sap_connections"] = [_Doc("dagster_community_components.SapRFCResourceComponent", a,
                                                  f"Control-M SAP connection profile {pn}") for pn, (_, a) in self.sap_profiles.items()]

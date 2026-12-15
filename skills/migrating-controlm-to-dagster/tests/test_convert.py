@@ -119,7 +119,8 @@ def test_report_lists_every_job_with_component_and_differences(json_project):
         assert f"| {name} |" in md
     assert "ODATE vs the run's date" in md and "No job became custom Python" in md
     assert "dagster instance concurrency set ctm_glslots" in md
-    assert "## Registry gaps hit by this export" in md and "ControlMIntegrationComponent" in md
+    # 0.10.234: the sample's last registry gap (R3 COPY JobCount LastScheduled) is closed by job_count_selector
+    assert "## Registry gaps hit by this export" not in md and "ControlMIntegrationComponent" in md
     env = (json_project / ".env.example").read_text(encoding="utf-8")
     assert "CTM_CONN_WAREHOUSE_DB=" in env and "CTM_CP_PARTNER_SFTP_PASSWORD=" in env
     assert all(line.endswith("=") for line in env.splitlines() if line and not line.startswith("#"))   # names only
@@ -205,7 +206,119 @@ def test_fields_adopted_from_0_10_232(tmp_path):
     assert s["template_vars"] and s["text_mode"] and s["pre_command"] == "mkdir -p /sent" and s["post_command"] == "chmod 640 /sent/a.txt"
     assert a["f__spark"]["pre_commands"] == ["hdfs dfs -rm -r -f /out/{ds_nodash}"]
     sap = a["f__chain"]
-    assert (sap["copy_job"], sap["job_count"], sap["copy_target_job_name"], sap["sap_rfc_resource_key"]) == (True, "12345678", "ZT_RUN", "sapx")
+    assert (sap["copy_job"], sap["job_count"], sap["copy_target_job_name"], sap["sap_rfc_resource_key"]) == (True, "'12345678'", "ZT_RUN", "sapx")
     res = c.sap_profiles["SAPX"][1]
     assert (res["mshost"], res["sysid"], res["group"], res["client"], res["passwd_env_var"]) == ("sapms", "PRD", "PUBLIC", "200", "CTM_CP_SAPX_PASSWORD")
     assert not [i for i in c.r.items if i.status == "stub"]
+
+
+# ---------------------------------------------------------------------------------------------------- 0.10.234
+ADOPT_234 = {
+    "DB": {"Type": "ConnectionProfile:Database:SQLite", "Host": "db"},
+    "SAPX": {"Type": "ConnectionProfile:SAP", "User": "RFC", "SapClient": "200",
+             "ApplicationServerLogon": {"Host": "sapapp", "SystemNumber": "00"}},
+    "F": {"Type": "Folder", "When": {"WeekDays": ["MON", "TUE", "WED", "THU", "FRI"], "FromTime": "0600"},
+          # row 13: quantity > 1, a shared lock, several resources -> resource_gate
+          "Extract": {"Type": "Job:Command", "Command": "echo extract %%$ODATE", "Host": "agent01", "RunAs": "batch",
+                      "DBConn": {"Type": "Resource:Semaphore", "Quantity": "3"}},
+          "Report": {"Type": "Job:Database:EmbeddedQuery", "ConnectionProfile": "DB", "Query": "select 1",
+                     "Ledger": {"Type": "Resource:Mutex", "MutexType": "Shared"}},
+          "Close": {"Type": "Job:Command", "Command": "echo close",
+                    "DBConn": {"Type": "Resource:Semaphore", "Quantity": "1"},
+                    "Ledger": {"Type": "Resource:Mutex", "MutexType": "Exclusive"}},
+          "Watch": {"Type": "Job:FileWatcher:Create", "Path": "/in/x.csv",
+                    "DBConn": {"Type": "Resource:Semaphore", "Quantity": "1"}},
+          "Flow": {"Type": "Flow", "Sequence": ["Extract", "Report", "Close", "Watch"]}},
+    "S": {"Type": "Folder",
+          "Create": {"Type": "Job:SAP:R3:CREATE", "ConnectionProfile": "SAPX", "SapJobName": "ZMULTI",
+                     "StartCondition": "AfterEvent", "AfterEvent": "Z_GL_READY", "AfterEventParameters": "p1",
+                     "Steps": [{"StepType": "ABAP", "ProgramName": "ZFI", "VariantName": "V1", "UserName": "BATCHU",
+                                "VariantParameters": [{"Type": "Range", "Name": "S_BUKRS", "Low": "1000", "High": "2000",
+                                                       "Option": "BT", "Sign": "I"}]},
+                               {"StepType": "ExternalCommand", "ProgramName": "PING", "TargetHost": "sapapp"}],
+                     "PostJobAction": {"JobLog": "CopyToOutput", "Spool": "CopyToFile", "SpoolFile": "/tmp/spool.txt"},
+                     "DetectSpawnedJob": {"DetectAndCreate": "CurrentJobDefinition", "JobCompletionStatusDependsOnChildJobsStatus": True}},
+          "Copy": {"Type": "Job:SAP:R3:COPY", "ConnectionProfile": "SAPX", "SapJobName": "ZT", "JobCount": "FirstScheduled"},
+          "Mon": {"Type": "Job:SAP:R3:MonitorSapJob", "ConnectionProfile": "SAPX", "SapJobName": "ZM",
+                  "JobCount": "SpecificJob", "JobCountSpecificName": "123"},
+          "Raise": {"Type": "Job:SAP:R3:TriggerSapEvent", "ConnectionProfile": "SAPX", "EventId": "Z_DONE", "Parameter": "x"},
+          "WatchEv": {"Type": "Job:SAP:R3:WatchSapEvent", "ConnectionProfile": "SAPX", "EventId": "Z_IN"},
+          "Temp": {"Type": "Job:SAP:R3:CREATE", "ConnectionProfile": "SAPX", "SapJobName": "ZTMP",
+                   "Steps": [{"StepType": "ABAP", "ProgramName": "ZT", "VariantName": "V",
+                              "TemporaryVariantParameters": [{"Type": "Simple", "Name": "P", "Value": "1"}]}]},
+          "Flow": {"Type": "Flow", "Sequence": ["Create", "Copy", "Mon", "Raise", "WatchEv", "Temp"]}}}
+
+
+def _adopt_234(tmp_path, **kw):
+    from controlm_to_dagster.convert import Converter
+    src = tmp_path / "a234.json"
+    src.write_text(json.dumps(ADOPT_234), encoding="utf-8")
+    c = Converter(load([src]), **kw)
+    c.run()
+    return c
+
+
+def test_resource_gate_for_resources_a_pool_cannot_express_0_10_234(tmp_path):
+    """Wishlist row 13: Quantity > 1, shared locks and several resources become one ResourceGateResourceComponent and a
+    resource_gate on shell_command_asset / sql_asset; a component without resource_gate (wait_until_asset) keeps its pool."""
+    c = _adopt_234(tmp_path)
+    a = c.attrs_by_asset
+    assert a["f__extract"]["resource_gate"] == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 3}} and "pool" not in a["f__extract"]
+    assert a["f__report"]["resource_gate"] == {"resource_key": "ctm_resource_gate", "locks": {"Ledger": "shared"}}
+    assert a["f__close"]["resource_gate"] == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 1}, "locks": {"Ledger": "exclusive"}}
+    w = a["f__watch"]
+    assert "resource_gate" not in w and w["pool"] == "ctm_dbconn"
+    assert ("WaitUntilAssetComponent", "resource_gate") in [g[:2] for g in c.r.gaps]
+    res = c.docs["ctm_resources"][0]
+    assert res.typ.endswith("ResourceGateResourceComponent") and res.attrs == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 3}}
+    assert c.r.gate == {"DBConn": 3}
+    off = _adopt_234(tmp_path, resource_gate=False).attrs_by_asset         # --no-resource-gate: pools only, as before
+    assert "resource_gate" not in off["f__extract"] and off["f__extract"]["pool"] == "ctm_dbconn"
+
+
+def test_remote_ssh_runs_agent_host_jobs_through_ssh_asset_0_10_234(tmp_path):
+    """Wishlist row 10 / converter follow-up: --remote ssh turns a shell job with an agent host into ssh_asset (env var
+    names only); without a host it stays a shell job; the default is unchanged."""
+    c = _adopt_234(tmp_path, remote="ssh")
+    t = c.items["F/Extract"].component
+    e = c.attrs_by_asset["f__extract"]
+    assert t == "SSHAssetComponent"
+    assert e["commands"] == ["echo extract {ds_nodash}"] and e["template_vars"] is True and e["dry_run"] == "{{ env.CTM_DRY_RUN == '1' }}"
+    assert (e["host_env_var"], e["username_env_var"], e["private_key_path_env_var"]) == ("CTM_SSH_HOST_AGENT01", "CTM_SSH_USER_BATCH", "CTM_SSH_KEY_PATH_BATCH")
+    assert e["known_hosts_check"] is True and e["pool"] == "ctm_dbconn" and "resource_gate" not in e   # ssh_asset has no resource_gate
+    assert c.items["F/Close"].component == "ShellCommandAssetComponent"
+    assert "CTM_SSH_HOST_AGENT01" in c.r.env
+    assert _adopt_234(tmp_path).items["F/Extract"].component == "ShellCommandAssetComponent"
+
+
+def test_partitions_daily_restricted_day_schedule_0_10_234(tmp_path):
+    """Wishlist row 21: --partitions daily keeps the weekday cron and partitions the schedule and its assets daily
+    (partition_end_offset 1: a tick runs its own day); components without partition fields stay unpartitioned."""
+    c = _adopt_234(tmp_path, partitions="daily")
+    sched = [d.attrs for d in c.docs["f"] if "schedule_name" in d.attrs][0]
+    assert sched["cron_expression"] == "0 6 * * 1,2,3,4,5" and "execution_timezone" not in sched
+    assert (sched["partition_type"], sched["partition_start"], sched["partition_timezone"], sched["partition_end_offset"]) == ("daily", "2026-01-01", "UTC", 1)
+    for k in ("f__extract", "f__report", "f__close"):
+        assert c.attrs_by_asset[k]["partition_type"] == "daily" and c.attrs_by_asset[k]["partition_end_offset"] == 1, k
+    assert "partition_type" not in c.attrs_by_asset["f__watch"]
+    plain = _adopt_234(tmp_path)
+    assert "partition_type" not in [d.attrs for d in plain.docs["f"] if "schedule_name" in d.attrs][0]
+
+
+def test_sap_fields_adopted_from_0_10_234(tmp_path):
+    """SAP rows S1-S7 (templates #234, released in 0.10.234): selector, steps, variant parameters, after-event start,
+    event jobs, monitor, job log / spool / child jobs. TemporaryVariantParameters still stay on the bridge."""
+    c = _adopt_234(tmp_path)
+    a = c.attrs_by_asset
+    cr = a["s__create"]
+    assert cr["steps"] == [{"type": "abap", "program": "ZFI", "variant": "V1", "sap_user": "BATCHU",
+                            "variant_parameters": {"S_BUKRS": {"low": "1000", "high": "2000", "sign": "I", "option": "BT", "kind": "S"}}},
+                           {"type": "external_command", "command": "PING", "target_host": "sapapp"}]
+    assert (cr["start_condition"], cr["start_event_id"], cr["start_event_param"]) == ("after_event", "Z_GL_READY", "p1")
+    assert cr["job_log_to_run_log"] is True and cr["spool_path"] == "/tmp/spool.txt" and cr["wait_for_child_jobs"] is True
+    assert a["s__copy"]["job_count_selector"] == "first_scheduled" and a["s__copy"]["copy_job"] is True
+    assert (a["s__mon"]["operation"], a["s__mon"]["job_count"]) == ("monitor", "'123'")   # quoted: survives Dagster's native Jinja as a str
+    assert (a["s__raise"]["operation"], a["s__raise"]["event_id"], a["s__raise"]["event_param"]) == ("raise_event", "Z_DONE", "x")
+    assert (a["s__watchev"]["operation"], a["s__watchev"]["event_id"]) == ("watch_event", "Z_IN")
+    assert c.items["S/Temp"].component.startswith("ControlMIntegrationComponent") and "TemporaryVariantParameters" in "; ".join(c.items["S/Temp"].notes)
+    assert not [n for i in c.items.values() for n in i.notes if "has no `" in n and "Sap" in n]   # nothing dropped by put()
