@@ -1,0 +1,1310 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:Description="SSIS Package Object"
+  DTS:DTSID="{8054F000-FFEC-5AAE-B74F-776A5E32CC59}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:PackageType="5"
+  DTS:ProtectionLevel="0"
+  DTS:LocaleID="-1"
+  DTS:ObjectName="ShapeOrders">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[Region Workbook]"
+      DTS:CreationName="EXCEL"
+      DTS:DTSID="{EE64DA14-D802-587F-BFFE-8823DA6CE0EE}"
+      DTS:ObjectName="Region Workbook">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:ConnectionString='Provider=Microsoft.ACE.OLEDB.12.0;Data Source=C:\ETL\Reports\Regions.xlsx;Extended Properties="Excel 12.0 XML;HDR=YES";' />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+  <DTS:Variables>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{F83F0CEF-1A37-558A-8BA1-6905C0ABD8A0}"
+      DTS:IncludeInDebugDump="6789"
+      DTS:Namespace="User"
+      DTS:ObjectName="SmallCount">
+      <DTS:VariableValue
+        DTS:DataType="3">0</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Shape Orders"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{AB10A6B5-5C6A-5D8C-9BB7-F833617F9197}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Shape Orders">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Shape Orders\Orders"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="Orders"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT OrderNumber, Customer, Amount, Region FROM Orders</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">2</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Shape Orders\Orders.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      externalMetadataColumnId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].ExternalColumns[OrderNumber]"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]"
+                      name="OrderNumber" />
+                    <outputColumn
+                      refId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      externalMetadataColumnId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].ExternalColumns[Customer]"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Customer]"
+                      name="Customer" />
+                    <outputColumn
+                      refId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Amount]"
+                      dataType="i4"
+                      externalMetadataColumnId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].ExternalColumns[Amount]"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Amount]"
+                      name="Amount" />
+                    <outputColumn
+                      refId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Region]"
+                      dataType="wstr"
+                      length="4"
+                      externalMetadataColumnId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].ExternalColumns[Region]"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Region]"
+                      name="Region" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].ExternalColumns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      name="OrderNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].ExternalColumns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      name="Customer" />
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].ExternalColumns[Amount]"
+                      dataType="i4"
+                      name="Amount" />
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].ExternalColumns[Region]"
+                      dataType="wstr"
+                      length="4"
+                      name="Region" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Shape Orders\Normalize"
+              componentClassID="Microsoft.DerivedColumn"
+              contactInfo="Derived Column;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Derived Column"
+              name="Normalize"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Shape Orders\Normalize.Inputs[Derived Column Input]"
+                  name="Derived Column Input">
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Shape Orders\Normalize.Outputs[Derived Column Output]"
+                  synchronousInputId="Package\Shape Orders\Normalize.Inputs[Derived Column Input]"
+                  name="Derived Column Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Shape Orders\Normalize.Outputs[Derived Column Output].Columns[CustomerUpper]"
+                      dataType="wstr"
+                      length="50"
+                      lineageId="Package\Shape Orders\Normalize.Outputs[Derived Column Output].Columns[CustomerUpper]"
+                      name="CustomerUpper">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="Expression">UPPER(TRIM(#{Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Customer]}))</property>
+                        <property
+                          dataType="System.String"
+                          name="FriendlyExpression">UPPER(TRIM(Customer))</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Shape Orders\Normalize.Outputs[Derived Column Output].Columns[AmountBand]"
+                      dataType="wstr"
+                      length="5"
+                      lineageId="Package\Shape Orders\Normalize.Outputs[Derived Column Output].Columns[AmountBand]"
+                      name="AmountBand">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="Expression">#{Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Amount]} &gt;= 100 ? "big" : "small"</property>
+                        <property
+                          dataType="System.String"
+                          name="FriendlyExpression">Amount &gt;= 100 ? "big" : "small"</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Shape Orders\Region Names"
+              componentClassID="Microsoft.Lookup"
+              contactInfo="Lookup;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Lookup"
+              name="Region Names"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT RegionCode, RegionName FROM DimRegion</property>
+                <property
+                  dataType="System.Int32"
+                  name="ConnectionType">0</property>
+                <property
+                  dataType="System.Int32"
+                  name="CacheType">0</property>
+                <property
+                  dataType="System.Int32"
+                  name="NoMatchBehavior">1</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Shape Orders\Region Names.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Shape Orders\Region Names.Inputs[Lookup Input]"
+                  name="Lookup Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Shape Orders\Region Names.Inputs[Lookup Input].Columns[Region]"
+                      cachedDataType="wstr"
+                      cachedLength="4"
+                      cachedName="Region"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Region]">
+                      <properties>
+                        <property
+                          dataType="System.String"
+                          name="JoinToReferenceColumn">RegionCode</property>
+                      </properties>
+                    </inputColumn>
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Shape Orders\Region Names.Outputs[Lookup Match Output]"
+                  synchronousInputId="Package\Shape Orders\Region Names.Inputs[Lookup Input]"
+                  exclusionGroup="1"
+                  name="Lookup Match Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Shape Orders\Region Names.Outputs[Lookup Match Output].Columns[RegionName]"
+                      dataType="wstr"
+                      length="30"
+                      lineageId="Package\Shape Orders\Region Names.Outputs[Lookup Match Output].Columns[RegionName]"
+                      name="RegionName">
+                      <properties>
+                        <property
+                          dataType="System.String"
+                          name="CopyFromReferenceColumn">RegionName</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+                <output
+                  refId="Package\Shape Orders\Region Names.Outputs[Lookup No Match Output]"
+                  synchronousInputId="Package\Shape Orders\Region Names.Inputs[Lookup Input]"
+                  exclusionGroup="1"
+                  name="Lookup No Match Output">
+                </output>
+                <output
+                  refId="Package\Shape Orders\Region Names.Outputs[Lookup Error Output]"
+                  synchronousInputId="Package\Shape Orders\Region Names.Inputs[Lookup Input]"
+                  isErrorOut="true"
+                  exclusionGroup="1"
+                  name="Lookup Error Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Shape Orders\By Band"
+              componentClassID="Microsoft.ConditionalSplit"
+              contactInfo="Conditional Split;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Conditional Split"
+              name="By Band"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Shape Orders\By Band.Inputs[Conditional Split Input]"
+                  name="Conditional Split Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Shape Orders\By Band.Inputs[Conditional Split Input].Columns[AmountBand]"
+                      cachedDataType="wstr"
+                      cachedLength="5"
+                      cachedName="AmountBand"
+                      lineageId="Package\Shape Orders\Normalize.Outputs[Derived Column Output].Columns[AmountBand]" />
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Shape Orders\By Band.Outputs[Big]"
+                  synchronousInputId="Package\Shape Orders\By Band.Inputs[Conditional Split Input]"
+                  exclusionGroup="1"
+                  name="Big">
+                  <properties>
+                    <property containsID="true"
+                      dataType="System.String"
+                      name="Expression">#{Package\Shape Orders\Normalize.Outputs[Derived Column Output].Columns[AmountBand]} == "big"</property>
+                    <property
+                      dataType="System.String"
+                      name="FriendlyExpression">AmountBand == "big"</property>
+                    <property
+                      dataType="System.Int32"
+                      name="EvaluationOrder">0</property>
+                  </properties>
+                </output>
+                <output
+                  refId="Package\Shape Orders\By Band.Outputs[Small]"
+                  synchronousInputId="Package\Shape Orders\By Band.Inputs[Conditional Split Input]"
+                  exclusionGroup="1"
+                  name="Small">
+                  <properties>
+                    <property
+                      dataType="System.String"
+                      name="IsDefaultOut">true</property>
+                  </properties>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Shape Orders\Sort Big"
+              componentClassID="Microsoft.Sort"
+              contactInfo="Sort;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Sort"
+              name="Sort Big"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.Boolean"
+                  name="EliminateDuplicates">false</property>
+              </properties>
+              <inputs>
+                <input
+                  refId="Package\Shape Orders\Sort Big.Inputs[Sort Input]"
+                  name="Sort Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Shape Orders\Sort Big.Inputs[Sort Input].Columns[Amount]"
+                      cachedDataType="i4"
+                      cachedName="Amount"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Amount]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="NewSortKeyPosition">-1</property>
+                      </properties>
+                    </inputColumn>
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Shape Orders\Sort Big.Outputs[Sort Output]"
+                  name="Sort Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Shape Orders\Count Small"
+              componentClassID="Microsoft.RowCount"
+              contactInfo="Row Count;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Row Count"
+              name="Count Small"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="VariableName">User::SmallCount</property>
+              </properties>
+              <inputs>
+                <input
+                  refId="Package\Shape Orders\Count Small.Inputs[Row Count Input 1]"
+                  name="Row Count Input 1">
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Shape Orders\Count Small.Outputs[Row Count Output 1]"
+                  synchronousInputId="Package\Shape Orders\Count Small.Inputs[Row Count Input 1]"
+                  name="Row Count Output 1">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Shape Orders\BigOrders"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="BigOrders"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[BigOrders]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Shape Orders\BigOrders.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].Columns[OrderNumber]"
+                      cachedDataType="wstr"
+                      cachedLength="10"
+                      cachedName="OrderNumber"
+                      externalMetadataColumnId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]" />
+                    <inputColumn
+                      refId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].Columns[CustomerUpper]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="CustomerUpper"
+                      externalMetadataColumnId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      lineageId="Package\Shape Orders\Normalize.Outputs[Derived Column Output].Columns[CustomerUpper]" />
+                    <inputColumn
+                      refId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].Columns[Amount]"
+                      cachedDataType="i4"
+                      cachedName="Amount"
+                      externalMetadataColumnId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].ExternalColumns[Amount]"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Amount]" />
+                    <inputColumn
+                      refId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].Columns[RegionName]"
+                      cachedDataType="wstr"
+                      cachedLength="30"
+                      cachedName="RegionName"
+                      externalMetadataColumnId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].ExternalColumns[RegionName]"
+                      lineageId="Package\Shape Orders\Region Names.Outputs[Lookup Match Output].Columns[RegionName]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      name="OrderNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      name="Customer" />
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].ExternalColumns[Amount]"
+                      dataType="i4"
+                      name="Amount" />
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input].ExternalColumns[RegionName]"
+                      dataType="wstr"
+                      length="30"
+                      name="RegionName" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+            <component
+              refId="Package\Shape Orders\SmallOrders"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="SmallOrders"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[SmallOrders]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Shape Orders\SmallOrders.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].Columns[OrderNumber]"
+                      cachedDataType="wstr"
+                      cachedLength="10"
+                      cachedName="OrderNumber"
+                      externalMetadataColumnId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]" />
+                    <inputColumn
+                      refId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].Columns[CustomerUpper]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="CustomerUpper"
+                      externalMetadataColumnId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      lineageId="Package\Shape Orders\Normalize.Outputs[Derived Column Output].Columns[CustomerUpper]" />
+                    <inputColumn
+                      refId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].Columns[Amount]"
+                      cachedDataType="i4"
+                      cachedName="Amount"
+                      externalMetadataColumnId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].ExternalColumns[Amount]"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Amount]" />
+                    <inputColumn
+                      refId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].Columns[RegionName]"
+                      cachedDataType="wstr"
+                      cachedLength="30"
+                      cachedName="RegionName"
+                      externalMetadataColumnId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].ExternalColumns[RegionName]"
+                      lineageId="Package\Shape Orders\Region Names.Outputs[Lookup Match Output].Columns[RegionName]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      name="OrderNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      name="Customer" />
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].ExternalColumns[Amount]"
+                      dataType="i4"
+                      name="Amount" />
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input].ExternalColumns[RegionName]"
+                      dataType="wstr"
+                      length="30"
+                      name="RegionName" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+            <component
+              refId="Package\Shape Orders\UnknownRegion"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="UnknownRegion"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[UnknownRegionOrders]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Shape Orders\UnknownRegion.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Shape Orders\UnknownRegion.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Shape Orders\UnknownRegion.Inputs[OLE DB Destination Input].Columns[OrderNumber]"
+                      cachedDataType="wstr"
+                      cachedLength="10"
+                      cachedName="OrderNumber"
+                      externalMetadataColumnId="Package\Shape Orders\UnknownRegion.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]" />
+                    <inputColumn
+                      refId="Package\Shape Orders\UnknownRegion.Inputs[OLE DB Destination Input].Columns[Region]"
+                      cachedDataType="wstr"
+                      cachedLength="4"
+                      cachedName="Region"
+                      externalMetadataColumnId="Package\Shape Orders\UnknownRegion.Inputs[OLE DB Destination Input].ExternalColumns[Region]"
+                      lineageId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output].Columns[Region]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\UnknownRegion.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      name="OrderNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Shape Orders\UnknownRegion.Inputs[OLE DB Destination Input].ExternalColumns[Region]"
+                      dataType="wstr"
+                      length="4"
+                      name="Region" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Shape Orders.Paths[a]"
+              endId="Package\Shape Orders\Normalize.Inputs[Derived Column Input]"
+              name="a"
+              startId="Package\Shape Orders\Orders.Outputs[OLE DB Source Output]" />
+            <path
+              refId="Package\Shape Orders.Paths[b]"
+              endId="Package\Shape Orders\Region Names.Inputs[Lookup Input]"
+              name="b"
+              startId="Package\Shape Orders\Normalize.Outputs[Derived Column Output]" />
+            <path
+              refId="Package\Shape Orders.Paths[c]"
+              endId="Package\Shape Orders\By Band.Inputs[Conditional Split Input]"
+              name="c"
+              startId="Package\Shape Orders\Region Names.Outputs[Lookup Match Output]" />
+            <path
+              refId="Package\Shape Orders.Paths[d]"
+              endId="Package\Shape Orders\Sort Big.Inputs[Sort Input]"
+              name="d"
+              startId="Package\Shape Orders\By Band.Outputs[Big]" />
+            <path
+              refId="Package\Shape Orders.Paths[e]"
+              endId="Package\Shape Orders\BigOrders.Inputs[OLE DB Destination Input]"
+              name="e"
+              startId="Package\Shape Orders\Sort Big.Outputs[Sort Output]" />
+            <path
+              refId="Package\Shape Orders.Paths[f]"
+              endId="Package\Shape Orders\Count Small.Inputs[Row Count Input 1]"
+              name="f"
+              startId="Package\Shape Orders\By Band.Outputs[Small]" />
+            <path
+              refId="Package\Shape Orders.Paths[g]"
+              endId="Package\Shape Orders\SmallOrders.Inputs[OLE DB Destination Input]"
+              name="g"
+              startId="Package\Shape Orders\Count Small.Outputs[Row Count Output 1]" />
+            <path
+              refId="Package\Shape Orders.Paths[h]"
+              endId="Package\Shape Orders\UnknownRegion.Inputs[OLE DB Destination Input]"
+              name="h"
+              startId="Package\Shape Orders\Region Names.Outputs[Lookup No Match Output]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Summarize Regions"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{F6AD8E88-3FF7-5B5E-A2BC-B5C5E0DA1AAB}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Summarize Regions">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Summarize Regions\Orders"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="Orders"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[Orders]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">0</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Summarize Regions\Orders.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      externalMetadataColumnId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].ExternalColumns[OrderNumber]"
+                      lineageId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]"
+                      name="OrderNumber" />
+                    <outputColumn
+                      refId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].Columns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      externalMetadataColumnId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].ExternalColumns[Customer]"
+                      lineageId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].Columns[Customer]"
+                      name="Customer" />
+                    <outputColumn
+                      refId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].Columns[Amount]"
+                      dataType="i4"
+                      externalMetadataColumnId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].ExternalColumns[Amount]"
+                      lineageId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].Columns[Amount]"
+                      name="Amount" />
+                    <outputColumn
+                      refId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].Columns[Region]"
+                      dataType="wstr"
+                      length="4"
+                      externalMetadataColumnId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].ExternalColumns[Region]"
+                      lineageId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].Columns[Region]"
+                      name="Region" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].ExternalColumns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      name="OrderNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].ExternalColumns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      name="Customer" />
+                    <externalMetadataColumn
+                      refId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].ExternalColumns[Amount]"
+                      dataType="i4"
+                      name="Amount" />
+                    <externalMetadataColumn
+                      refId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].ExternalColumns[Region]"
+                      dataType="wstr"
+                      length="4"
+                      name="Region" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Summarize Regions\Per Region"
+              componentClassID="Microsoft.Aggregate"
+              contactInfo="Aggregate;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Aggregate"
+              name="Per Region"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Summarize Regions\Per Region.Inputs[Aggregate Input 1]"
+                  name="Aggregate Input 1">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Summarize Regions\Per Region.Inputs[Aggregate Input 1].Columns[Region]"
+                      cachedDataType="wstr"
+                      cachedLength="4"
+                      cachedName="Region"
+                      lineageId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].Columns[Region]" />
+                    <inputColumn
+                      refId="Package\Summarize Regions\Per Region.Inputs[Aggregate Input 1].Columns[Amount]"
+                      cachedDataType="i4"
+                      cachedName="Amount"
+                      lineageId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output].Columns[Amount]" />
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1]"
+                  name="Aggregate Output 1">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1].Columns[Region]"
+                      dataType="wstr"
+                      length="4"
+                      lineageId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1].Columns[Region]"
+                      name="Region">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="AggregationType">0</property>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="AggregationColumnId">#{Package\Summarize Regions\Per Region.Inputs[Aggregate Input 1].Columns[Region]}</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1].Columns[Orders]"
+                      dataType="i8"
+                      lineageId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1].Columns[Orders]"
+                      name="Orders">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="AggregationType">2</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1].Columns[Total]"
+                      dataType="i8"
+                      lineageId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1].Columns[Total]"
+                      name="Total">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="AggregationType">4</property>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="AggregationColumnId">#{Package\Summarize Regions\Per Region.Inputs[Aggregate Input 1].Columns[Amount]}</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Summarize Regions\Fan Out"
+              componentClassID="Microsoft.Multicast"
+              contactInfo="Multicast;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Multicast"
+              name="Fan Out"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Summarize Regions\Fan Out.Inputs[Multicast Input 1]"
+                  name="Multicast Input 1">
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Summarize Regions\Fan Out.Outputs[Multicast Output 1]"
+                  synchronousInputId="Package\Summarize Regions\Fan Out.Inputs[Multicast Input 1]"
+                  name="Multicast Output 1">
+                </output>
+                <output
+                  refId="Package\Summarize Regions\Fan Out.Outputs[Multicast Output 2]"
+                  synchronousInputId="Package\Summarize Regions\Fan Out.Inputs[Multicast Input 1]"
+                  name="Multicast Output 2">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Summarize Regions\RegionSummary"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="RegionSummary"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[RegionSummary]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Summarize Regions\RegionSummary.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Summarize Regions\RegionSummary.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Summarize Regions\RegionSummary.Inputs[OLE DB Destination Input].Columns[Region]"
+                      cachedDataType="wstr"
+                      cachedLength="4"
+                      cachedName="Region"
+                      externalMetadataColumnId="Package\Summarize Regions\RegionSummary.Inputs[OLE DB Destination Input].ExternalColumns[Region]"
+                      lineageId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1].Columns[Region]" />
+                    <inputColumn
+                      refId="Package\Summarize Regions\RegionSummary.Inputs[OLE DB Destination Input].Columns[Orders]"
+                      cachedDataType="i8"
+                      cachedName="Orders"
+                      externalMetadataColumnId="Package\Summarize Regions\RegionSummary.Inputs[OLE DB Destination Input].ExternalColumns[Orders]"
+                      lineageId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1].Columns[Orders]" />
+                    <inputColumn
+                      refId="Package\Summarize Regions\RegionSummary.Inputs[OLE DB Destination Input].Columns[Total]"
+                      cachedDataType="i8"
+                      cachedName="Total"
+                      externalMetadataColumnId="Package\Summarize Regions\RegionSummary.Inputs[OLE DB Destination Input].ExternalColumns[Total]"
+                      lineageId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1].Columns[Total]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Summarize Regions\RegionSummary.Inputs[OLE DB Destination Input].ExternalColumns[Region]"
+                      dataType="wstr"
+                      length="4"
+                      name="Region" />
+                    <externalMetadataColumn
+                      refId="Package\Summarize Regions\RegionSummary.Inputs[OLE DB Destination Input].ExternalColumns[Orders]"
+                      dataType="i8"
+                      name="Orders" />
+                    <externalMetadataColumn
+                      refId="Package\Summarize Regions\RegionSummary.Inputs[OLE DB Destination Input].ExternalColumns[Total]"
+                      dataType="i8"
+                      name="Total" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+            <component
+              refId="Package\Summarize Regions\Region Sheet"
+              componentClassID="Microsoft.ExcelDestination"
+              contactInfo="Excel Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Excel Destination"
+              name="Region Sheet"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">Regions$</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">0</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Summarize Regions\Region Sheet.Connections[OleDbConnection]"
+                  connectionManagerID="{EE64DA14-D802-587F-BFFE-8823DA6CE0EE}"
+                  connectionManagerRefId="Package.ConnectionManagers[Region Workbook]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Summarize Regions\Region Sheet.Inputs[Excel Destination Input]"
+                  name="Excel Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Summarize Regions\Region Sheet.Inputs[Excel Destination Input].Columns[Region]"
+                      cachedDataType="wstr"
+                      cachedLength="4"
+                      cachedName="Region"
+                      externalMetadataColumnId="Package\Summarize Regions\Region Sheet.Inputs[Excel Destination Input].ExternalColumns[Region]"
+                      lineageId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1].Columns[Region]" />
+                    <inputColumn
+                      refId="Package\Summarize Regions\Region Sheet.Inputs[Excel Destination Input].Columns[Total]"
+                      cachedDataType="i8"
+                      cachedName="Total"
+                      externalMetadataColumnId="Package\Summarize Regions\Region Sheet.Inputs[Excel Destination Input].ExternalColumns[Total Amount]"
+                      lineageId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1].Columns[Total]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Summarize Regions\Region Sheet.Inputs[Excel Destination Input].ExternalColumns[Region]"
+                      dataType="wstr"
+                      length="4"
+                      name="Region" />
+                    <externalMetadataColumn
+                      refId="Package\Summarize Regions\Region Sheet.Inputs[Excel Destination Input].ExternalColumns[Total Amount]"
+                      dataType="r8"
+                      name="Total Amount" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Summarize Regions.Paths[a]"
+              endId="Package\Summarize Regions\Per Region.Inputs[Aggregate Input 1]"
+              name="a"
+              startId="Package\Summarize Regions\Orders.Outputs[OLE DB Source Output]" />
+            <path
+              refId="Package\Summarize Regions.Paths[b]"
+              endId="Package\Summarize Regions\Fan Out.Inputs[Multicast Input 1]"
+              name="b"
+              startId="Package\Summarize Regions\Per Region.Outputs[Aggregate Output 1]" />
+            <path
+              refId="Package\Summarize Regions.Paths[c]"
+              endId="Package\Summarize Regions\RegionSummary.Inputs[OLE DB Destination Input]"
+              name="c"
+              startId="Package\Summarize Regions\Fan Out.Outputs[Multicast Output 1]" />
+            <path
+              refId="Package\Summarize Regions.Paths[d]"
+              endId="Package\Summarize Regions\Region Sheet.Inputs[Excel Destination Input]"
+              name="d"
+              startId="Package\Summarize Regions\Fan Out.Outputs[Multicast Output 2]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Match Customers"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{1D22D344-128C-5E3B-A015-07F261695088}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Match Customers">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Match Customers\Orders"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="Orders"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT OrderNumber, Customer FROM Orders</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">2</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Match Customers\Orders.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Match Customers\Orders.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      externalMetadataColumnId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].ExternalColumns[OrderNumber]"
+                      lineageId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]"
+                      name="OrderNumber" />
+                    <outputColumn
+                      refId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].Columns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      externalMetadataColumnId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].ExternalColumns[Customer]"
+                      lineageId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].Columns[Customer]"
+                      name="Customer" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].ExternalColumns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      name="OrderNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].ExternalColumns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      name="Customer" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Match Customers\Find Customer"
+              componentClassID="Microsoft.Lookup"
+              contactInfo="Lookup;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Lookup"
+              name="Find Customer"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT CustomerName, CustomerKey FROM DimCustomer</property>
+                <property
+                  dataType="System.Int32"
+                  name="ConnectionType">0</property>
+                <property
+                  dataType="System.Int32"
+                  name="CacheType">0</property>
+                <property
+                  dataType="System.Int32"
+                  name="NoMatchBehavior">1</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Match Customers\Find Customer.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Match Customers\Find Customer.Inputs[Lookup Input]"
+                  name="Lookup Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Match Customers\Find Customer.Inputs[Lookup Input].Columns[Customer]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="Customer"
+                      lineageId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].Columns[Customer]">
+                      <properties>
+                        <property
+                          dataType="System.String"
+                          name="JoinToReferenceColumn">CustomerName</property>
+                      </properties>
+                    </inputColumn>
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Match Customers\Find Customer.Outputs[Lookup Match Output]"
+                  synchronousInputId="Package\Match Customers\Find Customer.Inputs[Lookup Input]"
+                  exclusionGroup="1"
+                  name="Lookup Match Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Match Customers\Find Customer.Outputs[Lookup Match Output].Columns[CustomerKey]"
+                      dataType="i4"
+                      lineageId="Package\Match Customers\Find Customer.Outputs[Lookup Match Output].Columns[CustomerKey]"
+                      name="CustomerKey">
+                      <properties>
+                        <property
+                          dataType="System.String"
+                          name="CopyFromReferenceColumn">CustomerKey</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+                <output
+                  refId="Package\Match Customers\Find Customer.Outputs[Lookup No Match Output]"
+                  synchronousInputId="Package\Match Customers\Find Customer.Inputs[Lookup Input]"
+                  exclusionGroup="1"
+                  name="Lookup No Match Output">
+                </output>
+                <output
+                  refId="Package\Match Customers\Find Customer.Outputs[Lookup Error Output]"
+                  synchronousInputId="Package\Match Customers\Find Customer.Inputs[Lookup Input]"
+                  isErrorOut="true"
+                  exclusionGroup="1"
+                  name="Lookup Error Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Match Customers\OrderCustomer"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="OrderCustomer"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[OrderCustomer]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Match Customers\OrderCustomer.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Match Customers\OrderCustomer.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Match Customers\OrderCustomer.Inputs[OLE DB Destination Input].Columns[OrderNumber]"
+                      cachedDataType="wstr"
+                      cachedLength="10"
+                      cachedName="OrderNumber"
+                      externalMetadataColumnId="Package\Match Customers\OrderCustomer.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      lineageId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]" />
+                    <inputColumn
+                      refId="Package\Match Customers\OrderCustomer.Inputs[OLE DB Destination Input].Columns[Customer]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="Customer"
+                      externalMetadataColumnId="Package\Match Customers\OrderCustomer.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      lineageId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].Columns[Customer]" />
+                    <inputColumn
+                      refId="Package\Match Customers\OrderCustomer.Inputs[OLE DB Destination Input].Columns[CustomerKey]"
+                      cachedDataType="i4"
+                      cachedName="CustomerKey"
+                      externalMetadataColumnId="Package\Match Customers\OrderCustomer.Inputs[OLE DB Destination Input].ExternalColumns[CustomerKey]"
+                      lineageId="Package\Match Customers\Find Customer.Outputs[Lookup Match Output].Columns[CustomerKey]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Match Customers\OrderCustomer.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      name="OrderNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Match Customers\OrderCustomer.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      name="Customer" />
+                    <externalMetadataColumn
+                      refId="Package\Match Customers\OrderCustomer.Inputs[OLE DB Destination Input].ExternalColumns[CustomerKey]"
+                      dataType="i4"
+                      name="CustomerKey" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+            <component
+              refId="Package\Match Customers\OrphanOrders"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="OrphanOrders"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[OrphanOrders]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Match Customers\OrphanOrders.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Match Customers\OrphanOrders.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Match Customers\OrphanOrders.Inputs[OLE DB Destination Input].Columns[OrderNumber]"
+                      cachedDataType="wstr"
+                      cachedLength="10"
+                      cachedName="OrderNumber"
+                      externalMetadataColumnId="Package\Match Customers\OrphanOrders.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      lineageId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]" />
+                    <inputColumn
+                      refId="Package\Match Customers\OrphanOrders.Inputs[OLE DB Destination Input].Columns[Customer]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="Customer"
+                      externalMetadataColumnId="Package\Match Customers\OrphanOrders.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      lineageId="Package\Match Customers\Orders.Outputs[OLE DB Source Output].Columns[Customer]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Match Customers\OrphanOrders.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      name="OrderNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Match Customers\OrphanOrders.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      name="Customer" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Match Customers.Paths[a]"
+              endId="Package\Match Customers\Find Customer.Inputs[Lookup Input]"
+              name="a"
+              startId="Package\Match Customers\Orders.Outputs[OLE DB Source Output]" />
+            <path
+              refId="Package\Match Customers.Paths[b]"
+              endId="Package\Match Customers\OrderCustomer.Inputs[OLE DB Destination Input]"
+              name="b"
+              startId="Package\Match Customers\Find Customer.Outputs[Lookup Match Output]" />
+            <path
+              refId="Package\Match Customers.Paths[c]"
+              endId="Package\Match Customers\OrphanOrders.Inputs[OLE DB Destination Input]"
+              name="c"
+              startId="Package\Match Customers\Find Customer.Outputs[Lookup No Match Output]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+  <DTS:PrecedenceConstraints>
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint]"
+      DTS:CreationName=""
+      DTS:DTSID="{76FAFD06-C6B2-58D2-B104-6FA6219181F5}"
+      DTS:From="Package\Shape Orders"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint"
+      DTS:To="Package\Summarize Regions" />
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint 1]"
+      DTS:CreationName=""
+      DTS:DTSID="{2C51F7AD-E861-5A25-9F1B-1196F1B274F7}"
+      DTS:From="Package\Summarize Regions"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint 1"
+      DTS:To="Package\Match Customers" />
+  </DTS:PrecedenceConstraints>
+</DTS:Executable>

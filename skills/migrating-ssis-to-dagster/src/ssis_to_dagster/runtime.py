@@ -1320,3 +1320,26 @@ _DF = {"sql_source": _df_sql_source, "flat_source": _df_flat_source, "excel_sour
        "lookup": _df_lookup, "merge_join": _df_merge_join, "union": _df_union, "aggregate": _df_aggregate, "sort": _df_sort, "convert": _df_convert,
        "multicast": _df_multicast, "rowcount": _df_rowcount, "oledb_command": _df_oledb_command, "scd": _df_scd, "sql_dest": _df_sql_dest,
        "flat_dest": _df_flat_dest, "excel_dest": _df_excel_dest}
+
+
+# ======================================================================= dataframe_transform_chain callables
+
+def chain_frame(ctx, task, spec, df):
+    """A translated Derived Column / Data Conversion / Aggregate run on a dataframe_transform_chain step's frame (the step's `callable`)."""
+    import pandas as pd
+    src = df.astype(object).where(df.notna(), None) if len(df) else df.astype(object)
+    res = _DF[spec["kind"]](ctx, task, spec, [src.reset_index(drop=True)])[spec["output"]]
+    ctx.log(f"{task}: {spec['name']}: {len(res)} row(s)")
+    return res if isinstance(res, pd.DataFrame) else pd.DataFrame(res)
+
+
+def chain_mask(ctx, task, comp, output, fn, df):
+    """A translated Conditional Split condition as a dataframe_transform_chain case callable: one bool per row; a NULL result fails, as in SSIS."""
+    import pandas as pd
+    out = []
+    for r in _records(df):
+        v = fn(r, ctx)
+        if v is None:
+            raise SsisError(f"{task}: {comp}: condition for {output!r} evaluated to NULL")
+        out.append(bool(v))
+    return pd.Series(out, index=df.index, dtype=bool)

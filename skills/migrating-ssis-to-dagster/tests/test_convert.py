@@ -11,7 +11,7 @@ def _rows(results, pkg):
 
 
 def test_coverage_on_the_samples(cookbook, wwi):
-    assert cookbook["manifest"]["coverage"] == {"tasks": 27, "component": 6, "python": 18, "stub": 2, "disabled": 1}
+    assert cookbook["manifest"]["coverage"] == {"tasks": 27, "component": 9, "python": 16, "stub": 1, "disabled": 1}
     assert wwi["manifest"]["coverage"] == {"tasks": 15, "component": 0, "python": 15, "stub": 0, "disabled": 0}
 
 
@@ -43,7 +43,7 @@ def test_registry_components_carry_dry_run_and_env_vars_only(cookbook):
 
 def test_report_names_every_task_and_every_stub(cookbook):
     md = (cookbook["out"] / "MIGRATION.md").read_text(encoding="utf-8")
-    for needle in ("| ExportSales\\Pivot Monthly Sales | DataFlow | stub |", "Script Task (C#) is kept as a step", "component sql_to_database_asset",
+    for needle in ("| ExportSales\\Pivot Monthly Sales | DataFlow | component pivot |", "Script Task (C#) is kept as a step", "component sql_to_database_asset",
                    "| Master\\Compress Archive | ExecuteProcess | disabled |", "OnError", "Secrets dropped on load", "environments/dev.env",
                    "Lookup Category: full cache in SSIS", "PackageFormatVersion 6"):
         assert needle in md, needle
@@ -60,13 +60,14 @@ def test_env_files_hold_names_and_non_sensitive_values_only(cookbook):
 
 def test_unsupported_components_and_expressions_become_stubs_not_guesses(cookbook):
     rows, r = _rows(cookbook["results"], "ExportSales.dtsx")
-    assert rows["Pivot Monthly Sales"].became == "stub" and "Pivot" in rows["Pivot Monthly Sales"].notes[0]
-    code = r.code
-    assert "SsisCaveat(\"DataFlow 'Pivot Monthly Sales'" in code or "SsisCaveat('DataFlow \\'Pivot Monthly Sales\\'" in code or "Pivot" in code
+    assert rows["Pivot Monthly Sales"].became == "component pivot" and not r.stubs     # the split asset runs on the pivot component ...
+    assert "Pivot" in r.code and "SsisCaveat" in r.code                                 # ... the whole-package runner still stops at it
+    rows, r = _rows(cookbook["results"], "ValidateFiles.dtsx")
+    assert rows["Check File Header"].became.startswith("stub") and r.stubs
 
 
-def test_generated_projects_pass_dg_check_and_all_gates(cookbook, wwi):
-    for p, n_assets, n_stubs in ((cookbook, 13, 2), (wwi, 1, 0)):
+def test_generated_projects_pass_dg_check_and_all_gates(cookbook, wwi, registry):
+    for p, n_assets, n_stubs, n_skipped in ((cookbook, 11, 1, 7), (wwi, 1, 0, 0), (registry, 11, 0, 20)):
         chk = subprocess.run(["uv", "run", "--quiet", "dg", "check", "defs"], cwd=p["out"], capture_output=True, text=True)
         assert chk.returncode == 0 and "All definitions loaded successfully" in chk.stdout + chk.stderr, chk.stderr[-2000:]
         g = validate(p["out"], p["manifest"])
@@ -74,6 +75,7 @@ def test_generated_projects_pass_dg_check_and_all_gates(cookbook, wwi):
         ex = execute(p["out"])
         assert ex.ok, (ex.problem, ex.unexpected)
         assert len(ex.ran) == n_assets and len(ex.stubs) == n_stubs
+        assert len(ex.skipped) == n_skipped and not set(ex.skipped) & set(ex.ran)      # DataFrame components with no dry_run field
 
 
 def test_execute_process_maps_to_shell_command_asset_only_with_plain_exit_codes():

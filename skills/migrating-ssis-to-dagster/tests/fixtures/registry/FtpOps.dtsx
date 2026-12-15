@@ -1,0 +1,110 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:Description="SSIS Package Object"
+  DTS:DTSID="{8054F000-FFEC-5AAE-B74F-776A5E32CC59}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:PackageType="5"
+  DTS:ProtectionLevel="0"
+  DTS:LocaleID="-1"
+  DTS:ObjectName="FtpOps">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[Partner FTP]"
+      DTS:CreationName="FTP"
+      DTS:DTSID="{C0B060C5-4BC0-5071-AB6F-34E09D2D25CB}"
+      DTS:ObjectName="Partner FTP">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:ConnectionString="ftp.partner.example:21">
+          <DTS:FtpConnection
+            DTS:ServerName="ftp.partner.example"
+            DTS:ServerPort="21"
+            DTS:ServerUserName="etl"
+            DTS:UsePassiveMode="True">
+            <DTS:Property
+              DTS:Name="ServerPassword"
+              Sensitive="1"
+              Encrypted="1">AQAAANCMnd8BFdERjHoAwE</DTS:Property>
+          </DTS:FtpConnection>
+        </DTS:ConnectionManager>
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[Outbox File]"
+      DTS:CreationName="FILE"
+      DTS:DTSID="{64DDFD5B-FBF1-5884-B76A-C35816B8F870}"
+      DTS:ObjectName="Outbox File">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:FileUsageType="0"
+          DTS:ConnectionString="C:\ETL\Out\report.csv" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[Inbox Folder]"
+      DTS:CreationName="FILE"
+      DTS:DTSID="{BB0CC44E-2FD5-51CB-A25C-75649BB69A86}"
+      DTS:ObjectName="Inbox Folder">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:FileUsageType="2"
+          DTS:ConnectionString="C:\ETL\In" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+  <DTS:Variables />
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Send Report"
+      DTS:CreationName="Microsoft.FtpTask"
+      DTS:Description="FTP Task"
+      DTS:DTSID="{DC8CE7B6-916E-5CAC-A6FF-77C69E68DA2A}"
+      DTS:ExecutableType="Microsoft.FtpTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Send Report">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <FtpData
+          ConnectionName="{C0B060C5-4BC0-5071-AB6F-34E09D2D25CB}"
+          TaskOperationType="Send"
+          TaskLocalPath="Outbox File"
+          TaskRemotePath="/inbound"
+          TaskOverwriteDest="True"
+          TaskTransferAscii="False" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Fetch Orders"
+      DTS:CreationName="Microsoft.FtpTask"
+      DTS:Description="FTP Task"
+      DTS:DTSID="{0A4D151F-7082-5402-AEC2-97D6766CC9C8}"
+      DTS:ExecutableType="Microsoft.FtpTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Fetch Orders">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <FtpData
+          ConnectionName="{C0B060C5-4BC0-5071-AB6F-34E09D2D25CB}"
+          TaskOperationType="Receive"
+          TaskLocalPath="Inbox Folder"
+          TaskRemotePath="/outbound/orders_*.csv"
+          TaskOverwriteDest="False"
+          TaskTransferAscii="False" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+  <DTS:PrecedenceConstraints>
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint]"
+      DTS:CreationName=""
+      DTS:DTSID="{76FAFD06-C6B2-58D2-B104-6FA6219181F5}"
+      DTS:From="Package\Send Report"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint"
+      DTS:To="Package\Fetch Orders" />
+  </DTS:PrecedenceConstraints>
+</DTS:Executable>

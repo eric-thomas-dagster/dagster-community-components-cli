@@ -20,7 +20,7 @@ import yaml
 from . import expr as X
 from .model import Component, Executable, Package, Project
 
-REGISTRY_PIN = "dagster-community-components>=0.10.232"   # 0.10.232: email_send_asset priority
+REGISTRY_PIN = "dagster-community-components>=0.10.234"   # 0.10.234: pivot on_unlisted / on_duplicate (0.10.232: the other mapped fields)
 SQL_KINDS = ("OLEDB", "ADO.NET", "ODBC")
 
 
@@ -929,8 +929,8 @@ def split_plan(proj: Project, pkg: Package, callers: dict) -> tuple[bool, str]:
         return False, f"it is run by {', '.join(sorted(set(callers[pkg.file])))} (Execute Package), which runs it inline as one unit"
     if root.handlers:
         return False, f"it has package event handlers ({', '.join(root.handlers)}) that see every task's events"
-    if len(root.children) < 2:
-        return False, "it has one top-level task"
+    if len(root.children) < 2 and not (root.children and component_for(proj, pkg, root.children[0])[0]):
+        return False, "it has one top-level task, and no registry component covers it"
     for k in root.constraints:
         if k.value != 0 or k.eval_op != 2:
             return False, "a top-level precedence constraint is a Failure / Completion or expression constraint (only Success survives a split into assets)"
@@ -957,8 +957,11 @@ def component_for(proj: Project, pkg: Package, e: Executable) -> tuple[str | Non
         c = proj.conn(pr.get("Connection", ""), pkg)
         if c is None or c.kind not in SQL_KINDS:
             return None, {}, ["connection is not OLE DB / ADO.NET"]
-        if pr.get("results") or pr.get("SqlStmtSourceType", "DirectInput") != "DirectInput":
-            return None, {}, ["result bindings, or the statement is not direct input"]
+        if pr.get("SqlStmtSourceType", "DirectInput") != "DirectInput":
+            return None, {}, ["the statement is not direct input"]
+        rows = {"ResultSetType_None": "none", "ResultSetType_SingleRow": "single", "ResultSetType_Rowset": "all"}.get(pr.get("ResultType", "ResultSetType_None"))
+        if rows is None:
+            return None, {}, ["an XML result set"]
         from .runtime import _qmark_to_named, split_batches
         stmts = [x.strip() for x in split_batches(pr.get("SqlStatementSource", ""))]
         if not stmts:
@@ -982,7 +985,19 @@ def component_for(proj: Project, pkg: Package, e: Executable) -> tuple[str | Non
                           "parameters": {f"p{i}": consts[b["variable"]].value for i, b in enumerate(binds)}})
             notes.append("parameters: " + ", ".join(f"? {i} = {b['variable']} ({consts[b['variable']].value!r}, its design-time value; no task writes it)"
                                                     for i, b in enumerate(binds)))
+        if rows != "none":                              # registry 0.10.232 (templates #197): the result set is the asset's value
+            attrs["return_rows"] = rows
+            binds = ", ".join(f"{n} -> {v}" for n, v in pr.get("results", []))
+            notes.append(("single row: the first row of the last statement, as a dict" if rows == "single" else "full result set: every row, as a list of dicts")
+                         + " (return_rows " + rows + "), is the asset's value for downstream assets" + (f"; the bindings ({binds}) set no variable: no other task reads them"
+                                                                                                    if binds else ""))
         return "SqlAssetComponent", attrs, notes
+    if e.kind in ("Ftp", "FileSystem"):
+        from . import registry as R
+        parts, notes = (R.ftp_task if e.kind == "Ftp" else R.fs_task)(proj, pkg, e)
+        if parts is None:
+            return None, {}, [notes]
+        return "Parts", {"parts": parts}, notes
     if e.kind == "ExecuteProcess":
         pr = e.props
         if (not pr.get("Executable") or int(pr.get("SuccessValue", "0") or 0) != 0 or pr.get("FailTaskIfReturnCodeIsNotSuccessValue", "True") == "False"
@@ -1014,47 +1029,87 @@ def component_for(proj: Project, pkg: Package, e: Executable) -> tuple[str | Non
             notes.append(f"Priority {pr['Priority']} is not one the component sets; the message is sent at normal priority")
         return "EmailSendAssetComponent", attrs, notes
     if e.kind == "DataFlow" and e.dataflow is not None:
-        comps = list(e.dataflow.components.values())
-        if len(comps) != 2:
-            return None, {}, ["not a plain one-source, one-destination copy"]
-        src = next((x for x in comps if x.cls in ("OleDbSource", "AdoNetSource")), None)
-        dst = next((x for x in comps if x.cls in ("OleDbDestination", "AdoNetDestination")), None)
-        if src is None or dst is None:
-            return None, {}, ["source and destination are not both OLE DB / ADO.NET"]
-        sp, dp = src.props, dst.props
-        smode, dmode = int(sp.get("AccessMode", "0") or 0), int(dp.get("AccessMode", "3") or 3)
-        if (src.cls == "OleDbSource" and smode not in (0, 2)) or sp.get("ParameterMapping") or (dst.cls == "OleDbDestination" and dmode not in (0, 3)):
-            return None, {}, ["variable-driven tables or queries, or parameters"]
-        sc = proj.conn(next(iter(src.connections.values()), ""), pkg)
-        dc = proj.conn(next(iter(dst.connections.values()), ""), pkg)
-        if sc is None or dc is None:
-            return None, {}, ["connection not found"]
-        from .parser import xml_unescape  # noqa: F401
-        dfg_out = next(o for o in src.outputs if not o.is_error)
-        out_ext = {col.lineage: (_ext(dfg_out, col.external) if col.external else col.name) for col in dfg_out.columns}
-        mapping = {}
-        for col in dst.inputs[0].columns:
-            s_name = out_ext.get(col.upstream, col.name)
-            mapping[s_name] = _ext(dst.inputs[0], col.external) if col.external else col.name
-        attrs = {"source_url_env_var": env_conn(sc.name), "destination_url_env_var": env_conn(dc.name)}
-        if src.cls == "AdoNetSource":
-            if smode == 2:
-                attrs["source_query"] = sp.get("SqlCommand", "")
-            else:
-                s_schema, s_table = _table(sp.get("TableOrViewName", ""))
-                attrs.update({"source_table": s_table, **({"source_schema": s_schema} if s_schema else {})})
-        elif smode == 2:
+        return _dataflow_component(proj, pkg, e)
+    return None, {}, [f"{e.kind} has no registry component"]
+
+
+def _dataflow_component(proj: Project, pkg: Package, e: Executable) -> tuple[str | None, dict, list]:
+    """A data flow on registry components: a plain SQL copy (sql_to_database_asset), a flat file load (file_to_database_asset), a Pivot (pivot),
+    an SCD wizard flow (scd_type_2), a SQL lookup (lookup), or a pipeline on dataframe_transform_chain. The first that fits wins; else the reasons."""
+    from . import registry as R
+    reasons = []
+    typ, attrs, notes = _sql_copy(proj, pkg, e)
+    if typ:
+        return typ, attrs, notes
+    reasons += notes
+    classes = {c.cls for c in e.dataflow.components.values()}
+    for fn, applies in ((R.flat_to_table, "FlatFileSource" in classes), (R.pivot_flow, "Pivot" in classes), (R.scd_flow, "SCD" in classes),
+                        (R.lookup_flow, "Lookup" in classes), (R.chain_flow, True)):
+        if not applies:
+            continue
+        parts, why = fn(proj, pkg, e)
+        if parts:
+            return "Parts", {"parts": parts}, why
+        reasons.append(f"{R.RID.get(fn.__name__, fn.__name__.replace('_flow', '').replace('_', ' '))}: {why}")
+    return None, {}, reasons
+
+
+def _sql_copy(proj: Project, pkg: Package, e: Executable) -> tuple[str | None, dict, list]:
+    """Exactly one OLE DB / ADO.NET source and one OLE DB / ADO.NET destination -> sql_to_database_asset (with source_parameters bound to constant
+    variables and the fast load's destination_options, registry 0.10.232)."""
+    from . import registry as R
+    comps = list(e.dataflow.components.values())
+    if len(comps) != 2:
+        return None, {}, ["sql_to_database_asset: not a plain one-source, one-destination copy"]
+    src = next((x for x in comps if x.cls in ("OleDbSource", "AdoNetSource")), None)
+    dst = next((x for x in comps if x.cls in ("OleDbDestination", "AdoNetDestination")), None)
+    if src is None or dst is None:
+        return None, {}, ["sql_to_database_asset: source and destination are not both OLE DB / ADO.NET"]
+    sp, dp = src.props, dst.props
+    smode, dmode = int(sp.get("AccessMode", "0") or 0), int(dp.get("AccessMode", "3") or 3)
+    if (src.cls == "OleDbSource" and smode not in (0, 2)) or (dst.cls == "OleDbDestination" and dmode not in (0, 3)):
+        return None, {}, ["sql_to_database_asset: variable-driven tables or queries"]
+    sc = proj.conn(next(iter(src.connections.values()), ""), pkg)
+    dc = proj.conn(next(iter(dst.connections.values()), ""), pkg)
+    if sc is None or dc is None:
+        return None, {}, ["sql_to_database_asset: connection not found"]
+    notes = ["runs on sql_to_database_asset: the mapped columns are appended to the destination table (pandas)"]
+    params = None
+    if sp.get("ParameterMapping"):
+        sql, params, why = R.source_parameters(pkg, src)
+        if sql is None:
+            return None, {}, [f"sql_to_database_asset: {why}"]
+        notes.append(why)
+    dfg_out = next(o for o in src.outputs if not o.is_error)
+    out_ext = {col.lineage: (_ext(dfg_out, col.external) if col.external else col.name) for col in dfg_out.columns}
+    mapping = {}
+    for col in dst.inputs[0].columns:
+        s_name = out_ext.get(col.upstream, col.name)
+        mapping[s_name] = _ext(dst.inputs[0], col.external) if col.external else col.name
+    attrs = {"source_url_env_var": env_conn(sc.name), "destination_url_env_var": env_conn(dc.name)}
+    if params is not None:
+        attrs.update({"source_query": sql, "source_parameters": params})
+    elif src.cls == "AdoNetSource":
+        if smode == 2:
             attrs["source_query"] = sp.get("SqlCommand", "")
         else:
-            s_schema, s_table = _table(sp.get("OpenRowset", ""))
+            s_schema, s_table = _table(sp.get("TableOrViewName", ""))
             attrs.update({"source_table": s_table, **({"source_schema": s_schema} if s_schema else {})})
-        d_schema, d_table = _table(dp.get("TableOrViewName", "") if dst.cls == "AdoNetDestination" else dp.get("OpenRowset", ""))
-        attrs.update({"destination_table": d_table, **({"destination_schema": d_schema} if d_schema else {}), "if_exists": "append",
-                      "column_mapping": mapping, "column_mapping_mode": "mapped_only"})
-        if not attrs.get("source_query") and not attrs.get("source_table") or not d_table:
-            return None, {}, ["no source table / query or destination table"]
-        return "SQLToDatabaseAssetComponent", attrs, ["runs on sql_to_database_asset: the mapped columns are appended to the destination table (pandas, not a bulk fast load)"]
-    return None, {}, [f"{e.kind} has no registry component"]
+    elif smode == 2:
+        attrs["source_query"] = sp.get("SqlCommand", "")
+    else:
+        s_schema, s_table = _table(sp.get("OpenRowset", ""))
+        attrs.update({"source_table": s_table, **({"source_schema": s_schema} if s_schema else {})})
+    d_schema, d_table = _table(dp.get("TableOrViewName", "") if dst.cls == "AdoNetDestination" else dp.get("OpenRowset", ""))
+    attrs.update({"destination_table": d_table, **({"destination_schema": d_schema} if d_schema else {}), "if_exists": "append",
+                  "column_mapping": mapping, "column_mapping_mode": "mapped_only"})
+    if not attrs.get("source_query") and not attrs.get("source_table") or not d_table:
+        return None, {}, ["sql_to_database_asset: no source table / query or destination table"]
+    opts, onotes = R.destination_options(dst)
+    if opts:
+        attrs["destination_options"] = opts
+        notes += onotes
+    return "SQLToDatabaseAssetComponent", attrs, notes
 
 
 def _ext(port, ref):
@@ -1080,7 +1135,7 @@ from decimal import Decimal
 import dagster as dg
 
 from ...runtime import (Ctx, SsisCaveat, SsisError, constraint, enum_files, enum_rows, exec_package, exec_process, exec_sql, file_system, for_loop,
-                        foreach, ftp, fx, run_dataflow, run_flow, run_package, send_mail, step)
+                        foreach, ftp, fx, run_dataflow, run_flow, run_package, send_mail, step, chain_frame, chain_mask)
 
 '''
 
@@ -1182,27 +1237,54 @@ def convert_package(proj: Project, pkg: Package, slugs: dict, callers: dict) -> 
             deps[names_by_ref[k.to]].append(names_by_ref[k.frm])
         keys = {c.name: f"{sl}__{slug(c.name)}" for c in root.children}
         step_fns = _top_step_fns(g, root)
+        from . import registry as R
+        mapped, terms = {}, {}
+        for c in root.children:
+            typ, attrs, notes = component_for(proj, pkg, c)
+            if typ:
+                parts = attrs["parts"] if typ == "Parts" else [R.Part("", typ, attrs, terminal=True)]
+                mapped[c.name] = (parts, notes)
+                terms[c.name] = [keys[c.name] + p.suffix for p in parts if p.terminal and not p.resource]
+            else:
+                terms[c.name] = [keys[c.name]]
+        mapped_paths = tuple(f"{root.name}\\{n}" for n in mapped)
+        g.stubs = [x for x in g.stubs if not any(x[0] == m or x[0].startswith(m + "\\") for m in mapped_paths)]
+        chain_code = []
         for c in root.children:
             key = keys[c.name]
-            typ, attrs, notes = component_for(proj, pkg, c)
-            d = [keys[x] for x in deps[c.name]]
-            if typ:
-                if typ == "EmailSendAssetComponent":
-                    cmn = proj.conn(c.props.get("SMTPServer", ""), pkg)
-                    host = re.search(r"SmtpServer=([^;]+)", cmn.conn_str, re.I).group(1)
-                    ssl = re.search(r"EnableSsl=True", cmn.conn_str, re.I) is not None
-                    comps[f"{sl}__smtp_{slug(cmn.name)}"] = yaml.safe_dump({"type": "dagster_community_components.SMTPResourceComponent", "attributes": {
-                        "resource_key": attrs["resource_key"], "host": host, "port": 25, "use_tls": ssl}}, sort_keys=False)
-                attrs = {("asset_key" if typ in ("SqlAssetComponent", "EmailSendAssetComponent") else "asset_name"): key, **attrs, "group_name": "ssis",
-                         "description": f"SSIS {c.kind} {c.name!r} in package {pkg.name}", **({"deps": d} if d else {})}
-                attrs["dry_run"] = "{{ env.SSIS_DRY_RUN == '1' }}"
-                comps[f"{key}"] = yaml.safe_dump({"type": f"dagster_community_components.{typ}", "attributes": attrs}, sort_keys=False, default_flow_style=False)
-                assets.append({"asset": key, "deps": d, "kind": "component", "component": typ})
-                rid = {"SqlAssetComponent": "sql_asset", "SQLToDatabaseAssetComponent": "sql_to_database_asset", "EmailSendAssetComponent": "email_send_asset",
-                       "ShellCommandAssetComponent": "shell_command_asset"}[typ]
+            d = [t for x in deps[c.name] for t in terms[x]]
+            if c.name in mapped:
+                parts, notes = mapped[c.name]
+                for p in parts:
+                    if p.code:
+                        chain_code.append(p.code)
+                    a = _fill(p.attrs, key, sl)
+                    if p.type == "EmailSendAssetComponent":
+                        cmn = proj.conn(c.props.get("SMTPServer", ""), pkg)
+                        host = re.search(r"SmtpServer=([^;]+)", cmn.conn_str, re.I).group(1)
+                        ssl = re.search(r"EnableSsl=True", cmn.conn_str, re.I) is not None
+                        comps[f"{sl}__smtp_{slug(cmn.name)}"] = yaml.safe_dump({"type": "dagster_community_components.SMTPResourceComponent", "attributes": {
+                            "resource_key": a["resource_key"], "host": host, "port": 25, "use_tls": ssl}}, sort_keys=False)
+                    if p.resource:
+                        comps[f"{sl}__{p.resource}"] = yaml.safe_dump({"type": f"dagster_community_components.{p.type}", "attributes": a}, sort_keys=False)
+                        continue
+                    pkey = key + p.suffix
+                    reads = [key + r for r in p.reads]
+                    pd_ = [] if reads else d
+                    a = {R.KEY_FIELD.get(p.type, "asset_name"): pkey, **a, "group_name": "ssis",
+                         "description": f"SSIS {c.kind} {c.name!r} in package {pkg.name}" + (f" ({p.suffix.strip('_').replace('_', ' ')})" if p.suffix else ""),
+                         **({"deps": pd_} if pd_ else {})}
+                    if p.dry:
+                        a["dry_run"] = "{{ env.SSIS_DRY_RUN == '1' }}"
+                    comps[pkey] = yaml.safe_dump({"type": f"dagster_community_components.{p.type}", "attributes": a}, sort_keys=False, default_flow_style=False,
+                                                 allow_unicode=True, width=1000)
+                    assets.append({"asset": pkey, "deps": pd_ + reads, "kind": "component", "component": p.type, "dry_run": p.dry, "reads": reads})
+                    for x in p.extra:                    # further outputs of the same multi-asset: same upstreams
+                        assets.append({"asset": key + x, "deps": pd_ + reads, "kind": "component", "component": p.type, "dry_run": p.dry, "reads": reads})
+                rids = sorted({R.RID[p.type] for p in parts if not p.resource}, key=lambda r: [R.RID[p.type] for p in parts if not p.resource].index(r))
                 for r in g.rows:
                     if r.path == f"{root.name}\\{c.name}":
-                        r.became, r.notes = f"component {rid}", notes
+                        r.became, r.notes = "component " + " + ".join(rids), notes
             else:
                 fn = step_fns[c.name]
                 dep_code = ", ".join(f"dg.AssetKey({x!r})" for x in d)
@@ -1216,8 +1298,30 @@ def convert_package(proj: Project, pkg: Package, slugs: dict, callers: dict) -> 
 
                 '''))
                 assets.append({"asset": key, "deps": d, "kind": "python"})
+        if chain_code:
+            lines.append(textwrap.dedent(f'''\
+                # ---- callables of the dataframe_transform_chain components (Derived Column / Data Conversion / Aggregate / split conditions)
+
+                def _chain_ctx():
+                    """A package context for one chain callable: design-time variables, parameters (SSIS_PARAM_* overrides), connections."""
+                    return Ctx({pkg.name!r}, VARIABLES, PARAMETERS, CONNECTIONS, log=lambda *a, **k: None)
+
+
+            '''))
+            lines += [x + "\n" for x in chain_code]
     return PkgResult(package=pkg, slug=sl, code="".join(lines), rows=g.rows + rows_extra, assets=assets, components=comps, stubs=g.stubs,
                      split=split, split_reason=why, scripts=g.scripts, uses=g.uses)
+
+
+def _fill(o, key: str, sl: str):
+    """Fill the registry placeholders: @K@ the task's asset key, @SLUG@ the package folder (@PKG@, the Python package, is filled by write_project)."""
+    if isinstance(o, str):
+        return o.replace("@K@", key).replace("@SLUG@", sl)
+    if isinstance(o, dict):
+        return {k: _fill(v, key, sl) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_fill(v, key, sl) for v in o]
+    return o
 
 
 def _top_step_fns(g: PackageGen, root: Executable) -> dict:
@@ -1307,7 +1411,7 @@ def write_project(proj: Project, results: list[PkgResult], out: Path, pkg_name: 
         for key, text in r.components.items():
             cd = d / key
             cd.mkdir(exist_ok=True)
-            (cd / "defs.yaml").write_text(text, encoding="utf-8")
+            (cd / "defs.yaml").write_text(text.replace("@PKG@", pkg_name), encoding="utf-8")
         for fname, text in r.scripts.items():
             (out / "scripts").mkdir(exist_ok=True)
             (out / "scripts" / fname).write_text(text, encoding="utf-8")
@@ -1335,8 +1439,16 @@ def build_manifest(proj: Project, results: list[PkgResult]) -> dict:
         units.append({"id": f"P{n:03d}", "kind": "package", "source": r.package.file, "artifact": ", ".join(a["asset"] for a in r.assets),
                       "caveat": "stub" if r.stubs else "", "status": "pending", "stubs": [list(s) for s in r.stubs], "split": r.split,
                       "split_reason": r.split_reason, "coverage": coverage([r]), "expected": exp,
-                      "stub_assets": sorted({a["asset"] for a in r.assets if a["kind"] == "python"}) if r.stubs else []})
-    return {"version": 1, "project": proj.name, "units": units, "coverage": coverage(results), "secrets_dropped": len(proj.secrets)}
+                      "stub_assets": sorted({a["asset"] for a in r.assets if a["kind"] == "python"}) if r.stubs else [],
+                      "no_dry_run": no_dry_run(r)})
+    return {"version": 1, "project": proj.name, "units": units, "coverage": coverage(results), "secrets_dropped": len(proj.secrets),
+            "no_dry_run": sorted(a for u in units for a in u["no_dry_run"])}
+
+
+def no_dry_run(r: PkgResult) -> list[str]:
+    """Assets gate 4 cannot run on their own with SSIS_DRY_RUN=1: a component with no dry_run field (its connection env var name resolves to an unset
+    one, so it would fail, not connect), and every asset that loads another asset's DataFrame (a single-asset run has no upstream value)."""
+    return sorted(a["asset"] for a in r.assets if a["kind"] == "component" and (not a.get("dry_run", True) or a.get("reads")))
 
 
 GLOBAL_DIFFS = [
@@ -1389,6 +1501,12 @@ def render_report(proj: Project, results: list[PkgResult], manifest: dict) -> st
         lines.append("")
     lines += ["## Run it", "", "```", "uv sync", "uv run dg check defs", "uv run dg dev", "```", "",
               "Set the variables in `.env.example` first. `SSIS_DRY_RUN=1` runs every asset without touching databases, files, mail or FTP.", ""]
+    if manifest.get("no_dry_run"):
+        lines[-2:] = [lines[-2][:-1] + ", except the DataFrame components below: with `SSIS_DRY_RUN=1` they read their connection URL from "
+                      "`SSIS_DRY_RUN_NO_CONNECTION` (leave it unset) and fail before connecting; validate gate 4 skips them and every asset that loads "
+                      "an upstream DataFrame (a single-asset run has no upstream value). Their registry components have no dry_run field yet "
+                      "(reference/component-wishlist-open.md).", "",
+                      "Skipped by gate 4: " + ", ".join(f"`{a}`" for a in manifest["no_dry_run"]) + ".", ""]
     return "\n".join(lines)
 
 

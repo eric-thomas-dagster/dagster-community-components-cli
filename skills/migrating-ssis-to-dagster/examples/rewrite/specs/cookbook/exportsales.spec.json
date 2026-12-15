@@ -156,7 +156,8 @@
        },
        {
         "name": "SalesMonth",
-        "type": "i4"
+        "type": "wstr",
+        "length": 3
        },
        {
         "name": "Amount",
@@ -185,7 +186,25 @@
     "inputs": [
      {
       "name": "Pivot Default Input",
-      "columns": []
+      "columns": [
+       {
+        "name": "CategoryName",
+        "type": "wstr",
+        "length": 50,
+        "PivotUsage": "1"
+       },
+       {
+        "name": "SalesMonth",
+        "type": "wstr",
+        "length": 3,
+        "PivotUsage": "2"
+       },
+       {
+        "name": "Amount",
+        "type": "numeric",
+        "PivotUsage": "3"
+       }
+      ]
      }
     ],
     "outputs": [
@@ -195,15 +214,20 @@
        {
         "name": "CategoryName",
         "type": "wstr",
-        "length": 50
+        "length": 50,
+        "SourceColumn": "#{Package\\Pivot Monthly Sales\\Monthly.Outputs[OLE DB Source Output].Columns[CategoryName]}"
        },
        {
         "name": "Jan",
-        "type": "numeric"
+        "type": "numeric",
+        "PivotKeyValue": "Jan",
+        "SourceColumn": "#{Package\\Pivot Monthly Sales\\Monthly.Outputs[OLE DB Source Output].Columns[Amount]}"
        },
        {
         "name": "Feb",
-        "type": "numeric"
+        "type": "numeric",
+        "PivotKeyValue": "Feb",
+        "SourceColumn": "#{Package\\Pivot Monthly Sales\\Monthly.Outputs[OLE DB Source Output].Columns[Amount]}"
        }
       ]
      }
@@ -367,33 +391,32 @@
   "SQL Agent schedules are not in the packages: the package has no schedule unless the user gives one"
  ],
  "converter": {
-  "disposition": "stubbed",
-  "stubbed": [
-   "ExportSales\\Pivot Monthly Sales: data flow component 'Pivot' (Pivot) is not translated"
-  ],
+  "disposition": "converted",
+  "stubbed": [],
   "degraded": [],
   "call_assets": {
    "Export Category Summary": [
-    "exportsales"
+    "exportsales__export_category_summary"
    ],
    "Pivot Monthly Sales": [
-    "exportsales"
+    "exportsales__pivot_monthly_sales"
    ],
    "Export Category Summary/Summary": [
-    "exportsales"
+    "exportsales__export_category_summary"
    ],
    "Export Category Summary/Summary Sheet": [
-    "exportsales"
+    "exportsales__export_category_summary"
    ],
    "Pivot Monthly Sales/Monthly": [
-    "exportsales"
+    "exportsales__pivot_monthly_sales"
    ],
    "Pivot Monthly Sales/Pivot": [
-    "exportsales"
+    "exportsales__pivot_monthly_sales"
    ]
   },
   "assets": [
-   "exportsales"
+   "exportsales__export_category_summary",
+   "exportsales__pivot_monthly_sales"
   ]
  },
  "manifest_units": [

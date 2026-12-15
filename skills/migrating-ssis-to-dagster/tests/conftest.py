@@ -35,3 +35,13 @@ def wwi(tmp_path_factory):
     yield {"out": out, "proj": proj, "results": results, "manifest": manifest,
            "pkg": lambda slug: importlib.import_module(f"wwi_demo.defs.{slug}.package")}
     sys.path.remove(str(out / "src"))
+
+
+@pytest.fixture(scope="session")
+def registry(tmp_path_factory):
+    out = tmp_path_factory.mktemp("registry")
+    proj, results, manifest = generate(FIX / "registry", out, "registry_demo")
+    sys.path.insert(0, str(out / "src"))
+    yield {"out": out, "proj": proj, "results": results, "manifest": manifest,
+           "pkg": lambda slug: importlib.import_module(f"registry_demo.defs.{slug}.package")}
+    sys.path.remove(str(out / "src"))

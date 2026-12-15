@@ -1,0 +1,492 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:Description="SSIS Package Object"
+  DTS:DTSID="{8054F000-FFEC-5AAE-B74F-776A5E32CC59}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:PackageType="5"
+  DTS:ProtectionLevel="0"
+  DTS:LocaleID="-1"
+  DTS:ObjectName="LoadOrders">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[Orders CSV]"
+      DTS:CreationName="FLATFILE"
+      DTS:DTSID="{6C433FBB-91B8-5556-A306-ACEA85A85C2C}"
+      DTS:ObjectName="Orders CSV">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:Format="Delimited"
+          DTS:LocaleID="1033"
+          DTS:HeaderRowDelimiter="_x000D__x000A_"
+          DTS:ColumnNamesInFirstDataRow="True"
+          DTS:RowDelimiter=""
+          DTS:TextQualifier="_x0022_"
+          DTS:CodePage="1252"
+          DTS:ConnectionString="C:\ETL\Drop\orders.csv">
+          <DTS:FlatFileColumns>
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter=","
+              DTS:MaximumWidth="10"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="OrderNo"
+              DTS:DTSID="{B0B2E381-1C63-51EE-B5F5-E8DC2CEA04E8}"
+              DTS:CreationName="" />
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter=","
+              DTS:MaximumWidth="50"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="Customer"
+              DTS:DTSID="{DD73B72F-1684-5784-9425-E10B177EF5B1}"
+              DTS:CreationName="" />
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter=","
+              DTS:MaximumWidth="12"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="Amount"
+              DTS:DTSID="{4F69F499-BBF5-5C51-9672-18A5AA5B00DB}"
+              DTS:CreationName="" />
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter=","
+              DTS:MaximumWidth="4"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="Region"
+              DTS:DTSID="{46AF28C0-622D-5072-93A6-B61E80DB6437}"
+              DTS:CreationName="" />
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter="_x000D__x000A_"
+              DTS:MaximumWidth="8"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="Status"
+              DTS:DTSID="{CC871269-EABA-5929-82F8-73374F4C71C1}"
+              DTS:CreationName="" />
+          </DTS:FlatFileColumns>
+        </DTS:ConnectionManager>
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+  <DTS:Variables>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{02BAEF6F-E76D-542D-8CBB-E33257A7910E}"
+      DTS:IncludeInDebugDump="6789"
+      DTS:Namespace="User"
+      DTS:ObjectName="Status">
+      <DTS:VariableValue
+        DTS:DataType="8">PAID</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Load Orders File"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{039A5688-28C5-5884-91AE-FC341F95E4CB}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Load Orders File">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Load Orders File\Orders CSV"
+              componentClassID="Microsoft.FlatFileSource"
+              contactInfo="Flat File Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Flat File Source"
+              name="Orders CSV"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.Boolean"
+                  name="RetainNulls">true</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load Orders File\Orders CSV.Connections[FlatFileConnection]"
+                  connectionManagerID="{6C433FBB-91B8-5556-A306-ACEA85A85C2C}"
+                  connectionManagerRefId="Package.ConnectionManagers[Orders CSV]"
+                  name="FlatFileConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output]"
+                  name="Flat File Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[OrderNo]"
+                      dataType="str"
+                      length="10"
+                      externalMetadataColumnId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].ExternalColumns[OrderNo]"
+                      lineageId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[OrderNo]"
+                      name="OrderNo" />
+                    <outputColumn
+                      refId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Customer]"
+                      dataType="str"
+                      length="50"
+                      externalMetadataColumnId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].ExternalColumns[Customer]"
+                      lineageId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Customer]"
+                      name="Customer" />
+                    <outputColumn
+                      refId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Amount]"
+                      dataType="str"
+                      length="12"
+                      externalMetadataColumnId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].ExternalColumns[Amount]"
+                      lineageId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Amount]"
+                      name="Amount" />
+                    <outputColumn
+                      refId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Region]"
+                      dataType="str"
+                      length="4"
+                      externalMetadataColumnId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].ExternalColumns[Region]"
+                      lineageId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Region]"
+                      name="Region" />
+                    <outputColumn
+                      refId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Status]"
+                      dataType="str"
+                      length="8"
+                      externalMetadataColumnId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].ExternalColumns[Status]"
+                      lineageId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Status]"
+                      name="Status" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].ExternalColumns[OrderNo]"
+                      dataType="str"
+                      length="10"
+                      name="OrderNo" />
+                    <externalMetadataColumn
+                      refId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].ExternalColumns[Customer]"
+                      dataType="str"
+                      length="50"
+                      name="Customer" />
+                    <externalMetadataColumn
+                      refId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].ExternalColumns[Amount]"
+                      dataType="str"
+                      length="12"
+                      name="Amount" />
+                    <externalMetadataColumn
+                      refId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].ExternalColumns[Region]"
+                      dataType="str"
+                      length="4"
+                      name="Region" />
+                    <externalMetadataColumn
+                      refId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].ExternalColumns[Status]"
+                      dataType="str"
+                      length="8"
+                      name="Status" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load Orders File\StageOrders"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="StageOrders"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[StageOrders]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load Orders File\StageOrders.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].Columns[OrderNo]"
+                      cachedDataType="str"
+                      cachedLength="10"
+                      cachedName="OrderNo"
+                      externalMetadataColumnId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      lineageId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[OrderNo]" />
+                    <inputColumn
+                      refId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].Columns[Customer]"
+                      cachedDataType="str"
+                      cachedLength="50"
+                      cachedName="Customer"
+                      externalMetadataColumnId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      lineageId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Customer]" />
+                    <inputColumn
+                      refId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].Columns[Amount]"
+                      cachedDataType="str"
+                      cachedLength="12"
+                      cachedName="Amount"
+                      externalMetadataColumnId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].ExternalColumns[Amount]"
+                      lineageId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Amount]" />
+                    <inputColumn
+                      refId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].Columns[Region]"
+                      cachedDataType="str"
+                      cachedLength="4"
+                      cachedName="Region"
+                      externalMetadataColumnId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].ExternalColumns[Region]"
+                      lineageId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Region]" />
+                    <inputColumn
+                      refId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].Columns[Status]"
+                      cachedDataType="str"
+                      cachedLength="8"
+                      cachedName="Status"
+                      externalMetadataColumnId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].ExternalColumns[Status]"
+                      lineageId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output].Columns[Status]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      dataType="str"
+                      length="10"
+                      name="OrderNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      dataType="str"
+                      length="50"
+                      name="Customer" />
+                    <externalMetadataColumn
+                      refId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].ExternalColumns[Amount]"
+                      dataType="str"
+                      length="12"
+                      name="Amount" />
+                    <externalMetadataColumn
+                      refId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].ExternalColumns[Region]"
+                      dataType="str"
+                      length="4"
+                      name="Region" />
+                    <externalMetadataColumn
+                      refId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input].ExternalColumns[Status]"
+                      dataType="str"
+                      length="8"
+                      name="Status" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Load Orders File.Paths[a]"
+              endId="Package\Load Orders File\StageOrders.Inputs[OLE DB Destination Input]"
+              name="a"
+              startId="Package\Load Orders File\Orders CSV.Outputs[Flat File Source Output]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Copy Paid Orders"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{8B533FAF-6B18-59E0-AE61-253EE8CFF732}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Copy Paid Orders">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Copy Paid Orders\Paid Orders"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="Paid Orders"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT OrderNumber, Customer, Amount FROM StageOrders WHERE Status = ?</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">2</property>
+                <property
+                  dataType="System.String"
+                  name="ParameterMapping">"Parameter0:Input",{02BAEF6F-E76D-542D-8CBB-E33257A7910E};</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Copy Paid Orders\Paid Orders.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      externalMetadataColumnId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].ExternalColumns[OrderNumber]"
+                      lineageId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]"
+                      name="OrderNumber" />
+                    <outputColumn
+                      refId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].Columns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      externalMetadataColumnId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].ExternalColumns[Customer]"
+                      lineageId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].Columns[Customer]"
+                      name="Customer" />
+                    <outputColumn
+                      refId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].Columns[Amount]"
+                      dataType="wstr"
+                      length="12"
+                      externalMetadataColumnId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].ExternalColumns[Amount]"
+                      lineageId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].Columns[Amount]"
+                      name="Amount" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].ExternalColumns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      name="OrderNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].ExternalColumns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      name="Customer" />
+                    <externalMetadataColumn
+                      refId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].ExternalColumns[Amount]"
+                      dataType="wstr"
+                      length="12"
+                      name="Amount" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Copy Paid Orders\PaidOrders"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="PaidOrders"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[PaidOrders]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+                <property
+                  dataType="System.String"
+                  name="FastLoadOptions">TABLOCK,CHECK_CONSTRAINTS</property>
+                <property
+                  dataType="System.Boolean"
+                  name="FastLoadKeepIdentity">true</property>
+                <property
+                  dataType="System.Boolean"
+                  name="FastLoadKeepNulls">false</property>
+                <property
+                  dataType="System.Int32"
+                  name="FastLoadMaxInsertCommitSize">500</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Copy Paid Orders\PaidOrders.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Copy Paid Orders\PaidOrders.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Copy Paid Orders\PaidOrders.Inputs[OLE DB Destination Input].Columns[OrderNumber]"
+                      cachedDataType="wstr"
+                      cachedLength="10"
+                      cachedName="OrderNumber"
+                      externalMetadataColumnId="Package\Copy Paid Orders\PaidOrders.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      lineageId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].Columns[OrderNumber]" />
+                    <inputColumn
+                      refId="Package\Copy Paid Orders\PaidOrders.Inputs[OLE DB Destination Input].Columns[Customer]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="Customer"
+                      externalMetadataColumnId="Package\Copy Paid Orders\PaidOrders.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      lineageId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].Columns[Customer]" />
+                    <inputColumn
+                      refId="Package\Copy Paid Orders\PaidOrders.Inputs[OLE DB Destination Input].Columns[Amount]"
+                      cachedDataType="wstr"
+                      cachedLength="12"
+                      cachedName="Amount"
+                      externalMetadataColumnId="Package\Copy Paid Orders\PaidOrders.Inputs[OLE DB Destination Input].ExternalColumns[Amount]"
+                      lineageId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output].Columns[Amount]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Copy Paid Orders\PaidOrders.Inputs[OLE DB Destination Input].ExternalColumns[OrderNumber]"
+                      dataType="wstr"
+                      length="10"
+                      name="OrderNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Copy Paid Orders\PaidOrders.Inputs[OLE DB Destination Input].ExternalColumns[Customer]"
+                      dataType="wstr"
+                      length="50"
+                      name="Customer" />
+                    <externalMetadataColumn
+                      refId="Package\Copy Paid Orders\PaidOrders.Inputs[OLE DB Destination Input].ExternalColumns[Amount]"
+                      dataType="wstr"
+                      length="12"
+                      name="Amount" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Copy Paid Orders.Paths[a]"
+              endId="Package\Copy Paid Orders\PaidOrders.Inputs[OLE DB Destination Input]"
+              name="a"
+              startId="Package\Copy Paid Orders\Paid Orders.Outputs[OLE DB Source Output]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+  <DTS:PrecedenceConstraints>
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint]"
+      DTS:CreationName=""
+      DTS:DTSID="{76FAFD06-C6B2-58D2-B104-6FA6219181F5}"
+      DTS:From="Package\Load Orders File"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint"
+      DTS:To="Package\Copy Paid Orders" />
+  </DTS:PrecedenceConstraints>
+</DTS:Executable>

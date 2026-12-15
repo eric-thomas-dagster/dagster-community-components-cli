@@ -12,7 +12,7 @@ Two data flows in sequence: the category summary goes to an Excel sheet, then mo
 - `cmgr_DW`: replaced by `SSIS_CONN_CMGR_DW` (env var with the SQLAlchemy URL)
 - `Report Workbook`: replaced by `ExportConfig.workbook` (run config, default the source's path C:\\SSIS2016Cookbook\\Files\\CategorySummary.xlsx)
 
-Pivot keys (*inferred*): the package's Pivot output has the columns Jan and Feb, but the export holds no PivotKeyValue for them, so SalesMonth 1 is read as Jan and 2 as Feb.
+Pivot keys (*inferred*, written before the fixture carried PivotKeyValue): the package's Pivot output has the columns Jan and Feb; this example reads SalesMonth 1 as Jan and 2 as Feb (its seed stores month numbers). The fixture now stores 'Jan' / 'Feb' and the converter maps the Pivot to the `pivot` component.
 PassThroughUnmatchedPivotKeys is false: as in SSIS, a row whose SalesMonth is neither fails the asset, and so does a second row for the same category and month.
 Not preserved: the Pivot output goes to no destination in the source (its rows are discarded); here they are the asset's output, stored by the IO manager. SSIS needs the
 Pivot input sorted by the set key; pandas does not, so an unsorted input that SSIS would split into extra rows gives one row per category here.
