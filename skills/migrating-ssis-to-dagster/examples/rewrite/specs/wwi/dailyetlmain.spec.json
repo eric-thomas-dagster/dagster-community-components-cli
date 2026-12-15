@@ -1,0 +1,1038 @@
+{
+ "unit": "DailyETLMain",
+ "unit_id": "dailyetlmain",
+ "kind": "package",
+ "source": "wwi_daily_etl/DailyETLMain.dtsx",
+ "platform": {
+  "name": "SSIS",
+  "cli": "ssis-to-dagster",
+  "caveat": "SSIS-CAVEAT",
+  "caveat_fn": "SsisCaveat",
+  "conn_prefix": "SSIS_CONN_",
+  "object_word": "task",
+  "object_plural": "tasks and data flow components"
+ },
+ "steps": [
+  {
+   "id": "Calculate ETL Cutoff Time backup",
+   "type": "Expression",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Expression": "@[User::TargetETLCutoffTime] = DATEADD(\"Minute\", -5, GETUTCDATE()  )"
+    },
+    "description": "Expression Task"
+   }
+  },
+  {
+   "id": "Ensure Date Dimension includes current year",
+   "type": "ExecuteSQL",
+   "parent": "",
+   "connection": "WWI_DW_Destination_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Connection": "WWI_DW_Destination_DB",
+     "SqlStatementSource": "DECLARE @YearNumber int = YEAR(SYSDATETIME());\nEXEC Integration.PopulateDateDimensionForYear @YearNumber;",
+     "results": [],
+     "params": []
+    },
+    "description": "Execute SQL Task"
+   }
+  },
+  {
+   "id": "Trim Any Milliseconds",
+   "type": "Expression",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Expression": "@[User::TargetETLCutoffTime] = DATEADD(\"Millisecond\", -1 * DATEPART(\"Millisecond\", @[User::TargetETLCutoffTime]), @[User::TargetETLCutoffTime])"
+    },
+    "description": "Expression Task"
+   }
+  },
+  {
+   "id": "Load City Dimension",
+   "type": "Sequence",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "a stored procedure exists only in the source database",
+   "facts": {
+    "properties": {},
+    "description": "Sequence Container"
+   }
+  },
+  {
+   "id": "Load City Dimension/Set TableName to City",
+   "type": "Expression",
+   "parent": "Load City Dimension",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Expression": "@[User::TableName] = \"City\""
+    },
+    "description": "Expression Task"
+   }
+  },
+  {
+   "id": "Load City Dimension/Get Lineage Key",
+   "type": "ExecuteSQL",
+   "parent": "Load City Dimension",
+   "connection": "WWI_DW_Destination_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "a stored procedure exists only in the source database",
+   "facts": {
+    "properties": {
+     "Connection": "WWI_DW_Destination_DB",
+     "SqlStatementSource": "EXEC Integration.GetLineageKey ?, ?;",
+     "ResultType": "ResultSetType_SingleRow",
+     "results": [
+      [
+       "LineageKey",
+       "User::LineageKey"
+      ]
+     ],
+     "params": [
+      {
+       "name": "0",
+       "variable": "User::TableName",
+       "direction": "Input",
+       "dtype": "130",
+       "size": "-1"
+      },
+      {
+       "name": "1",
+       "variable": "User::TargetETLCutoffTime",
+       "direction": "Input",
+       "dtype": "7",
+       "size": "-1"
+      }
+     ]
+    },
+    "description": "Execute SQL Task"
+   }
+  },
+  {
+   "id": "Load City Dimension/Truncate City_Staging",
+   "type": "ExecuteSQL",
+   "parent": "Load City Dimension",
+   "connection": "WWI_DW_Destination_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Connection": "WWI_DW_Destination_DB",
+     "SqlStatementSource": "DELETE FROM Integration.City_Staging;",
+     "results": [],
+     "params": []
+    },
+    "description": "Execute SQL Task"
+   }
+  },
+  {
+   "id": "Load City Dimension/Get Last City ETL Cutoff Time",
+   "type": "ExecuteSQL",
+   "parent": "Load City Dimension",
+   "connection": "WWI_DW_Destination_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "a stored procedure exists only in the source database",
+   "facts": {
+    "properties": {
+     "Connection": "WWI_DW_Destination_DB",
+     "SqlStatementSource": "EXEC Integration.GetLastETLCutoffTime ?;",
+     "ResultType": "ResultSetType_SingleRow",
+     "results": [
+      [
+       "CutoffTime",
+       "User::LastETLCutoffTime"
+      ]
+     ],
+     "params": [
+      {
+       "name": "0",
+       "variable": "User::TableName",
+       "direction": "Input",
+       "dtype": "130",
+       "size": "-1"
+      }
+     ]
+    },
+    "description": "Execute SQL Task"
+   }
+  },
+  {
+   "id": "Load City Dimension/Extract Updated City Data to Staging",
+   "type": "DataFlow",
+   "parent": "Load City Dimension",
+   "connection": "WWI_Source_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {},
+    "description": "Data Flow Task"
+   }
+  },
+  {
+   "id": "Load City Dimension/Extract Updated City Data to Staging/Integration_GetCityUpdates",
+   "type": "OleDbSource",
+   "parent": "Load City Dimension/Extract Updated City Data to Staging",
+   "connection": "WWI_Source_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "class": "OleDbSource",
+    "properties": {
+     "CommandTimeout": "0",
+     "SqlCommand": "EXEC Integration.GetCityUpdates ?, ?\nWITH RESULT SETS (([WWI City ID] int, [City] nvarchar(50), [Valid From] datetime2(7), [Valid To] datetime2(7)));",
+     "AccessMode": "2",
+     "ParameterMapping": "\"@LastCutoff:Input\",{C4C4D578-EB42-5AFD-B272-16AD033FF3FC};\"@NewCutoff:Input\",{81E2AC33-B1B4-58AB-AD9F-C5F81C39D144};"
+    },
+    "connections": {
+     "OleDbConnection": "WWI_Source_DB"
+    },
+    "outputs": [
+     {
+      "name": "OLE DB Source Output",
+      "columns": [
+       {
+        "name": "WWI City ID",
+        "type": "i4"
+       },
+       {
+        "name": "City",
+        "type": "wstr",
+        "length": 50
+       },
+       {
+        "name": "Valid From",
+        "type": "dbTimeStamp2"
+       },
+       {
+        "name": "Valid To",
+        "type": "dbTimeStamp2"
+       }
+      ]
+     },
+     {
+      "name": "OLE DB Source Error Output",
+      "error_output": true,
+      "columns": [
+       {
+        "name": "ErrorCode",
+        "type": "i4"
+       },
+       {
+        "name": "ErrorColumn",
+        "type": "i4"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "Load City Dimension/Extract Updated City Data to Staging/Integration_City_Staging",
+   "type": "OleDbDestination",
+   "parent": "Load City Dimension/Extract Updated City Data to Staging",
+   "connection": "WWI_DW_Destination_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "class": "OleDbDestination",
+    "properties": {
+     "CommandTimeout": "0",
+     "OpenRowset": "[Integration].[City_Staging]",
+     "AccessMode": "3",
+     "FastLoadKeepIdentity": "false",
+     "FastLoadKeepNulls": "false",
+     "FastLoadOptions": "CHECK_CONSTRAINTS",
+     "FastLoadMaxInsertCommitSize": "2147483647"
+    },
+    "connections": {
+     "OleDbConnection": "WWI_DW_Destination_DB"
+    },
+    "inputs": [
+     {
+      "name": "OLE DB Destination Input",
+      "columns": [
+       {
+        "name": "WWI City ID",
+        "type": "i4"
+       },
+       {
+        "name": "City",
+        "type": "wstr",
+        "length": 50
+       },
+       {
+        "name": "Valid From",
+        "type": "dbTimeStamp2"
+       },
+       {
+        "name": "Valid To",
+        "type": "dbTimeStamp2"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "Load City Dimension/Migrate Staged City Data",
+   "type": "ExecuteSQL",
+   "parent": "Load City Dimension",
+   "connection": "WWI_DW_Destination_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "a stored procedure exists only in the source database",
+   "facts": {
+    "properties": {
+     "Connection": "WWI_DW_Destination_DB",
+     "SqlStatementSource": "EXEC Integration.MigrateStagedCityData;",
+     "results": [],
+     "params": []
+    },
+    "description": "Execute SQL Task"
+   }
+  },
+  {
+   "id": "Load Customer Dimension",
+   "type": "Sequence",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "a stored procedure exists only in the source database",
+   "facts": {
+    "properties": {},
+    "description": "Sequence Container"
+   }
+  },
+  {
+   "id": "Load Customer Dimension/Set TableName to Customer",
+   "type": "Expression",
+   "parent": "Load Customer Dimension",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Expression": "@[User::TableName] = \"Customer\""
+    },
+    "description": "Expression Task"
+   }
+  },
+  {
+   "id": "Load Customer Dimension/Get Lineage Key",
+   "type": "ExecuteSQL",
+   "parent": "Load Customer Dimension",
+   "connection": "WWI_DW_Destination_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "a stored procedure exists only in the source database",
+   "facts": {
+    "properties": {
+     "Connection": "WWI_DW_Destination_DB",
+     "SqlStatementSource": "EXEC Integration.GetLineageKey ?, ?;",
+     "ResultType": "ResultSetType_SingleRow",
+     "results": [
+      [
+       "LineageKey",
+       "User::LineageKey"
+      ]
+     ],
+     "params": [
+      {
+       "name": "0",
+       "variable": "User::TableName",
+       "direction": "Input",
+       "dtype": "130",
+       "size": "-1"
+      },
+      {
+       "name": "1",
+       "variable": "User::TargetETLCutoffTime",
+       "direction": "Input",
+       "dtype": "7",
+       "size": "-1"
+      }
+     ]
+    },
+    "description": "Execute SQL Task"
+   }
+  },
+  {
+   "id": "Load Customer Dimension/Truncate Customer_Staging",
+   "type": "ExecuteSQL",
+   "parent": "Load Customer Dimension",
+   "connection": "WWI_DW_Destination_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Connection": "WWI_DW_Destination_DB",
+     "SqlStatementSource": "DELETE FROM Integration.Customer_Staging;",
+     "results": [],
+     "params": []
+    },
+    "description": "Execute SQL Task"
+   }
+  },
+  {
+   "id": "Load Customer Dimension/Get Last Customer ETL Cutoff Time",
+   "type": "ExecuteSQL",
+   "parent": "Load Customer Dimension",
+   "connection": "WWI_DW_Destination_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "a stored procedure exists only in the source database",
+   "facts": {
+    "properties": {
+     "Connection": "WWI_DW_Destination_DB",
+     "SqlStatementSource": "EXEC Integration.GetLastETLCutoffTime ?;",
+     "ResultType": "ResultSetType_SingleRow",
+     "results": [
+      [
+       "CutoffTime",
+       "User::LastETLCutoffTime"
+      ]
+     ],
+     "params": [
+      {
+       "name": "0",
+       "variable": "User::TableName",
+       "direction": "Input",
+       "dtype": "130",
+       "size": "-1"
+      }
+     ]
+    },
+    "description": "Execute SQL Task"
+   }
+  },
+  {
+   "id": "Load Customer Dimension/Extract Updated Customer Data to Staging",
+   "type": "DataFlow",
+   "parent": "Load Customer Dimension",
+   "connection": "WWI_Source_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {},
+    "description": "Data Flow Task"
+   }
+  },
+  {
+   "id": "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_GetCustomerUpdates",
+   "type": "OleDbSource",
+   "parent": "Load Customer Dimension/Extract Updated Customer Data to Staging",
+   "connection": "WWI_Source_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "class": "OleDbSource",
+    "properties": {
+     "CommandTimeout": "0",
+     "SqlCommand": "EXEC Integration.GetCustomerUpdates ?, ?\nWITH RESULT SETS (([WWI Customer ID] int, [Customer] nvarchar(50), [Valid From] datetime2(7), [Valid To] datetime2(7)));",
+     "AccessMode": "2",
+     "ParameterMapping": "\"@LastCutoff:Input\",{C4C4D578-EB42-5AFD-B272-16AD033FF3FC};\"@NewCutoff:Input\",{81E2AC33-B1B4-58AB-AD9F-C5F81C39D144};"
+    },
+    "connections": {
+     "OleDbConnection": "WWI_Source_DB"
+    },
+    "outputs": [
+     {
+      "name": "OLE DB Source Output",
+      "columns": [
+       {
+        "name": "WWI Customer ID",
+        "type": "i4"
+       },
+       {
+        "name": "Customer",
+        "type": "wstr",
+        "length": 50
+       },
+       {
+        "name": "Valid From",
+        "type": "dbTimeStamp2"
+       },
+       {
+        "name": "Valid To",
+        "type": "dbTimeStamp2"
+       }
+      ]
+     },
+     {
+      "name": "OLE DB Source Error Output",
+      "error_output": true,
+      "columns": [
+       {
+        "name": "ErrorCode",
+        "type": "i4"
+       },
+       {
+        "name": "ErrorColumn",
+        "type": "i4"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_Customer_Staging",
+   "type": "OleDbDestination",
+   "parent": "Load Customer Dimension/Extract Updated Customer Data to Staging",
+   "connection": "WWI_DW_Destination_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "class": "OleDbDestination",
+    "properties": {
+     "CommandTimeout": "0",
+     "OpenRowset": "[Integration].[Customer_Staging]",
+     "AccessMode": "3",
+     "FastLoadKeepIdentity": "false",
+     "FastLoadKeepNulls": "false",
+     "FastLoadOptions": "CHECK_CONSTRAINTS",
+     "FastLoadMaxInsertCommitSize": "2147483647"
+    },
+    "connections": {
+     "OleDbConnection": "WWI_DW_Destination_DB"
+    },
+    "inputs": [
+     {
+      "name": "OLE DB Destination Input",
+      "columns": [
+       {
+        "name": "WWI Customer ID",
+        "type": "i4"
+       },
+       {
+        "name": "Customer",
+        "type": "wstr",
+        "length": 50
+       },
+       {
+        "name": "Valid From",
+        "type": "dbTimeStamp2"
+       },
+       {
+        "name": "Valid To",
+        "type": "dbTimeStamp2"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "Load Customer Dimension/Migrate Staged Customer Data",
+   "type": "ExecuteSQL",
+   "parent": "Load Customer Dimension",
+   "connection": "WWI_DW_Destination_DB",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "a stored procedure exists only in the source database",
+   "facts": {
+    "properties": {
+     "Connection": "WWI_DW_Destination_DB",
+     "SqlStatementSource": "EXEC Integration.MigrateStagedCustomerData;",
+     "results": [],
+     "params": []
+    },
+    "description": "Execute SQL Task"
+   }
+  }
+ ],
+ "order_pairs": [
+  [
+   "Load City Dimension/Extract Updated City Data to Staging/Integration_GetCityUpdates",
+   "Load City Dimension/Extract Updated City Data to Staging/Integration_City_Staging",
+   "Success (output OLE DB Source Output)"
+  ],
+  [
+   "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_GetCustomerUpdates",
+   "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_Customer_Staging",
+   "Success (output OLE DB Source Output)"
+  ],
+  [
+   "Calculate ETL Cutoff Time backup",
+   "Ensure Date Dimension includes current year",
+   "Success"
+  ],
+  [
+   "Ensure Date Dimension includes current year",
+   "Trim Any Milliseconds",
+   "Success"
+  ],
+  [
+   "Trim Any Milliseconds",
+   "Load City Dimension",
+   "Success"
+  ],
+  [
+   "Load City Dimension",
+   "Load Customer Dimension",
+   "Success"
+  ],
+  [
+   "Load City Dimension/Set TableName to City",
+   "Load City Dimension/Get Lineage Key",
+   "Success"
+  ],
+  [
+   "Load City Dimension/Get Lineage Key",
+   "Load City Dimension/Truncate City_Staging",
+   "Success"
+  ],
+  [
+   "Load City Dimension/Truncate City_Staging",
+   "Load City Dimension/Get Last City ETL Cutoff Time",
+   "Success"
+  ],
+  [
+   "Load City Dimension/Get Last City ETL Cutoff Time",
+   "Load City Dimension/Extract Updated City Data to Staging",
+   "Success"
+  ],
+  [
+   "Load City Dimension/Extract Updated City Data to Staging",
+   "Load City Dimension/Migrate Staged City Data",
+   "Success"
+  ],
+  [
+   "Load Customer Dimension/Set TableName to Customer",
+   "Load Customer Dimension/Get Lineage Key",
+   "Success"
+  ],
+  [
+   "Load Customer Dimension/Get Lineage Key",
+   "Load Customer Dimension/Truncate Customer_Staging",
+   "Success"
+  ],
+  [
+   "Load Customer Dimension/Truncate Customer_Staging",
+   "Load Customer Dimension/Get Last Customer ETL Cutoff Time",
+   "Success"
+  ],
+  [
+   "Load Customer Dimension/Get Last Customer ETL Cutoff Time",
+   "Load Customer Dimension/Extract Updated Customer Data to Staging",
+   "Success"
+  ],
+  [
+   "Load Customer Dimension/Extract Updated Customer Data to Staging",
+   "Load Customer Dimension/Migrate Staged Customer Data",
+   "Success"
+  ]
+ ],
+ "schedules": [],
+ "events": [],
+ "texts": [
+  {
+   "id": "Ensure Date Dimension includes current year#sql",
+   "step": "Ensure Date Dimension includes current year",
+   "kind": "sql",
+   "text": "DECLARE @YearNumber int = YEAR(SYSDATETIME());\nEXEC Integration.PopulateDateDimensionForYear @YearNumber;",
+   "normalized": "declare @yearnumber int = year(sysdatetime()); exec integration.populatedatedimensionforyear @yearnumber"
+  },
+  {
+   "id": "Load City Dimension/Get Lineage Key#sql",
+   "step": "Load City Dimension/Get Lineage Key",
+   "kind": "sql",
+   "text": "EXEC Integration.GetLineageKey ?, ?;",
+   "normalized": "exec integration.getlineagekey ?, ?"
+  },
+  {
+   "id": "Load City Dimension/Truncate City_Staging#sql",
+   "step": "Load City Dimension/Truncate City_Staging",
+   "kind": "sql",
+   "text": "DELETE FROM Integration.City_Staging;",
+   "normalized": "delete from integration.city_staging"
+  },
+  {
+   "id": "Load City Dimension/Get Last City ETL Cutoff Time#sql",
+   "step": "Load City Dimension/Get Last City ETL Cutoff Time",
+   "kind": "sql",
+   "text": "EXEC Integration.GetLastETLCutoffTime ?;",
+   "normalized": "exec integration.getlastetlcutofftime ?"
+  },
+  {
+   "id": "Load City Dimension/Extract Updated City Data to Staging/Integration_GetCityUpdates#sql",
+   "step": "Load City Dimension/Extract Updated City Data to Staging/Integration_GetCityUpdates",
+   "kind": "sql",
+   "text": "EXEC Integration.GetCityUpdates ?, ?\nWITH RESULT SETS (([WWI City ID] int, [City] nvarchar(50), [Valid From] datetime2(7), [Valid To] datetime2(7)));",
+   "normalized": "exec integration.getcityupdates ?, ? with result sets ((wwi city id int, city nvarchar(50), valid from datetime2(7), valid to datetime2(7)))"
+  },
+  {
+   "id": "Load City Dimension/Extract Updated City Data to Staging/Integration_City_Staging#table",
+   "step": "Load City Dimension/Extract Updated City Data to Staging/Integration_City_Staging",
+   "kind": "table",
+   "text": "[Integration].[City_Staging]",
+   "normalized": "integration.city_staging"
+  },
+  {
+   "id": "Load City Dimension/Migrate Staged City Data#sql",
+   "step": "Load City Dimension/Migrate Staged City Data",
+   "kind": "sql",
+   "text": "EXEC Integration.MigrateStagedCityData;",
+   "normalized": "exec integration.migratestagedcitydata"
+  },
+  {
+   "id": "Load Customer Dimension/Get Lineage Key#sql",
+   "step": "Load Customer Dimension/Get Lineage Key",
+   "kind": "sql",
+   "text": "EXEC Integration.GetLineageKey ?, ?;",
+   "normalized": "exec integration.getlineagekey ?, ?"
+  },
+  {
+   "id": "Load Customer Dimension/Truncate Customer_Staging#sql",
+   "step": "Load Customer Dimension/Truncate Customer_Staging",
+   "kind": "sql",
+   "text": "DELETE FROM Integration.Customer_Staging;",
+   "normalized": "delete from integration.customer_staging"
+  },
+  {
+   "id": "Load Customer Dimension/Get Last Customer ETL Cutoff Time#sql",
+   "step": "Load Customer Dimension/Get Last Customer ETL Cutoff Time",
+   "kind": "sql",
+   "text": "EXEC Integration.GetLastETLCutoffTime ?;",
+   "normalized": "exec integration.getlastetlcutofftime ?"
+  },
+  {
+   "id": "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_GetCustomerUpdates#sql",
+   "step": "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_GetCustomerUpdates",
+   "kind": "sql",
+   "text": "EXEC Integration.GetCustomerUpdates ?, ?\nWITH RESULT SETS (([WWI Customer ID] int, [Customer] nvarchar(50), [Valid From] datetime2(7), [Valid To] datetime2(7)));",
+   "normalized": "exec integration.getcustomerupdates ?, ? with result sets ((wwi customer id int, customer nvarchar(50), valid from datetime2(7), valid to datetime2(7)))"
+  },
+  {
+   "id": "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_Customer_Staging#table",
+   "step": "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_Customer_Staging",
+   "kind": "table",
+   "text": "[Integration].[Customer_Staging]",
+   "normalized": "integration.customer_staging"
+  },
+  {
+   "id": "Load Customer Dimension/Migrate Staged Customer Data#sql",
+   "step": "Load Customer Dimension/Migrate Staged Customer Data",
+   "kind": "sql",
+   "text": "EXEC Integration.MigrateStagedCustomerData;",
+   "normalized": "exec integration.migratestagedcustomerdata"
+  }
+ ],
+ "connections": [
+  {
+   "name": "WWI_DW_Destination_DB",
+   "type": "OLEDB",
+   "env": "SSIS_CONN_WWI_DW_DESTINATION_DB",
+   "sql": true
+  },
+  {
+   "name": "WWI_Source_DB",
+   "type": "OLEDB",
+   "env": "SSIS_CONN_WWI_SOURCE_DB",
+   "sql": true
+  }
+ ],
+ "parameters": [],
+ "variables": [
+  {
+   "name": "User::LastETLCutoffTime",
+   "type": "7",
+   "default": "2016-04-11 10:39:10"
+  },
+  {
+   "name": "User::LineageKey",
+   "type": "3",
+   "default": 0
+  },
+  {
+   "name": "User::TableName",
+   "type": "8",
+   "default": null
+  },
+  {
+   "name": "User::TargetETLCutoffTime",
+   "type": "7",
+   "default": "2016-04-11 10:39:10"
+  }
+ ],
+ "accounting": [
+  {
+   "id": "Calculate ETL Cutoff Time backup",
+   "kind": "task",
+   "what": "Expression"
+  },
+  {
+   "id": "Ensure Date Dimension includes current year",
+   "kind": "task",
+   "what": "ExecuteSQL"
+  },
+  {
+   "id": "Trim Any Milliseconds",
+   "kind": "task",
+   "what": "Expression"
+  },
+  {
+   "id": "Load City Dimension",
+   "kind": "container",
+   "what": "Sequence"
+  },
+  {
+   "id": "Load City Dimension/Set TableName to City",
+   "kind": "task",
+   "what": "Expression inside Load City Dimension"
+  },
+  {
+   "id": "Load City Dimension/Get Lineage Key",
+   "kind": "task",
+   "what": "ExecuteSQL inside Load City Dimension"
+  },
+  {
+   "id": "Load City Dimension/Truncate City_Staging",
+   "kind": "task",
+   "what": "ExecuteSQL inside Load City Dimension"
+  },
+  {
+   "id": "Load City Dimension/Get Last City ETL Cutoff Time",
+   "kind": "task",
+   "what": "ExecuteSQL inside Load City Dimension"
+  },
+  {
+   "id": "Load City Dimension/Extract Updated City Data to Staging",
+   "kind": "task",
+   "what": "DataFlow inside Load City Dimension"
+  },
+  {
+   "id": "Load City Dimension/Extract Updated City Data to Staging/Integration_GetCityUpdates",
+   "kind": "data flow component",
+   "what": "source OleDbSource in data flow Load City Dimension/Extract Updated City Data to Staging"
+  },
+  {
+   "id": "Load City Dimension/Extract Updated City Data to Staging/Integration_City_Staging",
+   "kind": "data flow component",
+   "what": "destination OleDbDestination in data flow Load City Dimension/Extract Updated City Data to Staging"
+  },
+  {
+   "id": "Load City Dimension/Migrate Staged City Data",
+   "kind": "task",
+   "what": "ExecuteSQL inside Load City Dimension"
+  },
+  {
+   "id": "Load Customer Dimension",
+   "kind": "container",
+   "what": "Sequence"
+  },
+  {
+   "id": "Load Customer Dimension/Set TableName to Customer",
+   "kind": "task",
+   "what": "Expression inside Load Customer Dimension"
+  },
+  {
+   "id": "Load Customer Dimension/Get Lineage Key",
+   "kind": "task",
+   "what": "ExecuteSQL inside Load Customer Dimension"
+  },
+  {
+   "id": "Load Customer Dimension/Truncate Customer_Staging",
+   "kind": "task",
+   "what": "ExecuteSQL inside Load Customer Dimension"
+  },
+  {
+   "id": "Load Customer Dimension/Get Last Customer ETL Cutoff Time",
+   "kind": "task",
+   "what": "ExecuteSQL inside Load Customer Dimension"
+  },
+  {
+   "id": "Load Customer Dimension/Extract Updated Customer Data to Staging",
+   "kind": "task",
+   "what": "DataFlow inside Load Customer Dimension"
+  },
+  {
+   "id": "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_GetCustomerUpdates",
+   "kind": "data flow component",
+   "what": "source OleDbSource in data flow Load Customer Dimension/Extract Updated Customer Data to Staging"
+  },
+  {
+   "id": "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_Customer_Staging",
+   "kind": "data flow component",
+   "what": "destination OleDbDestination in data flow Load Customer Dimension/Extract Updated Customer Data to Staging"
+  },
+  {
+   "id": "Load Customer Dimension/Migrate Staged Customer Data",
+   "kind": "task",
+   "what": "ExecuteSQL inside Load Customer Dimension"
+  },
+  {
+   "id": "WWI_DW_Destination_DB",
+   "kind": "connection manager",
+   "what": "OLEDB connection, read from `SSIS_CONN_WWI_DW_DESTINATION_DB`"
+  },
+  {
+   "id": "WWI_Source_DB",
+   "kind": "connection manager",
+   "what": "OLEDB connection, read from `SSIS_CONN_WWI_SOURCE_DB`"
+  }
+ ],
+ "must_mention": [],
+ "must_preserve": [
+  "the order the precedence constraints give, and their outcomes (Success, Failure, Completion, expressions)"
+ ],
+ "acceptable": [
+  "asset keys, groups and module layout are yours",
+  "a data flow's components may be folded into one asset",
+  "tasks a container could run in parallel may run in parallel or in order",
+  "the converter's runtime (SSIS expression evaluation, buffers, dry run) need not be reproduced",
+  "transactions, checkpoints and SSIS logging providers are replaced by Dagster's run log and re-execution: say so if the package used them"
+ ],
+ "inferred": [
+  "SQL Agent schedules are not in the packages: the package has no schedule unless the user gives one"
+ ],
+ "converter": {
+  "disposition": "converted",
+  "stubbed": [],
+  "degraded": [],
+  "call_assets": {
+   "Calculate ETL Cutoff Time backup": [
+    "dailyetlmain"
+   ],
+   "Ensure Date Dimension includes current year": [
+    "dailyetlmain"
+   ],
+   "Trim Any Milliseconds": [
+    "dailyetlmain"
+   ],
+   "Load City Dimension": [
+    "dailyetlmain"
+   ],
+   "Load City Dimension/Set TableName to City": [
+    "dailyetlmain"
+   ],
+   "Load City Dimension/Get Lineage Key": [
+    "dailyetlmain"
+   ],
+   "Load City Dimension/Truncate City_Staging": [
+    "dailyetlmain"
+   ],
+   "Load City Dimension/Get Last City ETL Cutoff Time": [
+    "dailyetlmain"
+   ],
+   "Load City Dimension/Extract Updated City Data to Staging": [
+    "dailyetlmain"
+   ],
+   "Load City Dimension/Migrate Staged City Data": [
+    "dailyetlmain"
+   ],
+   "Load Customer Dimension": [
+    "dailyetlmain"
+   ],
+   "Load Customer Dimension/Set TableName to Customer": [
+    "dailyetlmain"
+   ],
+   "Load Customer Dimension/Get Lineage Key": [
+    "dailyetlmain"
+   ],
+   "Load Customer Dimension/Truncate Customer_Staging": [
+    "dailyetlmain"
+   ],
+   "Load Customer Dimension/Get Last Customer ETL Cutoff Time": [
+    "dailyetlmain"
+   ],
+   "Load Customer Dimension/Extract Updated Customer Data to Staging": [
+    "dailyetlmain"
+   ],
+   "Load Customer Dimension/Migrate Staged Customer Data": [
+    "dailyetlmain"
+   ],
+   "Load City Dimension/Extract Updated City Data to Staging/Integration_GetCityUpdates": [
+    "dailyetlmain"
+   ],
+   "Load City Dimension/Extract Updated City Data to Staging/Integration_City_Staging": [
+    "dailyetlmain"
+   ],
+   "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_GetCustomerUpdates": [
+    "dailyetlmain"
+   ],
+   "Load Customer Dimension/Extract Updated Customer Data to Staging/Integration_Customer_Staging": [
+    "dailyetlmain"
+   ]
+  },
+  "assets": [
+   "dailyetlmain"
+  ]
+ },
+ "manifest_units": [
+  "P001"
+ ]
+}

@@ -1,0 +1,268 @@
+{
+ "unit": "Master",
+ "unit_id": "master",
+ "kind": "package",
+ "source": "cookbook/Master.dtsx",
+ "platform": {
+  "name": "SSIS",
+  "cli": "ssis-to-dagster",
+  "caveat": "SSIS-CAVEAT",
+  "caveat_fn": "SsisCaveat",
+  "conn_prefix": "SSIS_CONN_",
+  "object_word": "task",
+  "object_plural": "tasks and data flow components"
+ },
+ "steps": [
+  {
+   "id": "Get Vendor Files",
+   "type": "Ftp",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "uses an FTP server",
+   "facts": {
+    "properties": {
+     "ConnectionName": "{DC6D71D1-2057-532B-9551-AF9CBBEFC5E7}",
+     "TaskOperationType": "Receive",
+     "TaskLocalPath": "Inbound",
+     "TaskRemotePath": "/outbound/Products*.csv",
+     "TaskOverwriteDest": "True",
+     "_element": "FtpData"
+    },
+    "description": "FTP Task"
+   }
+  },
+  {
+   "id": "New Batch Id",
+   "type": "Expression",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Expression": "@[User::BatchId] = (DT_I4)(YEAR(GETDATE()) * 10000 + MONTH(GETDATE()) * 100 + DAY(GETDATE()))"
+    },
+    "description": "Expression Task"
+   }
+  },
+  {
+   "id": "Run LoadProducts",
+   "type": "ExecutePackage",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "runs another package (materialize it with that package's unit)",
+   "facts": {
+    "properties": {
+     "UseProjectReference": "True",
+     "PackageName": "LoadProducts.dtsx",
+     "assignments": [
+      {
+       "ParameterName": "BatchId",
+       "BindedVariableOrParameterName": "User::BatchId"
+      }
+     ]
+    },
+    "description": "Execute Package Task"
+   }
+  },
+  {
+   "id": "Run ArchiveFiles",
+   "type": "ExecutePackage",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": true,
+   "why_external": "runs another package (materialize it with that package's unit)",
+   "facts": {
+    "properties": {
+     "UseProjectReference": "True",
+     "PackageName": "ArchiveFiles.dtsx"
+    },
+    "description": "Execute Package Task"
+   }
+  },
+  {
+   "id": "Compress Archive",
+   "type": "ExecuteProcess",
+   "parent": "",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "disabled",
+   "external": true,
+   "why_external": "runs a program",
+   "facts": {
+    "properties": {
+     "Executable": "C:\\Program Files\\7-Zip\\7z.exe",
+     "Arguments": "a archive.7z *.csv",
+     "WorkingDirectory": "C:\\SSIS2016Cookbook\\Archive",
+     "_element": "ExecuteProcessData"
+    },
+    "disabled": true,
+    "description": "Execute Process Task"
+   }
+  }
+ ],
+ "order_pairs": [
+  [
+   "Get Vendor Files",
+   "New Batch Id",
+   "Success"
+  ],
+  [
+   "New Batch Id",
+   "Run LoadProducts",
+   "Success"
+  ],
+  [
+   "Run LoadProducts",
+   "Run ArchiveFiles",
+   "Success"
+  ],
+  [
+   "Run ArchiveFiles",
+   "Compress Archive",
+   "Success"
+  ]
+ ],
+ "schedules": [],
+ "events": [],
+ "texts": [
+  {
+   "id": "Run LoadProducts#package",
+   "step": "Run LoadProducts",
+   "kind": "package",
+   "text": "LoadProducts.dtsx",
+   "normalized": "loadproducts.dtsx"
+  },
+  {
+   "id": "Run ArchiveFiles#package",
+   "step": "Run ArchiveFiles",
+   "kind": "package",
+   "text": "ArchiveFiles.dtsx",
+   "normalized": "archivefiles.dtsx"
+  },
+  {
+   "id": "Compress Archive#command",
+   "step": "Compress Archive",
+   "kind": "command",
+   "text": "C:\\Program Files\\7-Zip\\7z.exe a archive.7z *.csv",
+   "normalized": "c:\\program files\\7-zip\\7z.exe a archive.7z *.csv"
+  }
+ ],
+ "connections": [],
+ "parameters": [
+  {
+   "name": "$Project::Cmgr_DW",
+   "type": "8",
+   "default": "Data Source=.;Initial Catalog=AdventureWorksLTDW2016;Provider=SQLNCLI11.1;Integrated Security=SSPI;"
+  },
+  {
+   "name": "$Project::InboundFolder",
+   "type": "8",
+   "default": "C:\\SSIS2016Cookbook\\Inbound"
+  },
+  {
+   "name": "$Project::ArchiveFolder",
+   "type": "8",
+   "default": "C:\\SSIS2016Cookbook\\Archive"
+  },
+  {
+   "name": "$Project::SmtpPassword",
+   "type": "8",
+   "sensitive": true
+  }
+ ],
+ "variables": [
+  {
+   "name": "User::BatchId",
+   "type": "3",
+   "default": 0
+  }
+ ],
+ "accounting": [
+  {
+   "id": "Get Vendor Files",
+   "kind": "task",
+   "what": "Ftp"
+  },
+  {
+   "id": "New Batch Id",
+   "kind": "task",
+   "what": "Expression"
+  },
+  {
+   "id": "Run LoadProducts",
+   "kind": "task",
+   "what": "ExecutePackage"
+  },
+  {
+   "id": "Run ArchiveFiles",
+   "kind": "task",
+   "what": "ExecutePackage"
+  },
+  {
+   "id": "Compress Archive",
+   "kind": "task",
+   "what": "ExecuteProcess (disabled)"
+  }
+ ],
+ "must_mention": [],
+ "must_preserve": [
+  "`Compress Archive` is disabled in the source (it may be dropped, or kept disabled)",
+  "SSISDB environment `Dev` sets `$Project::InboundFolder` from `InboundFolder` ('C:\\\\Data\\\\Dev\\\\Inbound'), `$Project::SmtpPassword` from `SmtpPassword` (sensitive)",
+  "parameters keep their names and defaults (run config); a sensitive one is read from the environment",
+  "the order the precedence constraints give, and their outcomes (Success, Failure, Completion, expressions)"
+ ],
+ "acceptable": [
+  "asset keys, groups and module layout are yours",
+  "a data flow's components may be folded into one asset",
+  "tasks a container could run in parallel may run in parallel or in order",
+  "the converter's runtime (SSIS expression evaluation, buffers, dry run) need not be reproduced",
+  "transactions, checkpoints and SSIS logging providers are replaced by Dagster's run log and re-execution: say so if the package used them"
+ ],
+ "inferred": [
+  "SQL Agent schedules are not in the packages: the package has no schedule unless the user gives one"
+ ],
+ "converter": {
+  "disposition": "converted",
+  "stubbed": [],
+  "degraded": [],
+  "call_assets": {
+   "Get Vendor Files": [
+    "master"
+   ],
+   "New Batch Id": [
+    "master"
+   ],
+   "Run LoadProducts": [
+    "master"
+   ],
+   "Run ArchiveFiles": [
+    "master"
+   ],
+   "Compress Archive": [
+    "master"
+   ]
+  },
+  "assets": [
+   "master"
+  ]
+ },
+ "manifest_units": [
+  "P006"
+ ]
+}

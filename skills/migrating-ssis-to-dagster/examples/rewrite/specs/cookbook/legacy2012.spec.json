@@ -1,0 +1,338 @@
+{
+ "unit": "Legacy2012",
+ "unit_id": "legacy2012",
+ "kind": "package",
+ "source": "cookbook/Legacy2012.dtsx",
+ "platform": {
+  "name": "SSIS",
+  "cli": "ssis-to-dagster",
+  "caveat": "SSIS-CAVEAT",
+  "caveat_fn": "SsisCaveat",
+  "conn_prefix": "SSIS_CONN_",
+  "object_word": "task",
+  "object_plural": "tasks and data flow components"
+ },
+ "steps": [
+  {
+   "id": "Clear DimOrderProvenance",
+   "type": "ExecuteSQL",
+   "parent": "",
+   "connection": "cmgr_DW",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {
+     "Connection": "cmgr_DW",
+     "SqlStatementSource": "DELETE FROM DimOrderProvenance",
+     "results": [],
+     "params": []
+    },
+    "description": "Execute SQL Task"
+   }
+  },
+  {
+   "id": "Copy Order Provenance",
+   "type": "DataFlow",
+   "parent": "",
+   "connection": "cmgr_Source",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "properties": {},
+    "description": "Data Flow Task"
+   }
+  },
+  {
+   "id": "Copy Order Provenance/Order Sources",
+   "type": "OleDbSource",
+   "parent": "Copy Order Provenance",
+   "connection": "cmgr_Source",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "class": "OleDbSource",
+    "properties": {
+     "SqlCommand": "SELECT OrderSource, COUNT(*) AS OrderCount FROM SalesOrder GROUP BY OrderSource",
+     "AccessMode": "2"
+    },
+    "connections": {
+     "OleDbConnection": "cmgr_Source"
+    },
+    "outputs": [
+     {
+      "name": "OLE DB Source Output",
+      "columns": [
+       {
+        "name": "OrderSource",
+        "type": "wstr",
+        "length": 20
+       },
+       {
+        "name": "OrderCount",
+        "type": "i4"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "Copy Order Provenance/Add Load Id",
+   "type": "DerivedColumn",
+   "parent": "Copy Order Provenance",
+   "connection": "",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "class": "DerivedColumn",
+    "properties": {},
+    "inputs": [
+     {
+      "name": "Derived Column Input",
+      "columns": []
+     }
+    ],
+    "outputs": [
+     {
+      "name": "Derived Column Output",
+      "columns": [
+       {
+        "name": "LoadID",
+        "type": "i4",
+        "Expression": "@[User::LoadID]",
+        "FriendlyExpression": "@[User::LoadID]"
+       },
+       {
+        "name": "SourceUpper",
+        "type": "wstr",
+        "length": 20,
+        "Expression": "UPPER(#{Package\\Copy Order Provenance\\Order Sources.Outputs[OLE DB Source Output].Columns[OrderSource]})",
+        "FriendlyExpression": "UPPER(OrderSource)"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "Copy Order Provenance/DimOrderProvenance",
+   "type": "OleDbDestination",
+   "parent": "Copy Order Provenance",
+   "connection": "cmgr_DW",
+   "retries": 0,
+   "timeout": "",
+   "inactive": "",
+   "external": false,
+   "why_external": "",
+   "facts": {
+    "class": "OleDbDestination",
+    "properties": {
+     "OpenRowset": "[DimOrderProvenance]",
+     "AccessMode": "3"
+    },
+    "connections": {
+     "OleDbConnection": "cmgr_DW"
+    },
+    "inputs": [
+     {
+      "name": "OLE DB Destination Input",
+      "columns": [
+       {
+        "name": "SourceUpper",
+        "type": "wstr",
+        "length": 20
+       },
+       {
+        "name": "OrderCount",
+        "type": "i4"
+       },
+       {
+        "name": "LoadID",
+        "type": "i4"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "order_pairs": [
+  [
+   "Copy Order Provenance/Order Sources",
+   "Copy Order Provenance/Add Load Id",
+   "Success (output OLE DB Source Output)"
+  ],
+  [
+   "Copy Order Provenance/Add Load Id",
+   "Copy Order Provenance/DimOrderProvenance",
+   "Success (output Derived Column Output)"
+  ],
+  [
+   "Clear DimOrderProvenance",
+   "Copy Order Provenance",
+   "Success"
+  ]
+ ],
+ "schedules": [],
+ "events": [],
+ "texts": [
+  {
+   "id": "Clear DimOrderProvenance#sql",
+   "step": "Clear DimOrderProvenance",
+   "kind": "sql",
+   "text": "DELETE FROM DimOrderProvenance",
+   "normalized": "delete from dimorderprovenance"
+  },
+  {
+   "id": "Copy Order Provenance/Order Sources#sql",
+   "step": "Copy Order Provenance/Order Sources",
+   "kind": "sql",
+   "text": "SELECT OrderSource, COUNT(*) AS OrderCount FROM SalesOrder GROUP BY OrderSource",
+   "normalized": "select ordersource, count(*) as ordercount from salesorder group by ordersource"
+  },
+  {
+   "id": "Copy Order Provenance/DimOrderProvenance#table",
+   "step": "Copy Order Provenance/DimOrderProvenance",
+   "kind": "table",
+   "text": "[DimOrderProvenance]",
+   "normalized": "dimorderprovenance"
+  }
+ ],
+ "connections": [
+  {
+   "name": "cmgr_DW",
+   "type": "OLEDB",
+   "env": "SSIS_CONN_CMGR_DW",
+   "sql": true
+  },
+  {
+   "name": "cmgr_Source",
+   "type": "OLEDB",
+   "env": "SSIS_CONN_CMGR_SOURCE",
+   "sql": true
+  }
+ ],
+ "parameters": [
+  {
+   "name": "$Project::Cmgr_DW",
+   "type": "8",
+   "default": "Data Source=.;Initial Catalog=AdventureWorksLTDW2016;Provider=SQLNCLI11.1;Integrated Security=SSPI;"
+  },
+  {
+   "name": "$Project::InboundFolder",
+   "type": "8",
+   "default": "C:\\SSIS2016Cookbook\\Inbound"
+  },
+  {
+   "name": "$Project::ArchiveFolder",
+   "type": "8",
+   "default": "C:\\SSIS2016Cookbook\\Archive"
+  },
+  {
+   "name": "$Project::SmtpPassword",
+   "type": "8",
+   "sensitive": true
+  }
+ ],
+ "variables": [
+  {
+   "name": "User::LoadID",
+   "type": "3",
+   "default": 42
+  }
+ ],
+ "accounting": [
+  {
+   "id": "Clear DimOrderProvenance",
+   "kind": "task",
+   "what": "ExecuteSQL"
+  },
+  {
+   "id": "Copy Order Provenance",
+   "kind": "task",
+   "what": "DataFlow"
+  },
+  {
+   "id": "Copy Order Provenance/Order Sources",
+   "kind": "data flow component",
+   "what": "source OleDbSource in data flow Copy Order Provenance"
+  },
+  {
+   "id": "Copy Order Provenance/Add Load Id",
+   "kind": "data flow component",
+   "what": "transformation DerivedColumn in data flow Copy Order Provenance"
+  },
+  {
+   "id": "Copy Order Provenance/DimOrderProvenance",
+   "kind": "data flow component",
+   "what": "destination OleDbDestination in data flow Copy Order Provenance"
+  },
+  {
+   "id": "cmgr_DW",
+   "kind": "connection manager",
+   "what": "OLEDB connection, read from `SSIS_CONN_CMGR_DW`"
+  },
+  {
+   "id": "cmgr_Source",
+   "kind": "connection manager",
+   "what": "OLEDB connection, read from `SSIS_CONN_CMGR_SOURCE`"
+  }
+ ],
+ "must_mention": [],
+ "must_preserve": [
+  "SSISDB environment `Dev` sets `$Project::InboundFolder` from `InboundFolder` ('C:\\\\Data\\\\Dev\\\\Inbound'), `$Project::SmtpPassword` from `SmtpPassword` (sensitive)",
+  "parameters keep their names and defaults (run config); a sensitive one is read from the environment",
+  "the order the precedence constraints give, and their outcomes (Success, Failure, Completion, expressions)"
+ ],
+ "acceptable": [
+  "asset keys, groups and module layout are yours",
+  "a data flow's components may be folded into one asset",
+  "tasks a container could run in parallel may run in parallel or in order",
+  "the converter's runtime (SSIS expression evaluation, buffers, dry run) need not be reproduced",
+  "transactions, checkpoints and SSIS logging providers are replaced by Dagster's run log and re-execution: say so if the package used them"
+ ],
+ "inferred": [
+  "SQL Agent schedules are not in the packages: the package has no schedule unless the user gives one"
+ ],
+ "converter": {
+  "disposition": "converted",
+  "stubbed": [],
+  "degraded": [],
+  "call_assets": {
+   "Clear DimOrderProvenance": [
+    "legacy2012__clear_dimorderprovenance"
+   ],
+   "Copy Order Provenance": [
+    "legacy2012__copy_order_provenance"
+   ],
+   "Copy Order Provenance/Order Sources": [
+    "legacy2012__copy_order_provenance"
+   ],
+   "Copy Order Provenance/Add Load Id": [
+    "legacy2012__copy_order_provenance"
+   ],
+   "Copy Order Provenance/DimOrderProvenance": [
+    "legacy2012__copy_order_provenance"
+   ]
+  },
+  "assets": [
+   "legacy2012__clear_dimorderprovenance",
+   "legacy2012__copy_order_provenance"
+  ]
+ },
+ "manifest_units": [
+  "P004"
+ ]
+}

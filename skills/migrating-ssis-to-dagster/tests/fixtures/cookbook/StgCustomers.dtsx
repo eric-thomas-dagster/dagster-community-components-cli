@@ -1,0 +1,234 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:Description="SSIS Package Object"
+  DTS:DTSID="{8054F000-FFEC-5AAE-B74F-776A5E32CC59}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:PackageType="5"
+  DTS:ProtectionLevel="0"
+  DTS:LocaleID="-1"
+  DTS:ObjectName="StgCustomers">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:Variables />
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Truncate StgCustomer"
+      DTS:CreationName="Microsoft.ExecuteSQLTask"
+      DTS:Description="Execute SQL Task"
+      DTS:DTSID="{82C6D9D3-8B85-57E4-B680-E033D3537CB8}"
+      DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Truncate StgCustomer">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}"
+          SQLTask:SqlStatementSource="DELETE FROM StgCustomer" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+        </SQLTask:SqlTaskData>
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Copy Customers to Staging"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{5988F25E-E9F7-5E5E-B946-C88F0FE39EE8}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Copy Customers to Staging">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Copy Customers to Staging\Customer"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="Customer"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[Customer]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">0</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Copy Customers to Staging\Customer.Connections[OleDbConnection]"
+                  connectionManagerID="{08F04C30-DD75-5A41-8556-1726747C26C0}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_Source]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].Columns[CustomerID]"
+                      dataType="i4"
+                      externalMetadataColumnId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].ExternalColumns[CustomerID]"
+                      lineageId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].Columns[CustomerID]"
+                      name="CustomerID" />
+                    <outputColumn
+                      refId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].Columns[CompanyName]"
+                      dataType="wstr"
+                      length="128"
+                      externalMetadataColumnId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].ExternalColumns[CompanyName]"
+                      lineageId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].Columns[CompanyName]"
+                      name="CompanyName" />
+                    <outputColumn
+                      refId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].Columns[City]"
+                      dataType="wstr"
+                      length="30"
+                      externalMetadataColumnId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].ExternalColumns[City]"
+                      lineageId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].Columns[City]"
+                      name="City" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].ExternalColumns[CustomerID]"
+                      dataType="i4"
+                      name="CustomerID" />
+                    <externalMetadataColumn
+                      refId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].ExternalColumns[CompanyName]"
+                      dataType="wstr"
+                      length="128"
+                      name="CompanyName" />
+                    <externalMetadataColumn
+                      refId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].ExternalColumns[City]"
+                      dataType="wstr"
+                      length="30"
+                      name="City" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Copy Customers to Staging\StgCustomer"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="StgCustomer"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[StgCustomer]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+                <property
+                  dataType="System.String"
+                  name="FastLoadOptions">TABLOCK</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Copy Customers to Staging\StgCustomer.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input].Columns[CustomerID]"
+                      cachedDataType="i4"
+                      cachedName="CustomerID"
+                      externalMetadataColumnId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input].ExternalColumns[CustomerKey]"
+                      lineageId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].Columns[CustomerID]" />
+                    <inputColumn
+                      refId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input].Columns[CompanyName]"
+                      cachedDataType="wstr"
+                      cachedLength="128"
+                      cachedName="CompanyName"
+                      externalMetadataColumnId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input].ExternalColumns[CompanyName]"
+                      lineageId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].Columns[CompanyName]" />
+                    <inputColumn
+                      refId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input].Columns[City]"
+                      cachedDataType="wstr"
+                      cachedLength="30"
+                      cachedName="City"
+                      externalMetadataColumnId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input].ExternalColumns[City]"
+                      lineageId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output].Columns[City]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input].ExternalColumns[CustomerKey]"
+                      dataType="i4"
+                      name="CustomerKey" />
+                    <externalMetadataColumn
+                      refId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input].ExternalColumns[CompanyName]"
+                      dataType="wstr"
+                      length="128"
+                      name="CompanyName" />
+                    <externalMetadataColumn
+                      refId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input].ExternalColumns[City]"
+                      dataType="wstr"
+                      length="30"
+                      name="City" />
+                    <externalMetadataColumn
+                      refId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input].ExternalColumns[LoadDate]"
+                      dataType="dbTimeStamp"
+                      name="LoadDate" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Copy Customers to Staging.Paths[OLE DB Source Output]"
+              endId="Package\Copy Customers to Staging\StgCustomer.Inputs[OLE DB Destination Input]"
+              name="OLE DB Source Output"
+              startId="Package\Copy Customers to Staging\Customer.Outputs[OLE DB Source Output]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Merge DimCustomer"
+      DTS:CreationName="Microsoft.ExecuteSQLTask"
+      DTS:Description="Execute SQL Task"
+      DTS:DTSID="{31A479BA-9234-519B-BE62-4B74670EE626}"
+      DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Merge DimCustomer">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}"
+          SQLTask:SqlStatementSource="INSERT INTO DimCustomer (CustomerKey, CompanyName, City)&#10;SELECT s.CustomerKey, s.CompanyName, s.City FROM StgCustomer s&#10;WHERE NOT EXISTS (SELECT 1 FROM DimCustomer d WHERE d.CustomerKey = s.CustomerKey)&#10;GO&#10;UPDATE DimCustomer SET City = (SELECT s.City FROM StgCustomer s WHERE s.CustomerKey = DimCustomer.CustomerKey)&#10;WHERE EXISTS (SELECT 1 FROM StgCustomer s WHERE s.CustomerKey = DimCustomer.CustomerKey AND s.City &lt;&gt; DimCustomer.City)" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+        </SQLTask:SqlTaskData>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+  <DTS:PrecedenceConstraints>
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint]"
+      DTS:CreationName=""
+      DTS:DTSID="{76FAFD06-C6B2-58D2-B104-6FA6219181F5}"
+      DTS:From="Package\Truncate StgCustomer"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint"
+      DTS:To="Package\Copy Customers to Staging" />
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint 1]"
+      DTS:CreationName=""
+      DTS:DTSID="{2C51F7AD-E861-5A25-9F1B-1196F1B274F7}"
+      DTS:From="Package\Copy Customers to Staging"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint 1"
+      DTS:To="Package\Merge DimCustomer" />
+  </DTS:PrecedenceConstraints>
+</DTS:Executable>

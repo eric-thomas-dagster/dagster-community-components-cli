@@ -1,0 +1,1606 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:Description="SSIS Package Object"
+  DTS:DTSID="{8054F000-FFEC-5AAE-B74F-776A5E32CC59}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:PackageType="5"
+  DTS:ProtectionLevel="0"
+  DTS:LocaleID="-1"
+  DTS:ObjectName="LoadProducts">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[ProductsFile]"
+      DTS:CreationName="FLATFILE"
+      DTS:DTSID="{DD79E1C1-65F4-5E05-8B53-72D0EB184D19}"
+      DTS:ObjectName="ProductsFile">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:Format="Delimited"
+          DTS:LocaleID="1033"
+          DTS:HeaderRowDelimiter="_x000D__x000A_"
+          DTS:ColumnNamesInFirstDataRow="True"
+          DTS:RowDelimiter=""
+          DTS:TextQualifier="_x0022_"
+          DTS:CodePage="1252"
+          DTS:ConnectionString="C:\SSIS2016Cookbook\Files\Products.csv">
+          <DTS:FlatFileColumns>
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter=","
+              DTS:MaximumWidth="25"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="ProductNumber"
+              DTS:DTSID="{30230413-16D5-5DD2-9B36-9DFACF78697B}"
+              DTS:CreationName="" />
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter=","
+              DTS:MaximumWidth="50"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="Name"
+              DTS:DTSID="{0EE4C8AA-17C3-58AC-900B-B5562821F2E5}"
+              DTS:CreationName="" />
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter=","
+              DTS:MaximumWidth="15"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="Color"
+              DTS:DTSID="{AF7ACFF9-1B0C-52FD-87F3-3261C8B603BB}"
+              DTS:CreationName="" />
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter=","
+              DTS:MaximumWidth="20"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="ListPrice"
+              DTS:DTSID="{18D351E9-0DF4-5839-8C45-9F79E04CE1BC}"
+              DTS:CreationName="" />
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter=","
+              DTS:MaximumWidth="10"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="CategoryCode"
+              DTS:DTSID="{C51714B5-8F62-5F84-BDAA-6E2419FFF84D}"
+              DTS:CreationName="" />
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter="_x000D__x000A_"
+              DTS:MaximumWidth="20"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="SellStartDate"
+              DTS:DTSID="{7F5E074F-EDB2-558C-80AB-C293C36DCF65}"
+              DTS:CreationName="" />
+          </DTS:FlatFileColumns>
+        </DTS:ConnectionManager>
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[RejectsFile]"
+      DTS:CreationName="FLATFILE"
+      DTS:DTSID="{ECB7E4AD-E64B-5465-9991-F91B96DDFC89}"
+      DTS:ObjectName="RejectsFile">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:Format="Delimited"
+          DTS:LocaleID="1033"
+          DTS:HeaderRowDelimiter="_x000D__x000A_"
+          DTS:ColumnNamesInFirstDataRow="True"
+          DTS:RowDelimiter=""
+          DTS:TextQualifier="_x0022_"
+          DTS:CodePage="1252"
+          DTS:ConnectionString="C:\SSIS2016Cookbook\Files\ProductRejects.csv">
+          <DTS:FlatFileColumns>
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter=","
+              DTS:MaximumWidth="25"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="ProductNumber"
+              DTS:DTSID="{495E3CEB-90E6-532E-B2B3-0CFD7AFA6B1B}"
+              DTS:CreationName="" />
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter=","
+              DTS:MaximumWidth="50"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="Name"
+              DTS:DTSID="{D347A55B-677F-5B01-806B-B6CBA6A3ABCB}"
+              DTS:CreationName="" />
+            <DTS:FlatFileColumn
+              DTS:ColumnType="Delimited"
+              DTS:ColumnDelimiter="_x000D__x000A_"
+              DTS:MaximumWidth="100"
+              DTS:DataType="129"
+              DTS:TextQualified="True"
+              DTS:ObjectName="Reason"
+              DTS:DTSID="{0C3761F9-5AF4-559D-95A2-35C91F7404D4}"
+              DTS:CreationName="" />
+          </DTS:FlatFileColumns>
+        </DTS:ConnectionManager>
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+  <DTS:PackageParameters>
+    <DTS:PackageParameter
+      DTS:CreationName=""
+      DTS:DataType="3"
+      DTS:DTSID="{BDAD35EF-4A2F-5482-9DE3-C33853A8E09A}"
+      DTS:ObjectName="BatchId">
+      <DTS:Property
+        DTS:DataType="3"
+        DTS:Name="ParameterValue">0</DTS:Property>
+    </DTS:PackageParameter>
+  </DTS:PackageParameters>
+  <DTS:Variables>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{FB02C193-6075-5F5C-A367-B24D0379CAA9}"
+      DTS:IncludeInDebugDump="6789"
+      DTS:Namespace="User"
+      DTS:ObjectName="RowsLoaded">
+      <DTS:VariableValue
+        DTS:DataType="3">0</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{49AF63AF-2D1D-5914-B7C4-C0381B8C9D79}"
+      DTS:IncludeInDebugDump="6789"
+      DTS:Namespace="User"
+      DTS:ObjectName="CategoryCount">
+      <DTS:VariableValue
+        DTS:DataType="3">0</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Load Products"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{8DF79087-2FF1-5B87-B99D-E513E89E57D9}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Load Products">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Load Products\Products File"
+              componentClassID="Microsoft.FlatFileSource"
+              contactInfo="Flat File Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Flat File Source"
+              name="Products File"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.Boolean"
+                  name="RetainNulls">false</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load Products\Products File.Connections[FlatFileConnection]"
+                  connectionManagerID="{DD79E1C1-65F4-5E05-8B53-72D0EB184D19}"
+                  connectionManagerRefId="Package.ConnectionManagers[ProductsFile]"
+                  name="FlatFileConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Load Products\Products File.Outputs[Flat File Source Output]"
+                  name="Flat File Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[ProductNumber]"
+                      dataType="str"
+                      length="25"
+                      externalMetadataColumnId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[ProductNumber]"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[ProductNumber]"
+                      name="ProductNumber" />
+                    <outputColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Name]"
+                      dataType="str"
+                      length="50"
+                      externalMetadataColumnId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[Name]"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Name]"
+                      name="Name" />
+                    <outputColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Color]"
+                      dataType="str"
+                      length="15"
+                      externalMetadataColumnId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[Color]"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Color]"
+                      name="Color" />
+                    <outputColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[ListPrice]"
+                      dataType="str"
+                      length="20"
+                      externalMetadataColumnId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[ListPrice]"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[ListPrice]"
+                      name="ListPrice" />
+                    <outputColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[CategoryCode]"
+                      dataType="str"
+                      length="10"
+                      externalMetadataColumnId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[CategoryCode]"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[CategoryCode]"
+                      name="CategoryCode" />
+                    <outputColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[SellStartDate]"
+                      dataType="str"
+                      length="20"
+                      externalMetadataColumnId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[SellStartDate]"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[SellStartDate]"
+                      name="SellStartDate" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[ProductNumber]"
+                      dataType="str"
+                      length="25"
+                      name="ProductNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[Name]"
+                      dataType="str"
+                      length="50"
+                      name="Name" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[Color]"
+                      dataType="str"
+                      length="15"
+                      name="Color" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[ListPrice]"
+                      dataType="str"
+                      length="20"
+                      name="ListPrice" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[CategoryCode]"
+                      dataType="str"
+                      length="10"
+                      name="CategoryCode" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Output].ExternalColumns[SellStartDate]"
+                      dataType="str"
+                      length="20"
+                      name="SellStartDate" />
+                  </externalMetadataColumns>
+                </output>
+                <output
+                  refId="Package\Load Products\Products File.Outputs[Flat File Source Error Output]"
+                  isErrorOut="true"
+                  name="Flat File Source Error Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load Products\Products File.Outputs[Flat File Source Error Output].Columns[Flat File Source Error Output Column]"
+                      dataType="text"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Error Output].Columns[Flat File Source Error Output Column]"
+                      name="Flat File Source Error Output Column" />
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load Products\Clean Columns"
+              componentClassID="Microsoft.DerivedColumn"
+              contactInfo="Derived Column;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Derived Column"
+              name="Clean Columns"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Load Products\Clean Columns.Inputs[Derived Column Input]"
+                  name="Derived Column Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load Products\Clean Columns.Inputs[Derived Column Input].Columns[Name]"
+                      cachedDataType="str"
+                      cachedLength="50"
+                      cachedName="Name"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Name]">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="Expression">TRIM(#{Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Name]})</property>
+                        <property
+                          dataType="System.String"
+                          name="FriendlyExpression">TRIM(Name)</property>
+                      </properties>
+                    </inputColumn>
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load Products\Clean Columns.Outputs[Derived Column Output]"
+                  synchronousInputId="Package\Load Products\Clean Columns.Inputs[Derived Column Input]"
+                  name="Derived Column Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load Products\Clean Columns.Outputs[Derived Column Output].Columns[ColorClean]"
+                      dataType="wstr"
+                      length="15"
+                      lineageId="Package\Load Products\Clean Columns.Outputs[Derived Column Output].Columns[ColorClean]"
+                      name="ColorClean">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="Expression">ISNULL(#{Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Color]}) || TRIM(#{Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Color]}) == "" ? "N/A" : UPPER(LEFT(TRIM(#{Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Color]}),1)) + LOWER(SUBSTRING(TRIM(#{Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Color]}),2,14))</property>
+                        <property
+                          dataType="System.String"
+                          name="FriendlyExpression">ISNULL(Color) || TRIM(Color) == "" ? "N/A" : UPPER(LEFT(TRIM(Color),1)) + LOWER(SUBSTRING(TRIM(Color),2,14))</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Load Products\Clean Columns.Outputs[Derived Column Output].Columns[LoadDate]"
+                      dataType="dbTimeStamp"
+                      lineageId="Package\Load Products\Clean Columns.Outputs[Derived Column Output].Columns[LoadDate]"
+                      name="LoadDate">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="Expression">@[System::StartTime]</property>
+                        <property
+                          dataType="System.String"
+                          name="FriendlyExpression">@[System::StartTime]</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Load Products\Clean Columns.Outputs[Derived Column Output].Columns[BatchId]"
+                      dataType="i4"
+                      lineageId="Package\Load Products\Clean Columns.Outputs[Derived Column Output].Columns[BatchId]"
+                      name="BatchId">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="Expression">@[$Package::BatchId]</property>
+                        <property
+                          dataType="System.String"
+                          name="FriendlyExpression">@[$Package::BatchId]</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+                <output
+                  refId="Package\Load Products\Clean Columns.Outputs[Derived Column Error Output]"
+                  synchronousInputId="Package\Load Products\Clean Columns.Inputs[Derived Column Input]"
+                  isErrorOut="true"
+                  name="Derived Column Error Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load Products\Convert Types"
+              componentClassID="Microsoft.DataConvert"
+              contactInfo="Data Conversion;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Data Conversion"
+              name="Convert Types"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Load Products\Convert Types.Inputs[Data Conversion Input]"
+                  name="Data Conversion Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load Products\Convert Types.Inputs[Data Conversion Input].Columns[ListPrice]"
+                      cachedDataType="str"
+                      cachedLength="20"
+                      cachedName="ListPrice"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[ListPrice]" />
+                    <inputColumn
+                      refId="Package\Load Products\Convert Types.Inputs[Data Conversion Input].Columns[SellStartDate]"
+                      cachedDataType="str"
+                      cachedLength="20"
+                      cachedName="SellStartDate"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[SellStartDate]" />
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load Products\Convert Types.Outputs[Data Conversion Output]"
+                  synchronousInputId="Package\Load Products\Convert Types.Inputs[Data Conversion Input]"
+                  name="Data Conversion Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load Products\Convert Types.Outputs[Data Conversion Output].Columns[ListPriceNum]"
+                      dataType="numeric"
+                      precision="19"
+                      scale="4"
+                      lineageId="Package\Load Products\Convert Types.Outputs[Data Conversion Output].Columns[ListPriceNum]"
+                      name="ListPriceNum">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="SourceInputColumnLineageID">#{Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[ListPrice]}</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Load Products\Convert Types.Outputs[Data Conversion Output].Columns[SellStart]"
+                      dataType="dbDate"
+                      lineageId="Package\Load Products\Convert Types.Outputs[Data Conversion Output].Columns[SellStart]"
+                      name="SellStart">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="SourceInputColumnLineageID">#{Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[SellStartDate]}</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load Products\Valid Price"
+              componentClassID="Microsoft.ConditionalSplit"
+              contactInfo="Conditional Split;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Conditional Split"
+              name="Valid Price"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Load Products\Valid Price.Inputs[Conditional Split Input]"
+                  name="Conditional Split Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load Products\Valid Price.Inputs[Conditional Split Input].Columns[ListPriceNum]"
+                      cachedDataType="numeric"
+                      cachedName="ListPriceNum"
+                      lineageId="Package\Load Products\Convert Types.Outputs[Data Conversion Output].Columns[ListPriceNum]" />
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load Products\Valid Price.Outputs[Priced]"
+                  synchronousInputId="Package\Load Products\Valid Price.Inputs[Conditional Split Input]"
+                  exclusionGroup="1"
+                  name="Priced">
+                  <properties>
+                    <property containsID="true"
+                      dataType="System.String"
+                      name="Expression">#{Package\Load Products\Convert Types.Outputs[Data Conversion Output].Columns[ListPriceNum]} &gt; 0</property>
+                    <property
+                      dataType="System.String"
+                      name="FriendlyExpression">ListPriceNum &gt; 0</property>
+                    <property
+                      dataType="System.Int32"
+                      name="EvaluationOrder">0</property>
+                  </properties>
+                </output>
+                <output
+                  refId="Package\Load Products\Valid Price.Outputs[No Price]"
+                  synchronousInputId="Package\Load Products\Valid Price.Inputs[Conditional Split Input]"
+                  exclusionGroup="1"
+                  name="No Price">
+                  <properties>
+                    <property
+                      dataType="System.String"
+                      name="IsDefaultOut">true</property>
+                  </properties>
+                </output>
+                <output
+                  refId="Package\Load Products\Valid Price.Outputs[Conditional Split Error Output]"
+                  synchronousInputId="Package\Load Products\Valid Price.Inputs[Conditional Split Input]"
+                  isErrorOut="true"
+                  name="Conditional Split Error Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load Products\Lookup Category"
+              componentClassID="Microsoft.Lookup"
+              contactInfo="Lookup;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Lookup"
+              name="Lookup Category"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT CategoryCode, ProductCategoryKey FROM DimProductCategory</property>
+                <property
+                  dataType="System.Int32"
+                  name="ConnectionType">0</property>
+                <property
+                  dataType="System.Int32"
+                  name="CacheType">0</property>
+                <property
+                  dataType="System.Int32"
+                  name="NoMatchBehavior">1</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load Products\Lookup Category.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load Products\Lookup Category.Inputs[Lookup Input]"
+                  name="Lookup Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load Products\Lookup Category.Inputs[Lookup Input].Columns[CategoryCode]"
+                      cachedDataType="str"
+                      cachedLength="10"
+                      cachedName="CategoryCode"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[CategoryCode]">
+                      <properties>
+                        <property
+                          dataType="System.String"
+                          name="JoinToReferenceColumn">CategoryCode</property>
+                      </properties>
+                    </inputColumn>
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load Products\Lookup Category.Outputs[Lookup Match Output]"
+                  synchronousInputId="Package\Load Products\Lookup Category.Inputs[Lookup Input]"
+                  exclusionGroup="1"
+                  name="Lookup Match Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load Products\Lookup Category.Outputs[Lookup Match Output].Columns[ProductCategoryKey]"
+                      dataType="i4"
+                      lineageId="Package\Load Products\Lookup Category.Outputs[Lookup Match Output].Columns[ProductCategoryKey]"
+                      name="ProductCategoryKey">
+                      <properties>
+                        <property
+                          dataType="System.String"
+                          name="CopyFromReferenceColumn">ProductCategoryKey</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+                <output
+                  refId="Package\Load Products\Lookup Category.Outputs[Lookup No Match Output]"
+                  synchronousInputId="Package\Load Products\Lookup Category.Inputs[Lookup Input]"
+                  exclusionGroup="1"
+                  name="Lookup No Match Output">
+                </output>
+                <output
+                  refId="Package\Load Products\Lookup Category.Outputs[Lookup Error Output]"
+                  synchronousInputId="Package\Load Products\Lookup Category.Inputs[Lookup Input]"
+                  isErrorOut="true"
+                  exclusionGroup="1"
+                  name="Lookup Error Output">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load Products\Count Loaded"
+              componentClassID="Microsoft.RowCount"
+              contactInfo="Row Count;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Row Count"
+              name="Count Loaded"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="VariableName">User::RowsLoaded</property>
+              </properties>
+              <inputs>
+                <input
+                  refId="Package\Load Products\Count Loaded.Inputs[Row Count Input 1]"
+                  name="Row Count Input 1">
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load Products\Count Loaded.Outputs[Row Count Output 1]"
+                  synchronousInputId="Package\Load Products\Count Loaded.Inputs[Row Count Input 1]"
+                  name="Row Count Output 1">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load Products\DimProduct"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="DimProduct"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[DimProduct]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load Products\DimProduct.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].Columns[ProductNumber]"
+                      cachedDataType="str"
+                      cachedLength="25"
+                      cachedName="ProductNumber"
+                      externalMetadataColumnId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[ProductAlternateKey]"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[ProductNumber]" />
+                    <inputColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].Columns[Name]"
+                      cachedDataType="str"
+                      cachedLength="50"
+                      cachedName="Name"
+                      externalMetadataColumnId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[EnglishProductName]"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Name]" />
+                    <inputColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].Columns[ColorClean]"
+                      cachedDataType="wstr"
+                      cachedLength="15"
+                      cachedName="ColorClean"
+                      externalMetadataColumnId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[Color]"
+                      lineageId="Package\Load Products\Clean Columns.Outputs[Derived Column Output].Columns[ColorClean]" />
+                    <inputColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].Columns[ListPriceNum]"
+                      cachedDataType="numeric"
+                      cachedName="ListPriceNum"
+                      externalMetadataColumnId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[ListPrice]"
+                      lineageId="Package\Load Products\Convert Types.Outputs[Data Conversion Output].Columns[ListPriceNum]" />
+                    <inputColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].Columns[SellStart]"
+                      cachedDataType="dbDate"
+                      cachedName="SellStart"
+                      externalMetadataColumnId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[StartDate]"
+                      lineageId="Package\Load Products\Convert Types.Outputs[Data Conversion Output].Columns[SellStart]" />
+                    <inputColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].Columns[ProductCategoryKey]"
+                      cachedDataType="i4"
+                      cachedName="ProductCategoryKey"
+                      externalMetadataColumnId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[ProductCategoryKey]"
+                      lineageId="Package\Load Products\Lookup Category.Outputs[Lookup Match Output].Columns[ProductCategoryKey]" />
+                    <inputColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].Columns[LoadDate]"
+                      cachedDataType="dbTimeStamp"
+                      cachedName="LoadDate"
+                      externalMetadataColumnId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[LoadDate]"
+                      lineageId="Package\Load Products\Clean Columns.Outputs[Derived Column Output].Columns[LoadDate]" />
+                    <inputColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].Columns[BatchId]"
+                      cachedDataType="i4"
+                      cachedName="BatchId"
+                      externalMetadataColumnId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[BatchId]"
+                      lineageId="Package\Load Products\Clean Columns.Outputs[Derived Column Output].Columns[BatchId]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[ProductAlternateKey]"
+                      dataType="str"
+                      length="25"
+                      name="ProductAlternateKey" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[EnglishProductName]"
+                      dataType="str"
+                      length="50"
+                      name="EnglishProductName" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[Color]"
+                      dataType="wstr"
+                      length="15"
+                      name="Color" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[ListPrice]"
+                      dataType="numeric"
+                      name="ListPrice" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[StartDate]"
+                      dataType="dbDate"
+                      name="StartDate" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[ProductCategoryKey]"
+                      dataType="i4"
+                      name="ProductCategoryKey" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[LoadDate]"
+                      dataType="dbTimeStamp"
+                      name="LoadDate" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input].ExternalColumns[BatchId]"
+                      dataType="i4"
+                      name="BatchId" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+            <component
+              refId="Package\Load Products\All Rejects"
+              componentClassID="Microsoft.UnionAll"
+              contactInfo="Union All;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Union All"
+              name="All Rejects"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Load Products\All Rejects.Inputs[Union All Input 1]"
+                  name="Union All Input 1">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load Products\All Rejects.Inputs[Union All Input 1].Columns[ProductNumber]"
+                      cachedDataType="str"
+                      cachedLength="25"
+                      cachedName="ProductNumber"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[ProductNumber]">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="OutputColumnLineageID">#{Package\Load Products\All Rejects.Outputs[Union All Output 1].Columns[ProductNumber]}</property>
+                      </properties>
+                    </inputColumn>
+                    <inputColumn
+                      refId="Package\Load Products\All Rejects.Inputs[Union All Input 1].Columns[Name]"
+                      cachedDataType="str"
+                      cachedLength="50"
+                      cachedName="Name"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Name]">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="OutputColumnLineageID">#{Package\Load Products\All Rejects.Outputs[Union All Output 1].Columns[Name]}</property>
+                      </properties>
+                    </inputColumn>
+                  </inputColumns>
+                </input>
+                <input
+                  refId="Package\Load Products\All Rejects.Inputs[Union All Input 2]"
+                  name="Union All Input 2">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load Products\All Rejects.Inputs[Union All Input 2].Columns[ProductNumber]"
+                      cachedDataType="str"
+                      cachedLength="25"
+                      cachedName="ProductNumber"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[ProductNumber]">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="OutputColumnLineageID">#{Package\Load Products\All Rejects.Outputs[Union All Output 1].Columns[ProductNumber]}</property>
+                      </properties>
+                    </inputColumn>
+                    <inputColumn
+                      refId="Package\Load Products\All Rejects.Inputs[Union All Input 2].Columns[Name]"
+                      cachedDataType="str"
+                      cachedLength="50"
+                      cachedName="Name"
+                      lineageId="Package\Load Products\Products File.Outputs[Flat File Source Output].Columns[Name]">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="OutputColumnLineageID">#{Package\Load Products\All Rejects.Outputs[Union All Output 1].Columns[Name]}</property>
+                      </properties>
+                    </inputColumn>
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load Products\All Rejects.Outputs[Union All Output 1]"
+                  name="Union All Output 1">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load Products\All Rejects.Outputs[Union All Output 1].Columns[ProductNumber]"
+                      dataType="str"
+                      length="25"
+                      lineageId="Package\Load Products\All Rejects.Outputs[Union All Output 1].Columns[ProductNumber]"
+                      name="ProductNumber" />
+                    <outputColumn
+                      refId="Package\Load Products\All Rejects.Outputs[Union All Output 1].Columns[Name]"
+                      dataType="str"
+                      length="50"
+                      lineageId="Package\Load Products\All Rejects.Outputs[Union All Output 1].Columns[Name]"
+                      name="Name" />
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load Products\Reject Reason"
+              componentClassID="Microsoft.DerivedColumn"
+              contactInfo="Derived Column;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Derived Column"
+              name="Reject Reason"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Load Products\Reject Reason.Inputs[Derived Column Input]"
+                  name="Derived Column Input">
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Load Products\Reject Reason.Outputs[Derived Column Output]"
+                  synchronousInputId="Package\Load Products\Reject Reason.Inputs[Derived Column Input]"
+                  name="Derived Column Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Load Products\Reject Reason.Outputs[Derived Column Output].Columns[Reason]"
+                      dataType="wstr"
+                      length="100"
+                      lineageId="Package\Load Products\Reject Reason.Outputs[Derived Column Output].Columns[Reason]"
+                      name="Reason">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="Expression">"no list price or unknown category"</property>
+                        <property
+                          dataType="System.String"
+                          name="FriendlyExpression">"no list price or unknown category"</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Load Products\Rejects File"
+              componentClassID="Microsoft.FlatFileDestination"
+              contactInfo="Flat File Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Flat File Destination"
+              name="Rejects File"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.Boolean"
+                  name="Overwrite">true</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Load Products\Rejects File.Connections[FlatFileConnection]"
+                  connectionManagerID="{ECB7E4AD-E64B-5465-9991-F91B96DDFC89}"
+                  connectionManagerRefId="Package.ConnectionManagers[RejectsFile]"
+                  name="FlatFileConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Load Products\Rejects File.Inputs[Flat File Destination Input]"
+                  name="Flat File Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Load Products\Rejects File.Inputs[Flat File Destination Input].Columns[ProductNumber]"
+                      cachedDataType="str"
+                      cachedLength="25"
+                      cachedName="ProductNumber"
+                      externalMetadataColumnId="Package\Load Products\Rejects File.Inputs[Flat File Destination Input].ExternalColumns[ProductNumber]"
+                      lineageId="Package\Load Products\All Rejects.Outputs[Union All Output 1].Columns[ProductNumber]" />
+                    <inputColumn
+                      refId="Package\Load Products\Rejects File.Inputs[Flat File Destination Input].Columns[Name]"
+                      cachedDataType="str"
+                      cachedLength="50"
+                      cachedName="Name"
+                      externalMetadataColumnId="Package\Load Products\Rejects File.Inputs[Flat File Destination Input].ExternalColumns[Name]"
+                      lineageId="Package\Load Products\All Rejects.Outputs[Union All Output 1].Columns[Name]" />
+                    <inputColumn
+                      refId="Package\Load Products\Rejects File.Inputs[Flat File Destination Input].Columns[Reason]"
+                      cachedDataType="wstr"
+                      cachedLength="100"
+                      cachedName="Reason"
+                      externalMetadataColumnId="Package\Load Products\Rejects File.Inputs[Flat File Destination Input].ExternalColumns[Reason]"
+                      lineageId="Package\Load Products\Reject Reason.Outputs[Derived Column Output].Columns[Reason]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Load Products\Rejects File.Inputs[Flat File Destination Input].ExternalColumns[ProductNumber]"
+                      dataType="str"
+                      length="25"
+                      name="ProductNumber" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\Rejects File.Inputs[Flat File Destination Input].ExternalColumns[Name]"
+                      dataType="str"
+                      length="50"
+                      name="Name" />
+                    <externalMetadataColumn
+                      refId="Package\Load Products\Rejects File.Inputs[Flat File Destination Input].ExternalColumns[Reason]"
+                      dataType="str"
+                      length="100"
+                      name="Reason" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Load Products.Paths[p1]"
+              endId="Package\Load Products\Clean Columns.Inputs[Derived Column Input]"
+              name="p1"
+              startId="Package\Load Products\Products File.Outputs[Flat File Source Output]" />
+            <path
+              refId="Package\Load Products.Paths[p2]"
+              endId="Package\Load Products\Convert Types.Inputs[Data Conversion Input]"
+              name="p2"
+              startId="Package\Load Products\Clean Columns.Outputs[Derived Column Output]" />
+            <path
+              refId="Package\Load Products.Paths[p3]"
+              endId="Package\Load Products\Valid Price.Inputs[Conditional Split Input]"
+              name="p3"
+              startId="Package\Load Products\Convert Types.Outputs[Data Conversion Output]" />
+            <path
+              refId="Package\Load Products.Paths[Priced]"
+              endId="Package\Load Products\Lookup Category.Inputs[Lookup Input]"
+              name="Priced"
+              startId="Package\Load Products\Valid Price.Outputs[Priced]" />
+            <path
+              refId="Package\Load Products.Paths[Lookup Match Output]"
+              endId="Package\Load Products\Count Loaded.Inputs[Row Count Input 1]"
+              name="Lookup Match Output"
+              startId="Package\Load Products\Lookup Category.Outputs[Lookup Match Output]" />
+            <path
+              refId="Package\Load Products.Paths[p5]"
+              endId="Package\Load Products\DimProduct.Inputs[OLE DB Destination Input]"
+              name="p5"
+              startId="Package\Load Products\Count Loaded.Outputs[Row Count Output 1]" />
+            <path
+              refId="Package\Load Products.Paths[No Price]"
+              endId="Package\Load Products\All Rejects.Inputs[Union All Input 1]"
+              name="No Price"
+              startId="Package\Load Products\Valid Price.Outputs[No Price]" />
+            <path
+              refId="Package\Load Products.Paths[Lookup No Match Output]"
+              endId="Package\Load Products\All Rejects.Inputs[Union All Input 2]"
+              name="Lookup No Match Output"
+              startId="Package\Load Products\Lookup Category.Outputs[Lookup No Match Output]" />
+            <path
+              refId="Package\Load Products.Paths[p8]"
+              endId="Package\Load Products\Reject Reason.Inputs[Derived Column Input]"
+              name="p8"
+              startId="Package\Load Products\All Rejects.Outputs[Union All Output 1]" />
+            <path
+              refId="Package\Load Products.Paths[p9]"
+              endId="Package\Load Products\Rejects File.Inputs[Flat File Destination Input]"
+              name="p9"
+              startId="Package\Load Products\Reject Reason.Outputs[Derived Column Output]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Summarize Categories"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{320AAFCC-9452-569B-BBA3-57ECCACAAFE7}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Summarize Categories">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Summarize Categories\Products"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="Products"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT ProductCategoryKey, ListPrice FROM DimProduct ORDER BY ProductCategoryKey</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">2</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Summarize Categories\Products.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output].Columns[ProductCategoryKey]"
+                      dataType="i4"
+                      externalMetadataColumnId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output].ExternalColumns[ProductCategoryKey]"
+                      lineageId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output].Columns[ProductCategoryKey]"
+                      name="ProductCategoryKey" />
+                    <outputColumn
+                      refId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output].Columns[ListPrice]"
+                      dataType="numeric"
+                      externalMetadataColumnId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output].ExternalColumns[ListPrice]"
+                      lineageId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output].Columns[ListPrice]"
+                      name="ListPrice" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output].ExternalColumns[ProductCategoryKey]"
+                      dataType="i4"
+                      name="ProductCategoryKey" />
+                    <externalMetadataColumn
+                      refId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output].ExternalColumns[ListPrice]"
+                      dataType="numeric"
+                      name="ListPrice" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Summarize Categories\Categories"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="Categories"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT ProductCategoryKey, CategoryName FROM DimProductCategory ORDER BY ProductCategoryKey</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">2</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Summarize Categories\Categories.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output].Columns[ProductCategoryKey]"
+                      dataType="i4"
+                      externalMetadataColumnId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output].ExternalColumns[ProductCategoryKey]"
+                      lineageId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output].Columns[ProductCategoryKey]"
+                      name="ProductCategoryKey" />
+                    <outputColumn
+                      refId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output].Columns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      externalMetadataColumnId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output].ExternalColumns[CategoryName]"
+                      lineageId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output].Columns[CategoryName]"
+                      name="CategoryName" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output].ExternalColumns[ProductCategoryKey]"
+                      dataType="i4"
+                      name="ProductCategoryKey" />
+                    <externalMetadataColumn
+                      refId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output].ExternalColumns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      name="CategoryName" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Summarize Categories\Join Categories"
+              componentClassID="Microsoft.MergeJoin"
+              contactInfo="Merge Join;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Merge Join"
+              name="Join Categories"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.Int32"
+                  name="JoinType">2</property>
+                <property
+                  dataType="System.Int32"
+                  name="NumKeyColumns">1</property>
+                <property
+                  dataType="System.Boolean"
+                  name="TreatNullsAsEqual">true</property>
+              </properties>
+              <inputs>
+                <input
+                  refId="Package\Summarize Categories\Join Categories.Inputs[Merge Join Left Input]"
+                  name="Merge Join Left Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Summarize Categories\Join Categories.Inputs[Merge Join Left Input].Columns[ProductCategoryKey]"
+                      cachedDataType="i4"
+                      cachedName="ProductCategoryKey"
+                      cachedSortKeyPosition="1"
+                      lineageId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output].Columns[ProductCategoryKey]" />
+                    <inputColumn
+                      refId="Package\Summarize Categories\Join Categories.Inputs[Merge Join Left Input].Columns[ListPrice]"
+                      cachedDataType="numeric"
+                      cachedName="ListPrice"
+                      lineageId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output].Columns[ListPrice]" />
+                  </inputColumns>
+                </input>
+                <input
+                  refId="Package\Summarize Categories\Join Categories.Inputs[Merge Join Right Input]"
+                  name="Merge Join Right Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Summarize Categories\Join Categories.Inputs[Merge Join Right Input].Columns[ProductCategoryKey]"
+                      cachedDataType="i4"
+                      cachedName="ProductCategoryKey"
+                      cachedSortKeyPosition="1"
+                      lineageId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output].Columns[ProductCategoryKey]" />
+                    <inputColumn
+                      refId="Package\Summarize Categories\Join Categories.Inputs[Merge Join Right Input].Columns[CategoryName]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="CategoryName"
+                      lineageId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output].Columns[CategoryName]" />
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Summarize Categories\Join Categories.Outputs[Merge Join Output]"
+                  name="Merge Join Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Join Categories.Outputs[Merge Join Output].Columns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      lineageId="Package\Summarize Categories\Join Categories.Outputs[Merge Join Output].Columns[CategoryName]"
+                      name="CategoryName">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="InputColumnID">#{Package\Summarize Categories\Join Categories.Inputs[Merge Join Right Input].Columns[CategoryName]}</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Join Categories.Outputs[Merge Join Output].Columns[ListPrice]"
+                      dataType="numeric"
+                      lineageId="Package\Summarize Categories\Join Categories.Outputs[Merge Join Output].Columns[ListPrice]"
+                      name="ListPrice">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="InputColumnID">#{Package\Summarize Categories\Join Categories.Inputs[Merge Join Left Input].Columns[ListPrice]}</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Summarize Categories\Per Category"
+              componentClassID="Microsoft.Aggregate"
+              contactInfo="Aggregate;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Aggregate"
+              name="Per Category"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Summarize Categories\Per Category.Inputs[Aggregate Input 1]"
+                  name="Aggregate Input 1">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Summarize Categories\Per Category.Inputs[Aggregate Input 1].Columns[CategoryName]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="CategoryName"
+                      lineageId="Package\Summarize Categories\Join Categories.Outputs[Merge Join Output].Columns[CategoryName]" />
+                    <inputColumn
+                      refId="Package\Summarize Categories\Per Category.Inputs[Aggregate Input 1].Columns[ListPrice]"
+                      cachedDataType="numeric"
+                      cachedName="ListPrice"
+                      lineageId="Package\Summarize Categories\Join Categories.Outputs[Merge Join Output].Columns[ListPrice]" />
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1]"
+                  name="Aggregate Output 1">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      lineageId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[CategoryName]"
+                      name="CategoryName">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="AggregationType">0</property>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="AggregationColumnId">#{Package\Summarize Categories\Per Category.Inputs[Aggregate Input 1].Columns[CategoryName]}</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[Products]"
+                      dataType="i8"
+                      lineageId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[Products]"
+                      name="Products">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="AggregationType">2</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[AvgPrice]"
+                      dataType="numeric"
+                      lineageId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[AvgPrice]"
+                      name="AvgPrice">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="AggregationType">5</property>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="AggregationColumnId">#{Package\Summarize Categories\Per Category.Inputs[Aggregate Input 1].Columns[ListPrice]}</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[MaxPrice]"
+                      dataType="numeric"
+                      lineageId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[MaxPrice]"
+                      name="MaxPrice">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="AggregationType">7</property>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="AggregationColumnId">#{Package\Summarize Categories\Per Category.Inputs[Aggregate Input 1].Columns[ListPrice]}</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Summarize Categories\Sort by Products"
+              componentClassID="Microsoft.Sort"
+              contactInfo="Sort;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Sort"
+              name="Sort by Products"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.Boolean"
+                  name="EliminateDuplicates">false</property>
+              </properties>
+              <inputs>
+                <input
+                  refId="Package\Summarize Categories\Sort by Products.Inputs[Sort Input]"
+                  name="Sort Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Summarize Categories\Sort by Products.Inputs[Sort Input].Columns[CategoryName]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="CategoryName"
+                      lineageId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[CategoryName]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="NewSortKeyPosition">2</property>
+                      </properties>
+                    </inputColumn>
+                    <inputColumn
+                      refId="Package\Summarize Categories\Sort by Products.Inputs[Sort Input].Columns[Products]"
+                      cachedDataType="i8"
+                      cachedName="Products"
+                      lineageId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[Products]">
+                      <properties>
+                        <property
+                          dataType="System.Int32"
+                          name="NewSortKeyPosition">-1</property>
+                      </properties>
+                    </inputColumn>
+                    <inputColumn
+                      refId="Package\Summarize Categories\Sort by Products.Inputs[Sort Input].Columns[AvgPrice]"
+                      cachedDataType="numeric"
+                      cachedName="AvgPrice"
+                      lineageId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[AvgPrice]" />
+                    <inputColumn
+                      refId="Package\Summarize Categories\Sort by Products.Inputs[Sort Input].Columns[MaxPrice]"
+                      cachedDataType="numeric"
+                      cachedName="MaxPrice"
+                      lineageId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1].Columns[MaxPrice]" />
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output]"
+                  name="Sort Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      lineageId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[CategoryName]"
+                      name="CategoryName">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="SortColumnId">#{Package\Summarize Categories\Sort by Products.Inputs[Sort Input].Columns[CategoryName]}</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[Products]"
+                      dataType="i8"
+                      lineageId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[Products]"
+                      name="Products">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="SortColumnId">#{Package\Summarize Categories\Sort by Products.Inputs[Sort Input].Columns[Products]}</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[AvgPrice]"
+                      dataType="numeric"
+                      lineageId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[AvgPrice]"
+                      name="AvgPrice">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="SortColumnId">#{Package\Summarize Categories\Sort by Products.Inputs[Sort Input].Columns[AvgPrice]}</property>
+                      </properties>
+                    </outputColumn>
+                    <outputColumn
+                      refId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[MaxPrice]"
+                      dataType="numeric"
+                      lineageId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[MaxPrice]"
+                      name="MaxPrice">
+                      <properties>
+                        <property containsID="true"
+                          dataType="System.String"
+                          name="SortColumnId">#{Package\Summarize Categories\Sort by Products.Inputs[Sort Input].Columns[MaxPrice]}</property>
+                      </properties>
+                    </outputColumn>
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Summarize Categories\Fan Out"
+              componentClassID="Microsoft.Multicast"
+              contactInfo="Multicast;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Multicast"
+              name="Fan Out"
+              version="1">
+              <inputs>
+                <input
+                  refId="Package\Summarize Categories\Fan Out.Inputs[Multicast Input 1]"
+                  name="Multicast Input 1">
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Summarize Categories\Fan Out.Outputs[Multicast Output 1]"
+                  synchronousInputId="Package\Summarize Categories\Fan Out.Inputs[Multicast Input 1]"
+                  name="Multicast Output 1">
+                </output>
+                <output
+                  refId="Package\Summarize Categories\Fan Out.Outputs[Multicast Output 2]"
+                  synchronousInputId="Package\Summarize Categories\Fan Out.Inputs[Multicast Input 1]"
+                  name="Multicast Output 2">
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Summarize Categories\CategorySummary"
+              componentClassID="Microsoft.OLEDBDestination"
+              contactInfo="OLE DB Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Destination"
+              name="CategorySummary"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">[CategorySummary]</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">3</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Summarize Categories\CategorySummary.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input]"
+                  name="OLE DB Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].Columns[CategoryName]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="CategoryName"
+                      externalMetadataColumnId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].ExternalColumns[CategoryName]"
+                      lineageId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[CategoryName]" />
+                    <inputColumn
+                      refId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].Columns[Products]"
+                      cachedDataType="i8"
+                      cachedName="Products"
+                      externalMetadataColumnId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].ExternalColumns[Products]"
+                      lineageId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[Products]" />
+                    <inputColumn
+                      refId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].Columns[AvgPrice]"
+                      cachedDataType="numeric"
+                      cachedName="AvgPrice"
+                      externalMetadataColumnId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].ExternalColumns[AvgPrice]"
+                      lineageId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[AvgPrice]" />
+                    <inputColumn
+                      refId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].Columns[MaxPrice]"
+                      cachedDataType="numeric"
+                      cachedName="MaxPrice"
+                      externalMetadataColumnId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].ExternalColumns[MaxPrice]"
+                      lineageId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output].Columns[MaxPrice]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].ExternalColumns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      name="CategoryName" />
+                    <externalMetadataColumn
+                      refId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].ExternalColumns[Products]"
+                      dataType="i8"
+                      name="Products" />
+                    <externalMetadataColumn
+                      refId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].ExternalColumns[AvgPrice]"
+                      dataType="numeric"
+                      name="AvgPrice" />
+                    <externalMetadataColumn
+                      refId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input].ExternalColumns[MaxPrice]"
+                      dataType="numeric"
+                      name="MaxPrice" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+            <component
+              refId="Package\Summarize Categories\Count Categories"
+              componentClassID="Microsoft.RowCount"
+              contactInfo="Row Count;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Row Count"
+              name="Count Categories"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="VariableName">User::CategoryCount</property>
+              </properties>
+              <inputs>
+                <input
+                  refId="Package\Summarize Categories\Count Categories.Inputs[Row Count Input 1]"
+                  name="Row Count Input 1">
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Summarize Categories\Count Categories.Outputs[Row Count Output 1]"
+                  synchronousInputId="Package\Summarize Categories\Count Categories.Inputs[Row Count Input 1]"
+                  name="Row Count Output 1">
+                </output>
+              </outputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Summarize Categories.Paths[a]"
+              endId="Package\Summarize Categories\Join Categories.Inputs[Merge Join Left Input]"
+              name="a"
+              startId="Package\Summarize Categories\Products.Outputs[OLE DB Source Output]" />
+            <path
+              refId="Package\Summarize Categories.Paths[b]"
+              endId="Package\Summarize Categories\Join Categories.Inputs[Merge Join Right Input]"
+              name="b"
+              startId="Package\Summarize Categories\Categories.Outputs[OLE DB Source Output]" />
+            <path
+              refId="Package\Summarize Categories.Paths[c]"
+              endId="Package\Summarize Categories\Per Category.Inputs[Aggregate Input 1]"
+              name="c"
+              startId="Package\Summarize Categories\Join Categories.Outputs[Merge Join Output]" />
+            <path
+              refId="Package\Summarize Categories.Paths[d]"
+              endId="Package\Summarize Categories\Sort by Products.Inputs[Sort Input]"
+              name="d"
+              startId="Package\Summarize Categories\Per Category.Outputs[Aggregate Output 1]" />
+            <path
+              refId="Package\Summarize Categories.Paths[e]"
+              endId="Package\Summarize Categories\Fan Out.Inputs[Multicast Input 1]"
+              name="e"
+              startId="Package\Summarize Categories\Sort by Products.Outputs[Sort Output]" />
+            <path
+              refId="Package\Summarize Categories.Paths[f]"
+              endId="Package\Summarize Categories\CategorySummary.Inputs[OLE DB Destination Input]"
+              name="f"
+              startId="Package\Summarize Categories\Fan Out.Outputs[Multicast Output 1]" />
+            <path
+              refId="Package\Summarize Categories.Paths[g]"
+              endId="Package\Summarize Categories\Count Categories.Inputs[Row Count Input 1]"
+              name="g"
+              startId="Package\Summarize Categories\Fan Out.Outputs[Multicast Output 2]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Log Row Counts"
+      DTS:CreationName="Microsoft.ExecuteSQLTask"
+      DTS:Description="Execute SQL Task"
+      DTS:DTSID="{6E5E093D-06B3-54BF-ABCD-EFDC21B661FA}"
+      DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Log Row Counts">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <SQLTask:SqlTaskData
+          SQLTask:Connection="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}"
+          SQLTask:SqlStatementSource="INSERT INTO EtlLog (BatchId, Step, RowsAffected) VALUES (?, 'LoadProducts', ?)" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask">
+          <SQLTask:ParameterBinding
+            SQLTask:ParameterName="0"
+            SQLTask:DtsVariableName="$Package::BatchId"
+            SQLTask:ParameterDirection="Input"
+            SQLTask:DataType="3"
+            SQLTask:ParameterSize="-1" />
+          <SQLTask:ParameterBinding
+            SQLTask:ParameterName="1"
+            SQLTask:DtsVariableName="User::RowsLoaded"
+            SQLTask:ParameterDirection="Input"
+            SQLTask:DataType="3"
+            SQLTask:ParameterSize="-1" />
+        </SQLTask:SqlTaskData>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+  <DTS:PrecedenceConstraints>
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint]"
+      DTS:CreationName=""
+      DTS:DTSID="{76FAFD06-C6B2-58D2-B104-6FA6219181F5}"
+      DTS:From="Package\Load Products"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint"
+      DTS:To="Package\Summarize Categories" />
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint 1]"
+      DTS:CreationName=""
+      DTS:DTSID="{2C51F7AD-E861-5A25-9F1B-1196F1B274F7}"
+      DTS:From="Package\Summarize Categories"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint 1"
+      DTS:To="Package\Log Row Counts" />
+  </DTS:PrecedenceConstraints>
+</DTS:Executable>

@@ -1,0 +1,54 @@
+{
+ "unit": "ValidateFiles",
+ "passed": true,
+ "gates": [
+  {
+   "gate": "definitions_load",
+   "passed": true,
+   "ran": true,
+   "detail": "dg check defs; 3 asset(s), 0 schedule(s), 2 sensor(s), 1 job(s)"
+  },
+  {
+   "gate": "matches_spec",
+   "passed": true,
+   "ran": true,
+   "detail": "3 step(s) mapped to 1 asset(s) and 2 to a sensor; order: 0 pair(s) kept, 0 folded into one asset, 1 not compared; schedules none equal the source's"
+  },
+  {
+   "gate": "texts_preserved",
+   "passed": true,
+   "ran": true,
+   "detail": "2 text(s) present or marked reimplemented"
+  },
+  {
+   "gate": "completeness",
+   "passed": true,
+   "ran": true,
+   "detail": "every SSIS object is accounted for in the header (6)"
+  },
+  {
+   "gate": "generated_tests",
+   "passed": true,
+   "ran": true,
+   "detail": "test_validatefiles_rewrite.py: 4 passed, 1 skipped in 9.61s; materialized 0 of 1 asset(s); not materialized: validatefiles_header_ok (runs C# or VB code (ported by hand, checked on your own data))"
+  },
+  {
+   "gate": "no_stub_left",
+   "passed": true,
+   "ran": true,
+   "detail": "no loud stub (SSIS-CAVEAT) in the unit's code"
+  },
+  {
+   "gate": "no_secret_values",
+   "passed": true,
+   "ran": true,
+   "detail": "none found in 2 file(s)"
+  },
+  {
+   "gate": "no_invented_apis",
+   "passed": true,
+   "ran": true,
+   "detail": "every import resolves and every component type is a real class"
+  }
+ ]
+}

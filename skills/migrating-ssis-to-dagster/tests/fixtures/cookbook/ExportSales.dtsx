@@ -1,0 +1,341 @@
+<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:Description="SSIS Package Object"
+  DTS:DTSID="{8054F000-FFEC-5AAE-B74F-776A5E32CC59}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:PackageType="5"
+  DTS:ProtectionLevel="0"
+  DTS:LocaleID="-1"
+  DTS:ObjectName="ExportSales">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[DW ADO.NET]"
+      DTS:CreationName="ADO.NET:System.Data.SqlClient.SqlConnection, System.Data, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"
+      DTS:DTSID="{7D950CE6-88A1-5846-9660-64F41CF3187D}"
+      DTS:ObjectName="DW ADO.NET">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:ConnectionString="Data Source=.;Initial Catalog=AdventureWorksLTDW2016;Integrated Security=True;" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+    <DTS:ConnectionManager
+      DTS:refId="Package.ConnectionManagers[Report Workbook]"
+      DTS:CreationName="EXCEL"
+      DTS:DTSID="{EAD3F59D-F287-5B05-B413-674CAA940A56}"
+      DTS:ObjectName="Report Workbook">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager
+          DTS:ConnectionString='Provider=Microsoft.ACE.OLEDB.12.0;Data Source=C:\SSIS2016Cookbook\Files\CategorySummary.xlsx;Extended Properties="Excel 12.0 XML;HDR=YES";' />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+  <DTS:Variables />
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Export Category Summary"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{BF8BF8C4-319B-5937-ACDB-40C875738C09}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Export Category Summary">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Export Category Summary\Summary"
+              componentClassID="Microsoft.ManagedComponentHost"
+              contactInfo="ADO NET Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="ADO NET Source"
+              name="Summary"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="UserComponentTypeName">Microsoft.DataReaderSourceAdapter</property>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT CategoryName, Products, AvgPrice FROM CategorySummary</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">2</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Export Category Summary\Summary.Connections[IDbConnection]"
+                  connectionManagerID="{7D950CE6-88A1-5846-9660-64F41CF3187D}"
+                  connectionManagerRefId="Package.ConnectionManagers[DW ADO.NET]"
+                  name="IDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output]"
+                  name="ADO NET Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].Columns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      externalMetadataColumnId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].ExternalColumns[CategoryName]"
+                      lineageId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].Columns[CategoryName]"
+                      name="CategoryName" />
+                    <outputColumn
+                      refId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].Columns[Products]"
+                      dataType="i8"
+                      externalMetadataColumnId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].ExternalColumns[Products]"
+                      lineageId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].Columns[Products]"
+                      name="Products" />
+                    <outputColumn
+                      refId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].Columns[AvgPrice]"
+                      dataType="numeric"
+                      externalMetadataColumnId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].ExternalColumns[AvgPrice]"
+                      lineageId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].Columns[AvgPrice]"
+                      name="AvgPrice" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].ExternalColumns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      name="CategoryName" />
+                    <externalMetadataColumn
+                      refId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].ExternalColumns[Products]"
+                      dataType="i8"
+                      name="Products" />
+                    <externalMetadataColumn
+                      refId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].ExternalColumns[AvgPrice]"
+                      dataType="numeric"
+                      name="AvgPrice" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Export Category Summary\Summary Sheet"
+              componentClassID="Microsoft.ExcelDestination"
+              contactInfo="Excel Destination;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Excel Destination"
+              name="Summary Sheet"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="OpenRowset">Summary$</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">0</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Export Category Summary\Summary Sheet.Connections[OleDbConnection]"
+                  connectionManagerID="{EAD3F59D-F287-5B05-B413-674CAA940A56}"
+                  connectionManagerRefId="Package.ConnectionManagers[Report Workbook]"
+                  name="OleDbConnection" />
+              </connections>
+              <inputs>
+                <input
+                  refId="Package\Export Category Summary\Summary Sheet.Inputs[Excel Destination Input]"
+                  name="Excel Destination Input">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Export Category Summary\Summary Sheet.Inputs[Excel Destination Input].Columns[CategoryName]"
+                      cachedDataType="wstr"
+                      cachedLength="50"
+                      cachedName="CategoryName"
+                      externalMetadataColumnId="Package\Export Category Summary\Summary Sheet.Inputs[Excel Destination Input].ExternalColumns[CategoryName]"
+                      lineageId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].Columns[CategoryName]" />
+                    <inputColumn
+                      refId="Package\Export Category Summary\Summary Sheet.Inputs[Excel Destination Input].Columns[Products]"
+                      cachedDataType="i8"
+                      cachedName="Products"
+                      externalMetadataColumnId="Package\Export Category Summary\Summary Sheet.Inputs[Excel Destination Input].ExternalColumns[Products]"
+                      lineageId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].Columns[Products]" />
+                    <inputColumn
+                      refId="Package\Export Category Summary\Summary Sheet.Inputs[Excel Destination Input].Columns[AvgPrice]"
+                      cachedDataType="numeric"
+                      cachedName="AvgPrice"
+                      externalMetadataColumnId="Package\Export Category Summary\Summary Sheet.Inputs[Excel Destination Input].ExternalColumns[AvgPrice]"
+                      lineageId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output].Columns[AvgPrice]" />
+                  </inputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Export Category Summary\Summary Sheet.Inputs[Excel Destination Input].ExternalColumns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      name="CategoryName" />
+                    <externalMetadataColumn
+                      refId="Package\Export Category Summary\Summary Sheet.Inputs[Excel Destination Input].ExternalColumns[Products]"
+                      dataType="r8"
+                      name="Products" />
+                    <externalMetadataColumn
+                      refId="Package\Export Category Summary\Summary Sheet.Inputs[Excel Destination Input].ExternalColumns[AvgPrice]"
+                      dataType="r8"
+                      name="AvgPrice" />
+                  </externalMetadataColumns>
+                </input>
+              </inputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Export Category Summary.Paths[a]"
+              endId="Package\Export Category Summary\Summary Sheet.Inputs[Excel Destination Input]"
+              name="a"
+              startId="Package\Export Category Summary\Summary.Outputs[ADO NET Source Output]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Pivot Monthly Sales"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:Description="Data Flow Task"
+      DTS:DTSID="{7F23F9D5-87D1-5A15-88A9-8A0D806DB312}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Pivot Monthly Sales">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Pivot Monthly Sales\Monthly"
+              componentClassID="Microsoft.OLEDBSource"
+              contactInfo="OLE DB Source;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="OLE DB Source"
+              name="Monthly"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.String"
+                  name="SqlCommand">SELECT CategoryName, SalesMonth, Amount FROM MonthlySales</property>
+                <property
+                  dataType="System.Int32"
+                  name="AccessMode">2</property>
+              </properties>
+              <connections>
+                <connection
+                  refId="Package\Pivot Monthly Sales\Monthly.Connections[OleDbConnection]"
+                  connectionManagerID="{B7D3D8A4-E032-523B-A4BB-6BCB87FF7344}:external"
+                  connectionManagerRefId="Project.ConnectionManagers[cmgr_DW]"
+                  name="OleDbConnection" />
+              </connections>
+              <outputs>
+                <output
+                  refId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output]"
+                  name="OLE DB Source Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      externalMetadataColumnId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].ExternalColumns[CategoryName]"
+                      lineageId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[CategoryName]"
+                      name="CategoryName" />
+                    <outputColumn
+                      refId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[SalesMonth]"
+                      dataType="i4"
+                      externalMetadataColumnId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].ExternalColumns[SalesMonth]"
+                      lineageId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[SalesMonth]"
+                      name="SalesMonth" />
+                    <outputColumn
+                      refId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[Amount]"
+                      dataType="numeric"
+                      externalMetadataColumnId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].ExternalColumns[Amount]"
+                      lineageId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].Columns[Amount]"
+                      name="Amount" />
+                  </outputColumns>
+                  <externalMetadataColumns
+                    isUsed="True">
+                    <externalMetadataColumn
+                      refId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].ExternalColumns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      name="CategoryName" />
+                    <externalMetadataColumn
+                      refId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].ExternalColumns[SalesMonth]"
+                      dataType="i4"
+                      name="SalesMonth" />
+                    <externalMetadataColumn
+                      refId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output].ExternalColumns[Amount]"
+                      dataType="numeric"
+                      name="Amount" />
+                  </externalMetadataColumns>
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Pivot Monthly Sales\Pivot"
+              componentClassID="Microsoft.Pivot"
+              contactInfo="Pivot;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved; http://www.microsoft.com/sql/support;0"
+              description="Pivot"
+              name="Pivot"
+              version="1">
+              <properties>
+                <property
+                  dataType="System.Boolean"
+                  name="PassThroughUnmatchedPivotKeys">false</property>
+              </properties>
+              <inputs>
+                <input
+                  refId="Package\Pivot Monthly Sales\Pivot.Inputs[Pivot Default Input]"
+                  name="Pivot Default Input">
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output]"
+                  name="Pivot Default Output">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output].Columns[CategoryName]"
+                      dataType="wstr"
+                      length="50"
+                      lineageId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output].Columns[CategoryName]"
+                      name="CategoryName" />
+                    <outputColumn
+                      refId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output].Columns[Jan]"
+                      dataType="numeric"
+                      lineageId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output].Columns[Jan]"
+                      name="Jan" />
+                    <outputColumn
+                      refId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output].Columns[Feb]"
+                      dataType="numeric"
+                      lineageId="Package\Pivot Monthly Sales\Pivot.Outputs[Pivot Default Output].Columns[Feb]"
+                      name="Feb" />
+                  </outputColumns>
+                </output>
+              </outputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Pivot Monthly Sales.Paths[a]"
+              endId="Package\Pivot Monthly Sales\Pivot.Inputs[Pivot Default Input]"
+              name="a"
+              startId="Package\Pivot Monthly Sales\Monthly.Outputs[OLE DB Source Output]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+  <DTS:PrecedenceConstraints>
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Constraint]"
+      DTS:CreationName=""
+      DTS:DTSID="{76FAFD06-C6B2-58D2-B104-6FA6219181F5}"
+      DTS:From="Package\Export Category Summary"
+      DTS:LogicalAnd="True"
+      DTS:ObjectName="Constraint"
+      DTS:To="Package\Pivot Monthly Sales" />
+  </DTS:PrecedenceConstraints>
+</DTS:Executable>
