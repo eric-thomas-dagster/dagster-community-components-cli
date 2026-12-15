@@ -33,7 +33,7 @@ with DAG("dbx222", start_date=datetime(2024, 1, 1), schedule=None) as d:
 
 
 def test_the_pin_is_the_release_the_plans_were_run_on():
-    assert RM.VERIFIED_IN == "0.10.229" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.229"
+    assert RM.VERIFIED_IN == "0.10.232" and RM.DCC_REQUIREMENT == "dagster-community-components>=0.10.232"
 
 
 @pytest.fixture(scope="module")
@@ -63,7 +63,7 @@ def test_the_generated_calls(conv):
     code = (pkg / "defs" / "dbx222.py").read_text()
     assert "'dbx_dev__sql').execute(['CREATE TABLE IF NOT EXISTS t (x INT)', 'SELECT 1, 2'], return_last=True)" in code and "get_connection()" not in code
     assert "python_named_params={'run_date': '2024-01-01'}" in code and "dbt_commands=['dbt run']" in code
-    assert "dagster-community-components>=0.10.229" in rep["dags"]["dbx222"]["requirements"]
+    assert "dagster-community-components>=0.10.232" in rep["dags"]["dbx222"]["requirements"]
 
 
 class _Cursor:

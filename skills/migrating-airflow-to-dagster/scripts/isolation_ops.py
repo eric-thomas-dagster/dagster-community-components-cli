@@ -201,6 +201,42 @@ if __name__ == "__main__":
         pipes.report_custom_message({{"return_value": result}})
 '''
 
+COMPONENT_SCRIPT = '''"""Airflow task `{tid}` of DAG `{dag_id}` ({op}), written by convert_ir.py for the registry's uv_script_asset: the task's own function, unchanged, run by
+Dagster Pipes in its own uv environment. Upstream values arrive as extras["inputs"] (by asset key), the literal arguments as extras["af_args"]; the return value is the asset's value."""
+
+{support}{code}
+
+
+if __name__ == "__main__":
+    import json
+
+    from dagster_pipes import open_dagster_pipes
+
+    with open_dagster_pipes() as pipes:
+        inputs = pipes.extras.get("inputs") or {{}}
+        spec = pipes.extras.get("af_args") or {{}}
+
+        def value(a):
+            return inputs[a["input"]] if "input" in a else a["literal"]
+
+        args = [value(a) for a in spec.get("args", [])]
+        kwargs = {{k: value(a) for k, a in (spec.get("kwargs") or {{}}).items()}}
+        pipes.log.info("running {tid}")
+        result = {fn}(*args, **kwargs)
+        try:
+            json.dumps(result)
+        except TypeError as e:
+            raise TypeError("the return value of {tid} is not JSON-serialisable (Dagster Pipes carries JSON): " + str(e)) from e
+        pipes.report_custom_message(result)
+'''
+
+
+def component_script(t: dict[str, Any], tid: str, dag_id: str, code: str, sup: list[str]) -> str:
+    """The script uv_script_asset runs for a virtualenv task (COMPONENT_SCRIPT)."""
+    m = re.match(r"(?:async\s+)?def\s+(\w+)", code)
+    return COMPONENT_SCRIPT.format(tid=tid, dag_id=dag_id, op=t["type"], fn=m.group(1) if m else "main", code=code.rstrip() + "\n", support="".join(x.rstrip() + "\n\n" for x in sup))
+
+
 DOCKER_CARRIED = {"image", "environment", "network_mode", "user", "working_dir", "python_command", "command"}
 DOCKER_INTERNAL = {"mount_tmp_dir", "tmp_dir", "host_tmp_dir", "retrieve_output", "retrieve_output_path", "xcom_all", "serializer", "expect_airflow", "auto_remove",
                    "pip_install_options", "use_dill", "skip_on_exit_code", "string_args", "templates_dict", "op_args", "op_kwargs", "templates_exts", "show_return_value_in_logs"}

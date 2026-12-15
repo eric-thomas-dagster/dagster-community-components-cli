@@ -269,13 +269,15 @@ COMPONENT_META_FIELDS: dict[str, set[str]] = {
     "DbtCommandAssetComponent": {"owners", "asset_tags", "description", "kinds"},        # 0.10.227: one dbt command in a BashOperator
     "SparkSubmitAssetComponent": {"owners", "asset_tags", "description", "kinds"},       # 0.10.227: SparkSubmitOperator without templates
     "HiveQueryAssetComponent": {"owners", "asset_tags", "description", "kinds"},         # 0.10.227: HiveOperator without templates
+    "UvScriptAssetComponent": {"owners", "asset_tags", "description", "kinds"},          # 0.10.232: a virtualenv task in its own uv environment
 }
 
 
 # How each registry component runs, as its execution kind (after the systems the operator names; dagster_idioms.kinds_for).
+DOP_COMPONENTS = {"SqlAssetComponent", "ShellCommandAssetComponent", "DbtCommandAssetComponent"}     # 0.10.232: `depends_on_past: true` (#219); more in the next release (#222)
 COMPONENT_EXEC_KIND = {"ShellCommandAssetComponent": "shell", "PythonCallableAssetComponent": "python", "WaitUntilAssetComponent": "sensor", "K8sJobAssetComponent": "kubernetes",
                        "TriggerJobAssetComponent": "dagster", "SqlAssetComponent": "sql", "EmailSendAssetComponent": "email", "DbtCommandAssetComponent": "dbt",
-                       "SparkSubmitAssetComponent": "spark", "HiveQueryAssetComponent": "hive"}
+                       "SparkSubmitAssetComponent": "spark", "HiveQueryAssetComponent": "hive", "UvScriptAssetComponent": "python"}
 
 
 def component_meta_attrs(typ: str, dag: dict[str, Any], t: dict[str, Any] | None) -> dict[str, Any]:
@@ -2241,7 +2243,7 @@ requires-python = ">=3.10,<3.15"
 version = "0.1.0"
 dependencies = [
     "dagster",
-    "dagster-community-components>=0.10.229",
+    "dagster-community-components>=0.10.232",
 ]
 
 [dependency-groups]
@@ -2336,8 +2338,8 @@ def ds_partition_plan(dag: dict[str, Any], summary: dict[str, Any]) -> tuple[dic
     for t in dag["tasks"]:
         if t["type"] in ELIDED:
             continue
-        if t.get("depends_on_past") or t.get("wait_for_downstream") or t.get("sensor") or t["type"] in P.SENSOR_TYPES:
-            return None, f"{t['task_id']}: depends_on_past, wait_for_downstream or a sensor reads more of the run than ds"
+        if (t.get("depends_on_past") and t["type"] in PY_TASKS) or t.get("wait_for_downstream") or t.get("sensor") or t["type"] in P.SENSOR_TYPES:
+            return None, f"{t['task_id']}: depends_on_past on a Python task, wait_for_downstream or a sensor reads more of the run than ds"
         if t["type"] in PY_TASKS:
             meta: dict[str, Any] = {}
             try:
@@ -2451,8 +2453,8 @@ def hourly_partition_plan(dag: dict[str, Any], summary: dict[str, Any], minute: 
     for t in dag["tasks"]:
         if t["type"] in ELIDED:
             continue
-        if t.get("depends_on_past") or t.get("wait_for_downstream") or t.get("sensor") or t["type"] in P.SENSOR_TYPES or t["type"] in PY_TASKS:
-            return None, f"{t['task_id']}: a Python task, depends_on_past, wait_for_downstream or a sensor reads more of the run than its dates"
+        if t.get("wait_for_downstream") or t.get("sensor") or t["type"] in P.SENSOR_TYPES or t["type"] in PY_TASKS:
+            return None, f"{t['task_id']}: a Python task, wait_for_downstream or a sensor reads more of the run than its dates"
         for s_ in _template_strings([t.get("template_fields"), t.get("template_files"), t.get("op_args"), t.get("op_kwargs")]):
             for mm in _JINJA_ANY.finditer(s_):
                 expr_ = (mm.group(1) or "").strip() if mm.group(0).startswith("{{") else None
@@ -3024,9 +3026,12 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
         return None
 
     dag = normalise_provider_tasks(dag)
-    own = {t_["task_id"] for t_ in dag["tasks"] if t_["type"] in STEP_TASKS | {"DockerOperator"}}      # tasks whose Python-route caveats are replaced or carried below
+    own = {t_["task_id"] for t_ in dag["tasks"] if t_["type"] in STEP_TASKS | {"DockerOperator"} | IS.VENV}      # tasks whose Python-route caveats are replaced or carried below
     carried = [c for c in summary.get("caveats") or [] if not c.get("task") and c.get("kind") == "degraded" and str(c.get("reason", "")).startswith("catchup=")]     # DAG-level notes that hold for the components output too
-    blocking = [c for c in summary.get("caveats") or [] if c.get("task") not in own and c.get("task") not in force_py and not c.get("shell_check") and c not in carried]
+    types_ = {t_["task_id"]: t_["type"] for t_ in dag["tasks"]}
+    blocking = [c for c in summary.get("caveats") or [] if c.get("task") not in own and c.get("task") not in force_py and not c.get("shell_check") and c not in carried
+                and not (c.get("dop") and types_.get(c.get("task")) not in PY_TASKS)]          # depends_on_past on a would-be component: decided per component below
+    dop_caveat_ = {c["task"]: c["reason"] for c in summary.get("caveats") or [] if c.get("dop")}
     if summary.get("mapping") or summary.get("partitions") or summary.get("triggers") or summary.get("pools") or blocking or summary.get("snowflake_resources") \
             or (summary.get("uses_context") and summary.get("schedule_kind") not in ("cron_trigger", "cron_data_interval", "manual", None)):
         return refuse("; ".join(w_ for w_, on_ in (("mapped tasks" if any(t_.get("is_mapped") for t_ in dag["tasks"]) else "a branch, short-circuit or trigger rule (one graph asset)", summary.get("mapping")), ("partitions", summary.get("partitions")), ("dataset or asset triggers", summary.get("triggers")),
@@ -3038,11 +3043,11 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
                                                                                                                    or (summary.get("uses_context") and summary.get("schedule_kind") not in ("cron_trigger", "cron_data_interval", "manual", None))) else None)
     tasks = {t["task_id"]: t for t in dag["tasks"]}
     dag_id, name = dag["dag_id"], safe(dag["dag_id"])
-    if any(t["type"] not in COMPONENT_TASKS | STEP_TASKS | {"TriggerDagRunOperator"} or t.get("is_mapped") or t["trigger_rule"] != "all_success" or t["outlets"] or t["inlets"] or t.get("sla_s")
+    if any(t["type"] not in COMPONENT_TASKS | STEP_TASKS | {"TriggerDagRunOperator"} | IS.VENV or t.get("is_mapped") or t["trigger_rule"] != "all_success" or t["outlets"] or t["inlets"] or t.get("sla_s")
            or t.get("is_setup") or t.get("is_teardown") or t.get("callback_fns") or t.get("callbacks") or t.get("pool")
            or (t.get("sensor") or {}).get("soft_fail")
            for t in tasks.values() if t["task_id"] not in force_py):
-        bad_ = next(t for t in tasks.values() if t["task_id"] not in force_py and (t["type"] not in COMPONENT_TASKS | STEP_TASKS | {"TriggerDagRunOperator"} or t.get("is_mapped") or t["trigger_rule"] != "all_success" or t["outlets"] or t["inlets"] or t.get("sla_s")
+        bad_ = next(t for t in tasks.values() if t["task_id"] not in force_py and (t["type"] not in COMPONENT_TASKS | STEP_TASKS | {"TriggerDagRunOperator"} | IS.VENV or t.get("is_mapped") or t["trigger_rule"] != "all_success" or t["outlets"] or t["inlets"] or t.get("sla_s")
                     or t.get("is_setup") or t.get("is_teardown") or t.get("callback_fns") or t.get("callbacks") or t.get("pool") or (t.get("sensor") or {}).get("soft_fail")))
         return refuse(bad_["task_id"] + ": " + ", ".join(w_ for w_, on_ in ((f"no component form for {bad_['type']}", bad_["type"] not in COMPONENT_TASKS | STEP_TASKS | {"TriggerDagRunOperator"}), ("mapped", bad_.get("is_mapped")),
                       (f"trigger_rule={bad_['trigger_rule']}", bad_["trigger_rule"] != "all_success"), ("outlets", bad_["outlets"]), ("inlets", bad_["inlets"]), ("sla", bad_.get("sla_s")),
@@ -3053,7 +3058,13 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
     real = [t for t in tasks.values() if t["type"] not in ELIDED]
     if not real:
         return refuse('no task to convert (every task is elided)')
-    consumed = {x for t in real for x in xcom_refs(t.get("op_args")) | xcom_refs(t.get("op_kwargs")) | xcom_refs(t["template_fields"])}
+    def whole_value_refs_(t_: dict[str, Any]) -> bool:      # a virtualenv task whose XCom arguments are upstream tasks' whole return values: uv_script_asset passes them as inputs
+        vals_ = list(t_.get("op_args") or []) + list((t_.get("op_kwargs") or {}).values())
+        refs_ = [v_ for v_ in vals_ if isinstance(v_, dict) and "xcom_from" in v_]
+        return (t_["type"] in IS.VENV and t_["task_id"] not in force_py and not xcom_refs(t_["template_fields"])
+                and all(set(v_) == {"xcom_from", "key"} and v_["key"] == "return_value" and v_["xcom_from"] in t_["upstream"]
+                        and tasks.get(v_["xcom_from"], {}).get("type") in IS.VENV | {"PythonOperator", "_PythonDecoratedOperator"} and v_["xcom_from"] not in force_py for v_ in refs_))
+    consumed = {x for t in real if not whole_value_refs_(t) for x in xcom_refs(t.get("op_args")) | xcom_refs(t.get("op_kwargs")) | xcom_refs(t["template_fields"])}
     if consumed:
         return refuse('a task passes an XCom value to another task (component documents do not carry XComs)')
     aname = {t["task_id"]: safe(f"{dag_id}__{t['task_id']}") for t in real}
@@ -3102,6 +3113,12 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
     def doc(typ: str, attrs: dict[str, Any], t: dict[str, Any] | None = None) -> None:
         if t is not None:
             comp_tasks.append(t["task_id"])
+            if t["task_id"] in dop_caveat_:
+                if dsp is not None and typ in DOP_COMPONENTS:
+                    attrs["depends_on_past"] = True
+                    dop_comp_.append(t["task_id"])
+                else:
+                    dop_refused_.add(t["task_id"])
         for field, val in component_meta_attrs(typ, dag, t).items():
             attrs.setdefault(field, val)
         text_ = f"type: dagster_community_components.{typ}\nattributes:\n" + "\n".join(f"  {k}: {json.dumps(_loader_safe(v))}" for k, v in attrs.items() if v is not None)
@@ -3112,6 +3129,9 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
         stale_.update(f"{typ}.{k}" for k, v in attrs.items() if v is not None and k in RM.SNAPSHOT_STALE_227.get(typ, ()))
 
     stale_: set[str] = set()                                          # fields 0.10.227's library_snapshot.json does not list (dg's YAML schema check rejects them)
+    dop_comp_: list[str] = []                                         # components written with depends_on_past: true
+    uv_scripts_: dict[str, str] = {}                                  # uv_script_asset scripts, by path relative to the package
+    dop_refused_: set[str] = set()                                    # depends_on_past tasks no component here can carry: Python steps
     tv_allowed = TV.allowed_names(summary.get("schedule"), summary.get("schedule_kind"), dsp is not None and dsp.get("period") != "hour")     # an hourly partition window is the run's whole interval: every date name
     tv_used: dict[str, set[str]] = {}                               # task id -> Airflow names written as template_vars tokens
 
@@ -3215,6 +3235,42 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
             attrs.update(command=cmd, env_vars=env or None, cwd=cwd, skip_on_exit_code=99, timeout_seconds=int(t["execution_timeout_s"]) if t.get("execution_timeout_s") else None,
                          **(dsp["attrs"] if dsp is not None and "{partition_key}" not in cmd else {}))       # in a ds-partitioned DAG a plain command shares the partitions (one partition per run)
             doc("ShellCommandAssetComponent", attrs, t)
+        elif ty in IS.VENV:                                     # 0.10.232 uv_script_asset: the function in its own uv environment, through Pipes
+            st_ = _try_standalone(t)
+            if st_ is None or st_[2] or not IS.uv_candidate(t):
+                return refuse(f"{tid}: a virtualenv task whose function " + (st_[2] if st_ and st_[2] else "cannot run as a standalone script with uv") + " (uv_script_asset needs one that can)", {tid})
+            if t["retries"] or t.get("execution_timeout_s"):
+                return refuse(f"{tid}: retries or execution_timeout (uv_script_asset has neither)", {tid})
+            spec_: dict[str, Any] = {"args": [], "kwargs": {}}
+            ins_: list[str] = []
+
+            def argv_(v_: Any) -> dict[str, Any] | None:
+                if isinstance(v_, dict) and set(v_) == {"xcom_from", "key"} and v_["key"] == "return_value" and v_["xcom_from"] in aname and v_["xcom_from"] in t["upstream"] and v_["xcom_from"] not in fold_members:
+                    k_ = aname[v_["xcom_from"]]
+                    if k_ not in ins_:
+                        ins_.append(k_)
+                    return {"input": k_}
+                return {"literal": v_} if _plain([v_]) else None
+            for v_ in t.get("op_args") or []:
+                spec_["args"].append(argv_(v_))
+            for k_, v_ in (t.get("op_kwargs") or {}).items():
+                spec_["kwargs"][k_] = argv_(v_)
+            if None in spec_["args"] or None in spec_["kwargs"].values():
+                return refuse(f"{tid}: an argument is neither a literal nor an upstream task's whole return value", {tid})
+            pl_ = IS.plan(t, tid, dag_id, st_[0], st_[1], _STANDALONE_META.get(tid, {}), uv=True)
+            script_rel_ = f"uv_scripts/{name}__{safe(tid)}.py"
+            uv_scripts_[script_rel_] = IS.component_script(t, tid, dag_id, st_[0], st_[1])
+            attrs.update(script_path=f"../../../{script_rel_}", requirements=pl_["spec"]["requirements"] or None, python_version=pl_["spec"]["python"],
+                         index_urls=pl_["spec"]["index_urls"] or None, upstream_asset_keys=ins_ or None, extras={"af_args": spec_},
+                         env_vars=pl_["spec"]["env"] or None)
+            if attrs.get("deps"):
+                attrs["deps"] = [d_ for d_ in attrs["deps"] if d_ not in ins_] or None
+            for k_ in [k_ for k_ in attrs if k_.startswith("retry_policy")]:
+                attrs.pop(k_)
+            doc("UvScriptAssetComponent", attrs, t)
+            step_caveats += [{"task": tid, "kind": "degraded", "reason": f"registry component uv_script_asset: {c}"} for c in pl_["caveats"]]
+            step_caveats.append({"task": tid, "kind": "degraded", "reason": f"registry component uv_script_asset: `uv run --isolated --with <requirements>` builds the environment when the step runs (`uv` must be on PATH in "
+                                 f"the code location); the function is copied to {script_rel_}; upstream values and the return value travel as JSON (Airflow pickled them)"})
         elif ty in PY_TASKS:
             meta: dict[str, Any] = {}
             try:
@@ -3381,13 +3437,19 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
             return refuse(f"{tid}: no component form for {ty}", {tid})
     job_tags_ = {**({"airflow/dag_id": dag_id} if summary.get("max_active_runs") else {}), **({"dagster/max_runtime": str(summary["run_timeout_s"])} if summary.get("run_timeout_s") else {})}
     ctx_py_ = bool(summary.get("uses_context")) and dsp is None and any("af_context(" in f_ for f_ in step_fns)    # a Python step renders Airflow templates: it needs Airflow's dates as run tags (template_vars components read the schedule tick)
-    if tv_used and dsp is None and summary.get("schedule") and summary.get("schedule_kind") == "cron_data_interval" and not set(tv_used) <= set(force_py):
-        return refuse("a template_vars component reads ds / ts from the schedule tick, one interval later than Airflow 2's data interval, and this DAG has no exact partition ("
-                      + (dsp_why or "") + "): these tasks run as Python steps, whose schedule tags each run with Airflow's logical date", set(tv_used))
+    if dop_refused_:
+        return refuse("; ".join(f"{t_}: {dop_caveat_[t_]}" for t_ in sorted(dop_refused_)) + (" (depends_on_past needs a time-partitioned DAG and sql_asset, shell_command_asset or dbt_command_asset)"), dop_refused_)
+    if dop_comp_:
+        step_caveats.append({"task": dop_comp_[0], "kind": "degraded", "reason": "components output: depends_on_past is `depends_on_past: true` on " + ", ".join(sorted(dop_comp_))
+                             + ": each asset depends on its own previous partition, and a partition fails before doing any work when the previous one is not materialized (Airflow waits instead). "
+                             "Airflow lets the first run after a deploy go ahead; here the first scheduled partition fails until the partition before it is materialized or reported "
+                             "(asset page, Report materialization), unless it is the definition's first partition"})
+    interval_tags_ = ({"template_vars/interval_cron": summary["schedule"], "template_vars/interval_timezone": summary.get("timezone") or "UTC"}
+                      if tv_used and dsp is None and summary.get("schedule") and summary.get("schedule_kind") == "cron_data_interval" else {})     # 0.10.232: the run reads Airflow 2's data interval
     if tv_used:                                                      # what the template_vars tokens mean for this DAG's runs, said once
         names_ = set().union(*tv_used.values())
         step_caveats.append({"task": next(t_ for t_ in tasks if t_ in tv_used), "kind": "degraded", "reason": (
-            TV.unpartitioned_caveat(names_, summary.get("schedule"), summary.get("schedule_kind")) if dsp is None else
+            TV.unpartitioned_caveat(names_, summary.get("schedule"), summary.get("schedule_kind"), bool(interval_tags_)) if dsp is None else
             "components output: " + ", ".join(f"`{{{{ {n_} }}}}`" for n_ in sorted(names_)) + " are written as `template_vars: true` tokens (`{name}`); each run is one " + ("hourly" if dsp.get("period") == "hour" else "daily") + " partition, "
             "so they are read from the partition's window, as Airflow's data interval (see the partition note)") + f" (tasks: {', '.join(sorted(tv_used))})"})
     if ctx_py_ or job_tags_ or summary.get("max_active_tasks"):          # the run context needs Airflow's dates (airflow_schedule) and the limits need job tags: the job and schedule are Python
@@ -3396,8 +3458,8 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
         if summary.get("schedule"):
             sem_ = "data_interval" if summary.get("schedule_kind") == "cron_data_interval" else "trigger"
             sched_ = (f"\n{name}_schedule = dg.build_schedule_from_partitioned_job({name}_job, name={name + '_schedule'!r}, " + (f"hour_of_day={dsp['hour']}, " if dsp.get('hour') is not None else "") + f"minute_of_hour={dsp['minute']})\n" if dsp is not None
-                      else f"\n{name}_schedule = airflow_schedule({name + '_schedule'!r}, {name}_job, {summary['schedule']!r}, {summary.get('timezone') or 'UTC'!r}, {sem_!r})\n" if ctx_py_
-                      else f"\n{name}_schedule = dg.ScheduleDefinition(name={name + '_schedule'!r}, job={name}_job, cron_schedule={summary['schedule']!r}, execution_timezone={summary.get('timezone') or 'UTC'!r})\n")
+                      else f"\n{name}_schedule = airflow_schedule({name + '_schedule'!r}, {name}_job, {summary['schedule']!r}, {summary.get('timezone') or 'UTC'!r}, {sem_!r}" + (f", tags={interval_tags_!r}" if interval_tags_ else "") + ")\n" if ctx_py_
+                      else f"\n{name}_schedule = dg.ScheduleDefinition(name={name + '_schedule'!r}, job={name}_job, cron_schedule={summary['schedule']!r}, execution_timezone={summary.get('timezone') or 'UTC'!r}" + (f", tags={interval_tags_!r}" if interval_tags_ else "") + ")\n")
         step_fns.append(f"{name}_job = dg.define_asset_job({name!r}, selection=[dg.AssetKey(k) for k in {sel_keys()!r}]"
                         + (f", partitions_def={name}_partitions" if dsp is not None else "")
                         + (f", tags={job_tags_!r}" if job_tags_ else "") + (f", executor_def=dg.multiprocess_executor.configured({exec_!r})" if exec_ else "") + ")\n" + sched_)
@@ -3406,7 +3468,7 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
                                                                       ("dagrun_timeout (dagster/max_runtime)", summary.get("run_timeout_s")), ("max_active_tasks (executor limit)", summary.get("max_active_tasks"))) if on_)})
     elif summary.get("schedule"):
         doc("CronScheduleComponent", {"schedule_name": f"{name}_schedule", "job_name": name, "cron_expression": summary["schedule"] if dsp is None else dsp["cron"],
-                                      "asset_keys": sel_keys(), **({"execution_timezone": summary.get("timezone") or "UTC"} if dsp is None else dsp["attrs"])})
+                                      "asset_keys": sel_keys(), **({"execution_timezone": summary.get("timezone") or "UTC"} if dsp is None else dsp["attrs"]), **({"tags": interval_tags_} if interval_tags_ else {})})
     if dsp is not None:
         step_caveats.append({"task": next(iter(tasks)), "kind": "degraded", "reason": f"components output: {' and '.join('`{{ ' + v_ + ' }}`' for v_ in dsp['used'])} become the key of " + ("an hourly" if dsp.get("period") == "hour" else "a daily") + " partition "
                              f"(UTC, from {dsp['attrs']['partition_start']}, partition_end_offset {dsp['end_offset']}): the schedule runs the partition Airflow's run would cover "
@@ -3416,6 +3478,7 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
         if k_ in REG_RESOURCES and REG_RESOURCES[k_] != (typ_, at_):
             return refuse(f"the resource key {k_!r} is used by another DAG with other settings")                                           # the same resource key with different settings in another DAG: keep this DAG as Python
     files = {f"defs/{name}/components/defs.yaml": "\n---\n".join(docs) + "\n"} if docs else {}
+    files.update(uv_scripts_)
     if fold_file_:
         files[fold_file_[0]] = fold_file_[1]
     if len(callables) > 2:
@@ -3947,6 +4010,8 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
                 dop_tasks[tid] = "graph" if graph_ else "asset"
                 what_ = "depends_on_past" + (" and wait_for_downstream" if wfd else "")
                 soften(f"{tid}: {what_} is checked by failing the step when the previous run's step failed" + (" or when a direct downstream task's step failed" if wfd else "") + " (Airflow waits instead); a first run, or a run after a success, goes ahead", tid)
+                if not wfd and caveats and caveats[-1].get("task") == tid:
+                    caveats[-1]["dop"] = True     # the components route may carry it as a component's `depends_on_past: true` (a partitioned DAG)
             else:
                 alt = ("a partitioned asset: check that the previous partition is among `instance.get_materialized_partitions(asset_key)` at the start of the step (reference/rewrite-patterns/depends_on_past.py, the guarded_partition variant)" if ppart else
                        "a mapped task has no step of its own per previous run: order the runs with a run queue / `dagster/concurrency_key` tag or a sensor that launches the next run after the previous succeeded")
@@ -6597,7 +6662,7 @@ def airflow_interval_sensor(name, job, interval_seconds, start, semantics):
     return interval_sensor
 
 
-def airflow_schedule(name, job, cron, tz, semantics, max_failed=0):
+def airflow_schedule(name, job, cron, tz, semantics, max_failed=0, tags=None):
     """A cron schedule whose runs carry the Airflow logical date as tags. semantics: "trigger" (Airflow 3: logical date = the tick)
     or "data_interval" (Airflow 2: the run covers the interval that ended at the tick, so the logical date is the previous tick)."""
     if semantics == "data_interval":
@@ -6617,11 +6682,11 @@ def airflow_schedule(name, job, cron, tz, semantics, max_failed=0):
         tick = ctx.scheduled_execution_time
         logical = croniter(cron, tick).get_prev(_dt.datetime) if semantics == "data_interval" else tick
         utc = _dt.timezone.utc
-        tags = {"airflow/logical_date": logical.astimezone(utc).isoformat(), "airflow/data_interval_end": tick.astimezone(utc).isoformat(), "airflow/run_after": tick.astimezone(utc).isoformat()}
+        tags_ = {**(tags or {}), "airflow/logical_date": logical.astimezone(utc).isoformat(), "airflow/data_interval_end": tick.astimezone(utc).isoformat(), "airflow/run_after": tick.astimezone(utc).isoformat()}
         if croniter is not None:                # the schedule's previous and next logical dates (the prev_ds / next_ds macros)
-            tags["airflow/prev_logical_date"] = croniter(cron, logical).get_prev(_dt.datetime).astimezone(utc).isoformat()
-            tags["airflow/next_logical_date"] = (tick if semantics == "data_interval" else croniter(cron, tick).get_next(_dt.datetime)).astimezone(utc).isoformat()
-        return dg.RunRequest(tags=tags)
+            tags_["airflow/prev_logical_date"] = croniter(cron, logical).get_prev(_dt.datetime).astimezone(utc).isoformat()
+            tags_["airflow/next_logical_date"] = (tick if semantics == "data_interval" else croniter(cron, tick).get_next(_dt.datetime)).astimezone(utc).isoformat()
+        return dg.RunRequest(tags=tags_)
 
     return dg.ScheduleDefinition(name=name, job=job, cron_schedule=cron, execution_timezone=tz, execution_fn=execution_fn)
 
@@ -9119,7 +9184,7 @@ def main(argv: list[str] | None = None) -> int:
                          "and <dag>_steps.py for the tasks that do not (a DAG with no component form at all is defs/<dag>/<dag>.py); the report says per task which it is and why. "
                          "python: generated Python only, one defs/<dag>.py per DAG (also AIRFLOW_MIGRATION_OUTPUT=python)")
     ap.add_argument("--scaffold", action="store_true",
-                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.229, dagster-dg-cli), "
+                    help="make the output folder's parent a Dagster project if it is not one yet: pyproject.toml ([tool.dg] project, dagster-community-components>=0.10.232, dagster-dg-cli), "
                          "<package>/__init__.py, <package>/definitions.py (load_from_defs_folder) and tests/__init__.py, in the shape `create-dagster project` writes; existing files are never overwritten. "
                          "Use with --out-dir <project>/src/<package>/defs")
     ap.add_argument("--dbt-dir", default="dbt", help="where the dbt projects of converted Cosmos DAGs are expected, relative to the package (default dbt): the converter "
