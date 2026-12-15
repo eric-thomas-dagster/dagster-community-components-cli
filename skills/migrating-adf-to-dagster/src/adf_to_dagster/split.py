@@ -120,12 +120,15 @@ def _synapse(f: Factory, a: Activity) -> Comp:
         extra = []
     if not name:
         raise NotEligible("the notebook or job reference is an expression or missing")
-    if not re.fullmatch(r"[A-Za-z0-9_]+", name):
-        # AzureSynapseComponent (0.10.230) names the asset synapse_notebook_<name> / synapse_spark_job_<name> unchanged, and Dagster rejects a name with
-        # spaces or punctuation when the definitions load (registry gap, reference/component-wishlist-open.md)
-        raise NotEligible(f"{name!r} is not a valid Dagster name and AzureSynapseComponent uses it unchanged in the asset name (registry gap: no asset name override)")
+    # registry 0.10.232 (templates #195): each declared notebook / job takes an `asset_key`, so a Synapse name with spaces or punctuation
+    # ("Transform Sales") gets a valid key; the converter writes the key itself (every other character becomes "_") so it never depends on the
+    # component's own sanitizing
+    key = prefix + re.sub(r"[^A-Za-z0-9_]", "_", name)
     notes = [f"{', '.join(extra)} are not carried over (the component runs the notebook as saved)"] if extra else []
-    return Comp(kind, a.name, [prefix + name], {"name": name, "workspace": _synapse_ws(f, a), "linked_service": a.linked_service, "params": params}, notes)
+    if key != prefix + name:
+        notes.append(f"asset key {key} ({name!r} is not a valid Dagster name)")
+    return Comp(kind, a.name, [key], {"name": name, "asset_key": key, "workspace": _synapse_ws(f, a), "linked_service": a.linked_service,
+                                      "params": params}, notes)
 
 
 def _column_mapping(tr) -> dict:

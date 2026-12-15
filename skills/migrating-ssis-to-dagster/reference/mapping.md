@@ -53,7 +53,7 @@ Tasks that map run on the component. The other top-level tasks become Python ass
 | Execute SQL, otherwise (variables, file connection, property expression, SingleRow / Full result set, parameters) | runtime `exec_sql` | XML results and output / return parameters are stubs. A full result set is a list of row dicts that a Foreach ADO enumerator reads |
 | Data Flow that copies one OLE DB / ADO.NET source (table or literal SQL) into one OLE DB / ADO.NET table, top level of a split package | **`sql_to_database_asset`** (`column_mapping`, `column_mapping_mode: mapped_only`, `if_exists: append`) | pandas append, not a bulk fast load |
 | Data Flow, otherwise | runtime `run_dataflow` (pandas, below) | Unknown components make the task a stub |
-| Send Mail, literal fields, no attachments, top level of a split package | **`email_send_asset`** + **`smtp_resource`** (host from `SmtpServer`, port 25) | Priority is not set |
+| Send Mail, literal fields, no attachments, top level of a split package | **`email_send_asset`** + **`smtp_resource`** (host from `SmtpServer`, port 25) | Priority High / Low is set (`priority`, registry 0.10.232) |
 | Send Mail, otherwise | runtime `send_mail` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`) | The connection's Windows authentication is not reproduced |
 | Execute Process with exit code 0 as success, no standard input / output variables, top level of a split package | **`shell_command_asset`** (`interpreter: cmd`, `cwd`, `timeout_seconds`) | Windows only, as SSIS was |
 | Execute Process, otherwise | runtime `exec_process` | StandardInput / output variables are not wired |

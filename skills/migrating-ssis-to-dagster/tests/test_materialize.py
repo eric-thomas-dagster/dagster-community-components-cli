@@ -263,3 +263,4 @@ def test_notify_load_runs_parameterized_sql_and_send_mail_on_registry_components
         assert [r[0] for r in c.execute(sa.text("SELECT Region FROM StageSales"))] == ["East"]     # ? bound to User::Region = 'West'
     assert len(FakeSMTP.sent) == 1 and FakeSMTP.sent[0][0] == "smtp.example.com"
     assert "Region stage purged" in str(FakeSMTP.sent[0][1])
+    assert "X-Priority: 1 (Highest)" in str(FakeSMTP.sent[0][1])          # Priority High, on email_send_asset's priority (registry 0.10.232)

@@ -79,8 +79,13 @@ def test_synapse_conversion_report_and_components(tmp_path):
     assert "| notebook/Transform Sales | language python, pool sparkpool01, cells 2 | Ingest Sales / Transform sales |" in report
     assert "| sqlscript/Fact Sales Row Count |" in report and "no pipeline in the export" in report
     code = (out / "src" / pkg / "defs" / "ingest_sales" / "pipeline.py").read_text()
-    # a notebook name with a space cannot be AzureSynapseComponent's asset name (registry gap), so it runs inline with the component's own calls
-    assert "adf_synapse_notebook(ctx, 'Transform sales', 'contosows', 'Transform Sales', {'region': ('string', 'emea')}" in code
+    # a notebook name with a space runs on AzureSynapseComponent with an asset_key the converter writes (registry 0.10.232, templates #195); the
+    # pipeline is split around it
+    assert "adf_synapse_notebook(ctx, 'Transform sales'" not in code
+    assert "deps=[dg.AssetKey(['synapse_notebook_Transform_Sales'])]" in code
+    y = next((out / "src").rglob("adf_synapse_1/defs.yaml")).read_text()
+    assert "- name: Transform Sales\n    asset_key: synapse_notebook_Transform_Sales\n    parameters:\n      region: emea" in y
+    assert "- name: Score Sales\n    asset_key: synapse_spark_job_Score_Sales" in y
     assert "EXEC [dbo].[usp_load_fact_sales] @batch_id = :batch_id, @source = :source" in code and "ADF_CONN_SQLPOOL_SALESDW" in code
     # the report survives a regeneration from the manifest
     assert "## Source platform" in mf.render_report(mf.load(out / "migration_manifest.json"))
@@ -178,8 +183,9 @@ def test_synapse_ingest_materializes_with_stand_ins(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(out / "src"))
     monkeypatch.chdir(out)
     defs = dg.load_from_defs_folder(path_within_project=out / "src" / pkg)
-    key = dg.AssetKey("ingest_sales")
-    r = defs.get_implicit_global_asset_job_def().execute_in_process(asset_selection=[key], raise_on_error=True)
+    # the notebook runs on AzureSynapseComponent (registry 0.10.232 asset_key), so the pipeline is three assets: copy, notebook, procedure
+    keys = [dg.AssetKey("ingest_sales__part1"), dg.AssetKey("synapse_notebook_Transform_Sales"), dg.AssetKey("ingest_sales__part2")]
+    r = defs.get_implicit_global_asset_job_def().execute_in_process(asset_selection=keys, raise_on_error=True)
     assert r.success
     frame = pd.read_parquet(lake / "raw" / "sales" / "orders.parquet")
     assert list(frame["SalesOrderID"]) == [71774, 71776]
