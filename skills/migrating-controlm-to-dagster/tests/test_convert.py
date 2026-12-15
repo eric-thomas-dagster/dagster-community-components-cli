@@ -206,7 +206,7 @@ def test_fields_adopted_from_0_10_232(tmp_path):
     assert s["template_vars"] and s["text_mode"] and s["pre_command"] == "mkdir -p /sent" and s["post_command"] == "chmod 640 /sent/a.txt"
     assert a["f__spark"]["pre_commands"] == ["hdfs dfs -rm -r -f /out/{ds_nodash}"]
     sap = a["f__chain"]
-    assert (sap["copy_job"], sap["job_count"], sap["copy_target_job_name"], sap["sap_rfc_resource_key"]) == (True, "'12345678'", "ZT_RUN", "sapx")
+    assert (sap["copy_job"], sap["job_count"], sap["copy_target_job_name"], sap["sap_rfc_resource_key"]) == (True, "12345678", "ZT_RUN", "sapx")
     res = c.sap_profiles["SAPX"][1]
     assert (res["mshost"], res["sysid"], res["group"], res["client"], res["passwd_env_var"]) == ("sapms", "PRD", "PUBLIC", "200", "CTM_CP_SAPX_PASSWORD")
     assert not [i for i in c.r.items if i.status == "stub"]
@@ -238,7 +238,8 @@ ADOPT_234 = {
                                {"StepType": "ExternalCommand", "ProgramName": "PING", "TargetHost": "sapapp"}],
                      "PostJobAction": {"JobLog": "CopyToOutput", "Spool": "CopyToFile", "SpoolFile": "/tmp/spool.txt"},
                      "DetectSpawnedJob": {"DetectAndCreate": "CurrentJobDefinition", "JobCompletionStatusDependsOnChildJobsStatus": True}},
-          "Copy": {"Type": "Job:SAP:R3:COPY", "ConnectionProfile": "SAPX", "SapJobName": "ZT", "JobCount": "FirstScheduled"},
+          "Copy": {"Type": "Job:SAP:R3:COPY", "ConnectionProfile": "SAPX", "SapJobName": "ZT", "JobCount": "FirstScheduled",
+                   "DBConn": {"Type": "Resource:Semaphore", "Quantity": "1"}},   # SAP: no resource_gate, keeps the pool
           "Mon": {"Type": "Job:SAP:R3:MonitorSapJob", "ConnectionProfile": "SAPX", "SapJobName": "ZM",
                   "JobCount": "SpecificJob", "JobCountSpecificName": "123"},
           "Raise": {"Type": "Job:SAP:R3:TriggerSapEvent", "ConnectionProfile": "SAPX", "EventId": "Z_DONE", "Parameter": "x"},
@@ -260,15 +261,18 @@ def _adopt_234(tmp_path, **kw):
 
 def test_resource_gate_for_resources_a_pool_cannot_express_0_10_234(tmp_path):
     """Wishlist row 13: Quantity > 1, shared locks and several resources become one ResourceGateResourceComponent and a
-    resource_gate on shell_command_asset / sql_asset; a component without resource_gate (wait_until_asset) keeps its pool."""
+    resource_gate on shell_command_asset / sql_asset (0.10.234) and, since 0.10.235 (row 25), wait_until_asset too; a component
+    without resource_gate (sap_job_trigger_asset) keeps its pool and a gap row."""
     c = _adopt_234(tmp_path)
     a = c.attrs_by_asset
     assert a["f__extract"]["resource_gate"] == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 3}} and "pool" not in a["f__extract"]
     assert a["f__report"]["resource_gate"] == {"resource_key": "ctm_resource_gate", "locks": {"Ledger": "shared"}}
     assert a["f__close"]["resource_gate"] == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 1}, "locks": {"Ledger": "exclusive"}}
     w = a["f__watch"]
-    assert "resource_gate" not in w and w["pool"] == "ctm_dbconn"
-    assert ("WaitUntilAssetComponent", "resource_gate") in [g[:2] for g in c.r.gaps]
+    assert w["resource_gate"] == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 1}} and "pool" not in w
+    assert ("WaitUntilAssetComponent", "resource_gate") not in [g[:2] for g in c.r.gaps]
+    assert "resource_gate" not in a["s__copy"] and a["s__copy"]["pool"] == "ctm_dbconn"
+    assert ("SapJobTriggerAssetComponent / ControlMIntegrationComponent", "resource_gate") in [g[:2] for g in c.r.gaps]
     res = c.docs["ctm_resources"][0]
     assert res.typ.endswith("ResourceGateResourceComponent") and res.attrs == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 3}}
     assert c.r.gate == {"DBConn": 3}
@@ -285,7 +289,8 @@ def test_remote_ssh_runs_agent_host_jobs_through_ssh_asset_0_10_234(tmp_path):
     assert t == "SSHAssetComponent"
     assert e["commands"] == ["echo extract {ds_nodash}"] and e["template_vars"] is True and e["dry_run"] == "{{ env.CTM_DRY_RUN == '1' }}"
     assert (e["host_env_var"], e["username_env_var"], e["private_key_path_env_var"]) == ("CTM_SSH_HOST_AGENT01", "CTM_SSH_USER_BATCH", "CTM_SSH_KEY_PATH_BATCH")
-    assert e["known_hosts_check"] is True and e["pool"] == "ctm_dbconn" and "resource_gate" not in e   # ssh_asset has no resource_gate
+    assert e["known_hosts_check"] is True and "pool" not in e
+    assert e["resource_gate"] == {"resource_key": "ctm_resource_gate", "counters": {"DBConn": 3}}   # ssh_asset resource_gate (0.10.235, row 25)
     assert c.items["F/Close"].component == "ShellCommandAssetComponent"
     assert "CTM_SSH_HOST_AGENT01" in c.r.env
     assert _adopt_234(tmp_path).items["F/Extract"].component == "ShellCommandAssetComponent"
@@ -317,8 +322,29 @@ def test_sap_fields_adopted_from_0_10_234(tmp_path):
     assert (cr["start_condition"], cr["start_event_id"], cr["start_event_param"]) == ("after_event", "Z_GL_READY", "p1")
     assert cr["job_log_to_run_log"] is True and cr["spool_path"] == "/tmp/spool.txt" and cr["wait_for_child_jobs"] is True
     assert a["s__copy"]["job_count_selector"] == "first_scheduled" and a["s__copy"]["copy_job"] is True
-    assert (a["s__mon"]["operation"], a["s__mon"]["job_count"]) == ("monitor", "'123'")   # quoted: survives Dagster's native Jinja as a str
+    assert (a["s__mon"]["operation"], a["s__mon"]["job_count"]) == ("monitor", "123")   # plain since 0.10.235 (row 24); the run test loads it
     assert (a["s__raise"]["operation"], a["s__raise"]["event_id"], a["s__raise"]["event_param"]) == ("raise_event", "Z_DONE", "x")
     assert (a["s__watchev"]["operation"], a["s__watchev"]["event_id"]) == ("watch_event", "Z_IN")
     assert c.items["S/Temp"].component.startswith("ControlMIntegrationComponent") and "TemporaryVariantParameters" in "; ".join(c.items["S/Temp"].notes)
     assert not [n for i in c.items.values() for n in i.notes if "has no `" in n and "Sap" in n]   # nothing dropped by put()
+
+
+def test_resource_gate_on_transfer_and_spark_jobs_0_10_235(tmp_path):
+    """Row 25 (0.10.235): object_store_copy_asset and spark_submit_asset take resource_gate too, so a transfer and a Spark
+    job sharing a counter with a shell job wait for each other; nothing is dropped by put()."""
+    from controlm_to_dagster.convert import Converter
+    data = {"FS": {"Type": "ConnectionProfile:FileTransfer:Local"}, "HD": {"Type": "ConnectionProfile:Hadoop"},
+            "F": {"Type": "Folder",
+                  "Sh": {"Type": "Job:Command", "Command": "echo hi", "Net": {"Type": "Resource:Semaphore", "Quantity": "2"}},
+                  "Ship": {"Type": "Job:FileTransfer", "ConnectionProfileSrc": "FS", "ConnectionProfileDest": "FS",
+                           "FileTransfers": [{"Src": "/a.txt", "Dest": "/b.txt"}], "Net": {"Type": "Resource:Semaphore", "Quantity": "1"}},
+                  "Spark": {"Type": "Job:Hadoop:Spark:Python", "ConnectionProfile": "HD", "SparkScript": "/apps/x.py",
+                            "Net": {"Type": "Resource:Semaphore", "Quantity": "1"}, "Lk": {"Type": "Resource:Mutex", "MutexType": "Shared"}}}}
+    src = tmp_path / "g.json"
+    src.write_text(json.dumps(data), encoding="utf-8")
+    c = Converter(load([src]))
+    c.run()
+    a = c.attrs_by_asset
+    assert a["f__ship"]["resource_gate"] == {"resource_key": "ctm_resource_gate", "counters": {"Net": 1}} and "pool" not in a["f__ship"]
+    assert a["f__spark"]["resource_gate"] == {"resource_key": "ctm_resource_gate", "counters": {"Net": 1}, "locks": {"Lk": "shared"}}
+    assert not c.r.gaps and not [n for i in c.items.values() for n in i.notes if "has no `" in n]

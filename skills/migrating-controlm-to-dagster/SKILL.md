@@ -78,7 +78,7 @@ The rewrite can live in the converter's project (replace `defs/<unit>/`, keep th
 | Confirm, OrderMethod Manual, Schedule Never | no schedule: an operator starts it |
 | FromTime / ToTime | schedule time; a later FromTime of a following job is a `WaitUntilAssetComponent` `time_of_day` gate; ToTime is `run_window` |
 | RerunLimit, MAXRERUN, On NOTOK Rerun | `retry_policy_*` |
-| Quantitative resource / exclusive control resource | `pool` (`ctm_<name>` / `ctm_lock_<name>`); Quantity > 1, shared locks and several resources on shell / SQL jobs: `resource_gate` + one `ResourceGateResourceComponent` |
+| Quantitative resource / exclusive control resource | `pool` (`ctm_<name>` / `ctm_lock_<name>`); Quantity > 1, shared locks and several resources: `resource_gate` + one `ResourceGateResourceComponent` (every job type but SAP) |
 | On-Do Mail / Shout | `EventAutomationComponent` (`email` / `log`) on `step_error` or `asset_materialized` |
 | On-Do Force job / Run, condition added on NOTOK | `EventAutomationComponent` `materialize` |
 | On exit code -> Set To OK; On output -> Set To OK / NOTOK; On NOTOK -> Set To OK | `success_exit_codes`; `succeed_on_output_pattern` / `fail_on_output_pattern`; `continue_on_failure` + WARN check |
@@ -91,7 +91,7 @@ The rewrite can live in the converter's project (replace `defs/<unit>/`, keep th
 - **Ordering vs scheduling.** No Active Jobs file: a schedule starts a run, conditions are dependencies, a failed run waits for re-execution from the UI, not in Active Jobs.
 - **OR.** A job whose in-conditions are all OR runs once any dependency updated since its order time (`any_deps_updated_since_cron`). Mixed `(A AND B) OR C` groups and "any one of several jobs adds it" become AND (noted per job).
 - **Condition dates.** PREV / NEXT / any-date conditions are not date-matched; rules ignore them (noted).
-- **Resources.** A pool slot is 1 per step. Shell and SQL jobs with quantities > 1, shared control resources or several resources hold them through the project's `resource_gate` (set each counter's capacity); other components keep the pool and a note.
+- **Resources.** A pool slot is 1 per step. Jobs with quantities > 1, shared control resources or several resources hold them through the project's `resource_gate` (set each counter's capacity); SAP jobs keep the pool and a note.
 - **Run-As / agent host.** By default every step runs on the code location (noted). `convert --run-as sudo` runs shell jobs as their Run-As user (`run_as_user`, sudoers NOPASSWD); `convert --remote ssh` runs shell jobs that have an agent host on that host over SSH (`ssh_asset`, connection settings by env var name).
 - **The bridge is a fallback, not the target.** It only takes plug-in jobs that no registry component runs, and the report marks each one FALLBACK with the reason; port them, then retire them in Control-M.
 

@@ -28,8 +28,8 @@ for schema in root.rglob("schema.json"):
     t = str(s.get("component_type", "")).rsplit(".", 1)[-1]
     if t in WANT:
         fields = set(s.get("attributes", {}).keys())
-        # schema.json can lag the component's model (0.10.234: sap_job_trigger_asset's job_count_selector and steps are
-        # only in component.py), so add the pydantic model's own fields
+        # schema.json can lag the component's model (0.10.234 shipped sap_job_trigger_asset's job_count_selector and steps
+        # only in component.py; fixed in 0.10.235), so the pydantic model's own fields are added as a guard
         cls = getattr(dcc, t, None)
         fields |= set(getattr(cls, "model_fields", {}) or {})
         out[t] = sorted(fields)
