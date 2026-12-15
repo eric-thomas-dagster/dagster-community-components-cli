@@ -56,7 +56,7 @@ def _comp(mod_path):
 
 def test_the_pin_and_the_verified_release_are_0_10_229():
     assert RM.VERIFIED_IN == "0.10.232"
-    assert '"dagster-community-components>=0.10.232"' in Path(C.__file__).read_text(encoding="utf-8")
+    assert '"dagster-community-components>=0.10.234"' in Path(C.__file__).read_text(encoding="utf-8")
 
 
 # ---- row 4: template_vars ---------------------------------------------------------------------------------------------------------------------------------------

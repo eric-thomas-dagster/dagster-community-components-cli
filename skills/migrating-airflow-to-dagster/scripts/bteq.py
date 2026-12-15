@@ -190,6 +190,21 @@ def bteq_plan(text: str) -> tuple[Bteq | None, str | None]:
 # <op> n THEN .GOTO label | .QUIT [n]`, `.GOTO`, `.LABEL` and `.SET ERRORLEVEL (codes) SEVERITY 0` becomes a small program the step runs statement by statement. `.IMPORT` / `.EXPORT`,
 # `.OS`, `.RUN`, `.REPEAT`, USING / `?` and Jinja still keep the script attached. The program runs on one `teradata_resource.session()` (0.10.228, templates PR #157), as BTEQ runs
 # a script in one session, so volatile tables, BT / ET transactions, SET SESSION, DATABASE and a session query band carry over (`session` in the result says the script needs it).
+# 0.10.234 (templates PR #235): an import block (`.IMPORT VARTEXT ... FILE=` [`.QUIET`] [`.REPEAT`] `USING (...) <request>;` [`.IMPORT RESET`]) is read by the registry's own
+# `parse_bteq_import` and runs on the same session's `import_bteq`; a block it refuses (DATA / INDICDATA / REPORT, a field that is not VARCHAR, other dot-commands) keeps the script
+# attached with the registry's reason. `.EXPORT` has no mapping and TPT stays attached.
+_IMPORT = re.compile(r"\.IMPORT\b", re.I)
+_IMPORT_RESET = re.compile(r"\.IMPORT\s+RESET\s*;?\s*$", re.I)
+_IMPORT_PART = re.compile(r"\.(QUIET|REPEAT)\b", re.I)
+
+
+def parse_import(block: str) -> dict[str, Any]:
+    """The registry's `parse_bteq_import` (dagster-community-components 0.10.234): the import_vartext arguments of one import block, or ValueError naming what does not map."""
+    try:
+        from dagster_community_components.resources.teradata_resource import parse_bteq_import
+    except ImportError as exc:
+        raise ValueError("dagster-community-components>=0.10.234 (its parse_bteq_import reads the block) is not installed where the converter runs") from exc
+    return parse_bteq_import(block)
 _COND = re.compile(r"\.IF\s+(ERRORCODE|ACTIVITYCOUNT)\s*(<>|!=|\^=|>=|<=|=|>|<)\s*(\d+)\s+THEN\s+\.(GOTO|QUIT|EXIT)\b\s*(\w+)?\s*$", re.I)
 _SESSION = re.compile(r"\bVOLATILE\b|^\s*(BT|ET|BEGIN\s+TRANSACTION|END\s+TRANSACTION|COMMIT|ROLLBACK|ABORT)\b|^\s*SET\s+(SESSION|QUERY_BAND)\b|^\s*DATABASE\s+\w+", re.I | re.M)
 
@@ -200,7 +215,35 @@ def bteq_program(text: str) -> tuple[dict[str, Any] | None, str | None]:
     ops: list[list[Any]] = []
     sev0: list[int] = []
     bad: list[str] = []
-    for line, chunk in _split(text):
+    chunks = _split(text)
+    k = 0
+    while k < len(chunks):
+        line, chunk = chunks[k]
+        k += 1
+        if chunk.startswith(".") and _IMPORT.match(chunk) and not _IMPORT_RESET.match(chunk):
+            block = [chunk]
+            while k < len(chunks) and chunks[k][1].startswith(".") and _IMPORT_PART.match(chunks[k][1]):
+                block.append(chunks[k][1])
+                k += 1
+            if k < len(chunks) and not chunks[k][1].startswith("."):
+                block.append(chunks[k][1] + ";")
+                k += 1
+            if k < len(chunks) and _IMPORT_RESET.match(chunks[k][1]):
+                block.append(chunks[k][1])
+                k += 1
+            btext = "\n".join(block)
+            if re.search(r"\{\{|\{%|\$\{?\w", btext):
+                bad.append(f"line {line}: Jinja or shell variable in the `.IMPORT` block")
+                continue
+            try:
+                parse_import(btext)
+            except ValueError as exc:
+                bad.append(f"line {line}: `.IMPORT` not mapped by teradata_resource's parse_bteq_import ({exc})")
+            else:
+                ops.append(["import", btext])
+            continue
+        if chunk.startswith(".") and _IMPORT_RESET.match(chunk):
+            continue
         if not chunk.startswith("."):
             if re.search(r"\{\{|\{%|\$\{?\w", chunk):
                 bad.append(f"line {line}: Jinja or shell variable in the SQL")
@@ -254,18 +297,27 @@ def bteq_program(text: str) -> tuple[dict[str, Any] | None, str | None]:
     if not any(o[0] == "sql" for o in ops):
         return None, "the BTEQ script has no SQL statement"
     return {"ops": ops, "severity0": sorted(set(sev0)), "statements": sum(1 for o in ops if o[0] == "sql"),
+            "imports": sum(1 for o in ops if o[0] == "import"),
             "session": any(o[0] == "sql" and _SESSION.search(o[1]) for o in ops)}, None
 
 
-def run_program(execute, ops: list[list[Any]], severity0: list[int] = (), log=None) -> int:
-    """Run a bteq_program on `execute(sql) -> (error_code, activity_count)` (teradata_resource.execute). Returns the script's return code: an explicit `.QUIT n`, else 8 when a
-    statement failed with an error code not set to SEVERITY 0 (BTEQ ends with its highest severity), else 0. The generated step inlines this same loop."""
+def run_program(execute, ops: list[list[Any]], severity0: list[int] = (), log=None, import_bteq=None) -> int:
+    """Run a bteq_program on `execute(sql) -> (error_code, activity_count)` (teradata_resource.execute) and `import_bteq(block) -> {"rows", ...}` (the session's import_bteq, 0.10.234).
+    Returns the script's return code: an explicit `.QUIT n`, else 8 when a statement failed with an error code not set to SEVERITY 0 (BTEQ ends with its highest severity), else 0.
+    An import sets ACTIVITYCOUNT to the records loaded; a database error during it raises (the step fails). The generated step inlines this same loop."""
     ec = ac = 0
     worst = 0
     i = 0
     while i < len(ops):
         o = ops[i]
-        if o[0] == "sql":
+        if o[0] == "import":
+            if import_bteq is None:
+                raise RuntimeError("the BTEQ script has an .IMPORT block but no import_bteq was given")
+            r = import_bteq(o[1])
+            ec, ac = 0, int((r or {}).get("rows") or 0)
+            if log:
+                log.info(f"BTEQ: {o[1].splitlines()[0][:200]} -> {ac} records imported")
+        elif o[0] == "sql":
             ec, ac = execute(o[1])
             if log:
                 log.info(f"BTEQ: {o[1][:200]} -> ERRORCODE {ec}, ACTIVITYCOUNT {ac}")

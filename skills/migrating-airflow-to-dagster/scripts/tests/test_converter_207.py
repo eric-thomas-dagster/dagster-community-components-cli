@@ -178,7 +178,7 @@ def test_every_verified_metric_is_accepted(tmp_path):
 
 
 @pytest.mark.parametrize("body,reason", [
-    ("checks for orders:\n  - row_count > 0:\n      attributes:\n        severity: WARN\n", "attribute(s) ['attributes']"),
+    ("checks for orders:\n  - row_count > 0:\n      attributes: high\n", "`attributes:` that is not a mapping"),     # a mapping is a component with strict_outcomes since 0.10.234 (test_dcc_0_10_234.py)
     ("checks for orders:\n  - row_count > 0:\n      samples limit: 5\n", "attribute(s) ['samples limit']"),
     ("checks for orders:\n  - freshness(ts) < 1d\n", "not of a type verified"),
     ("checks for orders:\n  - invalid_count(x) = 0:\n      valid format: email\n", "not of a type verified"),
@@ -296,10 +296,10 @@ def test_python_route_keeps_the_command_and_the_note_says_the_components_route_c
 
 
 def test_python_route_note_names_the_reason_a_scan_stays_a_command(tmp_path):
-    put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0:\n      attributes:\n        severity: warn\n")
+    put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0:\n      samples limit: 5\n")
     _, summary = C.convert_dag(dag([scan_task(tmp_path), bash("piped", "soda scan -d wh -c /c.yml /x | tail -1", up=["scan"])], kind="once"), "note", {})
     notes = {n.split(":")[0]: n for n in summary["notes"] if n.startswith(("scan:", "piped:"))}
-    assert "kept as written" in notes["scan"] and "attribute(s) ['attributes']" in notes["scan"]
+    assert "kept as written" in notes["scan"] and "attribute(s) ['samples limit']" in notes["scan"]
     assert "shell operator `|`" in notes["piped"]
 
 

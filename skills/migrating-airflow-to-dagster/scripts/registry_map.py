@@ -36,6 +36,7 @@ def rkey(conn: str) -> str:
 
 VERIFIED_IN = "0.10.232"
 DCC_REQUIREMENT = f"dagster-community-components>={VERIFIED_IN}"
+DCC_234 = "dagster-community-components>=0.10.234"     # a plan that uses a 0.10.234 field or method (teradata import_bteq, soda strict_outcomes) also lists this
 ANNOUNCED_NOT_VERIFIED: list[str] = []
 
 # operator family -> (shape, verdict, component or resource, note). shape: asset | resource | plain.
@@ -79,7 +80,7 @@ OPERATOR_MAP: list[dict[str, str]] = [
      "why": "`run(command, select, exclude, full_refresh, target, vars, extra_args, cwd, env_vars)`; the command line is parsed by dbt_shell.py (a pipe, a second command, a shell variable or an unnamed project directory keep the shell command, with the reason in the report)",
      "run": "RUN 0.10.217 (real dbt-core and dbt-duckdb)"},
     {"operator": "BashOperator running `soda scan -d <source> -c <configuration> [-v NAME=value] <checks files or directories>` (alone or after `cd <dir> &&`), `--output components` only", "shape": "asset", "verdict": "SodaCheckComponent: one blocking asset check per SodaCL check, on a gate asset", "uses": "soda_check",
-     "why": "`data_source_name`, `soda_configuration_path`, `checks_yaml_paths`, `variables`, `working_directory`, `blocking: true` (a failed or errored scan fails the step, as soda's exit code 2/3 failed the task); the command line is parsed by soda_shell.py and the checks files are READ at conversion time (`warn:` / `fail:` thresholds, schema and failed-rows checks, repeated check text, nested directories and a `for each dataset` over literal datasets are components since 0.10.209; a filter-scoped `checks for <dataset> [filter]:` block with its `filter` and a wildcard `for each dataset` are components since 0.10.210, reported by the catch-all / aggregate check; a `warn:` adds `fail_on_warn: true` (0.10.227) so exit code 1 still fails the step): other check types, `attributes:`, a block that is not one of those, a scoped header without its filter in the same file, a `warn:` beside a filter-scoped or wildcard block, a retry, a timeout, `env`, a template or a path the converter cannot find keep the shell command, with the reason in the report",
+     "why": "`data_source_name`, `soda_configuration_path`, `checks_yaml_paths`, `variables`, `working_directory`, `blocking: true` (a failed or errored scan fails the step, as soda's exit code 2/3 failed the task); the command line is parsed by soda_shell.py and the checks files are READ at conversion time (`warn:` / `fail:` thresholds, schema and failed-rows checks, repeated check text, nested directories and a `for each dataset` over literal datasets are components since 0.10.209; a filter-scoped `checks for <dataset> [filter]:` block with its `filter` and a wildcard `for each dataset` are components since 0.10.210, reported by the catch-all / aggregate check; a `warn:` adds `fail_on_warn: true` (0.10.227) so exit code 1 still fails the step; an `attributes:` block adds `strict_outcomes: true` (0.10.234) so a failed check stays ERROR despite a `severity: warn` attribute): other check types, a block that is not one of those, a scoped header without its filter in the same file, a `warn:` beside a filter-scoped or wildcard block, a retry, a timeout, `env`, a template or a path the converter cannot find keep the shell command, with the reason in the report",
      "run": "RUN 0.10.217 (real soda-core 3.5.6 on DuckDB, against real Airflow 2.10)"},
     {"operator": "KubernetesPodOperator", "shape": "asset", "verdict": "keep asset component", "uses": "k8s_job_asset", "why": "a pod run to completion is a job; command, args, env, labels, node_selector, tolerations, affinity, volumes, kubeconfig and context travel; a template, a secret-valued env var, resource requests or the default kubeconfig keep the plain-Python shim", "run": "RUN 0.10.210 (real execute_k8s_job against a recording fake of the cluster calls)"},
     {"operator": "other provider operators", "shape": "plain", "verdict": "plain Python (existing shims)", "uses": "provider_ops.py handlers", "why": "no registry resource fits"},
@@ -594,7 +595,8 @@ def _bteq(t, a, ex):
     if parsed is None:
         prog, why2 = BQ.bteq_program(text)                   # 0.10.227: ERRORCODE / ACTIVITYCOUNT control flow on teradata_resource.execute (templates PR #140)
         if prog is None:
-            raise NoPlan(why)
+            imp = [x for x in re.findall(r"line \d+: `\.IMPORT` not mapped by teradata_resource's parse_bteq_import \((?:[^()]|\([^()]*\))*\)", why2 or "")]
+            raise NoPlan(why + (" [" + "; ".join(imp) + "]" if imp else ""))
         return _teradata_program(prog, conn, remote, text)
     cav = ["the BTEQ script's SQL runs on the SQL resource; its dot-commands were read (`.LOGON`/`.LOGOFF`/`.QUIT` and `.IF ERRORCODE <> 0 THEN .QUIT` carried: the resource raises on a failed statement and the step fails)"]
     if parsed.logon.get("password_present"):
@@ -618,7 +620,8 @@ def _teradata_program(prog: dict[str, Any], conn: str, remote: list[str], text: 
     by the runtime's bteq_run (the loop of bteq.run_program). The connection is `<CONN>_HOST` / `<CONN>_USER` / `<CONN>_PASSWORD`, names only."""
     e = P.envname(conn)
     key = f"{rkey(conn)}__teradata"
-    body = (f"with {_res(key)}.session() as _td:\n    _rc = bteq_run(_td.execute, {prog['ops']!r}, {prog['severity0']!r}, context.log)\n"
+    body = (f"with {_res(key)}.session() as _td:\n    _rc = bteq_run(_td.execute, {prog['ops']!r}, {prog['severity0']!r}, context.log"
+            + (", _td.import_bteq" if prog.get("imports") else "") + ")\n"
             "if _rc:\n    raise Exception(f'BTEQ script ended with return code {_rc} (BteqOperator fails on a non-zero return code)')")
     cav = ["the BTEQ script runs on teradata_resource (0.10.227): each statement through `execute`, which returns BTEQ's (ERRORCODE, ACTIVITYCOUNT), so `.IF ERRORCODE` / `.IF ACTIVITYCOUNT` with "
            "`.GOTO` / `.QUIT` take the same branches as in BTEQ; the step fails on a non-zero return code: an explicit `.QUIT n`, else 8 when a statement failed with a code not set to "
@@ -626,9 +629,16 @@ def _teradata_program(prog: dict[str, Any], conn: str, remote: list[str], text: 
            "the whole script runs on one Teradata session (teradata_resource.session(), 0.10.228), as BTEQ runs it" + ("; the script relies on that (volatile tables, BT/ET, SET SESSION, DATABASE or a query band)" if prog.get("session") else "")
            + "; the session is opened with autocommit on, BTEQ's default (in Teradata mode BT / ET still group statements into one transaction)",
            f"teradata_resource is configured with `{e}_HOST`, `{e}_USER` and `password_env_var: {e}_PASSWORD` (names only; a password in the script's `.LOGON` is never copied)"]
+    if prog.get("imports"):
+        files = [m.group(1) for o in prog["ops"] if o[0] == "import" for m in [re.search(r"FILE\s*=\s*('[^']*'|[^\s,]+)", o[1], re.I)] if m]
+        cav.append(f"{prog['imports']} `.IMPORT VARTEXT` block(s) run on the session's import_bteq (teradata_resource 0.10.234; the block was read by the registry's parse_bteq_import): "
+                   f"FILE= {', '.join(files)} is read on the machine the Dagster step runs on, not the Airflow worker (a relative path is relative to the code location's working directory), "
+                   "so the file must be there; an empty field is NULL as in BTEQ; a database error on a record fails the step at once (BTEQ reported it, set ERRORCODE and went on with the next "
+                   "record), and the batches loaded before it stay (the session autocommits)")
     if remote:
         cav.append(f"{', '.join(remote)} made BTEQ run on a remote host; the converted step connects from the Dagster code location instead")
-    return Plan("TeradataResourceComponent", key, {"host": "{{ env." + e + "_HOST }}", "username": "{{ env." + e + "_USER }}", "password_env_var": f"{e}_PASSWORD"}, body, ["teradatasql"],
+    return Plan("TeradataResourceComponent", key, {"host": "{{ env." + e + "_HOST }}", "username": "{{ env." + e + "_USER }}", "password_env_var": f"{e}_PASSWORD"}, body,
+                ["teradatasql"] + ([DCC_234] if prog.get("imports") else []),
                 conn_env=[f"{e}_HOST", f"{e}_USER", f"{e}_PASSWORD"],
                 caveats=cav + ["no Teradata system was available: the control flow ran against a fake teradatasql driver only"])
 
@@ -1431,7 +1441,9 @@ def soda_shell_plan(t: dict[str, Any], asset_key: str, roots: list[Any]) -> tupl
              "variables": dict(call.variables) or None, "working_directory": call.working_directory, "blocking": True}
     if call.warns:
         attrs["fail_on_warn"] = True                  # `soda scan` exits 1 on a warning, which fails a BashOperator task; a WARN-severity check would not fail the run (0.10.227: fail_on_warn, templates PR #145)
-    reqs = ["soda-core"]
+    if call.attributes:
+        attrs["strict_outcomes"] = True               # `attributes: severity: warn` makes a failed check WARN in the component; `soda scan` exits 2 and fails the task (0.10.234: strict_outcomes, templates PR #235)
+    reqs = ["soda-core"] + ([DCC_234] if call.attributes else [])
     cfg = SODA.locate(call.configuration, call.working_directory, roots)
     if cfg is not None and cfg.is_file():
         try:
