@@ -26,7 +26,7 @@ from .loader import RUN_STATUS
 from .selection import Resolver
 from .steps import Step, parse_steps
 
-REGISTRY_MIN = "0.10.231"
+REGISTRY_MIN = "0.10.233"
 DAGSTER_STATUS = {10: "SUCCESS", 20: "FAILURE", 30: "CANCELED"}
 DBT_CLOUD_AUTO_ENV = ("DBT_CLOUD_PROJECT_ID", "DBT_CLOUD_JOB_ID", "DBT_CLOUD_ENVIRONMENT_ID", "DBT_CLOUD_ACCOUNT_ID")
 DBT_CLOUD_RUNTIME_ENV = ("DBT_CLOUD_RUN_ID", "DBT_CLOUD_RUN_REASON", "DBT_CLOUD_RUN_REASON_CATEGORY", "DBT_CLOUD_PR_ID", "DBT_CLOUD_GIT_SHA",
@@ -260,9 +260,9 @@ def plan_job(j: dict[str, Any], export: dict[str, Any], ctx: dict[str, Any]) -> 
     added = sorted(c for c in res.check_key.values() if c.split(":", 1)[0] in assets and c not in checks)
     if added:
         p["checks_added"] = added
-        D(diff("CHECKS_ADDED", "changed", f"{len(added)} tests dbt Cloud did not run in this job (their other parent was excluded) run in Dagster "
-               "too, because a job selecting an asset runs all of its checks: " + ", ".join(added[:5]) + ". They test against the current "
-               "relation of the excluded model, and fail if it was never built. Registry ask: component-wishlist-open.md row 9"))
+        D(diff("CHECKS_ADDED", "same", f"{len(added)} tests dbt Cloud did not run in this job (their other parent was excluded) are left out "
+               "in Dagster too: the job is written with `asset_checks: listed`, so it runs the selected assets without their own checks plus "
+               "exactly the tests dbt selected: " + ", ".join(added[:5])))
     cmds = [s.command for s in node_steps]
     if any(c in ("run", "seed", "snapshot") for c in cmds):
         D(diff("RUN_AS_BUILD", "changed", f"dbt Cloud ran `{' / '.join(sorted(set(cmds)))}`; dagster-dbt runs `dbt build` on the selected nodes, so the "
@@ -329,8 +329,10 @@ def plan_job(j: dict[str, Any], export: dict[str, Any], ctx: dict[str, Any]) -> 
     if timeout:
         p["tags"]["dagster/max_runtime"] = str(int(timeout))
         D(diff("TIMEOUT", "same", f"timeout {timeout}s -> run tag dagster/max_runtime (needs run monitoring enabled on the Dagster instance)"))
-    D(diff("NO_OVERLAP", "changed", "dbt Cloud never ran two runs of one job at once (a new run waited). Dagster allows it unless you add a run-queue "
-           "tag concurrency limit: key `dbt_cloud/job_id`, limit 1 per unique value"))
+    D(diff("NO_OVERLAP", "changed", "dbt Cloud never ran two runs of one job at once (a new run waited). The schedule and completion trigger "
+           "launch with `if_running: queue`, which tags each run `if_running/job: <job>`; add the instance run-queue limit once "
+           "(run_queue.tag_concurrency_limits: [{key: if_running/job, value: {applyLimitPerUniqueValue: true}, limit: 1}]) and a "
+           "new run waits for the running one, as in dbt Cloud. Without that instance setting, runs can overlap"))
     D(diff("RERUN", "same", "'Rerun from failure' (dbt retry) -> Dagster's 'Re-execute from failure', which rebuilds the failed and skipped assets"))
     if j.get("dbt_version") and j.get("dbt_version") != env.get("dbt_version"):
         D(diff("JOB_DBT_VERSION", "changed", f"the job overrode the dbt version ({j['dbt_version']}; environment {env.get('dbt_version')}); the "
@@ -606,7 +608,7 @@ def job_docs(p: dict[str, Any], proj: dict[str, Any], pkg: str) -> list[dict[str
         name = f"{p['dagster_job']}_{slug(ro['macro'] or 'run_operation')}" + (f"_{i}" if i else "")
         attrs: dict[str, Any] = {"asset_name": name, "command": "run-operation", "macro": ro["macro"], "project_dir": dbt_dir,
                                  "profiles_dir": f"{{{{ project_root }}}}/src/{pkg}/dbt_profiles/{proj['slug']}",
-                                 "extra_args": ["--profile", proj["profile"]], "group_name": proj["slug"],
+                                 "profile": proj["profile"], "group_name": proj["slug"],
                                  "description": f"`dbt run-operation {ro['macro']}` from dbt Cloud job {p['id']} ({p['name']})"}
         if ro["args"]:
             try:
@@ -616,7 +618,7 @@ def job_docs(p: dict[str, Any], proj: dict[str, Any], pkg: str) -> list[dict[str
             if isinstance(args, dict):
                 attrs["macro_args"] = args
             else:
-                attrs["extra_args"] += ["--args", ro["args"]]
+                attrs["extra_args"] = ["--args", ro["args"]]
         if ro["after_nodes"] and p["assets"]:
             attrs["deps"] = list(p["assets"])
         docs.append({"type": "dagster_community_components.DbtCommandAssetComponent", "attributes": attrs})
@@ -626,20 +628,22 @@ def job_docs(p: dict[str, Any], proj: dict[str, Any], pkg: str) -> list[dict[str
         job["asset_keys"] = asset_keys
     if check_keys:
         job["asset_check_keys"] = check_keys
+    if p.get("checks_added"):
+        job["asset_checks"] = "listed"   # only the tests dbt selected, not every check of a selected asset
     job["tags"] = dict(p["tags"])
     docs.insert(0, {"type": "dagster_community_components.AssetJobComponent", "attributes": job})
     if p["schedule"]:
         docs.append({"type": "dagster_community_components.CronScheduleComponent",
                      "attributes": {"schedule_name": f"{p['dagster_job']}_schedule", "existing_job_name": p["dagster_job"],
                                     "cron_expression": p["schedule"]["cron"], "execution_timezone": p["schedule"]["timezone"],
-                                    "default_status": "STOPPED", "description": f"Schedule of dbt Cloud job {p['id']} ({p['name']}), UTC"}})
+                                    "if_running": "queue", "default_status": "STOPPED", "description": f"Schedule of dbt Cloud job {p['id']} ({p['name']}), UTC"}})
     for t in p["triggers"]:
         if t.get("upstream_job") and t["mode"] == "sensor":
             docs.append({"type": "dagster_community_components.EventAutomationComponent",
                          "attributes": {"name": f"{p['dagster_job']}_after_{t['upstream_job']}", "default_status": "STOPPED",
                                         "description": f"dbt Cloud job {p['id']} ran when job {t['job_id']} finished with {', '.join(t['statuses'])}",
                                         "when": [{"type": "run_status", "status": s, "job_name": t["upstream_job"]} for s in t["statuses"]],
-                                        "then": [{"type": "launch_job", "job_name": p["dagster_job"]}]}})
+                                        "then": [{"type": "launch_job", "job_name": p["dagster_job"], "if_running": "queue"}]}})
     return docs
 
 

@@ -127,3 +127,24 @@ def test_written_project_uses_the_official_component_by_default(plan, tmp_path):
     d = (tmp_path / "src" / "pkg" / "defs" / "jaffle_analytics" / "dbt" / "defs.yaml").read_text(encoding="utf-8")
     assert "pkg.components.dbt_cloud_project.DbtCloudProjectComponent" in d and "Enriched" not in d
     assert not (tmp_path / "src" / "pkg" / "components" / "dbt_cloud_enriched_project.py").exists()
+
+
+def test_registry_0_10_233_fields_are_written(plan, tmp_path):
+    """asset_checks: listed (row 9), dbt_command_asset profile (row 6), if_running: queue (row 5)."""
+    import yaml
+    from dbt_cloud_to_dagster import convert
+    convert.write_project(plan, tmp_path, "migrated", copy_projects=False)
+    docs = [d for f in (tmp_path / "src" / "migrated" / "defs").rglob("defs.yaml")
+            for d in yaml.safe_load_all(f.read_text(encoding="utf-8"))]
+    jobs = {d["attributes"]["job_name"]: d["attributes"] for d in docs if d["type"].endswith("AssetJobComponent")}
+    listed = [a for a in jobs.values() if a.get("asset_checks") == "listed"]
+    assert listed and all("orders:relationships_orders_customer_id__customer_id__ref_customers_" not in a.get("asset_check_keys", [])
+                          for a in listed)
+    for d in docs:
+        a = d["attributes"]
+        if d["type"].endswith("DbtCommandAssetComponent"):
+            assert a["profile"] and "--profile" not in (a.get("extra_args") or [])
+        if d["type"].endswith("CronScheduleComponent"):
+            assert a["if_running"] == "queue"
+        if d["type"].endswith("EventAutomationComponent"):
+            assert all(t["if_running"] == "queue" for t in a["then"] if t["type"] == "launch_job")
