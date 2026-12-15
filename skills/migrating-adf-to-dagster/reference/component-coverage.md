@@ -48,12 +48,18 @@ Why Python is the default: a pipeline is one run with shared state (variables, `
 | BlobEventsTrigger | 1 | sensor (`adls_monitor`) when the trigger names its storage account, container and a plain path filter; else UNMAPPED (the fixture names no scope) | `adls_monitor` (`file_pattern`, `run_config_template` with `{file_name}` / `{directory}` / `{container}`, `ignore_empty_files`, `event_mode`, `start_from`): ADOPTED (0.10.227; `start_from: now` 0.10.228) | RUN with a faked listing: the RunRequest carries `@triggerBody().fileName` / `folderPath` as the pipeline parameters. Differences: it polls (every 30s) where ADF is pushed Event Grid events; it authenticates with DefaultAzureCredential; `start_from: now`: the first tick records a baseline, so files already there are not re-run. |
 | CustomEventsTrigger | 0 | sensor (`event_grid_sensor`) reading a Storage Queue the topic's Event Grid subscription delivers to; UNMAPPED when it names no event types | `event_grid_sensor` (`source: storage_queue`, `event_types`, `subject_begins_with` / `subject_ends_with`, `run_config_template` with `{subject}` / `{event_type}` / `{data.<path>}`): ADOPTED (0.10.229) | RUN with a faked queue: the matching event's RunRequest carries `@triggerBody().event.subject` and `.data.<path>` as the pipeline parameters, and a non-matching event is filtered out. Difference: ADF subscribes to the topic itself; here an Event Grid subscription must deliver to the queue |
 
+## What the 0.10.236 adoption changed
+
+1. The generated project pins `dagster-community-components>=0.10.236`.
+2. A Custom activity's `reference_files` use `os: auto` (wishlist row 21, templates #274): the component reads the pool's node agent SKU from Batch when the task is added and picks the PowerShell or `/bin/sh` wrapper, logging it and recording `pool_os` metadata. `ADF_BATCH_<LS>_POOL_OS` and its question are gone. The converter writes reference files only through the wrapped command line (never `upload_container_url_env_var`), which is where `auto` is read. A pool with no node agent SKU fails the run with a message to set `reference_files.os`.
+3. Fixtures: no change. The path is run in `tests/test_registry_adoption_0_10_236.py`.
+
 ## What the 0.10.235 adoption changed
 
 1. The generated project pins `dagster-community-components>=0.10.235`.
 2. SalesforceV2 (OAuth2ClientCredential) copies run on `salesforce_to_file_asset` with a `salesforce_resource` using `auth_mode: client_credentials` on the org's My Domain.
 3. A WebHook with `authentication` gets an `http_resource` of its own (`resource_key`), mapped as the component README's table says. Every secret is an env var.
-4. A Custom activity with referenceObjects or extendedProperties gets `reference_files`: ADF's activity.json, linkedServices.json and datasets.json are written into the task's working directory. Secrets are dropped and reported. The pool's OS comes from `ADF_BATCH_<LS>_POOL_OS` (new ask: open 21, `os: auto`).
+4. A Custom activity with referenceObjects or extendedProperties gets `reference_files`: ADF's activity.json, linkedServices.json and datasets.json are written into the task's working directory. Secrets are dropped and reported. The pool's OS came from `ADF_BATCH_<LS>_POOL_OS` (asked as row 21; replaced by `os: auto` in 0.10.236, below).
 5. Fixtures: no change. None of the fixtures has one of these three shapes, so the verdict snapshot and the rewrite example specs are unchanged. The new paths are run in `tests/test_registry_adoption_0_10_235.py`.
 
 ## What the 0.10.234 adoption changed
