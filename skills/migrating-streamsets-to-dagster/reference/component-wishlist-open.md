@@ -22,7 +22,20 @@ All seven asks below were answered in 0.10.232. The converter now emits them; ge
 
   **Run**: the drift sample with a literal table and a `dt` partition, SQLite in and a local directory standing in for WebHDFS, with a faked HiveServer2. The DDL is `CREATE EXTERNAL TABLE ... (id BIGINT, city STRING) PARTITIONED BY (dt STRING) STORED AS PARQUET` plus one `ADD IF NOT EXISTS PARTITION` per value, and one file is written per `dt` directory. The committed sample names its table per record (`${record:attribute('jdbc.tables')}`), so it keeps its four stubs, and each stub now gives that reason. **Not run**: against Hive, Impala or HDFS.
 
-## Open (found adopting 0.10.232)
+## Open
+
+Nothing open on the registry side. R1 to R4 below are answered on templates main, after 0.10.233 and in no release yet (next: 0.10.234). The converter has not adopted them yet: writing `{run_id}` into the Hadoop FS parquet path (R4) and `api_version` straight in YAML (R1) both need a gate on 0.10.234.
+
+## Done on templates main (found adopting 0.10.232 and by the rewrite-route trials)
+
+| # | Component | Answer | Released? | Converter change once released |
+|---|---|---|---|---|
+| R1 | `salesforce_ingestion`, `salesforce_resource`, `salesforce_record_sensor` | A before-validator turns a numeric `api_version` (what `"43.0"` becomes after Dagster's YAML rendering) back into `"43.0"` / `"v43.0"`. `salesforce_ingestion` in templates #229, the resource and the sensor in #239 | unreleased | YAML `api_version` on the `auth_mode: soap` route needs no workaround (gate on 0.10.234) |
+| R2 | `cdc_events_to_dataframe` | (a) integer columns with NULLs stay nullable `Int64` (#229). (b) `metadata_prefix` (default `""`) and `on_metadata_collision: warn \| fail \| keep_source` (default `warn`, which logs and keeps the old overwrite) (#239). A per-table output is not built: filter on the `table` column downstream | unreleased | Write `metadata_prefix: _sdc_` (or `on_metadata_collision: fail`) when the source table has a column named like a metadata column |
+| R3 | registry manifest | `VALIDATION.md` documents every level in use, including `infra` and `unverified` (#228) | docs only (no release needed) | none |
+| R4 | `dataframe_to_parquet` | `{run_id}` in `file_path` is filled with the run id on every run, partitioned or not (#239; it was a bug) | unreleased | Hadoop FS destinations write `.../sdc-{run_id}.parquet` instead of a fixed `sdc.parquet`, so each run adds a file as the Data Collector did; the "each run replaces it" warning goes |
+
+The original ask rows, kept for the history:
 
 | # | Component | Ask | Evidence |
 |---|---|---|---|
@@ -104,3 +117,7 @@ Still NOT CHECKABLE here: nothing above was run against a real Data Collector wi
 - `polars_pipeline` sinks: `ndjson` is accepted.
 - `script_evaluator`: `language: groovy` shells out to a system `groovy`. The skill still runs Groovy through its own JVM runner; adopting the component is a separate decision.
 - `streamsets_engine` and `streamsets_workspace` import from `dagster_community_components` (both read, not run against a live engine).
+
+## Generic option names (templates PR #256, unreleased: next is 0.10.234)
+
+Three options were named after StreamSets and now have generic names; the old names stay as deprecated aliases: `xml_parser` `streamsets_tree_column` -> `tree_column`, `streamsets_flatten` -> `flatten_leaves`; `dataframe_flatten_nested_columns` `streamsets_list_index_naming: true` -> `list_index_style: l_prefix`. The converter writes `flatten_leaves` once `REGISTRY_RELEASED` in `convert.py` is raised to 0.10.234 (and then pins that release); until then it writes the released `streamsets_flatten`. **Run**: `tests/test_registry_0_10_228_routes.py::test_xml_parser_option_name_follows_the_released_registry`. The converter does not write the other two options.

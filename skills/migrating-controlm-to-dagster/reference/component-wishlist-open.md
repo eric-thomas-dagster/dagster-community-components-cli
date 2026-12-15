@@ -50,25 +50,32 @@ Converted (JSON exports): `Job:SAP:R3:CREATE` with one ABAP step (`program_name`
 `job_class`), `Job:SAP:R3:COPY` with `JobCount: SpecificJob` (`copy_job`), `Job:SAP:BW:ProcessChain` (`process_chain_id`).
 Everything else stays on the Control-M bridge, with the reason in the report. Asks, so those convert too:
 
-| # | Ask | Control-M | Today |
-|---|---|---|---|
-| S1 | `job_count` resolved by name at run time (`first_scheduled` / `last_scheduled` / first / last) | R3 COPY `JobCount` other than `SpecificJob` | bridged |
-| S2 | create a job with several steps, and ExternalCommand / ExternalProgram steps | R3 CREATE `Steps` | bridged unless exactly one ABAP step |
-| S3 | variant parameters set at run time (`VariantParameters` / `TemporaryVariantParameters`) | R3 CREATE steps | bridged |
-| S4 | start after an SAP event (`StartCondition: AfterEvent` + parameters), and trigger / watch SAP events | R3 jobs, `Job:SAP:R3:TriggerSapEvent` / `WatchSapEvent` | bridged |
-| S5 | BW InfoPackages; restart a process chain from the failed step | `Job:SAP:BW:InfoPackage`, `RerunOption` | InfoPackage bridged; restart is a note (a retry restarts the chain) |
-| S6 | copy the spool / job log to a file or the run log; spawned-job detection | `PostJobAction`, `DetectSpawnedJob` | note |
-| S7 | Data Archiving, batch input sessions, SAP profile (de)activation, monitor an existing SAP job | the other `Job:SAP:*` types | bridged |
-| S8 | live validation of `sap_job_trigger_asset` (tier `code`) | | dry run only here |
+**Templates PR #234 (merged 2026-12-14, in no release yet: next is 0.10.234) answers S1 to S7 in `sap_job_trigger_asset`, all opt-in.** Tier stays `code`: run against a fake XBP client only, not a live SAP system. The XBP parameter names for the newer calls could not be checked against SAP's reference, so every call takes an override (see the component README, "Control-M SAP job types"). The converter still bridges these jobs; adopting them needs a converter change gated on 0.10.234.
+
+| # | Ask | Control-M | Today | Registry status |
+|---|---|---|---|---|
+| S1 | `job_count` resolved by name at run time (`first_scheduled` / `last_scheduled` / first / last) | R3 COPY `JobCount` other than `SpecificJob` | bridged | **done (#234)**: `job_count_selector` (`first_scheduled` / `last_scheduled` / `first` / `last`), resolved through `BAPI_XBP_JOB_SELECT` (`job_select_params` overrides) |
+| S2 | create a job with several steps, and ExternalCommand / ExternalProgram steps | R3 CREATE `Steps` | bridged unless exactly one ABAP step | **done (#234)**: `steps` (ABAP, `external_command`, `external_program`), `BAPI_XBP_JOB_ADD_EXT_STEP` for the external ones |
+| S3 | variant parameters set at run time (`VariantParameters` / `TemporaryVariantParameters`) | R3 CREATE steps | bridged | **done (#234)** for `VariantParameters`: `variant_parameters` through `BAPI_XBP_VARIANT_CHANGE` (SELINFO rows; function and table overridable). **Open**: `TemporaryVariantParameters` (no confirmed XBP call for a temporary variant) |
+| S4 | start after an SAP event (`StartCondition: AfterEvent` + parameters), and trigger / watch SAP events | R3 jobs, `Job:SAP:R3:TriggerSapEvent` / `WatchSapEvent` | bridged | **done (#234)**: `start_condition: after_event` (`start_event_id`, `start_event_param`), `operation: raise_event` (`BAPI_XBP_EVENT_RAISE`) and `operation: watch_event` (`BAPI_XBP_BTC_EVTHISTORY_GET`) |
+| S5 | BW InfoPackages; restart a process chain from the failed step | `Job:SAP:BW:InfoPackage`, `RerunOption` | InfoPackage bridged; restart is a note (a retry restarts the chain) | **restart done (#234)**: `restart_failed_chain_attempts` (`RSPC_API_CHAIN_RESTART`). **Open**: InfoPackages (no SAP-documented RFC to start one; wrap it in a process chain) |
+| S6 | copy the spool / job log to a file or the run log; spawned-job detection | `PostJobAction`, `DetectSpawnedJob` | note | **done (#234)**: `job_log_to_run_log`, `job_log_path`, `spool_path` / `spool_step_number`, `wait_for_child_jobs` (`BAPI_XBP_JOB_CHILDREN_GET`) |
+| S7 | Data Archiving, batch input sessions, SAP profile (de)activation, monitor an existing SAP job | the other `Job:SAP:*` types | bridged | **monitor done (#234)**: `operation: monitor` watches an existing job by name/count. **Open**: Data Archiving and batch input sessions run as `steps` of a created job; SAP profile (de)activation has no confirmed XBP call |
+| S8 | live validation of `sap_job_trigger_asset` (tier `code`) | | dry run only here | **open**: no SAP system available; the tier stays `code` |
 
 DEFTABLE (XML) SAP jobs keep their parameters in `%%SAPR3-*` AUTOEDIT variables, which the converter does not read yet
 (no public sample to check the names against); they stay bridged and the report says to export the folder as JSON.
 
 ## Open (still, on 0.10.232)
 
-| # | Component | Gap | Effect on a Control-M migration today | Ask | Evidence |
-|---|---|---|---|---|---|
-| 13 | (Dagster core / no component) | A pool slot is one per step: no quantity per step, no shared vs exclusive locks, one pool per step | Quantitative resources with `Quantity > 1`, shared control resources and jobs with several resources are not enforced (noted). Searched: `"semaphore lock concurrency"` -> nothing | A resource-gate component (acquire N units of named counters / shared-exclusive locks before the step, e.g. backed by the instance's concurrency table) | **read** |
+Nothing open outside the SAP table. Row 13 is answered on templates main:
+
+## Done on templates main, not released (next: 0.10.234)
+
+| # | Answer | Converter change once released |
+|---|---|---|
+| 13 | **Templates PR #248**: new `resource_gate_resource` (named counters with a capacity, and shared / exclusive locks, in a SQL table: SQLite by default, Postgres for several hosts; leases renewed while the step runs) and an opt-in `resource_gate: {resource_key, counters: {name: qty}, locks: {name: shared\|exclusive}, timeout_seconds}` on `shell_command_asset` and `sql_asset`. Tier `code`: run with SQLite across 4 processes, not on Postgres. Not yet on `ssh_asset`, `spark_submit_asset`, `object_store_copy_asset` or `wait_until_asset` | Quantitative resources (`Quantity > 1`), control resources (shared / exclusive) and jobs with several resources become a `resource_gate` on shell and SQL jobs, with one `ResourceGateResourceComponent` in the project; gate on 0.10.234 |
+
 
 ## Converter follow-ups (the registry already has the piece; not asks)
 

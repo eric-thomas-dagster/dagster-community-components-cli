@@ -253,6 +253,20 @@ def test_xml_flattener_before_a_registry_sink_runs_as_xml_parser(project, monkey
     assert [(r["n"], r["item#id"], r["item.v"], r["item.v(0)"], r["item.v(1)"]) for r in got] == [(1, "1", "a", None, None), (1, "2", None, "b", "c")]
 
 
+def test_xml_parser_option_name_follows_the_released_registry(project, monkeypatch):
+    """xml_parser's generic `flatten_leaves` (templates #256, 0.10.234) is written only once that release is the newest on PyPI; until then the
+    released name `streamsets_flatten` (now a deprecated alias) is, so the generated project never needs an unreleased registry."""
+    out = project(_xml_pipeline(), PFX + "xmlname")
+    x = _yaml(out, PFX + "xmlname", "XmlParser")["attributes"]
+    assert x["streamsets_flatten"] is True and "flatten_leaves" not in x
+    _pins(out)
+    monkeypatch.setattr(cv, "REGISTRY_RELEASED", cv.REGISTRY_GENERIC_NAMES)
+    out = project(_xml_pipeline(), PFX + "xmlname2")
+    x = _yaml(out, PFX + "xmlname2", "XmlParser")["attributes"]
+    assert x["flatten_leaves"] is True and "streamsets_flatten" not in x
+    assert f'"dagster-community-components>={cv.REGISTRY_GENERIC_NAMES}"' in (out / "pyproject.toml").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("flat", [{"keepOriginalFields": False}, {"outputField": "/flat"}, {"fromField": "/a/xml"}])
 def test_xml_flattener_shapes_xml_parser_does_not_reproduce_stay_in_the_record_graph(flat):
     p = _xml_pipeline(**flat).pipelines["XML Flat"]

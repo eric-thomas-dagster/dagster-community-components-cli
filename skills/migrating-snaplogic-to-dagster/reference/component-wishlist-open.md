@@ -4,6 +4,8 @@
 
 ## Open asks found 2026-12-14 (checked on the released 0.10.230)
 
+**All six are answered in 0.10.232 (templates PR #201, read on templates main 2026-12-14):** `MySQLResourceComponent` and `SnowflakeResourceComponent` import their drivers on first use; `execute(sql, params=None, fetch_dicts=True)` on Postgres, Snowflake, SQLUrl and Databricks (`fetch_dicts=False` default there, to keep the old tuples); `insert_rows(schema, table, rows, create_table=False)` on those four and Oracle; a public `run_script_hook(...)` in `script_evaluator`; and `load_action` plus a public `build_load_action_sql` on `snowflake_copy_into_asset`. Nothing is open on the registry side. **The converter has not adopted them yet** (the "Converter change once released" column is the plan); that is converter work, not an ask.
+
 These came out of the work that un-stubbed the database families, Snowflake, S3, XML, REST Post, ELT Select / Transform and two Pipeline Execute child shapes (corpus 75.2% to 83.7% converted). Each line says how it was checked: **run** or **read** (the installed 0.10.230 `component.py`). Before writing these, every candidate was searched with `dagster-component search "..." --json`. Two looked like asks but are already released (see the last two rows): what stops the converter there is the asset-versus-op shape, not a missing feature.
 
 | Component | Ask | Why (from this corpus) | Checked | Converter change once released |
