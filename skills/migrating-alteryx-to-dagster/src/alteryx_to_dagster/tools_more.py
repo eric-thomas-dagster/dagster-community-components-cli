@@ -12,12 +12,14 @@ import re
 
 from . import formula as F
 from . import plan as P
+from . import registry_version as RV
 from .model import Tool, slug
 from .plan import PyAsset, ToolPlan, YamlDoc
 from .tools import (Stub, _anchors, _common, _desc, _formula_expr, _one_input, _py_asset, _py_multi, _used_anchors,
                     _wrap, upstream_fields)
 
 NUMERIC_TYPES = {"Byte", "Int16", "Int32", "Int64", "Float", "Double", "FixedDecimal"}
+TEXT_TYPES = {"String", "V_String", "WString", "V_WString"}
 
 
 # ---------------------------------------------------------------- shared helpers
@@ -319,8 +321,25 @@ def h_sort(ctx, tool: Tool, p: ToolPlan) -> None:
         p.status = P.COMPONENT
         p.notes.append("Sort on number/date fields -> sort, stable (the default since 0.10.232, set explicitly): Alteryx Sort is stable. Nulls first (Alteryx's docs do not say)")
         return
+    if RV.has(RV.REGISTRY_NEXT) and all(t in TEXT_TYPES for t in types):
+        # sort's dictionary_order_style by_character (registry 0.10.234) is rt.sort's collation: punctuation, digit runs
+        # as numbers, then letters with lower case first at each position; Nulls first ascending, last descending.
+        name = ctx.asset_name(tool, "Output")
+        p.outputs["Output"] = name
+        p.registry = ["sort"]
+        a = {**_common(ctx, tool, name, p), "upstream_asset_key": up, "by": [k for k, _ in keys],
+             "ascending_per_column": [a for _, a in keys], "na_position_per_column": ["first" if a else "last" for _, a in keys],
+             "stable": True, "dictionary_order": dictionary}
+        if dictionary:
+            a["dictionary_order_style"] = "by_character"
+        p.docs.append(YamlDoc("SortComponent", a))
+        p.status = P.COMPONENT
+        p.notes.append("Sort on text fields -> sort, stable, " + ("dictionary order by character (punctuation, digit runs as numbers, letters with lower case first)"
+                       if dictionary else "code-point order") + "; Nulls first ascending (Alteryx's docs do not say)")
+        return
     _single(ctx, tool, p, f"return rt.sort(in0, {[k for k, _ in keys]!r}, {[a for _, a in keys]!r}, dictionary_order={dictionary!r})",
-            "sort compares text by code point (B before a); Alteryx's default dictionary order is case-blind with digit runs compared as numbers",
+            ("sort's by-character dictionary order arrives in registry " + RV.REGISTRY_NEXT + "; the project pins " + RV.REGISTRY_MIN) if not RV.has(RV.REGISTRY_NEXT)
+            else "the sort fields' types were not saved as text, and sort's dictionary key would turn numbers in a mixed field into text",
             notes=["Sort -> rt.sort: stable; " + ("dictionary order (case-blind with lower case first, digit runs as numbers)" if dictionary else "code-point order") + "; field types unknown or text"])
 
 
@@ -623,7 +642,10 @@ _SUMM_REGISTRY = {"Sum": "sum", "Count": "size", "CountNonNull": "count", "Count
                   "First": "first", "Last": "last", "CountDistinct": None, "Median": "median"}
 
 
-SUMMARIZE_REGISTRY_NULL_SAFE = False  # flip when the registry summarize keeps Null groups (component-wishlist-open.md)
+def summarize_registry_null_safe() -> bool:
+    """summarize keeps Null group keys (dropna_groups: false) and gives Null for an only-Null Sum (sum_all_null: null)
+    from registry 0.10.234."""
+    return RV.has(RV.REGISTRY_NEXT)
 
 
 def h_summarize(ctx, tool: Tool, p: ToolPlan) -> None:
@@ -637,25 +659,26 @@ def h_summarize(ctx, tool: Tool, p: ToolPlan) -> None:
     # The registry summarize drops rows whose group-by value is Null (pandas groupby dropna, summarize/component.py:987)
     # and sums only-Null groups to 0, where Alteryx keeps a Null group and gives Null: it reproduces Alteryx only with a
     # null-safe group-by option (wishlist). Until then every Summarize runs through rt.summarize.
-    registry_ok = SUMMARIZE_REGISTRY_NULL_SAFE and (groups and numeric_ok and all(_SUMM_REGISTRY.get(a) for _, a, _, _ in others)
+    registry_ok = summarize_registry_null_safe() and (groups and numeric_ok and all(_SUMM_REGISTRY.get(a) for _, a, _, _ in others)
                                                    and [a for a in acts if a[1] == "GroupBy"] == acts[: len(groups)])
     if registry_ok:
         name = ctx.asset_name(tool, "Output")
         p.outputs["Output"] = name
         aggs = {n: {"col": f, "agg": _SUMM_REGISTRY[a]} for f, a, n, _ in others}
-        a = {**_common(ctx, tool, name, p), "upstream_asset_key": up, "group_by": [f for f, _ in groups], "aggregations": aggs}
+        a = {**_common(ctx, tool, name, p), "upstream_asset_key": up, "group_by": [f for f, _ in groups], "aggregations": aggs,
+             "dropna_groups": False, "sum_all_null": "null"}
         ren = {f: n for f, n in groups if f != n}
         if ren:
             a["group_by_rename"] = ren
-        p.todos.append("rows whose group-by value is Null are dropped (pandas groupby dropna); Alteryx keeps them as a Null group")
         p.registry = ["summarize"]
         p.docs.append(YamlDoc("SummarizeComponent", a))
-        p.status = P.COMPONENT_TODO
-        p.notes.append("Summarize -> summarize: groups in sorted key order (as Alteryx's original engine), Count -> size (all records), Count Non Null -> count; a Sum over only Nulls is 0 here (Alteryx's docs do not say)")
+        p.status = P.COMPONENT_TODO if p.todos else P.COMPONENT
+        p.notes.append("Summarize -> summarize: groups in sorted key order (as Alteryx's original engine) with a Null group kept, Count -> size (all records), Count Non Null -> count; a Sum over only Nulls is Null (Alteryx's docs do not say)")
         return
     _single(ctx, tool, p, f"return rt.summarize(in0, {[f for f, _ in groups]!r}, {acts!r})",
             ("the summarized fields' types were not saved in the workflow, and summarize adds numeric-looking text as strings (pandas 3)" if not numeric_ok else
-             "summarize drops rows whose group-by value is Null and sums only-Null groups to 0 (Alteryx keeps a Null group and gives Null); it also needs a group-by field and has a fixed ', ' concatenate separator"), notes=["Summarize -> rt.summarize: groups in sorted key order with a Null group kept; output field names from the grid (Sum_<field> by default)"])
+             ("summarize keeps a Null group and gives Null for an only-Null Sum only from registry " + RV.REGISTRY_NEXT + " (dropna_groups, sum_all_null); the project pins " + RV.REGISTRY_MIN
+              if not summarize_registry_null_safe() else "summarize needs a group-by field first in the grid, and its aggregations do not cover " + ", ".join(sorted({a for _, a, _, _ in others if not _SUMM_REGISTRY.get(a)}) or {"this grid"}))), notes=["Summarize -> rt.summarize: groups in sorted key order with a Null group kept; output field names from the grid (Sum_<field> by default)"])
 
 
 def h_crosstab(ctx, tool: Tool, p: ToolPlan) -> None:

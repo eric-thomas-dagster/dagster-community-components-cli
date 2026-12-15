@@ -136,6 +136,7 @@ When working through units by hand, report your own steps:
 - `reference/semantics.md`: Alteryx behaviour with sources.
 - `reference/registry-audit.md`: what the registry components actually do (file and line).
 - `reference/component-wishlist-open.md`: open gaps, with search evidence.
+- `reference/component-wishlist.md`: asks the registry delivered (templates PR) and whether the converter uses them; switches gated on the next registry release are in `registry_version.py`.
 - `docs/DESIGN.md`: design decisions, and what was kept from and fixed in the prior project.
 - `docs/corpus.md`: where every test sample comes from, and the results.
 - `reference/rewrite-route.md`: the rewrite route's gates, the measured trial and its limits.
