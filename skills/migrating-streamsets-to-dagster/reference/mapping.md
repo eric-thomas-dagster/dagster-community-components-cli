@@ -87,7 +87,9 @@ Stubs with a pointer to the registry (check `dagster-community-components` befor
 | `DatabricksDeltaLakeDTarget` | `DataframeToDatabricksComponent` (adopted for literal tables with drift on, CDC included when the table has key columns, see above) |
 | Table-to-table replication (multitable origin to a warehouse) | `SlingReplicationAssetComponent` (bring a Sling replication YAML) |
 | `AmazonS3DSource` to a table | `S3ToDatabaseAssetComponent` with `s3_monitor` |
-| `HdfsDTarget`, Hive stages | Object storage or the warehouse; no Hadoop in the target |
+| `MysqlDSource` (MySQL Binary Log) | `CdcEventsToDataframeComponent` + a STOPPED `MySQLCDCMonitorSensorComponent` (registry 0.10.232): the sensor reads the binlog each tick and starts a generated job (changes asset + pipeline); Include/Ignore Tables, Initial Offset, Start from Beginning and max batch size carry over; each change reaches the record graph in the stage's shape (`/Type /Table /Database /BinLogFilename /BinLogPosition /Data` or `/OldData`, `sdc.operation.type` 1/2/3). An update's before image is not carried. Run with a monitor-shaped batch, not against a MySQL server |
+| `HiveMetadataDProcessor` + `HdfsDTarget` + `HiveMetastoreDTarget` (+ `HiveQueryDExecutor`) | For one literal table: `HiveTableSyncComponent` (create the EXTERNAL Parquet table, add columns and partitions from the typed frame) -> `DataframeToParquetComponent` (WebHDFS, `{row.<col>}` partition directories) -> `HiveQueryAssetComponent` (`INVALIDATE METADATA`, impyla); registry 0.10.232. A table named per record, partitions from expressions, or another executor query keep the stubs, with the reason. Files are Parquet, and each run replaces `sdc.parquet` (registry ask R4) |
+| `HdfsDTarget`, Hive stages (other shapes) | Object storage or the warehouse; no Hadoop in the target |
 | Encrypt / decrypt fields | `runtime.crypto_fields` / `encrypt_value` / `decrypt_value` via `--override`; see *Encryption* below |
 | Groovy / JavaScript evaluators | Rewrite as Python and pass it with `--override`. The script text is kept in the manifest notes |
 | Jython evaluator | Translated (runs under CPython); see the catalog |
@@ -175,7 +177,7 @@ Each pipeline is classified in the report (`workload:` line, and `shape` in the 
 |---|---|---|
 | **batch** | bounded origins (files, tables, queries); a Transformer pipeline in STREAMING mode over file origins counts | converts and runs as a Dagster run |
 | **polling** | continuous in StreamSets but readable as micro-batches: Directory, File Tail, Kafka consumer, Elasticsearch, MongoDB, HTTP polling, Jython origin | converts; schedule the asset at the polling interval |
-| **unbounded** | a stream that never ends with no micro-batch reader here: CDC (Oracle, PostgreSQL, SQL Server, MySQL binlog), HTTP/TCP/UDP/WebSocket servers, queues | stays in StreamSets (tier 1, observe it) or is redesigned; a Dagster run is a batch |
+| **unbounded** | a stream that never ends with no micro-batch reader here: CDC (Oracle, PostgreSQL, SQL Server; MySQL binlog is now micro-batches on `mysql_cdc_monitor`, shape polling), HTTP/TCP/UDP/WebSocket servers, queues | stays in StreamSets (tier 1, observe it) or is redesigned; a Dagster run is a batch |
 
 On the 14 IBM trial pipelines: 10 batch, 1 polling, 2 unbounded (both CDC); three of the four Transformer pipelines are in BATCH mode and the fourth reads files. Most "streaming" estates are mostly batch or polling.
 
@@ -215,7 +217,7 @@ Not verified, so check on a real run before trusting parity:
 - That a batch origin's `no-more-data` event arrives after the last batch; and that event-lane records reach a stage only after the origin's last batch of that file.
 - Error handling: `TO_ERROR` records are counted (asset metadata `error_records`) but not written anywhere; `STOP_PIPELINE` raises.
 - Field Flattener with a root target (`/`) names the flattened fields without the parent's name (`/Data/id` becomes `/id`); with another target it prefixes the parent. The CDC-to-Delta sample only makes sense that way, but it is inferred from the pipeline, not from documentation.
-- The MySQL binary-log origin's record shape (`/Table /Type /Data /OldData`, header `sdc.operation.type`) in `tests/overrides/cdc_feed.py` is assumed from the sample pipeline's field names. No binlog reader is translated.
+- The MySQL binary-log origin's record shape (`/Table /Type /Data /OldData`, header `sdc.operation.type`) in `tests/overrides/cdc_feed.py` is assumed from the sample pipeline's field names; `rt.cdc_frame_origin` builds the same shape from the registry's `cdc_events_to_dataframe` frame (adds `/Database`, `/BinLogFilename`, `/BinLogPosition`), so it is also assumed.
 - The Delta Lake stage's behaviour beyond the SQL-write translation (null defaults, newline replacement, trimming, COPY INTO atomicity) is not reproduced.
 - Jython and JavaScript scripts run under CPython / QuickJS; whether a given script behaves the same is a per-script review. 19 of the 25 JavaScript scripts in the 27-pipeline sample run on a trivial record; the other 6 raise on missing input fields or an unsupported API, so they were not shown to be correct.
 - HTTP: `ARRAY_OBJECTS` is taken from a destination's own `jsonMode`; the `MULTIPLE_OBJECTS` form (one object per line) and the response handling are assumed.

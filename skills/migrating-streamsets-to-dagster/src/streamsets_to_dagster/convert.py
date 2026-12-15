@@ -1,6 +1,7 @@
 """Estate -> Dagster project. One asset per pipeline; every stage becomes a runtime call, a translated-with-caveat call, or a loud stub."""
 from __future__ import annotations
 
+import json
 import re
 import textwrap
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
 # offset_column; dataframe_to_snowflake / mongodb_writer / elasticsearch_asset / dataframe_to_s3 fields; sql_url_resource no_parameters; salesforce_resource
 # auth_mode soap). Everything else pins REGISTRY_BASE.
 REGISTRY_BASE, REGISTRY_NEXT = "0.10.206", "0.10.229"
+REGISTRY_CDC = "0.10.232"         # cdc_events_to_dataframe, mysql_cdc_monitor initial_offset / ignore_table_patterns / parquet transport, hive_table_sync (templates #196, #204)
 REGISTRY_RULES = "0.10.230"          # automation_condition_applicator: preset rules take allow_selection (templates PR #167)
 
 # The frame column a CDC-capable sink reads the record header `sdc.operation.type` from (rt.frame_sink writes it; the component strips it).
@@ -1275,6 +1277,9 @@ def _split_origin(p: Pipeline, order: list) -> tuple | None:
     if len(origins) != 1:
         return None
     s = origins[0]
+    if s.cls == "MysqlDSource":
+        attrs, notes = _mysql_cdc(p, s)
+        return (s, "CdcEventsToDataframeComponent", attrs, notes) if attrs is not None else None
     if s.cls == "MongoDBDSource":
         attrs, notes = _mongo_reader(s)
         return (s, "MongodbReaderComponent", attrs, notes) if attrs else None
@@ -1325,6 +1330,162 @@ def _split_origin(p: Pipeline, order: list) -> tuple | None:
     else:
         notes.append("no credentials are sent (add api_key_env_var, or username_env_var and password_env_var, to the reader's defs.yaml if the cluster needs them)")
     return s, "ElasticsearchReaderComponent", attrs, notes
+
+
+def _yaml_param(v, consts: dict, env: str):
+    """A stage value for a component YAML field: a literal as it is, a lone runtime parameter `${NAME}` as `{{ env.SDC_PARAM_NAME or '<exported default>' }}`
+    (read when the code location loads, like the record graph's SDC_PARAM_<NAME>), anything computed as None."""
+    v = "" if v is None else str(v)
+    m = re.fullmatch(r"\$\{\s*([A-Za-z_]\w*)\s*\}", v.strip())
+    if m:
+        name = m.group(1)
+        dflt = str(consts.get(name, "")).replace("'", "")
+        return "{{ env." + f"SDC_PARAM_{name}" + (f" or '{dflt}'" if dflt else f" or 'SET_SDC_PARAM_{name}'") + " }}"
+    if "${" in v or "#{" in v:
+        return None
+    return v
+
+
+def _mysql_cdc(p: Pipeline, s: Stage) -> tuple[dict | None, list[str]]:
+    """MySQL Binary Log origin on the registry's mysql_cdc_monitor sensor and cdc_events_to_dataframe asset (0.10.232). Returns the asset's attributes with
+    the sensor's under `_monitor`, or (None, why) when a setting has no equivalent."""
+    c, consts = s.conf, {k: v for k, v in p.constants.items()}
+    e = re.sub(r"[^A-Za-z0-9]", "_", s.instance).upper()
+    host = _yaml_param(c.get("config.hostname"), consts, e)
+    user = _yaml_param(c.get("config.username"), consts, e)
+    port = _yaml_param(c.get("config.port") or 3306, consts, e)
+    sid = _yaml_param(c.get("config.serverId"), consts, e)
+    if None in (host, user, port, sid) or not host or not user or not sid:
+        return None, ["host, user, port or server id is an expression"]
+    pw = str(c.get("config.password") or "")
+    m = re.fullmatch(r"\$\{\s*([A-Za-z_]\w*)\s*\}", pw.strip())
+    pw_env = f"SDC_SECRET_{m.group(1)}" if m else _stage_env(s, "PASSWORD")
+    include = [t.strip() for t in str(c.get("config.includeTables") or "").split(",") if t.strip()]
+    ignore = [t.strip() for t in str(c.get("config.ignoreTables") or "").split(",") if t.strip()]
+    notes = []
+    mon = {"host": host, "port": port, "username": user, "password_env_var": pw_env, "server_id": sid}
+    if include:
+        dbs = sorted({t.split(".", 1)[0] for t in include if "." in t})
+        if len(dbs) != len({t.split(".", 1)[0] for t in include}) or any("%" in d or "*" in d for d in dbs):
+            return None, ["Include Tables names a database pattern or a table without its database"]
+        mon.update(databases=dbs, table_patterns=include)
+    else:
+        db_env = f"SDC_MYSQL_DATABASE_{e}"
+        mon.update(database="{{ env." + db_env + " or 'SET_" + db_env + "' }}", table_patterns=["*"])
+        notes.append(f"StreamSets read every database on the server (Include Tables is empty); the monitor tracks named databases: set {db_env}, or list them under "
+                     "`databases` in the sensor's defs.yaml")
+    if ignore:
+        mon["ignore_table_patterns"] = ignore
+    if c.get("config.initialOffset"):
+        mon["initial_offset"] = str(c.get("config.initialOffset"))
+        notes.append(f"initial_offset {mon['initial_offset']!r} is used on the first tick; at cutover replace it with the Data Collector's last committed offset")
+    elif c.get("config.startFromBeginning"):
+        mon["on_first_run"] = "from_beginning"
+    else:
+        notes.append("first tick starts at the server's current position (Start from Beginning is off); at cutover set initial_offset to the Data Collector's last committed "
+                     "offset (file:position) so no change is lost or replayed")
+    if c.get("config.useSsl") is False or c.get("config.useSsl") is None:
+        mon["ssl_disabled"] = True
+        notes.append("TLS is off, as in the stage (ssl_disabled: true); turn it on if the server accepts TLS")
+    if c.get("config.maxBatchSize"):
+        mon["max_events_per_tick"] = int(c.get("config.maxBatchSize"))
+    notes += [f"runs as the registry's mysql_cdc_monitor sensor (stopped by default) and cdc_events_to_dataframe asset (needs dagster-community-components>={REGISTRY_CDC}): "
+              "each tick reads the binlog from the sensor's stored position until it catches up and starts one run of the job that materializes the changes asset and this "
+              "pipeline; the position is the sensor's cursor",
+              "a micro-batch, not a continuous stream: changes wait for the next tick (30 s minimum interval)",
+              "each change becomes a record shaped like the stage's: /Type (INSERT, UPDATE, DELETE), /Table, /Database, /BinLogFilename, /BinLogPosition, /Data (the row after "
+              "an insert or update) or /OldData (the row a delete removed), and the attribute sdc.operation.type (1 insert, 2 delete, 3 update). An update's before image is not "
+              "carried (/OldData is empty on an update)",
+              "values cross the run_config as strings for decimals, dates and bytes; for typed values set batch_transport: parquet and a batch_path both the sensor and the run can "
+              "read (object storage in Dagster+). Rows of several tables share one frame, so a column one table lacks is dropped from that table's records only when it is null "
+              "in every one of them (registry ask R2)",
+              f"set {pw_env} (the replication user's password)"
+              + "".join(f", SDC_PARAM_{n}" for n in re.findall(r"env\.SDC_PARAM_(\w+)", json.dumps(mon))) + ". Not run against a real MySQL; the monitor is not live-validated"]
+    for k in ("config.connectTimeout", "config.enableKeepAlive", "config.maxWaitTime"):
+        if c.get(k) not in (None, "", False):
+            notes.append(f"{k.split('.', 1)[1]} has no equivalent on the monitor and is not applied")
+            break
+    return {"metadata_columns": ["table", "schema", "log_file", "log_pos"], "_monitor": mon}, notes
+
+
+_VALUE_EL = re.compile(r"\$\{\s*record:value\(\s*'/([A-Za-z_][\w]*)'\s*\)\s*\}")
+
+
+def _hive_split(p: Pipeline, order: list) -> tuple[dict | None, str]:
+    """Hive drift synchronization (Hive Metadata -> Hadoop FS data lane + Hive Metastore metadata lane, optionally a Hive Query executor on the Hadoop FS
+    event lane) on registry components (0.10.232): hive_table_sync keeps the table's columns and partitions in step with the pipeline's frame,
+    dataframe_to_parquet writes the files over WebHDFS, hive_query_asset runs an INVALIDATE METADATA. Returns ({stage roles, attrs, notes}, "") or (None, why)."""
+    metas = [s for s in order if s.cls == "HiveMetadataDProcessor"]
+    if not metas:
+        return None, ""
+    if len(metas) != 1:
+        return None, "more than one Hive Metadata processor"
+    m = metas[0]
+    c, consts = m.conf, dict(p.constants)
+    if len(m.outputs) != 2:
+        return None, "the Hive Metadata processor does not have its data and metadata lanes"
+    data = [s for s in order if m.outputs[0] in s.inputs]
+    meta = [s for s in order if m.outputs[1] in s.inputs]
+    if len(data) != 1 or data[0].cls != "HdfsDTarget" or len(meta) != 1 or meta[0].cls != "HiveMetastoreDTarget" or len(data[0].inputs) != 1 or len(meta[0].inputs) != 1:
+        return None, "the data lane does not go to one Hadoop FS destination and the metadata lane to one Hive Metastore destination"
+    hdfs, store = data[0], meta[0]
+    queries = [s for s in order if any(e in s.inputs for e in hdfs.events)]
+    if any(q.cls != "HiveQueryDExecutor" for q in queries) or len(queries) > 1:
+        return None, "the Hadoop FS event lane feeds a stage other than one Hive Query executor"
+    db = _yaml_param(c.get("dbNameEL") or "default", consts, "")
+    table = _yaml_param(c.get("tableNameEL"), consts, "")
+    if not db or not table:
+        return None, (f"the table name ({c.get('tableNameEL')!r}) or database name is a record expression: hive_table_sync keeps one literal table in step "
+                      "(one component instance per table, or keep the stages in StreamSets)")
+    parts = []
+    for e in c.get("partitionList") or []:
+        mm = _VALUE_EL.fullmatch(str(e.get("valueEL") or "").strip())
+        if not e.get("name") or not mm or mm.group(1) != e.get("name"):
+            return None, f"partition {e.get('name')!r} takes its value from {e.get('valueEL')!r}, not from the record field of the same name"
+        parts.append(e["name"])
+    if c.get("externalTable"):
+        loc = _yaml_param(c.get("tablePathTemplate"), consts, "")
+        if not loc:
+            return None, "the external table's path template is a record expression"
+    else:
+        loc = "/user/hive/warehouse/" + ("" if db == "default" else f"{db}.db/") + str(table)
+    e = re.sub(r"[^A-Za-z0-9]", "_", m.instance).upper()
+    he = re.sub(r"[^A-Za-z0-9]", "_", hdfs.instance).upper()
+    host_env, port_env, web_env = f"SDC_HIVE_HOST_{e}", f"SDC_HIVE_PORT_{e}", f"SDC_WEBHDFS_URL_{he}"
+    conn = {"host": "{{ env." + host_env + " or 'SET_" + host_env + "' }}", "port": "{{ env." + port_env + " or '10000' }}"}
+    if c.get("hiveConfigBean.useCredentials"):
+        conn.update(auth="LDAP", username="{{ env." + f"SDC_HIVE_USER_{e}" + " or 'SET_" + f"SDC_HIVE_USER_{e}" + "' }}", password_env_var=_stage_env(m, "PASSWORD"))
+    sync = {**conn, "database": db, "table": table, "location": loc, "storage_format": "PARQUET", "create_table": True, "add_columns": True, "add_partitions": True,
+            **({"partition_columns": parts} if parts else {}), "driver": "pyhive"}
+    pq = {"file_path": "${" + web_env + "}" + loc + "".join(f"/{x}={{row.{x}}}" for x in parts) + "/sdc.parquet", "drop_routing_columns": bool(parts),
+          "compression": "snappy"}
+    notes = [f"Hive drift synchronization runs as registry components (needs dagster-community-components>={REGISTRY_CDC}): hive_table_sync creates {db}.{table} "
+             "if it is missing, adds the columns a new field needs and registers new partitions, from the pipeline's frame; then dataframe_to_parquet writes the frame "
+             f"under {loc} over WebHDFS" + (f", one directory per {parts} value" if parts else ""),
+             f"set {host_env} / {port_env} (the HiveServer2 in {c.get('hiveConfigBean.hiveJDBCUrl')!r}) and {web_env} (the NameNode's WebHDFS URL, e.g. "
+             f"webhdfs://namenode:9870, for {hdfs.conf.get('hdfsTargetConfigBean.hdfsUri')!r}); Kerberos needs auth: KERBEROS and storage_options",
+             f"files are Parquet (StreamSets wrote {hdfs.conf.get('hdfsTargetConfigBean.dataFormat') or 'its data format'}); a table hive_table_sync creates is EXTERNAL, "
+             "STORED AS PARQUET",
+             "each run REPLACES sdc.parquet in every " + ("partition directory it writes" if parts else "run: the table holds only the last run's rows")
+             + ", where StreamSets added new files. dataframe_to_parquet accepts {run_id} in file_path but does not fill it in (registry ask R4); until it does, give each run "
+             "its own directory or file name before relying on this for an incremental source",
+             "column types come from the frame's pandas dtypes, not from the JDBC precision/scale headers the processor read; set column_types to pin one",
+             "a column type change is not applied (StreamSets fails the record; here the file holds the new type and Hive reads it as the old)",
+             "not run against a Hive or HDFS cluster (the DDL is checked with plan() in the tests)"]
+    qattrs, qnote = None, ""
+    if queries:
+        q = queries[0]
+        qs = [str(x) for x in (q.conf.get("config.queries") or [])]
+        if len(qs) == 1 and re.match(r"(?is)\s*invalidate\s+metadata\b", qs[0]):
+            qe = re.sub(r"[^A-Za-z0-9]", "_", q.instance).upper()
+            qattrs = {"host": "{{ env." + f"SDC_IMPALA_HOST_{qe}" + " or 'SET_" + f"SDC_IMPALA_HOST_{qe}" + "' }}",
+                      "port": "{{ env." + f"SDC_IMPALA_PORT_{qe}" + " or '21050' }}", "driver": "impyla", "hql": f"INVALIDATE METADATA {db}.{table}"}
+            qnote = (f"the Impala INVALIDATE METADATA after each file closed runs once per run after the files are written (hive_query_asset, impyla; set "
+                     f"SDC_IMPALA_HOST_{qe} / SDC_IMPALA_PORT_{qe} for {q.conf.get('config.hiveConfigBean.hiveJDBCUrl')!r})")
+        else:
+            return None, f"the Hive Query executor runs {qs!r}; only a single INVALIDATE METADATA is mapped"
+    return {"meta": m, "hdfs": hdfs, "store": store, "query": queries[0] if queries else None, "sync": sync, "parquet": pq, "hql": qattrs,
+            "notes": notes + ([qnote] if qnote else [])}, ""
 
 
 def _xml_split(p: Pipeline, order: list, split: tuple | None):
@@ -1455,9 +1616,34 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
     osplit = _split_origin(p, order) if not any(t == p.title for t, _ in (overrides or {})) else None
     sink_asset = origin_asset = xml_asset = ""
     xsplit = _xml_split(p, order, split)
+    hsplit, hive_why = _hive_split(p, order) if not split and not any(t == p.title for t, _ in (overrides or {})) else (None, "")
+    hive_extra = []
     cols = (split[4] if split and len(split) > 4 else {}) or {}
     colsrc = (", cols={" + ", ".join(f"{k!r}: {v}" for k, v in cols.items()) + "}") if cols else ""
     for s in order:
+        if hsplit and s is hsplit["meta"]:
+            sink_asset = f"{name}_{slug(s.instance)}"
+            pq_asset = f"{name}_{slug(hsplit['hdfs'].instance)}"
+            docs = [{"type": "dagster_community_components.HiveTableSyncComponent", "attributes": {"asset_name": sink_asset, "upstream_asset_key": xml_asset or name,
+                                                                                                    "group_name": "streamsets", **hsplit["sync"]}},
+                    {"type": "dagster_community_components.DataframeToParquetComponent", "attributes": {"asset_name": pq_asset, "upstream_asset_key": sink_asset,
+                                                                                                         "group_name": "streamsets", **hsplit["parquet"]}}]
+            hive_extra = [{"asset": pq_asset, "deps": [sink_asset]}]
+            if hsplit["hql"]:
+                q_asset = f"{name}_{slug(hsplit['query'].instance)}"
+                docs.append({"type": "dagster_community_components.HiveQueryAssetComponent", "attributes": {"asset_name": q_asset, "group_name": "streamsets",
+                                                                                                             "deps": [pq_asset], **hsplit["hql"]}})
+                hive_extra.append({"asset": q_asset, "deps": [pq_asset]})
+            import yaml
+            files[f"defs/{slug(p.title)}/{sink_asset}/defs.yaml"] = yaml.safe_dump_all(docs, sort_keys=False, width=140)
+            translated += 1
+            for t in hsplit["notes"]:
+                caveats.append(f"{s.instance}: {t}")
+            lines.append(f"    rt.frame_sink(run, {s.instance!r}, inputs={s.inputs!r})")
+            continue
+        if hsplit and s in (hsplit["hdfs"], hsplit["store"], hsplit["query"]):
+            translated += 1
+            continue
         if xsplit and s is xsplit[0]:
             xml_asset = f"{name}_{slug(s.instance)}"
             import yaml
@@ -1472,11 +1658,20 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
         if osplit and s is osplit[0]:
             origin_asset = f"{name}_{slug(s.instance)}"
             import yaml
-            files[f"defs/{slug(p.title)}/{origin_asset}/defs.yaml"] = yaml.safe_dump(
-                {"type": f"dagster_community_components.{osplit[1]}", "attributes": {"asset_name": origin_asset, "group_name": "streamsets", **osplit[2]}}, sort_keys=False, width=140)
+            attrs = {k: v for k, v in osplit[2].items() if not k.startswith("_")}
+            docs = [{"type": f"dagster_community_components.{osplit[1]}", "attributes": {"asset_name": origin_asset, "group_name": "streamsets", **attrs}}]
+            if "_monitor" in osplit[2]:
+                cdc_job = f"{name}_cdc_job"
+                docs.append({"type": "dagster_community_components.MySQLCDCMonitorSensorComponent",
+                             "attributes": {"sensor_name": f"{name}_binlog_sensor", **osplit[2]["_monitor"], "job_name": cdc_job, "op_name": origin_asset,
+                                            "minimum_interval_seconds": 30, "default_status": "stopped", "emit_materialization": False}})
+            files[f"defs/{slug(p.title)}/{origin_asset}/defs.yaml"] = yaml.safe_dump_all(docs, sort_keys=False, width=140)
             translated += 1
             for t in osplit[3]:
                 caveats.append(f"{s.instance}: {t}")
+            if osplit[1] == "CdcEventsToDataframeComponent":
+                lines.append(f"    rt.cdc_frame_origin(run, {s.instance!r}, sdc_origin, outputs={s.outputs!r})")
+                continue
             drop = ['_id', '_score'] if osplit[1] == "ElasticsearchReaderComponent" else []          # the reader's own columns; MongoDB's _id is part of the document
             lines.append(f"    rt.frame_origin(run, {s.instance!r}, sdc_origin, outputs={s.outputs!r}, drop={drop!r})")
             continue
@@ -1509,6 +1704,8 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
             lines.append(f"    {call}")
         except (_Stub, Untranslatable, KeyError, TypeError, ValueError, IndexError) as e:
             why = str(e) if isinstance(e, (_Stub, Untranslatable)) else f"the stage's configuration is incomplete or unexpected ({type(e).__name__}: {e})"
+            if hive_why and s.cls in ("HiveMetadataDProcessor", "HiveMetastoreDTarget", "HdfsDTarget", "HiveQueryDExecutor"):
+                why += f"; the registry's hive_table_sync route (dagster-community-components>={REGISTRY_CDC}) does not apply: {hive_why}"
             stubs.append((s, why))
             lines.append(f"    {_stub_call(s, why)}")
             detail = [f"{s.stage_name}"]
@@ -1516,7 +1713,7 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
                 detail.append("script: " + str(s.conf.get("script") or "")[:1500].replace("\n", " ⏎ "))
             items.append(Item("stage", f"{p.title} / {s.instance} ({s.cls})", name, UNMAPPED, "stub", [why, *detail], {}))
     origin = [s for s in order if s.role == "origin"]
-    streaming = [STREAMING_ORIGINS[s.cls] for s in origin if s.cls in STREAMING_ORIGINS and (p.title, s.instance) not in (overrides or {})]
+    streaming = [STREAMING_ORIGINS[s.cls] for s in origin if s.cls in STREAMING_ORIGINS and (p.title, s.instance) not in (overrides or {}) and not (osplit and s is osplit[0])]
     streaming += [BATCHED_CONTINUOUS[s.cls] + " origin (polls forever in StreamSets, read as one batch here)" for s in origin if s.cls in BATCHED_CONTINUOUS]
     if p.execution_mode and p.execution_mode not in ("STANDALONE", "CLUSTER_BATCH", "BATCH"):
         caveats.append(f"execution mode {p.execution_mode} is not reproduced (a Dagster run is one batch process)")
@@ -1551,7 +1748,8 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
     sensor = _sensor_src(p, name, lines, s3conns, target, sched) if sched else None
     dest_insts = [s.instance for s in order if s.role == "destination"]
     whole_read = shape == "batch" and not any(s.cls in OFFSET_ORIGINS for s in order if s.role == "origin") and bool(dest_insts)
-    project.setdefault("triggers", {})[name] = {"sched": sched, "sensor": sensor, "target": target}
+    cdc_sensor = f"{name}_binlog_sensor" if osplit and "_monitor" in osplit[2] else ""
+    project.setdefault("triggers", {})[name] = {"sched": sched, "sensor": sensor, "target": target, "cdc": cdc_sensor}
     retry = idioms.retry(p)
     tags, owners = idioms.tags(p), idioms.owners(p)
     head = textwrap.dedent(f'''\
@@ -1586,17 +1784,22 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
             + (f"    run.dests = {set(dest_insts)!r}\n" if dest_insts else "")
             + body + "\n    stats = run.execute()\n"
             + (f"    for m in rt.report_destinations(run, __SDC_DESTS_{name}__):\n        context.log_event(m)\n" if dmap else "")
-            + ("    yield dg.Output(rt.frame(run" + (", typed=True" if split and split[1] == "DataframeToDatabricksComponent" else "") + "), metadata=rt.materialize_metadata(run, stats))\n"
+            + ("    yield dg.Output(rt.frame(run" + (", typed=True" if (split and split[1] == "DataframeToDatabricksComponent") or hsplit else "") + "), metadata=rt.materialize_metadata(run, stats))\n"
                "    yield rt.error_check(stats)\n" + ("    yield rt.records_check(run)\n" if whole_read else "")
                if sink_asset else
                "    yield dg.MaterializeResult(metadata=rt.materialize_metadata(run, stats), check_results=[rt.error_check(stats)" + (", rt.records_check(run)" if whole_read else "") + "])\n")
             + f"__SDC_TRIGGER_{name}__")
+    if osplit and "_monitor" in osplit[2]:
+        code += (f"\n\n# The job the MySQL CDC monitor sensor starts (defs/{slug(p.title)}/{origin_asset}/defs.yaml): the changes asset, then this pipeline.\n"
+                 f"{name}_cdc_job = dg.define_asset_job({name + '_cdc_job'!r}, selection=dg.AssetSelection.assets({origin_asset!r}, {name!r}))\n")
     status = CONVERTED
     if stubs or caveats or streaming:
         status = REVIEW
     if not origin or any(s.role == "origin" for s, _ in stubs):
         status = UNMAPPED
     shape, shape_note = workload_shape(p)
+    if osplit and "_monitor" in osplit[2]:
+        shape, shape_note = "polling", "continuous in StreamSets; here micro-batches started by the registry's mysql_cdc_monitor sensor"
     notes = [f"workload: {shape_note}", f"{translated}/{stage_count} stages translated" + (f", {replaced} replaced by hand-written code" if replaced else "")]
     if streaming:
         notes.append("continuous origin: " + ", ".join(streaming))
@@ -1611,7 +1814,7 @@ def convert_pipeline(p: Pipeline, items: list[Item], overrides: dict | None = No
                  Item("pipeline", p.title, name, status, "stubs" if stubs else ("caveats" if caveats else ""), notes + caveats + [caveats_cp],
                       {"asset": name, "deps": [origin_asset] if origin_asset else [],
                        **({"assets": [{"asset": name, "deps": [origin_asset] if origin_asset else []}] + ([{"asset": xml_asset, "deps": [name]}] if xml_asset else [])
-                           + ([{"asset": sink_asset, "deps": [xml_asset or name]}] if sink_asset else [])
+                           + ([{"asset": sink_asset, "deps": [xml_asset or name]}] if sink_asset else []) + hive_extra
                            + ([{"asset": origin_asset, "deps": []}] if origin_asset else [])} if (sink_asset or origin_asset) else {})}))
     return code, name, {"resources": sorted(set(conns.values())), "s3_resources": sorted(set(s3conns.values())), "records_check": whole_read, "pool": pool or "", "schedule": list(sched) if sched else [], "retry": bool(retry), "kinds": idioms.kinds(p),
                         "lineage": {"sources": ["/".join(k) for _, k, _ in srcs], "destinations": ["/".join(k) for _, k, _ in dsts]}, "config_fields": list(fields),
@@ -1737,7 +1940,8 @@ def convert(est: Estate, pkg: str = "streamsets_migrated", overrides: dict | Non
         else:
             trig = ""
         code = code.replace(f"__SDC_TRIGGER_{name}__", trig)
-        metas[title]["trigger"] = "automation" if ups[name] else "sensor" if t["sensor"] else "schedule" if t["sched"] else ""
+        metas[title]["trigger"] = "automation" if ups[name] else "sensor" if t["sensor"] or t.get("cdc") else "schedule" if t["sched"] else ""
+        metas[title]["sensor_name"] = t.get("cdc") or (f"{name}_sensor" if t["sensor"] else "")
         metas[title]["upstream_pipelines"] = ups[name]
         metas[title]["freshness_seconds"] = expected(name)
         if metas[title]["trigger"] != "schedule":
@@ -1910,6 +2114,12 @@ def write_project(result: Result, out_dir: Path, pkg: str) -> None:
         deps += [f'"dagster-community-components>={REGISTRY_NEXT}"']          # templates PR #135 fields and behaviour (see REGISTRY_NEXT)
     if "AutomationConditionApplicatorComponent" in yamls:
         deps += [f'"dagster-community-components>={REGISTRY_RULES}"']
+    if "HiveTableSyncComponent" in yamls:
+        deps += [f'"dagster-community-components>={REGISTRY_CDC}"', '"pyhive[hive]"', '"fsspec"', '"requests"', '"pyarrow"']          # pyhive for HiveServer2, fsspec webhdfs
+    if "HiveQueryAssetComponent" in yamls:
+        deps += ['"impyla"']
+    if any(x in yamls for x in ("CdcEventsToDataframeComponent", "MySQLCDCMonitorSensorComponent")):
+        deps += [f'"dagster-community-components>={REGISTRY_CDC}"', '"mysql-replication"', '"pymysql"']          # the monitor's binlog client
     # one dagster-community-components requirement, at the highest version any route needs; no duplicates
     pins = [d for d in deps if d.startswith('"dagster-community-components')]
     deps = list(dict.fromkeys(d for d in deps if d not in pins))

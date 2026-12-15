@@ -26,10 +26,9 @@ def test_fully_translated_pipeline_is_review_with_caveats_not_converted(result):
     assert any("LastModified" in n for n in i.notes)          # offset semantics are stated, not hidden
 
 
-def test_streaming_cdc_pipeline_is_unmapped_with_a_question(result):
-    i = by_source(result, "pipeline")["MySQL CDC to Delta Lake"]
-    assert i.status == UNMAPPED and "MySQL binary-log CDC" in " ".join(i.notes)
-    assert any("continuous origin" in q for q in result.questions["MySQL CDC to Delta Lake"])
+def test_mysql_cdc_pipeline_runs_on_the_monitor_sensor_for_review(result):
+    i = by_source(result, "pipeline")["MySQL CDC to Delta Lake"]          # registry 0.10.232: mysql_cdc_monitor + cdc_events_to_dataframe, no longer a stub
+    assert i.status == REVIEW and "mysql_cdc_monitor" in " ".join(i.notes) and "continuous origin" not in " ".join(i.notes)
 
 
 def test_scripts_that_are_stubs_carry_the_script_text(tmp_path):
@@ -44,7 +43,7 @@ def test_scripts_that_are_stubs_carry_the_script_text(tmp_path):
 
 def test_every_untranslated_stage_has_its_own_unit(result):
     stubs = [i for i in result.items if i.kind == "stage"]
-    assert len(stubs) == 5
+    assert len(stubs) == 4                     # the four Hive/HDFS stages of the drift sample (its table is named per record)
     assert sum(len(m["stubs"]) for m in result.meta["pipelines"].values()) == len(stubs)
 
 

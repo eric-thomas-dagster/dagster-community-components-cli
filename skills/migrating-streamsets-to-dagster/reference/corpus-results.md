@@ -9,8 +9,8 @@ There is no larger corpus and no Transformer export, so these numbers describe t
 | AWS Marketplace Data | 11 | 10 | 1 Groovy evaluator (`tests/overrides/forward_fill.py`) | yes, with the override |
 | MySQL Schema replication to Delta Lake | 5 | 5 | 0 | yes: every table copied, pipeline ends on the `no-more-data` event |
 | Salesforce Accounts to Databricks Delta Lake | 2 | 2 | 0 | yes, against a fake Salesforce client; a second run reads only new accounts (stored offset) |
-| MySQL CDC to Delta Lake | 7 | 6 | 1 origin (`tests/overrides/cdc_feed.py`, a stand-in feed) | yes: inserts, an update and a delete applied by key. The binlog reader itself is not translated |
-| Drift Synchronization for Hive | 5 | 1 | 4 Hive/HDFS stages retired by hand (`tests/overrides/`) | yes, with the Hadoop half replaced by a local file |
+| MySQL CDC to Delta Lake | 7 | 7 (registry 0.10.232: the origin runs as `mysql_cdc_monitor` + `cdc_events_to_dataframe`) | 0 | yes: a monitor-shaped batch through the generated job applies inserts, an update and a delete by key (`tests/test_registry_0_10_232_routes.py`). Not run against a MySQL binlog |
+| Drift Synchronization for Hive | 5 | 1 (with a literal table name, all 5: `hive_table_sync` + `dataframe_to_parquet` + `hive_query_asset`, 0.10.232) | 4 Hive/HDFS stages retired by hand (`tests/overrides/`): the sample names its table per record, which the registry route does not cover | yes, with the Hadoop half replaced by a local file; and with a literal table, the registry route against SQLite, a local directory for WebHDFS and a faked HiveServer2 |
 
 Every Delta Lake run writes to SQLite, standing in for Databricks: the generated SQL is tested, the Databricks dialect and COPY INTO semantics are not.
 "Runs end to end" means the converted stage graph moves the data the way the tests describe; it has not been compared with a real StreamSets run.
