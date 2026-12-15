@@ -34,6 +34,16 @@ These asks cover the 5 stages that still emit a loud stub. The registry already 
 
 These are low value next to C1 to C5, because few migrations are still on Hadoop. File them after the CDC asks.
 
+### Found by the rewrite-route trials (2026-12-14, against 0.10.231 and 0.10.232)
+
+Five rewrites written blind from their generated prompts used these components and hit these problems (`reference/rewrite-route.md`, "Five more pipelines").
+
+| # | Component | Ask | Evidence |
+|---|---|---|---|
+| R1 | `salesforce_resource` (and every component with a version-like string field) | Accept `api_version: "43.0"` in YAML. Today the dg template resolver renders the quoted string through Jinja's native types, so it arrives as the float 43.0 and validation fails. The component's own docstring example (`"58.0"`) fails the same way. A `field_validator(mode="before")` that turns a number into a string would fix it. | The Salesforce rewrite had to construct the resource class in Python instead of YAML. The converter's `auth_mode: soap` YAML route is exposed to the same failure (not yet reproduced on the converter side). |
+| R2 | `cdc_events_to_dataframe` | (a) A per-table output, or nullable dtypes (`Int64`). Today it unions every table in a batch into one frame, so an integer column that is NULL in one row, or missing from another table, becomes float; a column that is null in all of one table's rows is dropped for that table. (b) Prefix metadata columns, or fail on a collision: a metadata column named `table` overwrites a source column of the same name. | Confirmed with a probe in the MySQL CDC rewrite. A CDC apply then auto-creates FLOAT columns for integer keys. |
+| R3 | registry manifest | Use only the documented tier names. `mysql_cdc_monitor` carries `unverified` and `http_file_download_asset` carries `infra`; neither is in the tier table. | Two trials could not say what tier they were adopting. |
+
 ## Closed: the 0.10.228 asks (resolved in 0.10.229, templates #162)
 
 Both asks filed after 0.10.228 were resolved in 0.10.229 (templates #162) and are adopted:

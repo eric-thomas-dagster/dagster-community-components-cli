@@ -310,10 +310,11 @@ def emit(p: Pipeline, s: Stage, files: dict | None = None) -> tuple[str, list[st
             return f"rt.field_flattener(run, {I}, ['/'], {c.get('config.nameSeparator') or '.'!r}, '/', True, {lanes}{err}{pre})", n
         if (c.get("config.flattenType") or "") != "SPECIFIC_FIELDS":
             raise _Stub("only ENTIRE_RECORD and SPECIFIC_FIELDS flattening are translated")
-        if (c.get("config.collisionFieldAction") or "TO_ERROR") != "TO_ERROR":
-            n.append("name-collision handling other than TO_ERROR is not applied")
+        coll = c.get("config.collisionFieldAction") or "TO_ERROR"
+        if coll != "TO_ERROR":
+            n.append(f"name collisions ({coll}) overwrite the existing field")
         return (f"rt.field_flattener(run, {I}, {list(c.get('config.fields') or [])!r}, {c.get('config.nameSeparator') or '.'!r}, "
-                f"{c.get('config.flattenTargetField') or '/'!r}, {bool(c.get('config.removeFlattenedField'))}, in_place={bool(c.get('config.flattenInPlace'))}, {lanes}{err}{pre})"), n
+                f"{c.get('config.flattenTargetField') or '/'!r}, {bool(c.get('config.removeFlattenedField'))}, in_place={bool(c.get('config.flattenInPlace'))}, collision={coll!r}, {lanes}{err}{pre})"), n
 
     if cls == "SelectorDProcessor":
         preds = []

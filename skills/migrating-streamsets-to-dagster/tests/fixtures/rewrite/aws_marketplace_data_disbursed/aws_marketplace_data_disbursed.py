@@ -96,6 +96,7 @@ def _engine(var: str) -> sa.Engine:
     kinds={"streamsets", "s3", "mysql"},
     deps=[SOURCE],
     retry_policy=dg.RetryPolicy(max_retries=3),
+    pool="mysql_database",              # the converter's pool for this connection, so the two routes share one limit
     check_specs=[dg.AssetCheckSpec("no_error_records", asset=ASSET, description="Warns when rows were sent to the error lane (counts per stage)")],
     description="S3 marketplace CSVs into per-file tables; older rows of the same table are retired after each file.",
 )

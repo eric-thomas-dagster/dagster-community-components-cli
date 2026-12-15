@@ -213,7 +213,7 @@ class fx:
 
     @staticmethod
     def substring(s, start, end=None):
-        s = str(s)
+        s = "" if s is None else str(s)                  # a missing field is an empty string, never the text "None"
         return s[int(start):] if end is None else s[int(start):int(end)]
 
     @staticmethod
@@ -641,7 +641,8 @@ def field_filter(run: Run, inst: str, op: str, fields: list[str], *, inputs, out
     run.add(st)
 
 
-def field_flattener(run: Run, inst: str, fields: list[str], sep: str, target: str, remove: bool, *, in_place: bool = False, inputs, outputs, on_error="TO_ERROR", pre=(), req=()):
+def field_flattener(run: Run, inst: str, fields: list[str], sep: str, target: str, remove: bool, *, in_place: bool = False, collision: str = "TO_ERROR", inputs, outputs, on_error="TO_ERROR", pre=(), req=()):
+    """collision: TO_ERROR (default: a flattened name that already exists sends the record to error) or anything else (the flattened value overwrites)."""
     def flat(v, prefix):
         if isinstance(v, dict):
             for k, x in v.items():
@@ -667,9 +668,14 @@ def field_flattener(run: Run, inst: str, fields: list[str], sep: str, target: st
             base = "" if target in ("", "/") else f.strip("/").replace("/", sep)      # flattening to the root drops the parent's name (mapping.md: unverified)
             for k, x in flat(sub, base):
                 if target in ("", "/"):
+                    if collision == "TO_ERROR" and k in r.value and not (k == f.strip("/") and remove):
+                        raise ValueError(f"flattened field name {k!r} collides with an existing field")
                     r.value[k] = x                       # keys such as `a.c[0]` are names, not paths
                 else:
-                    set_path(r.value, target.rstrip("/") + "/" + k, x)
+                    path = target.rstrip("/") + "/" + k
+                    if collision == "TO_ERROR" and get_path(r.value, path, _MISSING) is not _MISSING:
+                        raise ValueError(f"flattened field name {path!r} collides with an existing field")
+                    set_path(r.value, path, x)
         return r
     holder: dict = {}
     each = _each(holder, run, one)
@@ -881,20 +887,27 @@ def jdbc_target(run: Run, inst: str, url_fn, table_fn, op: str, *, inputs, on_er
     def go(recs):
         by_table: dict = {}
         for r in recs:
-            by_table.setdefault(table_fn(r), []).append(r.value)
-        for table, rows in by_table.items():
+            by_table.setdefault(table_fn(r), []).append(r)
+        for table, batch in by_table.items():
+            rows = [r.value for r in batch]
             if run.dry:
                 run.log(f"[dry run] {inst}: would {op} {len(rows)} row(s) into {table}")
                 continue
             eng = _engine(url_fn())
-            tbl = sa.Table(table, sa.MetaData(), autoload_with=eng)
+            try:
+                tbl = sa.Table(table, sa.MetaData(), autoload_with=eng)
+            except sa.exc.NoSuchTableError:
+                for r in batch:                            # a record for a table that does not exist is a record error, not a failed run
+                    run._err(st, r, f"NoSuchTableError: table {table!r} does not exist")
+                continue
             with eng.begin() as conn:
                 if op == "INSERT":
                     conn.execute(tbl.insert(), [{k: v for k, v in row.items() if k in tbl.c} for row in rows])
                 else:
                     raise SdcCaveat(f"SDC-CAVEAT: {inst}: operation {op} is not translated")
         return {}
-    run.add(Stage(inst, go, inputs=inputs, on_error=on_error, pre=pre, req=req))
+    st = Stage(inst, go, inputs=inputs, on_error=on_error, pre=pre, req=req)
+    run.add(st)
 
 
 def jdbc_query_executor(run: Run, inst: str, url_fn, queries, *, inputs, on_error="TO_ERROR", pre=(), req=()):
@@ -975,6 +988,14 @@ def _s3_client(inst: str, key: str = "", secret: str = "", region: str = "", end
     return client.get_client() if hasattr(client, "get_client") else client
 
 
+def _s3_mark(m: str) -> tuple[str, str]:
+    """An S3 offset is `<LastModified>|<key>`; an older offset (LastModified alone) still means "after every object of that time"."""
+    if not m:
+        return ("", "")
+    stamp, sep, key = m.partition("|")
+    return (stamp, key) if sep else (stamp, "\uffff")
+
+
 def s3_origin(run: Run, inst: str, bucket_fn, prefix_fn, pattern: str, fmt: str, *, header: bool, delimiter: str, outputs, events, batch: int = 1000,
               key_fn=None, secret_fn=None, region: str = "", endpoint_fn=None, path_style: bool = False):
     """Amazon S3 origin for DELIMITED (CSV) and JSON: lists `<bucket>/<prefix>` matching `pattern`, emits batches, and a finished-file event per object.
@@ -997,12 +1018,13 @@ def s3_origin(run: Run, inst: str, bucket_fn, prefix_fn, pattern: str, fmt: str,
                 if k.endswith("/") or not fnmatch.fnmatch(k.rsplit("/", 1)[-1], pattern):
                     continue
                 found.append((str(o.get("LastModified", "")), k, o))
-        mark = run.offsets_in.get(inst, "")
+        mark = _s3_mark(run.offsets_in.get(inst, ""))
+        new = sorted((x for x in found if (x[0], x[1]) > mark), key=lambda x: (x[0], x[1]))     # (LastModified, key): objects sharing a timestamp are not skipped
         if run.probe:
-            run.pending += [k for s, k, _ in found if s > mark or not mark]
+            run.pending += [k for _, k, _ in new]
             return
-        for stamp, key_name, o in sorted((x for x in found if x[0] > mark or not mark), key=lambda x: (x[0], x[1])):
-            run.offsets_out[inst] = max(run.offsets_out.get(inst, ""), stamp)
+        for stamp, key_name, o in new:
+            run.offsets_out[inst] = max(run.offsets_out.get(inst, ""), f"{stamp}|{key_name}", key=lambda m: _s3_mark(m))
             n = 0
             obj = client.get_object(Bucket=bucket, Key=key_name)
             lm = o.get("LastModified")

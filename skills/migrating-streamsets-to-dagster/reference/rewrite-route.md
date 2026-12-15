@@ -1,6 +1,6 @@
 # The rewrite route: gates, measured evidence, limits
 
-The second route of the skill (`SKILL.md`, "Phase 4b"). `analyze` writes a facts-only spec per pipeline, and `prompt` writes the instructions. Claude then writes the pipeline's Dagster code from scratch, with `dagster-expert` and `dagster-community-components`. `accept` runs the gates. The converter stays the default and the fallback. This file says what was measured. **Nothing here shows the rewrite route is better than the converter**: one pipeline was rewritten, by one author, once.
+The second route of the skill (`SKILL.md`, "Phase 4b"). `analyze` writes a facts-only spec per pipeline, and `prompt` writes the instructions. Claude then writes the pipeline's Dagster code from scratch, with `dagster-expert` and `dagster-community-components`. `accept` runs the gates. The converter stays the default and the fallback. This file says what was measured. **Nothing here shows the rewrite route is better than the converter.** All 6 samples were rewritten once each. One was rewritten by the session that built the route; 5 by fresh agents that had only their generated prompt. All 6 passed the gates, and none was run against a real system.
 
 ## File and manifest formats
 
@@ -64,7 +64,56 @@ What the rewrite did differently from the converter:
 - It counts an UPDATE that fails (no such table) as a JDBC Query executor error record. The converter's handling of that case was not compared.
 - Retry forever became 3 retries. This is stated in the header; the converter writes its own retry policy, and the two were not compared.
 
-Not run: the rewrite of the 5 other samples. That includes the 2 pipelines where the route should earn its keep: "Drift Synchronization for Hive" (4 stubs) and "MySQL CDC to Delta Lake" (a stubbed continuous origin). Also not run: the estate prompt followed end to end, a second author, any comparison against a real Data Collector or real S3 or MySQL, and repeat runs.
+## Five more pipelines, written blind (2026-12-14)
+
+Each of the other 5 samples went to a fresh agent. It had only its generated prompt, a new `create-dagster` project, the converter's project as a read-only reference, and the `accept` command. It was told not to edit the skill, the spec or the gates, and to report every defect it found in them. These agents were not the session that wrote the route. They were the same model, though, so they are not independent authors.
+
+| Pipeline | Converter today | Rewrite | Accept runs | Agent time |
+|---|---|---|---|---|
+| AWS Marketplace Data (14 objects, a Stream Selector, a Groovy evaluator) | translated, 0 stubs | 1 asset and a sensor; registry `aws_s3_resource` and `sql_url_resource` (both `code`); Groovy forward-fill reimplemented in Python; moto S3 and SQLite in the test | 1 | 18 min |
+| Drift Synchronization for Hive | **4 stubs** (Hive Metadata, Hive Metastore, Hadoop FS, Hive Query) | 3 assets and a schedule; registry `sql_url_resource`, `hdfs_resource`, `hive_table_sync` (DDL planned with its `plan()`); Impala through impyla | 2 | 86 min (59 of them were the author's own test waiting out production retry delays) |
+| MySQL CDC to Delta Lake | **stubbed origin** (continuous binlog) | registry `mysql_cdc_monitor` sensor (STOPPED: the source has no trigger), then `cdc_events_to_dataframe`, then a hand-written CDC apply by key | 2 | 19 min |
+| MySQL Schema replication to Delta Lake | translated | 1 asset and a schedule; incremental by primary key, resuming after a STOP_PIPELINE | 1 | 20 min |
+| Salesforce Accounts to Databricks Delta Lake | translated | 1 asset and a schedule; `salesforce_resource` (`code`) built in Python because its YAML rejects `api_version: "43.0"` (registry ask R1) | 1 | 15 min |
+
+All 5 were accepted. Both failed first runs were false positives in `no_secret_values`: an environment variable name in a constant, and an f-string URL template. Neither held a secret, and both cases are now fixed in the gate (below). Every agent used 200,000 to 255,000 tokens.
+
+The 5 reports listed 56 defects or missing facts in total. Several reports found the same ones. What changed because of them:
+
+- **Spec:**
+  - Lane predicates were cut at 400 characters ("predi ..."), so a reader had to rebuild lane-to-consumer routing from the JSON. Values are now printed in full (up to 4,000 characters), with a per-lane table: lane, predicate, the stages that read it.
+  - Connections listed only the converter's per-stage names. They now list the secret and plain parameters each stage references (`SDC_SECRET_salesforce_pwd`, `SDC_PARAM_...`), every name the converter's `.env.example` holds for the pipeline, and the naming and precedence rules. One environment then serves both routes during cutover.
+  - An unset On Record Error now says `TO_ERROR` (the Data Collector default). Custom CSV delimiter settings that the selected format ignores are dropped. An empty list (no partitions) is kept as a fact. The schedule says it is the converter's default cron. Converter caveats are labelled gaps to close, not behavior to copy.
+- **Prompt:**
+  - The test paths are generated from the pipeline: its lanes, the stages that reject records, DISCARD and STOP_PIPELINE stages, preconditions (tested directly where the graph cannot reach them), event lanes, and incremental reads. They replace a generic list that asked for things the pipeline did not have.
+  - The header lives only in the unit's `__init__.py`. It may name schedules and asset checks. Only the ids in the accounting list need a line.
+  - `dagster-expert` and `dg scaffold` are optional, with a fallback. The prompt states the real spec path, the minimum registry release (0.10.232), the full set of tier names, and the plain-package layout.
+  - Pool, STOPPED by default for a sensor or schedule the source does not have, idempotent retried writes, `allow_retries=False` for errors a retry cannot fix, and a retry delay the test can set to 0.
+- **Gates:**
+  - `matches_spec` now checks the pool. It checks that every name in every header line exists (trigger, error handling and retry included, against assets, sensors, schedules and checks). It also checks that a sensor or schedule defaults to STOPPED when the source has no trigger.
+  - `no_secret_values` judges the matched value, not the whole line. Environment variable names, templates and placeholders pass. A literal on a line that merely contains "test" no longer does.
+  - `accept --out-dir` writes the gate record somewhere other than next to the spec.
+- **Converter runtime** (found by reading it as a reference draft). Each fix has a regression test in `tests/test_rewrite_trial_fixes.py`:
+  - `str:substring` on a missing field gave the text "None".
+  - The JDBC Producer failed the whole run on a missing table instead of sending those records to error.
+  - The S3 origin's offset was LastModified alone, so an object sharing the last timestamp was skipped. The offset is now `<LastModified>|<key>`, and an older offset still reads as before.
+  - Field Flattener ignored name collisions (the default is TO_ERROR).
+- **Registry:** asks R1 to R3 in `component-wishlist-open.md` (Salesforce `api_version`, `cdc_events_to_dataframe` dtypes and table union, undocumented tier names).
+
+The tightened gates were re-run on all 6 rewrites, with the regenerated specs:
+
+- The 5 blind rewrites still passed.
+- The committed Disbursed fixture failed the new pool check: the rewrite written in this session had never set `pool`. It has since been fixed.
+
+Not run: the estate prompt followed end to end, a second model or a person as author, repeat runs (no variance estimate), and any comparison against a real Data Collector, S3, MySQL, Hive or Databricks.
+
+Not acted on: these defects need facts the export does not hold. Each rewrite stated its assumption in its header.
+
+- the newline replacement character when it is left at its default;
+- whether an S3 batch can span objects;
+- the lane order at a CDC destination;
+- schema scope for a binlog origin that reads all schemas;
+- a WebHDFS address for Hadoop FS.
 
 ## Failure patterns found and fixed
 
@@ -78,7 +127,8 @@ The fixes went into the generator, the gate or the prompt, not into the pipeline
 
 Measured on the 6 samples:
 
-- **Size:** a spec is 9.6 to 17.7 KB of markdown and a prompt 19.7 to 27.6 KB (roughly 5,000 to 7,000 tokens at 4 characters per token, an estimate).
+- **Size:** after the trial fixes, a spec is 11.2 to 20.0 KB of markdown (it was 9.6 to 17.7 KB) and a prompt about 10 KB more. That is roughly 6,000 to 8,000 tokens at 4 characters per token, an estimate.
+- **Agent effort:** 15 to 86 minutes and 200,000 to 255,000 tokens for each blind rewrite, 1 or 2 accept runs.
 - **Time:** `accept` takes about 45 seconds on this machine, mostly loading definitions and the behavior test.
 
 Not measured: the output tokens and iterations the rewrite took. The one rewrite passed its behavior test on the first run and the gates on the second; the first gate failures were route and prompt defects, not rewrite iterations.

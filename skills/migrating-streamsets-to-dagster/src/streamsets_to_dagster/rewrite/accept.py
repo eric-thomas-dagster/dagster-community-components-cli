@@ -36,8 +36,10 @@ from .introspect import corpus, default_python, docstrings, env_for, introspect,
 from .spec import norm_text
 
 SECRET_LITERAL = re.compile(r"""(?i)\b\w*(?:password|passwd|secret|token|api_?key|private_?key|credential)\w*\s*[:=]\s*(['"])(?!<)([^'"\n]{6,})\1""")
-URL_CREDS = re.compile(r"[a-z][a-z0-9+.-]*://[^/\s:@'\"]+:[^/\s@'\"]{3,}@")
-ENV_OK = re.compile(r"(?i)env_var|EnvVar|environ|getenv|monkeypatch|setenv|<redacted>|\$\{?\w|fake|dummy|example|test")
+URL_CREDS = re.compile(r"[a-z][a-z0-9+.-]*://[^/\s:@'\"]+:([^/\s@'\"]{3,})@")
+ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")                       # an environment variable NAME, e.g. "SDC_SECRET_JDBC_01_PASSWORD"
+NOT_A_VALUE = re.compile(r"[{}$<>]|^\*+$")                         # an interpolation ({token}, ${X}), a placeholder (<redacted>) or a mask
+TEST_SET = re.compile(r"setenv|environ\[|EnvVar|monkeypatch")       # a test setting a stand-in value for a local fake
 MAPPED = ("replaced by", "folded into", "merged into")
 
 
@@ -128,17 +130,22 @@ def g_matches(ctx: Ctx) -> dict:
     out = ex["asset"]
     if out not in assets or not assets[out]["executable"]:
         problems.append(f"the output asset `{out}` is missing (downstream pipelines and lineage depend on this key)")
+    scheds = {s["name"]: s for s in ctx.snapshot["schedules"]}
+    checks = {f"{c['asset']}:{c['name']}" for c in ctx.snapshot.get("checks", [])} | {c["name"] for c in ctx.snapshot.get("checks", [])}
+    known = set(assets) | set(sensors) | set(scheds) | checks
     stage_assets: dict[str, list[str]] = {}
-    for st in ctx.spec["stages"]:
-        a = ctx.accounting.get(st["instance"])
+    stages = {st["instance"] for st in ctx.spec["stages"]}
+    for oid in ctx.spec["accounting"]:
+        a = ctx.accounting.get(oid)
         if not a or a["verb"] not in MAPPED:
             continue
-        missing = [n for n in a["names"] if n not in assets and n not in sensors]
+        missing = [n for n in a["names"] if n not in known]
         if not a["names"]:
-            problems.append(f"`{st['instance']}` says `{a['verb']}` but names no asset or sensor in backticks")
+            problems.append(f"`{oid}` says `{a['verb']}` but names nothing in backticks")
         if missing:
-            problems.append(f"`{st['instance']}` maps to {', '.join(f'`{m}`' for m in missing)}, which is not an asset or sensor in the project")
-        stage_assets[st["instance"]] = [n for n in a["names"] if n in assets]
+            problems.append(f"`{oid}` maps to {', '.join(f'`{m}`' for m in missing)}, which is not an asset, sensor, schedule or asset check in the project")
+        if oid in stages:
+            stage_assets[oid] = [n for n in a["names"] if n in assets]
     kept = skipped = 0
     for a, b in ex["order_pairs"]:
         A, B = stage_assets.get(a), stage_assets.get(b)
@@ -150,7 +157,8 @@ def g_matches(ctx: Ctx) -> dict:
             kept += 1
         else:
             problems.append(f"order {a} -> {b} is lost: {', '.join(B)} is not downstream of {', '.join(A)}")
-    notes.append(f"{kept} of {len(ex['order_pairs'])} stage pair(s) kept" + (f", {skipped} not compared (a stage dropped, or mapped only to a sensor)" if skipped else ""))
+    notes.append(f"{kept} of {len(ex['order_pairs'])} stage pair(s) kept" + (f", {skipped} not compared (a stage dropped, or mapped only to a sensor)" if skipped else "")
+                 + " (two stages in one asset are compared at asset level only: their order inside it is the behavior test's to show)")
     if out in assets:
         anc = _ancestors(assets, out)
         lost = [k for k in [*ex["lineage_sources"], *ex["upstream_assets"]] if k not in anc]
@@ -168,6 +176,12 @@ def g_matches(ctx: Ctx) -> dict:
                 problems.append("no schedule targets the pipeline's assets")
             else:
                 notes.append("schedule(s): " + ", ".join(f"{s['name']} `{s['cron']}` ({s['status'].rsplit('.', 1)[-1].lower()})" for s in sch))
+        if not trig:
+            loud = [s["name"] for s in [*sensors.values(), *ctx.snapshot["schedules"]] if set(s["assets"]) & unit and "STOPPED" not in s["status"].upper()]
+            if loud:
+                problems.append(f"the source has no trigger, but {', '.join(f'`{x}`' for x in loud)} would start the pipeline by default: make it default to STOPPED")
+        if ex.get("pool") and assets[out].get("pool", "") != ex["pool"]:
+            problems.append(f"`{out}` runs in pool `{assets[out].get('pool') or 'none'}`, the converter's pool is `{ex['pool']}` (it keeps runs from overloading that connection)")
         want = ex["retries"]
         got = assets[out]["retries"]
         if want is None and got < 1:
@@ -232,12 +246,19 @@ def g_stubs(ctx: Ctx) -> dict:
     return gate("no_stub_left", not hits, "no loud stub (SDC-CAVEAT) in the unit's code" if not hits else f"a loud stub remains at {', '.join(hits[:5])}: that stage is not ported")
 
 
+def _secret_values(line: str) -> list[str]:
+    """The literal values on a line that look like a credential: the value itself is judged, not the rest of the line."""
+    vals = [m.group(2) for m in SECRET_LITERAL.finditer(line)] + [m.group(1) for m in URL_CREDS.finditer(line)]
+    return [v for v in vals if not ENV_NAME.match(v) and not NOT_A_VALUE.search(v)]
+
+
 def g_secrets(ctx: Ctx) -> dict:
-    files = list(ctx.files) + sorted((ctx.project / "tests").glob(f"test_{ctx.uid}_*.py"))
+    tests = sorted((ctx.project / "tests").glob(f"test_{ctx.uid}_*.py"))
+    files = list(ctx.files) + tests
     hits = []
     for f in files:
         for n, ln in enumerate(f.read_text(encoding="utf-8-sig").splitlines(), 1):
-            if (SECRET_LITERAL.search(ln) or URL_CREDS.search(ln)) and not ENV_OK.search(ln):
+            if _secret_values(ln) and not (f in tests and TEST_SET.search(ln)):
                 hits.append(f"{f.name}:{n}")
     return gate("no_secret_values", not hits, f"none found in {len(files)} file(s)" if not hits else "credential-looking literal at " + ", ".join(hits[:5]))
 

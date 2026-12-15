@@ -33,13 +33,15 @@ except ModuleNotFoundError:
     defs = dg.load_from_defs_folder(path_within_project=Path("src") / pkg)
 g = defs.resolve_asset_graph()
 repo = defs.get_repository_def()
-retries = {}
+retries, pools = {}, {}
 for a in defs.assets or []:
     if isinstance(a, dg.AssetsDefinition):
         ops = list(a.node_def.iterate_op_defs()) if hasattr(a.node_def, "iterate_op_defs") else [a.node_def]
         rp = [o.retry_policy for o in ops if getattr(o, "retry_policy", None)]
+        pl = sorted({o.pool for o in ops if getattr(o, "pool", None)})
         for k in a.keys:
             retries[k.to_user_string()] = max((r.max_retries for r in rp), default=0)
+            pools[k.to_user_string()] = pl[0] if pl else ""
 def job_assets(name):
     try:
         return sorted(k.to_user_string() for k in repo.get_job(name).asset_layer.selected_asset_keys)
@@ -49,7 +51,7 @@ assets = []
 for k in sorted(g.get_all_asset_keys(), key=lambda x: x.to_user_string()):
     n = g.get(k)
     s = k.to_user_string()
-    assets.append({"key": s, "parents": sorted(p.to_user_string() for p in n.parent_keys), "retries": retries.get(s, 0), "executable": bool(n.is_executable),
+    assets.append({"key": s, "parents": sorted(p.to_user_string() for p in n.parent_keys), "retries": retries.get(s, 0), "pool": pools.get(s, ""), "executable": bool(n.is_executable),
                    "automation": str(n.automation_condition) if n.automation_condition is not None else None, "kinds": sorted(n.kinds or [])})
 def jn(s):
     try:
