@@ -72,7 +72,7 @@ Each linked page shows the prompt, the components chosen, every `defs.yaml`, and
 | 35 | [Verified metric answer](dcc_verified_metric_answer.md) | `database_query`, `mcp_server_resource`, `checkpoint`, `agentic_pipeline`, `agent_result_to_dataframe`, `filter`, `dataframe_to_snowflake`, `failure_alert_sensor` |
 | 36 | [Hallucination trap](dcc_hallucination_trap.md) | `context_sql_tool_server`, `checkpoint`, `agentic_pipeline`, `python_asset`, `event_automation` |
 | 37 | [Weekly exec brief with verified numbers only](dcc_weekly_exec_brief_verified.md) | `database_query`, `checkpoint`, `agentic_pipeline`, `hitl_site_gate`, `static_site`, `static_site_publish`, `agent_result_to_dataframe`, `filter`, `smtp_send_asset`, `asset_job`, `asset_to_job_trigger_sensor`, `cron_schedule`, `failure_alert_sensor` |
-| 38 | KPI pack that blocks until all numbers pass (example pending) | |
+| 38 | [KPI pack that blocks until all numbers pass](dcc_kpi_pack_blocking.md) | `document_corpus`, `context_sql_tool_server`, `agentic_pipeline`, `checkpoint`, `python_asset` |
 | 39 | [Stale context rejection](dcc_stale_context_rejection.md) | `checkpoint`, `litellm_agent` |
 | 40 | [Custom judge verifiers with a cost off-switch](dcc_judge_verifiers_off_switch.md) | `database_query`, `context_sql_tool_server`, `agentic_pipeline`, `checkpoint`, `python_asset` |
 | 41 | [Slack data bot that only posts verified answers](dcc_slack_verified_data_bot.md) | `slack_ingestion`, `dataframe_to_snowflake`, `cron_schedule`, `slack_agent_request_sensor`, `slack_chat_tools`, `context_sql_tool_server`, `checkpoint`, `anthropic_agent`, `slack_reply`, `failed_run_agent_sensor`, `slack_approval_gate` |
