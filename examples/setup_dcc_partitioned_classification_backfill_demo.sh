@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# Example "dcc_partitioned_classification_backfill" from dagster-community-components-cli/examples/dcc_partitioned_classification_backfill.md.
+# Scaffold built by the DCC agent (dagster-component-ui.vercel.app/dcc-agent) from this request:
+# Classify support tickets as a daily-partitioned asset starting 2025-06-01, using model A and
+# prompt v1. Then add a second asset that reclassifies the same partitions with model B and prompt
+# v2. Backfill all partitions for the v2 asset. Build a comparison asset per day showing agreement
+# rate and the categories that shifted most. Add an asset check that warns if daily agreement
+# drops below 85%.
+#
+# The plan is five daily-partitioned stages from 2025-06-01: tickets from Snowflake, v1
+# classification (model A, prompt v1), v2 reclassification (model B, prompt v2), a per-day
+# comparison asset, and a Slack-notifying WARN check when agreement falls below 85%. The
+# agentic_pipeline step records prompt version/hash, model, tokens and cost as asset metadata by
+# default. I couldn't verify every nested field in the agentic_pipeline source and step schema, so
+# run `dg check defs` on the scaffold and adjust those two blocks if it flags anything.
+#
+# Before the first run, check these assumptions:
+# - Placeholders to replace: Snowflake table SUPPORT.PUBLIC.TICKETS and its columns, the category
+# list, and models A/B (gpt-4o-mini vs gpt-4o). Prompts v1/v2 are drafts.
+# - Prompt version (`version: v1/v2`), prompt hash, model, tokens, cost and LLM calls are emitted
+# automatically as asset metadata by agentic_pipeline, so no extra code is needed.
+# - Field names inside the agentic_pipeline `source`/`map` step, and the `records` explode field,
+# follow the walkthrough and README but weren't fully verifiable; if `dg check defs` complains,
+# adjust those blocks.
+# - Backfill all v2 partitions with: `dg launch --assets ticket_class_v2_classify
+# --partition-range 2025-06-01...<yesterday>` (or the UI backfill). Downstream frame, join,
+# comparison and check assets then fill in. This is a command to run, not a YAML component.
+# - Env vars: SNOWFLAKE_SQLALCHEMY_URL (snowflake-sqlalchemy URL), OPENAI_API_KEY,
+# SLACK_WEBHOOK_URL. Add a cron_schedule component for daily runs if you want automation.
+# - No human approval step was requested, so none is added; the check is WARN-severity and
+# non-blocking.
+#
+# Usage: bash this_script.sh [project_dir]
+#   DCC_NO_PROMPT=1      don't ask for env vars (set them in .env later)
+#   DCC_PACKAGE=<spec>   install dagster-community-components from <spec> (a version pin, git URL or wheel)
+set -euo pipefail
+
+PROJECT="${1:-partitioned_classification_backfill}"
+fail() { echo "✗ $*" >&2; exit 1; }
+command -v uv >/dev/null 2>&1 || fail "uv is required: https://docs.astral.sh/uv/getting-started/installation/"
+[ -e "$PROJECT" ] && fail "$PROJECT already exists; pass another directory name"
+case "$PROJECT" in [a-zA-Z]*) ;; *) fail "the project name must start with a letter: $PROJECT" ;; esac
+
+uvx create-dagster@latest project "$PROJECT" --uv-sync
+cd "$PROJECT"
+uv add "${DCC_PACKAGE:-dagster-community-components}" 'anyio>=4.9,<4.15' 'aws-encryption-sdk' 'duckdb' 'jsonschema>=4.0.0' 'litellm>=1.30.0' 'mcp>=1.30,<3' 'pandas' 'pandas>=1.5.0' 'pandas>=2.0.0' 'pyarrow>=10.0.0' 'requests' 'sqlalchemy>=1.4' 'sqlalchemy>=2.0.0'
+DEFS=$(ls -d src/*/defs | head -1)
+
+mkdir -p "$DEFS/database_query"
+cat > "$DEFS/database_query/defs.yaml" <<'DCC_YAML'
+type: dagster_community_components.DatabaseQueryComponent
+attributes:
+  asset_name: support_tickets
+  database_url_env_var: SNOWFLAKE_SQLALCHEMY_URL
+  query: "SELECT ticket_id, subject, body, created_at FROM SUPPORT.PUBLIC.TICKETS"
+  partition_type: daily
+  partition_start: "2025-06-01"
+  partition_date_column: created_at
+  group_name: ticket_classification
+  kinds: [snowflake]
+DCC_YAML
+
+mkdir -p "$DEFS/agentic_pipeline"
+cat > "$DEFS/agentic_pipeline/defs.yaml" <<'DCC_YAML'
+type: dagster_community_components.AgenticPipelineComponent
+attributes:
+  asset_name_prefix: ticket_class_v1
+  group_name: ticket_classification
+  partition_type: daily
+  partition_start: "2025-06-01"
+  source: {kind: upstream_asset, upstream_asset_key: support_tickets}
+  steps:
+    - id: classify
+      op: map
+      version: v1
+      model: gpt-4o-mini
+      temperature: 0
+      max_tokens: 4000
+      prompt_template: "Classify this support ticket into exactly one of: billing, bug, account_access, feature_request, how_to, other.\n\nTicket: {item}"
+      output_schema:
+        type: object
+        properties:
+          ticket_id: {type: string}
+          category: {type: string, enum: [billing, bug, account_access, feature_request, how_to, other]}
+        required: [ticket_id, category]
+      output_join: records
+  outputs:
+    assets: [classify]
+DCC_YAML
+
+mkdir -p "$DEFS/agentic_pipeline_2"
+cat > "$DEFS/agentic_pipeline_2/defs.yaml" <<'DCC_YAML'
+type: dagster_community_components.AgenticPipelineComponent
+attributes:
+  asset_name_prefix: ticket_class_v2
+  group_name: ticket_classification
+  partition_type: daily
+  partition_start: "2025-06-01"
+  source: {kind: upstream_asset, upstream_asset_key: support_tickets}
+  steps:
+    - id: classify
+      op: map
+      version: v2
+      model: gpt-4o
+      temperature: 0
+      max_tokens: 4000
+      prompt_template: "You are a support triage lead. Choose the single best category from: billing, bug, account_access, feature_request, how_to, other. Prefer the customer's primary intent over secondary mentions.\n\nTicket: {item}"
+      output_schema:
+        type: object
+        properties:
+          ticket_id: {type: string}
+          category: {type: string, enum: [billing, bug, account_access, feature_request, how_to, other]}
+        required: [ticket_id, category]
+      output_join: records
+  outputs:
+    assets: [classify]
+DCC_YAML
+
+mkdir -p "$DEFS/agent_result_to_dataframe"
+cat > "$DEFS/agent_result_to_dataframe/defs.yaml" <<'DCC_YAML'
+type: dagster_community_components.AgentResultToDataFrameComponent
+attributes:
+  asset_name: ticket_class_v1_frame
+  upstream_asset_key: ticket_class_v1_classify
+  mode: explode
+  explode_field: records
+  flatten_nested: true
+  partition_type: daily
+  partition_start: "2025-06-01"
+  group_name: ticket_classification
+DCC_YAML
+
+mkdir -p "$DEFS/agent_result_to_dataframe_2"
+cat > "$DEFS/agent_result_to_dataframe_2/defs.yaml" <<'DCC_YAML'
+type: dagster_community_components.AgentResultToDataFrameComponent
+attributes:
+  asset_name: ticket_class_v2_frame
+  upstream_asset_key: ticket_class_v2_classify
+  mode: explode
+  explode_field: records
+  flatten_nested: true
+  partition_type: daily
+  partition_start: "2025-06-01"
+  group_name: ticket_classification
+DCC_YAML
+
+mkdir -p "$DEFS/dataframe_join"
+cat > "$DEFS/dataframe_join/defs.yaml" <<'DCC_YAML'
+type: dagster_community_components.DataframeJoin
+attributes:
+  asset_name: ticket_class_joined
+  left_asset_key: ticket_class_v1_frame
+  right_asset_key: ticket_class_v2_frame
+  how: inner
+  "on": [ticket_id]
+  suffixes: [_a, _b]
+  partition_type: daily
+  partition_start: "2025-06-01"
+  group_name: ticket_classification
+DCC_YAML
+
+mkdir -p "$DEFS/pandas_pipeline"
+cat > "$DEFS/pandas_pipeline/defs.yaml" <<'DCC_YAML'
+type: dagster_community_components.PandasPipelineComponent
+attributes:
+  asset_name: daily_classification_comparison
+  upstream_asset_key: ticket_class_joined
+  operations:
+    - op: sql
+      query: |
+        SELECT
+          COUNT(*) AS n_tickets,
+          AVG(CASE WHEN category_a = category_b THEN 1.0 ELSE 0.0 END) AS agreement_rate,
+          (SELECT string_agg(category_a || ' -> ' || category_b || ': ' || CAST(n AS VARCHAR), '; ')
+             FROM (SELECT category_a, category_b, COUNT(*) AS n FROM self
+                   WHERE category_a <> category_b GROUP BY 1, 2 ORDER BY n DESC LIMIT 5)) AS top_shifts
+        FROM self
+  partition_type: daily
+  partition_start: "2025-06-01"
+  group_name: ticket_classification
+DCC_YAML
+
+mkdir -p "$DEFS/metric_threshold_alert"
+cat > "$DEFS/metric_threshold_alert/defs.yaml" <<'DCC_YAML'
+type: dagster_community_components.MetricThresholdAlertComponent
+attributes:
+  check_name: daily_agreement_below_85pct
+  asset_key: daily_classification_comparison
+  label: Classifier agreement rate
+  value: agreement_rate
+  agg: avg
+  condition: below
+  threshold: 0.85
+  format: percent
+  severity: WARN
+  slack:
+    webhook_url_env_var: SLACK_WEBHOOK_URL
+DCC_YAML
+
+# Env vars the YAML reads. Each one not already set in your shell or .env is asked for once and
+# saved to .env (keep .env out of git). In Dagster+, set them under Deployment -> Environment variables.
+touch .env
+ask() {
+  local name=$1 what=$2 secret=$3 v=""
+  if [ -n "${!name:-}" ] || grep -q "^$name=" .env; then return; fi
+  if [ -n "${DCC_NO_PROMPT:-}" ] || [ ! -r /dev/tty ]; then echo "  - set $name in .env ($what)"; return; fi
+  if [ "$secret" = 1 ]; then read -rsp "$name ($what, input hidden, Enter to skip): " v </dev/tty; echo; else read -rp "$name ($what, Enter to skip): " v </dev/tty; fi
+  [ -n "$v" ] && printf '%s=%s\n' "$name" "$v" >> .env || true
+}
+ask SNOWFLAKE_SQLALCHEMY_URL 'used by Database Query' 1
+ask SLACK_WEBHOOK_URL 'used by Metric Threshold Alert' 1
+
+uv run dg check defs
+echo "✓ $PROJECT is ready. Start it with: cd $PROJECT && uv run dg dev"
