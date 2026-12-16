@@ -5,8 +5,16 @@
     <link>https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/blog</link>
     <description>Long-form posts from Eric Thomas on the Dagster community components registry — design essays, component tours, honest retrospectives.</description>
     <language>en-us</language>
-    <lastBuildDate>Wed, 16 Dec 2026 22:04:10 +0000</lastBuildDate>
+    <lastBuildDate>Wed, 16 Dec 2026 23:54:54 +0000</lastBuildDate>
     <atom:link href="https://raw.githubusercontent.com/eric-thomas-dagster/dagster-community-components-cli/main/blog/feed.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>Agentic work in Dagster</title>
+      <link>https://github.com/eric-thomas-dagster/dagster-community-components-cli/blob/main/blog/agentic-work-in-dagster.md</link>
+      <guid isPermaLink="false">https://raw.githubusercontent.com/eric-thomas-dagster/dagster-community-components-cli/main/blog/agentic-work-in-dagster.md</guid>
+      <pubDate>Wed, 16 Dec 2026 00:00:00 +0000</pubDate>
+      <dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Eric Thomas</dc:creator>
+      <description>Describe it, build it, ship it: agents build Dagster projects from tested components, run inside them as assets, and operate the platform, with the proof, live sites and 71 tested requests you can open today.</description>
+    </item>
     <item>
       <title>Agents are assets</title>
       <link>https://github.com/eric-thomas-dagster/dagster-community-components-cli/blob/main/blog/agents-are-assets.md</link>
