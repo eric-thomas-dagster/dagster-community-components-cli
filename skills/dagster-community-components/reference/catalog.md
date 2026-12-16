@@ -4,17 +4,18 @@ All figures below are from a live fetch of `manifest.json` — treat them as a s
 
 ## Categories
 
-Real category breakdown (component count, descending):
+Real category breakdown (component count, descending), snapshot of 2026-12:
 
 ```
-ingestion 190, ai 184, resource 177, transformation 129, source 103, analytics 95,
-integration 85, sensor 84, reverse_etl 79, sink 67, infrastructure 64, jobs 63,
-external 34, io_manager 33, observation 22, security 20, decorator 18, check 17
+ingestion 222, ai 210, resource 210, transformation 138, source 108, analytics 99,
+sensor 94, integration 93, infrastructure 82, sink 80, reverse_etl 79, jobs 63,
+external 34, io_manager 33, check 22, observation 22, security 20, decorator 18,
+sinks 2, transform 1, transforms 1
 ```
 
-(18 categories, 1,464 components total — `manifest.total` and `manifest.components.length` agree as of this snapshot.)
+(1,631 components; `manifest.total` and `manifest.components.length` agree as of this snapshot. Note the stray `sinks`/`transform`/`transforms` variants: category strings drift.)
 
-A prior drift had near-duplicate/singular-plural category variants (`sensors`/`sinks`/`sources`/`core`/`dbt`) and a stale `total` field that lagged the real array length — both were cleaned up upstream. Still worth defending against regardless: **don't filter by an exact category string and assume you've seen everything in that category**, and count `components.length` yourself rather than trusting a cached `total`. Prefer `dagster-component search "<term>"` (which matches across id/name/description/tags/keywords, not just category) over `--category <exact-string>`.
+Near-duplicate/singular-plural category variants have appeared before (`sensors`/`sinks`/`sources`/`core`/`dbt`), were cleaned up, and some are back (`sinks`, `transform`, `transforms`), as has a stale `total` field that lagged the real array length. Defend against both: **don't filter by an exact category string and assume you've seen everything in that category**, and count `components.length` yourself rather than trusting a cached `total`. Prefer `dagster-component search "<term>"` (which matches across id/name/description/tags/keywords, not just category) over `--category <exact-string>`.
 
 ## Validation tiers
 
@@ -22,13 +23,15 @@ Real tier names found in `validation.level` (component count):
 
 | Tier | Count (snapshot) | Meaning |
 |---|---|---|
-| `live` | 684 | Validated against a real live system/account — the strongest tier. |
-| `code` | 578 | Code-reviewed / passes its test suite, not necessarily run against a live external system. |
-| (no `validation` block) | 188 | No validation metadata at all — don't assume a tier for these; say so. |
-| `unit` | 9 | Has unit tests, narrower claim than `code`. |
-| `component_only` | 5 | The component mechanism itself was exercised, not the full integration surface. |
+| `live` | 688 | Validated against a real live system/account — the strongest tier. |
+| `code` | 680 | Code-reviewed / passes its test suite, not necessarily run against a live external system. |
+| (no `validation` block) | 206 | No validation metadata at all — don't assume a tier for these; say so. |
+| `unit` | 24 | Has unit tests, narrower claim than `code`. |
+| `infra` | 11 | Validated end to end against a real self-hosted or local instance of the same kind of system (a Docker container of the database/server, a local protocol server), not the vendor's hosted product. |
+| `component_only` | 11 | The component mechanism itself was exercised, not the full integration surface. |
+| `tested`, `unverified`, `unit_tested` | 6, 4, 1 | Rare, inconsistent labels; read the evidence before relying on them. |
 
-There is **no `infra` tier** — if you see that term anywhere, it's stale. A `validation.evidence` URL (when present) points at the actual validation artifact (a markdown writeup, usually in `dagster-community-components-cli`'s `examples/` directory) — read it before citing a component as "live-validated" for something specific, since the evidence may cover only one config shape.
+Tier definitions: `VALIDATION.md` in the registry repo. Tier names drift; count them yourself from the manifest rather than trusting this table. A `validation.evidence` URL (when present) points at the actual validation artifact (a markdown writeup, usually in `dagster-community-components-cli`'s `examples/` directory) — read it before citing a component as "live-validated" for something specific, since the evidence may cover only one config shape.
 
 ## Manifest schema — real, and inconsistent across components
 

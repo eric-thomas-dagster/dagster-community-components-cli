@@ -40,3 +40,39 @@ None of these are guaranteed on every component — a component only exposes the
 ## Don't hallucinate — the concrete failure mode this prevents
 
 A component's compact one-line description (what you'd see in `dagster-component search` output or a candidate catalog) is not enough to write YAML from. The single most common quality failure when generating Dagster YAML from memory is a plausible-but-wrong field name (`destination_table` when the real field is `target_table`, a snake_case field guessed in camelCase, a partition field name invented by analogy to a different component). Always close the loop with `dagster-component schema <id>` (or the README's `## Fields`) immediately before emitting `defs.yaml`/`example.yaml`, even for a component you've used before — schemas evolve, and `update` can rename or add required fields.
+
+## The defs.yaml shape
+
+```yaml
+type: dagster_community_components.CronScheduleComponent   # package mode: the class name from the manifest's component_type / the example.yaml
+attributes:
+  schedule_name: docs_chatbot_weekly_refresh
+  cron_expression: "0 3 * * 0"
+  execution_timezone: America/Los_Angeles
+  asset_keys: [docs_pages, docs_kb_chunks]
+```
+
+One component instance per `defs.yaml`, one folder per instance under `src/<pkg>/defs/`. The `type:` for a component is in its `example.yaml` (`dagster-component info <id>` prints the URL) and in the manifest's `component_type`.
+
+## Union-typed fields and `library_snapshot.json`
+
+`dagster-component schema <id>` prints the registry's `schema.json`: a flat attribute map (name, type, required, default, description). For nested or union-typed fields it often says only `array` / `object` plus a description. What `dg check defs` actually validates against is the component class's JSON schema, which the package publishes for every class in `dagster_community_components/library_snapshot.json` (keyed by class name, e.g. `AgenticPipelineComponent`; each entry has `schema`, `doc`, `module`).
+
+Read it whenever a field is a union (`anyOf`) or a list of shapes picked by a discriminator, above all agentic_pipeline `steps` (keyed by `op`, one `$defs` entry per op: `ApproveStep`, `MapStep`, `McpCallStep`, `ExtractStep`, ...; guards in `_WhenGuard`):
+
+```bash
+# from inside a project that has dagster-community-components installed
+uv run python - <<'PY'
+import json, importlib.util, pathlib
+pkg = pathlib.Path(importlib.util.find_spec("dagster_community_components").origin).parent
+snap = json.loads((pkg / "library_snapshot.json").read_text(encoding="utf-8"))
+schema = snap["AgenticPipelineComponent"]["schema"]
+step = schema["$defs"]["ApproveStep"]
+print("required:", step.get("required"))
+print(json.dumps(step["properties"], indent=1)[:4000])
+PY
+```
+
+Without a project: `https://raw.githubusercontent.com/eric-thomas-dagster/dagster-component-templates/main/dagster_community_components/library_snapshot.json`.
+
+Per-op required fields and enums live there: e.g. `approve` requires `approval_dir` and its `on_reject` is `stop|continue`; `mcp_call` requires `server` and `mcp_tool_name`; a step's `when` is a `_WhenGuard` object, never a string. See `pitfalls.md`.
