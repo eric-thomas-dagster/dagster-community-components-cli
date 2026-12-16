@@ -53,6 +53,7 @@ mkdir -p "$DEFS/<component_folder>"     # one folder per component instance
 ```
 
 - Pip deps per component: the manifest's `dependencies.pip` (shown by `dagster-component info <id>` URLs / `requirements_url`, or `requirements.txt` next to the component). Don't rely on `dagster-component sync-deps` run through `uvx`: it inspects the uvx tool environment, not your project, and can miss components. Skip `dagster` itself; the project already pins it.
+- Also add `protobuf>=6,<7` if the project will deploy to Dagster+ Serverless (`design-rules.md` § Deploying), and `psycopg[binary]>=3.1` if any database URL uses `postgresql+psycopg://`.
 - The project name must start with a letter. Folder names: the component id, with `_2`, `_3` for a second instance.
 - Package mode (above) means `type: dagster_community_components.<Name>Component` in each `defs.yaml`, no copied code. Use `dagster-component add <id>` (copy mode) only when the user wants to own and edit the component's code.
 

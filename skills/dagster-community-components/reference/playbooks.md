@@ -99,6 +99,7 @@ Stopgaps for pages Dagster+ doesn't have in the product yet. Each is a site comp
 - **Data quality / asset check results**: `asset_check_monitor_site` (`selection` with `groups` / `name_patterns` / `exclude_checks`; `links` to the other sites).
 - Neither writes an AI summary. If asked for one, add an llm / agentic_pipeline step over the same data and show it on a `static_site` (`site_type: summary`).
 - **Human review queue** (approve, reject, answer, edit, audit trail): `static_site` `site_type: hitl` (one site for the deployment) + `hitl_site_gate`, one gate instance per approval folder (`approval_dir`), each paired with a `human_approval_gate` on the same `approval_dir` and `upstream_asset_key`. Needs a Postgres URL (`db_url_env_var`) shared by gate and site.
+- **Static data-quality / check-history page (no Vercel or Dagster+ hosting)**: `dagster_plus_asset_check_events_ingestion` (`organization` + `deployment` or `graphql_url`, `token_env_var`, `lookback_days`, `groups` / `asset_keys` / `check_names`) → `static_site` `site_type: dashboard` (pass rate: value `success`, agg avg, format percent; a table of failures filtered on `success`) → `static_site_publish` `target: github_pages` → `cron_schedule`. A snapshot, so it's only as fresh as the schedule; the token stays in the code location, not the page. Create the Pages repo first (`pitfalls.md`).
 - **"Refresh hourly"** on a live (function-backed) site: the page queries when it opens, so it needs no schedule. Only static builds need a `cron_schedule`.
 
 ## Dagster+ run history
