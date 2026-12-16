@@ -1,57 +1,59 @@
 ---
 name: dagster-community-components
-description: Guide for discovering, evaluating, and using Dagster Community Components (DCC) — a ~1,461-component Dagster component registry at https://dagster-component-ui.vercel.app, sourced from eric-thomas-dagster/dagster-component-templates and maintained by one person. Use whenever writing a Dagster demo, pipeline, or project from scratch; whenever deciding whether to hand-write an asset/resource/sensor/IO-manager or reuse an existing component; whenever asked what component exists for a vendor, pattern, or capability (Snowflake, Salesforce, Kafka, reverse-ETL, agentic pipelines, dbt, replication, ML scoring, etc.); and whenever generating a defs.yaml or example.yaml for a registry component. Covers the `dagster-component` CLI (search/info/schema/add/update/list/remove/init/analyze-schedules/sync-deps), the real (and inconsistently-populated) manifest schema, validation tiers, and how to read a component's auto-generated Fields section instead of guessing config. Load dagster-expert alongside this skill for core Dagster APIs, the `dg` CLI, and project scaffolding.
+description: Design and build Dagster pipelines from Dagster Community Components (DCC), a registry of 1,600+ ready-made Dagster components at https://dagster-component-ui.vercel.app (PyPI: dagster-community-components). Use whenever building a Dagster demo, pipeline or project from scratch; whenever deciding whether to hand-write an asset/resource/sensor/IO manager or reuse a component; whenever asked which component exists for a vendor, pattern or capability (Snowflake, Salesforce, Kafka, reverse-ETL, agentic pipelines, docs chatbots, dashboards, static sites, approval gates, dbt, ML scoring, etc.); and whenever writing a defs.yaml for a registry component. Covers the end-to-end build loop (clarify, search, read schema, write defs, `dg check defs`, report), the `dagster-component` CLI, pattern playbooks, and the YAML mistakes that fail `dg check defs`. Load dagster-expert alongside it for core Dagster APIs and the `dg` CLI.
 ---
 
 # Dagster Community Components (DCC)
 
-A ~1,461-component catalog of opinionated, higher-level Dagster building blocks (ingestion with baked-in schedules and destinations, vendor workspace importers, sensor patterns, reverse-ETL sinks, ML scoring, agentic pipelines, and more) that install into a project as a folder of `component.py` + `schema.json` + `example.yaml`, or as a `dagster-community-components` PyPI package type. Maintained by one person, not a crowd of contributors. Most of what gets built with Dagster today — demos included — starts from one of these rather than from scratch.
+A catalog of 1,600+ higher-level Dagster building blocks (ingestion with baked-in destinations, agentic pipelines, sensors, reverse-ETL sinks, knowledge bases and chat bots, dashboards and static sites, approval gates, ML scoring...). Each is a `component.py` + `schema.json` + `example.yaml` in the registry repo, and also a class in the `dagster-community-components` PyPI package, referenced from YAML as `type: dagster_community_components.<Name>Component`. Source: `eric-thomas-dagster/dagster-component-templates`, maintained by one person. The count grows; verify it (`dagster-component list --available`, or the manifest) before stating a number.
 
-**This skill covers the catalog and its CLI.** It does not duplicate core Dagster knowledge (the asset/component model, the `dg` CLI, project scaffolding) — load `dagster-expert` alongside it for that.
+**You can do something the hosted DCC agent can't: run `dg check defs`.** Use it. The goal is a project that loads, not YAML that looks plausible.
+
+Load `dagster-expert` alongside this skill for the asset/component model, the `dg` CLI and project layout.
 
 ## Hard rules
 
-1. **Never invent a component id, config field, or CLI flag.** Every claim below about field names, defaults, or behavior came from reading real source (this skill, `dagster-component schema <id>`, or a component's own README) — do the same before writing YAML. A guessed field name is worse than no recommendation.
-2. **Search before concluding nothing exists.** The registry is large and growing; a specific-sounding ask ("reverse-ETL into Airtable", "upsert into HubSpot") often already has a component. Search by capability and vendor, not just by category — see `reference/catalog.md` for why category strings alone aren't reliable.
-3. **Fetch `schema.json` before writing `defs.yaml`.** A component's hand-written `## Configuration` section in its README can be stale or abbreviated. The auto-generated `## Fields` block (and `schema.json` itself) is the ground truth — see `reference/writing-yaml.md`.
-4. **Registry component first, official integration as fallback.** See the decision table below.
-5. **Don't invent `dagster-component` CLI usage.** Read `reference/cli.md` — several commands are easy to guess wrong (e.g. `dagster-component list` defaults to *installed* components, not the registry; `--available` lists the registry).
+1. **Never invent a component id, field or CLI flag.** Every id comes from `dagster-component search`; every field from `dagster-component schema <id>` (or the package's `library_snapshot.json`). A guessed field fails `dg check defs`, because components reject unknown keys.
+2. **Search before concluding nothing exists**, by capability and by vendor (`reference/catalog.md` explains ranking).
+3. **Registry component first, official `dagster-<vendor>` integration as fallback, hand-written code last.** When a step really has no component, write it as `python_asset` with the code inline in YAML (it loads in a fresh project), not as a module the user must still write, and name that step in your report as a possible component gap. Migration asks (Airflow, ADF, RunMyJobs, StreamSets) get the matching migration skill instead (`reference/playbooks.md`).
+4. **Secrets never go in YAML.** Use the component's `*_env_var` / `*_env` field, else `'{{ env.VAR }}'`.
+5. **Not done until `uv run dg check defs` passes**, or you say exactly why it couldn't be run.
 
-## Registry component vs. official integration vs. hand-written code
+## The workflow
 
-| Situation | Use |
-|---|---|
-| A DCC component exists that fits the intent (even approximately) | The DCC component. Many are themselves thin, higher-level wrappers around an official `dagster-<vendor>` integration — using the DCC component gets you baked-in schedules, destinations, schema handling, and catalog metadata for free. |
-| No DCC component fits, but an official `dagster-<vendor>` package exists | The official integration (resources, IO managers, primitive assets — `dagster-expert`'s integrations reference covers these). |
-| Neither exists, or the ask is a genuinely custom transform/business rule | Hand-written asset/resource, built with `dagster-expert`'s guidance, in `dg scaffold defs`. |
-| Ambiguous ("I need a Salesforce resource") | Mention both — the DCC component and the official package often serve different shapes (e.g. a opinionated ingestion vs. a bare resource); say which is which. |
+1. **Clarify, briefly.** Ask only what changes the design or what the YAML can't be written without: the source URL/account/table, the destination, the Slack channel ID, a business rule, where a page is hosted, where a knowledge base lives. Give each question options and the default you'll use. Don't ask about anything with a sensible default (schedule, group names, env var names, batch sizes): pick it and list it in the report. Ask nothing for Q&A or when the user said to pick defaults. Details: `reference/design-rules.md` § Clarifying questions.
+2. **Match a playbook, then search per stage.** Check `reference/playbooks.md` for the pattern (docs chatbot, tool page, dashboard, static site, approval flow, ingestion to warehouse...). Then `dagster-component search "<stage>" --json` for each stage. Look for a component that collapses stages (an ingestion component with a `destination` field).
+3. **Read the schema of every component you'll use.** `dagster-component schema <id> --format json` (the default pretty output truncates descriptions at normal terminal widths): required fields, enums, defaults. Take the YAML `type:` class name from the component's `example.yaml` or from `library_snapshot.json`, never by guessing: casing is irregular (`SQLMonitorSensorComponent`, `AgentResultToDataFrameComponent`). For union-typed fields (agentic_pipeline `steps`), read the JSON schema in `library_snapshot.json` (`reference/writing-yaml.md`).
+4. **Scaffold and write defs.** `uvx create-dagster@latest project <name> --uv-sync`, `uv add dagster-community-components` plus each component's pip deps, one folder per component under `src/<pkg>/defs/` holding a `defs.yaml`, env vars in `.env`. Commands: `reference/demo-workflow.md`.
+5. **`uv run dg check defs`, fix, repeat.** Read each error, fix the YAML against the schema, rerun until it passes. Then `uv run dg list defs` to confirm the asset graph matches the plan. Common errors and fixes: `reference/pitfalls.md`.
+6. **Self-check, then report.** Run the checklist at the end of `reference/pitfalls.md`. Report what was built (components, asset graph), the defaults you chose, every placeholder and credential still to fill (env var, which account, where to set it in Dagster+), and what was not run live.
 
 ## CLI quick reference
 
-Full command surface, real flags, and worked examples: `reference/cli.md`. The essentials:
-
 ```bash
-dagster-component search "<term>"            # ranked search across id/name/description/tags/keywords/agent_hints
-dagster-component search "" --category sink --produces asset   # filter without a text query
-dagster-component info <id>                  # description, tags, URLs (readme/component/schema/example)
-dagster-component schema <id>                # the REAL attribute schema — read before writing YAML
-dagster-component add <id>                   # copy component.py + schema.json + example.yaml into the project
-dagster-component list --available           # list the whole registry (plain `list` lists what's INSTALLED, not the registry)
+dagster-component search "<term>" --json    # ranked search (the table view truncates; prefer --json)
+dagster-component info <id>                 # description, tags, URLs (readme/component/schema/example)
+dagster-component schema <id> --format json # the attribute schema: read before writing YAML
+dagster-component add <id> [--as-package]   # copy files into the project, or write a package-mode defs.yaml stub
+dagster-component list --available          # the whole registry (plain `list` = what's INSTALLED)
 ```
 
-`<id>@<ref>` (e.g. `snowflake_workspace@v1.2.0`) pins `info`/`schema`/`add`/`update` to a specific commit, tag, or branch.
+Run it with `uvx --from dagster-community-components-cli dagster-component ...` if it isn't installed. On Windows, set `PYTHONIOENCODING=utf-8` before piping `--json` output and before `uv run dg check defs` (descriptions and error messages contain non-cp1252 characters; without it a failing check can crash in logging instead of printing the error).
+
+**Every component's README ships inside the installed package:** `.venv/Lib/site-packages/dagster_community_components/<category>/.../<id>/README.md` (`find .venv -path "*/<id>/README.md"`). Read it for anything the schema can't tell you: step semantics, approval and partition behavior, worked examples. The big ones (agentic_pipeline) are long; grep them. `<id>@<ref>` pins `info`/`schema`/`add`/`update` to a tag, branch or commit. Full surface: `reference/cli.md`.
 
 ## Reference index
 
-Read the matching file before answering in depth — don't rely on memory for exact field names, counts, or flags (they drift; this skill is dated against a live fetch, not assumed).
-
 | Need | Read |
 |---|---|
-| Categories (real list + counts), validation tiers, the real (inconsistent) manifest schema, how search ranking actually works | `reference/catalog.md` |
-| Every `dagster-component` subcommand, real flags, `@ref` pinning, package-vs-copy install modes | `reference/cli.md` |
-| Reading a component's README correctly (which table is ground truth), the shared catalog-metadata/partition/freshness field conventions that repeat across most components, writing a correct `defs.yaml` | `reference/writing-yaml.md` |
-| Building an end-to-end demo pipeline from the catalog — the repeatable per-stage search → verify → wire → validate recipe | `reference/demo-workflow.md` |
+| Scaffolding a project, dlt verified sources, `.env`, the `dg check defs` loop, the final report | `reference/demo-workflow.md` |
+| Which components to combine for a pattern: docs chatbots, tool pages, dashboards, static sites, media, approval and remediation flows, ticket bots, verified agent answers (checkpoint), context receipts, ingestion to warehouse, migrations | `reference/playbooks.md` |
+| Design rules: registry vs official vs hand-written, picking components, clarifying questions, Serverless-safe storage, LLM model ids, extract steps, dlt rest_api, deploying to Dagster+ | `reference/design-rules.md` |
+| Mistakes that fail `dg check defs` or break at run time, and the self-check before you finish | `reference/pitfalls.md` |
+| Reading a README correctly, shared field conventions, union-typed fields and `library_snapshot.json` | `reference/writing-yaml.md` |
+| Every `dagster-component` subcommand and flag, `@ref` pinning, copy vs package install | `reference/cli.md` |
+| Categories, validation tiers, manifest schema, how search ranking works | `reference/catalog.md` |
 
 ## Verify, don't recall
 
-Component counts, category names, and validation-tier names in any of this skill's reference files can go stale as the catalog grows — when precision matters (a count you'll state to the user, a category filter, a CLI flag), re-verify against a live `dagster-component search --json` / `info` / `schema` call or a fresh fetch of `https://raw.githubusercontent.com/eric-thomas-dagster/dagster-component-templates/main/manifest.json`, rather than trusting a number written into this skill at some point in the past.
+Counts, categories, tiers, field names and enum values in these files can go stale. When precision matters, re-check against `dagster-component search --json` / `schema`, the installed package's `library_snapshot.json`, or `https://raw.githubusercontent.com/eric-thomas-dagster/dagster-component-templates/main/manifest.json`. When a reference file and a schema disagree, the schema wins.

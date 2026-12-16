@@ -1,48 +1,120 @@
-# Building a demo pipeline from the catalog
+# Building a project from the catalog, end to end
 
-A repeatable recipe for the common case: someone wants an end-to-end Dagster demo (ingest → transform → score/sink, or any multi-stage shape) and most or all of the stages should come from the registry rather than be hand-written.
+The repeatable loop for "build me a pipeline/demo that ...", where most or all stages come from the registry. It ends with a project that passes `uv run dg check defs` and a report of what's left for the user.
 
-## 0. Check for an existing walkthrough first
+## 0. Check for an existing walkthrough or quickstart
 
-Before composing components yourself, check whether this exact shape (or something close) is already a validated end-to-end demo in `dagster-community-components-cli`'s `examples/` directory — its `README.md` index lists them by slug with a one-line description each. A matching walkthrough gives you a working `defs.yaml` set, a setup script, and expected output already proven to run — reusing or lightly adapting one is both faster and less error-prone than composing from scratch, and it's what the DCC Agent (the chat widget on the registry site) reaches for first when a request matches a known demo shape ("do you have an example of X" style asks).
+Before composing components yourself, check whether this shape is already a validated demo:
+- `dagster-community-components-cli`'s `examples/` directory: its `README.md` index lists walkthroughs by slug, each with working `defs.yaml`, a setup script and expected output.
+- The registry repo's `quickstarts/` folder (e.g. `quickstarts/docs_chatbot/defs/01_docs_pages.yaml` ... `10_docs_refresh.yaml`): a numbered defs folder per demo.
 
-If nothing matches closely enough, compose from the catalog:
+Reusing or lightly adapting one is faster and safer than composing from scratch. "Do you have an example of X" asks are answered from these first.
 
-## 1. Decompose the demo into stages, search each one
+## 1. Clarify (only what changes the design)
 
-Name each stage of the pipeline explicitly (e.g. "pull Salesforce contacts" → "dedupe/transform" → "load into BigQuery" → "score churn" → "write predictions back") before searching — a vague combined search ("salesforce bigquery churn pipeline") under-performs several targeted per-stage searches against this registry's field-weighted ranking (`reference/catalog.md`). For each stage:
+See `design-rules.md` § Clarifying questions. Short version: ask about blocking gaps only (values only the user knows, required fields with no default), give options and a default for each, and don't ask at all when the user said to pick defaults.
+
+## 2. Decompose into stages, search each one
+
+Name each stage explicitly ("pull Salesforce contacts" → "dedupe" → "load into BigQuery" → "score churn" → "write predictions back"), then search per stage. Several targeted searches beat one combined query under this registry's field-weighted ranking (`catalog.md`).
 
 ```bash
 dagster-component search "<stage keywords>" --json
 ```
 
-Prefer a component whose `description` names the exact pattern you need (e.g. a component whose description says it supports a `destination` field for direct warehouse writes) over composing more, smaller components — many ingestion components can collapse "ingest + sink" into one component via a `destination`/similar config field; check `schema.json` for that before assuming you need two components.
+Check `playbooks.md` first: when the ask matches a pattern there, it names the components to search for.
 
-## 2. Verify stages actually chain
+Prefer one component that covers several stages over several smaller ones: many ingestion components have a `destination` field that writes straight to a warehouse. Check the schema before assuming you need two components.
 
-When components declare `produces`/`consumes` (not universal — see `reference/catalog.md`), check that one stage's `produces` is compatible with the next stage's expected upstream shape (e.g. a `multi_asset` producer feeding a sink that expects `upstream_asset_key` pointing at a single asset vs. a list). When `produces`/`consumes` aren't declared, the component's own README `## Pairs with` section (when present) names its real companion components/resources — read it rather than guessing compatibility from category alone.
+## 3. Verify the stages chain
 
-## 3. Pull the real schema for every stage before writing any YAML
+Every asset a component reads (`upstream_asset_key`, `deps`, `content_asset_key`, a check's `asset_key`, an `asset_selection`) must be produced by some component in the project, and every `server_resource_key` / `resource_key` a component uses must be defined by one. When components declare `produces`/`consumes` in the manifest, check they're compatible; otherwise read the README's `## Pairs with` section.
 
-```bash
-dagster-component info <id>          # confirm you have the right component, check its vendor/tags
-dagster-component schema <id>        # the real field list — see reference/writing-yaml.md
-```
-
-Do this for every component in the demo, not just the ones you're less sure about — see `reference/writing-yaml.md` § Don't hallucinate.
-
-## 4. Add, then wire the instance config
+## 4. Read the real schema for every component
 
 ```bash
-dagster-component add <id>
+dagster-component info <id>      # right component? vendor, tags, URLs (example_url has a working example.yaml with its type:)
+dagster-component schema <id>    # field names, types, required flags, enums, defaults
 ```
 
-Installs into the project's canonical split layout (`components/<id>/` for the mechanism, paired `defs/<id>/defs.yaml` for your instance config — `update` preserves the latter) or the plain layout, depending on how the project is already structured. Write each stage's `defs.yaml` using only fields confirmed in step 3, using the shared catalog-metadata/partition/source conventions in `reference/writing-yaml.md` where relevant (e.g. giving every stage a sensible `group_name` so the demo reads as one pipeline in the Dagster UI, not a pile of ungrouped assets).
+Do it for every component, including ones you've used before. For fields whose type is a union (anyOf / a list of steps keyed by `op`), read the JSON schema from `library_snapshot.json` too (`writing-yaml.md` § Union-typed fields).
 
-## 5. Validate before calling it done
+## 5. Scaffold the project
 
-Use `dagster-expert`'s gates (`dg check defs`, `dg list defs --json`, `dg launch`) to confirm the definitions actually load and the dependency graph is what you intended — a demo that merely has plausible-looking YAML but doesn't load, or whose assets don't actually depend on each other the way the narrative claims, is not done. If a component ships a `demo_mode` (several vendor workspace components do — e.g. one that fabricates data so the component needs no real account) prefer it for a live demo environment over requiring real credentials, and say so explicitly rather than silently depending on a real external account the audience doesn't have.
+The same steps the hosted DCC agent's scaffold script runs:
 
-## 6. If a stage doesn't exist in the catalog
+```bash
+uvx create-dagster@latest project <project_name> --uv-sync
+cd <project_name>
+uv add dagster-community-components <each component's pip deps>
+DEFS=$(ls -d src/*/defs | head -1)
+mkdir -p "$DEFS/<component_folder>"     # one folder per component instance
+# write "$DEFS/<component_folder>/defs.yaml"
+```
 
-Don't force-fit the nearest wrong component. Check `reference/catalog.md`'s category-drift note (a near-miss might be mis-categorized, not missing) and try a vendor-name or near-synonym search per `reference/catalog.md` § search ranking first; if genuinely nothing fits, fall back to the official `dagster-<vendor>` integration (if one exists) or a hand-written asset via `dagster-expert`, and say plainly that this one stage isn't a catalog component rather than quietly substituting something close.
+- Pip deps per component: the manifest's `dependencies.pip` (shown by `dagster-component info <id>` URLs / `requirements_url`, or `requirements.txt` next to the component). Don't rely on `dagster-component sync-deps` run through `uvx`: it inspects the uvx tool environment, not your project, and can miss components. Skip `dagster` itself; the project already pins it.
+- The project name must start with a letter. Folder names: the component id, with `_2`, `_3` for a second instance.
+- Package mode (above) means `type: dagster_community_components.<Name>Component` in each `defs.yaml`, no copied code. Use `dagster-component add <id>` (copy mode) only when the user wants to own and edit the component's code.
+
+### dlt verified sources
+
+Some dlt-based ingestion components (as of this writing: airtable, asana, facebook_ads, freshdesk, github, google_ads, google_analytics, hubspot, jira, matomo, mongodb, notion, personio, pipedrive, salesforce, shopify, slack, stripe, workable, zendesk and a few more `*_ingestion` components) import one of dlt's *verified sources*, which are not in the `dlt` pip package. In the project root:
+
+```bash
+uv run dlt init <source> duckdb          # copies the source into ./<source>/
+uv add -r <source>/requirements.txt
+```
+
+If `dlt init` wrote no `requirements.txt`, install the packages it printed instead; it can exit 1 even when it worked.
+
+If this was skipped, these components fail at run time with an error naming the `dlt init` command (`dg check defs` can still pass, so do it up front). To tell whether a component needs it, look in its `component.py` for `_import_dlt_verified_source` or its README for "verified source".
+
+## 6. Write each defs.yaml
+
+```yaml
+type: dagster_community_components.SitemapCrawlerIngestionComponent
+attributes:
+  asset_name: docs_pages
+  sitemap_url: "https://dagster.io/docs/sitemap.xml"
+  group_name: docs_chatbot
+```
+
+- Required fields from the schema, fields the user's answers fill, and fields whose value differs from the default. Leave defaults out unless the user would need to see them (a sensor's `default_status: RUNNING` counts).
+- One `group_name` across the pipeline so it reads as one pipeline in the UI.
+- Secrets through `*_env_var` fields or `'{{ env.VAR }}'` only. See `pitfalls.md` for the YAML traps (`on:` keys, numeric strings, flow-mapping commas).
+
+## 7. Env vars
+
+Collect every env var the YAML names (values of `*_env` / `*_env_var(s)` fields, `{{ env.X }}` templates). Write them to `.env` in the project root (keep it out of git), with real values if the user gave them, otherwise an obvious placeholder value, so loading doesn't fail on a missing variable. In Dagster+, the same names go under Deployment → Environment variables.
+
+## 8. `uv run dg check defs`, iterate
+
+```bash
+uv run dg check defs
+```
+
+It validates every `defs.yaml` against its component's JSON schema (the one in `library_snapshot.json`) and loads the definitions. For each error:
+1. Find the field it names; re-read that field in the schema (for a step list, the shape for that `op`).
+2. Fix the YAML. Don't delete a field the user asked for to make the error go away; find the right shape.
+3. Rerun. Repeat until it passes.
+
+Then confirm the graph:
+
+```bash
+uv run dg list defs            # assets, checks, schedules, sensors, resources
+```
+
+Every asset the narrative mentions should be there, and the dependencies should be the ones you intended. If a component ships a `demo_mode` / `dry_run` and the user has no account yet, prefer it for a first run and say so.
+
+Materializing (`uv run dg launch --assets ...`) needs real credentials and costs money for LLM/API components; do it only when the user asked and the credentials exist.
+
+## 9. Report
+
+- What was built: components, their asset keys, schedule/sensor, how they connect.
+- Defaults you chose (schedule, model, storage, group names), so the user can correct them.
+- What's left: every placeholder, every env var with the account it comes from (Slack app, Postgres URL, API keys), and anything that must be set in Dagster+.
+- What was verified and what wasn't: "`dg check defs` passes" is not "the pipeline ran". Say which assets were never materialized and which external systems were never contacted.
+
+## If a stage doesn't exist in the catalog
+
+Don't force-fit the nearest wrong component. Try a vendor-name or synonym search (`catalog.md` § search ranking); if nothing fits, use the official `dagster-<vendor>` integration or a hand-written asset via `dagster-expert`, and say plainly that this one stage isn't a catalog component. If you point a `*_module` field at Python code, write that module too.
