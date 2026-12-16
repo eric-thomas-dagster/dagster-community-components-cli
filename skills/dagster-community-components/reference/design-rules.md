@@ -96,6 +96,10 @@ Only when the user asks. Run these inside the project, failing early with a clea
 5. `uv run dg plus create ci-api-token`, then `gh secret set DAGSTER_CLOUD_API_TOKEN` (let gh prompt; never put a token in a script or command line) and `gh variable set DAGSTER_CLOUD_ORGANIZATION --body <org>`.
 6. Push a branch and `gh pr create --fill` so the first deploy is a branch deployment; `gh run watch`.
 
+Pin `protobuf>=6,<7` in a new Serverless project (`uv add 'protobuf>=6,<7'`) before the first deploy: otherwise dagster-cloud's grpc resolves code generated for protobuf 7 against a protobuf 6 runtime and the code server crash-loops after a green build.
+
+The generated workflow's `concurrency` group can cancel an in-progress main deploy when several merges land close together. Check the last main deploy finished; re-run it (`gh run rerun <id>`) or wait for the newest one.
+
 Afterwards, list every env var the pipeline reads: they must be set in Dagster+ under Deployment → Environment variables, or runs fail even after a green deploy. Creating repos, secrets and tokens acts on the user's accounts, so confirm before running these steps.
 
 ## LLM cost and lineage metadata

@@ -4,7 +4,7 @@ Each item is a mistake agents really made building projects from this registry: 
 
 ## YAML that Dagster's loader reads differently
 
-- **Boolean keys.** Dagster loads YAML with PyYAML (YAML 1.1), which reads the bare keys `on`, `off`, `yes`, `no`, `y`, `n` (and `true`/`false`) as booleans: `on:` becomes `True:`. Quote them: `'on': [id]` (dataframe_join, lookup, document_merger use `on`).
+- **Boolean keys.** Dagster loads YAML with PyYAML (YAML 1.1), which reads the bare keys `on`, `off`, `yes`, `no`, `y`, `n` (and `true`/`false`) as booleans: `on:` becomes `True:`. Quote them: `'on': [id]` or `"on": [id]` (dataframe_join, lookup, document_merger use `on`; a bare `on:` in dataframe_join is the usual cause of an error under key `True`).
 - **Numeric strings.** Dagster's template resolution turns a quoted `"1"` into the number `1`, so a string-only field (e.g. `code_version`) fails. Use a non-numeric value: `"v1"`.
 - **Commas inside `{ }`.** In a flow mapping an unquoted comma splits the value into stray keys: `{name: x, label: Project (zip, up to 4 MB)}` breaks. Quote any value inside `{ }` that contains a comma, colon, `?` or `#`: `label: 'Project (zip, up to 4 MB)'`.
 - **Values with `: ` or a leading special character** (`*`, `&`, `!`, `%`, `@`, a backtick, `{`, `[`) must be quoted, or the YAML doesn't parse.
@@ -45,6 +45,11 @@ Each item is a mistake agents really made building projects from this registry: 
 - **dlt rest_api snapshots that append** every run, single-object endpoints without `data_selector: "$"`, nested APIs into Postgres without `max_table_nesting: 0` (`design-rules.md` § dlt rest_api details).
 - **`python_asset` runs in a subprocess** with no Dagster context, instance or partition key. Code that needs run history or must launch runs has to call Dagster's GraphQL API with a token (`DAGSTER_CLOUD_API_TOKEN`); say so in the report.
 - **Hidden dependencies.** `cloud_documents` needs `dlt` even without a destination; dbt components need `dbt-core` plus an adapter and a dbt project (`uv add dbt-<adapter>`).
+- **psycopg v3 URLs.** A database URL with `postgresql+psycopg://` needs `psycopg[binary]>=3.1` in the project's dependencies (`uv add 'psycopg[binary]>=3.1'`); `psycopg2` doesn't satisfy it.
+- **dataframe_to_table upsert on an empty frame** fails on older registry versions. Use `operation: insert` with `if_exists: append`, or check the installed version has the fix.
+- **sql_monitor's first tick** only sets its watermark: rows already in the table are skipped, so a demo shows nothing until a new row arrives. Insert a row after the sensor's first tick, or set a start option if the installed version has one.
+- **sql_monitor `dynamic_partition_keep_days`** keeps its state in a local file (`dynamic_partition_state_path`), which doesn't survive between ticks on Serverless; don't rely on it there.
+- **static_site_publish `create_repo: true`** (the default for github_pages) needs a token that can create repositories; fine-grained bot tokens usually can't, so create the Pages repo first. The repo it creates is **public**; say so, and create a private one by hand if that matters (GitHub Pages on a private repo needs a paid plan).
 - **Snowflake DDL commits.** In `snowflake_sql_asset`, `CREATE`/`ALTER`/`DROP` inside `BEGIN ... COMMIT` commit the open transaction. Run DDL before `BEGIN`.
 - **Scheduling one dbt model per partition.** Partitioned dbt models need `translation.partitions_def` and `cli_args: [build, --vars, '{run_date: "{{ partition_key }}"}']`; map a dbt source to an upstream Dagster asset with `meta: {dagster: {asset_key: [...]}}` in sources.yml, and use `asset_overrides.depends_on` to add a direct dep (so its blocking checks gate the model).
 
@@ -76,6 +81,7 @@ Run through this list before reporting:
 11. Nothing depends on a local file written by another step, unless the user only wants a local demo and you said so.
 12. LLM model ids are current.
 13. Everything the user chose in their answers is still in the plan.
+14. Deploying to Serverless: `protobuf>=6,<7` pinned; `psycopg[binary]>=3.1` added when a URL uses `postgresql+psycopg://`.
 
 Then report: what was built, the defaults you chose, every placeholder and credential left to fill (and where: `.env` locally, Deployment → Environment variables in Dagster+), and exactly what was not run live.
 
