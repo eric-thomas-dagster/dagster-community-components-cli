@@ -167,6 +167,8 @@ When an agent's numbers must be verified before anyone sees them ("only accept a
 
 ## Context receipts (what the agent knew, learning from outcomes)
 
+**When the ask says the agent should get better** ("learns as it goes", "improves with every incident", "smarter over time", receipts): that claim needs a measurable loop, and a short prompt never says how "better" is measured. Ask, ahead of anything with a default: (1) which signals mark an answer good or bad (thumbs on the reply, the final resolution matching the bot's top hypothesis, the ticket reopening, a human overriding it); (2) whether to keep context receipts (default yes); (3) how improvement is shown: a weekly scorecard (answers, % matching the resolution, time to first answer, thumbs ratio, context that gained or lost weight), a per-ticket audit (the answer, the exact context it saw, every outcome), or both (default both, as `sql_transform` assets over the receipt tables). Then wire the components below, plus `knowledge_graph_builder` on resolved tickets so the graph grows with each one.
+
 - **`context_receipt_store`**: receipts of what each answer retrieved and excluded, outcomes (thumbs, edits, escalations), learned item priors, and an optional sensor that flags stale reads and can request rebuilds.
 - **`receipt_outcome_ingestion`** (required: `source`, `mapping`): turns real feedback (a warehouse table, files, or an HTTP API such as Zendesk CSAT) into outcomes, idempotently and incrementally.
 - **`context_receipt_sync`** (required: `store_resource_key`, `dataset`): ships receipts to BigQuery or any SQLAlchemy database (Snowflake, Postgres, ...) for joining with warehouse data.
