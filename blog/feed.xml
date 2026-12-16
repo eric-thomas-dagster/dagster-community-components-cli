@@ -5,8 +5,24 @@
     <link>https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/blog</link>
     <description>Long-form posts from Eric Thomas on the Dagster community components registry — design essays, component tours, honest retrospectives.</description>
     <language>en-us</language>
-    <lastBuildDate>Wed, 25 Nov 2026 11:48:53 +0000</lastBuildDate>
+    <lastBuildDate>Wed, 16 Dec 2026 20:59:06 +0000</lastBuildDate>
     <atom:link href="https://raw.githubusercontent.com/eric-thomas-dagster/dagster-community-components-cli/main/blog/feed.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>Agents are assets</title>
+      <link>https://github.com/eric-thomas-dagster/dagster-community-components-cli/blob/main/blog/agents-are-assets.md</link>
+      <guid isPermaLink="false">https://raw.githubusercontent.com/eric-thomas-dagster/dagster-community-components-cli/main/blog/agents-are-assets.md</guid>
+      <pubDate>Wed, 16 Dec 2026 00:00:00 +0000</pubDate>
+      <dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Eric Thomas</dc:creator>
+      <description>What an agent produces, whether a knowledge base, an answer or a decision, is data someone else relies on. Model it as a Dagster asset and it gets lineage, staleness, blocking checks, partitions, per-result cost and prompt versions, and reruns of only what a change affects. A walk through the three places agents meet Dagster: agents build the project, agents run inside it, and agents operate it.</description>
+    </item>
+    <item>
+      <title>Verified agent answers</title>
+      <link>https://github.com/eric-thomas-dagster/dagster-community-components-cli/blob/main/blog/verified-agent-answers.md</link>
+      <guid isPermaLink="false">https://raw.githubusercontent.com/eric-thomas-dagster/dagster-community-components-cli/main/blog/verified-agent-answers.md</guid>
+      <pubDate>Wed, 16 Dec 2026 00:00:00 +0000</pubDate>
+      <dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Eric Thomas</dc:creator>
+      <description>An agent answer someone acts on should come with a receipt: which passages, which versions, which model. Then outcomes come back (thumbs, CSAT, reopens), a checkpoint re-checks every number against the source before anyone sees it, bad passages are quarantined, answers built on a changed source are flagged, and a weekly report shows what got better. A tour of the components in Eric's component library that do each step.</description>
+    </item>
     <item>
       <title>The digest that outgrew its routine</title>
       <link>https://github.com/eric-thomas-dagster/dagster-community-components-cli/blob/main/blog/claude-writes-it-who-keeps-it-running.md</link>
