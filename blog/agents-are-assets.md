@@ -11,6 +11,8 @@ description: "What an agent produces, whether a knowledge base, an answer or a d
 
 *This is an independent project, not an official Dagster Labs position. The components are mine, in Eric's component library, and so are the opinions.*
 
+*Drafted by an agent (Claude) from the components, tests and live projects it describes. Eric is still editing it, so expect some tweaks.*
+
 ---
 
 Most writing about agents is about the loop: the model, the tools, the prompt, the number of turns. That part matters, but it's not where agent projects usually go wrong in production. They go wrong after the loop, when the output becomes something other people use.

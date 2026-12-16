@@ -11,6 +11,8 @@ description: "An agent answer someone acts on should come with a receipt: which 
 
 *This is an independent project, not an official Dagster Labs position. The components are mine, in Eric's component library, and so are the opinions. This is the companion to [Agents are assets](https://dagster-component-ui.vercel.app/blog/agents-are-assets).*
 
+*Drafted by an agent (Claude) from the components, tests and live projects it describes. Eric is still editing it, so expect some tweaks.*
+
 ---
 
 A support agent tells a customer their plan includes priority support. It doesn't. The customer forwards the answer to their account manager, and now someone has to work out what happened.
