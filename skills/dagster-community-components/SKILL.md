@@ -18,6 +18,7 @@ Load `dagster-expert` alongside this skill for the asset/component model, the `d
 3. **Registry component first, official `dagster-<vendor>` integration as fallback, hand-written code last.** When a step really has no component, write it as `python_asset` with the code inline in YAML (it loads in a fresh project), not as a module the user must still write, and name that step in your report as a possible component gap. Migration asks (Airflow, ADF, RunMyJobs, StreamSets) get the matching migration skill instead (`reference/playbooks.md`).
 4. **Secrets never go in YAML.** Use the component's `*_env_var` / `*_env` field, else `'{{ env.VAR }}'`.
 5. **Not done until `uv run dg check defs` passes**, or you say exactly why it couldn't be run.
+6. **Never write a believable fake for a value only the user knows** (`C0INCIDENTS`, `s3://my-bucket`, `your-org/repo`, `https://your-company.atlassian.net`): it passes `dg check defs` and fails on the first run. If they skipped it or don't know yet, write a quoted token, `slack_channel_id: "__ASK_SLACK_CHANNEL_ID__"`, the same token everywhere that value appears, and list each one under **Fill in before running** in your report with what it is and where to find it. Tokens only for free-text values (IDs, URLs, names); defaults stay defaults and secrets stay env-var names. Before you finish, `grep -rn __ASK_ src/` and name every hit.
 
 ## The workflow
 
@@ -26,7 +27,7 @@ Load `dagster-expert` alongside this skill for the asset/component model, the `d
 3. **Read the schema of every component you'll use.** `dagster-component schema <id> --format json` (the default pretty output truncates descriptions at normal terminal widths): required fields, enums, defaults. Take the YAML `type:` class name from the component's `example.yaml` or from `library_snapshot.json`, never by guessing: casing is irregular (`SQLMonitorSensorComponent`, `AgentResultToDataFrameComponent`). For union-typed fields (agentic_pipeline `steps`), read the JSON schema in `library_snapshot.json` (`reference/writing-yaml.md`).
 4. **Scaffold and write defs.** `uvx create-dagster@latest project <name> --uv-sync`, `uv add dagster-community-components` plus each component's pip deps, one folder per component under `src/<pkg>/defs/` holding a `defs.yaml`, env vars in `.env`. Commands: `reference/demo-workflow.md`.
 5. **`uv run dg check defs`, fix, repeat.** Read each error, fix the YAML against the schema, rerun until it passes. Then `uv run dg list defs` to confirm the asset graph matches the plan. Common errors and fixes: `reference/pitfalls.md`.
-6. **Self-check, then report.** Run the checklist at the end of `reference/pitfalls.md`. Report what was built (components, asset graph), the defaults you chose, every placeholder and credential still to fill (env var, which account, where to set it in Dagster+), and what was not run live.
+6. **Self-check, then report.** Run the checklist at the end of `reference/pitfalls.md`. Report what was built (components, asset graph), the defaults you chose, every `__ASK_` token (under **Fill in before running**, loudly: the project can't run until they're filled) and credential still to fill (env var, which account, where to set it in Dagster+), and what was not run live.
 
 ## CLI quick reference
 
