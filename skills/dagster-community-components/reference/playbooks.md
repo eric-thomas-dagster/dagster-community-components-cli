@@ -2,7 +2,7 @@
 
 Recipes for the asks that come up most, ported from the hosted DCC agent. Each names the components and the fields that matter; read every component's schema before writing YAML (`dagster-component schema <id>`), since fields and enums evolve. Component ids are written as they appear in the manifest.
 
-Contents: Migrations · Tool pages · Ingestion to a warehouse · dbt · Replication · File-arrival sensors · Batch ML scoring · Dashboards and KPI pages (html_dashboard) · Interactive dashboards and other websites (static_site) · Hosting · Dagster+ run history · Stock research · PDF reports · Audio, transcripts and video · Docs chatbots · Ticket bots · Approval and remediation
+Contents: Migrations · Tool pages · Ingestion to a warehouse · dbt · Replication · File-arrival sensors · Batch ML scoring · Dashboards and KPI pages (html_dashboard) · Interactive dashboards and other websites (static_site) · Hosting · Monitoring and review sites · Dagster+ run history · Stock research · PDF reports · Audio, transcripts and video · Docs chatbots · Ticket bots · Approval and remediation
 
 ---
 
@@ -42,6 +42,8 @@ People hand over a file, a URL or credentials on a web page and get a result bac
 ## dbt
 
 dbt runs come from the official `dagster-dbt` integration (its project component). Registry options to search: `enriched_dbt_project`, `dbt_command_asset`, `dbt_cloud_*`. If the user mentions freshness or test failures, add a freshness check and a Slack alert.
+
+`enriched_dbt_project` (and the official dbt project component) always needs `project: '{{ project_root }}/dbt'` (or `dbt_cloud_workspace` for dbt Cloud), even when you only set options like `derive_freshness_policies`: schema.json can't mark it required. If the user has no dbt project yet, write a starter one at `dbt/` (`uv run dbt init`, or a minimal `dbt_project.yml` + `profiles.yml` + one model), add the adapter (`uv add dbt-<adapter>`), and say in the report that they replace it with their own.
 
 ## Replication between databases
 
@@ -88,6 +90,16 @@ Shape: rows from `upstream_asset_key` and/or words from an agentic_pipeline extr
 `static_site_publish` `target` (check the enum): s3 (+ CloudFront), gcs, azure_blob, github_pages, netlify, vercel, cloudflare_pages, aws_lambda, azure_static_web_apps, cloud_run, notion, local. A site with functions (chat, tool, `dashboard.live`) needs vercel, netlify, cloudflare_pages, aws_lambda, azure_static_web_apps or cloud_run, not GitHub Pages/S3. Google Sites has no upload API: host elsewhere and embed the URL.
 
 If the user didn't name a host, that's a blocking question (default GitHub Pages for static pages). Don't ask about conventional credentials: `github_token_env_var` (GITHUB_TOKEN, branch gh-pages), `netlify_token_env_var`, `vercel_token_env_var`, the default AWS/GCP/Azure credential chain; list them in the report.
+
+## Monitoring and review sites
+
+Stopgaps for pages Dagster+ doesn't have in the product yet. Each is a site component → `static_site_publish` with `target: vercel` (they read live through Vercel functions, so not GitHub Pages or S3). For company sign-in use `vercel_signin` (`allowed_email_domains`) with `vercel_protection: off`; `vercel_protection: all` limits it to your Vercel team. Secrets go to the project via `vercel_env`.
+
+- **Ingestion health** (Fivetran-style: last sync, failures, Run now, New pipeline PRs): `ingestion_monitor_site` (`graphql_url`, `token_env_var`, `selection`).
+- **Data quality / asset check results**: `asset_check_monitor_site` (`selection` with `groups` / `name_patterns` / `exclude_checks`; `links` to the other sites).
+- Neither writes an AI summary. If asked for one, add an llm / agentic_pipeline step over the same data and show it on a `static_site` (`site_type: summary`).
+- **Human review queue** (approve, reject, answer, edit, audit trail): `static_site` `site_type: hitl` (one site for the deployment) + `hitl_site_gate`, one gate instance per approval folder (`approval_dir`), each paired with a `human_approval_gate` on the same `approval_dir` and `upstream_asset_key`. Needs a Postgres URL (`db_url_env_var`) shared by gate and site.
+- **"Refresh hourly"** on a live (function-backed) site: the page queries when it opens, so it needs no schedule. Only static builds need a `cron_schedule`.
 
 ## Dagster+ run history
 

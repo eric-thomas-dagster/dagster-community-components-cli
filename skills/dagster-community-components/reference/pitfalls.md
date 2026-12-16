@@ -8,7 +8,8 @@ Each item is a mistake agents really made building projects from this registry: 
 - **Numeric strings.** Dagster's template resolution turns a quoted `"1"` into the number `1`, so a string-only field (e.g. `code_version`) fails. Use a non-numeric value: `"v1"`.
 - **Commas inside `{ }`.** In a flow mapping an unquoted comma splits the value into stray keys: `{name: x, label: Project (zip, up to 4 MB)}` breaks. Quote any value inside `{ }` that contains a comma, colon, `?` or `#`: `label: 'Project (zip, up to 4 MB)'`.
 - **Values with `: ` or a leading special character** (`*`, `&`, `!`, `%`, `@`, a backtick, `{`, `[`) must be quoted, or the YAML doesn't parse.
-- **Placeholders.** Don't leave `__SOMETHING__`, `<placeholder>`, `TODO` or `CHANGEME` in a defs.yaml. Use a real value or a sensible default, and list it in the report as something to replace. Credentials are env var names, which are fine.
+- **Placeholders.** The only placeholder allowed in a defs.yaml is an `__ASK_<NAME>__` token for a value only the user knows (SKILL.md hard rule 6), listed under **Fill in before running** in your report (and in SETUP_TODO.md when the project has one). No other `__SOMETHING__`, `<placeholder>`, `TODO` or `CHANGEME`: use a real value or a sensible default. Credentials are env var names, which are fine.
+- **Jinja in string fields.** Dagster renders every string field (including `python_asset` `code:`) with Jinja, so `{{`, `{%` or `{#` in it fails with `TemplateSyntaxError` (an f-string building GraphQL, a dict literal `{{...}}`). Wrap the code in `{% raw %}` ... `{% endraw %}`, or write each literal `{{` as `{{ '{{' }}`. A single `{` is fine.
 
 ## Fields that don't match the schema
 
@@ -65,7 +66,7 @@ Run through this list before reporting:
 1. `uv run dg check defs` passes. (If it couldn't be run, say why and what you checked instead.)
 2. `uv run dg list defs` shows every asset, check, schedule and sensor the plan describes, with the intended dependencies.
 3. Every component id came from search; every field from its schema; every required field is set.
-4. No bare `on:`/`yes:`/`no:`/`off:` keys; no numeric strings in string fields; flow mappings quoted.
+4. No bare `on:`/`yes:`/`no:`/`off:` keys; no numeric strings in string fields; flow mappings quoted; no unescaped `{{` / `{%` in code or strings.
 5. Every read asset is produced and every referenced resource is defined in the project.
 6. agentic_pipeline: map prompts use `{item}`; `when` guards are objects; `approve` has `approval_dir`, `on_reject` in `stop|continue`, and `{partition_key}` in `key` (or no key) when partitioned; `mcp_call` has `server` + `mcp_tool_name`; boolean fields on strict extract steps handled; `max_tokens` generous.
 7. Checks on the same asset have distinct names.
@@ -84,7 +85,7 @@ Then report: what was built, the defaults you chose, every placeholder and crede
 - **Lazy imports and lazy lookups.** Python modules named in `callable_path` / `*_module`, dlt verified sources and monitored asset keys on sensors are only resolved when the asset runs. The project loads, then fails on the first run.
 - **Assets downstream of a sensor-launched component may never run.** A component whose own sensor selects a fixed set of assets (checkpoint's sensor selects only its artifact and accepted assets) won't trigger what you hang after them. Give those downstream assets an automation condition (e.g. eager), or put them in a job the sensor/schedule targets, and say how they get triggered.
 - **Partition keys in SQL:** `database_query` binds `:partition_key` (any key, as a string; registry main after 0.10.238) and `:partition_date` (YYYY-MM-DD keys only). Older versions bind only `:partition_date` and run the query unfiltered for a dynamic or static key, so check the installed version before relying on `:partition_key`.
-- **dbt:** `dagster-dbt` alone doesn't run dbt; add the warehouse's adapter (`dbt-snowflake`, `dbt-bigquery`, `dbt-postgres`, `dbt-duckdb`), and `project:` must point at an existing dbt project (`dbt init`). Without the adapter, older registry versions report a misleading "requires dagster-dbt".
+- **dbt:** `dagster-dbt` alone doesn't run dbt; add the warehouse's adapter (`dbt-snowflake`, `dbt-bigquery`, `dbt-postgres`, `dbt-duckdb`), and `project:` must point at an existing dbt project (`playbooks.md` § dbt). Without the adapter, older registry versions report a misleading "requires dagster-dbt".
 - **Required string fields templated from env vars** (`'{{ env.X }}'`) resolve to null when X is unset and fail the whole load. Prefer a `*_env_var` field; otherwise make sure X is in `.env` before `dg check defs`.
 - **Jira assignee:** `jira_issue_upsert` takes `assignee_column` (+ `assignee_lookup: account_id|search`); search assigns only on an exact single match and records the rest in `assignee_unresolved` metadata.
 
