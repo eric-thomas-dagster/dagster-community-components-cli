@@ -5,7 +5,7 @@
     <link>https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/blog</link>
     <description>Long-form posts from Eric Thomas on the Dagster community components registry — design essays, component tours, honest retrospectives.</description>
     <language>en-us</language>
-    <lastBuildDate>Thu, 17 Dec 2026 00:34:25 +0000</lastBuildDate>
+    <lastBuildDate>Thu, 17 Dec 2026 00:37:37 +0000</lastBuildDate>
     <atom:link href="https://raw.githubusercontent.com/eric-thomas-dagster/dagster-community-components-cli/main/blog/feed.xml" rel="self" type="application/rss+xml" />
     <item>
       <title>Agentic work in Dagster</title>
