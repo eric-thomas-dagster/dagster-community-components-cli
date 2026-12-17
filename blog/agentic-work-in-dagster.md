@@ -12,7 +12,7 @@ html: agentic-work-in-dagster/index.html
 
 *This is an independent project, not an official Dagster Labs position. The components are mine, in Eric's component library, and so are the opinions.*
 
-*Drafted by an agent (Claude) from the components, tests and live projects it describes. Eric is still editing it, so expect some tweaks.*
+*Drafted by an agent (Claude) from the components, tests and live projects it describes. Eric reviewed and edited it.*
 
 ---
 
@@ -20,7 +20,7 @@ html: agentic-work-in-dagster/index.html
 
 Every data team is being asked to deliver AI. The hard part is not the model: it is fresh knowledge, answers you can prove, people in control and reliable operations. That is the job Dagster already does for data.
 
-**Describe it, with an agent, in the UI or in code. Build it. Ship it. Knowledge, agents and their answers become ordinary Dagster assets.**
+**Describe it to an agent, or write it as code. Build it. Ship it. Knowledge, agents and their answers become ordinary Dagster assets.**
 
 1. **Describe it:** "Triage new support tickets with AI, hold the risky ones for a person, and load everything into Snowflake"
 2. **Build it from tested blocks:** Ticket source · AI triage · Approval in Slack · Answer check · Snowflake · Schedule
@@ -28,7 +28,7 @@ Every data team is being asked to deliver AI. The hard part is not the model: it
 
 ## Describe it however you work
 
-Ask an agent, fill in a form, or write it as code. All three produce the same thing: the same tested building blocks, saved as config in git, running as the same Dagster assets and shipped the same way.
+Ask an agent, convert pipelines you already have, or write it as code. All three produce the same thing: the same tested building blocks, saved as config in git, running as the same Dagster assets and shipped the same way.
 
 ### With an agent
 
@@ -40,15 +40,15 @@ Ask an agent, fill in a form, or write it as code. All three produce the same th
 - Asks only what it can't guess; the rest becomes a short to-do list
 - Every test request builds and loads
 
-### In a UI
+### From what you already run
 
-*For teams who'd rather click than code.*
+*For teams moving off another orchestrator.*
 
-> Add ingestion → Salesforce → Snowflake → daily at 6.
+> Convert our Airflow DAGs to Dagster, keeping schedules and connections.
 
-- Step-by-step setup pages for ingestion, asset checks and knowledge bases
-- Credentials by name, so secrets never appear in config
-- The forms are drawn from each component's schema, so the UI and the agent agree on what is valid
+- [Migration skills](https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/skills) for Airflow, Azure Data Factory, StreamSets, SnapLogic, RunMyJobs, Control-M and more
+- Keeps schedules and dependencies; flags what needs a person
+- Old and new can run side by side while you cut over
 
 ### In code
 
@@ -63,7 +63,7 @@ schedule: "0 6 * * *"
 
 - A few lines of YAML per building block, or Python when you need it
 - Reviewed in pull requests like any other code
-- The agent and the UI save this same kind of config (example simplified)
+- The agent and the migration skills write this same kind of config (example simplified)
 
 **Describe it → Build it from tested blocks → Ship it to Dagster+ → Run, check and watch it as assets**
 
@@ -81,11 +81,11 @@ Describe it, build it, ship it is the whole story. Agents show up at every step,
 
 ## Why it matters now
 
-- **Customers are building AI on their data now.** They need it dependable, auditable and cheap to run, which is what they already buy Dagster for.
-- **It widens what Dagster is for.** Not a separate AI product: the same platform and the same team, doing many more jobs.
+- **Teams are building AI on their data now.** It has to be dependable, auditable and cheap to run, the same things you need from any data pipeline.
+- **One platform, not another tool.** No separate AI stack: the orchestrator you run for data runs your agents too.
 - **Minutes, not weeks.** A sentence becomes a deployed pipeline, so new teams get value without a learning curve.
 - **A clear difference.** Knowledge, agents and verified answers are first-class assets, with lineage, checks and history built in.
-- **A way in for migrations.** Skills convert pipelines from Airflow, Azure Data Factory, StreamSets, SnapLogic, RunMyJobs, Control-M and more into Dagster.
+- **Easy to move over.** Skills convert pipelines from Airflow, Azure Data Factory, StreamSets, SnapLogic, RunMyJobs, Control-M and more into Dagster.
 
 ## Why Dagster
 
