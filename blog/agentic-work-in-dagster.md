@@ -67,7 +67,7 @@ schedule: "0 6 * * *"
 
 **Describe it → Build it from tested blocks → Ship it to Dagster+ → Run, check and watch it as assets**
 
-**Watch it: two minutes, start to finish.** I describe a pipeline to the DCC agent, it builds the project from tested components, the real deploy is replayed, and the assets show up in Dagster+. [Watch the video](https://cdn.jsdelivr.net/gh/eric-thomas-dagster/dagster-community-components-cli@main/blog/agentic-work-in-dagster/video/describe_build_ship.mp4).
+**Watch it: two minutes, start to finish.** I describe a pipeline to the DCC agent, it builds the project from tested components, the real deploy is replayed, and the assets show up in Dagster+. [Watch the video](https://cdn.jsdelivr.net/gh/eric-thomas-dagster/dagster-community-components-cli@824f6578468e7f992d67ca6e34c9decd76b5cd5d/blog/agentic-work-in-dagster/video/describe_build_ship.mp4).
 
 ## Where agents come in: everywhere
 
@@ -227,7 +227,7 @@ See it: [demo: ingestion monitor](https://ethomasii.github.io/dcc-demos/53-inges
 
 *Built from: web assistant · coding-assistant skill · migration skills*
 
-See it: [try the DCC agent](https://dagster-component-ui.vercel.app/dcc-agent) · [a real 5-minute deploy](https://github.com/ethomasii/dagster_project) · [the 2-minute video](https://cdn.jsdelivr.net/gh/eric-thomas-dagster/dagster-community-components-cli@main/blog/agentic-work-in-dagster/video/describe_build_ship.mp4)
+See it: [try the DCC agent](https://dagster-component-ui.vercel.app/dcc-agent) · [a real 5-minute deploy](https://github.com/ethomasii/dagster_project) · [the 2-minute video](https://cdn.jsdelivr.net/gh/eric-thomas-dagster/dagster-community-components-cli@824f6578468e7f992d67ca6e34c9decd76b5cd5d/blog/agentic-work-in-dagster/video/describe_build_ship.mp4)
 
 ### Migrate from any orchestrator
 
@@ -259,7 +259,7 @@ See it: [A/B test of two context recipes](https://dagster-component-ui.vercel.ap
 
 All of this works now, built from components in Eric's component library. Each line links to a place to see it.
 
-- [A sentence becomes a working Dagster project, deployed in about 5 minutes](https://cdn.jsdelivr.net/gh/eric-thomas-dagster/dagster-community-components-cli@main/blog/agentic-work-in-dagster/video/describe_build_ship.mp4)
+- [A sentence becomes a working Dagster project, deployed in about 5 minutes](https://cdn.jsdelivr.net/gh/eric-thomas-dagster/dagster-community-components-cli@824f6578468e7f992d67ca6e34c9decd76b5cd5d/blog/agentic-work-in-dagster/video/describe_build_ship.mp4)
 - [Knowledge bases and knowledge graphs that rebuild themselves](https://ethomasii.github.io/dcc-demos/10-knowledge-base-refresh/)
 - [Slack bots and web chat that learn from feedback](https://ethomasii.github.io/bot-learning/)
 - [Agents whose numbers are re-checked before anyone sees them](https://ethomasii.github.io/dcc-demos/35-verified-metric-answer/)
