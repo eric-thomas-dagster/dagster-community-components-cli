@@ -108,7 +108,7 @@ python3 scripts/dag_spec.py ir.json --report report.json --manifest manifest.jso
 python3 scripts/rewrite_prompt.py rewrite/<dag>.spec.json --converter-module <the converter's module> --project <name> --package <pkg>   # rewrite/<dag>.prompt.md
 # optional: --converter-project <dir> (read-only reference by default, or --converter-mode start), --spec-ref: reference/skill-notes.md section 3
 # give the prompt to Claude (with dagster-expert and dagster-community-components loaded); it writes src/<pkg>/defs/<dag>.py
-python3 scripts/accept_rewrite.py --spec rewrite/<dag>.spec.json --project <root> [--parity af_results.json] [--baseline <dir with airflow1.json> --execute] [--source <dir>] --manifest manifest.json
+python3 scripts/accept_rewrite.py --spec rewrite/<dag>.spec.json --project <root> --execute [--allow-network HOST] [--sandbox-env FILE] [--parity af_results.json] [--baseline <dir with airflow1.json>] [--source <dir>] --manifest manifest.json   # --execute is required: the gates run the project's code (guarded: no credentials, loopback network only)
 ```
 
 The prompt injects verified Dagster code only for the constructs the spec shows (`reference/rewrite-patterns/`). Nine gates decide acceptance: `dg check defs`, a generated pytest, asset checks present, parity where there is an Airflow baseline, no secret values, no invented APIs, every Airflow task accounted for in the header, **task states** (with `--baseline`) and **decision record**. A cold worker can run the same comparison with `tools/compare_behavior.py` in its kit. The manifest records `route: rewrite` and the gate results for each unit; a rewrite that fails stays deferred with the failure and the converter output remains the fallback. **Never mark a rewritten unit complete without the gates.** A rewrite may be module style (`defs/<name>.py`) or component style (`defs.yaml` per registry component, header as its `#` comment block); a component project is accepted on equal terms and preferred when a registry component fits a stage (`reference/rewrite-route.md`, "Two project shapes"). Detail on the prompt, patterns and gates: `reference/skill-notes.md` section 3.
@@ -116,7 +116,7 @@ The prompt injects verified Dagster code only for the constructs the spec shows 
 Per unit: `pending` → translate → `dg check defs` → validate → `complete`, or `deferred` with a reason. Use `dagster-expert` for project layout (`dg scaffold defs`), components and automation. Prefer registry components for provider operators.
 
 ```
-python3 scripts/validate_defs.py <dagster_project> --manifest manifest.json --advance
+python3 scripts/validate_defs.py <dagster_project> --manifest manifest.json --advance --execute   # imports the project: opt-in, guarded, never installs
 python3 scripts/status.py advance manifest.json A012 --evidence "ported; validate passes; parity checked on 2024-xx"
 python3 scripts/status.py defer   manifest.json A031 --reason "custom timetable; tracked separately"
 ```

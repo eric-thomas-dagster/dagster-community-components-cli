@@ -9114,8 +9114,17 @@ print("SMOKE_JSON" + json.dumps(out))
 """
 
 
+def _exec_guard() -> Any:
+    here = str(Path(__file__).resolve().parent)
+    for d in (here, os.path.join(here, "parity")):
+        if d not in sys.path:
+            sys.path.append(d)
+    import exec_guard
+    return exec_guard
+
+
 def smoke_import(out_dir: Path, report: dict[str, Any]) -> list[str]:
-    """Import every generated Python module in a subprocess (one module's import error takes down every DAG of a Dagster code location, and a converted DAG must not hide one). Records `import_check` on each DAG
+    """Only under the opt-in (`--smoke-import --execute`): the child is started with a scrubbed environment and the exec_guard (loopback-only network, HOME moved, tool shims). Import every generated Python module in a subprocess (one module's import error takes down every DAG of a Dagster code location, and a converted DAG must not hide one). Records `import_check` on each DAG
     of the report; a missing third-party library is a warning (install it), any other exception (NameError, ImportError of a name, SyntaxError, a failure in module-level code) is a failure: the DAG gets a
     `stub` caveat (so plan.py and cutover.py do not count it as clean) and its module is returned. Component outputs are not Python modules and are not imported."""
     import subprocess
@@ -9126,7 +9135,10 @@ def smoke_import(out_dir: Path, report: dict[str, Any]) -> list[str]:
                  if v["status"] == "converted" and dag_id not in mods and (out_dir / safe(dag_id) / f"{safe(dag_id)}.py").exists()})
     if not mods:
         return []
+    EG = _exec_guard()
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    EG.scrub_env(env)                                                    # importing a generated module runs its top-level code and the DAG's own modules: no credentials, and (child_env) no non-loopback network
+    env = EG.child_env(env)
     try:
         r = subprocess.run([_sys.executable, "-c", SMOKE_IMPORT, *mods.values()], capture_output=True, text=True, cwd=str(pkg_dir.parent), env={**env, "PYTHONPATH": os.pathsep.join([str(pkg_dir.parent), env.get("PYTHONPATH", "")])}, timeout=600)
         line = next((ln for ln in r.stdout.splitlines() if ln.startswith("SMOKE_JSON")), None)
@@ -9207,9 +9219,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--copy-local-modules", action="store_true",
                     help="copy the project's own helper packages (`include/`, `utils/`) into project_modules/ even when some of their files import Airflow: those files are left out and listed (default: a package is copied only when none of its files import Airflow). "
                          "Copying is otherwise automatic for plain modules; this widens it to the plain files of mixed packages")
-    ap.add_argument("--no-smoke-import", action="store_true", help="skip the final check that imports every generated Python module (default: import each in a subprocess; "
-                    "a module that raises on import takes down the whole code location, so the run reports it loudly and exits 3)")
+    ap.add_argument("--smoke-import", action="store_true", help="OPT-IN, needs --execute: at the end, import every generated Python module in a guarded subprocess (a module that raises on import takes down the whole code location, so the run "
+                    "reports it loudly and exits 3). Importing runs the module's top-level code and the DAG's own modules it pulls in, so it is off by default; the default run executes nothing")
+    ap.add_argument("--no-smoke-import", action="store_true", help="accepted and ignored (the import check is off unless --smoke-import is given)")
+    _exec_guard().add_args(ap)
     a = ap.parse_args(argv)
+    if a.smoke_import:
+        rc = _exec_guard().activate(a, "convert_ir.py --smoke-import", "imports every generated module (its top-level code and the DAG's local modules it pulls in)")
+        if rc is not None:
+            return rc
     if a.provided_tools:
         SH.set_provided_tools([*os.environ.get("AIRFLOW_MIGRATION_PROVIDED_TOOLS", "").split(","), *a.provided_tools.split(",")])
     global RETURN_ALL, MAP_MODE, AF_MAJOR, DATASET_KEYS, CATCHUP, CAVEATS, OUTPUT, DBT_DIR, GRANULARITY, SERVICE_CALLS, SENSOR_TRIGGERS
@@ -9536,7 +9554,9 @@ def main(argv: list[str] | None = None) -> int:
     for r_ in report["dags"].values():               # one 'check it against your systems' line per DAG, not one per task
         if isinstance(r_, dict) and r_.get("caveats"):
             r_["caveats"] = merge_unverified(r_["caveats"])
-    broken = [] if a.no_smoke_import else smoke_import(a.out_dir, report)
+    broken = smoke_import(a.out_dir, report) if a.smoke_import else []
+    if not a.smoke_import:
+        report["smoke_import"] = {"ran": False, "reason": "off by default: importing the generated modules runs their top-level code; pass --smoke-import --execute to check that every module imports"}
     a.report.write_text(json.dumps(report, indent=1) + "\n")
     _st.update(done=len(ir["dags"]), current=None, stubbed=sum(1 for r in report["dags"].values() if any(c.get("kind") == "stub" for c in r.get("caveats", []))),
                deferred=sum(1 for r in report["dags"].values() if r.get("status") != "converted"))

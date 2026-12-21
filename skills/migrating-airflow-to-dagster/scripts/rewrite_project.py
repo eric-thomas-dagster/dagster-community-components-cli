@@ -211,7 +211,7 @@ def defs_summary(project: Path, pkg: str | None = None, python: str | None = Non
     if not pkg:
         return {"error": "no package with a defs/ folder under src/"}
     code = SUMMARY_CODE.format(paths=[str(project / "src"), str(project)], loader=LOAD_DEFS_SOURCE, defs_module=definitions_module(project, pkg), fallback=None)
-    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    env = clean_env(project)
     try:
         r = subprocess.run([python or sys.executable, "-W", "ignore", "-c", code], cwd=project, capture_output=True, text=True, env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -262,9 +262,26 @@ def _has_modules(python: str, needs: tuple[str, ...]) -> bool:
 def clean_env(project: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     """The environment for running `dg`, pytest or python against the project: an outer virtualenv is not 'active' (`VIRTUAL_ENV` unset, so `dg` does not warn about a mismatch), the project's source is importable."""
     env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
-    env["PYTHONPATH"] = f"{Path(project) / 'src'}:{project}"
     env.update(extra or {})
-    return env
+    env["PYTHONPATH"] = os.pathsep.join([str(Path(project) / "src"), str(project), *[p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]])      # prepended: whatever is already on it (the guard's sitecustomize dir) stays
+    guard = _guard()
+    return guard.child_env(env) if guard is not None and guard.is_active() else env                   # a run under the migration safety guard: the child is guarded too (network, HOME, shims)
+
+
+def _guard() -> Any:
+    """exec_guard when it can be imported (repository layout: scripts/parity/; a worker kit: flat), else None."""
+    try:
+        import exec_guard
+        return exec_guard
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "parity"))
+        try:
+            import exec_guard
+            return exec_guard
+        except ImportError:
+            return None
+        finally:
+            sys.path.pop(0)
 
 
 def dg_list_defs(project: Path) -> dict[str, Any] | None:

@@ -90,6 +90,7 @@ def dg_cmd(project: Path) -> list[str]:
 def level_static(project: Path, report: Path | None, manifest: Path | None, env: dict[str, str]) -> tuple[bool, dict]:
     out: dict = {}
     ok = True
+    env = EG.child_env(env)                          # the placeholders are inert, and the guard also refuses any non-loopback connection the project's import attempts
     p = run([*dg_cmd(project), "check", "defs"], project, env)
     out["check_defs"] = p.returncode == 0
     if p.returncode != 0:
@@ -105,7 +106,7 @@ def level_static(project: Path, report: Path | None, manifest: Path | None, env:
         out["defs"] = None
         print((p.stdout + p.stderr)[-2000:])
     if manifest:
-        p = run([sys.executable, str(HERE / "validate_defs.py"), str(project), "--manifest", str(manifest)], project, env)
+        p = run([sys.executable, str(HERE / "validate_defs.py"), str(project), "--manifest", str(manifest), "--execute", "--sandbox-env", str(project / ".env.validation")], project, env)
         out["validate_defs"] = p.returncode == 0
         ok = ok and p.returncode == 0
         print(p.stdout[-3000:])

@@ -2,7 +2,11 @@
 """The acceptance gates for a REWRITTEN DAG (the rewrite route), and the record of which route produced each manifest unit.
 
     python3 accept_rewrite.py --spec rewrite/<dag>.spec.json --module pkg.defs.<dag> --project <dagster project root> \\
-        [--defs-dir src/pkg/defs/<dag>_components] [--manifest manifest.json] [--parity af_results.json] [--out rewrite/<dag>.gates.json]
+        [--defs-dir src/pkg/defs/<dag>_components] [--manifest manifest.json] [--parity af_results.json] [--out rewrite/<dag>.gates.json] \\
+        --execute [--allow-network HOST] [--sandbox-env FILE]
+
+`--execute` (or AF_MIGRATION_EXECUTE=1) is REQUIRED: the gates import and run the rewritten project's code (`dg check defs`, the generated pytest, the parity run, the definitions summary), and that code may touch production data.
+Without it the tool refuses (exit 3). With it, every child runs under exec_guard.py: credentials scrubbed from the environment, non-loopback network blocked, network CLI tools shimmed, HOME moved to an empty temp dir.
 
 Gates (all must pass; a gate that cannot run FAILS, it is never skipped silently):
   1. definitions load      `dg check defs` in the project when `dg` is installed; otherwise the module's definitions are loaded with dagster and the gate says so.
@@ -14,7 +18,7 @@ Gates (all must pass; a gate that cannot run FAILS, it is never skipped silently
   5. no secret values      no credential-looking literal in the module or the component YAML.
   6. no invented APIs      every import resolves to a real module and name, and every `type:` in the component YAML is an importable class.
   7. tasks accounted for   the module docstring names every Airflow task and says what happened to it (replaced, folded, dropped).
-  8. task states           where an Airflow baseline exists (`--baseline DIR` with airflow1.json/airflow2.json; needs `--execute`, runs under exec_guard.py): the project is run in the measurement's sandbox and each task's final state (success, failed,
+  8. task states           where an Airflow baseline exists (`--baseline DIR` with airflow1.json/airflow2.json; runs under exec_guard.py): the project is run in the measurement's sandbox and each task's final state (success, failed,
                            skipped, upstream_failed), the outcome, the failure behaviour and the observable effects (files, SQLite rows, HTTP requests, mails, S3 objects) are compared with Airflow's; the gate
                            names every task that differs. A task folded into another asset whose Airflow state is `skipped` (a branch not taken) is an accepted representation difference only when the
                            decision record declares `fallback to plain Python: <reason>` (or `not preserved`); the native optional-output form is the expected path, where the skipped state itself is compared. Without a baseline: `not run`, which does not fail the gate.
@@ -416,9 +420,19 @@ def g_envelope(spec_path: Path, spec: dict[str, Any], source_root: Path | None =
     return gate("input_envelope", not bad, "the spec and sources hash to what the worker was given" if not bad else "; ".join(bad) + ": the rewrite is not bound to the inputs the prompt carried; regenerate the prompt, or re-run the worker")
 
 
-def run_gates(spec: dict[str, Any], module: str | None, project: Path, defs_dir: Path | None, parity: dict[str, Any] | None, baseline: Path | None = None, source: Path | None = None) -> list[dict[str, Any]]:
-    """`module` and `defs_dir` are hints only: the package, the modules and the component folders are discovered under src/<pkg>/defs/ (`rewrite_project`), so the file name a worker chose (`_name.py`, a lower-cased package,
+def _guard_active() -> bool:
+    import exec_guard as EG
+    return EG.is_active()
+
+
+def run_gates(spec: dict[str, Any], module: str | None, project: Path, defs_dir: Path | None, parity: dict[str, Any] | None, baseline: Path | None = None, source: Path | None = None,
+              allow_unguarded: bool = False) -> list[dict[str, Any]]:
+    """Runs the project's code (`dg check defs`, the generated pytest, the parity run, the definitions summary): refused unless the migration safety guard is active (`main` activates it from `--execute`).
+    `allow_unguarded` is for the skill's own tests on its committed fixtures.
+    `module` and `defs_dir` are hints only: the package, the modules and the component folders are discovered under src/<pkg>/defs/ (`rewrite_project`), so the file name a worker chose (`_name.py`, a lower-cased package,
     a component folder instead of a module) does not matter."""
+    if not allow_unguarded and not _guard_active():
+        raise RuntimeError("accept_rewrite.run_gates runs the project's code and needs the exec_guard (activate it first: accept_rewrite.py --execute)")
     pkg = RPJ.package_of(project, module.split(".")[0] if module else None)
     texts = RPJ.sources(project, pkg) if pkg else {}
     if not pkg or not texts:
@@ -465,10 +479,9 @@ def main(argv: list[str] | None = None) -> int:
     import exec_guard as EG
     EG.add_args(ap)
     a = ap.parse_args(argv)
-    if a.baseline is not None and (a.baseline / "airflow1.json").exists():            # the task_states gate runs the project's code: same opt-in, credential scrub and network guard as compare_behavior.py
-        rc = EG.activate(a, "accept_rewrite.py", "runs your project's code in the sandbox for the task_states gate (--baseline)")
-        if rc is not None:
-            return rc
+    rc = EG.activate(a, "accept_rewrite.py", "runs your project's code (dg check defs, the generated pytest, the parity run, the task_states gate)")          # always: every gate but the static ones imports the project
+    if rc is not None:
+        return rc
     spec = json.loads(a.spec.read_text())
     parity = json.loads(a.parity.read_text()) if a.parity else None
     results = run_gates(spec, a.module, a.project.resolve(), a.defs_dir.resolve() if a.defs_dir else None, parity, a.baseline.resolve() if a.baseline else None, a.source.resolve() if a.source else None)

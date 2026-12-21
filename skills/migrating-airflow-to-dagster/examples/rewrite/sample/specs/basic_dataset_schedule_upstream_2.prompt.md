@@ -131,7 +131,7 @@ def write_to_s3():
 
 ## 5. The acceptance gates
 
-Your rewrite is accepted only when `python3 scripts/accept_rewrite.py --spec rewrite/basic_dataset_schedule_upstream_2.spec.json --module rs_pkg.defs.basic_dataset_schedule_upstream_2 --project <project root> [--defs-dir <component folder>] [--parity <Airflow results>] --manifest manifest.json`
+Your rewrite is accepted only when `python3 scripts/accept_rewrite.py --spec rewrite/basic_dataset_schedule_upstream_2.spec.json --module rs_pkg.defs.basic_dataset_schedule_upstream_2 --project <project root> [--defs-dir <component folder>] [--parity <Airflow results>] --manifest manifest.json --execute`
 passes every gate:
 
 1. `dg check defs` passes (or, where `dg` is not installed, the definitions load; the gate says which);

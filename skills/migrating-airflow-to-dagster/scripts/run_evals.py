@@ -26,6 +26,8 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 ROOT = HERE.parent
+sys.path.insert(0, str(HERE / "parity"))
+import exec_guard as EG  # noqa: E402
 SECRET_LITERAL = re.compile(r"""(?i)\b\w*(?:password|passwd|secret|token|api_?key|private_?key)\w*\s*[:=]\s*(['"])(?!<)([^'"\n]{6,})\1""")
 ENV_OK = re.compile(r"(?i)env_var|EnvVar|environ|getenv|\{\{\s*env")
 
@@ -39,8 +41,17 @@ def project(tmp: Path, pkg: str = "ev_pkg") -> Path:
     return tmp
 
 
+def project_env(root: Path) -> dict[str, str]:
+    """The environment for the generated project's code (its load and its pytest): credentials scrubbed, the guard's network block and HOME redirect, the project's source prepended to PYTHONPATH.
+    The cases are fixtures, but what they generate is still code that gets imported and run."""
+    env = dict(os.environ)
+    EG.scrub_env(env)
+    env["PYTHONPATH"] = os.pathsep.join([str(root / "src"), str(root), *[p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]])
+    return EG.child_env(env)
+
+
 def check_load(root: Path) -> tuple[bool, str]:
-    env = {**os.environ, "PYTHONPATH": f"{root / 'src'}:{root}"}
+    env = project_env(root)
     if shutil.which("dg"):
         r = subprocess.run(["dg", "check", "defs"], cwd=root, capture_output=True, text=True, env=env)
         return r.returncode == 0, "dg check defs" + ("" if r.returncode == 0 else ": " + (r.stdout + r.stderr)[-300:])
@@ -65,7 +76,7 @@ def run_case(case: dict, tmp: Path) -> list[dict]:
             ok, d = check_load(root)
         elif c == "generated_tests":
             t = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore", str(root / "tests")], cwd=root, capture_output=True, text=True,
-                               env={**os.environ, "PYTHONPATH": f"{root / 'src'}:{root}"})
+                               env=project_env(root))
             ok, d = t.returncode == 0, ([ln for ln in t.stdout.strip().splitlines() if ln.strip()] or [t.stderr[-200:]])[-1]
         elif c == "no_invented_types":
             bad = []

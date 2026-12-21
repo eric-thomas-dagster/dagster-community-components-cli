@@ -89,7 +89,7 @@ with DAG("audit_dag", schedule=None, start_date=datetime(2024, 1, 1), catchup=Fa
 
 def test_s01_plugin_operator_with_provide_session_converts_imports_and_runs(tmp_path, monkeypatch):
     ir = extract(tmp_path, {"plugins/audit_op.py": SESSION_OP, "dags/audit_dag.py": AUDIT_DAG})          # no --pythonpath: dags/ and plugins/ are default roots (S-02)
-    r, rep = convert(tmp_path, ir)
+    r, rep = convert(tmp_path, ir, flags=["--smoke-import"])                                  # opt-in (AF_MIGRATION_EXECUTE=1 comes from conftest): guarded child
     d = rep["dags"]["audit_dag"]
     assert d["status"] == "converted" and d["import_check"]["ok"], d.get("import_check")
     assert "provide_session" in d["shims"] and not [c for c in d["caveats"] if c["kind"] == "stub"]

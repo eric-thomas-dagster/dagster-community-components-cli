@@ -242,7 +242,7 @@ You are writing the Dagster code for one Airflow DAG. Do not transform the Airfl
 
 ## 5. The acceptance gates
 
-Accepted only when `python3 scripts/accept_rewrite.py --spec rewrite/{d}.spec.json --project <project root> [--parity <Airflow results>] --manifest manifest.json` (in a kit: the command in `TASK.md`) passes all ten gates: (1) `dg check defs`; (2) the generated pytest: the definitions load
+Accepted only when `python3 scripts/accept_rewrite.py --spec rewrite/{d}.spec.json --project <project root> [--parity <Airflow results>] --manifest manifest.json --execute` (in a kit: the command in `TASK.md`) passes all ten gates: (1) `dg check defs`; (2) the generated pytest: the definitions load
 through the project's loader, a job named `{d}` exists, the schedule's cron and timezone equal Airflow's, and a DAG without external systems materializes and every asset check passes (when the Airflow baseline shows the DAG's own run failing, the rewrite must fail too, in a step); (3) asset checks present
 where the source supports them (at least {len((cv.get('asset_checks') or []))} here); (4) parity: the same outcome and value as Airflow for every task the header says is `replaced by` an asset (a `folded into` task has no value of its own); (5) no secret values; (6) no invented APIs: every import and
 component `type:` resolves; (7) every Airflow task is accounted for in the header and its asset exists in the loaded definitions; (8) **task states**: each task's final state (success, failed, skipped, upstream_failed) and observable effects against Airflow's where a baseline is available (a folded task with

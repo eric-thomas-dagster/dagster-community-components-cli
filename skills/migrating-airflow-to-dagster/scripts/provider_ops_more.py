@@ -399,6 +399,8 @@ def spark_submit(conn_env, application, args, opts, env_vars, binary="spark-subm
     import os
     import shutil
     import subprocess
+    if os.environ.get("AF_GUARD_ACTIVE") == "1":                      # under the migration safety guard (exec_guard.py): a cluster submit is not Python network access the socket guard can see
+        raise dg.Failure(description="spark-submit blocked by the migration safety guard: it would reach the cluster (run it only outside the guard, against a non-production cluster)")
     cmd = [shutil.which(binary) or binary, "--master", os.environ.get(conn_env + "_MASTER", "yarn")]      # which() honours PATHEXT: Spark on Windows ships bin/spark-submit.cmd
     dm = opts.get("deploy_mode") or os.environ.get(conn_env + "_DEPLOY_MODE")
     for k, v in (opts.get("conf") or {}).items():

@@ -55,7 +55,7 @@ def test_component_project_is_loaded_through_the_projects_loader_and_found_by_ke
 def test_component_project_passes_every_gate_on_equal_terms(tmp_path, monkeypatch):
     monkeypatch.setenv("CONVERTED_TESTS_RUN_SHELL", "1")                                                      # the DAG is a shell command: let the generated test run it (`echo exported`)
     p = comp_project(tmp_path)
-    res = A.run_gates(COMP_SPEC, None, p, None, None)
+    res = A.run_gates(COMP_SPEC, None, p, None, None, allow_unguarded=True)
     by = {g["gate"]: g for g in res}
     assert all(g["passed"] for g in res), [(g["gate"], g["detail"]) for g in res if not g["passed"]]
     assert "3 passed, 1 skipped" in by["generated_tests"]["detail"] and "materialize skipped" not in by["generated_tests"]["detail"]          # the materialize test RAN through the loader
@@ -67,7 +67,7 @@ def test_the_header_naming_an_asset_that_is_not_loaded_fails_the_accounting_gate
     p = comp_project(tmp_path)
     y = p / "src" / "rw_comp_demo" / "defs" / "shell_command_asset" / "defs.yaml"
     y.write_text(y.read_text().replace("replaced by asset `raw_data_export`", "replaced by asset `no_such_asset`"))
-    g = {x["gate"]: x for x in A.run_gates(COMP_SPEC, None, p, None, None)}["tasks_accounted_for"]
+    g = {x["gate"]: x for x in A.run_gates(COMP_SPEC, None, p, None, None, allow_unguarded=True)}["tasks_accounted_for"]
     assert not g["passed"] and "asset not found among the loaded asset keys" in g["detail"] and "export_raw" in g["detail"]
 
 
@@ -75,7 +75,7 @@ def test_a_broken_component_type_and_a_missing_header_are_caught(tmp_path):
     p = comp_project(tmp_path)
     y = p / "src" / "rw_comp_demo" / "defs" / "shell_command_asset" / "defs.yaml"
     y.write_text(y.read_text().replace("ShellCommandAssetComponent", "NoSuchComponent").replace("# notify: dropped", "# (gone): dropped"))
-    by = {x["gate"]: x for x in A.run_gates(COMP_SPEC, None, p, None, None)}
+    by = {x["gate"]: x for x in A.run_gates(COMP_SPEC, None, p, None, None, allow_unguarded=True)}
     assert not by["no_invented_apis"]["passed"] and "NoSuchComponent" in by["no_invented_apis"]["detail"]
     assert not by["definitions_load"]["passed"] and not by["tasks_accounted_for"]["passed"] and "notify" in by["tasks_accounted_for"]["detail"]
 
@@ -87,7 +87,7 @@ def test_module_style_projects_still_pass_whatever_the_file_is_called(tmp_path):
     d = proj / "src" / "rw_pkg" / "defs"
     (d / "partner_ingest.py").rename(d / "_partner_ingest.py")
     spec = json.loads((EX / "specs" / "partner_ingest.spec.json").read_text())
-    res = A.run_gates(spec, "rw_pkg.defs.partner_ingest", proj, None, None)
+    res = A.run_gates(spec, "rw_pkg.defs.partner_ingest", proj, None, None, allow_unguarded=True)
     assert all(g["passed"] for g in res), [(g["gate"], g["detail"]) for g in res if not g["passed"]]
 
 

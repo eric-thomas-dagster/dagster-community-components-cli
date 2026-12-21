@@ -11,25 +11,42 @@ Gate 1: `dg list defs --json` succeeds in the Dagster project (definitions load)
 Gate 2: every target artifact exists and matches (asset deps, job names, schedule crons).
 A unit with an empty `target` is reported as UNPLANNED, never silently skipped.
 
-    python3 validate_defs.py <dagster_project> --manifest manifest.json [--advance]
+    python3 validate_defs.py <dagster_project> --manifest manifest.json --execute [--advance] [--allow-network HOST] [--sandbox-env FILE]
+
+`--execute` (or AF_MIGRATION_EXECUTE=1) is REQUIRED: `dg list defs` imports the project, which runs the definitions' top-level code (and the DAG's local modules). Without it the tool refuses (exit 3). With it the child
+runs under exec_guard.py (credentials scrubbed, non-loopback network blocked, HOME moved) and never installs anything: the project's own `.venv` is used when it has a `dg`, otherwise `uv run --no-sync --offline`.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).parent / "parity"))
+import exec_guard as EG  # noqa: E402
 import status  # noqa: E402
 
 
 STRUCTURAL = {"dagfactory_loader", "dag_family"}      # inventory units that group or load DAGs and own no Dagster artifact (apply_conversion.py gives them a `none` target)
 
 
+def dg_command(project: Path) -> list[str]:
+    """The project's own `dg` when its virtualenv has one; else `uv run --no-sync --offline dg` (never syncs, never installs: `uv run` alone would install the project's dependencies)."""
+    own = Path(project) / ".venv" / "bin" / "dg"
+    if own.exists():
+        return [str(own)]
+    return ["uv", "run", "--no-sync", "--offline", "dg"]
+
+
 def load_defs(project: Path) -> dict:
-    proc = subprocess.run(["uv", "run", "dg", "list", "defs", "--json"], cwd=project, capture_output=True, text=True)
+    env = EG.child_env({k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"})
+    env["UV_NO_SYNC"] = "1"
+    env["UV_OFFLINE"] = "1"
+    proc = subprocess.run([*dg_command(project), "list", "defs", "--json"], cwd=project, capture_output=True, text=True, env=env)
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout)[-2000:])
     return json.loads(proc.stdout[proc.stdout.find("{"):])
@@ -98,7 +115,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("project", type=Path, help="Dagster project directory")
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--advance", action="store_true", help="mark passing MECH units complete")
+    EG.add_args(ap)
     a = ap.parse_args(argv)
+    rc = EG.activate(a, "validate_defs.py", "loads the project's definitions (`dg list defs` imports the project's code)")
+    if rc is not None:
+        return rc
     manifest = json.loads(a.manifest.read_text())
     try:
         defs = load_defs(a.project)

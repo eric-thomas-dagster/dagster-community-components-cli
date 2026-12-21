@@ -207,7 +207,7 @@ def arm_text(arm: str, fmt: dict[str, str]) -> dict[str, str]:
         return {**rules, "tools_extra": " and `compare_behavior.py` (runs your project there and shows where it behaves differently from the original DAG in real Airflow; the original's results are in `tools/baseline/`)",
                 "gate_baseline": " --execute --baseline ../../tools/baseline --source ../../source", "states_note": " (your project's task outcomes and effects against Airflow's; it names the task that differs)",
                 "feedback": FEEDBACK_A.format(**fmt), "attempt_tool": ", the sandbox or `compare_behavior.py`"}
-    return {**rules, "tools_extra": "", "gate_baseline": "", "states_note": " (the harness runs it against the original DAG's Airflow results after you finish; here it reports `not run`)", "feedback": "", "attempt_tool": " or the sandbox"}
+    return {**rules, "tools_extra": "", "gate_baseline": " --execute", "states_note": " (the harness runs it against the original DAG's Airflow results after you finish; here it reports `not run`)", "feedback": "", "attempt_tool": " or the sandbox"}
 
 
 def converter_reference(conv_dir: Path, repo: str, spec: dict[str, Any], dest: Path, work: Path) -> str:

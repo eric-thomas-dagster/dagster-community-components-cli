@@ -3,21 +3,26 @@
 Executing a DAG file runs its top-level code, `Variable.get`, hooks and operators. A DAG may touch production data, so execution is OFF by default and, when switched on, runs inside this guard:
 
   (a) NETWORK: every non-loopback network connection is refused at the socket level (loopback and unix sockets stay open). The error names the host and the flag that would allow it (`--allow-network HOST`).
-      DNS lookups of non-loopback names are refused the same way. Python subprocesses started by the code inherit the guard (a `sitecustomize` on PYTHONPATH).
+      DNS lookups (forward and reverse) of non-loopback names are refused the same way. `--allow-network NAME` also allows the addresses NAME resolves to. Python subprocesses started by the code inherit the guard
+      (a `sitecustomize` on PYTHONPATH; it fails closed: a child where the guard cannot start exits 4 instead of running unguarded).
   (b) ENVIRONMENT: AIRFLOW_CONN_* / AIRFLOW_VAR_* / cloud and database credential variables (AWS_*, AZURE_*, GOOGLE_*, SNOWFLAKE_*, DATABASE_URL, ...) in the PARENT environment are removed before any DAG code runs
-      (their names are listed in the banner, never their values). A sandbox env file (`--sandbox-env FILE`, KEY=VALUE lines) is the only way to give the run variables.
+      (their names are listed in the banner, never their values; also PG*, SSH_AUTH_SOCK, DOCKER_HOST, NETRC, KUBECONFIG, SNOWSQL_*, remote *_PROXY). HOME, XDG_CONFIG_HOME and XDG_DATA_HOME point at an empty private temp dir, so ~/.aws, ~/.snowsql,
+      ~/.config/gcloud, ~/.pgpass, ~/.kube are not found. A sandbox env file (`--sandbox-env FILE`, KEY=VALUE lines) is the only way to give the run variables.
   (c) CONNECTION URIs: a connection whose host is not loopback is refused unless `--allow-network HOST` names it. Hosts under the reserved `.test` / `.invalid` TLDs are inert stand-ins (they never resolve)
       and are accepted; connecting to one is still blocked by (a).
   (d) BANNER: one line says what the guard did, and a line at the end says what it actually blocked.
 
 What it does NOT do: it stops network access from this Python process and its Python children. It guards connect, connect_ex, sendto, sendmsg and name lookups on AF_INET/AF_INET6 sockets; raw packet sockets and C extensions that call the OS directly are not covered. It does not stop local file writes, access to production through a mounted path or a local socket
-(a unix socket to a database, a docker socket), or a subprocess that is not Python (`curl` from a BashOperator). For real use run it in a container with no network and no credentials.
+(a unix socket to a database, a docker socket), or a subprocess that is not Python (`curl` from a BashOperator). A Python child is guarded only when it is started with the environment from `child_env()` (all of this skill's own launchers do that): `python -I` / `-S`, an `env=`
+without PYTHONPATH, or a program that is not Python is not. The HOME redirect does not stop a program that reads an absolute path or looks the home up through the password database (pwd), and loopback tunnels and unix sockets are open by design.
+For real use run it in a container with no network and no credentials.
 """
 from __future__ import annotations
 
 import atexit
 import ipaddress
 import os
+import shutil
 import socket
 import sys
 import tempfile
@@ -31,10 +36,12 @@ LOG_ENV = "AF_GUARD_LOG"                        # a file the children append the
 ACTIVE_ENV = "AF_GUARD_ACTIVE"
 
 CONN_PREFIXES = ("AIRFLOW_CONN_", "AIRFLOW_VAR_")
-SENSITIVE_PREFIXES = ("AWS_", "AZURE_", "GOOGLE_", "GCP_", "GCLOUD_", "CLOUDSDK_", "SNOWFLAKE_", "DATABRICKS_", "GITHUB_TOKEN", "GH_TOKEN", "SLACK_", "OPENAI_", "ANTHROPIC_", "PGPASSWORD", "PGHOST", "PGUSER",
-                      "MYSQL_", "POSTGRES_", "REDSHIFT_", "BIGQUERY_", "TERADATA_", "KUBECONFIG", "VAULT_", "AIRFLOW__SECRETS__", "AIRFLOW__DATABASE__", "AIRFLOW__CORE__SQL_ALCHEMY_CONN", "AIRFLOW__CORE__FERNET_KEY")
-SENSITIVE_NAMES = {"DATABASE_URL", "DB_URL", "DB_PASSWORD", "REDIS_URL", "MONGODB_URI", "MONGO_URL", "SQLALCHEMY_DATABASE_URI", "SENTRY_DSN"}
-SENSITIVE_SUFFIXES = ("_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD", "_API_KEY", "_ACCESS_KEY", "_SECRET_KEY", "_CREDENTIALS", "_CONN_STR", "_CONNECTION_STRING")
+SENSITIVE_PREFIXES = ("AWS_", "AZURE_", "GOOGLE_", "GCP_", "GCLOUD_", "CLOUDSDK_", "SNOWFLAKE_", "DATABRICKS_", "GITHUB_TOKEN", "GH_TOKEN", "SLACK_", "OPENAI_", "ANTHROPIC_", "PG",
+                      "MYSQL_", "POSTGRES_", "REDSHIFT_", "BIGQUERY_", "TERADATA_", "TD_", "KUBECONFIG", "KUBE_", "VAULT_", "SNOWSQL_", "DOCKER_", "ORACLE_", "MONGODB_", "MONGO_", "REDIS_", "SSH_", "DBT_ENV_SECRET", "ARM_", "TF_VAR_", "AIRFLOW__SECRETS__", "AIRFLOW__DATABASE__", "AIRFLOW__CORE__SQL_ALCHEMY_CONN", "AIRFLOW__CORE__FERNET_KEY")
+SENSITIVE_NAMES = {"DATABASE_URL", "DB_URL", "DB_PASSWORD", "REDIS_URL", "MONGODB_URI", "MONGO_URL", "SQLALCHEMY_DATABASE_URI", "SENTRY_DSN",
+                   "SSH_AUTH_SOCK", "SSH_AGENT_PID", "DOCKER_HOST", "NETRC", "KUBECONFIG", "BOTO_CONFIG", "TNS_ADMIN", "AWS_PROFILE", "GOOGLE_APPLICATION_CREDENTIALS", "GIT_ASKPASS", "SSH_ASKPASS", "DBT_PROFILES_DIR"}
+PROXY_SUFFIXES = ("_PROXY",)                                       # HTTP_PROXY, https_proxy, ALL_PROXY ...: dropped unless the proxy is on loopback (NO_PROXY is only a bypass list and stays)
+SENSITIVE_SUFFIXES = ("_TOKEN", "_SECRET", "_PASSWORD", "_PASSWD", "_API_KEY", "_ACCESS_KEY", "_SECRET_KEY", "_CREDENTIALS", "_CONN_STR", "_CONNECTION_STRING", "_PWD", "_DSN")
 INERT_TLDS = (".test", ".invalid", ".example", ".localhost")
 
 GUARD_FLAG_HELP = "--allow-network HOST"
@@ -75,15 +82,26 @@ def _allowed(host: str | None, allow: set[str]) -> bool:
 
 
 # ---- environment ---------------------------------------------------------------------------------------------------------------------------------------
+def _proxy_is_remote(value: str) -> bool:
+    v = value.strip()
+    if not v:
+        return False
+    host = uri_host(v if "://" in v else "//" + v)
+    return not is_loopback(host)
+
+
 def sensitive_env_names(env: dict[str, str] | None = None, keep_conn: bool = False) -> list[str]:
-    """The names (never the values) of the variables that could point DAG code at real services."""
+    """The names (never the values) of the variables that could point DAG code at real services (connection strings, cloud and database credentials, agent sockets, remote proxies)."""
     out = []
-    for k in (os.environ if env is None else env):
+    e = os.environ if env is None else env
+    for k in e:
         u = k.upper()
         if u.startswith(CONN_PREFIXES):
             if not keep_conn:
                 out.append(k)
         elif u.startswith(SENSITIVE_PREFIXES) or u in SENSITIVE_NAMES or u.endswith(SENSITIVE_SUFFIXES):
+            out.append(k)
+        elif u.endswith(PROXY_SUFFIXES) and u != "NO_PROXY" and _proxy_is_remote(e[k]):
             out.append(k)
     return sorted(out)
 
@@ -145,7 +163,7 @@ def check_connection_env(env: dict[str, str] | None = None, allow: set[str] | No
 
 
 # ---- the socket guard ----------------------------------------------------------------------------------------------------------------------------------
-_state: dict[str, Any] = {"installed": False, "allow": set(), "blocked": [], "log_made": None}
+_state: dict[str, Any] = {"installed": False, "allow": set(), "allow_ips": set(), "blocked": [], "log_made": None}
 
 
 def _addr_host(address: Any) -> str | None:
@@ -196,7 +214,7 @@ def _remove_log() -> None:
 
 
 def install_socket_guard(allow: set[str] | None = None) -> None:
-    """Patch the socket module in this process: connect, connect_ex, sendto, sendmsg and name resolution (getaddrinfo, gethostbyname, gethostbyname_ex; `create_connection` and asyncio use these) refuse a non-loopback host. A connected socket is checked when it connects; sendmsg_afalg is Linux crypto, not network. Idempotent; can be widened but not removed."""
+    """Patch the socket module in this process: connect, connect_ex, sendto, sendmsg and name resolution (getaddrinfo, gethostbyname, gethostbyname_ex and the reverse lookups gethostbyaddr, getnameinfo; `create_connection` and asyncio use these) refuse a non-loopback host. A name allowed with --allow-network also allows the addresses it resolves to. A connected socket is checked when it connects; sendmsg_afalg is Linux crypto, not network. Idempotent; can be widened but not removed."""
     _state["allow"] |= {a.lower() for a in (allow or set())}
     try:
         own = socket.gethostname().lower()                      # resolving this machine's own name is not network access (Airflow does it for its hostname)
@@ -210,12 +228,24 @@ def install_socket_guard(allow: set[str] | None = None) -> None:
     orig_sendmsg = socket.socket.sendmsg
     orig_gai, orig_gbn = socket.getaddrinfo, socket.gethostbyname
     orig_gbn_ex = socket.gethostbyname_ex
+    orig_gba, orig_gni = socket.gethostbyaddr, socket.getnameinfo
+
+    def permitted(host: str) -> bool:
+        return _allowed(host, _state["allow"]) or host.split("%")[0].strip("[]").lower() in _state["allow_ips"]
+
+    def remember(host: str, addrs: Any) -> None:
+        """`--allow-network NAME` means the addresses NAME resolves to: connect() sees an IP, not the name."""
+        if is_loopback(host):
+            return
+        for a in addrs:
+            if a:
+                _state["allow_ips"].add(str(a).split("%")[0].lower())
 
     def check(address: Any, what: str) -> None:
         if getattr(socket, "AF_UNIX", None) is not None and isinstance(address, (str, bytes)):
             return
         host = _addr_host(address)
-        if host is not None and not _allowed(host, _state["allow"]):
+        if host is not None and not permitted(host):
             _refuse(host, what)
 
     def connect(self: socket.socket, address: Any) -> Any:
@@ -241,19 +271,37 @@ def install_socket_guard(allow: set[str] | None = None) -> None:
     def gai(host: Any, *a: Any, **k: Any) -> Any:
         if isinstance(host, bytes):
             host = host.decode("idna", "ignore")
-        if isinstance(host, str) and host and not _allowed(host, _state["allow"]):
+        if isinstance(host, str) and host and not permitted(host):
             _refuse(host, "resolve")
-        return orig_gai(host, *a, **k)
+        res = orig_gai(host, *a, **k)
+        if isinstance(host, str) and host:
+            remember(host, (r[4][0] for r in res if r[4]))
+        return res
 
     def gbn(host: str) -> Any:
-        if not _allowed(host, _state["allow"]):
+        if not permitted(host):
             _refuse(host, "resolve")
-        return orig_gbn(host)
+        ip = orig_gbn(host)
+        remember(host, [ip])
+        return ip
 
     def gbn_ex(host: str) -> Any:
-        if not _allowed(host, _state["allow"]):
+        if not permitted(host):
             _refuse(host, "resolve")
-        return orig_gbn_ex(host)
+        res = orig_gbn_ex(host)
+        remember(host, res[2])
+        return res
+
+    def gba(host: str) -> Any:
+        if not permitted(host):
+            _refuse(host, "reverse-resolve")
+        return orig_gba(host)
+
+    def gni(sockaddr: Any, flags: int) -> Any:
+        host = _addr_host(sockaddr)
+        if host is not None and not permitted(host):
+            _refuse(host, "reverse-resolve")
+        return orig_gni(sockaddr, flags)
 
     socket.socket.connect = connect                                  # type: ignore[method-assign,assignment]
     socket.socket.connect_ex = connect_ex                            # type: ignore[method-assign,assignment]
@@ -262,6 +310,8 @@ def install_socket_guard(allow: set[str] | None = None) -> None:
     socket.getaddrinfo = gai                                         # type: ignore[assignment]
     socket.gethostbyname = gbn                                       # type: ignore[assignment]
     socket.gethostbyname_ex = gbn_ex                                 # type: ignore[assignment]
+    socket.gethostbyaddr = gba                                       # type: ignore[assignment]
+    socket.getnameinfo = gni                                         # type: ignore[assignment]
     os.environ[ACTIVE_ENV] = "1"
 
 
@@ -272,7 +322,8 @@ def blocked() -> list[str]:
 # ---- children ------------------------------------------------------------------------------------------------------------------------------------------
 _SITE_DIR: Path | None = None
 _SHIM_DIR: Path | None = None
-NETWORK_TOOLS = ("curl", "wget", "ssh", "scp", "sftp", "ftp", "nc", "ncat", "telnet", "psql", "mysql", "aws", "gsutil", "gcloud", "az", "bq", "snowsql", "sqlcmd", "kubectl", "docker", "git")
+NETWORK_TOOLS = ("curl", "wget", "ssh", "scp", "sftp", "ftp", "nc", "ncat", "telnet", "psql", "mysql", "aws", "gsutil", "gcloud", "az", "bq", "snowsql", "sqlcmd", "kubectl", "docker", "git",
+                 "spark-submit", "spark-sql", "spark-shell", "pyspark", "beeline", "hive", "hdfs", "yarn", "sqoop", "kinit", "rsync", "terraform", "helm")
 
 
 def _shim_dir() -> Path:
@@ -298,15 +349,56 @@ def _site_dir() -> Path:
             "import os, sys\n"
             f"sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
             "try:\n    import exec_guard\n    exec_guard.install_from_env(scrub=False)\n"
-            "except Exception:\n    pass\n"
+            "except BaseException as _e:                       # fail closed: a child the guard could not cover must not run\n"
+            "    sys.stderr.write('the migration safety guard could not start in this Python child (%s: %s); refusing to run it unguarded\\n' % (type(_e).__name__, _e))\n"
+            "    os._exit(4)\n"
             "finally:\n    sys.path.pop(0)\n")
         _SITE_DIR = d
     return _SITE_DIR
 
 
+_HOME_DIR: Path | None = None
+_KEEP_CACHES = {"UV_CACHE_DIR": ("Library/Caches/uv", ".cache/uv"), "PIP_CACHE_DIR": ("Library/Caches/pip", ".cache/pip")}
+
+
+def _sandbox_home() -> Path:
+    """A fresh empty 0700 directory used as HOME / XDG_CONFIG_HOME / XDG_DATA_HOME of guarded runs, so ~/.aws, ~/.snowsql, ~/.config/gcloud, ~/.pgpass, ~/.kube, ~/.netrc, ~/.ssh and ~/.dbt are not found by
+    the usual lookups (`~` expansion, boto, gcloud, libpq, kubectl, dbt). Removed when the run ends."""
+    global _HOME_DIR
+    if _HOME_DIR is None or not _HOME_DIR.exists():
+        _HOME_DIR = Path(tempfile.mkdtemp(prefix="af_guard_home_"))         # mkdtemp: mode 0700
+        (_HOME_DIR / ".config").mkdir(mode=0o700)
+        (_HOME_DIR / ".local" / "share").mkdir(parents=True, mode=0o700)
+        atexit.register(shutil.rmtree, str(_HOME_DIR), True)
+    return _HOME_DIR
+
+
+def redirect_home(e: dict[str, str]) -> None:
+    """Point HOME and the XDG dirs of `e` at the sandbox home. Package caches (uv, pip) keep their real location, so a guarded run does not re-download (and fail on the blocked network)."""
+    real = Path(e.get("HOME") or os.path.expanduser("~"))
+    for var, rels in _KEEP_CACHES.items():
+        if var not in e:
+            for rel in rels:
+                if (real / rel).is_dir():
+                    e[var] = str(real / rel)
+                    break
+    h = _sandbox_home()
+    e["HOME"] = str(h)
+    e["USERPROFILE"] = str(h)
+    e["XDG_CONFIG_HOME"] = str(h / ".config")
+    e["XDG_DATA_HOME"] = str(h / ".local" / "share")
+
+
+def is_active() -> bool:
+    """True when this process runs under the guard: it opted in (`activate`) or it is a guarded child (socket guard installed)."""
+    return bool(_state.get("activated") or _state.get("installed"))
+
+
 def child_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    """`env` (default os.environ) for a child process: the allow list, the block log, and the guard's `sitecustomize` first on PYTHONPATH, so a Python child is guarded too."""
+    """`env` (default os.environ) for a child process: the allow list, the block log, HOME and the XDG dirs moved to an empty private directory, the network-tool shims first on PATH and the guard's `sitecustomize` first on PYTHONPATH, so a Python child is guarded too.
+    Every child that may run project or DAG code must be started with this (an `env=` built some other way, `python -I` / `-S`, or a non-Python program is not guarded)."""
     e = dict(os.environ if env is None else env)
+    redirect_home(e)
     e[ALLOW_ENV] = ",".join(sorted(_state["allow"]))
     if LOG_ENV not in e:
         e[LOG_ENV] = ensure_log()
@@ -378,6 +470,7 @@ def activate(args: Any, tool: str, why: str) -> int | None:
             os.environ.update(loaded)
         install_socket_guard(allow)
         check_connection_env(None, allow)
+        redirect_home(os.environ)
         os.environ["PATH"] = os.pathsep.join([str(_shim_dir())] + [x for x in os.environ.get("PATH", os.defpath).split(os.pathsep) if x])
     except GuardError as e:
         print(f"{tool}: refused by the safety guard: {e}", file=sys.stderr)
@@ -406,7 +499,7 @@ def early_activate(tool: str, why: str) -> None:
 def banner(removed: list[str], allow: list[str], sandbox_env: bool) -> str:
     return (f"[safety guard] executing DAG code: non-loopback network blocked" + (f" (allowed: {', '.join(allow)})" if allow else "")
             + f"; removed {len(removed)} credential/connection env var(s)" + (f" ({', '.join(removed[:6])}{', ...' if len(removed) > 6 else ''})" if removed else "")
-            + ("; sandbox env file loaded" if sandbox_env else "") + "; network CLI tools (curl, ssh, psql, aws, ...) shimmed on PATH; local file writes and other non-Python subprocesses are NOT blocked")
+            + ("; sandbox env file loaded" if sandbox_env else "") + "; HOME moved to an empty temp dir (no ~/.aws, ~/.pgpass, ~/.kube, ...); network CLI tools (curl, ssh, psql, aws, ...) shimmed on PATH; local file writes and other non-Python subprocesses are NOT blocked")
 
 
 def summary() -> str | None:

@@ -491,7 +491,7 @@ defs = dg.Definitions(assets=[interval_asset, parametrised, uses_connection], re
 
 ## 5. The acceptance gates
 
-Your rewrite is accepted only when `python3 scripts/accept_rewrite.py --spec rewrite/partner_ingest.spec.json --module rw_pkg.defs.partner_ingest --project <project root> [--defs-dir <component folder>] [--parity <Airflow results>] --manifest manifest.json`
+Your rewrite is accepted only when `python3 scripts/accept_rewrite.py --spec rewrite/partner_ingest.spec.json --module rw_pkg.defs.partner_ingest --project <project root> [--defs-dir <component folder>] [--parity <Airflow results>] --manifest manifest.json --execute`
 passes every gate (nine):
 
 1. `dg check defs` passes (or, where `dg` is not installed, the definitions load; the gate says which);

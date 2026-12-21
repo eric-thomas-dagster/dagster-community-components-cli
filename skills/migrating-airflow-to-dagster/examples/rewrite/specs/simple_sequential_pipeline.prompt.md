@@ -313,7 +313,7 @@ defs = dg.Definitions(assets=[producer, consumer, observed_only, with_output_met
 
 ## 5. The acceptance gates
 
-Your rewrite is accepted only when `python3 scripts/accept_rewrite.py --spec rewrite/simple_sequential_pipeline.spec.json --module rw_pkg.defs.simple_sequential_pipeline --project <project root> [--defs-dir <component folder>] [--parity <Airflow results>] --manifest manifest.json`
+Your rewrite is accepted only when `python3 scripts/accept_rewrite.py --spec rewrite/simple_sequential_pipeline.spec.json --module rw_pkg.defs.simple_sequential_pipeline --project <project root> [--defs-dir <component folder>] [--parity <Airflow results>] --manifest manifest.json --execute`
 passes every gate (nine):
 
 1. `dg check defs` passes (or, where `dg` is not installed, the definitions load; the gate says which);

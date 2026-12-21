@@ -42,7 +42,7 @@ python3 scripts/connections_to_resources.py connections.json --out-dir connectio
 python3 scripts/dag_spec.py ir.json --report report.json --manifest manifest.json --out-dir rewrite
 python3 scripts/rewrite_prompt.py rewrite/<dag>.spec.json --converter-module defs/<dag>.py --out-dir rewrite   # give rewrite/<dag>.prompt.md to Claude
 #   --converter-project <converter output dir>: the converter's project as read-only reference (default --converter-mode reference: rewrite from the original, copy only logic it verified, its stubs are the hard parts); --converter-mode start improves it instead (default off)
-python3 scripts/accept_rewrite.py --spec rewrite/<dag>.spec.json --project . --manifest manifest.json
+python3 scripts/accept_rewrite.py --spec rewrite/<dag>.spec.json --project . --manifest manifest.json --execute
 
 # 5. Cutover checklists, one per converted DAG (writes markdown; pauses and deletes nothing)
 python3 scripts/cutover.py manifest.json report.json --ir ir.json --parity-state parity_state --out-dir cutover

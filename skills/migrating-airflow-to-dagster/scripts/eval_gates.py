@@ -72,14 +72,14 @@ def one(a: argparse.Namespace, key: str, v: dict[str, Any]) -> dict[str, Any]:
     py = project / ".venv" / "bin" / "python"
     spec = d / "spec.json"
     cmd = [str(py) if py.exists() else a.dagster_python, str(C.HERE / "accept_rewrite.py"), "--spec", str(spec), "--project", str(project), "--out", str(out)]
+    cmd += ["--execute", *[x for h in a.allow_network for x in ("--allow-network", h)], *(["--sandbox-env", str(a.sandbox_env)] if a.sandbox_env else [])]          # accept_rewrite.py runs the project's code: eval_gates.py itself was opted in (main), so its gate runs are
     # the Airflow baseline for the task_states gate: the kit's own (arm A) or the harness's private copy (arm B kits hold none: the worker never sees it)
     for bdir in (d / "tools" / "baseline", priv / "baseline" / v["dir"]):
         if (bdir / "airflow1.json").exists():
-            cmd += ["--execute", *[x for h in a.allow_network for x in ("--allow-network", h)], *(["--sandbox-env", str(a.sandbox_env)] if a.sandbox_env else []),
-                    "--baseline", str(bdir), "--source", str(d / "source")]          # eval_gates.py itself was opted in (main), so its gate runs are
+            cmd += ["--baseline", str(bdir), "--source", str(d / "source")]
             break
     try:
-        r = C.run_group(cmd, timeout=a.timeout, env={**{k: x for k, x in os.environ.items() if k != "VIRTUAL_ENV"}, "PYTHONPATH": str(C.HERE), "EVAL_KIT_TOOLS": str(d / "tools")}, cwd=str(project))
+        r = C.run_group(cmd, timeout=a.timeout, env=EG.child_env({**{k: x for k, x in os.environ.items() if k != "VIRTUAL_ENV"}, "PYTHONPATH": os.pathsep.join([str(C.HERE), *[p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]]), "EVAL_KIT_TOOLS": str(d / "tools")}), cwd=str(project))
     except subprocess.TimeoutExpired:
         out.write_text(json.dumps({"dag_id": v["dag_id"], "passed": False, "gates": [{"gate": "harness", "passed": False, "detail": f"timeout after {a.timeout}s"}]}, indent=1) + "\n")
         return {"key": key, "passed": False}

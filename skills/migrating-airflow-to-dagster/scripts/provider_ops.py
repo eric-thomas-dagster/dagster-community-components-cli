@@ -99,6 +99,9 @@ HTTP_OPS = {"HttpOperator", "SimpleHttpOperator", "HttpSensor"}
 
 
 _CHECK_NAMES = {"json", "re", "datetime", "math"}
+# Builtins a carried `response_check` / `response_filter` may NOT use: the converter would otherwise embed code that runs a program, reads a file or reaches back into the interpreter (`__import__('os')`, `open`, `eval`,
+# `getattr(x, '__class__')`). Such a function stays a loud stub. The same set is removed from the builtins the carried source runs with (`_run_carried_check` in the runtime).
+_CARRIED_DENY = ("__import__", "breakpoint", "compile", "delattr", "eval", "exec", "exit", "getattr", "globals", "help", "input", "locals", "memoryview", "open", "quit", "setattr", "vars", "__builtins__", "__loader__", "__spec__")
 
 
 def _carriable_check(t: dict[str, Any], key: str = "response_check") -> dict[str, Any] | None:
@@ -128,7 +131,9 @@ def _carriable_check(t: dict[str, Any], key: str = "response_check") -> dict[str
             for m in ast.walk(n.target):
                 if isinstance(m, ast.Name):
                     known.add(m.id)
-    free = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} - known - set(dir(builtins)) - _CHECK_NAMES
+    free = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} - known - (set(dir(builtins)) - set(_CARRIED_DENY)) - _CHECK_NAMES
+    if any(isinstance(n, ast.Attribute) and n.attr.startswith("__") for n in ast.walk(fn)) or any(isinstance(n, ast.Name) and n.id in _CARRIED_DENY for n in ast.walk(fn)):
+        return None                                                                    # dunder attribute access or a denied builtin, even when it is shadowed by a local: not carried
     return None if free else {"source": info["source"], "name": fn.name}
 
 
@@ -829,16 +834,26 @@ def _http_send(conn_id, method, endpoint, data, headers, options):
     return response
 
 
+def _run_carried_check(src, name, response):
+    """Run a function the converter carried as source (an HTTP `response_check` / `response_filter`): `json`, `re`, `datetime`, `math` and the builtins WITHOUT open, eval, exec, compile, __import__, getattr, ... (a name the converter already refused)."""
+    import builtins
+    import datetime
+    import json
+    import math
+    import re
+    deny = @@DENY@@
+    ns = {"json": json, "re": re, "datetime": datetime, "math": math, "__builtins__": {k: v for k, v in vars(builtins).items() if k not in deny}}
+    exec(src, ns)                                          # noqa: S102
+    return ns[name](response)
+
+
 def http_run(context, conn_id, method, endpoint, data=None, headers=None, options=None, log_response=False, response_filter_src=None, response_filter_name=None):
     """HttpOperator.execute: the response body is the task's value, or `response_filter(response)` when the DAG gave one."""
     response = _http_send(conn_id, method, endpoint, data, headers, options or {})
     if log_response:
         context.log.info(response.text)
-    if response_filter_src:                                # the DAG's own filter, carried as source (its names were checked at conversion: builtins, json, re, datetime, math only)
-        import datetime, json, math, re  # noqa: E401,F401
-        ns = {"json": json, "re": re, "datetime": datetime, "math": math}
-        exec(response_filter_src, ns)                      # noqa: S102
-        return ns[response_filter_name](response)
+    if response_filter_src:                                # the DAG's own filter, carried as source (the converter carries it only when it reads builtins (minus open, eval, __import__, ...), json, re, datetime, math)
+        return _run_carried_check(response_filter_src, response_filter_name, response)
     return response.text
 
 
@@ -874,14 +889,8 @@ def http_poke(conn_id, method, endpoint, params, headers, options, allowed_codes
         if str(e.description).startswith(tuple(allowed_codes)):
             return False
         raise
-    if response_check_src:                                 # the DAG's own check, carried as source (its names were checked at conversion: builtins, json, re, datetime, math only)
-        import datetime
-        import json
-        import math
-        import re
-        ns = {"json": json, "re": re, "datetime": datetime, "math": math}
-        exec(response_check_src, ns)                       # noqa: S102
-        return bool(ns[response_check_name](response))
+    if response_check_src:                                 # the DAG's own check, carried as source (checked at conversion, and run with the dangerous builtins removed)
+        return bool(_run_carried_check(response_check_src, response_check_name, response))
     return True
 
 
@@ -1240,7 +1249,7 @@ def databricks_sql(conn_id, statements, http_path=None, catalog=None, schema=Non
             cur.execute(stmt)
             results.append([tuple(r) for r in cur.fetchall()] if cur.description else None)
     return results[-1] if return_last else results
-'''
+'''.replace("@@DENY@@", repr(_CARRIED_DENY))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
