@@ -469,7 +469,10 @@ def tools_problems(d: Path, own_id: str, arm: str = "A", baseline_expected: bool
         except SyntaxError:
             out.append(f"{d.name}: tools/{p.name} does not parse")
             continue
+        guarded = {id(n) for t in ast.walk(tree) if isinstance(t, ast.Try) and any(h.type is not None and "ImportError" in ast.unparse(h.type) for h in t.handlers) for b in t.body for n in ast.walk(b)}
         for node in ast.walk(tree):
+            if id(node) in guarded:                                   # an import the tool catches ImportError around (exec_guard's optional prod_guard, accept_rewrite's registry_map) is not a requirement
+                continue
             mods = [a.name for a in node.names] if isinstance(node, ast.Import) else ([node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level else [])
             for m in mods:
                 top = m.split(".")[0]

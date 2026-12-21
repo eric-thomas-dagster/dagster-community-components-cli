@@ -20,7 +20,7 @@ from test_converter_pass9 import _docs, _reg_env  # noqa: E402
 COMPONENT_DIRS = {"ShellCommandAssetComponent": "shell_command_asset", "PythonCallableAssetComponent": "python_callable_asset", "WaitUntilAssetComponent": "wait_until_asset",
                   "K8sJobAssetComponent": "k8s_job_asset", "DockerContainerAssetComponent": "docker_container_asset", "SodaCheckComponent": "soda_check", "CronScheduleComponent": "cron_schedule",
                   "TriggerJobAssetComponent": "trigger_job_asset", "SqlAssetComponent": "sql_asset", "EmailSendAssetComponent": "email_send_asset",
-                  "DbtCommandAssetComponent": "dbt_command_asset", "SparkSubmitAssetComponent": "spark_submit_asset", "HiveQueryAssetComponent": "hive_query_asset"}
+                  "DbtCommandAssetComponent": "dbt_command_asset", "SparkSubmitAssetComponent": "spark_submit_asset", "HiveQueryAssetComponent": "hive_query_asset", "UvScriptAssetComponent": "uv_script_asset"}
 
 
 def _schema_attrs(comp):
@@ -29,12 +29,19 @@ def _schema_attrs(comp):
     return set(json.loads(f.read_text())["attributes"])
 
 
+# `freshness_max_lag_minutes` is declared by more components in the installed registry (0.10.247) than the converter writes it on: the pin is >=0.10.237 and the field is not known to exist
+# on those components there. Adopting it on one more component is a wishlist-checked change to the table, not an edit to this test.
+NOT_WRITTEN_ANYWHERE_YET = {"freshness_max_lag_minutes"}
+
+
 def test_the_pinned_field_table_equals_what_each_registry_schema_declares():
     """a component that gains owners / asset_tags / description in a later release shows up here as a failure to update the table (and the wishlist row)."""
     if _reg207_pkg() is None:
         pytest.skip("registry is not installed")
     for comp, fields in C.COMPONENT_META_FIELDS.items():
-        assert fields == _schema_attrs(comp) & {"owners", "asset_tags", "description", "kinds", "freshness_max_lag_minutes"}, comp
+        declared = _schema_attrs(comp) & {"owners", "asset_tags", "description", "kinds", "freshness_max_lag_minutes"}
+        assert fields <= declared, comp                                                                       # never write a field the installed release lacks
+        assert declared - fields <= NOT_WRITTEN_ANYWHERE_YET, (comp, declared - fields)                    # a newly declared field must be adopted (table + wishlist row) or listed below
     assert set(C.COMPONENT_META_FIELDS) == set(COMPONENT_DIRS)
 
 

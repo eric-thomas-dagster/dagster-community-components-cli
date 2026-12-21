@@ -74,7 +74,10 @@ def source_of(module: str, project: Path) -> tuple[str, Path | None]:
 def stale_snapshot_fields(out: str) -> set[str] | None:
     """The field names `dg check defs` reported as `Additional properties are not allowed`, when EVERY schema error is that and every name is one the 0.10.227 snapshot lacks
     (registry_map.SNAPSHOT_STALE_227); else None."""
-    import registry_map as RM
+    try:
+        import registry_map as RM                          # not in a rewrite kit's tools/: there the schema errors stay errors
+    except ImportError:
+        return None
     known = set().union(*RM.SNAPSHOT_STALE_227.values())
     names: set[str] = set()
     for m in re.finditer(r"Additional properties are not allowed \((.*?) (?:was|were) unexpected\)", out):

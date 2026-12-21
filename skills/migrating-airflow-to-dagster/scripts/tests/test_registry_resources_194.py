@@ -356,7 +356,7 @@ def test_databricks_arguments_the_resource_cannot_carry_keep_the_shim_and_say_wh
            op("b", "DatabricksRunNowOperator", up=["a"], args={"databricks_conn_id": "d2", "json": {"job_id": 5, "python_named_params": {"k": "v"}}}),
            op("c", "DatabricksRunNowOperator", up=["b"], args={"databricks_conn_id": "d2", "json": {"job_id": 6}, "cancel_previous_runs": True})]
     rep = _convert(tmp_path, ir_of(*ops), "pkg194_dbxfb")["dags"]["d1"]
-    assert rep["output"] == "python"                   # the shim also refuses cancel_previous_runs: the DAG keeps the Python route, where that task is the shim's marked refusal
+    assert rep["output"] == "components" and "cancel_previous_runs" in rep["python_tasks"]["c"]     # the shim also refuses cancel_previous_runs: that one task is a Python step (the shim's marked refusal); the DAG stays components
     # the same arguments one at a time, for the reasons
     for k, v, why in (("wait_for_termination", False, "always waits"), ("repair_run", True, "repair_run=True")):
         p = tmp_path / k

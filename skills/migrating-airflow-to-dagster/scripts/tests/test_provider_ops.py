@@ -2,6 +2,7 @@
 server) or a recording fake of the integration library's client. What these tests do not prove is stated in reference/conversion.md."""
 import http.server
 import json
+import os
 import socketserver
 import sqlite3
 import sys
@@ -469,7 +470,8 @@ def _components_output(tmp_path, ir, pkg):
     import subprocess
     (tmp_path / "ir.json").write_text(json.dumps(ir))
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / pkg / "defs"),
-                    "--report", str(tmp_path / "r.json"), "--output", "components"], check=True, capture_output=True)
+                    "--report", str(tmp_path / "r.json"), "--output", "components"], check=True, capture_output=True,
+                   env={**os.environ, "AIRFLOW_MIGRATION_SERVICE_CALLS": "registry"})        # the conftest pins `shims` for the older suites; these tests are about the registry route
     return json.loads((tmp_path / "r.json").read_text())
 
 
@@ -510,25 +512,16 @@ def test_sql_and_wait_steps_become_registry_components_that_validate_and_run(tmp
     rep = _components_output(tmp_path, ir_of(wait, clock, ins), "pkg_comp1")
     d = rep["dags"]["d1"]
     assert d["output"] == "components" and d["task_keys"] == {"wait": "d1__wait", "clock": "d1__clock", "ins": "d1__ins"}
-    assert d["registry_resources"] == ["warehouse_pg__sql"] and d["registry_resource_env"] == {"warehouse_pg__sql": ["WAREHOUSE_PG_URL"]}      # a SQL call is sql_url_resource (0.10.206), URL from the variable
-    assert 'connection_url_env_var: "WAREHOUSE_PG_URL"' in (tmp_path / "pkg_comp1" / "defs" / "registry_resources" / "defs.yaml").read_text()
+    assert d["registry_resources"] == [] and d["component_tasks"] == ["wait", "clock", "ins"] and d["python_tasks"] == {}      # 0.10.227: a plain SQL call is SqlAssetComponent (no resource, no step); the URL is read from the variable
     text = (tmp_path / "pkg_comp1" / "defs" / "d1" / "components" / "defs.yaml").read_text()
     for needle in ("WaitUntilAssetComponent", 'condition: "shell_exit_zero"', "retry_exit_code: 3", 'condition: "time_of_day"', 'time_of_day: "00:00"', 'timezone: "America/Chicago"',   # 06:00 UTC is midnight in the DAG's zone
-                   ):
+                   "SqlAssetComponent", 'connection_string_env_var: "WAREHOUSE_PG_URL"', "retry_policy_max_retries: 2", 'deps: ["d1__clock"]'):
         assert needle in text, needle
-    assert "SqlAssetComponent" not in text                      # a SQL call is a resource used in a step in plain Python, not an asset component
-    steps = (tmp_path / "pkg_comp1" / "defs" / "d1" / "d1_steps.py").read_text()
-    assert "getattr(context.resources, 'warehouse_pg__sql').execute(" in steps and "dg.RetryPolicy(max_retries=2" in steps and "deps=[dg.AssetKey('d1__clock')]" in steps
+    assert not (tmp_path / "pkg_comp1" / "defs" / "d1" / "d1_steps.py").exists()
     built = _component_defs(text)
-    sys.path.insert(0, str(tmp_path))
-    try:
-        import importlib
-        step_mod = importlib.import_module("pkg_comp1.defs.d1.d1_steps")
-        assets = [a for typ, defs in built if not typ.endswith("CronScheduleComponent") for a in defs.assets] + [step_mod.d1__ins]
-        assert len(assets) == 3
-        assert dg.materialize(assets, resources={"warehouse_pg__sql": _SqlStandIn(connection_url=f"sqlite:///{db}")}).success
-    finally:
-        sys.path.remove(str(tmp_path))
+    assets = [a for typ, defs in built if not typ.endswith("CronScheduleComponent") for a in defs.assets]
+    assert len(assets) == 3
+    assert dg.materialize(assets).success
     assert sqlite3.connect(db).execute("select d from t").fetchall() == [("x",)]
 
 

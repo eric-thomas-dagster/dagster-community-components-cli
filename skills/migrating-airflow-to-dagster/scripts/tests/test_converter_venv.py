@@ -181,7 +181,7 @@ def test_branch_external_python_chooses_the_branch_in_the_graph_form(tmp_path, c
     assert "BIG" in out and "SMALL" not in out
 
 
-# ---- PythonVirtualenvOperator / @task.virtualenv: in-process, requirements joined, loud caveat --------------------------------------------------------------------
+# ---- PythonVirtualenvOperator / @task.virtualenv: in-process (pip_install_options set, so uv cannot rebuild it), requirements joined, loud caveat --------------------------------------------------------------------
 
 VENV = '''
     import pendulum
@@ -195,12 +195,12 @@ VENV = '''
 
     @dag(dag_id="d", schedule=None, start_date=pendulum.datetime(2024, 1, 1), catchup=False)
     def d():
-        @task.virtualenv(requirements=["numpy~=1.26.0", "pandas==2.0.0"], system_site_packages=False, python_version="3.11")
+        @task.virtualenv(requirements=["numpy~=1.26.0", "pandas==2.0.0"], system_site_packages=False, python_version="3.11", pip_install_options=["--quiet"])
         def deco(x):
             import sys
             return {"x": x, "exe": sys.executable}
 
-        classic_op = PythonVirtualenvOperator(task_id="classic_op", python_callable=classic, op_args=[21], requirements=["tabulate>=0.9"], env_vars={"VENV_FLAG": "on"})
+        classic_op = PythonVirtualenvOperator(task_id="classic_op", python_callable=classic, op_args=[21], requirements=["tabulate>=0.9"], env_vars={"VENV_FLAG": "on"}, pip_install_options=["--quiet"])
 
         @task
         def after(v): print("AFTER", v["x"])
@@ -236,7 +236,7 @@ BRANCH_VENV = '''
 
     @dag(dag_id="d", schedule=None, start_date=pendulum.datetime(2024, 1, 1), catchup=False)
     def d():
-        @task.branch_virtualenv(requirements=["numpy~=1.24.4"])
+        @task.branch_virtualenv(requirements=["numpy~=1.24.4"], pip_install_options=["--quiet"])
         def pick():
             return "left"
 
@@ -266,13 +266,13 @@ CONFLICT = '''
 
     @dag(dag_id="d", schedule=None, start_date=pendulum.datetime(2024, 1, 1), catchup=False)
     def d():
-        @task.virtualenv(requirements=["numpy~=1.24.4"])
+        @task.virtualenv(requirements=["numpy~=1.24.4"], pip_install_options=["--quiet"])
         def old(): return 1
 
-        @task.virtualenv(requirements=["numpy~=1.26.0", "protobuf<4"])
+        @task.virtualenv(requirements=["numpy~=1.26.0", "protobuf<4"], pip_install_options=["--quiet"])
         def new(): return 2
 
-        @task.virtualenv(requirements=["numpy~=1.24.4"])
+        @task.virtualenv(requirements=["numpy~=1.24.4"], pip_install_options=["--quiet"])
         def same(): return 3
         old(); new(); same()
     d()
@@ -401,3 +401,25 @@ def test_docker_and_pod_operators_keep_their_shims(tmp_path):
     src = (pkg / "defs" / "d.py").read_text()
     assert "docker_run('alpine:3'" in src and "k8s_pod_run(context, image='alpine:3'" in src and "af_pipes_run" not in src
     assert not rep.get("external_files") and not any(c["kind"] == "stub" for c in rep["caveats"])
+
+
+UV_VENV = '''
+    import pendulum
+    from airflow.decorators import dag, task
+
+    @dag(dag_id="d", schedule=None, start_date=pendulum.datetime(2024, 1, 1), catchup=False)
+    def d():
+        @task.virtualenv(requirements=["numpy~=1.26.0"], python_version="3.11")
+        def deco(x):
+            return x * 2
+        deco(3)
+    d()
+'''
+
+
+def test_a_virtualenv_task_uv_can_rebuild_runs_through_pipes_and_keeps_its_requirements_out_of_the_project(tmp_path):
+    """0.10.232: with requirements that pin, a standalone callable and no pip_install_options the Python output runs the function in a uv environment through Pipes (the in-process route above is for the rest)."""
+    ir, rep, pkg = convert(tmp_path, UV_VENV)
+    assert rep["status"] == "converted" and rep["external_files"] == ["external_python/d__deco.py"]
+    assert "numpy" not in ((pkg / "converted_requirements.txt").read_text() if (pkg / "converted_requirements.txt").exists() else "")
+    assert not any("NO DYNAMIC PER-STEP VIRTUALENV" in c["reason"] for c in rep["caveats"] if c["task"] == "deco")

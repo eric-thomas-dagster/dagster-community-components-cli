@@ -3493,7 +3493,7 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
         if dsp is not None:                                  # every Python asset of the DAG shares the components' daily partitions (one partitioned job)
             body_ = f"{name}_partitions = {dsp['py']}\n\n\n" + body_.replace("@dg.asset(", f"@dg.asset(partitions_def={name}_partitions, ")
         listed_ = "".join(f"#   {k_}: {v_}\n" for k_, v_ in py_tasks.items())
-        files[f"defs/{name}/{name}_steps.py"] = (f'"""Airflow DAG `{dag_id}`: the tasks that are not registry components (components/defs.yaml beside this file holds those), as plain Python assets'
+        files[f"defs/{name}/{name}_steps.py"] = (f'"""Airflow DAG `{dag_id}`: the tasks that are not registry components' + (' (components/defs.yaml beside this file holds those)' if any(k_.endswith(f"{name}/components/defs.yaml") for k_ in files) else '') + ', as plain Python assets'
                                                  + (', and the job and schedule because they need the Airflow dates or limits' if any(f_.startswith(f"{name}_job = ") for f_ in step_fns) else '') + '."""\n'
                                                  + (f"# Why each task is Python here (dagster-community-components 0.10.227):\n{listed_}" if listed_ else "")
                                                  + ("import os\n" if uses_os else "") + "import dagster as dg\n\nfrom ...runtime import *  # noqa: F401,F403\n\n\n" + body_)

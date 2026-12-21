@@ -58,8 +58,11 @@ def test_the_default_output_is_a_folder_per_dag_with_components_beside_small_pyt
     for d in ("dbt_nightly", "dataproc_etl", "warehouse_daily", "clickstream_hourly"):     # registry components and, beside them, the Python steps (or only the job and schedule)
         assert (defs / d / "components" / "defs.yaml").exists(), d
     assert (defs / "dataproc_etl" / "dataproc_etl_steps.py").exists() and not (defs / "dbt_nightly" / "dbt_nightly_steps.py").exists()      # 0.10.228: dbt_nightly is all components
-    for d in ("crm_sync", "ingest_hubspot", "ingest_stripe", "ingest_zendesk", "landing_zone", "ml_features"):         # no component form at all: the whole DAG, in its folder
+    for d in ("crm_sync", "ingest_zendesk", "landing_zone", "ml_features"):                                           # no component form at all: the whole DAG, in its folder
         assert (defs / d / f"{d}.py").read_text().count("from ...runtime import *") == 1, d
+    for d in ("ingest_hubspot", "ingest_stripe"):             # 0.10.232: one Python step and a Python schedule (the step reads Airflow's dates): `<dag>_steps.py` holds both, and no components/ folder exists
+        assert (defs / d / f"{d}_steps.py").read_text().count("from ...runtime import *") == 1 and not (defs / d / "components").exists(), d
+        assert "components/defs.yaml beside this file" not in (defs / d / f"{d}_steps.py").read_text(), d
     assert (proj / "src" / "acme" / "scripts" / "export.sh").exists() and not (proj / "src" / "acme" / "scripts" / "scripts").exists()      # was scripts/scripts/export.sh
     assert dags["warehouse_daily"]["scripts_copied"] == {"export": "scripts/export.sh"}
 
@@ -102,11 +105,12 @@ def test_the_report_says_per_task_what_is_a_component_and_why_the_rest_is_python
     for d, v in dags.items():
         assert all(isinstance(r, str) and len(r) > 20 for r in v["python_tasks"].values()), d          # every Python task carries its reason
     assert "{logical_date:%H}" in (rep_yaml := (proj_of(sample) / "src" / "acme" / "defs" / "clickstream_hourly" / "components" / "defs.yaml").read_text()) and "{{ logical_date" not in rep_yaml
-    assert "not adopted while the decision to keep it is open" in dags["dataproc_etl"]["python_tasks"]["pyspark_transform"] and "folded into" in dags["dataproc_etl"]["python_tasks"]["create_cluster"]
-    assert dags["dbt_nightly"]["ds_partition"]["partition_type"] == "daily" and dags["warehouse_daily"]["ds_partition"] is None
+    assert "a Dataproc call on dataproc_resource, as a step" in dags["dataproc_etl"]["python_tasks"]["pyspark_transform"] and "folded into" in dags["dataproc_etl"]["python_tasks"]["create_cluster"]
+    assert dags["dbt_nightly"]["ds_partition"]["partition_type"] == "daily" and dags["warehouse_daily"]["ds_partition"]["partition_type"] == "daily"       # a daily UTC DAG whose only templates are ds / ds_nodash is one daily partition (conversion.md, "Time partitions without catchup")
     assert "12 as components, 23 as Python, 4 elided" in stdout and "dbt_nightly: 5 component(s)" in stdout
     wcav = [c["reason"] for c in dags["warehouse_daily"]["caveats"]]
-    assert any("template_vars: true" in c and "schedule tick" in c and "NOT Airflow 2's data interval" in c for c in wcav)          # the semantic difference, said per DAG
+    assert any("template_vars: true" in c and "daily partition" in c and "Airflow's data interval" in c for c in wcav)          # what ds means for this DAG, said per DAG
+    assert any("`{{ ds }}` and `{{ ds_nodash }}` become the key of a daily partition" in c and "must name a partition" in c for c in wcav)          # and that a run started by hand names a partition
 
 
 def test_no_generated_yaml_holds_a_template_dagster_would_render(sample):
@@ -249,19 +253,19 @@ def _code_location(proj, rep, tmp_path, monkeypatch):
     return importlib.import_module("acme.definitions").defs()
 
 
-def test_warehouse_daily_is_sql_and_shell_components_that_run_with_the_ticks_ds_against_sqlite(sample, tmp_path, monkeypatch):
-    """0.10.227 template_vars: `{{ ds }}` is written `{ds}` and the component renders it at run time. Unpartitioned, ds is the day of the schedule tick (the dagster/scheduled_execution_time tag),
-    which is Airflow 3's logical date for a cron schedule and the day AFTER Airflow 2's ds; the report says so."""
+def test_warehouse_daily_is_sql_and_shell_components_that_run_with_the_partitions_ds_against_sqlite(sample, tmp_path, monkeypatch):
+    """0.10.227 template_vars: `{{ ds }}` is written `{ds}` and the component renders it at run time. warehouse_daily is a daily UTC DAG with only ds / ds_nodash templates, so each run is one daily
+    partition and ds is the partition's day (Airflow 2's ds, the day that ended at the tick); `{{ ds }}` in the Slack text is `{partition_key}`. (An unpartitioned DAG reads the tick's day instead.)"""
     dg = pytest.importorskip("dagster")
     import subprocess as sp
     proj, rep, _ = sample
     text = (proj / "src" / "acme" / "defs" / "warehouse_daily" / "components" / "defs.yaml").read_text()
-    assert "WHERE order_date = '{ds}'" in text and 'command: "scripts/export.sh {ds_nodash}"' in text and "autocommit: true" in text and text.count("template_vars: true") == 3
+    assert "WHERE order_date = '{ds}'" in text and 'command: "scripts/export.sh {ds_nodash}"' in text and "autocommit: true" in text and text.count("template_vars: true") == 2 and "done {partition_key}" in text and 'partition_type: "daily"' in text
     seen = _sqlite_warehouse(tmp_path, monkeypatch)
     defs = _code_location(proj, rep, tmp_path, monkeypatch)
     _FakePopen.seen = []
     monkeypatch.setattr(sp, "Popen", _FakePopen)
-    res = defs.resolve_job_def("warehouse_daily").execute_in_process(tags={"dagster/scheduled_execution_time": "2024-01-05T06:00:00+00:00"}, instance=dg.DagsterInstance.ephemeral(),
+    res = defs.resolve_job_def("warehouse_daily").execute_in_process(partition_key="2024-01-05", instance=dg.DagsterInstance.ephemeral(),
                                                                        run_config=NO_RETRIES, raise_on_error=False)
     assert res.success, [str(e.event_specific_data.error)[:500] for e in res.get_step_failure_events()]
     assert any("WHERE order_date = '2024-01-05'" in q for q in seen) and any(q.startswith("VACUUM ANALYZE mart.daily_orders") for q in seen)
@@ -414,7 +418,8 @@ def test_trigger_dag_run_is_a_trigger_job_component_that_runs_the_target(ds_proj
     if os.name == "nt" or not Path("/bin/bash").exists():
         pytest.skip("the target's ShellCommandAssetComponent runs /bin/bash")
     defs = importlib.import_module("dspkg.definitions").defs()
-    res = defs.resolve_job_def("kick").execute_in_process(instance=dg.DagsterInstance.ephemeral())
+    with dg.instance_for_test() as inst:                     # the component runs the target job on the run's instance; a registry release that uses the multiprocess executor needs a non-ephemeral one
+        res = defs.resolve_job_def("kick").execute_in_process(instance=inst)
     assert res.success and (out / "target.txt").read_text().strip() == "target"
 
 

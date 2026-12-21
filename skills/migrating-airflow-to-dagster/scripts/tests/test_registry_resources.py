@@ -273,9 +273,9 @@ def test_operators_without_a_registry_resource_use_plain_python_steps_with_the_e
 
 
 def test_a_resource_key_with_different_settings_in_another_dag_keeps_that_dag_python(tmp_path, reg207):
-    # templated arguments: spark_submit_asset (0.10.227) has no template_vars, so these stay steps on the shared spark_submit_resource, whose settings differ between the DAGs
-    a = {"conn_id": "spark_x", "application": "/a.py", "spark_binary": "spark-submit", "application_args": ["{{ ds }}"]}
-    b = {"conn_id": "spark_x", "application": "/b.py", "spark_binary": "/opt/spark/bin/spark-submit", "application_args": ["{{ ds }}"]}
+    # an argument template template_vars has no token for (`{{ var.value.k }}`; `{{ ds }}` is a token since 0.10.228): these stay steps on the shared spark_submit_resource, whose settings differ between the DAGs
+    a = {"conn_id": "spark_x", "application": "/a.py", "spark_binary": "spark-submit", "application_args": ["{{ var.value.k }}"]}
+    b = {"conn_id": "spark_x", "application": "/b.py", "spark_binary": "/opt/spark/bin/spark-submit", "application_args": ["{{ var.value.k }}"]}
     d1 = dag([op("sp", "SparkSubmitOperator", args=a, tf=dict(a))])
     d2 = {**dag([op("sp", "SparkSubmitOperator", args=b, tf=dict(b))]), "dag_id": "d2"}
     rep = _convert(tmp_path, {"airflow_version": "2.10.5", "dags": [d1, d2]}, "pkg_rr_conf")["dags"]

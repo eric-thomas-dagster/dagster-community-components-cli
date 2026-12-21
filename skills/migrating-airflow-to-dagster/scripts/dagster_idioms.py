@@ -82,12 +82,18 @@ def rewrite_kinds(deco: list[str], op_type: str) -> list[str]:
 
 
 # ---- code version ----------------------------------------------------------------------------------------------------------------------------------------------------------
-_CODE_FIELDS = ("type", "callable", "template_fields", "template_files", "args", "op_args", "op_kwargs", "params")
+# `args` (every constructor argument, defaults included, when the IR came from running Airflow) is left out: the static reader writes only what the file wrote, so the same DAG would get two
+# versions from the two routes. What the task runs is the type, the callable, the templated fields (the command, the SQL, the paths) and the explicit arguments.
+_CODE_FIELDS = ("type", "callable", "template_fields", "template_files", "op_args", "op_kwargs", "params")
 
 
 def code_version(t: dict[str, Any]) -> str:
     """A 12-character digest of what the task runs. Stable across conversions of the same DAG (keys sorted; reprs only); changes when the callable, command, SQL or arguments change."""
     payload = {k: t.get(k) for k in _CODE_FIELDS if t.get(k) not in (None, {}, [])}
+    if isinstance(payload.get("template_fields"), dict):         # a runtime IR lists every templated field, unset ones as None; the static IR lists the ones the file set
+        payload["template_fields"] = {k: v for k, v in payload["template_fields"].items() if v not in (None, {}, [])}
+        if not payload["template_fields"]:
+            del payload["template_fields"]
     cal = payload.get("callable")
     if isinstance(cal, dict):                     # the source is what matters, not where the file was on the extracting machine
         payload["callable"] = {k: v for k, v in cal.items() if k in ("source", "name", "qualname")}

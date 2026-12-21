@@ -38,7 +38,7 @@ HELPER_FILES = {
     "dags/uses_shoplib.py": HELPER_DAG,
     "dags/shoplib/__init__.py": "",
     "dags/shoplib/util.py": "def double(x):\n    return x * 2\n",
-    "dags/shoplib/needs_airflow.py": "from airflow.models import Variable\n\ndef cfg():\n    return Variable.get('k')\n",
+    "dags/shoplib/needs_airflow.py": "from airflow.operators.bash import BashOperator\n\ndef cfg():\n    return BashOperator\n",       # an operator is not a name the runtime provides to helper code (a Variable import is: it is copied with the import rewritten)
 }
 
 
