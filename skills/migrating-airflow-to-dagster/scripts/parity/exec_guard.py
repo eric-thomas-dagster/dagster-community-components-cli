@@ -10,11 +10,12 @@ Executing a DAG file runs its top-level code, `Variable.get`, hooks and operator
       and are accepted; connecting to one is still blocked by (a).
   (d) BANNER: one line says what the guard did, and a line at the end says what it actually blocked.
 
-What it does NOT do: it stops network access from this Python process and its Python children. It does not stop local file writes, access to production through a mounted path or a local socket
+What it does NOT do: it stops network access from this Python process and its Python children. It guards connect, connect_ex, sendto, sendmsg and name lookups on AF_INET/AF_INET6 sockets; raw packet sockets and C extensions that call the OS directly are not covered. It does not stop local file writes, access to production through a mounted path or a local socket
 (a unix socket to a database, a docker socket), or a subprocess that is not Python (`curl` from a BashOperator). For real use run it in a container with no network and no credentials.
 """
 from __future__ import annotations
 
+import atexit
 import ipaddress
 import os
 import socket
@@ -144,7 +145,7 @@ def check_connection_env(env: dict[str, str] | None = None, allow: set[str] | No
 
 
 # ---- the socket guard ----------------------------------------------------------------------------------------------------------------------------------
-_state: dict[str, Any] = {"installed": False, "allow": set(), "blocked": []}
+_state: dict[str, Any] = {"installed": False, "allow": set(), "blocked": [], "log_made": None}
 
 
 def _addr_host(address: Any) -> str | None:
@@ -160,7 +161,8 @@ def _refuse(host: str, what: str) -> None:
     log = os.environ.get(LOG_ENV)
     if log:
         try:
-            with open(log, "a") as f:
+            fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)         # never follows a link; the default log is already a private mkstemp file
+            with os.fdopen(fd, "a") as f:
                 f.write(f"{what} {host}\n")
         except OSError:
             pass
@@ -168,8 +170,33 @@ def _refuse(host: str, what: str) -> None:
                        f"If this host is NOT production and the run needs it, pass {GUARD_FLAG_HELP}.")
 
 
+def ensure_log() -> str:
+    """The block log of this run: a private file (mkstemp: unique name, created exclusively, mode 0600) made once, named to children by LOG_ENV, removed when the run ends."""
+    log = os.environ.get(LOG_ENV)
+    if log:
+        return log
+    fd, path = tempfile.mkstemp(prefix="af_guard_", suffix=".log")
+    os.close(fd)
+    os.environ[LOG_ENV] = path
+    _state["log_made"] = path
+    atexit.register(_remove_log)
+    return path
+
+
+def _remove_log() -> None:
+    path = _state.get("log_made")
+    if path and os.environ.get(LOG_ENV) == path:
+        os.environ.pop(LOG_ENV, None)
+    if path:
+        _state["log_made"] = None
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def install_socket_guard(allow: set[str] | None = None) -> None:
-    """Patch the socket module in this process: connect, connect_ex, sendto, sendmsg and name resolution refuse a non-loopback host. Idempotent; can be widened but not removed."""
+    """Patch the socket module in this process: connect, connect_ex, sendto, sendmsg and name resolution (getaddrinfo, gethostbyname, gethostbyname_ex; `create_connection` and asyncio use these) refuse a non-loopback host. A connected socket is checked when it connects; sendmsg_afalg is Linux crypto, not network. Idempotent; can be widened but not removed."""
     _state["allow"] |= {a.lower() for a in (allow or set())}
     try:
         own = socket.gethostname().lower()                      # resolving this machine's own name is not network access (Airflow does it for its hostname)
@@ -180,6 +207,7 @@ def install_socket_guard(allow: set[str] | None = None) -> None:
         return
     _state["installed"] = True
     orig_connect, orig_connect_ex, orig_sendto = socket.socket.connect, socket.socket.connect_ex, socket.socket.sendto
+    orig_sendmsg = socket.socket.sendmsg
     orig_gai, orig_gbn = socket.getaddrinfo, socket.gethostbyname
     orig_gbn_ex = socket.gethostbyname_ex
 
@@ -205,6 +233,11 @@ def install_socket_guard(allow: set[str] | None = None) -> None:
             check(args[-1], "send")
         return orig_sendto(self, data, *args)
 
+    def sendmsg(self: socket.socket, buffers: Any, *args: Any) -> Any:
+        if len(args) >= 3 and args[2] is not None and self.family in (socket.AF_INET, socket.AF_INET6):
+            check(args[2], "send")
+        return orig_sendmsg(self, buffers, *args)
+
     def gai(host: Any, *a: Any, **k: Any) -> Any:
         if isinstance(host, bytes):
             host = host.decode("idna", "ignore")
@@ -225,6 +258,7 @@ def install_socket_guard(allow: set[str] | None = None) -> None:
     socket.socket.connect = connect                                  # type: ignore[method-assign,assignment]
     socket.socket.connect_ex = connect_ex                            # type: ignore[method-assign,assignment]
     socket.socket.sendto = sendto                                    # type: ignore[method-assign,assignment]
+    socket.socket.sendmsg = sendmsg                                  # type: ignore[method-assign,assignment]
     socket.getaddrinfo = gai                                         # type: ignore[assignment]
     socket.gethostbyname = gbn                                       # type: ignore[assignment]
     socket.gethostbyname_ex = gbn_ex                                 # type: ignore[assignment]
@@ -275,7 +309,7 @@ def child_env(env: dict[str, str] | None = None) -> dict[str, str]:
     e = dict(os.environ if env is None else env)
     e[ALLOW_ENV] = ",".join(sorted(_state["allow"]))
     if LOG_ENV not in e:
-        e[LOG_ENV] = os.environ.setdefault(LOG_ENV, str(Path(tempfile.gettempdir()) / f"af_guard_{os.getpid()}.log"))
+        e[LOG_ENV] = ensure_log()
     e["PATH"] = os.pathsep.join([str(_shim_dir())] + [x for x in e.get("PATH", os.defpath).split(os.pathsep) if x])
     e["PYTHONPATH"] = os.pathsep.join([str(_site_dir())] + [p for p in e.get("PYTHONPATH", "").split(os.pathsep) if p])
     return e
@@ -350,7 +384,7 @@ def activate(args: Any, tool: str, why: str) -> int | None:
         return 4
     _state["activated"] = True
     os.environ[ALLOW_ENV] = ",".join(sorted(_state["allow"]))
-    os.environ.setdefault(LOG_ENV, str(Path(tempfile.gettempdir()) / f"af_guard_{os.getpid()}.log"))
+    ensure_log()
     print(banner(removed, sorted(allow), bool(loaded)), file=sys.stderr)
     return None
 
@@ -359,7 +393,7 @@ def early_activate(tool: str, why: str) -> None:
     """For a script that imports Airflow at module level: call this BEFORE that import when run as __main__, so the opt-in check, the environment scrub and the socket guard come first
     (and the guidance is printed even by an interpreter that has no Airflow). Exits with the refusal code when the tool must not run."""
     import argparse
-    ap = argparse.ArgumentParser(add_help=False)
+    ap = argparse.ArgumentParser(add_help=False, allow_abbrev=False)          # `--all` must not read as `--allow-network`
     add_args(ap)
     ns, _ = ap.parse_known_args(sys.argv[1:])
     if any(a in ("-h", "--help") for a in sys.argv[1:]):
@@ -381,5 +415,7 @@ def summary() -> str | None:
     log = os.environ.get(LOG_ENV)
     if log and Path(log).exists():
         seen += [x for x in Path(log).read_text().splitlines() if x]
+    if _state.get("log_made"):
+        _remove_log()                                              # this run's own log: read once, then gone
     seen = sorted(set(seen))
     return f"[safety guard] blocked {len(seen)} network attempt(s): {', '.join(seen[:8])}" if seen else None

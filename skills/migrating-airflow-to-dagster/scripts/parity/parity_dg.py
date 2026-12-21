@@ -6,19 +6,38 @@ warnings.filterwarnings("ignore")
 srcdir, ids_file, report_file, out = sys.argv[1:5]
 ids_file, report_file, out = os.path.abspath(ids_file), os.path.abspath(report_file), os.path.abspath(out)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import exec_guard as _EG  # noqa: E402  the safety guard: non-loopback network blocked in this process (parity/exec_guard.py)
+ids = json.load(open(ids_file))
+
+
+def _refuse(message, code=4):
+    """Every DAG gets the refusal as its result (compare.py shows it per DAG), and the run stops before any converted code is imported."""
+    json.dump({did: {"error": message} for did in ids}, open(out, "w"), indent=1)
+    print(message, file=sys.stderr)
+    raise SystemExit(code)
+
+
+try:
+    import exec_guard as _EG  # noqa: E402  the safety guard: non-loopback network blocked in this process (parity/exec_guard.py)
+except Exception as _e:  # noqa: BLE001
+    _refuse(f"refused: the safety guard could not be loaded ({type(_e).__name__}: {str(_e)[:300]}); converted code does not run without it")
 try:
     _EG.install_from_env()
 except _EG.GuardError as _e:
-    print(f"refused by the safety guard: {_e}", file=sys.stderr)
-    raise SystemExit(4)
+    _refuse(f"refused by the safety guard: {_e}")
 sys.path.insert(0, srcdir)
 if os.environ.get("PARITY_ENVIRONMENT"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import environment as _penv                                     # Variables and Connections as the AIRFLOW_VAR_* / AIRFLOW_CONN_* variables the converted code reads
-    _penv.apply_dagster(json.loads(os.environ["PARITY_ENVIRONMENT"]))
+    _env = json.loads(os.environ["PARITY_ENVIRONMENT"])
+    _allow = {a for a in os.environ.get(_EG.ALLOW_ENV, "").split(",") if a}
+    try:
+        for _cid, _spec in (_env.get("connections") or {}).items():          # the connections apply_dagster exports are checked like the ones the parent exported
+            _EG.check_conn_uri("AIRFLOW_CONN_" + _cid.upper(), _spec, _allow)
+    except _EG.GuardError as _e:
+        _refuse(f"refused by the safety guard: {_e}")
+    _penv.apply_dagster(_env)
 import dagster as dg
-ids = json.load(open(ids_file)); report = json.load(open(report_file))["dags"]
+report = json.load(open(report_file))["dags"]
 
 
 def _project_resources(pkg):

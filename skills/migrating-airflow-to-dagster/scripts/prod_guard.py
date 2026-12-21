@@ -48,6 +48,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 INERT_SUFFIXES = (".invalid", ".test", ".example", ".localhost")
+RESERVED_DOMAINS = ("example.com", "example.net", "example.org")                 # reserved for documentation: the name and its subdomains never resolve to anything real
 PLACEHOLDER = re.compile(r"^(placeholder|changeme|change-me|dummy|fake|example|xxx+|todo|none|null)$", re.I)
 DEFAULT_PROD = ["prod", "prd", "production", "live", "prodn", "primary"]
 DEFAULT_NONPROD = ["dev", "devel", "development", "test", "testing", "qa", "stage", "stg", "staging", "sandbox", "sbx", "uat", "nonprod", "non-prod", "preprod", "pre-prod", "demo", "local", "ci"]
@@ -97,8 +98,14 @@ def _words(s: str) -> list[str]:
     return [w for w in re.split(r"[^a-z0-9]+", s.lower()) if w]
 
 
+def _multi_part(marker: str) -> re.Pattern[str]:
+    """`pre-prod` as a pattern: its parts joined by `-` or `_`, not embedded in a longer word."""
+    parts = [re.escape(p) for p in _words(marker)]
+    return re.compile(r"(?<![a-z0-9])" + r"[-_]".join(parts) + r"(?![a-z0-9])")
+
+
 def _marker(s: str, markers: list[str]) -> str | None:
-    """A marker as a whole word or a whole dash/underscore/dot-separated part (`dev` in `acme-dev-db`, not in `device`); multi-part markers (`pre-prod`) match as text."""
+    """A marker as a whole word or a whole dash/underscore/dot-separated part (`dev` in `acme-dev-db`, not in `device`); multi-part markers (`pre-prod`) match their parts joined by `-` or `_`."""
     low = s.lower()
     ws = set(_words(s))
     for m in markers:
@@ -108,9 +115,21 @@ def _marker(s: str, markers: list[str]) -> str | None:
                 return m
             if any(w.startswith(m_) and w[len(m_):].isdigit() for w in ws) or any(w.endswith(m_) and w[: -len(m_)] in ("", "x") for w in ws):
                 return m                          # `prod2`, `dev01`
-        elif m_ in low:
+        elif _words(m_) and _multi_part(m_).search(low):
             return m
     return None
+
+
+def _markers(s: str, policy: Policy) -> tuple[str | None, str | None]:
+    """(production marker, non-production marker) of a name. The production marker is looked for outside the spans of the multi-part non-production markers, so
+    `pre-prod` and `non-prod` are not also production; `prod-pre` and `prod-db.pre-prod` still match both and stay ambiguous."""
+    low = s.lower()
+    nm = _marker(low, policy.nonprod_markers)
+    rest = low
+    for m in policy.nonprod_markers:
+        if not re.fullmatch(r"[A-Za-z0-9]+", m) and _words(m):
+            rest = _multi_part(m.lower()).sub(" ", rest)
+    return _marker(rest, policy.production_markers), nm
 
 
 def host_of(value: str) -> str:
@@ -130,8 +149,8 @@ def _is_inert_host(h: str) -> bool:
     if not h:
         return False
     h = h.strip("[]").lower()
-    if h in ("localhost", "ip6-localhost") or h.endswith(INERT_SUFFIXES) or PLACEHOLDER.match(h.split(".")[0]):
-        return True
+    if h in ("localhost", "ip6-localhost") or h.endswith(INERT_SUFFIXES) or any(h == d or h.endswith("." + d) for d in RESERVED_DOMAINS) or PLACEHOLDER.match(h):
+        return True                               # a placeholder counts only as the whole name: `example.prod-db.acme.com` is a real host
     try:
         return ipaddress.ip_address(h.split("%")[0]).is_loopback
     except ValueError:
@@ -148,7 +167,7 @@ def classify_host(host: str, policy: Policy) -> Verdict:
         return Verdict(host, "production", "listed under production_hosts in the policy")
     if any(fnmatch.fnmatch(h, p.lower()) for p in policy.nonprod_hosts):
         return Verdict(host, "nonprod", "listed under nonprod_hosts in the policy")
-    pm, nm = _marker(h, policy.production_markers), _marker(h, policy.nonprod_markers)
+    pm, nm = _markers(h, policy)
     if pm and not nm:
         return Verdict(host, "production", f"the name contains the production marker {pm!r}")
     if pm and nm:
@@ -163,7 +182,7 @@ def classify_connection(conn_id: str, policy: Policy) -> Verdict:
         return Verdict(conn_id, "production", "listed under production_connections in the policy")
     if conn_id in policy.nonprod_connections:
         return Verdict(conn_id, "nonprod", "listed under nonprod_connections in the policy")
-    pm, nm = _marker(conn_id, policy.production_markers), _marker(conn_id, policy.nonprod_markers)
+    pm, nm = _markers(conn_id, policy)
     if pm and not nm:
         return Verdict(conn_id, "production", f"the connection id contains {pm!r}")
     if nm and not pm:
@@ -182,7 +201,7 @@ def classify_env(env: dict[str, str], policy: Policy, only: list[str] | None = N
         up = name.upper()
         if up in PROD_ENV_NAMES:
             v = value.strip().lower()
-            if v in [d.lower() for d in policy.production_deployments] or _marker(v, policy.production_markers):
+            if v in [d.lower() for d in policy.production_deployments] or _markers(v, policy)[0]:
                 out.append(Verdict(f"{name}={value.strip()}", "production", "the deployment or environment name is production"))
             elif _marker(v, policy.nonprod_markers):
                 out.append(Verdict(f"{name}={value.strip()}", "nonprod", "the deployment or environment name is non-production"))
@@ -197,7 +216,7 @@ def classify_env(env: dict[str, str], policy: Policy, only: list[str] | None = N
             if not v or PLACEHOLDER.match(v) or v.startswith(("sqlite:", "duckdb:", "file:", "/", "./")) or re.match(r"^[A-Za-z]:[\\/]", v):
                 out.append(Verdict(name, "inert", "a local file, an empty value or a placeholder"))
                 continue
-            pm, nm = _marker(v, policy.production_markers), _marker(v, policy.nonprod_markers)
+            pm, nm = _markers(v, policy)
             klass = "production" if pm and not nm else "nonprod" if nm and not pm else "unknown"
             out.append(Verdict(name, klass, f"value names {pm or nm or 'no environment'} (not a host)"))
             continue

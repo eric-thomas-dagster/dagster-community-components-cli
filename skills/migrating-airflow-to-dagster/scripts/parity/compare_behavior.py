@@ -46,7 +46,8 @@ def run_rewrite(project: Path, spec: dict[str, Any], dag_id: str, source: Path |
     (root / "config.json").write_text(json.dumps(cfg))
     venv_py = project / ".venv" / "bin" / "python"
     py = python or (str(venv_py) if venv_py.exists() else sys.executable)
-    env = {**__import__("exec_guard").child_env(), "PYTHONWARNINGS": "ignore", "PATH": str(Path(py).parent) + os.pathsep + os.environ.get("PATH", "")}
+    env = __import__("exec_guard").child_env()                    # its PATH starts with the guard's shim dir (curl, psql, ... refuse to run): the interpreter's folder goes in front of it, nothing replaces it
+    env.update({"PYTHONWARNINGS": "ignore", "PATH": str(Path(py).parent) + os.pathsep + env.get("PATH", os.defpath)})
     proc_out = ""
     try:
         proc_out = subprocess.run([py, "-W", "ignore", str(HERE / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True, timeout=timeout + 60, env=env).stdout

@@ -11,7 +11,7 @@ and the connection is opened read-only where the dialect supports it.
 
 --left / --right are the NAMES of variables (SQLAlchemy URLs) in --env-file; values are never printed. Both URLs are checked by prod_guard.py first: a production or unknown host is
 refused (`--confirm-production HOST` only after the user approved it in chat; even then this tool only reads). --where is one filter applied to both sides (a partition or a sample:
-`ds = '2024-06-01'`, `region IN ('us','eu')`); statements, comments and write keywords are refused in it.
+`ds = '2024-06-01'`, `region IN ('us','eu')`); statements, comments, write keywords and sub-selects are refused in it (a value inside a string literal is fine).
 
 Exit codes: 0 every table pair matches; 1 a difference; 3 refused by the production guard; 2 usage error.
 """
@@ -31,7 +31,31 @@ sys.path.insert(0, str(HERE))
 import prod_guard as PG  # noqa: E402
 
 FORBIDDEN = re.compile(r";|--|/\*|\b(insert|update|delete|merge|drop|alter|create|truncate|grant|revoke|copy|call|exec|execute|vacuum|optimize|set)\b", re.I)
+NO_SUBQUERY = re.compile(r"\b(select|union|with|into|intersect|except|pragma|attach|pg_\w+|lo_\w+|dblink\w*|load_extension|xp_\w+)\b", re.I)
+LITERAL = re.compile(r"'(?:[^']|'')*'")
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*){0,2}$")
+
+
+def where_problem(where: str | None) -> str | None:
+    """Why `where` is not a plain filter expression, or None. String literals are set aside first (`region = 'a;b'` is fine); what is left must have balanced quotes and parentheses,
+    no statement separator or comment, no write keyword and no sub-select (`--where` is one filter, it cannot read another table). The text is still SQL: it is the tool's one free-form input,
+    and the read-only connection and rolled-back transaction are what keep a filter that slips through from changing anything."""
+    if not where:
+        return None
+    rest = LITERAL.sub("''", where)
+    if "'" in rest.replace("''", ""):
+        return "an unbalanced string literal"
+    if rest.count("(") != rest.count(")"):
+        return "unbalanced parentheses"
+    m = FORBIDDEN.search(rest) or NO_SUBQUERY.search(rest)
+    return f"`{m.group(0)}` is not allowed (no statements, comments, write keywords or sub-selects)" if m else None
+
+
+def _where_clause(where: str | None) -> str:
+    bad = where_problem(where)
+    if bad:
+        raise ValueError(f"--where refused: {bad}")
+    return f" WHERE {where}" if where else ""
 
 
 def q(engine, ident: str) -> str:
@@ -72,7 +96,7 @@ def profile(engine, conn, table: str, where: str | None, cols: list[tuple[str, b
         parts += [f"COUNT({qc})", f"COUNT(DISTINCT {qc})"]
         if num:
             parts += [f"MIN({qc})", f"MAX({qc})", f"SUM({qc})"]
-    sql = f"SELECT {', '.join(parts)} FROM {q(engine, table)}" + (f" WHERE {where}" if where else "")
+    sql = f"SELECT {', '.join(parts)} FROM {q(engine, table)}" + _where_clause(where)
     row = list(conn.execute(sa.text(sql)).one())
     out: dict[str, Any] = {"rows": row.pop(0), "columns": {}}
     for c, num in cols:
@@ -88,7 +112,7 @@ def sample(engine, conn, table: str, where: str | None, key: list[str], cols: li
     prep = engine.dialect.identifier_preparer
     sel = ", ".join(prep.quote(c) for c in cols)
     order = ", ".join(prep.quote(k) for k in key)
-    sql = f"SELECT {sel} FROM {q(engine, table)}" + (f" WHERE {where}" if where else "") + f" ORDER BY {order} LIMIT {int(n)}"
+    sql = f"SELECT {sel} FROM {q(engine, table)}" + _where_clause(where) + f" ORDER BY {order} LIMIT {int(n)}"
     return [tuple(_num(v) for v in r) for r in conn.execute(sa.text(sql))]
 
 
@@ -161,8 +185,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--confirm-production", action="append", default=[], metavar="HOST")
     ap.add_argument("--out")
     a = ap.parse_args(argv)
-    if a.where and FORBIDDEN.search(a.where):
-        print("compare_outputs: --where may only be a filter expression (no statements, comments or write keywords).", file=sys.stderr)
+    bad = where_problem(a.where)
+    if bad:
+        print(f"compare_outputs: --where may only be a filter expression: {bad}.", file=sys.stderr)
         return 2
     env = PG.parse_env_file(Path(a.env_file))
     for n_ in (a.left, a.right):

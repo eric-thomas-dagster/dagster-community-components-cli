@@ -14,7 +14,7 @@ Gates (all must pass; a gate that cannot run FAILS, it is never skipped silently
   5. no secret values      no credential-looking literal in the module or the component YAML.
   6. no invented APIs      every import resolves to a real module and name, and every `type:` in the component YAML is an importable class.
   7. tasks accounted for   the module docstring names every Airflow task and says what happened to it (replaced, folded, dropped).
-  8. task states           where an Airflow baseline exists (`--baseline DIR` with airflow1.json/airflow2.json): the project is run in the measurement's sandbox and each task's final state (success, failed,
+  8. task states           where an Airflow baseline exists (`--baseline DIR` with airflow1.json/airflow2.json; needs `--execute`, runs under exec_guard.py): the project is run in the measurement's sandbox and each task's final state (success, failed,
                            skipped, upstream_failed), the outcome, the failure behaviour and the observable effects (files, SQLite rows, HTTP requests, mails, S3 objects) are compared with Airflow's; the gate
                            names every task that differs. A task folded into another asset whose Airflow state is `skipped` (a branch not taken) is an accepted representation difference only when the
                            decision record declares `fallback to plain Python: <reason>` (or `not preserved`); the native optional-output form is the expected path, where the skipped state itself is compared. Without a baseline: `not run`, which does not fail the gate.
@@ -462,7 +462,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path)
     ap.add_argument("--baseline", type=Path, help="a folder with the original DAG's airflow1.json (and airflow2.json): enables the task_states gate")
     ap.add_argument("--source", type=Path, help="the folder whose files are seeded into the sandbox's working directory (a worker kit's source/)")
+    import exec_guard as EG
+    EG.add_args(ap)
     a = ap.parse_args(argv)
+    if a.baseline is not None and (a.baseline / "airflow1.json").exists():            # the task_states gate runs the project's code: same opt-in, credential scrub and network guard as compare_behavior.py
+        rc = EG.activate(a, "accept_rewrite.py", "runs your project's code in the sandbox for the task_states gate (--baseline)")
+        if rc is not None:
+            return rc
     spec = json.loads(a.spec.read_text())
     parity = json.loads(a.parity.read_text()) if a.parity else None
     results = run_gates(spec, a.module, a.project.resolve(), a.defs_dir.resolve() if a.defs_dir else None, parity, a.baseline.resolve() if a.baseline else None, a.source.resolve() if a.source else None)

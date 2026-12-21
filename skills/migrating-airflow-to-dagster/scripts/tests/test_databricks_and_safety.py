@@ -141,6 +141,24 @@ def test_host_classes(host, klass):
     assert PG.classify_host(host, PG.Policy()).klass == klass
 
 
+@pytest.mark.parametrize("host,klass", [("db.pre-prod.acme.com", "nonprod"), ("db.non-prod.acme.com", "nonprod"), ("db-pre_prod.acme.com", "nonprod"), ("db.preprod.acme.com", "nonprod"),
+                                        ("prod.staging.acme.com", "unknown"), ("prod-db.pre-prod.acme.com", "unknown"), ("db.prod-pre.acme.com", "production"), ("db.pre.prod.acme.com", "production"),
+                                        ("db.pre-product.acme.com", "unknown"), ("db.prod.acme.com", "production")])
+def test_multi_part_nonprod_markers_are_not_also_production(host, klass):
+    assert PG.classify_host(host, PG.Policy()).klass == klass
+
+
+@pytest.mark.parametrize("host,klass", [("example.prod-db.acme.com", "production"), ("none.snowflakecomputing.com", "unknown"), ("fake.acme.com", "unknown"), ("todo.prod.acme.com", "production"),
+                                        ("example", "inert"), ("none", "inert"), ("db.prod.example", "inert"), ("db.test", "inert"), ("x.invalid", "inert"), ("example.com", "inert"), ("www.example.org", "inert")])
+def test_a_placeholder_is_inert_only_as_the_whole_name(host, klass):
+    assert PG.classify_host(host, PG.Policy()).klass == klass
+
+
+def test_connection_and_environment_names_use_the_same_marker_rule():
+    assert PG.classify_connection("warehouse_pre-prod", PG.Policy()).klass == "nonprod"
+    assert [v.klass for v in PG.classify_env({"ENVIRONMENT": "pre-prod"}, PG.Policy())] == ["nonprod"]
+
+
 def test_policy_overrides_names():
     pol = PG.Policy(nonprod_hosts=["db1.acme.internal"], production_hosts=["dev-but-really-prod.acme.com"])
     assert PG.classify_host("db1.acme.internal", pol).klass == "nonprod"

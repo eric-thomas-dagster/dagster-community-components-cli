@@ -2797,7 +2797,7 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
     stays a partitioned step and its `{{ ds }}` is the partition's day even when no other asset of the job is partitioned."""
     ty, tid, a, tf = t["type"], t["task_id"], t.get("args") or {}, t.get("template_fields") or {}
     timeout = int(t["execution_timeout_s"]) if t.get("execution_timeout_s") else None
-    if dbt_plan is not None:                                       # `dbt <command>` in a BashOperator: dbt_command_asset (templates PR #150)
+    if dbt_plan is not None:                                       # `dbt <command>` in a BashOperator: dbt_command_asset
         call, _ = RM.dbt_shell_call(t)
         env = tf.get("env")
         if call is not None and isinstance(call.vars, str):         # `--vars '{"day": "{{ ds }}"}'`: a JSON object is the mapping dbt_command_asset takes (dbt passes it on as JSON)
@@ -2811,7 +2811,7 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
                 or TV.has_template([call.target, call.project_dir, call.profiles_dir]):
             return None
         vals = [call.select, call.exclude, call.vars or None, list(call.extra_args) or None, {str(k): str(v) for k, v in env.items()} if env else None]
-        templated = TV.has_template(vals)                          # 0.10.228 (templates PR #157): template_vars renders select / exclude / vars / extra_args / env
+        templated = TV.has_template(vals)                          # 0.10.228: template_vars renders select / exclude / vars / extra_args / env
         if templated:
             vals = tvf(tid, vals)
             if vals is None:
@@ -2829,7 +2829,7 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
         return None
     if plan is None:
         return None
-    if plan.resource_type == "SQLUrlResourceComponent" and plan.sql and ty == "SqlQuery":        # sql_asset (template_vars, autocommit: templates PR #151)
+    if plan.resource_type == "SQLUrlResourceComponent" and plan.sql and ty == "SqlQuery":        # sql_asset (template_vars, autocommit:)
         stmts, params = plan.sql["statements"], plan.sql["parameters"]
         templated = TV.has_template(stmts)
         if templated:
@@ -2847,7 +2847,7 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
                  + ("with autocommit on, as the operator set" if plan.sql["autocommit"] else "committing once at the end, as Airflow's operator did")
                  + ("; parameters are bound as `:name` (named_parameters), from the driver's `%(name)s`" if params else ""),
                  "registry component sql_asset was run on SQLite, not your database: check it against yours"])
-    if plan.resource_type == "SMTPResourceComponent" and ty == "EmailOperator":             # email_send_asset on the same smtp_resource (template_vars: templates PR #151)
+    if plan.resource_type == "SMTPResourceComponent" and ty == "EmailOperator":             # email_send_asset on the same smtp_resource (template_vars:)
         html = (t.get("template_files") or {}).get("html_content") or a.get("html_content")
         try:
             to, cc, bcc = RM._addrs(a.get("to")), RM._addrs(a.get("cc")), RM._addrs(a.get("bcc"))
@@ -2864,13 +2864,13 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
         e = P.envname(a.get("conn_id") or "smtp_default")
         attrs = {"provider": "smtp", "resource_key": plan.resource_key, "to": to, "cc": cc or None, "bcc": bcc or None, "subject": text[0], "html_body": text[1],
                  "from_addr": a.get("from_email") or "{{ env." + e + "_FROM }}", "attachment_paths": list(a.get("files") or []) or None, "template_vars": True if templated else None,
-                 **(dsp["attrs"] if dsp is not None else {})}           # 0.10.228 (templates PR #157): partition fields, so in a ds-partitioned DAG `{ds}` is the partition's day
+                 **(dsp["attrs"] if dsp is not None else {})}           # 0.10.228: partition fields, so in a ds-partitioned DAG `{ds}` is the partition's day
         return ("EmailSendAssetComponent", attrs, (plan.resource_key, plan.resource_type, plan.attrs, list(plan.conn_env)), list(plan.requirements),
                 [f"registry resource smtp_resource: {c}" for c in plan.caveats] + ["registry component email_send_asset sends through that smtp_resource" + ("" if a.get("from_email") else f"; the sender is `{e}_FROM`, read when the YAML loads")
                                                                                    + "; it was run against a local SMTP stand-in, not your mail server",
-                                                                                   "Airflow's EmailOperator sends html_content only, so the component has `html_body` and no `body` (0.10.229, templates PR #162); smtp_resource "
+                                                                                   "Airflow's EmailOperator sends html_content only, so the component has `html_body` and no `body` (0.10.229); smtp_resource "
                                                                                    "still adds an empty text/plain part beside the HTML (multipart/alternative), where Airflow sent the HTML part alone"])
-    if plan.resource_type == "SparkSubmitResourceComponent" and ty == "SparkSubmitOperator":   # spark_submit_asset (templates PR #150); it has no template_vars
+    if plan.resource_type == "SparkSubmitResourceComponent" and ty == "SparkSubmitOperator":   # spark_submit_asset; it has no template_vars
         if a.get("proxy_user") and (a.get("principal") or a.get("keytab")):    # the component refuses this pair when it loads (spark-submit rejects it); the step passes them as Airflow did
             return None
         e = P.envname(a.get("conn_id") or "spark_default")
@@ -2884,7 +2884,7 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
                  "application_args": [str(x) for x in a["application_args"]] if a.get("application_args") else None,
                  "env": {str(k): str(v) for k, v in a["env_vars"].items()} if a.get("env_vars") else None,
                  "spark_submit_binary": a.get("spark_binary") or None, "timeout_seconds": timeout}
-        tv_keys = ("application", "application_args", "conf", "env", "name")    # 0.10.228 (templates PR #157): the fields spark_submit_asset's template_vars renders
+        tv_keys = ("application", "application_args", "conf", "env", "name")    # 0.10.228: the fields spark_submit_asset's template_vars renders
         if TV.has_template({k: v for k, v in attrs.items() if k not in tv_keys}):
             return None
         templated = TV.has_template([attrs[k] for k in tv_keys])
@@ -2898,11 +2898,11 @@ def service_component(t: dict[str, Any], dbt_plan: Any, tvf: Any, dsp: dict[str,
                 [f"registry component spark_submit_asset runs spark-submit with the master from `{e}_MASTER` (it fails when that variable is unset; Airflow took the master from the connection) "
                  "and decides by the exit code (no polling of a cluster driver)",
                  "registry component spark_submit_asset was run against a fake spark-submit (the command line it builds was checked), not a cluster: check it against yours"])
-    if plan.resource_type == "SQLUrlResourceComponent" and ty == "HiveOperator":           # hive_query_asset (templates PR #150): HiveServer2; it has no template_vars
+    if plan.resource_type == "SQLUrlResourceComponent" and ty == "HiveOperator":           # hive_query_asset: HiveServer2; it has no template_vars
         hql = (t.get("template_files") or {}).get("hql") or a.get("hql")
         if not isinstance(hql, str) or TV.has_template(a.get("schema")) or a.get("schema") not in (None, "", "default") and not isinstance(a.get("schema"), str):
             return None
-        templated = TV.has_template(hql)                           # 0.10.228 (templates PR #157): hive_query_asset's template_vars renders the HQL before Hive's own ${...}
+        templated = TV.has_template(hql)                           # 0.10.228: hive_query_asset's template_vars renders the HQL before Hive's own ${...}
         if templated:
             hql = tvf(tid, hql)
             if hql is None:
@@ -3409,7 +3409,7 @@ def _component_files(dag: dict[str, Any], summary: dict[str, Any], pkg: str, py_
             attrs.update(asset_key=aname[tid], definitions_module=f"{pkg}.definitions:defs", job_name=safe(tgt), wait=bool(a.get("wait_for_completion")),
                          tags={"airflow/conf": json.dumps(conf_)} if conf_ else None, template_vars=True if conf_tv is not None or tgt_part_ else None,
                          partition_key="{ds}" if tgt_part_ else None,
-                         **(dsp["attrs"] if dsp is not None else {}))     # 0.10.228 (templates PR #157): partition fields, so the conf's `{ds}` is the partition's day
+                         **(dsp["attrs"] if dsp is not None else {}))     # 0.10.228: partition fields, so the conf's `{ds}` is the partition's day
             doc("TriggerJobAssetComponent", attrs, t)
             step_caveats.append({"task": tid, "kind": "degraded", "reason": f"registry component trigger_job_asset starts the job `{safe(tgt)}` of the converted DAG `{tgt}` from `{pkg}.definitions:defs` (the step loads the code location's definitions)"
                                  + ("; it waits for that run and fails if it fails, as wait_for_completion=True" if a.get("wait_for_completion") else "; it creates the run and returns, as wait_for_completion=False")

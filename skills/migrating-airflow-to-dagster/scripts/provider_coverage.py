@@ -737,7 +737,7 @@ def build(inv: list[dict[str, Any]], reg: dict[str, Any], usage: dict[str, Any],
 DQ_TOOLS: list[dict[str, Any]] = [
     {"tool": "Soda", "corpus": "soda", "search": [r"(?<![a-z])soda(?![a-z])"], "airflow": "no Airflow provider; `soda scan` in a BashOperator, or soda-core in a Python callable",
      "converter": "YES for `soda scan` in a BashOperator: SodaCheckComponent (`soda_check`) with one blocking asset check per SodaCL check (registry_map.OPERATOR_MAP, soda_shell.py)",
-     "ask": "the registry marks `soda_check` DEPRECATED in favour of the official `dagster-soda` package (`SodaScanComponent`), which is not a registry component; the converter keeps `soda_check` until dagster-soda PR #34569 is merged (not switched; no registry replacement id exists)"},
+     "ask": "the registry marks `soda_check` DEPRECATED in favour of the official `dagster-soda` package (`SodaScanComponent`), which is not a registry component; the converter keeps `soda_check` until the dagster-soda package carries the fixes (not switched; no registry replacement id exists)"},
     {"tool": "Great Expectations", "corpus": "great_expectations", "search": [r"great[ _]expectations", r"(?<![a-z])gx(?![a-z])"], "airflow": "airflow-provider-great-expectations 1.0.0 (GXValidateBatch/Checkpoint/DataFrame operators, GXCloudHook); the pre-1.0 GreatExpectationsOperator is what the corpus uses",
      "converter": "NO (nothing in the converter maps a Great Expectations operator; grep of scripts/ finds no operator handling)",
      "ask": "`great_expectations_check` takes a 0.x style datasource / data_connector / suite: add checkpoint, GX 1.x batch definition and dataframe validation, and GX Cloud"},

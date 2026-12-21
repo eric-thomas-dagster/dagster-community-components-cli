@@ -8,7 +8,7 @@ Re-checked against `dagster-community-components` **0.10.217** (the released whe
 
 **`cron_schedule` with `partition_type: cron` plus an explicit `cron_expression`: CLOSED in 0.10.218** (registry commit d6703205f, "cron_expression silently dropped for partition_type='cron'"; `v0.10.218` is the first tag containing it, so 0.10.226 carries it). The components session routed it through the `_advanced` path, because decomposing the cron into offset arguments makes `TimeWindowPartitionsDefinition.get_cron_schedule()` raise unless the cron is a plain hourly, daily, weekly or monthly shape. The 0.10.217 wheel does not carry it (its `cron_schedule/component.py` differs from 0.10.216 only by `description`). The converter does not write that combination (it writes `cron_schedule` with `cadence` and `execution_timezone`, and a Python `build_schedule_from_partitioned_job` for partitioned DAGs), so there is no workaround to remove.
 
-0.10.216 ships no changelog; each item was re-run, not taken from a note. `soda_check` is marked DEPRECATED in 0.10.216; the replacement is the official `dagster-soda` package (`SodaScanComponent`), not a registry component, and the converter keeps `soda_check` until dagster-soda PR #34569 is merged.
+0.10.216 ships no changelog; each item was re-run, not taken from a note. `soda_check` is marked DEPRECATED in 0.10.216; the replacement is the official `dagster-soda` package (`SodaScanComponent`), not a registry component, and the converter keeps `soda_check` until the dagster-soda package carries the fixes.
 
 ## Adopted in 0.10.227 (released wheel, run with stand-ins; the converter pin is now `>=0.10.229`)
 

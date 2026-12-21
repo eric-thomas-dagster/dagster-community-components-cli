@@ -75,7 +75,7 @@ def pin_mismatches(pins: dict[str, str], python: str) -> list[str]:
 
 
 def main() -> int:
-    gp = argparse.ArgumentParser(add_help=False)
+    gp = argparse.ArgumentParser(add_help=False, allow_abbrev=False)          # `--all` must not read as `--allow-network`
     EG.add_args(gp)
     guard_args, rest = gp.parse_known_args(sys.argv[1:])
     args = [a for a in rest if not a.startswith("--")]

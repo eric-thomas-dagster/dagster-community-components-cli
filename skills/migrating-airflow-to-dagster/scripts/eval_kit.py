@@ -205,7 +205,7 @@ def arm_text(arm: str, fmt: dict[str, str]) -> dict[str, str]:
     rules = {"rule2": RULE2_CONV if conv else RULE2_COLD, "rule6": RULE6_CONV if conv else RULE6_COLD, "ref_row": REF_ROW if conv else ""}
     if arm in ("A", "C"):                                                # arm C is arm A (feedback tool and baseline) plus the converter's project as reference
         return {**rules, "tools_extra": " and `compare_behavior.py` (runs your project there and shows where it behaves differently from the original DAG in real Airflow; the original's results are in `tools/baseline/`)",
-                "gate_baseline": " --baseline ../../tools/baseline --source ../../source", "states_note": " (your project's task outcomes and effects against Airflow's; it names the task that differs)",
+                "gate_baseline": " --execute --baseline ../../tools/baseline --source ../../source", "states_note": " (your project's task outcomes and effects against Airflow's; it names the task that differs)",
                 "feedback": FEEDBACK_A.format(**fmt), "attempt_tool": ", the sandbox or `compare_behavior.py`"}
     return {**rules, "tools_extra": "", "gate_baseline": "", "states_note": " (the harness runs it against the original DAG's Airflow results after you finish; here it reports `not run`)", "feedback": "", "attempt_tool": " or the sandbox"}
 

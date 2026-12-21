@@ -21,7 +21,7 @@ file, line and table, so a `warn:` / `fail:` threshold, a `schema:` check, a `fa
 blocks is no longer a silent pass (verified by run, soda exit 2 and component run failed), and a wildcard or include/exclude `for each dataset` is reported by the aggregate check with the scan's
 outcome (no per-check detail). The converter writes the component for those, and the shell command still stays when a file cannot be found, does not parse, has a top-level block that is not one of
 those, has a check type that was not verified with the component, or an attribute other than `name`, `warn`, `fail`, `attributes` (and `fail query` / `fail condition` on `failed rows`).
-An `attributes:` block (e.g. `severity: warn`) is a component since 0.10.234 with `strict_outcomes: true` (templates PR #235): the attribute would otherwise make a failed check a WARN, which
+An `attributes:` block (e.g. `severity: warn`) is a component since 0.10.234 with `strict_outcomes: true`: the attribute would otherwise make a failed check a WARN, which
 does not fail the run, while `soda scan` exits 2 and fails the task; with `strict_outcomes` a `fail` / `error` outcome stays ERROR (verified by run, soda-core 3.5.6 on DuckDB).
 (0.10.216, verified by run: a `checks for <dataset> [name]:` whose filter is not defined in the same file (soda exit 3) now fails the run through the catch-all check; a `warn:` threshold inside a
 filter-scoped or wildcard block, and both kinds of block in one scan, fail the run with `severity_override: ERROR`, as `soda scan` fails the task; those three kept the shell command up to 0.10.210).

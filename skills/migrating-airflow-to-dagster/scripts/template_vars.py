@@ -1,4 +1,4 @@
-"""Airflow templates as the registry's `template_vars: true` tokens (dagster-community-components 0.10.227, templates PR #151).
+"""Airflow templates as the registry's `template_vars: true` tokens (dagster-community-components 0.10.227).
 
 With `template_vars: true`, `sql_asset`, `shell_command_asset`, `task_chain_asset`, `email_send_asset` and `trigger_job_asset` replace single-brace `{name}` tokens with run-time values
 when the run starts: `{ds}`, `{ds_nodash}`, `{ts}`, `{ts_nodash}`, `{data_interval_start}`, `{data_interval_end}`, `{prev_ds}`, `{next_ds}` (and `_nodash` forms), `{run_id}` and the
@@ -20,7 +20,7 @@ from typing import Any
 
 # Airflow template names the registry substitutes with the same meaning (calendar-day prev/next; the caller narrows the set to what is exact for one DAG).
 ALL_NAMES = frozenset({"ds", "ds_nodash", "ts", "ts_nodash", "logical_date", "data_interval_start", "data_interval_end", "prev_ds", "next_ds", "prev_ds_nodash", "next_ds_nodash"})
-# 0.10.228 (templates PR #157): a strftime format after a colon on a date/time name, `{logical_date:%H}`, is Airflow's `{{ logical_date.strftime("%H") }}`. Only names that are datetimes in
+# 0.10.228: a strftime format after a colon on a date/time name, `{logical_date:%H}`, is Airflow's `{{ logical_date.strftime("%H") }}`. Only names that are datetimes in
 # Airflow's context take `.strftime` there (ds and ts are strings).
 STRFTIME_NAMES = frozenset({"logical_date", "data_interval_start", "data_interval_end"})
 ALIASES = {"execution_date": "logical_date"}               # Airflow 2's deprecated name for logical_date (same value, same str())

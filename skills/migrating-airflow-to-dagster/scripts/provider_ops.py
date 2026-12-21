@@ -596,13 +596,28 @@ SQL_CHECK_OPS = {"SQLCheckOperator", "SQLValueCheckOperator", "SQLThresholdCheck
 RATIO_FORMULAS = ("max_over_min", "relative_diff")
 
 
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+_DOTTED_NAME = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_$]*|\"[^\"]+\")(?:\.(?:[A-Za-z_][A-Za-z0-9_$]*|\"[^\"]+\")){0,3}")
+_UNSAFE_METRIC = re.compile(r";|--|/\*|\*/|'|\\|\b(insert|update|delete|merge|drop|alter|create|truncate|grant|revoke|copy|call|exec|execute|union|select|from|into)\b", re.I)
+
+
+def interval_names_ok(a: dict[str, Any]) -> bool:
+    """The table, date column and metric expressions that end up in the generated query are plain: a (dotted) table name, a column name, and metrics such as `COUNT(*)` or `SUM(amount)`
+    with no statement separator, comment, string literal or second statement."""
+    mt = a.get("metrics_thresholds")
+    return (isinstance(a.get("table"), str) and bool(_DOTTED_NAME.fullmatch(a["table"])) and bool(_PLAIN_NAME.fullmatch(str(a.get("date_filter_column", "ds"))))
+            and isinstance(mt, dict) and all(isinstance(k, str) and k.strip() and not _UNSAFE_METRIC.search(k) for k in mt))
+
+
 def interval_sqls(t: dict[str, Any]) -> tuple[Any, Any]:
-    """sql1 and sql2 of SQLIntervalCheckOperator: the recorded template fields, or built from the arguments as its constructor builds them."""
+    """sql1 and sql2 of SQLIntervalCheckOperator: the recorded template fields, or built from the arguments as its constructor builds them.
+    Text is only built from names that pass `interval_names_ok`; anything else returns (None, None) and the converter writes a loud stub.
+    The text goes into the generated check, which runs in the user's project (and against stand-ins in the parity run); this module never runs it."""
     a = _a(t)
     if a.get("sql1") and a.get("sql2"):
         return a["sql1"], a["sql2"]
     mt = a.get("metrics_thresholds")
-    if not isinstance(mt, dict):
+    if not isinstance(mt, dict) or not interval_names_ok(a):
         return None, None
     days_back = -abs(int(a.get("days_back", -7)))
     col = a.get("date_filter_column", "ds")
@@ -625,7 +640,7 @@ def _sqlcheck_check(t: dict[str, Any]) -> tuple[list[str], list[str]]:
             stubs.append(f"ratio_formula {a.get('ratio_formula')!r} is not one of {RATIO_FORMULAS}")
         s1, s2 = interval_sqls(t)
         if not (isinstance(s1, str) and isinstance(s2, str)):
-            stubs.append("the two queries could not be built")
+            stubs.append("the two queries could not be built (no sql1/sql2, and the table, date_filter_column or a metric is not a plain name or expression)")
     else:
         sql = sql_text(t)
         if not isinstance(sql, str):

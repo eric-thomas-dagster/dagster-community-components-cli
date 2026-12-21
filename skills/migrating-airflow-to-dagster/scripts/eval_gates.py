@@ -21,6 +21,9 @@ from typing import Any
 import eval_common as C
 import rewrite_project as RPJ
 
+sys.path.insert(0, str(C.HERE / "parity"))
+import exec_guard as EG  # noqa: E402
+
 
 def parse_report(text: str) -> dict[str, Any]:
     m = re.search(r"Number of attempts[^:]*:\*?\*?\s*(\d+)", text)
@@ -72,7 +75,8 @@ def one(a: argparse.Namespace, key: str, v: dict[str, Any]) -> dict[str, Any]:
     # the Airflow baseline for the task_states gate: the kit's own (arm A) or the harness's private copy (arm B kits hold none: the worker never sees it)
     for bdir in (d / "tools" / "baseline", priv / "baseline" / v["dir"]):
         if (bdir / "airflow1.json").exists():
-            cmd += ["--baseline", str(bdir), "--source", str(d / "source")]
+            cmd += ["--execute", *[x for h in a.allow_network for x in ("--allow-network", h)], *(["--sandbox-env", str(a.sandbox_env)] if a.sandbox_env else []),
+                    "--baseline", str(bdir), "--source", str(d / "source")]          # eval_gates.py itself was opted in (main), so its gate runs are
             break
     try:
         r = C.run_group(cmd, timeout=a.timeout, env={**{k: x for k, x in os.environ.items() if k != "VIRTUAL_ENV"}, "PYTHONPATH": str(C.HERE), "EVAL_KIT_TOOLS": str(d / "tools")}, cwd=str(project))
@@ -92,7 +96,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--dagster-python", default=os.environ.get("EVAL_DAGSTER_PYTHON", sys.executable))
+    EG.add_args(ap)
     a = ap.parse_args(argv)
+    rc = EG.activate(a, "eval_gates.py", "runs every rewritten project in the sandbox for the task_states gate")
+    if rc is not None:
+        return rc
     index = json.loads((a.work.resolve() / f"{a.run}-private" / "kit_index.json").read_text())
     todo = [(k, v) for k, v in sorted(index.items()) if not a.only or v["dag_id"] in a.only]
     with ThreadPoolExecutor(a.jobs) as ex:

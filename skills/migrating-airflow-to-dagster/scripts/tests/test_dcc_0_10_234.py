@@ -1,4 +1,4 @@
-"""Adoption of dagster-community-components 0.10.234 (component-wishlist-open.md, open rows 18 and 2; templates PR #235). One section per row:
+"""Adoption of dagster-community-components 0.10.234 (component-wishlist-open.md, open rows 18 and 2). One section per row:
 
 18. `teradata_resource`: a BTEQ `.IMPORT VARTEXT` block is read by the registry's own `parse_bteq_import` and runs on the session's `import_bteq`; the script stays attached only when
     `parse_bteq_import` raises (DATA / INDICDATA / REPORT, a field that is not VARCHAR, another dot-command), with the registry's reason. `.EXPORT` and TPT stay attached.

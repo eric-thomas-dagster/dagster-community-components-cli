@@ -595,7 +595,7 @@ def _bteq(t, a, ex):
     parsed, why = BQ.bteq_plan(text)
     conn = a.get("ttu_conn_id") or a.get("teradata_conn_id") or "teradata_default"
     if parsed is None:
-        prog, why2 = BQ.bteq_program(text)                   # 0.10.227: ERRORCODE / ACTIVITYCOUNT control flow on teradata_resource.execute (templates PR #140)
+        prog, why2 = BQ.bteq_program(text)                   # 0.10.227: ERRORCODE / ACTIVITYCOUNT control flow on teradata_resource.execute
         if prog is None:
             imp = [x for x in re.findall(r"line \d+: `\.IMPORT` not mapped by teradata_resource's parse_bteq_import \((?:[^()]|\([^()]*\))*\)", why2 or "")]
             raise NoPlan(why + (" [" + "; ".join(imp) + "]" if imp else ""))
@@ -1079,7 +1079,7 @@ SNAPSHOT_STALE_227: dict[str, frozenset[str]] = {
 
 
 def dp_ephemeral_header(create_t: dict[str, Any], ex: Callable[[Any], str]) -> str:
-    """`with <dataproc_resource>.ephemeral_cluster(...):` for a create -> one job -> delete lifecycle folded into one step (0.10.227, templates PR #145). keep_preexisting=False: Airflow's
+    """`with <dataproc_resource>.ephemeral_cluster(...):` for a create -> one job -> delete lifecycle folded into one step (0.10.227). keep_preexisting=False: Airflow's
     delete task deletes the cluster even when the create found it already there. The resource deletes the cluster on success, on a failed job and after a failed create."""
     a = create_t.get("args") or {}
     proj, region = _dp_base(a)
@@ -1442,9 +1442,9 @@ def soda_shell_plan(t: dict[str, Any], asset_key: str, roots: list[Any]) -> tupl
     attrs = {"asset_key": asset_key, "data_source_name": call.data_source, "checks_yaml_paths": list(call.paths), "soda_configuration_path": call.configuration,
              "variables": dict(call.variables) or None, "working_directory": call.working_directory, "blocking": True}
     if call.warns:
-        attrs["fail_on_warn"] = True                  # `soda scan` exits 1 on a warning, which fails a BashOperator task; a WARN-severity check would not fail the run (0.10.227: fail_on_warn, templates PR #145)
+        attrs["fail_on_warn"] = True                  # `soda scan` exits 1 on a warning, which fails a BashOperator task; a WARN-severity check would not fail the run (0.10.227: fail_on_warn)
     if call.attributes:
-        attrs["strict_outcomes"] = True               # `attributes: severity: warn` makes a failed check WARN in the component; `soda scan` exits 2 and fails the task (0.10.234: strict_outcomes, templates PR #235)
+        attrs["strict_outcomes"] = True               # `attributes: severity: warn` makes a failed check WARN in the component; `soda scan` exits 2 and fails the task (0.10.234: strict_outcomes)
     reqs = ["soda-core"] + ([DCC_234] if call.attributes else [])
     cfg = SODA.locate(call.configuration, call.working_directory, roots)
     if cfg is not None and cfg.is_file():

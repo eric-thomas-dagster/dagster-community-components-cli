@@ -104,7 +104,7 @@ with DAG("dop_more", start_date=datetime(2024, 1, 1), schedule="0 6 * * *", catc
 
 
 def test_depends_on_past_reaches_the_components_registry_0_10_233_added(tmp_path):
-    """0.10.233 (templates #222): email / spark-submit / Hive / trigger components carry depends_on_past too."""
+    """0.10.233: email / spark-submit / Hive / trigger components carry depends_on_past too."""
     rep, out = convert(tmp_path, {"d.py": DOP_MORE})
     d = rep["dags"]["dop_more"]
     assert set(d["component_tasks"]) == {"load", "mail"}, d["python_tasks"]

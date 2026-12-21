@@ -188,9 +188,9 @@ def bteq_plan(text: str) -> tuple[Bteq | None, str | None]:
 # ---- BTEQ control flow on teradata_resource (dagster-community-components 0.10.227) ------------------------------------------------------
 # `teradata_resource.execute(sql)` returns (error_code, activity_count), BTEQ's ERRORCODE and ACTIVITYCOUNT, so a script whose only blocking constructs are `.IF ERRORCODE|ACTIVITYCOUNT
 # <op> n THEN .GOTO label | .QUIT [n]`, `.GOTO`, `.LABEL` and `.SET ERRORLEVEL (codes) SEVERITY 0` becomes a small program the step runs statement by statement. `.IMPORT` / `.EXPORT`,
-# `.OS`, `.RUN`, `.REPEAT`, USING / `?` and Jinja still keep the script attached. The program runs on one `teradata_resource.session()` (0.10.228, templates PR #157), as BTEQ runs
+# `.OS`, `.RUN`, `.REPEAT`, USING / `?` and Jinja still keep the script attached. The program runs on one `teradata_resource.session()` (0.10.228), as BTEQ runs
 # a script in one session, so volatile tables, BT / ET transactions, SET SESSION, DATABASE and a session query band carry over (`session` in the result says the script needs it).
-# 0.10.234 (templates PR #235): an import block (`.IMPORT VARTEXT ... FILE=` [`.QUIET`] [`.REPEAT`] `USING (...) <request>;` [`.IMPORT RESET`]) is read by the registry's own
+# 0.10.234: an import block (`.IMPORT VARTEXT ... FILE=` [`.QUIET`] [`.REPEAT`] `USING (...) <request>;` [`.IMPORT RESET`]) is read by the registry's own
 # `parse_bteq_import` and runs on the same session's `import_bteq`; a block it refuses (DATA / INDICDATA / REPORT, a field that is not VARCHAR, other dot-commands) keeps the script
 # attached with the registry's reason. `.EXPORT` has no mapping and TPT stays attached.
 _IMPORT = re.compile(r"\.IMPORT\b", re.I)

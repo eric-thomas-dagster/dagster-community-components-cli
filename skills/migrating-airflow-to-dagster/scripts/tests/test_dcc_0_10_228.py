@@ -1,4 +1,4 @@
-"""Adoption of dagster-community-components 0.10.228 (templates PR #157; REGISTRY-ADOPTION-PLAN.md, `## Airflow`, rows 7-10):
+"""Adoption of dagster-community-components 0.10.228 (REGISTRY-ADOPTION-PLAN.md, `## Airflow`, rows 7-10):
 
 7. `template_vars` on spark_submit_asset, hive_query_asset and dbt_command_asset: their templated tasks are components instead of Python steps.
 8. `{name:FORMAT}` tokens and `{logical_date}`: Airflow's `{{ logical_date.strftime("%H") }}` (and `execution_date.strftime`) is `{logical_date:%H}`.
