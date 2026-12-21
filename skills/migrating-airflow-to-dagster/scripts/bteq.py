@@ -28,8 +28,8 @@ from typing import Any
 _FORMAT_SETS = {"WIDTH", "TITLEDASHES", "SEPARATOR", "FOLDLINE", "FORMAT", "NULL", "PAGEBREAK", "RTITLE", "HEADING", "FOOTING", "SIDETITLES", "SKIPDOUBLE", "SKIPLINE", "UNDERLINE", "RECORDMODE",
                 "ECHOREQ", "MAXERROR", "RETLIMIT", "LINESPERPAGE", "PAGELENGTH", "TIMEMSG", "RETCANCEL"}
 _IGNORED_BUT_BEHAVIOURAL = {"MAXERROR", "RETLIMIT", "RETCANCEL", "RECORDMODE"}          # kept out of "formatting only": they change what runs or what returns
-PASSWORD = re.compile(r"(\.LOGON\s+[^\s/,;]+/[^\s,;]+\s*,\s*)([^\s;]+)", re.I)
-_USING_PW = re.compile(r"(\bPASSWORD\s*=?\s*)('(?:[^']|'')*'|\"[^\"]*\"|[^\s;,)]+)", re.I)
+_LOGON_LINE = re.compile(r"^([ \t]*\.LOGON\b)(.*)$", re.I | re.M)
+_USING_PW = re.compile(r"(\b\w*(?:PASSWORD|PASSWD)\w*\s*=?\s*|\bIDENTIFIED\s+BY\s+)('(?:[^']|'')*'|\"[^\"]*\"|[^\s;,)]+)", re.I)
 
 
 @dataclass
@@ -43,9 +43,23 @@ class Bteq:
     quit_codes: list[int] = field(default_factory=list)
 
 
+def _redact_logon(m: re.Match[str]) -> str:
+    """`.LOGON target/user,password`: everything after the first comma that is outside quotes is the password, to the end of the line (a quoted or spaced password, one with `;` or `,` in it, a quoted user)."""
+    rest = m.group(2)
+    quote = ""
+    for i, ch in enumerate(rest):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == ",":
+            return f"{m.group(1)}{rest[:i + 1]}<redacted>"
+    return m.group(0)                                                   # no comma: no password written (BTEQ prompts for it)
+
+
 def redact(text: str) -> str:
-    """The script with any `.LOGON host/user,password` and `PASSWORD '...'` value replaced by `<redacted>`."""
-    return _USING_PW.sub(r"\1<redacted>", PASSWORD.sub(r"\1<redacted>", text))
+    """The script with the password of any `.LOGON host/user,password` (to the end of the line) and any `PASSWORD '...'` / `USERPASSWORD = ...` / `IDENTIFIED BY ...` value replaced by `<redacted>`."""
+    return _USING_PW.sub(r"\1<redacted>", _LOGON_LINE.sub(_redact_logon, text))
 
 
 def _split(text: str) -> list[tuple[int, str]]:

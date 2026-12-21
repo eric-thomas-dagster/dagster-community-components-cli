@@ -78,8 +78,24 @@ def sh(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+_NAME_OK = re.compile(r"^[A-Za-z0-9._-]+$")
+_REPO_OK = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+
+def check_spec(spec: dict[str, Any]) -> None:
+    """A repo list entry decides a folder name and a clone URL: the name must be one plain path segment and `github` an `owner/repo`, or the entry is refused (a name of `../x` would clone outside the work folder)."""
+    name, gh = spec.get("name"), spec.get("github")
+    if not isinstance(name, str) or not _NAME_OK.match(name) or not name.strip("."):
+        raise ValueError(f"repo list: name {name!r} must match [A-Za-z0-9._-]+ and not be only dots")
+    if not isinstance(gh, str) or not _REPO_OK.match(gh) or any(not part.strip(".") for part in gh.split("/")):
+        raise ValueError(f"repo list: github {gh!r} must be owner/repo ([A-Za-z0-9._-] only)")
+
+
 def load_repo_list(path: Path) -> list[dict[str, Any]]:
-    return json.loads(path.read_text())["repos"]
+    repos = json.loads(path.read_text())["repos"]
+    for r in repos:
+        check_spec(r)
+    return repos
 
 
 def discover_dag_folders(root: Path, spec: dict[str, Any]) -> list[Path]:
@@ -99,10 +115,11 @@ def repo_commit(root: Path) -> str:
 
 
 def clone(spec: dict[str, Any], work: Path) -> Path:
+    check_spec(spec)
     dest = work / "repos" / spec["name"]
     if not dest.exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
-        r = sh(["git", "clone", "-q", "--depth", "1", f"https://github.com/{spec['github']}", str(dest)])
+        r = sh(["git", "-c", "core.hooksPath=/dev/null", "clone", "-q", "--depth", "1", "--no-recurse-submodules", "--", f"https://github.com/{spec['github']}", str(dest)])
         if r.returncode != 0:
             print(f"clone failed for {spec['github']}: {r.stderr.strip()[-200:]}", file=sys.stderr)
     return dest
@@ -133,7 +150,7 @@ def convert(ir_path: Path, out_dir: Path) -> dict[str, Any]:
         if dups:
             ir_path = out_dir / "ir.deduped.json"
             ir_path.write_text(json.dumps(deduped))
-        sh([sys.executable, str(HERE / "convert_ir.py"), str(ir_path), "--out-dir", str(out_dir / "src" / "pkg" / "defs"), "--report", str(rep)], timeout=1800)
+        sh([sys.executable, str(HERE / "convert_ir.py"), str(ir_path), "--out-dir", str(out_dir / "src" / "pkg" / "defs"), "--report", str(rep), "--smoke-import", "--execute"], timeout=1800)       # `build` is opted in (--execute); the import check is what classifies a module that raises on import as broken
     return json.loads(rep.read_text()) if rep.exists() else {"dags": {}}
 
 

@@ -184,6 +184,30 @@ def safe(name: str) -> str:
     return f"_{s}" if s[:1].isdigit() else s
 
 
+def name_collisions(dags: list[dict[str, Any]]) -> dict[str, str]:
+    """dag_id -> why it cannot be converted, for DAGs whose generated names would collide. `safe()` maps `a-b` and `a_b` to the same module, folder, asset group and test file, so the second one
+    written silently replaced the first. Of each group the DAG whose id already IS the safe name (else the first in sorted order) keeps it; the others are deferred, loudly. Two tasks of one
+    DAG whose safe names are the same (`x-y`, `x_y`) would define one function twice: that DAG is deferred."""
+    out: dict[str, str] = {}
+    groups: dict[str, list[str]] = {}
+    for d in dags:
+        groups.setdefault(safe(d["dag_id"]), []).append(d["dag_id"])
+    for name, ids in groups.items():
+        if len(ids) > 1:
+            keep = name if name in ids else sorted(ids)[0]
+            for i in ids:
+                if i != keep:
+                    out[i] = f"its generated name {name!r} collides with DAG {keep!r} (`-`, `.` and other characters all become `_`); rename one of the DAG ids, or convert them in separate runs"
+    for d in dags:
+        seen: dict[tuple[str, ...], str] = {}
+        for t in d["tasks"]:
+            k = tuple(safe(x) for x in t["task_id"].split("."))
+            if k in seen and seen[k] != t["task_id"] and d["dag_id"] not in out:
+                out[d["dag_id"]] = f"tasks {seen[k]!r} and {t['task_id']!r} would generate the same names ({'.'.join(k)!r}); rename one of the task ids"
+            seen.setdefault(k, t["task_id"])
+    return out
+
+
 # ---- catalog metadata: owners, tags and description of an asset (no runtime effect) -------------------------------------------------------------------------------
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z|]{2,7}")        # dagster's own owner check (an email is accepted as is)
 _TAG_PART_RE = re.compile(r"[^A-Za-z0-9_.-]+")                                      # Dagster tag keys/values: alphanumeric, `_`, `-`, `.`, at most 63 characters
@@ -9039,6 +9063,19 @@ def remap_paths(node: Any, remap: list[tuple[str, str]]) -> Any:
     return node
 
 
+def under(base: Path, rel: str) -> Path:
+    """`base / rel`, refusing a path that resolves outside `base` (a generated file name built from a DAG or task id must never leave the output folder)."""
+    dest = (base / rel).resolve()
+    if not dest.is_relative_to(base.resolve()):
+        raise Defer(f"generated file {rel!r} would be written outside the output folder")
+    return dest
+
+
+def _unsafe_source_key(f: str) -> bool:
+    parts = f.replace("\\", "/").split("/")
+    return "\\" in f or "\x00" in f or ".." in parts
+
+
 def materialize_embedded_sources(ir: dict[str, Any]) -> tuple[int, list[tuple[str, str]], str] | None:
     """The IR embeds the text of the source files (`source_files`, written by airflow_ir.py). When those paths do not exist here and `--source-root` did not fix them, write the missing ones under a temporary
     folder (same layout) and return (count, [(old root, new root) pairs], folder): the converter then reads, and vendors, them from there. None when nothing is missing or nothing is embedded."""
@@ -9047,9 +9084,16 @@ def materialize_embedded_sources(ir: dict[str, Any]) -> tuple[int, list[tuple[st
     if not gone:
         return None
     import tempfile
+    bad = [f for f in gone if _unsafe_source_key(f)]
+    if bad:                                                           # the IR can come from --merge-runtime or a third party: a key must stay under the temp folder
+        raise SystemExit(f"convert_ir: the IR's source_files has {len(bad)} key(s) that would write outside the temporary folder (a `..` part, a backslash or a NUL), e.g. {bad[0]!r}; "
+                         "refusing to materialize any embedded source. Re-extract the IR with static_ir.py / airflow_ir.py.")
     base = Path(tempfile.mkdtemp(prefix="ir_sources_"))
+    base_r = base.resolve()
     for f, t in gone.items():
-        dest = base / f.lstrip("/")
+        dest = (base / f.lstrip("/")).resolve()
+        if not dest.is_relative_to(base_r):
+            raise SystemExit(f"convert_ir: source_files key {f!r} resolves outside {base}; refusing.")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(t)
     roots = [r for r in (ir.get("source_roots") or []) if any(f == r or f.startswith(r.rstrip("/") + "/") for f in gone)]
@@ -9309,9 +9353,13 @@ def main(argv: list[str] | None = None) -> int:
     ext_writes: dict[str, list[list[str]]] = {}                # external object or table -> the converted assets that write it (lineage only)
     import migration_status as MS
     _st = MS.current().phase("convert", total=len(ir["dags"]), done=0, stubbed=0, deferred=0)
+    collisions = name_collisions(ir["dags"])
     for _i, dag in enumerate(ir["dags"]):
         _st.update(done=_i, current=dag["dag_id"])
         name = safe(dag["dag_id"])
+        if dag["dag_id"] in collisions:
+            report["dags"][dag["dag_id"]] = {"status": "deferred", "reason": collisions[dag["dag_id"]]}
+            continue
         try:
             ir_tasks_ = [(t_["task_id"], t_["type"]) for t_ in dag["tasks"]]          # before any fold: every Airflow task is counted in the components report
             dag = fold_databricks_workflows(dag)
@@ -9324,7 +9372,7 @@ def main(argv: list[str] | None = None) -> int:
             code, summary = convert_dag(dag, note, produced)
             compile(code, name, "exec")
             for rel, text in (summary.get("cosmos_files") or {}).items():       # dbt components (defs/<dag>_dbt*/defs.yaml) and generated profiles
-                dest = (a.out_dir / rel[len("defs/"):]) if rel.startswith("defs/") else (a.out_dir.parent / rel)
+                dest = under(a.out_dir, rel[len("defs/"):]) if rel.startswith("defs/") else under(a.out_dir.parent, rel)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(text)
             summary = {**summary, "cosmos_files": sorted((summary.get("cosmos_files") or {}))}
@@ -9343,7 +9391,7 @@ def main(argv: list[str] | None = None) -> int:
                 VENDORED[0] = True
             for rel, text in (summary.get("external_files") or {}).items():          # wrapper scripts of tasks run through Pipes (external_python/<dag>__<task>.py), next to runtime.py
                 compile(text, rel, "exec")
-                dest = a.out_dir.parent / rel
+                dest = under(a.out_dir.parent, rel)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(text)
             summary = {**summary, "external_files": sorted((summary.get("external_files") or {}))}
@@ -9356,7 +9404,7 @@ def main(argv: list[str] | None = None) -> int:
                 for rel, text in files.items():
                     if rel.endswith(".yaml"):
                         check_yaml_templates(rel, text)
-                    dest = a.out_dir.parent / rel
+                    dest = under(a.out_dir.parent, rel)
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_text(text)
                     if rel.startswith("callables/"):

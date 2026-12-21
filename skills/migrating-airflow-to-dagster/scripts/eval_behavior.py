@@ -10,6 +10,9 @@ Per DAG it runs FOUR executions concurrently, each in its own sandbox (`parity/s
     rewrite              the worker's project, `<work>/<run>/<dag>/out/<project>`, in the project's own virtualenv when it has one (absent when there is none)
 and compares each route to the baseline with `parity/behavior_compare.py`: overall outcome and each task's outcome, values, files, SQLite rows, HTTP requests, mails, S3 objects, failure behaviour,
 schedule, retries, pools, dependencies, job. Writes `<work>/<run>-private/behavior/<dag>/behavior.json` and the raw results beside it. Nothing here is shown to the workers.
+
+The converted project's requirements are NOT installed unless you pass `--allow-install` (installing runs third-party code): then `converted_requirements.txt` is installed into a per-set overlay, plain
+requirement lines only (no `-r`, `--index-url`, `pkg @ url`), wheels only, credentials removed, only the package index reachable. Without it a missing package is an environment note.
 """
 from __future__ import annotations
 
@@ -76,15 +79,68 @@ sys.exit(1 if bad else 0)
 """
 
 
-def install_requirements(dagster_python: str, reqs: list[str], timeout: float = REQ_TIMEOUT_S, offline: bool | None = None, root: Path | None = None) -> dict[str, Any]:
+def requirement_problem(line: str, local_modules: set[str] | None = None) -> str | None:
+    """Why a requirement line must not be installed, or None. Only a plain `name[extras] specifier ; marker` requirement is accepted: an option line (`--index-url`, `-r`, `-e`, `--find-links`), a direct
+    reference (`pkg @ git+https://...`, `pkg @ file:///...`), a line that is not a valid requirement, or a name that is also one of the project's own top-level modules (dependency confusion: pip would fetch
+    the public package of that name instead of the project's module) is refused."""
+    s = line.strip()
+    if s.startswith("-"):
+        return "an option line is not a requirement"
+    try:
+        from packaging.requirements import InvalidRequirement, Requirement
+        req = Requirement(s)
+    except ImportError:
+        return "the `packaging` library is needed to check requirement lines"
+    except InvalidRequirement:
+        return "not a valid requirement"
+    if req.url:
+        return "a direct URL / path requirement"
+    if req.name.lower().replace("-", "_") in {m.lower().replace("-", "_") for m in (local_modules or set())}:
+        return f"`{req.name}` is also a module of the project itself (a public package of that name could shadow it)"
+    return None
+
+
+def local_top_modules(*roots: Path) -> set[str]:
+    out: set[str] = set()
+    for r in roots:
+        try:
+            for p in Path(r).iterdir():
+                if p.name.startswith((".", "_")) or p.name in ("tests", "test", "venv"):
+                    continue
+                if p.is_dir() or p.suffix == ".py":
+                    out.add(p.stem if p.suffix == ".py" else p.name)
+        except OSError:
+            continue
+    return out
+
+
+PYPI_HOSTS = ("pypi.org", "files.pythonhosted.org")
+
+
+def install_env() -> dict[str, str]:
+    """The environment of an install: credentials removed, the guard's shims and `sitecustomize`, HOME moved to an empty directory (the uv and pip caches keep their real place), and only the package index hosts allowed."""
+    e = dict(os.environ)
+    EG.scrub_env(e)
+    e = EG.child_env(e)
+    e[EG.ALLOW_ENV] = ",".join(sorted({*(x for x in e.get(EG.ALLOW_ENV, "").split(",") if x), *PYPI_HOSTS}))
+    return e
+
+
+def install_requirements(dagster_python: str, reqs: list[str], timeout: float = REQ_TIMEOUT_S, offline: bool | None = None, root: Path | None = None, allow_install: bool = False,
+                         local_modules: set[str] | None = None) -> dict[str, Any]:
     """Make a converted project's requirements importable by `dagster_python` WITHOUT touching its (shared) environment: they are installed with `--target` into an overlay directory, cached per requirement set, whose
-    `site/` the caller puts on PYTHONPATH. Returns {"status": none|satisfied|cached|installed|offline|failed|timeout, "requirements", "overlay" (a path or None), "detail"}; never raises. A failure is an environment note."""
+    `site/` the caller puts on PYTHONPATH. Returns {"status": none|satisfied|cached|installed|offline|not-allowed|rejected|failed|timeout, "requirements", "overlay" (a path or None), "detail"}; never raises. A failure is an environment note.
+    Installing runs third-party build and install code, so it is OPT-IN (`allow_install`, the CLI's `--allow-install`); each line is checked first (`requirement_problem`), wheels only (`--only-binary=:all:`: no setup.py runs),
+    and the install runs under the execution guard's child environment (credentials removed, HOME redirected, only the package index reachable)."""
     out: dict[str, Any] = {"status": "none", "requirements": list(reqs), "overlay": None, "detail": ""}
     if not reqs:
         return out
     offline = os.environ.get("EVAL_OFFLINE", "") not in ("", "0") if offline is None else offline
     key = hashlib.sha256(("\n".join(sorted(reqs)) + "|" + str(dagster_python)).encode()).hexdigest()[:16]
     ov = (root or overlay_root()) / key
+    bad = {r: why for r in reqs if (why := requirement_problem(r, local_modules))}
+    if bad:
+        return {**out, "status": "rejected", "detail": "; ".join(f"{r!r}: {why}" for r, why in sorted(bad.items()))[:600]}
     try:
         if C.run_group([dagster_python, "-c", PROBE, *reqs], 120).returncode == 0:
             return {**out, "status": "satisfied", "detail": "already installed in the Dagster environment"}
@@ -94,13 +150,16 @@ def install_requirements(dagster_python: str, reqs: list[str], timeout: float = 
         return {**out, "status": "cached", "overlay": str(ov)}
     if offline:
         return {**out, "status": "offline", "detail": "offline (EVAL_OFFLINE): requirements not installed"}
+    if not allow_install:
+        return {**out, "status": "not-allowed", "detail": "requirements are not installed unless --allow-install is given (installing runs third-party code); install them into the Dagster environment yourself or pass --allow-install"}
     ov.mkdir(parents=True, exist_ok=True)
     rf = ov / "requirements.txt"
     rf.write_text("\n".join(reqs) + "\n")
     uv = shutil.which("uv")
-    cmd = [uv, "pip", "install", "--python", str(dagster_python), "--target", str(ov / "site"), "-r", str(rf)] if uv else [str(dagster_python), "-m", "pip", "install", "--target", str(ov / "site"), "-r", str(rf)]
+    wheels = "--only-binary=:all:"
+    cmd = [uv, "pip", "install", wheels, "--python", str(dagster_python), "--target", str(ov / "site"), "-r", str(rf)] if uv else [str(dagster_python), "-m", "pip", "install", wheels, "--target", str(ov / "site"), "-r", str(rf)]
     try:
-        r = C.run_group(cmd, timeout)
+        r = C.run_group(cmd, timeout, env=install_env())
     except subprocess.TimeoutExpired:
         return {**out, "status": "timeout", "detail": f"install exceeded {timeout:.0f}s"}
     except OSError as e:
@@ -150,7 +209,7 @@ def converter_src(work: Path, row: dict[str, Any], conv_dir: Path | None = None,
             irp = out / "ir.deduped.json"
             irp.write_text(json.dumps(deduped))
         try:
-            C.run_group([sys.executable, str(C.HERE / "convert_ir.py"), str(irp), "--out-dir", str(out / "src" / "pkg" / "defs"), "--report", str(rep), "--return-all"], timeout=1800)
+            C.run_group([sys.executable, str(C.HERE / "convert_ir.py"), str(irp), "--out-dir", str(out / "src" / "pkg" / "defs"), "--report", str(rep), "--return-all", "--smoke-import", "--execute"], timeout=1800)      # this tool is opted in; the import check keeps a module that raises on import from counting as converted
         except subprocess.TimeoutExpired:
             pass                                                              # no report: the DAG's converter route is recorded as no-output
     if not rep.exists():
@@ -228,7 +287,7 @@ def run_one(a: argparse.Namespace, entry: dict[str, Any], key: str) -> dict[str,
     profile = load_profile(PROFILE_FILE, key)
     res = execute(priv / "behavior" / name, priv / "sandboxes" / name, spec, row["dag_id"], C.dag_file(work, manifest, row), work / "repos" / row["repo"],
                   a.venv_2 if row["airflow"] == "2" else a.venv_3, a.dagster_python, conv, work / a.run / name / "out" / entry["project"], routes, a.timeout, a.sleep_cap,
-                  deferred=stratum == "deferred", seed=seed_for(C.dag_file(work, manifest, row), work / "repos" / row["repo"], profile), extra_runs=earlier_baseline_runs(work, a.run, name), trace=not getattr(a, "no_trace", False), profile=profile)
+                  deferred=stratum == "deferred", seed=seed_for(C.dag_file(work, manifest, row), work / "repos" / row["repo"], profile), extra_runs=earlier_baseline_runs(work, a.run, name), trace=not getattr(a, "no_trace", False), profile=profile, allow_install=getattr(a, "allow_install", False))
     res.update({"key": key, "stratum": stratum, "manifest_stratum": row["converter"], "pattern": row["pattern"], "repo": row["repo"]})
     (priv / "behavior" / name / "behavior.json").write_text(json.dumps(res, indent=1, sort_keys=True, default=str) + "\n")
     return res
@@ -248,7 +307,7 @@ def earlier_baseline_runs(work: Path, run: str, name: str) -> list[dict[str, Any
 
 
 def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path: Path, root: Path, af_py: str, dagster_python: str, conv: dict[str, Any] | None, project: Path,
-            routes: list[str], timeout: int = 300, cap: float | None = None, deferred: bool = False, seed: dict[str, str] | None = None, extra_runs: list[dict[str, Any]] | None = None, trace: bool = True, profile: dict[str, Any] | None = None) -> dict[str, Any]:
+            routes: list[str], timeout: int = 300, cap: float | None = None, deferred: bool = False, seed: dict[str, str] | None = None, extra_runs: list[dict[str, Any]] | None = None, trace: bool = True, profile: dict[str, Any] | None = None, allow_install: bool = False) -> dict[str, Any]:
     """The four executions and the comparison for one DAG. `conv` is {"src": converted source dir, "report": the converter's report entry} or None; `project` is the rewrite's project root."""
     out_dir, sb, dag_path, root, project = (Path(p).resolve() for p in (out_dir, sb, dag_path, root, project))
     af_py, dagster_python = str(Path(af_py).absolute()), str(Path(dagster_python).absolute())          # absolute, but not resolved: a virtualenv's python is a symlink and its bin directory must stay on the PATH
@@ -281,7 +340,8 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
         elif conv is None or rep is None or rep.get("status") != "converted":
             notes["converter"] = "no-output: the converter produced nothing for this DAG"
         else:
-            env_req = install_requirements(dagster_python, requirement_lines(conv["src"], rep))
+            env_req = install_requirements(dagster_python, requirement_lines(conv["src"], rep), allow_install=allow_install,
+                                           local_modules=local_top_modules(conv["src"] / "pkg" / "project_modules", conv["src"] / "pkg", root))
             r = fresh(sb / "converter")
             cfg = {"kind": "converter", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([conv["src"] / "pkg" / "defs" / f"{safe_module(dag_id)}.py", conv["src"] / "pkg" / "project_modules", root]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / "converter.json"), "timeout_s": timeout, "converter": {"src": str(conv["src"]), "pkg": "pkg"}}
             cfg["airflow_logical_date_file"] = str(out_dir / "airflow1.ld.json")     # the Airflow run's logical date (see run_airflow.py): the route runs at the same one
@@ -462,6 +522,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--timeout", type=int, default=300)
         p.add_argument("--profile", type=Path, help="JSON file of per-DAG harness options {\"*\": defaults, \"<repo>::<dag_id>\": {...}} (parity/harness_cfg.py)")
         EG.add_args(p)
+        p.add_argument("--allow-install", action="store_true", help="let the harness install the converted project's requirements (converted_requirements.txt) into an overlay: wheels only, plain requirement lines only, "
+                       "credentials removed, only the package index reachable. Off by default: installing runs third-party code")
         p.add_argument("--no-trace", action="store_true", help="do not record the call and command trace (the observation layer)")
         if n == "one":
             p.add_argument("--key", required=True)

@@ -115,6 +115,7 @@ class Sandbox:
         sys.path.insert(0, str(Path(__file__).parent)) if str(Path(__file__).parent) not in sys.path else None
         import environment as penv
         e = self.resolved_environment()
+        penv.check_connections(e, exec_guard)
         penv.apply_airflow({"variables": e["variables"], "connections": e["connections"], "dirs": [], "data": str(self.data)})
 
     # ---- install -------------------------------------------------------------------------------------------------------------------------

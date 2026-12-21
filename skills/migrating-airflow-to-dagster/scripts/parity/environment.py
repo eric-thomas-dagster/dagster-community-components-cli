@@ -34,6 +34,19 @@ def resolve(env: dict[str, Any], data: str) -> dict[str, Any]:
     return out
 
 
+def check_connections(env: dict[str, Any], eg: Any = None) -> None:
+    """Refuse (exec_guard.GuardError; `eg` is the exec_guard module) a connection of the environment whose host is not loopback, an inert `.test` stand-in or named by --allow-network. Both sides call this before they apply the connections,
+    so the Airflow side (which writes them to its metadata database, where the environment-variable check never looks) is held to the same rule as the Dagster side."""
+    if eg is None:                                           # the caller's own exec_guard module, so the GuardError it catches is the one raised here
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_parity_exec_guard_env", os.path.join(os.path.dirname(os.path.abspath(__file__)), "exec_guard.py"))
+        eg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(eg)
+    allow = {a for a in os.environ.get(eg.ALLOW_ENV, "").split(",") if a}
+    for cid, conn in (env.get("connections") or {}).items():
+        eg.check_conn_uri("AIRFLOW_CONN_" + str(cid).upper(), conn, allow)
+
+
 def _var_text(v: Any) -> str:
     return v if isinstance(v, str) else json.dumps(v)
 

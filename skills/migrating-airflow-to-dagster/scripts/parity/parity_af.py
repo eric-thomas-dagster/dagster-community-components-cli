@@ -17,6 +17,11 @@ from airflow.utils.db import initdb; initdb()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 if os.environ.get("PARITY_ENVIRONMENT"):
     import environment as _penv                                     # Variables and Connections in the metadata database, as `airflow variables set` / `airflow connections add` write them
+    try:
+        _penv.check_connections(json.loads(os.environ["PARITY_ENVIRONMENT"]), _EG)          # the same host rule as the Dagster side
+    except _EG.GuardError as _e:
+        print(f"refused by the safety guard: {_e}", file=sys.stderr)
+        raise SystemExit(4)
     _penv.apply_airflow(json.loads(os.environ["PARITY_ENVIRONMENT"]))          # dag.test() writes task instances: both Airflow 2 and 3 need the throwaway DB
 if airflow.__version__.startswith("2."):
     from airflow.models.dagbag import DagBag

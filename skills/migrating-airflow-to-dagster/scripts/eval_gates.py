@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the acceptance gates (`accept_rewrite.py`) on every worker project of a run, and read each WORKER_REPORT.md.
 
-    python3 eval_gates.py --work DIR --run stage1 [--only dag_id ...] [--jobs 4] [--dagster-python PY]
+    python3 eval_gates.py --execute --work DIR --run stage1 [--only dag_id ...] [--jobs 4] [--dagster-python PY]
 
 For each DAG folder `<work>/<run>/<dag>/` that has `out/<project>/`: runs the gates with the project's own virtualenv (falling back to --dagster-python), WITHOUT the `parity` baseline (the gate reports `parity: not run (no baseline)`); the `task_states` gate uses the kit's own `tools/baseline/` when there is one, and writes `<work>/<run>-private/gates/<dag>.gates.json` plus
 `<dag>.report.json` (what the worker reported: attempts, registry components, assumptions section present). A folder with no project is recorded as `no project`.
@@ -72,7 +72,8 @@ def one(a: argparse.Namespace, key: str, v: dict[str, Any]) -> dict[str, Any]:
     py = project / ".venv" / "bin" / "python"
     spec = d / "spec.json"
     cmd = [str(py) if py.exists() else a.dagster_python, str(C.HERE / "accept_rewrite.py"), "--spec", str(spec), "--project", str(project), "--out", str(out)]
-    cmd += ["--execute", *[x for h in a.allow_network for x in ("--allow-network", h)], *(["--sandbox-env", str(a.sandbox_env)] if a.sandbox_env else [])]          # accept_rewrite.py runs the project's code: eval_gates.py itself was opted in (main), so its gate runs are
+    cmd += ["--execute", *[x for h in a.allow_network for x in ("--allow-network", h)], *(["--sandbox-env", str(a.sandbox_env)] if a.sandbox_env else []),
+            *[x for h in a.confirm_production for x in ("--confirm-production", h)]]          # accept_rewrite.py runs the project's code and refuses without --execute; eval_gates.py itself was opted in (main), so each gate run is forwarded the same opt-in, network allow list and production confirmations
     # the Airflow baseline for the task_states gate: the kit's own (arm A) or the harness's private copy (arm B kits hold none: the worker never sees it)
     for bdir in (d / "tools" / "baseline", priv / "baseline" / v["dir"]):
         if (bdir / "airflow1.json").exists():

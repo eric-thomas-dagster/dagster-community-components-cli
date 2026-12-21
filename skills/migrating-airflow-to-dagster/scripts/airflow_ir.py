@@ -858,6 +858,13 @@ def _source_files(roots: list[str]) -> dict[str, str]:
         for f in sorted(Path(r).rglob("*.py")):
             if any(part in ("__pycache__", ".venv", "venv", "node_modules", ".git") for part in f.parts):
                 continue
+            try:
+                inside = f.resolve().is_relative_to(Path(r).resolve())
+                small = f.stat().st_size <= 2_000_000
+            except (OSError, RuntimeError):
+                continue
+            if not inside or not small:
+                continue                                    # a symlink out of the source root, or an oversized file: not embedded in the IR
             key = str(f.resolve())
             if key in out:
                 continue

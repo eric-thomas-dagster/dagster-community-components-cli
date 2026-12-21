@@ -38,11 +38,11 @@ def test_requirement_lines_read_the_file_and_narrow_to_the_dag(tmp_path):
 
 def test_installs_into_an_overlay_once_per_requirement_set(tmp_path, monkeypatch):
     calls = fake_run_group(monkeypatch)
-    r = EB.install_requirements("/v/python", REQS, offline=False, root=tmp_path)
+    r = EB.install_requirements("/v/python", REQS, offline=False, root=tmp_path, allow_install=True)
     assert r["status"] == "installed" and Path(r["overlay"]).parent == tmp_path
     install = [c for c in calls if "-c" not in c][0]
     assert "--target" in install and str(Path(r["overlay"]) / "site") in install        # never the shared venv
-    again = EB.install_requirements("/v/python", list(reversed(REQS)), offline=False, root=tmp_path)
+    again = EB.install_requirements("/v/python", list(reversed(REQS)), offline=False, root=tmp_path, allow_install=True)
     assert again["status"] == "cached" and again["overlay"] == r["overlay"]
     assert len([c for c in calls if "-c" not in c]) == 1
 
@@ -54,10 +54,10 @@ def test_satisfied_offline_failed_and_timeout(tmp_path, monkeypatch):
     off = EB.install_requirements("/v/python", REQS, offline=True, root=tmp_path)
     assert off["status"] == "offline" and off["overlay"] is None
     fake_run_group(monkeypatch, install_rc=1)
-    bad = EB.install_requirements("/v/python", REQS, offline=False, root=tmp_path)
+    bad = EB.install_requirements("/v/python", REQS, offline=False, root=tmp_path, allow_install=True)
     assert bad["status"] == "failed" and "no matching" in bad["detail"] and not (tmp_path / "x").exists()
     fake_run_group(monkeypatch, timeout=True)
-    assert EB.install_requirements("/v/python", REQS, offline=False, root=tmp_path / "t")["status"] == "timeout"
+    assert EB.install_requirements("/v/python", REQS, offline=False, root=tmp_path / "t", allow_install=True)["status"] == "timeout"
     assert EB.install_requirements("/v/python", [], root=tmp_path)["status"] == "none"
 
 

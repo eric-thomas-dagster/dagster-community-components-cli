@@ -45,16 +45,26 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, unquote
 
-INERT_SUFFIXES = (".invalid", ".test", ".example", ".localhost")
-RESERVED_DOMAINS = ("example.com", "example.net", "example.org")                 # reserved for documentation: the name and its subdomains never resolve to anything real
+INERT_SUFFIXES = (".invalid", ".test", ".example", ".localhost")           # RFC 6761 reserved names; `.localhost` is loopback only where the resolver implements RFC 6761 (glibc and macOS do; some corporate DNS does not)
+NO_MARKER_SUFFIXES = (".local",)                                         # `.local` is a real corporate Active Directory / mDNS suffix, not a hint that the host is a developer machine: it is dropped before markers are read
+VENDOR_SERVICE_HOSTS = ("dev.azure.com", "dev.mysql.com", "dev.to")        # a vendor's own `dev.` service name says nothing about the customer's environment: the host and its subdomains lose their markers
+RESERVED_DOMAINS = ("example.com", "example.net", "example.org")                 # the documentation names themselves (and `www.`): IANA runs them and holds no customer data; a SUBDOMAIN such as `db.prod.example.com` is classified like any other host
 PLACEHOLDER = re.compile(r"^(placeholder|changeme|change-me|dummy|fake|example|xxx+|todo|none|null)$", re.I)
 DEFAULT_PROD = ["prod", "prd", "production", "live", "prodn", "primary"]
-DEFAULT_NONPROD = ["dev", "devel", "development", "test", "testing", "qa", "stage", "stg", "staging", "sandbox", "sbx", "uat", "nonprod", "non-prod", "preprod", "pre-prod", "demo", "local", "ci"]
+DEFAULT_NONPROD = ["dev", "devel", "development", "test", "testing", "qa", "stage", "stg", "staging", "sandbox", "sbx", "uat", "nonprod", "non-prod", "preprod", "pre-prod", "local"]          # `demo` and `ci` are not defaults: they name shared hosts as often as non-production ones; add them in the policy if yours are
 PROD_ENV_NAMES = ("DAGSTER_CLOUD_DEPLOYMENT_NAME", "DAGSTER_DEPLOYMENT", "ENVIRONMENT", "ENV", "APP_ENV", "DEPLOY_ENV", "AIRFLOW_ENV")
-VALUE_KEYS = ("HOST", "URL", "URI", "ENDPOINT", "ACCOUNT", "SERVER", "HOSTNAME", "DSN", "CONN", "WORKSPACE", "PROJECT", "DATABASE", "BUCKET")
-SECRET_KEYS = ("TOKEN", "PASSWORD", "PASSWD", "SECRET", "KEY", "CREDENTIAL", "PRIVATE")
+VALUE_KEYS = ("HOST", "URL", "URI", "ENDPOINT", "ACCOUNT", "SERVER", "HOSTNAME", "DSN", "CONN", "WORKSPACE", "PROJECT", "DATABASE", "BUCKET",
+              "ADDR", "ADDRESS", "BROKER", "NODE", "CLUSTER", "WEBHOOK", "PRIVATE")      # a name containing one of these is expected to hold a host, so even a bare word is classified
+SECRET_WORDS = ("PASSWORD", "PASSWD", "PWD", "PASS", "TOKEN", "SECRET", "KEY", "CREDENTIAL", "CREDENTIALS", "SALT", "PASSPHRASE", "APIKEY")      # a variable whose LAST name token is one of these holds a secret, not a target
+HOST_PARAM_KEYS = frozenset({"host", "hostaddr", "hostname", "unix_socket", "socket", "server", "servername", "server_name", "account", "endpoint", "endpoint_url", "url", "uri", "address", "addr",
+                             "warehouse", "broker", "brokers", "bootstrap_servers", "nodes", "node", "cluster", "workspace", "data source", "datasource", "network address", "instance",
+                             "ssl_ca_host", "proxy", "proxy_host", "service_host", "db_host", "dbhost"})
+CONN_KEYS = HOST_PARAM_KEYS | {"dbname", "database", "initial catalog", "user", "uid", "pwd", "password", "port", "driver", "dsn", "sslmode", "schema", "role", "user id", "trusted_connection"}
+FILE_EXTENSIONS = ("txt", "md", "py", "json", "yaml", "yml", "csv", "sql", "log", "cfg", "ini", "toml", "sh", "zip", "gz", "tar", "parquet", "pem", "crt", "key", "conf", "xml", "html", "js", "whl")
+LOCAL_FILE_SCHEMES = ("sqlite", "sqlite3", "duckdb", "file", "h2", "derby", "hsqldb")
+CLOUD_FILE_PREFIXES = ("md:", "motherduck:", "s3:", "gs:", "gcs:", "az:", "abfs:", "abfss:", "http:", "https:", "hf:")   # a duckdb "file" that is really a cloud database or object store
 
 
 @dataclass
@@ -99,9 +109,10 @@ def _words(s: str) -> list[str]:
 
 
 def _multi_part(marker: str) -> re.Pattern[str]:
-    """`pre-prod` as a pattern: its parts joined by `-` or `_`, not embedded in a longer word."""
+    """`pre-prod` as a pattern: its parts joined by `-` or `_` (also `.` when the marker itself is written with one), not embedded in a longer word."""
     parts = [re.escape(p) for p in _words(marker)]
-    return re.compile(r"(?<![a-z0-9])" + r"[-_]".join(parts) + r"(?![a-z0-9])")
+    seps = "-_." if "." in marker else "-_"                      # a marker written with a dot (`pre.prod`) matches dot-joined parts; `pre-prod` does not match `pre.prod`
+    return re.compile(r"(?<![a-z0-9])" + f"[{re.escape(seps)}]".join(parts) + r"(?![a-z0-9])")
 
 
 def _marker(s: str, markers: list[str]) -> str | None:
@@ -132,24 +143,237 @@ def _markers(s: str, policy: Policy) -> tuple[str | None, str | None]:
     return _marker(rest, policy.production_markers), nm
 
 
+_RANK = {"inert": 0, "nonprod": 1, "unknown": 2, "production": 3}
+_SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*)://")
+_DSN_PAIR = re.compile(r"""([A-Za-z_][A-Za-z0-9_ ]*?)\s*=\s*('(?:[^'\\]|\\.)*'|"[^"]*"|\{[^}]*\}|[^;\s]*)""")
+_JDBC_ORACLE = re.compile(r"^[A-Za-z0-9]+:(?:[A-Za-z]+:)?@(?://)?([^:/;,\s]+)")
+
+
+@dataclass
+class Targets:
+    """Every place a connection value may connect to: the URL authority (all comma-separated hosts, every segment around `@`), the host-naming query / DSN keys, whether it can also be a local socket or file,
+    and what could not be read (which makes the value `unknown`, never a guess from the words in the string)."""
+    authority: list[str] = field(default_factory=list)
+    params: list[str] = field(default_factory=list)
+    local: bool = False
+    param_local: bool = False                       # a unix_socket= path among the parameters
+    problems: list[str] = field(default_factory=list)
+
+    def shown(self) -> str:
+        return ",".join(dict.fromkeys([*self.authority, *self.params])) or "(no host)"
+
+
+def _hostport(seg: str) -> str | None:
+    """The host of one `host[:port]` item (`''` for an empty item, None when it is not a host)."""
+    seg = unquote(seg.strip().strip("'\""))
+    if not seg:
+        return ""
+    if seg.startswith("["):
+        end = seg.find("]")
+        return seg[1:end].lower() if end > 0 else None
+    m = re.fullmatch(r"([^:/\\\s()=@]+)(?::\d*)?", seg)
+    if m:
+        return m.group(1).rstrip(".").lower()
+    try:
+        return str(ipaddress.ip_address(seg.split("%")[0]))
+    except ValueError:
+        return None
+
+
+def _add_hosts(into: list[str], t: Targets, text: str, *, sql_server: bool = False) -> None:
+    """Split a host list (`h1,h2:5432`) into `into`; empty items are the default local socket, port-only items are skipped."""
+    if sql_server:
+        text = re.sub(r"^(?:tcp|np|lpc):", "", text.strip(), flags=re.I)
+    items = text.split(",")
+    for i, item in enumerate(items):
+        if sql_server and i > 0 and item.strip().isdigit():
+            continue                                                  # `tcp:host,1433` is host and port
+        item = item.split("\\")[0] if sql_server else item         # `host\INSTANCE`
+        if item.strip().isdigit():
+            continue
+        h = _hostport(item)
+        if h is None:
+            t.problems.append(f"{item.strip()[:40]!r} is not a host name")
+        elif h:
+            into.append(h)
+        else:
+            t.local = True
+
+
+def _param_value(t: Targets, key: str, value: str) -> None:
+    if not value.strip():
+        return
+    if "://" in value or value.lower().startswith("jdbc:"):
+        inner = extract_targets(value, bare_ok=False)
+        if inner is not None:
+            t.params += inner.authority + inner.params
+            t.problems += inner.problems
+            t.local = t.local or inner.local
+        return
+    if value.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:[\\/]", value):
+        t.local = t.param_local = True                                 # a unix socket path (`unix_socket=/var/run/postgresql`)
+        return
+    _add_hosts(t.params, t, value, sql_server=key in ("server", "data source", "datasource", "network address", "address", "addr"))
+
+
+def _kv_params(t: Targets, pairs: list[tuple[str, str]]) -> None:
+    for k, v in pairs:
+        k = k.strip().lower()
+        if k in HOST_PARAM_KEYS:
+            _param_value(t, k, v.strip().strip("{}'\""))
+
+
+def _file_target(t: Targets, path: str) -> Targets:
+    p = unquote(path).lstrip("/") if not re.match(r"^[A-Za-z]:", path) else path
+    if p.lower().startswith(CLOUD_FILE_PREFIXES):
+        t.problems.append(f"{p.split(':')[0]}: names a cloud database or object store, not a local file")
+    else:
+        t.local = True
+    return t
+
+
+def _url_targets(scheme: str, rest: str) -> Targets:
+    t = Targets()
+    m = re.match(r"([^/?#]*)(.*)", rest, re.S)
+    auth, tail = m.group(1), m.group(2)
+    semi: list[str] = []
+    if ";" in auth:
+        auth, _, s_ = auth.partition(";")
+        semi.append(s_)
+    path, _, q = tail.partition("?")
+    q = q.split("#")[0]
+    path = path.split("#")[0]
+    if ";" in path:                                                   # jdbc:sqlserver://host;databaseName=x
+        path, _, s_ = path.partition(";")
+        semi.append(s_)
+    base = scheme.split("+")[0].lower()
+    if base in LOCAL_FILE_SCHEMES:
+        if auth and auth.lower() != "localhost":
+            _add_hosts(t.authority, t, auth.split("@")[-1])
+        _file_target(t, path)
+    else:
+        if auth:
+            segs = auth.split("@")                                   # urlparse uses the last `@`; other parsers differ: every segment after the user part is a candidate
+            _add_hosts(t.authority, t, ",".join(segs[1:]) if len(segs) > 1 else segs[0], sql_server=base in ("mssql", "sqlserver"))
+        else:
+            t.local = True
+    pairs = parse_qsl(q, keep_blank_values=True, separator="&")
+    for s_ in semi:
+        pairs += [(k, v) for k, _, v in (x.partition("=") for x in s_.split(";")) if k]
+    _kv_params(t, pairs)
+    return t
+
+
+def _dsn_pairs(v: str) -> list[tuple[str, str]]:
+    if ";" in v:
+        return [(k, val) for k, _, val in (x.partition("=") for x in v.split(";")) if k.strip() and _ == "="]
+    return [(m.group(1), m.group(2)) for m in _DSN_PAIR.finditer(v)]
+
+
+def extract_targets(value: str, bare_ok: bool = False) -> Targets | None:
+    """Every host a connection value can reach, or None when the value is not a connection value at all (a plain word, a file path). A value that looks like one but cannot be read gets a `problems` entry:
+    the caller classifies it `unknown`. Understands URLs (SQLAlchemy `dialect+driver://`, `//host/x`), `jdbc:` URLs, libpq / ODBC `key=value` strings, Airflow connection JSON and bare host lists
+    (the last only when `bare_ok`, i.e. the variable's name says it holds a host, or the value is plainly a fully qualified name or an IPv4 address)."""
+    v = value.strip().strip('"').strip("'").strip()
+    if not v:
+        return None
+    if v.startswith("{") and v.endswith("}"):
+        try:
+            d = json.loads(v)
+        except ValueError:
+            return Targets(problems=["a JSON value that could not be read"])
+        t = Targets()
+        if isinstance(d, dict):
+            for k in ("host", "hostname"):
+                if d.get(k):
+                    _add_hosts(t.authority, t, str(d[k]))
+            extra = d.get("extra")
+            if isinstance(extra, str):
+                try:
+                    extra = json.loads(extra)
+                except ValueError:
+                    extra = {}
+            _kv_params(t, [(str(k), str(x)) for k, x in (extra if isinstance(extra, dict) else {}).items()])
+            if not t.authority and not t.params:
+                t.problems.append("a connection JSON with no host")
+        return t
+    if v.lower().startswith("jdbc:"):
+        rest = v[5:]
+        m = _SCHEME.match(rest)
+        if m:
+            return _url_targets(m.group(1), rest[m.end():])
+        m = _JDBC_ORACLE.match(rest)
+        if m:
+            t = Targets()
+            _add_hosts(t.authority, t, m.group(1))
+            return t
+        sub, _, tail = rest.partition(":")
+        if sub.lower() in LOCAL_FILE_SCHEMES:
+            return _file_target(Targets(), tail)
+        return Targets(problems=[f"a jdbc:{sub}: URL whose host could not be read"])
+    m = _SCHEME.match(v)
+    if m:
+        return _url_targets(m.group(1), v[m.end():])
+    if v.startswith("//"):
+        return _url_targets("", v[2:])
+    m = re.match(rf"^({'|'.join(LOCAL_FILE_SCHEMES)}):(?!//)(.*)$", v, re.I | re.S)
+    if m:
+        return _file_target(Targets(), m.group(2))
+    pairs = _dsn_pairs(v) if "=" in v else []
+    if pairs and any(k.strip().lower() in CONN_KEYS for k, _ in pairs):
+        t = Targets()
+        _kv_params(t, pairs)
+        if not t.params:
+            t.problems.append("a connection string with no host key")
+        return t
+    if v.startswith(("/", "./", "../", "~", "\\")) or re.match(r"^[A-Za-z]:[\\/]", v):
+        return Targets(local=True) if bare_ok else None
+    strong = bool(re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+(?::\d+)?", v, re.I) and v.rsplit(".", 1)[-1].split(":")[0].lower() not in FILE_EXTENSIONS)
+    if not strong:
+        try:
+            strong = ipaddress.ip_address(v.strip("[]")).version == 4
+        except ValueError:
+            strong = bool(re.fullmatch(r"\d+\.\d+\.\d+\.\d+(:\d+)?", v))
+    if not (bare_ok or strong):
+        return None
+    t = Targets()
+    _add_hosts(t.authority, t, v)
+    if t.problems:
+        t.problems = [f"not a host, URL or connection string ({t.problems[0]})"]
+    return t
+
+
 def host_of(value: str) -> str:
-    """The host a value points at: the hostname of a URL or SQLAlchemy URL, the value itself when it already looks like a host, `''` when there is none (a file path, a plain word)."""
-    v = value.strip().strip('"').strip("'")
-    if "://" in v:
-        p = urlparse(v)
-        if p.hostname:
-            return p.hostname
-        return ""                                  # sqlite:///file.db, file:///x
-    if re.fullmatch(r"[A-Za-z0-9.\-]+(:\d+)?", v) and ("." in v or v.lower() == "localhost"):
-        return v.split(":")[0]
-    return ""
+    """The first host a value points at (a URL, a `host=` string, or a bare host), `''` when there is none. Use `extract_targets` for all of them."""
+    t = extract_targets(value, bare_ok=True)
+    return (t.authority + t.params)[0] if t and (t.authority or t.params) else ""
+
+
+def classify_value(value: str, policy: "Policy", bare_ok: bool = False) -> Verdict | None:
+    """The class of a connection value: the STRICTEST class of every host it names (production > unknown > nonprod > inert). A query or DSN host whose class differs from the authority's makes it
+    `unknown` at best. A value that looks like a connection but yields no host is `unknown`: the words of the whole string are never used. None when the value is not a connection value."""
+    t = extract_targets(value, bare_ok)
+    if t is None:
+        return None
+    va = [classify_host(h, policy) for h in t.authority]
+    vp = [classify_host(h, policy) for h in t.params]
+    allv = va + vp + [Verdict(p, "unknown", p) for p in t.problems]
+    if not allv:
+        return Verdict(t.shown(), "inert", "no network host (a local file or the default local socket)")
+    worst = max(allv, key=lambda x: _RANK[x.klass])
+    klass, why = worst.klass, worst.why
+    if va and vp and max(va, key=lambda x: _RANK[x.klass]).klass != max(vp, key=lambda x: _RANK[x.klass]).klass and _RANK[klass] < _RANK["unknown"]:
+        klass, why = "unknown", "the URL host and a host in its parameters (host=, server=, ...) are in different environments; the driver connects to the parameter's"
+    if t.param_local and va and _RANK[klass] < _RANK["unknown"]:
+        klass, why = "unknown", "the URL names a host and a parameter names a local socket; which one the driver uses is not decided by the name"
+    return Verdict(t.shown(), klass, why)
 
 
 def _is_inert_host(h: str) -> bool:
     if not h:
         return False
     h = h.strip("[]").lower()
-    if h in ("localhost", "ip6-localhost") or h.endswith(INERT_SUFFIXES) or any(h == d or h.endswith("." + d) for d in RESERVED_DOMAINS) or PLACEHOLDER.match(h):
+    if h in ("localhost", "ip6-localhost") or h.endswith(INERT_SUFFIXES) or any(h in (d, "www." + d) for d in RESERVED_DOMAINS) or PLACEHOLDER.match(h):
         return True                               # a placeholder counts only as the whole name: `example.prod-db.acme.com` is a real host
     try:
         return ipaddress.ip_address(h.split("%")[0]).is_loopback
@@ -158,7 +382,7 @@ def _is_inert_host(h: str) -> bool:
 
 
 def classify_host(host: str, policy: Policy) -> Verdict:
-    h = host.strip().lower()
+    h = host.strip().lower().rstrip(".")
     if not h:
         return Verdict(host, "inert", "no host (a local file or an in-process value)")
     if _is_inert_host(h):
@@ -167,7 +391,14 @@ def classify_host(host: str, policy: Policy) -> Verdict:
         return Verdict(host, "production", "listed under production_hosts in the policy")
     if any(fnmatch.fnmatch(h, p.lower()) for p in policy.nonprod_hosts):
         return Verdict(host, "nonprod", "listed under nonprod_hosts in the policy")
-    pm, nm = _markers(h, policy)
+    mh = h
+    for vs in VENDOR_SERVICE_HOSTS:
+        if mh == vs or mh.endswith("." + vs):
+            mh = mh[: -len(vs)]
+    for suf in NO_MARKER_SUFFIXES:
+        if mh.endswith(suf):
+            mh = mh[: -len(suf)]
+    pm, nm = _markers(mh, policy)
     if pm and not nm:
         return Verdict(host, "production", f"the name contains the production marker {pm!r}")
     if pm and nm:
@@ -192,8 +423,14 @@ def classify_connection(conn_id: str, policy: Policy) -> Verdict:
     return Verdict(conn_id, "unknown", "the connection id says nothing about its environment")
 
 
+def _last_token(name: str) -> str:
+    toks = [t for t in re.split(r"[^A-Za-z0-9]+", name.upper()) if t]
+    return toks[-1] if toks else ""
+
+
 def classify_env(env: dict[str, str], policy: Policy, only: list[str] | None = None) -> list[Verdict]:
-    """One verdict per variable that names a target. Secret-only variables (tokens, passwords) are not targets and are skipped; their values are never read beyond that test."""
+    """One verdict per variable that holds a target. A variable is skipped only when the LAST token of its name is a secret word (`DB_PASSWORD`, `API_TOKEN`; not `DB_PRIVATE_HOST`); its value is not read.
+    Every other value that is a URL, a `jdbc:` URL, a `host=` / ODBC string or a connection JSON is classified whatever the variable is called; a bare host or word only when the name says it holds one."""
     out: list[Verdict] = []
     for name, value in sorted(env.items()):
         if only and name not in only:
@@ -206,29 +443,25 @@ def classify_env(env: dict[str, str], policy: Policy, only: list[str] | None = N
             elif _marker(v, policy.nonprod_markers):
                 out.append(Verdict(f"{name}={value.strip()}", "nonprod", "the deployment or environment name is non-production"))
             continue
-        if any(k in up for k in SECRET_KEYS) and not any(k in up for k in ("URL", "URI", "DSN", "CONN")):
+        if _last_token(up) in SECRET_WORDS:
             continue
-        if not any(k in up for k in VALUE_KEYS) and not up.startswith(("AIRFLOW_CONN_",)):
+        hostish = any(k in up for k in VALUE_KEYS) or up.startswith(("AIRFLOW_CONN_",))
+        v = value.strip().strip('"').strip("'").strip()
+        if not v or PLACEHOLDER.match(v):
+            if hostish:
+                out.append(Verdict(name, "inert", "an empty value or a placeholder"))
             continue
-        h = host_of(value)
-        if not h:
-            v = value.strip()
-            if not v or PLACEHOLDER.match(v) or v.startswith(("sqlite:", "duckdb:", "file:", "/", "./")) or re.match(r"^[A-Za-z]:[\\/]", v):
-                out.append(Verdict(name, "inert", "a local file, an empty value or a placeholder"))
-                continue
-            pm, nm = _markers(v, policy)
-            klass = "production" if pm and not nm else "nonprod" if nm and not pm else "unknown"
-            out.append(Verdict(name, klass, f"value names {pm or nm or 'no environment'} (not a host)"))
+        vd = classify_value(v, policy, bare_ok=hostish)
+        if vd is None:
             continue
-        v_ = classify_host(h, policy)
-        out.append(Verdict(f"{name} -> {h}", v_.klass, v_.why))
+        out.append(Verdict(f"{name} -> {vd.target}" if vd.target != "(no host)" else name, vd.klass, vd.why))
     return out
 
 
 def apply_confirmations(verdicts: list[Verdict], confirmed: list[str]) -> None:
     for v in verdicts:
         tgt = v.target.split(" -> ")[-1]
-        if tgt in confirmed or v.target in confirmed:
+        if tgt in confirmed or v.target in confirmed or all(h in confirmed for h in tgt.split(",")):
             v.confirmed = True
 
 
@@ -361,7 +594,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     pol = Policy.load(a.policy)
     if a.cmd == "check-host":
-        vs = [classify_host(host_of(x) or x, pol) for x in a.host]
+        vs = [classify_value(x, pol, bare_ok=True) or classify_host(x, pol) for x in a.host]
     elif a.cmd == "check-connection":
         vs = [classify_connection(x, pol) for x in a.conn_id]
     elif a.cmd == "check-env":

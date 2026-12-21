@@ -219,13 +219,14 @@ def install_socket_guard(allow: set[str] | None = None) -> None:
     try:
         own = socket.gethostname().lower()                      # resolving this machine's own name is not network access (Airflow does it for its hostname)
         _state["allow"] |= {own, own.split(".")[0]}
+        _state["own_names"] = {own, own.split(".")[0]}          # names allowed only to resolve: the addresses they return (the LAN IP) are NOT remembered as reachable
     except OSError:
         pass
     if _state["installed"]:
         return
     _state["installed"] = True
     orig_connect, orig_connect_ex, orig_sendto = socket.socket.connect, socket.socket.connect_ex, socket.socket.sendto
-    orig_sendmsg = socket.socket.sendmsg
+    orig_sendmsg = getattr(socket.socket, "sendmsg", None)           # absent on Windows and some other builds
     orig_gai, orig_gbn = socket.getaddrinfo, socket.gethostbyname
     orig_gbn_ex = socket.gethostbyname_ex
     orig_gba, orig_gni = socket.gethostbyaddr, socket.getnameinfo
@@ -235,7 +236,7 @@ def install_socket_guard(allow: set[str] | None = None) -> None:
 
     def remember(host: str, addrs: Any) -> None:
         """`--allow-network NAME` means the addresses NAME resolves to: connect() sees an IP, not the name."""
-        if is_loopback(host):
+        if is_loopback(host) or host.lower() in _state.get("own_names", ()):
             return
         for a in addrs:
             if a:
@@ -306,7 +307,8 @@ def install_socket_guard(allow: set[str] | None = None) -> None:
     socket.socket.connect = connect                                  # type: ignore[method-assign,assignment]
     socket.socket.connect_ex = connect_ex                            # type: ignore[method-assign,assignment]
     socket.socket.sendto = sendto                                    # type: ignore[method-assign,assignment]
-    socket.socket.sendmsg = sendmsg                                  # type: ignore[method-assign,assignment]
+    if orig_sendmsg is not None:
+        socket.socket.sendmsg = sendmsg                              # type: ignore[method-assign,assignment]
     socket.getaddrinfo = gai                                         # type: ignore[assignment]
     socket.gethostbyname = gbn                                       # type: ignore[assignment]
     socket.gethostbyname_ex = gbn_ex                                 # type: ignore[assignment]
@@ -357,25 +359,26 @@ def _site_dir() -> Path:
     return _SITE_DIR
 
 
-_HOME_DIR: Path | None = None
-_KEEP_CACHES = {"UV_CACHE_DIR": ("Library/Caches/uv", ".cache/uv"), "PIP_CACHE_DIR": ("Library/Caches/pip", ".cache/pip")}
+_REAL_HOME: list[str | None] = [None]            # the user's own HOME, seen before the first redirect: the package caches are looked up there
+_KEEP_CACHES = {"UV_CACHE_DIR": ("Library/Caches/uv", ".cache/uv"), "PIP_CACHE_DIR": ("Library/Caches/pip", ".cache/pip"),
+                "UV_PYTHON_INSTALL_DIR": ("Library/Application Support/uv/python", ".local/share/uv/python")}      # a uv-managed Python is found where it was installed, not re-downloaded into the empty HOME
 
 
 def _sandbox_home() -> Path:
-    """A fresh empty 0700 directory used as HOME / XDG_CONFIG_HOME / XDG_DATA_HOME of guarded runs, so ~/.aws, ~/.snowsql, ~/.config/gcloud, ~/.pgpass, ~/.kube, ~/.netrc, ~/.ssh and ~/.dbt are not found by
-    the usual lookups (`~` expansion, boto, gcloud, libpq, kubectl, dbt). Removed when the run ends."""
-    global _HOME_DIR
-    if _HOME_DIR is None or not _HOME_DIR.exists():
-        _HOME_DIR = Path(tempfile.mkdtemp(prefix="af_guard_home_"))         # mkdtemp: mode 0700
-        (_HOME_DIR / ".config").mkdir(mode=0o700)
-        (_HOME_DIR / ".local" / "share").mkdir(parents=True, mode=0o700)
-        atexit.register(shutil.rmtree, str(_HOME_DIR), True)
-    return _HOME_DIR
+    """A NEW empty 0700 directory for each guarded child, used as HOME / XDG_CONFIG_HOME / XDG_DATA_HOME, so ~/.aws, ~/.snowsql, ~/.config/gcloud, ~/.pgpass, ~/.kube, ~/.netrc, ~/.ssh and ~/.dbt are not found by
+    the usual lookups (`~` expansion, boto, gcloud, libpq, kubectl, dbt), and one child's files (`~/.dbt/profiles.yml`, caches) are never seen by the next. Removed when the run ends."""
+    h = Path(tempfile.mkdtemp(prefix="af_guard_home_"))                     # mkdtemp: mode 0700
+    (h / ".config").mkdir(mode=0o700)
+    (h / ".local" / "share").mkdir(parents=True, mode=0o700)
+    atexit.register(shutil.rmtree, str(h), True)
+    return h
 
 
 def redirect_home(e: dict[str, str]) -> None:
     """Point HOME and the XDG dirs of `e` at the sandbox home. Package caches (uv, pip) keep their real location, so a guarded run does not re-download (and fail on the blocked network)."""
-    real = Path(e.get("HOME") or os.path.expanduser("~"))
+    if _REAL_HOME[0] is None and "af_guard_home_" not in str(e.get("HOME") or ""):
+        _REAL_HOME[0] = e.get("HOME") or os.path.expanduser("~")
+    real = Path(_REAL_HOME[0] or e.get("HOME") or os.path.expanduser("~"))
     for var, rels in _KEEP_CACHES.items():
         if var not in e:
             for rel in rels:
@@ -387,6 +390,13 @@ def redirect_home(e: dict[str, str]) -> None:
     e["USERPROFILE"] = str(h)
     e["XDG_CONFIG_HOME"] = str(h / ".config")
     e["XDG_DATA_HOME"] = str(h / ".local" / "share")
+
+
+def dg_command(project: Path) -> list[str]:
+    """`dg` for a project: its own `.venv`'s (an absolute path, so a relative `project` is not resolved twice when the child runs with `cwd=project`), else `uv run --no-sync --offline dg`
+    (never syncs and never installs: `uv run` alone would install the project's dependencies, over a network the socket guard cannot see)."""
+    own = Path(project).resolve() / ".venv" / "bin" / "dg"
+    return [str(own)] if own.exists() else ["uv", "run", "--no-sync", "--offline", "dg"]
 
 
 def is_active() -> bool:
@@ -508,6 +518,8 @@ def summary() -> str | None:
     log = os.environ.get(LOG_ENV)
     if log and Path(log).exists():
         seen += [x for x in Path(log).read_text().splitlines() if x]
+    seen = sorted(set(seen) | _state.get("summary_seen", set()))
+    _state["summary_seen"] = set(seen)                           # a caller may ask twice (`if summary(): print(summary())`): the second answer is the first's, though the log is gone
     if _state.get("log_made"):
         _remove_log()                                              # this run's own log: read once, then gone
     seen = sorted(set(seen))

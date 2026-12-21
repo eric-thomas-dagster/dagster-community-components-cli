@@ -35,17 +35,14 @@ STRUCTURAL = {"dagfactory_loader", "dag_family"}      # inventory units that gro
 
 
 def dg_command(project: Path) -> list[str]:
-    """The project's own `dg` when its virtualenv has one; else `uv run --no-sync --offline dg` (never syncs, never installs: `uv run` alone would install the project's dependencies)."""
-    own = Path(project) / ".venv" / "bin" / "dg"
-    if own.exists():
-        return [str(own)]
-    return ["uv", "run", "--no-sync", "--offline", "dg"]
+    return EG.dg_command(project)
 
 
 def load_defs(project: Path) -> dict:
     env = EG.child_env({k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"})
     env["UV_NO_SYNC"] = "1"
     env["UV_OFFLINE"] = "1"
+    project = Path(project).resolve()
     proc = subprocess.run([*dg_command(project), "list", "defs", "--json"], cwd=project, capture_output=True, text=True, env=env)
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout)[-2000:])

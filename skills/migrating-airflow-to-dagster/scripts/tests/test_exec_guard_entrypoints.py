@@ -1,4 +1,4 @@
-"""Second review round of the execution guard: every entry point that runs project code needs the opt-in and the guard, children inherit the guard (and fail closed when it cannot start), the credential scrub
+"""The execution guard's entry points: every entry point that runs project code needs the opt-in and the guard, children inherit the guard (and fail closed when it cannot start), the credential scrub
 and HOME redirect, `--allow-network NAME` at connect time, reverse lookups, and the carried HTTP filter. No test makes a real external connection: the non-routable address (203.0.113.1) is refused by the guard
 before any packet, and the tests that let a connect through replace the OS-level connect first."""
 import json
@@ -117,12 +117,13 @@ def test_eval_gates_children_are_started_with_the_guard_env(tmp_path, monkeypatc
     monkeypatch.setattr(EGT.RPJ, "component_usage", lambda *a, **k: [])
     monkeypatch.setattr(EGT.RPJ, "component_dirs", lambda *a, **k: [])
     monkeypatch.setenv("PYTHONPATH", "already_there")
-    args = type("A", (), {"work": work, "run": "run1", "allow_network": [], "sandbox_env": None, "dagster_python": sys.executable, "timeout": 5})()
+    args = type("A", (), {"work": work, "run": "run1", "allow_network": ["db.stg.acme.com"], "confirm_production": ["db.stg.acme.com"], "sandbox_env": None, "dagster_python": sys.executable, "timeout": 5})()
     (work / "run1-private" / "gates").mkdir(parents=True, exist_ok=True)
     EGT.one(args, "k1", {"dir": "k1", "project": "p", "dag_id": "d"})
     pp = seen["env"]["PYTHONPATH"].split(os.pathsep)
     assert "af_guard_site_" in pp[0] and "already_there" in pp and str(C.HERE) in pp
-    assert "--execute" in seen["cmd"] and "af_guard_bin_" in seen["env"]["PATH"].split(os.pathsep)[0] and "af_guard_home_" in seen["env"]["HOME"]
+    assert "--execute" in seen["cmd"] and seen["cmd"][seen["cmd"].index("--confirm-production") + 1] == "db.stg.acme.com"          # the child is told what the parent was told
+    assert "af_guard_bin_" in seen["env"]["PATH"].split(os.pathsep)[0] and "af_guard_home_" in seen["env"]["HOME"]
 
 
 # ---- 3. convert_ir smoke import, validate_defs, run_evals ------------------------------------------------------------------------------------------

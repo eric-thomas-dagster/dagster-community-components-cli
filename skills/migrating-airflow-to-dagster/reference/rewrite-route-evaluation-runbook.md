@@ -59,8 +59,8 @@ Each worker gets `$WORK/stage1/<dag>/` (see `eval_kit.py --help` for the layout)
 ## 5. After the workers finish
 
 ```bash
-python3 eval_gates.py    --work $WORK --run stage1 --jobs 3                                  # the nine gates in each worker's project (task_states uses the kit's tools/baseline); reads WORKER_REPORT.md
-python3 eval_behavior.py batch --work $WORK --run stage1 --manifest $WORK/corpus/manifest.json --venv-2 $AF2 --venv-3 $AF3 --jobs 3
+python3 eval_gates.py --execute --work $WORK --run stage1 --jobs 3                                  # the nine gates in each worker's project (task_states uses the kit's tools/baseline); reads WORKER_REPORT.md
+python3 eval_behavior.py batch --work $WORK --run stage1 --manifest $WORK/corpus/manifest.json --venv-2 $AF2 --venv-3 $AF3 --jobs 3   # add --allow-install to let it install each converted project's converted_requirements.txt (wheels only; off by default)
 python3 eval_report.py   --work $WORK --runs stage1 --writers cold --costs $WORK/costs.json --manifest $WORK/corpus/manifest.json
 ```
 
@@ -93,7 +93,7 @@ After the workers finish (each worker takes one group of `$WORK/stage2a/GROUPS.m
 
 ```bash
 unset VIRTUAL_ENV
-python3 eval_gates.py    --work $WORK --run stage2a --jobs 4
+python3 eval_gates.py --execute --work $WORK --run stage2a --jobs 4
 python3 eval_behavior.py batch --work $WORK --run stage2a --manifest $WORK/corpus/manifest.json --venv-2 $WORK/venvs/af210/bin/python --venv-3 $WORK/venvs/af340/bin/python --conv-dir $WORK/conv_stage2a --jobs 3
 python3 eval_report.py   --work $WORK --runs stage2a --writers cold --manifest $WORK/corpus/manifest.json --baselines $WORK/corpus/baselines.json --costs $WORK/costs_stage2a.json --out $WORK/stage2a-report.md
 ```

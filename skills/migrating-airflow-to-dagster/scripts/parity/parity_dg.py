@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ids = json.load(open(ids_file))
 
 
-def _refuse(message, code=4):
+def _refuse(message, code):
     """Every DAG gets the refusal as its result (compare.py shows it per DAG), and the run stops before any converted code is imported."""
     json.dump({did: {"error": message} for did in ids}, open(out, "w"), indent=1)
     print(message, file=sys.stderr)
@@ -19,11 +19,11 @@ def _refuse(message, code=4):
 try:
     import exec_guard as _EG  # noqa: E402  the safety guard: non-loopback network blocked in this process (parity/exec_guard.py)
 except Exception as _e:  # noqa: BLE001
-    _refuse(f"refused: the safety guard could not be loaded ({type(_e).__name__}: {str(_e)[:300]}); converted code does not run without it")
+    _refuse(f"refused: the safety guard could not be loaded ({type(_e).__name__}: {str(_e)[:300]}); converted code does not run without it", 4)
 try:
     _EG.install_from_env()
 except _EG.GuardError as _e:
-    _refuse(f"refused by the safety guard: {_e}")
+    _refuse(f"refused by the safety guard: {_e}", 4)
 sys.path.insert(0, srcdir)
 if os.environ.get("PARITY_ENVIRONMENT"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -34,7 +34,7 @@ if os.environ.get("PARITY_ENVIRONMENT"):
         for _cid, _spec in (_env.get("connections") or {}).items():          # the connections apply_dagster exports are checked like the ones the parent exported
             _EG.check_conn_uri("AIRFLOW_CONN_" + _cid.upper(), _spec, _allow)
     except _EG.GuardError as _e:
-        _refuse(f"refused by the safety guard: {_e}")
+        _refuse(f"refused by the safety guard: {_e}", 4)
     _penv.apply_dagster(_env)
 import dagster as dg
 report = json.load(open(report_file))["dags"]

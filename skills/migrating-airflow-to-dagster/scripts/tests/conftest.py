@@ -13,6 +13,19 @@ os.environ.setdefault("AIRFLOW_MIGRATION_OUTPUT", "python")
 
 import pytest  # noqa: E402
 
+# AIRFLOW_SKILL_REQUIRE_DEPS=dagster,sqlalchemy,...: a listed module that is missing FAILS its tests instead of skipping them (`importorskip` otherwise hides a broken environment as "skipped").
+_REQUIRED = {m.strip() for m in os.environ.get("AIRFLOW_SKILL_REQUIRE_DEPS", "").split(",") if m.strip()}
+if _REQUIRED:
+    _orig_importorskip = pytest.importorskip
+
+    def _strict_importorskip(modname, *args, **kwargs):
+        if modname.split(".")[0] in _REQUIRED:
+            import importlib
+            return importlib.import_module(modname)
+        return _orig_importorskip(modname, *args, **kwargs)
+
+    pytest.importorskip = _strict_importorskip
+
 
 @pytest.fixture(autouse=True)
 def _no_leaked_dagster_defs_state_storage():

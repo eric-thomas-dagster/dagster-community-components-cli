@@ -99,6 +99,10 @@ HTTP_OPS = {"HttpOperator", "SimpleHttpOperator", "HttpSensor"}
 
 
 _CHECK_NAMES = {"json", "re", "datetime", "math"}
+_CHECK_ATTRS = {"json": {"loads", "dumps", "JSONDecodeError"},
+                "re": {"match", "search", "fullmatch", "findall", "finditer", "sub", "subn", "split", "compile", "escape", "error", "IGNORECASE", "I", "MULTILINE", "M", "DOTALL", "S", "VERBOSE", "X", "ASCII", "A"},
+                "datetime": {"datetime", "date", "time", "timedelta", "timezone", "UTC"},
+                "math": {n for n in dir(__import__("math")) if not n.startswith("_")}}      # the attributes a carried check may use on each module; any other is a way to `os` / `sys` / `open`
 # Builtins a carried `response_check` / `response_filter` may NOT use: the converter would otherwise embed code that runs a program, reads a file or reaches back into the interpreter (`__import__('os')`, `open`, `eval`,
 # `getattr(x, '__class__')`). Such a function stays a loud stub. The same set is removed from the builtins the carried source runs with (`_run_carried_check` in the runtime).
 _CARRIED_DENY = ("__import__", "breakpoint", "compile", "delattr", "eval", "exec", "exit", "getattr", "globals", "help", "input", "locals", "memoryview", "open", "quit", "setattr", "vars", "__builtins__", "__loader__", "__spec__")
@@ -134,6 +138,14 @@ def _carriable_check(t: dict[str, Any], key: str = "response_check") -> dict[str
     free = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} - known - (set(dir(builtins)) - set(_CARRIED_DENY)) - _CHECK_NAMES
     if any(isinstance(n, ast.Attribute) and n.attr.startswith("__") for n in ast.walk(fn)) or any(isinstance(n, ast.Name) and n.id in _CARRIED_DENY for n in ast.walk(fn)):
         return None                                                                    # dunder attribute access or a denied builtin, even when it is shadowed by a local: not carried
+    if any(isinstance(n, (ast.Import, ast.ImportFrom)) for n in ast.walk(fn)):
+        return None                                                                    # the runtime has no `__import__`: an import in the check would fail on every run, so it is a visible stub instead
+    via_attr = {id(n.value) for n in ast.walk(fn) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Name) and n.id in _CHECK_NAMES and isinstance(n.ctx, ast.Load) and n.id not in known and id(n) not in via_attr:
+            return None                                                                # a module handed around (`x = re`) could reach `os` through its attributes
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in _CHECK_NAMES and n.value.id not in known and n.attr not in _CHECK_ATTRS[n.value.id]:
+            return None                                                                # `re.enum.sys`, `json.codecs.open`: only the module's own functions are carried
     return None if free else {"source": info["source"], "name": fn.name}
 
 
@@ -610,7 +622,7 @@ def interval_names_ok(a: dict[str, Any]) -> bool:
     """The table, date column and metric expressions that end up in the generated query are plain: a (dotted) table name, a column name, and metrics such as `COUNT(*)` or `SUM(amount)`
     with no statement separator, comment, string literal or second statement."""
     mt = a.get("metrics_thresholds")
-    return (isinstance(a.get("table"), str) and bool(_DOTTED_NAME.fullmatch(a["table"])) and bool(_PLAIN_NAME.fullmatch(str(a.get("date_filter_column", "ds"))))
+    return (isinstance(a.get("table"), str) and bool(_DOTTED_NAME.fullmatch(a["table"])) and isinstance(a.get("date_filter_column", "ds"), str) and bool(_PLAIN_NAME.fullmatch(a.get("date_filter_column", "ds")))
             and isinstance(mt, dict) and all(isinstance(k, str) and k.strip() and not _UNSAFE_METRIC.search(k) for k in mt))
 
 

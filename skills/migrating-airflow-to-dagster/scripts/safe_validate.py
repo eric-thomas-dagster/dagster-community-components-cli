@@ -84,13 +84,17 @@ def run(cmd: list[str], cwd: Path, env: dict[str, str], timeout: int = 900) -> s
 
 
 def dg_cmd(project: Path) -> list[str]:
-    return ["uv", "run", "dg"] if shutil.which("uv") else ["dg"]
+    """The project's own `dg`, else `uv run --no-sync --offline dg` (the same rule as validate_defs.py: the static level never installs or syncs)."""
+    return EG.dg_command(project) if shutil.which("uv") or (Path(project) / ".venv" / "bin" / "dg").exists() else ["dg"]
 
 
 def level_static(project: Path, report: Path | None, manifest: Path | None, env: dict[str, str]) -> tuple[bool, dict]:
     out: dict = {}
     ok = True
     env = EG.child_env(env)                          # the placeholders are inert, and the guard also refuses any non-loopback connection the project's import attempts
+    env["UV_NO_SYNC"] = "1"
+    env["UV_OFFLINE"] = "1"
+    project = Path(project).resolve()
     p = run([*dg_cmd(project), "check", "defs"], project, env)
     out["check_defs"] = p.returncode == 0
     if p.returncode != 0:

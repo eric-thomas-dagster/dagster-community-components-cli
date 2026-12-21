@@ -363,6 +363,10 @@ class DagBuild:
 class FileReader:
     def __init__(self, path: Path, folder: Path, major: int, roots: list[Path]) -> None:
         self.path, self.folder, self.major, self.roots = path, folder, major, roots
+        home = next((r for r in [folder, *roots] if within(path, r)), folder)           # a helper module read from an import root is inside the repository too
+        bad = unreadable(path, home)
+        if bad:
+            raise ValueError(bad)
         self.text = path.read_text(errors="replace")
         self.tree = ast.parse(self.text)
         self.rel = os.path.relpath(path, folder)
@@ -654,6 +658,9 @@ class FileReader:
         suffixes = tuple(c for c in consts if c in (".yml", ".yaml")) or (".yml", ".yaml")
         files = [p for p in sorted(self.path.parent.rglob("*")) if p.is_file() and p.suffix in (".yml", ".yaml") and (p.name in named if named else p.name.endswith(suffixes))
                  and not any(x in p.parts for x in (".git", "node_modules", ".venv"))]
+        skipped = [f_ for f_ in files if unreadable(f_, self.folder)]
+        files = [f_ for f_ in files if f_ not in skipped]
+        self.file_reasons += [ESCAPED[str(f_)] for f_ in skipped]
         if not files:
             self.file_reasons.append("imports dagfactory but no YAML file it loads was found next to the file")
             return
@@ -774,6 +781,9 @@ class FileReader:
                 d.reasons.append(f"task file {f.name}: gusty reads its front matter and builds an operator from it (not read statically)")
                 continue
             if f.suffix not in (".yml", ".yaml"):
+                continue
+            if unreadable(f, dd):
+                d.reasons.append(ESCAPED[str(f)])
                 continue
             try:
                 cfg = yaml.safe_load(f.read_text())
@@ -2255,9 +2265,36 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
     return ir
 
 
+MAX_SOURCE_BYTES = 2_000_000                  # a DAG or helper module larger than this is not read (a hand-written DAG file is never this big)
+ESCAPED: dict[str, str] = {}                  # path -> why it was not read; reset by extract() and reported under needs_execution
+
+
+def within(f: Path, root: Path) -> bool:
+    """`f` really lives under `root`: symlinks are resolved first, so a link that points outside the repository is not inside it."""
+    try:
+        return f.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def unreadable(f: Path, root: Path) -> str | None:
+    """Why `f` must not be read (a symlink out of `root`, or too large), else None. Recorded in ESCAPED so the report says what was left out."""
+    if not within(f, root):
+        why = f"{f.name} resolves outside {root.name}/ (a symlink out of the repository); it was not read"
+    else:
+        try:
+            big = f.stat().st_size > MAX_SOURCE_BYTES
+        except OSError:
+            return None
+        why = f"{f.name} is larger than {MAX_SOURCE_BYTES // 1_000_000} MB; it was not read" if big else None
+    if why:
+        ESCAPED.setdefault(str(f), why)
+    return why
+
+
 def discover(folder: Path) -> list[Path]:
     skip = {"__pycache__", ".git", ".venv", "venv", "node_modules", ".tox"}
-    return sorted(p for p in folder.rglob("*.py") if not any(part in skip for part in p.relative_to(folder).parts))
+    return sorted(p for p in folder.rglob("*.py") if not any(part in skip for part in p.relative_to(folder).parts) and not unreadable(p, folder))
 
 
 def import_roots(folders: list[Path]) -> list[Path]:
@@ -2280,6 +2317,8 @@ def source_files(roots: list[Path], cap: tuple[int, int] = (3000, 8_000_000)) ->
     for r in roots:
         for f in sorted(Path(r).rglob("*.py")):
             if any(part in ("__pycache__", ".venv", "venv", "node_modules", ".git") for part in f.parts):
+                continue
+            if unreadable(f, Path(r)):
                 continue
             key = str(f.resolve())
             if key in out:
@@ -2304,6 +2343,10 @@ def passthrough_base(name: str, module: str, roots: list[Path], depth: int = 0) 
     rel = Path(*module.split("."))
     f = next((c for r in roots for c in (r / rel.with_suffix(".py"), r / rel / "__init__.py") if c.is_file()), None)
     if f is None:
+        return None
+    home = next((r for r in roots if within(f, r)), None)
+    if home is None or unreadable(f, home):
+        ESCAPED.setdefault(str(f), f"{f.name} resolves outside the import roots (a symlink out of the repository); it was not read")
         return None
     try:
         tree = ast.parse(f.read_text(encoding="utf-8", errors="replace"))
@@ -2345,6 +2388,7 @@ def passthrough_base(name: str, module: str, roots: list[Path], depth: int = 0) 
 def extract(folders: list[Path], major: int = 2, extra_roots: list[Path] | None = None) -> dict[str, Any]:
     folders = [f.resolve() for f in folders]
     _READERS.clear()
+    ESCAPED.clear()
     roots = [*[r.resolve() for r in (extra_roots or []) if r.is_dir()], *import_roots(folders)]
     dags: list[dict[str, Any]] = []
     needs: list[dict[str, Any]] = []
@@ -2403,9 +2447,13 @@ def extract(folders: list[Path], major: int = 2, extra_roots: list[Path] | None 
                     except Unresolved as e:
                         reasons.append(str(e))
                 needs.append({"file": rd.rel, "dag_id": d.dag_id if not d.dag_id.startswith("<") else None, "reasons": reasons[:12]})
+    srcs = source_files(roots)
+    for p_, why in sorted(ESCAPED.items()):
+        if not any(why in n["reasons"] for n in needs):
+            needs.append({"file": os.path.relpath(p_, folders[0]) if folders else p_, "dag_id": None, "reasons": [why]})
     dags.sort(key=lambda x: (x["dag_id"], str(x.get("file"))))
     return {"airflow_version": f"{major} (assumed; read statically)", "ir_kind": "static", "airflow_major_assumed": major, "dags": dags, "import_errors": dict(sorted(errors.items())), "needs_execution": needs,
-            "source_roots": [str(r) for r in roots], "source_files": source_files(roots), "package_versions": {},
+            "source_roots": [str(r) for r in roots], "source_files": srcs, "package_versions": {},
             "static": {"dags_read": len(dags), "needs_execution": len(needs), "note": "read without importing Airflow or running any DAG code; DAGs under needs_execution are not in `dags`"}}
 
 
