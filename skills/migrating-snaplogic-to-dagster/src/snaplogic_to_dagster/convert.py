@@ -392,6 +392,33 @@ def _router(c: Ctx):
     c.w("OUTS = {k: OUTS_.get(k, []) for k in " + repr(c.outs) + "}")
 
 
+@handler("flow-binaryrouter")
+def _binary_router(c: Ctx):
+    """Binary Router: the Router's routes table (expression, outputViewName) and firstMatch, each expression evaluated against the binary stream's header
+    (Blob.headers: what Document to Binary or a reader set), and the binary stream itself sent to the matched view."""
+    st = c.s("routes")
+    routes = st.value if st and isinstance(st.value, list) else []
+    first = bool(c.val("firstMatch", True))
+    c.consumed.update({"routes", "firstMatch"})
+    c.w("ns = False")
+    c.w(f"X = sl.docs({c.inp()})")
+    c.w(f"OUTS_ = {{v: [] for v in {list(c.outs)!r}}}")
+    c.w("for blob in X:")
+    c.w("    doc = getattr(blob, 'headers', None) or {}")
+    c.w("    hit = False")
+    for i, r in enumerate(routes):
+        e = r.get("expression") or {}
+        view = str((r.get("outputViewName") or {}).get("value") or f"output{i}")
+        py = c.py(Setting(e.get("value"), bool(e.get("expression"))), "True")
+        c.w(f"    if {'not hit and ' if first else ''}sl.b({py}):")
+        c.w(f"        OUTS_.setdefault({view!r}, []).append(blob); hit = True")
+    c.w("    if not hit:")
+    c.w("        sl.caveat('Binary Router: a binary stream matched no route (SnapLogic\\'s handling of unmatched streams was not verified)')")
+    c.todo("Binary Router: each route's expression is evaluated against the binary stream's header properties (what Document to Binary or the reader set; "
+           "SnapLogic's own header names, such as content-type from an HTTP request, are not reproduced); unmatched streams fail instead of being routed")
+    c.w("OUTS = {k: OUTS_.get(k, []) for k in " + repr(c.outs) + "}")
+
+
 @handler("flow-datavalidator")
 def _validator(c: Ctx):
     """Data Validator. Keys confirmed from a public export (SnapLogic/PetStore PostPetPipeline.slp): constraintMappings rows of sourcePath, constraint,
@@ -1105,6 +1132,48 @@ def _fread(c: Ctx):
     _all_views(c, "OUT")
 
 
+@handler("binary-read")
+def _binread(c: Ctx):
+    """Read (Binary pack): the selectedFiles table of fileFolder (+ wildcardRegex, includeSubfolders). A file path is read as the File Reader reads it; a
+    local folder with a glob reads every matching file; a remote folder listing (s3:// prefix + wildcard) is not converted."""
+    rows = c.val("selectedFiles", []) or []
+    c.consumed.update({"selectedFiles", "retries", "retryInterval", "executeDuringPreview", "advancedProperties"})
+    s3, http, sftp = _file_resource(c)
+    if c.val("advancedProperties", []):
+        c.todo("Read advancedProperties are not converted")
+    c.w("ns, doc = False, {}")
+    c.w("OUT = []")
+    for r in rows if isinstance(rows, list) else []:
+        ff, wc = r.get("fileFolder") or {}, r.get("wildcardRegex") or {}
+        path, pattern = ff.get("value"), wc.get("value")
+        if not path:
+            continue
+        py = c.py(Setting(path, bool(ff.get("expression"))))
+        lit = path if not ff.get("expression") and isinstance(path, str) else None
+        if (lit is None or lit.startswith("s3://")) and s3 == "None":
+            c.pip.add("boto3")
+        if (r.get("includeSubfolders") or {}).get("value"):
+            c.stub = True
+            c.todo(f"Read: includeSubfolders on {path!r} is not converted")
+            c.w(f"sl.caveat({('Read: includeSubfolders on ' + str(path) + ' is not converted')!r})")
+        elif pattern or (lit or "").endswith("/"):
+            if lit is not None and "://" in lit and not lit.startswith("file://"):
+                c.stub = True
+                c.todo(f"Read: listing the remote folder {lit!r} (wildcard {pattern!r}) is not converted (only a local folder is listed)")
+                c.w(f"sl.caveat({('Read: listing the remote folder ' + lit + ' is not converted')!r})")
+                continue
+            pat = c.py(Setting(pattern, bool(wc.get("expression"))), "'*'") if pattern else "'*'"
+            c.w(f"for e in sl.browse({py}, {pat}):")
+            c.w("    if e['Type'] == 'file':")
+            c.w(f"        OUT.append(sl.read_url(e['Path'], {s3}, {http}, sftp={sftp}))")
+        else:
+            c.w(f"OUT.append(sl.read_url({py}, {s3}, {http}, sftp={sftp}))")
+            if lit is not None and "://" not in lit:
+                c.todo(f"Read path {lit!r} has no scheme: it is a SnapLogic project-space file; mapped to a directory named by SNAPLOGIC_FILE_ROOT (a migration decision)")
+    c.todo("Read: one binary stream per file, in table order (a local folder's matches in name order); SnapLogic's binary header fields are not produced")
+    _all_views(c, "OUT")
+
+
 @handler("binary-s3filereader")
 def _s3read(c: Ctx):
     c.consumed.update({"enableStaging", "executeDuringPreview", "getObjectTags", "suggestInterval", "versionId"})
@@ -1587,6 +1656,43 @@ def _rs_select(c: Ctx):
     _select(c, "RedshiftResourceComponent", True)
 
 
+@handler("redshift-lookup")
+def _rs_lookup(c: Ctx):
+    """Redshift Lookup: per input document, SELECT the output fields FROM the table WHERE every lookup-condition column equals its value (bound as a
+    parameter); pass-through puts the input under 'original', as the Select snaps document it."""
+    res = _db(c, "RedshiftResourceComponent")
+    if res is None:
+        return
+    keep = {"lookupConditions", "outputFields", "passThrough", "schemaName", "tableName"}
+    c.consumed.update(keep)
+    c.w("ns = False")
+    _unconfirmed(c, "Redshift Lookup", keep)
+    cols, vals = [], []
+    for r in c.val("lookupConditions", []) or []:
+        col, v = (r.get("column") or {}).get("value"), r.get("value") or {}
+        if col:
+            cols.append(str(col))
+            vals.append(c.py(Setting(v.get("value"), bool(v.get("expression"))), "None"))
+    outs = [str((r.get("outputField") or {}).get("value")) for r in c.val("outputFields", []) or [] if (r.get("outputField") or {}).get("value")]
+    if not cols:
+        c.stub = True
+        c.todo("Redshift Lookup has no lookup condition")
+        c.w("sl.caveat('Redshift Lookup has no lookup condition')")
+        c.produce({v: "[]" for v in c.outs})
+        return
+    c.pip.update({"dagster-aws", "psycopg2-binary"})
+    c.w(f"q = sl.lookup_sql({c.req('tableName')}, {cols!r}, {outs!r})")
+    c.w("OUT = []")
+    c.w(f"for doc in sl.docs({c.inp()}):")
+    c.w(f"    rows = {res}.execute_query(q, ({', '.join(vals)},), fetch_results=True, fetch_dicts=True)")
+    c.w("    if len(rows) != 1:")
+    c.w("        sl.caveat(f'Redshift Lookup: {len(rows)} matching rows for one input document (SnapLogic\\'s handling of no match or several matches is not converted)')")
+    c.w(f"    OUT.extend(sl.with_original(rows, doc, pass_through={bool(c.val('passThrough', False))}, ignore_empty=False))")
+    c.todo("Redshift Lookup: one parameterized SELECT per input document (column = value for every lookup condition, AND-ed); exactly one matching row is "
+           "written, keyed by the driver's column names, with the input under 'original' on pass-through; no match or several matches fail the op")
+    _all_views(c, "OUT")
+
+
 @handler("sqlserver-select")
 def _ms_select(c: Ctx):
     _select(c, "MssqlResourceComponent", False)
@@ -1907,9 +2013,28 @@ def _pipeexec(c: Ctx):
             c.todo(f"Pipeline Execute: the child is the pipeline parameter {pname!r}; converted with its default {default!r} (a run that sets the parameter to "
                    "another pipeline still runs this one)")
             st = Setting(default, False)
+    if st is not None and st.expression and isinstance(st.value, str) and st.value.strip():
+        params = [r for r in (c.val("params", []) or []) if isinstance(r, dict) and ((r.get("paramName") or {}).get("value"))]
+        cells = []
+        for r in params:
+            v = r.get("paramValue") or {}
+            cells.append(f"{str(r['paramName']['value'])!r}: {c.py(Setting(v.get('value'), bool(v.get('expression'))), 'None')}")
+        c.w("ns = False")
+        c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
+        c.w("OUT = []")
+        c.w("for doc in X:")
+        c.w(f"    OUT.extend(sl.run_named_child(__name__.split('.defs.')[0], {c.py(st)}, {{{', '.join(cells)}}}, {c.pipe_slug!r}))")
+        c.w("context.log.info(f'run-time child pipeline: {len(X)} run(s) in-process, {len(OUT)} document(s) back')")
+        _all_views(c, "OUT")
+        c.todo("Pipeline Execute: the child pipeline is chosen by an expression at run time; each run evaluates it, takes the last path segment as the pipeline "
+               "name, and runs that pipeline in-process if it is converted in this project (snaplogic_children.json), " +
+               ("once per input document" if c.need_input() else "once") + ", with the parameters it declares (others are dropped); the documents its open "
+               "output views produce come back on this snap's output. A name that is not converted here (or one that cannot run nested) fails the op "
+               "naming it; the input document itself is not passed to the child; batchSize, poolSize and reuse are not applied")
+        return
     if st is None or st.expression or not isinstance(st.value, str) or not st.value.strip():
         c.stub = True
-        c.todo("Pipeline Execute: the child pipeline is chosen by an expression at run time (or not set): not converted")
+        c.todo("Pipeline Execute: no child pipeline is set: not converted")
         c.w("sl.caveat('Pipeline Execute with a run-time child pipeline is not converted')")
         c.produce({v: "[]" for v in c.outs})
         return
@@ -2034,6 +2159,30 @@ def _insert(c: Ctx, redshift: bool):
         c.todo("insert snap output view (its result documents) is not converted")
         c.w("sl.caveat('insert snap output view is not converted')")
     c.produce({v: "[]" for v in c.outs})
+
+
+@handler("redshift-bulkload")
+def _rs_bulkload(c: Ctx):
+    """Redshift Bulk Load stages the documents on S3 and runs COPY; here the same rows go in through one parameterized INSERT (as Redshift Insert). COPY's
+    error tolerance and load options have no INSERT counterpart: a non-default one is named in a todo, and truncating the table first is refused."""
+    copy_defaults = {"maxError": 100, "truncateColumns": True, "invalidChars": True, "loadEmptyStrings": False, "disableCompression": False, "parallelism": 1,
+                     "vacuumType": "NONE", "updateStats": False, "IAM_Role": False, "ServerSideEncryption": False, "encryptType": "None",
+                     "validateInputData": False, "executable_during_suggest": False}
+    known = set(copy_defaults) | {"schemaName", "tableName", "createTable", "truncate", "additionalOptions", "vacuumThreshold", "kmsKey"}
+    c.consumed.update(known)
+    if c.val("truncate", False):
+        c.stub = True
+        c.todo("Redshift Bulk Load 'truncate' (empty the table before loading) is not converted")
+        c.w("sl.caveat('Redshift Bulk Load truncate is not converted')")
+    odd = sorted(k for k, d in copy_defaults.items() if c.val(k, d) not in (d, None))
+    if c.val("additionalOptions", None):
+        odd.append("additionalOptions")
+    if odd:
+        c.todo(f"Redshift Bulk Load COPY options {', '.join(odd)} have no counterpart in the INSERT used here (rows load through one parameterized INSERT; a "
+               "bad row fails the whole load)")
+    _insert(c, True)
+    c.todo("Redshift Bulk Load: the S3 staging and COPY are replaced by one parameterized INSERT through the Redshift resource (fine for modest volumes; "
+           "for large loads, stage to S3 and COPY instead)")
 
 
 @handler("sqlserver-insert")
@@ -2675,8 +2824,10 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
                 err_warn[s] = (f"error pipeline {ep!r} is not in this export: not converted (export it too and it runs from a run-failure sensor when "
                                "this pipeline fails)")
     error_targets = set(on_error.values())
+    dyn_child = False
     for s, (p, pipe) in zip(slugs, loaded):
         src, res = convert_pipeline(pipe, s, accounts, export_names, lin, on_error.get(s))
+        dyn_child = dyn_child or "sl.run_named_child(" in src
         if s in err_warn:
             res.warnings.append(err_warn[s])
         d = root / "defs" / s                      # one folder per pipeline: its module, and its own YAML (schedule) beside it
@@ -2695,6 +2846,9 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
     for f in ("__init__.py", "defs/__init__.py"):
         (root / f).write_text("", encoding="utf-8")
     (root / "snaplogic_rt.py").write_text(RUNTIME_SOURCE, encoding="utf-8")
+    if dyn_child:      # a Pipeline Execute whose child is chosen at run time looks the name up here (sl.run_named_child)
+        index = {k: v for k, v in sorted(lin.children.items()) if k != "__called__"}
+        (root / "snaplogic_children.json").write_text(json.dumps(index, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     (root / "definitions.py").write_text(textwrap.dedent('''\
         from pathlib import Path
 
