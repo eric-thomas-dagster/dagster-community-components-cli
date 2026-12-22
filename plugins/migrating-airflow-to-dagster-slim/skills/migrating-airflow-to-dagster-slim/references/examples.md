@@ -1,6 +1,6 @@
 # Worked examples
 
-Four Airflow DAGs and their Dagster rewrites, each with the module header, the decision record and the test that proves the behaviour. Every example below was run on Dagster 1.13 (`pytest`, real `dg.materialize()` runs): copy the shapes, then check names with `dagster-expert` for your version.
+Six Airflow patterns and their Dagster rewrites, each with the module header, the decision record and the test that proves the behaviour. Every example below was run on Dagster 1.13 (`pytest`, real `dg.materialize()` runs): copy the shapes, then check names with `dagster-expert` for your version.
 
 ## Contents
 
@@ -9,6 +9,8 @@ Four Airflow DAGs and their Dagster rewrites, each with the module header, the d
 - [2. Short circuit (`ShortCircuitOperator`)](#2-short-circuit)
 - [3. Dynamic mapping (`.expand`) with an upstream that can fail](#3-dynamic-mapping)
 - [4. Dataset trigger (`schedule=[Dataset(...)]`)](#4-dataset-trigger)
+- [5. Branch tasks as assets](#5-branch-tasks-as-assets)
+- [6. Teardown that runs after a failure](#6-teardown-that-runs-after-a-failure)
 
 ## Test helper: step states
 
@@ -325,3 +327,114 @@ def test_consumer_runs_after_producer_update():
 ```
 
 An asset sensor (`@dg.asset_sensor`) is the alternative when the consumer must be a separate job; create it stopped and say so in the cutover notes.
+
+## 5. Branch tasks as assets
+
+Airflow: `choose_path` (`@task.branch`) returns `"path_a"` or `"path_b"`; `path_a` and `path_b` are tasks (often `EmptyOperator`s) whose state matters. Each gets its own op, so the one not chosen is `STEP_SKIPPED`.
+
+```python
+import dagster as dg
+
+def pick() -> str:                       # the original branch callable
+    return "path_a"
+
+@dg.op(out={"path_a": dg.Out(is_required=False), "path_b": dg.Out(is_required=False)})
+def choose_path(context):
+    chosen = pick()
+    context.add_output_metadata({"followed": [chosen]}, output_name=chosen)
+    yield dg.Output([chosen], output_name=chosen)
+
+@dg.op
+def path_a(_go) -> None: ...             # Airflow task: STEP_SKIPPED when not chosen
+
+@dg.op
+def path_b(_go) -> None: ...
+
+@dg.graph_multi_asset(outs={"path_a": dg.AssetOut(is_required=False), "path_b": dg.AssetOut(is_required=False)})
+def branch_assets():
+    a, b = choose_path()
+    return {"path_a": path_a(a), "path_b": path_b(b)}
+
+defs = dg.Definitions(assets=[branch_assets])
+```
+
+Test:
+
+```python
+import dagster as dg
+import ex_branch_assets as m
+from helpers import step_states
+
+def test_not_taken_branch_is_step_skipped():
+    r = dg.materialize([m.branch_assets])
+    assert r.success
+    s = step_states(r)
+    assert s["branch_assets.choose_path"] == "success"
+    assert s["branch_assets.path_a"] == "success"
+    assert s["branch_assets.path_b"] == "skipped"
+    keys = {e.asset_key.to_user_string() for e in r.get_asset_materialization_events() for e in [e.event_specific_data.materialization]}
+    assert keys == {"path_a"}
+```
+
+## 6. Teardown that runs after a failure
+
+Airflow: `setup >> work >> teardown` with `teardown.as_teardown(setups=setup)`. The teardown runs even when `work` fails.
+
+```python
+import dagster as dg
+
+CALLS = []
+
+def create_cluster(name: str) -> str: CALLS.append("setup"); return name
+def run_job(cluster: str) -> int: CALLS.append("work"); return 1
+def delete_cluster(name: str) -> None: CALLS.append("teardown")
+
+def cluster_name(run_id: str) -> str:    # deterministic, so the hook can find it
+    return f"etl-{run_id[:8]}"
+
+@dg.failure_hook
+def teardown_on_failure(context: dg.HookContext):
+    delete_cluster(cluster_name(context.run_id))   # Airflow's teardown after a failed worker
+
+@dg.op
+def setup(context) -> str:
+    return create_cluster(cluster_name(context.run_id))
+
+@dg.op
+def work(cluster: str) -> str:
+    run_job(cluster)
+    return cluster
+
+@dg.op
+def teardown(cluster: str) -> None:      # success path: its own step
+    delete_cluster(cluster)
+
+@dg.graph_asset
+def job_result():
+    return teardown(work.with_hooks({teardown_on_failure})(setup()))
+
+defs = dg.Definitions(assets=[job_result])
+```
+
+Test:
+
+```python
+import dagster as dg
+import ex_teardown as m
+from helpers import step_states
+
+def test_success_path_runs_teardown_step():
+    m.CALLS.clear()
+    r = dg.materialize([m.job_result])
+    assert r.success and m.CALLS == ["setup", "work", "teardown"]
+    assert step_states(r)["job_result.teardown"] == "success"
+
+def test_teardown_still_runs_when_work_fails(monkeypatch):
+    m.CALLS.clear()
+    def boom(c): m.CALLS.append("work"); raise RuntimeError("job failed")
+    monkeypatch.setattr(m, "run_job", boom)
+    r = dg.materialize([m.job_result], raise_on_error=False)
+    assert not r.success
+    assert m.CALLS == ["setup", "work", "teardown"]          # teardown ran, from the hook
+    assert "job_result.teardown" not in step_states(r)        # its step did not run: declare it
+```

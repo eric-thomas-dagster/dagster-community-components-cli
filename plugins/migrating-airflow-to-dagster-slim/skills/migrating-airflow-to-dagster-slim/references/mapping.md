@@ -70,10 +70,10 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 | `BranchPythonOperator`, `@task.branch` | Optional outputs (`multi_asset` with `AssetOut(is_required=False)`) or a branch op in a `graph_asset` | MECH to JUDG | See control-flow.md |
 | `ShortCircuitOperator`, `@task.short_circuit` | Always-materialized decision asset plus a skippable marker | MECH to JUDG | See control-flow.md |
 | `@task.run_if(cond)` / `@task.skip_if(cond)` | The condition evaluated first in the step; skip as a short circuit | MECH | |
-| Dynamic mapping (`.expand`, `.expand_kwargs`, `.partial().expand`) | `DynamicOut` + `.map()` + `.collect()` in a `graph_asset`; dynamic partitions when items are tracked units | REDESIGN | One partitioned or mapped asset, not N assets |
+| Dynamic mapping (`.expand`, `.expand_kwargs`, `.partial().expand`) | `DynamicOut` + `.map()` + `.collect()` in a `graph_asset`; static partitions when the list is a literal set of independent keys; dynamic partitions when items are tracked units | REDESIGN | One partitioned or mapped asset, not N assets |
 | Mapped task group (`@task_group` + `.expand`) | A `@dg.graph` mapped over the items | REDESIGN | Do not unroll into one asset per item |
 | `trigger_rule` other than `all_success` | See control-flow.md | JUDG | Between separate assets Dagster only does `all_success` |
-| Setup / teardown tasks | `try/finally` in one asset, or success + failure hooks | MECH | |
+| Setup / teardown tasks | Teardown op on the success path plus a `failure_hook` on the workers (see control-flow.md); `try/finally` when all share one step | JUDG | Airflow runs the teardown after a failed worker; Dagster does not run steps below a failure |
 | `LatestOnlyOperator` | Drop it, with a note | JUDG | A schedule does not catch up, but a backfill you launch still runs everything |
 | `ExternalTaskMarker` | Drop it, with a note | MECH | |
 | User-defined operator (`BaseOperator` subclass in `plugins/`) | Its `execute` body as a plain function called by the asset; `self.x` becomes a parameter; render its `template_fields` first | MECH when plain Python | No `BaseOperator` shim. A class using Airflow hooks or `DagBag` is JUDG |
