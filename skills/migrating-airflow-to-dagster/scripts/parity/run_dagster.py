@@ -5,7 +5,8 @@
               converter: src (the directory that holds the package), pkg (default "pkg")
               rewrite:   project (a Dagster project root), module (optional dotted module that defines the DAG; default: the project's `definitions` module, which is what `dg check defs` loads)
 
-The converter's modules are loaded and every asset materialized, as `parity_dg.py` does. A rewrite is loaded the way `dg` loads the project, and its job named after the DAG is executed when there is one
+The converter's output is loaded as one code location (its `definitions.py`, or its whole `defs/` folder of DAG folders and `defs.yaml` components; the older one-module-per-DAG
+layout is loaded module by module) and the DAG's assets are materialized, as `parity_dg.py` does. A rewrite is loaded the way `dg` loads the project, and its job named after the DAG is executed when there is one
 (otherwise every asset is materialized and that is recorded). Runs in the interpreter given by the caller: for a rewrite, the project's own virtualenv when it has one.
 """
 import importlib
@@ -132,9 +133,100 @@ def pool_of(a, key):
     return sorted(pools)
 
 
+def converter_layout():
+    """How the converter laid out its output. "location": the current converter writes a folder `defs/<dag>/` per DAG (Python modules and/or `defs.yaml` components), or the
+    package has a `definitions.py`: the run loads the whole code location, as `dg` does. "module": the older layout, one module `defs/<dag>.py` per DAG."""
+    src, pkgname = Path(cfg["converter"]["src"]).resolve(), cfg["converter"].get("pkg", "pkg")
+    if (src / pkgname / "defs" / safe(cfg["dag_id"])).is_dir() or (src / pkgname / "definitions.py").exists():
+        return "location"
+    return "module"
+
+
+def load_defs_folder(modname, src):
+    """A defs folder (a package under defs/) loaded as `dg` loads it: every Python module and every `defs.yaml` component in it."""
+    from dagster.components import load_defs
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return load_defs(importlib.import_module(modname), project_root=src)
+
+
+def defs_of_module(m):
+    """The Definitions a `definitions` module declares: a `Definitions` object, or a `@definitions` function (a LazyDefinitions, called as `dg` calls it)."""
+    d = getattr(m, "defs", None) or next((v for v in vars(m).values() if isinstance(v, dg.Definitions)), None)
+    if d is not None and not isinstance(d, dg.Definitions) and callable(d):
+        d = d()
+    if d is None and callable(getattr(m, "definitions", None)):
+        d = m.definitions()
+    return d if isinstance(d, dg.Definitions) else None
+
+
+def load_converter_location():
+    """The converter's output loaded as ONE code location: the package's `definitions.py` when it has one, else its whole `defs/` folder (DAG folders, `defs.yaml` components,
+    the resources modules). The DAG under test is what its own folder `defs/<dag>/` defines (without a folder: the assets whose group or `airflow_dag` metadata names the DAG);
+    the resources are the whole location's. When the whole location fails to load, the DAG's own folder is loaded alone and the failure is recorded (`location_error`)."""
+    src, pkgname, dag = Path(cfg["converter"]["src"]).resolve(), cfg["converter"].get("pkg", "pkg"), cfg["dag_id"]
+    sys.path.insert(0, str(src))
+    dag_dir = src / pkgname / "defs" / safe(dag)
+    own = None
+    if dag_dir.is_dir():
+        try:
+            own = load_defs_folder(f"{pkgname}.defs.{safe(dag)}", src)
+        except BaseException as e:  # noqa: BLE001
+            raise RuntimeError(f"the DAG's folder defs/{dag_dir.name}/ failed to load: {type(e).__name__}: {str(e)[:300]}") from e
+    whole, how = None, None
+    try:
+        if (src / pkgname / "definitions.py").exists():
+            whole, how = defs_of_module(importlib.import_module(f"{pkgname}.definitions")), f"{pkgname}.definitions"
+        if whole is None:
+            whole, how = load_defs_folder(f"{pkgname}.defs", src), f"{pkgname}.defs (defs folder)"
+    except BaseException as e:  # noqa: BLE001
+        if own is None:
+            raise RuntimeError(f"the code location failed to load: {type(e).__name__}: {str(e)[:300]}") from e
+        res["location_error"] = f"{type(e).__name__}: {str(e)[:300]}"
+        res["notes"].append(f"the whole code location failed to load ({type(e).__name__}); ran the DAG's folder defs/{dag_dir.name}/ alone")
+        whole, how = own, f"{pkgname}.defs.{safe(dag)} (the DAG's folder alone)"
+    is_asset = lambda v: isinstance(v, dg.AssetsDefinition) and not isinstance(v, dg.AssetChecksDefinition)  # noqa: E731
+    is_check = lambda v: isinstance(v, dg.AssetChecksDefinition)  # noqa: E731
+    pool = list(whole.assets or []) + list(whole.asset_checks or [])
+    if own is not None:
+        mine = list(own.assets or []) + list(own.asset_checks or [])
+        akeys = {k for v in mine if is_asset(v) for k in v.keys}
+        ckeys = {k for v in mine if is_check(v) for k in v.check_keys}
+        names = {"jobs": {j.name for j in own.jobs or []}, "schedules": {x.name for x in own.schedules or []}, "sensors": {x.name for x in own.sensors or []}}
+    else:
+        def ours(v):
+            if not is_asset(v):
+                return False
+            md = [v.metadata_by_key.get(k) or {} for k in v.keys]
+            return dag in set(v.group_names_by_key.values()) or any(str(m.get("airflow_dag")) == dag for m in md)
+        akeys = {k for v in pool if ours(v) for k in v.keys}
+        ckeys = {k for v in pool if is_check(v) and any(ak in akeys for ak in (c.asset_key for c in v.check_keys)) for k in v.check_keys}
+        names = None
+    assets_ = [v for v in pool if is_asset(v) and set(v.keys) & akeys]
+    checks_ = [v for v in pool if is_check(v) and set(v.check_keys) & ckeys]
+    pick = lambda xs, kind: [x for x in (xs or []) if names is None or x.name in names[kind]]  # noqa: E731
+    jobs_ = pick(whole.jobs, "jobs") if names is not None else [j for j in whole.jobs or [] if j.name == dag]
+    schedules_ = pick(whole.schedules, "schedules") if names is not None else [x for x in whole.schedules or [] if getattr(x, "job_name", None) == dag]
+    sensors_ = pick(whole.sensors, "sensors") if names is not None else []
+    res["load"] = f"code location {how}" + (f", DAG folder defs/{dag_dir.name}/" if own is not None else f", assets of DAG {dag} by group/metadata")
+    return assets_, checks_, jobs_, schedules_, sensors_, dict(whole.resources or {})
+
+
+def converter_dag_assets(dag_id):
+    """A (partner) DAG's converted assets, in either layout."""
+    src, pkgname = Path(cfg["converter"]["src"]).resolve(), cfg["converter"].get("pkg", "pkg")
+    if (src / pkgname / "defs" / safe(dag_id)).is_dir():
+        vals = list(load_defs_folder(f"{pkgname}.defs.{safe(dag_id)}", src).assets or [])
+    else:
+        vals = list(vars(importlib.import_module(f"{pkgname}.defs.{safe(dag_id)}")).values())
+    return [v for v in vals if isinstance(v, dg.AssetsDefinition) and not isinstance(v, dg.AssetChecksDefinition)]
+
+
 try:
     assets, checks, jobs, schedules, sensors, resources, defs = [], [], [], [], [], {}, None
-    if cfg["kind"] == "converter":
+    if cfg["kind"] == "converter" and converter_layout() == "location":
+        assets, checks, jobs, schedules, sensors, resources = load_converter_location()
+    elif cfg["kind"] == "converter":
         sys.path.insert(0, cfg["converter"]["src"])
         mod = importlib.import_module(f"{cfg['converter'].get('pkg', 'pkg')}.defs.{safe(cfg['dag_id'])}")
         vals = list(vars(mod).values())
@@ -281,8 +373,7 @@ try:
                 if pd_.get("mode") == "sync":
                     continue
                 try:
-                    pm = importlib.import_module(f"{cfg['converter'].get('pkg', 'pkg')}.defs.{safe(pd_['dag_id'])}")
-                    pa = [v for v in vars(pm).values() if isinstance(v, dg.AssetsDefinition) and not isinstance(v, dg.AssetChecksDefinition)]
+                    pa = converter_dag_assets(pd_["dag_id"])
                     pr_ = dg.materialize(pa, instance=inst, resources=resources or None, raise_on_error=False)
                     res.setdefault("partners", {})[pd_["dag_id"]] = "success" if pr_.success else "failed"
                 except BaseException as e:  # noqa: BLE001
