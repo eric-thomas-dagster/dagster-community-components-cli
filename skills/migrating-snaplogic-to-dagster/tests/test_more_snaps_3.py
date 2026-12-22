@@ -172,7 +172,7 @@ def test_elt_select_and_transform_compose_sql_on_dagster(tmp_path):
     assert json.loads((tmp_path / "files/out/elt.json").read_text(encoding="utf-8")) == [{"SQL": 'SELECT *, LOWER("city") AS lcity FROM (SELECT * FROM "M"."T")'}]
 
 
-def test_snowflake_project_declares_its_load_time_package(tmp_path):
+def test_snowflake_project_declares_its_client_package(tmp_path):
     """A real Snowflake call needs dagster_snowflake (the component imports it on first use since 0.10.232): the project lists it, and CONNECTIONS.md says so."""
     snaps = {"e": _with_account(_snap("e", "snowflake-execute", "SfExec", {"sqlStatement": _lit("select 1"), "passThrough": _lit(False)}, outs=()),
                                 "SF", "com-snaplogic-snap-api-sql-accounts-snowflakeazuredatabaseaccount")}
@@ -182,3 +182,4 @@ def test_snowflake_project_declares_its_load_time_package(tmp_path):
     assert '"dagster-snowflake"' in (out / "pyproject.toml").read_text(encoding="utf-8")
     conn = (out / "CONNECTIONS.md").read_text(encoding="utf-8")
     assert "needs the dagster-snowflake package" in conn and "the project loads without it" in conn and "pip install -e ." in conn and "no converted snap uses it yet" not in conn
+    assert "stops the whole project" not in conn and "the project loads without them" in conn          # header: lazy imports since 0.10.232
