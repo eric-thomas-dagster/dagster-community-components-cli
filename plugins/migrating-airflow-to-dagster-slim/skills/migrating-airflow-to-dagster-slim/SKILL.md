@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Airflow DAG files are only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Airflow to Dagster: spec, then rewrite
@@ -25,6 +25,21 @@ This is the slim edition of the migration skill from Eric's component library. T
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills); the older plugin named `dagster-expert` is now an empty stub, so uninstall it. Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
 - **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions.
 - **Components first.** Before hand-writing an asset for an operator, look for an official `dagster-<vendor>` integration or a registry component (if the `dagster-component` CLI from Eric's component library is installed: `dagster-component search "<vendor> <action>" --json`, then `info <id>` and `schema <id> --format json` before writing a `defs.yaml`). Never claim "no component exists" without searching. Never invent a component id or field.
+
+**Where to look in `dagster-expert`** (read these, not the whole skill): `references/assets/advanced-patterns.md` (`@multi_asset`, optional outputs, `@graph_asset`), `references/assets/dependencies.md`, `references/automation/schedules.md`, `references/automation/sensors/asset-sensors.md` and `run-status-sensors.md`, `references/automation/declarative-automation/INDEX.md`, `references/cli/check.md` and `list-defs.md`, `references/env-vars.md`. It has no page for `DynamicOut`, pools, Pipes or testing: check those in the installed source (`python -c "import dagster as dg; help(dg.DynamicOut)"`).
+
+**Search terms for common operators** (then `info` and `schema` before writing YAML):
+
+| Airflow | Search | Likely component |
+|---|---|---|
+| `BranchPythonOperator`, `@task.branch`, `ShortCircuitOperator`, `@task.short_circuit` | `conditional branch` | `conditional_asset` |
+| `BashOperator`, `@task.bash` | `shell command` | `shell_command_asset` |
+| `@task` / `PythonOperator` calling one function | `python callable` | `python_callable_asset` |
+| `.partial(...).expand(...)` | `dynamic fanout` | `dynamic_fanout_asset` |
+| setup / teardown tasks | `setup teardown` | `scoped_setup_teardown` (its callables take no arguments: fold into `try/finally` when they need run values) |
+| `HttpOperator`, `SimpleHttpOperator` | `http request` | (search; often plain `requests` in an asset) |
+
+If a search for an operator comes back empty twice, write the asset by hand and say so in the header; do not keep searching.
 
 ## Hard rules
 
@@ -106,6 +121,8 @@ End every spec with these two fixed lists, which the rewrite is checked against.
 
 **Granularity.** One asset per *data product*, not per task. A data product is a task whose output is persisted (table, file, object key, dbt model) or whose value is read by more than the next step. Steps that only prepare one product become plain Python inside its asset. Use ops inside a `@dg.graph_asset` when a step needs its own retries, a long runtime or a restart point. Notify, wait and cleanup tasks become sensors, hooks or run-status sensors, or fold into the producing asset.
 
+**Keep failure states where Airflow shows them.** A task that can fail on its own (it calls a service, raises, or its output is checked) gets its own asset or its own op, never a step hidden inside another task's asset. This holds for the upstream of a fan-out too: `get_items >> process.expand(...)` becomes an asset `get_items` plus a fan-out over it, so when `get_items` fails the failure is reported on `get_items` and the mapped step shows as not run (Airflow's `upstream_failed`), not as a failure of the fan-out.
+
 **Native forms first, plain Python as the stated fallback.** For branching, short circuits, skips, rejoins and runtime fan-out, Dagster has native forms (optional outputs, `graph_asset` fan-in, `DynamicOut` + `.map()`). Use plain Python inside one asset (`if`, early `return`, `for`, `try/finally`) only when the branches produce the same output, the native form does not fit, or it failed a check, and say `fallback to plain Python: <reason>` in the decision record. Folding loses per-step retries, per-step visibility, partial restart and Airflow's `skipped` state: say so. Patterns: [references/control-flow.md](references/control-flow.md).
 
 Dagster fixes the shape of a run before it starts: a runtime decision is an optional output (the step runs and does or does not yield) or code inside an asset, never a different set of assets chosen at run time.
@@ -157,7 +174,16 @@ orders_daily_schedule = dg.build_schedule_from_partitioned_job(orders_daily, hou
 
 Every key named must exist in the loaded definitions. Then list the components used (id and fields set), and anything not preserved.
 
-**The decision record.** Under the header, a paragraph starting `Decision record:`, then one line per behaviour the spec shows: `- <behaviour>: preserved`, `- <behaviour>: not preserved: <why>`, or `- <behaviour>: fallback to plain Python: <why>`. Behaviours to cover when present: `skip/branch`, `trigger rules`, `retries`, `pools`, `sensor modes`, `depends_on_past`, `mapped tasks`, `callbacks`, `cross-DAG triggers`, `timeouts/sla`, `templating / connections`, `virtualenv`, `latest only`, `failure semantics`. Declaring a loss is accepted; hiding it is not.
+**The decision record.** Under the header, a paragraph starting `Decision record:`, then one line per behaviour the spec shows: `- <behaviour>: preserved`, `- <behaviour>: not preserved: <why>`, or `- <behaviour>: fallback to plain Python: <why>`. Behaviours to cover when present (each one the spec shows needs its own line, even when the answer is `preserved`): `xcom` (every value passed between tasks: how it travels now), `task groups` (what each group became), `params`, `schedule`, `skip/branch`, `trigger rules`, `retries`, `pools`, `sensor modes`, `depends_on_past`, `mapped tasks`, `callbacks`, `cross-DAG triggers`, `timeouts/sla`, `templating / connections`, `virtualenv`, `latest only`, `failure semantics`. Declaring a loss is accepted; hiding it is not.
+
+**Components that change Airflow behaviour.** Using these is fine; write the matching decision-record line.
+
+| Component | Difference from Airflow | What to do |
+|---|---|---|
+| `conditional_asset` | The decision asset stores `{"passed": bool}` / `{"chosen": branch}`, not the callable's return value; also adds one marker asset per gate | Set `decision_value: result` when `dagster-component schema conditional_asset` lists it, so the value matches Airflow's XCom. Otherwise declare `xcom: not preserved`. Name the marker assets in the header |
+| `shell_command_asset` | `skip_on_exit_code` (Airflow's exit 99) records the step as successful with `skipped: true` metadata: a Dagster step cannot end as `skipped` | Declare `skip/branch: not preserved: exit 99 is recorded as success with skipped metadata` |
+| `dynamic_fanout_asset` | Steps are keyed by index or `mapping_key_field`, not Airflow's `map_index_template` label; an empty item list runs the collect step on `[]` | Pass items by keyword with `item_arg` (for `.expand(guest=...)`) and set `pool` when the source has `pool=`, if its schema lists them; otherwise use `max_concurrent_tag_value` and declare the difference. Log the label in each mapped step |
+| any asset sensor | One run per upstream update; Airflow may merge several updates that arrive while a run is queued | Declare it on the trigger's equivalence row |
 
 **Catalog on every asset** (changes no run): `owners` from the task owner (an email or `team:<name>`; skip Airflow's default `airflow`), `tags` from DAG tags, `description` from `doc_md`, `kinds` naming the systems touched, a `freshness_policy` for scheduled DAGs (fail window from `sla` when set), size metadata (`dagster/row_count`) never the data itself, external tables the DAG reads but does not own as `dg.AssetSpec`s, DAG `params` as a `dg.Config`.
 
@@ -168,9 +194,19 @@ Every key named must exist in the loaded definitions. Then list the components u
 - **Variables** become environment variables or secrets; never values in the repo. Keeping Airflow's `AIRFLOW_VAR_<KEY>` names eases the switch.
 - **Connections** become `ConfigurableResource`s (official or registry) whose fields come from `dg.EnvVar("...")`. Write a `.env.example` with names only.
 - **Pools** become `pool="<name>"` on the asset or op; the slot limit is instance configuration (`dagster instance concurrency set <pool> <n>`). Airflow's slot counts live in its database: ask for them, list each pool and limit in the report.
+- **Virtualenv and external-Python tasks** (`@task.virtualenv`, `PythonVirtualenvOperator`, `@task.external_python`) run their callable in another interpreter with its own requirements. Keep that: build or name the interpreter and run the callable through Pipes (`PipesSubprocessClient`). Running it in the project's environment can change versions and outcomes; if you do, declare `virtualenv: not preserved`. In a sandbox without network, the virtualenv build fails in Airflow too: assert that failure rather than relying on a cached environment.
 - **Retries** become `RetryPolicy`; `email_on_failure` becomes a `run_failure_sensor` created stopped; DAG callbacks become `run_status_sensor`s.
 
 ### 7. Check (acceptance)
+
+**Write down what Airflow does before testing.** Usually there is no Airflow run to compare with, so the spec has to stand in for one. Before writing the test, add an *expected behaviour* table to the spec, derived from the DAG's code and Airflow's rules (trigger rules, short-circuit and branch skips, `upstream_failed` propagation, retries):
+
+| Task | End state (default run) | Value passed on | End state if `<task>` fails |
+|---|---|---|---|
+| `extract` | success | list of 3 dicts | failed |
+| `transform` | success | int | upstream_failed |
+
+Mark each cell *read from code* or *inferred*. Then the behavioural test asserts exactly this table: each step's status (`STEP_SUCCESS`, `STEP_SKIPPED`, failed, or not run), each value passed on, and one failure case per task that can fail (force it with a mocked callable). A cell the rewrite cannot meet is a decision-record line, not a test you loosen. Most misses in practice are an Airflow `skipped` or `upstream_failed` that the rewrite reports somewhere else, and an XCom value whose shape changed.
 
 A DAG is accepted only when all of these pass. Record each result in the migration log.
 
