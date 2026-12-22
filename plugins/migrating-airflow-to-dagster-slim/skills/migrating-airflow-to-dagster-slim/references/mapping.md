@@ -47,6 +47,8 @@ Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's con
 
 ## Tasks and operators
 
+For provider operators, look first in [providers-and-factories.md](providers-and-factories.md): it names the registry component or resource for each. The rows below are the general shapes.
+
 | Airflow | Dagster | Class | Notes |
 |---|---|---|---|
 | `PythonOperator`, `@task` | Asset (or op) running the same function | MECH | JUDG if it reads XCom, the context or `ti` |

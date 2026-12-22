@@ -1,11 +1,11 @@
 ---
 name: migrating-airflow-to-dagster-slim
-description: Rewrite Apache Airflow DAGs (2.x and 3.x, including MWAA, Cloud Composer and Astronomer) as idiomatic Dagster code. Use when the user wants to migrate, convert, port or move off Airflow to Dagster, assess such a migration, or asks what an Airflow construct (operator, sensor, schedule, XCom, pool, trigger rule, dynamic mapping, callback, Variable, Connection) becomes in Dagster. Works DAG by DAG - read the DAG, write a fact sheet (the spec), rewrite it as assets, components, schedules and sensors, then check it against the spec. Pairs with the dagster-expert skill.
+description: Rewrite Apache Airflow DAGs (2.x and 3.x, including MWAA, Cloud Composer and Astronomer) as idiomatic Dagster code, from one DAG to a whole dags/ repository. Use when the user wants to migrate, convert, port, replatform or move off Airflow to Dagster, assess or plan such a migration, translate a DAG, operator or dag-factory YAML, or asks what an Airflow construct (operator, provider operator, sensor, schedule, dataset, XCom, pool, trigger rule, branch, dynamic mapping, callback, Variable, Connection, DAG factory) becomes in Dagster. Works DAG by DAG - spec, rewrite as assets, components, schedules and sensors, then prove the behaviour with tests. Pairs with the dagster-expert skill.
 license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Airflow DAG files are only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # Airflow to Dagster: spec, then rewrite
@@ -76,6 +76,8 @@ Enumerate every DAG and task by reading the files, so completeness does not depe
 - Record signals per task: XCom (`xcom_push`, `xcom_pull`, TaskFlow return values passed on), `Variable.get` / `{{ var.* }}`, `conn_id=` / `get_connection(`, Jinja (`{{ ds }}` etc.), `trigger_rule=`, `.expand(` / `.partial(`, `outlets=` / `inlets=` / dataset schedules, `pool=`, sensors, callbacks, `depends_on_past`.
 - Flag what a text read cannot resolve: task ids built in loops or from variables, DAGs produced by a factory function in another file, conditional imports. These are findings, not guesses. If the user can run `airflow dags list` (or the Astronomer `af dags list`) on the real instance, compare the DAG count with yours and treat any difference as a finding.
 
+For a whole repository (more than a handful of DAGs), also build the cross-DAG pieces once: Connections, Variables, pools, shared helpers, custom operators and the dataset map. See [references/repo-migration.md](references/repo-migration.md). A DAG factory or dag-factory YAML is migrated as one component with one instance per DAG it produces: [references/providers-and-factories.md](references/providers-and-factories.md#dag-factories).
+
 Classify each task: **MECH** (mechanical), **JUDG** (needs a judgment call), **REDESIGN** (needs a design decision). Use [references/mapping.md](references/mapping.md). A construct with no row there is itself a finding.
 
 ### 3. Go/no-go and wave plan
@@ -120,6 +122,10 @@ End every spec with these two fixed lists, which the rewrite is checked against.
 ### 5. Rewrite (per DAG)
 
 **Granularity.** One asset per *data product*, not per task. A data product is a task whose output is persisted (table, file, object key, dbt model) or whose value is read by more than the next step. Steps that only prepare one product become plain Python inside its asset. Use ops inside a `@dg.graph_asset` when a step needs its own retries, a long runtime or a restart point. Notify, wait and cleanup tasks become sensors, hooks or run-status sensors, or fold into the producing asset.
+
+**Provider operators: the registry first.** Most provider operators (SQL, Snowflake, S3, HTTP, Slack, SSH, EMR, Dataproc, Databricks, Spark, BigQuery, Docker, Kubernetes, ...) have a component or resource in Eric's component library with the same effect: look the operator up in [references/providers-and-factories.md](references/providers-and-factories.md) before writing a client call by hand, read the component's schema, and map every argument the operator sets.
+
+**Start from a worked example.** [references/examples.md](references/examples.md) has a branch with a join, a short circuit, a dynamic fan-out with an upstream that can fail, and a dataset trigger, each with its header, decision record and a tested pytest using a `step_states` helper. Copy the closest one rather than writing the test from scratch.
 
 **Keep failure states where Airflow shows them.** A task that can fail on its own (it calls a service, raises, or its output is checked) gets its own asset or its own op, never a step hidden inside another task's asset. This holds for the upstream of a fan-out too: `get_items >> process.expand(...)` becomes an asset `get_items` plus a fan-out over it, so when `get_items` fails the failure is reported on `get_items` and the mapped step shows as not run (Airflow's `upstream_failed`), not as a failure of the fan-out.
 
@@ -236,4 +242,7 @@ State the go/no-go outcome, every task's outcome, every equivalence row, the los
 ## References
 
 - [references/mapping.md](references/mapping.md): Airflow construct to Dagster, by structure, scheduling, operators, sensors and behaviour, with MECH / JUDG / REDESIGN classes.
+- [references/examples.md](references/examples.md): four worked DAGs (branch and join, short circuit, `.expand` fan-out, dataset trigger) with their rewrites, decision records and tested pytests.
+- [references/providers-and-factories.md](references/providers-and-factories.md): provider operator to registry component or resource, hooks, custom operators, DAG factories and dag-factory.
+- [references/repo-migration.md](references/repo-migration.md): migrating a whole repository: layout, shared resources, the migration log, parallel subagents, the dataset map, waves.
 - [references/control-flow.md](references/control-flow.md): branching, short circuits, skips, trigger rules, dynamic mapping, sensors, `depends_on_past`, callbacks, pools, timeouts, templating and isolation, with short code shapes and the header and decision-record lines for each.
