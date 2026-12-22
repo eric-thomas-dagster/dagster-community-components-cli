@@ -1,0 +1,16 @@
+{
+  "name": "dagster-community-components-cli",
+  "owner": {
+    "name": "Eric Thomas"
+  },
+  "plugins": [
+    {
+      "name": "migrating-airflow-to-dagster-slim",
+      "source": "./plugins/migrating-airflow-to-dagster-slim",
+      "description": "Rewrite Apache Airflow DAGs as idiomatic Dagster code, one DAG at a time (markdown-only skill)."
+    }
+  ],
+  "metadata": {
+    "description": "Claude plugins from Eric's component library for Dagster: migration skills."
+  }
+}
