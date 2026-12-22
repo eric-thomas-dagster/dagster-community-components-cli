@@ -171,6 +171,8 @@ def test_execute_sql_result_sets_on_sql_server(registry, mssql, monkeypatch):
     assert r.asset_value(dg.AssetKey("sqlresults__list_regions")) == [{"RegionCode": "E", "RegionName": "East"}, {"RegionCode": "W", "RegionName": "West"}]
 
 
+@pytest.mark.xfail(strict=True, reason="component-wishlist-open.md row 14: sql_to_database_asset sets IDENTITY_INSERT on a table without an identity "
+                                      "column (SQL Server error 8106) where SSIS's KEEPIDENTITY is harmless; remove once the registry fixes it")
 def test_flat_file_load_and_parameterized_fast_load_copy_on_sql_server(registry, mssql, tmp_path, monkeypatch):
     url = mssql()
     monkeypatch.setenv("SSIS_CONN_CMGR_DW", url)
@@ -267,6 +269,11 @@ def _smtp4dev(path, method="GET"):
     return json.loads(body) if body.strip() else None
 
 
+def _raw(mid):
+    """The message as received (headers included): smtp4dev's /raw; /source is the body."""
+    return urllib.request.urlopen(SMTP_API.rstrip("/") + f"/api/messages/{mid}/raw", timeout=10).read().decode("utf-8", "replace")
+
+
 def _messages():
     out = _smtp4dev("/api/messages")
     return out.get("results", out) if isinstance(out, dict) else out
@@ -288,8 +295,7 @@ def test_notify_load_sends_real_mail_through_smtp4dev(cookbook, mssql, monkeypat
     assert len(msgs) == 1, msgs
     m = msgs[0]
     assert "Region stage purged" in m["subject"]
-    src = urllib.request.urlopen(SMTP_API.rstrip("/") + f"/api/messages/{m['id']}/source", timeout=10).read().decode("utf-8", "replace")
-    assert "X-Priority: 1" in src                                            # Priority High through email_send_asset
+    assert "X-Priority: 1" in _raw(m["id"])                                  # Priority High through email_send_asset
 
 
 @needs_smtp
@@ -304,3 +310,5 @@ def test_runtime_send_mail_reaches_smtp4dev(cookbook, monkeypatch):
     msgs = _messages()
     assert len(msgs) == 1 and msgs[0]["subject"] == "probe"
     assert sorted(a.lower() for a in msgs[0].get("to", [])) == ["dba@example.com", "ops@example.com"]
+    raw = _raw(msgs[0]["id"])
+    assert "X-Priority: 1" in raw and "From: etl@example.com" in raw
