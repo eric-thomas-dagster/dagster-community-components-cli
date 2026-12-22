@@ -47,3 +47,50 @@ jobs:
         env:
           PYTHONUTF8: "0"                       # keep the platform default encoding, so a missing encoding= fails here as it would for a user
         run: uv run pytest -q -p no:cacheprovider
+
+  # The SSIS skill's tests against a real SQL Server 2022 and a real SMTP server (tests/test_sqlserver.py; they skip in the job above).
+  # SQL Server starts in a step, not as a service container: services start before any step, and its SA password is generated in the job.
+  ssis-containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      smtp4dev:
+        image: rnwood/smtp4dev:latest
+        ports: ["2525:25", "5000:80"]
+    defaults:
+      run:
+        shell: bash
+        working-directory: skills/migrating-ssis-to-dagster
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - name: Generate the SA password (masked, never written to the repo)
+        run: |
+          pw="Aa1-$(openssl rand -hex 16)"      # SQL Server's policy wants three character classes
+          echo "::add-mask::$pw"
+          echo "MSSQL_SA_PASSWORD=$pw" >> "$GITHUB_ENV"
+          echo "SSIS_TEST_MSSQL_URL=mssql+pymssql://sa:$pw@127.0.0.1:1433/master" >> "$GITHUB_ENV"
+      - name: Start SQL Server 2022
+        run: docker run -d --name mssql -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+      - name: Install the skill with its dev dependencies and a SQL Server driver
+        run: |
+          uv sync --extra dev --python 3.12
+          uv pip install pymssql
+      - name: Wait for SQL Server and smtp4dev
+        run: |
+          for i in $(seq 1 60); do
+            uv run --no-sync python -c "import os, sqlalchemy as sa; sa.create_engine(os.environ['SSIS_TEST_MSSQL_URL']).connect().close()" 2>/dev/null && break
+            sleep 3
+          done
+          uv run --no-sync python -c "import os, sqlalchemy as sa; print(sa.create_engine(os.environ['SSIS_TEST_MSSQL_URL']).connect().exec_driver_sql('SELECT @@VERSION').scalar())"
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:5000/api/messages >/dev/null && break; sleep 2; done
+          curl -fs http://127.0.0.1:5000/api/messages >/dev/null
+      - name: Test against the containers
+        env:
+          SSIS_TEST_SMTP_HOST: 127.0.0.1
+          SSIS_TEST_SMTP_PORT: "2525"
+          SSIS_TEST_SMTP_API: http://127.0.0.1:5000
+        run: uv run --no-sync pytest tests/test_sqlserver.py -v -p no:cacheprovider
+      - name: SQL Server log on failure
+        if: failure()
+        run: docker logs mssql 2>&1 | tail -50
