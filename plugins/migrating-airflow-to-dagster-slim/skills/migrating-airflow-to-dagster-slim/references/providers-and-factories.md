@@ -52,6 +52,8 @@ Two shapes:
 | `SQLColumnCheckOperator`, `SQLTableCheckOperator` | `enhanced_data_quality_checks` | asset check component (partial) |
 | `GreatExpectationsOperator` | `great_expectations_check` | asset check component (partial) |
 | `CensusOperator` | `census_sync_asset` | asset component |
+| `deltalake.write_deltalake` in a `@task` | `dataframe_to_delta_table` | asset component (`mode: error / ignore / append / overwrite / merge`, creates the table when missing) |
+| Delta delete, vacuum, optimize in a `@task` | `delta_table_maintenance` | maintenance component; an action, recorded as an observation on the table's asset |
 | `DayOfWeekSensor` | `cron_schedule` | a schedule on those weekdays |
 | `DbtCloudRunJobOperator`, `FivetranOperator`, `AirbyteTriggerSyncOperator` | official `dagster-dbt` (Cloud), `dagster-fivetran`, `dagster-airbyte` | integration |
 

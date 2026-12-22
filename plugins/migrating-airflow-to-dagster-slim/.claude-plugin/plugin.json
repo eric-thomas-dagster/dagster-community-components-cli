@@ -1,6 +1,6 @@
 {
   "name": "migrating-airflow-to-dagster-slim",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Rewrite Apache Airflow DAGs as idiomatic Dagster assets, schedules and sensors, one DAG at a time: read the DAG, write a fact sheet, rewrite it, and check the result against acceptance checks. Markdown-only skill; no scripts, servers or credentials.",
   "author": { "name": "Eric Thomas" },
   "homepage": "https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/plugins/migrating-airflow-to-dagster-slim",

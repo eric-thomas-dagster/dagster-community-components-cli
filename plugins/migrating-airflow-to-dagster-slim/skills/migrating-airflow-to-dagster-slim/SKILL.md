@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Airflow DAG files are only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # Airflow to Dagster: spec, then rewrite
@@ -127,7 +127,9 @@ End every spec with these two fixed lists, which the rewrite is checked against.
 
 **Start from a worked example.** [references/examples.md](references/examples.md) has a branch with a join, a short circuit, a dynamic fan-out with an upstream that can fail, and a dataset trigger, each with its header, decision record and a tested pytest using a `step_states` helper. Copy the closest one rather than writing the test from scratch.
 
-**Keep failure states where Airflow shows them.** A task that can fail on its own (it calls a service, raises, or its output is checked) gets its own asset or its own op, never a step hidden inside another task's asset. This holds for the upstream of a fan-out too: `get_items >> process.expand(...)` becomes an asset `get_items` plus a fan-out over it, so when `get_items` fails the failure is reported on `get_items` and the mapped step shows as not run (Airflow's `upstream_failed`), not as a failure of the fan-out.
+**Asset or op.** An asset is something whose state you track: a table, file, model, report. A step that produces nothing persistent (print, log, notify, wait, delete, cleanup) is not an asset: fold it into the asset it serves (a printed preview becomes materialization metadata, a check becomes an asset check), or, when it needs its own failure state, make it an **op** inside a `graph_asset` or a job. If the DAG's end state persists nothing (it creates something and deletes it again), the honest rewrite is a **job of ops**, one per task, not assets. Never name an asset after an action (`delete_table`, `print_rows`).
+
+**Keep failure states where Airflow shows them.** A task that can fail on its own (it calls a service, raises, or its output is checked) gets its own asset (if it produces data) or its own op (if it does not), never a step hidden inside another task's asset. Branch tasks are ops too: the branch not taken must end `STEP_SKIPPED` (control-flow.md, Branching). This holds for the upstream of a fan-out too: `get_items >> process.expand(...)` becomes an asset `get_items` plus a fan-out over it, so when `get_items` fails the failure is reported on `get_items` and the mapped step shows as not run (Airflow's `upstream_failed`), not as a failure of the fan-out.
 
 **Native forms first, plain Python as the stated fallback.** For branching, short circuits, skips, rejoins and runtime fan-out, Dagster has native forms (optional outputs, `graph_asset` fan-in, `DynamicOut` + `.map()`). Use plain Python inside one asset (`if`, early `return`, `for`, `try/finally`) only when the branches produce the same output, the native form does not fit, or it failed a check, and say `fallback to plain Python: <reason>` in the decision record. Folding loses per-step retries, per-step visibility, partial restart and Airflow's `skipped` state: say so. Patterns: [references/control-flow.md](references/control-flow.md).
 
@@ -186,9 +188,11 @@ Every key named must exist in the loaded definitions. Then list the components u
 
 | Component | Difference from Airflow | What to do |
 |---|---|---|
-| `conditional_asset` | The decision asset stores `{"passed": bool}` / `{"chosen": branch}`, not the callable's return value; also adds one marker asset per gate | Set `decision_value: result` when `dagster-component schema conditional_asset` lists it, so the value matches Airflow's XCom. Otherwise declare `xcom: not preserved`. Name the marker assets in the header |
+| `conditional_asset` | The decision asset stores `{"passed": bool}` / `{"chosen": [...]}` by default; adds one marker asset per gate; in branch mode the branch tasks are outputs of one step, so a branch not taken has no `skipped` step | Set `decision_value: result` to store exactly what the callable returned (Airflow's XCom, a task id or a list of them; a list runs every named branch). When the branch tasks' own `skipped` state matters, use the `graph_multi_asset` pattern in control-flow.md instead |
 | `shell_command_asset` | `skip_on_exit_code` (Airflow's exit 99) records the step as successful with `skipped: true` metadata: a Dagster step cannot end as `skipped` | Declare `skip/branch: not preserved: exit 99 is recorded as success with skipped metadata` |
-| `dynamic_fanout_asset` | Steps are keyed by index or `mapping_key_field`, not Airflow's `map_index_template` label; an empty item list runs the collect step on `[]` | Pass items by keyword with `item_arg` (for `.expand(guest=...)`) and set `pool` when the source has `pool=`, if its schema lists them; otherwise use `max_concurrent_tag_value` and declare the difference. Log the label in each mapped step |
+| `dynamic_fanout_asset` | Steps are keyed by index or `mapping_key_field`, not Airflow's `map_index_template` label; an empty item list runs the collect step on `[]` | Pass items by keyword with `item_arg` (for `.expand(guest=...)`) and set `pool` when the source has `pool=`, if its schema lists them; otherwise use `max_concurrent_tag_value` and declare the difference. Log the label in each mapped step. For `.expand` over several upstreams joined with `.concat()`, use `items_from_assets: [a, b]` (concatenated in order) |
+| `python_callable_asset` | In `context_mode: airflow`, the triggering run's conf (run tag `dag_run_conf_tag`) overrides `params` key by key, as in Airflow 2 | Keep the default (`dag_run_conf_overrides_params: true`); add `param_schema` to check types like Airflow's `Param(type=...)`, which here fails the step instead of refusing the trigger: declare that |
+| `wait_until_asset` | Asset value is None unless asked | For a sensor that returns `PokeReturnValue(xcom_value=...)`, set `return_check_value: true` |
 | any asset sensor | One run per upstream update; Airflow may merge several updates that arrive while a run is queued | Declare it on the trigger's equivalence row |
 
 **Catalog on every asset** (changes no run): `owners` from the task owner (an email or `team:<name>`; skip Airflow's default `airflow`), `tags` from DAG tags, `description` from `doc_md`, `kinds` naming the systems touched, a `freshness_policy` for scheduled DAGs (fail window from `sla` when set), size metadata (`dagster/row_count`) never the data itself, external tables the DAG reads but does not own as `dg.AssetSpec`s, DAG `params` as a `dg.Config`.

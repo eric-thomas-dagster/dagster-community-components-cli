@@ -46,26 +46,31 @@ Do not add `can_subset=True` to model a runtime decision: it is launch-time sele
 
 `BranchPythonOperator`, `@task.branch`.
 
-**(a) Branches lead to different assets.** One `multi_asset` with an always-yielded decision asset (the branch task, which ends `success` in Airflow) and a skippable asset per branch:
+**(a) Branches lead to different assets.** A `graph_multi_asset`: the branch task is an op with one optional output per branch, and **each branch task is its own op**. The op of the branch not taken ends `STEP_SKIPPED`, which is Airflow's `skipped`; its asset is not materialized. Do not yield the branch assets from one `multi_asset` step: the branch tasks then have no step, and their `skipped` state is lost.
 
 ```python
-@dg.multi_asset(specs=[
-    dg.AssetSpec("choose_path"),
-    dg.AssetSpec("path_a", skippable=True, deps=["choose_path"]),
-    dg.AssetSpec("path_b", skippable=True, deps=["choose_path"]),
-])
-def choose_path_assets():
-    yield dg.MaterializeResult(asset_key="choose_path")     # the branch task itself: success
-    if pick() == "a":                                        # the original branch callable
-        yield dg.MaterializeResult(asset_key="path_a")
-    else:
-        yield dg.MaterializeResult(asset_key="path_b")
+def pick() -> str:                       # the original branch callable
+    return "path_a"
 
-@dg.asset(deps=["path_a"])
-def work_a() -> None: ...                                    # skipped when path_a not taken
+@dg.op(out={"path_a": dg.Out(is_required=False), "path_b": dg.Out(is_required=False)})
+def choose_path(context):
+    chosen = pick()
+    context.add_output_metadata({"followed": [chosen]}, output_name=chosen)
+    yield dg.Output([chosen], output_name=chosen)
+
+@dg.op
+def path_a(_go) -> None: ...             # Airflow task: STEP_SKIPPED when not chosen
+
+@dg.op
+def path_b(_go) -> None: ...
+
+@dg.graph_multi_asset(outs={"path_a": dg.AssetOut(is_required=False), "path_b": dg.AssetOut(is_required=False)})
+def branch_assets():
+    a, b = choose_path()
+    return {"path_a": path_a(a), "path_b": path_b(b)}
 ```
 
-Map the branch task to the decision asset, never to a branch asset (that would read `skipped` whenever that branch is not taken). With values instead of markers, use `outs={"a": dg.AssetOut(is_required=False), ...}` and `yield dg.Output(v, output_name="a")`.
+The branch op's value is Airflow's branch XCom: the list of followed task ids. Downstream work depends on the branch asset (`deps=["path_a"]`) and is skipped with it. Map the branch task to the `choose_path` op, never to a branch asset. Tested in [examples.md](examples.md#5-branch-tasks-as-assets).
 
 **(b) Branch then rejoin into one product** (`none_failed_min_one_success`): a `graph_asset` whose branch op has an optional output per branch and whose join takes a **list**:
 
@@ -89,7 +94,7 @@ def rejoined() -> list:
 
 **Fallback:** the branch callable and the chosen work inside one asset (`if/else`), the join as code after it.
 
-Header (native): `<branch_task>: replaced by asset `choose_path``, `<task_a>: replaced by asset `path_a``.
+Header (native): `<branch_task>: replaced by op `choose_path` in `branch_assets``, `<task_a>: replaced by op `path_a` (asset `path_a`): skipped when not chosen`.
 Header (fallback): `<not_taken>: folded into `<asset>`: branch not taken (Airflow marks it skipped; here it has no state)`.
 Record: `- skip/branch: preserved` or `- skip/branch: fallback to plain Python: <reason>`.
 
@@ -137,7 +142,7 @@ Never yield nothing from an ordinary (required-output) asset: that is a failure.
 | `none_failed`, `none_failed_min_one_success`, `one_success` | the join runs after the branches | `graph_asset` fan-in `list` join (see Branching) |
 | `all_done` | native: `@dg.success_hook` + `@dg.failure_hook` on the asset; fallback: `try/finally` | the step is failed after the cleanup if the work failed (Airflow marks the all_done task success): say so |
 | `one_failed`, `all_failed` | `except` around the work, then the handler | a `run_failure_sensor` launching a handler job (after the run; sensor must be running) |
-| setup / teardown | `try/finally` | the same |
+| setup / teardown | teardown op plus a `failure_hook` on the workers (Setup and teardown below) | `try/finally` in one op |
 
 **`all_done` tail below a task that may skip:** keep its edge. Make the tail a `graph_asset` taking every upstream asset as an input, each through a pass-through op, into a fan-in list: it runs with whichever upstreams materialized.
 
@@ -145,7 +150,43 @@ Never yield nothing from an ordinary (required-output) asset: that is a failure.
 
 Header: `<task>: folded into `<asset>`: trigger_rule all_done becomes try/finally`. Record: `- trigger rules: preserved` or `not preserved: <why>`.
 
+## Setup and teardown
+
+Airflow runs a teardown once its setup succeeded, **even when a worker in its scope failed**, and the teardown's own result does not decide the run. Dagster never runs a step below a failed step, so a teardown op downstream of the workers does not run after a failure. Pattern: the teardown is an op on the success path (its own step, as in Airflow) **and** a `failure_hook` on every worker in its scope that runs the same teardown function. Give the resource a name the hook can rebuild (from the run id), or record it where the hook can read it.
+
+```python
+def cluster_name(run_id: str) -> str:    # deterministic, so the hook can find it
+    return f"etl-{run_id[:8]}"
+
+@dg.failure_hook
+def teardown_on_failure(context: dg.HookContext):
+    delete_cluster(cluster_name(context.run_id))   # Airflow's teardown after a failed worker
+
+@dg.op
+def setup(context) -> str:
+    return create_cluster(cluster_name(context.run_id))
+
+@dg.op
+def work(cluster: str) -> str:
+    run_job(cluster)
+    return cluster
+
+@dg.op
+def teardown(cluster: str) -> None:      # success path: its own step
+    delete_cluster(cluster)
+
+@dg.graph_asset
+def job_result():
+    return teardown(work.with_hooks({teardown_on_failure})(setup()))
+```
+
+Never make the teardown wait in code for another step (polling the event log): it races and hides the edge. Use `try/finally` inside one op only when setup, work and teardown can share one step. The registry's `scoped_setup_teardown` runs them as resource hooks: setup and teardown then have no step state. Tested in [examples.md](examples.md#6-teardown-that-runs-after-a-failure).
+
+Header: `<teardown>: replaced by op `teardown`; after a failed worker it runs in failure hook `teardown_on_failure` (no step state)`. Record: `- setup/teardown: preserved (teardown after failure runs in a hook; its step shows not run)`.
+
 ## Dynamic mapping
+
+**First decide: mapping or partitions.** When `.expand` iterates over a **literal list of independent business keys** (countries, customers, regions) known when the code is written, prefer one asset with a `StaticPartitionsDefinition` of those keys: each key gets its own materialization history, re-runs and backfills, which is what teams move to Dagster for. This changes the run model (one run per key or one backfill, not one run for all keys), so declare it: `- mapped tasks: redesigned as static partitions <keys> (Airflow ran all keys in one run)`. A downstream task that reads one map index depends on that partition (`dg.AssetIn(partition_mapping=dg.SpecificPartitionsPartitionMapping(["CH"]))`). When the list is **computed at run time** (an API, a query, a file listing), use `DynamicOut` as below.
 
 `.expand`, `.expand_kwargs`, `.partial().expand`, mapped task groups.
 
