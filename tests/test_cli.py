@@ -1031,3 +1031,23 @@ def test_stdin_is_interactive_false_for_null_device():
     with open(os.devnull) as devnull:
         proc = subprocess.run([sys.executable, "-c", code], stdin=devnull, check=False)
     assert proc.returncode == 0
+
+
+def test_output_glyphs_do_not_crash_on_cp1252_pipe(tmp_path: Path):
+    """Windows default for piped output is cp1252, which can't encode ✓.
+    The CLI must still exit 0 and emit the glyph (as UTF-8)."""
+    import os
+    import subprocess
+    import sys
+
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    env.pop("PYTHONUTF8", None)
+    code = (
+        "import sys; from dagster_component_cli.cli import console, err; "
+        "console.print('[green]\\u2713[/green] ok'); err.print('\\u26a0 warn')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, check=False
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    assert "✓ ok" in proc.stdout.decode("utf-8")
