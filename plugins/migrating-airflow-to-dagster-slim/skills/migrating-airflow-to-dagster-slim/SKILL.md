@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Airflow DAG files are only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.3.3"
+  version: "1.3.4"
 ---
 
 # Airflow to Dagster: spec, then rewrite
@@ -173,9 +173,9 @@ orders_daily_schedule = dg.build_schedule_from_partitioned_job(orders_daily, hou
 
 (Verify every name with `dagster-expert` before relying on it; this shows the shape, not a pinned API.)
 
-**The header.** The docstring at the top of the module (or the `#` comment block at the top of a `defs.yaml`) accounts for **every Airflow task**, one line each:
+**The header.** **One** header accounts for **every Airflow task**, one line each: the docstring at the top of one module (or the `#` comment block at the top of one `defs.yaml`). Do not split it across files or write it as `#` comments in a `.py` file; when the tasks are spread over several component folders, put the full header in the docstring of the module that defines the job, and let each `defs.yaml` comment point to it. Reviewers and tools read the header to find what each task became.
 
-- `<task_id>: replaced by asset `<key>`` (or `replaced by op `<name>` in asset `<key>``)
+- `<task_id>: replaced by asset `<key>`` (or `replaced by op `<name>` in asset `<key>``, or `replaced by op `<name>` in job `<job>`` for a job of ops)
 - `<task_id>: folded into `<key>`` (add `: branch not taken`, `: skipped when <condition>`, `: trigger_rule all_done becomes try/finally` where it applies)
 - `<task_id>: merged into `<key>``
 - `<task_id>: dropped: <reason>`
@@ -189,9 +189,12 @@ Every key named must exist in the loaded definitions. Then list the components u
 | Component | Difference from Airflow | What to do |
 |---|---|---|
 | `conditional_asset` | The decision asset stores `{"passed": bool}` / `{"chosen": [...]}` by default; adds one marker asset per gate; in branch mode the branch tasks are outputs of one step, so a branch not taken has no `skipped` step | Set `decision_value: result` to store exactly what the callable returned (Airflow's XCom, a task id or a list of them; a list runs every named branch). When the branch tasks' own `skipped` state matters, use the `graph_multi_asset` pattern in control-flow.md instead |
-| `shell_command_asset` | `skip_on_exit_code` (Airflow's exit 99) records the step as successful with `skipped: true` metadata: a Dagster step cannot end as `skipped` | Declare `skip/branch: not preserved: exit 99 is recorded as success with skipped metadata` |
-| `dynamic_fanout_asset` | Steps are keyed by index or `mapping_key_field`, not Airflow's `map_index_template` label; an empty item list runs the collect step on `[]` | Pass items by keyword with `item_arg` (for `.expand(guest=...)`) and set `pool` when the source has `pool=`, if its schema lists them; otherwise use `max_concurrent_tag_value` and declare the difference. Log the label in each mapped step. For `.expand` over several upstreams joined with `.concat()`, use `items_from_assets: [a, b]` (concatenated in order). An empty list skips the mapped tasks in Airflow: set `skip_on_empty: true`. For `BashOperator.partial(...).expand(env=...)` use `process_command` (bash once per item, a dict item's keys as env vars, the item also as `ITEM`, last stdout line as the value; `skip_on_exit_code: 99` for Airflow parity); for `.expand(bash_command=[...])` use `process_command: 'eval "$ITEM"'` |
+| `shell_command_asset` | `skip_on_exit_code` (Airflow's exit 99) with the default `on_skip_exit_code: continue` records the step as successful with `skipped: true` metadata, and downstream still runs | When downstream must be skipped as in Airflow, set `on_skip_exit_code: skip_downstream`: no output, downstream steps end skipped, the run succeeds. The task's own step still ends success (a step cannot end skipped): declare that |
+| `dynamic_fanout_asset` | Steps are keyed by index or `mapping_key_field`, not Airflow's `map_index_template` label; an empty item list runs the collect step on `[]` | Pass items by keyword with `item_arg` (for `.expand(guest=...)`) and set `pool` when the source has `pool=`, if its schema lists them; otherwise use `max_concurrent_tag_value` and declare the difference. Log the label in each mapped step. Retries: `retry_backoff: fixed` for Airflow's constant `retry_delay` (`exponential` for `retry_exponential_backoff`). For `.expand` over several upstreams joined with `.concat()`, use `items_from_assets: [a, b]` (concatenated in order). An empty list skips the mapped tasks in Airflow: set `skip_on_empty: true`. For `BashOperator.partial(...).expand(env=...)` use `process_command` (bash once per item, a dict item's keys as env vars, the item also as `ITEM`, last stdout line as the value; `skip_on_exit_code: 99` for Airflow parity); for `.expand(bash_command=[...])` use `process_command: 'eval "$ITEM"'` |
 | `python_callable_asset` | In `context_mode: airflow`, the triggering run's conf (run tag `dag_run_conf_tag`) overrides `params` key by key, as in Airflow 2 | Keep the default (`dag_run_conf_overrides_params: true`); add `param_schema` to check types like Airflow's `Param(type=...)`, which here fails the step instead of refusing the trigger: declare that |
+| `python_callable_asset` (cont.) | Returns may be `dg.Output` / `dg.MaterializeResult`; in `context_mode: airflow`, `ti.xcom_push(key, value)` records `xcom/<key>` metadata (readable downstream via `inputs: {x: "<asset>.xcom/<key>"}`) | Use it for keyed XComs and `Metadata` extras instead of reaching for the asset context |
+| `python_callable_job` | The op is named `<job>_op` by default | Set `op_name` to the Airflow task id |
+| `asset_to_job_trigger_sensor` | Starts the named job when monitored assets update | Dataset `A \| B`: default; `A & B`: `require_all: true` (fires once every listed asset updated since the last run) |
 | `wait_until_asset` | Asset value is None unless asked | For a sensor that returns `PokeReturnValue(xcom_value=...)`, set `return_check_value: true` |
 | any asset sensor | One run per upstream update; Airflow may merge several updates that arrive while a run is queued | Declare it on the trigger's equivalence row |
 

@@ -32,7 +32,7 @@ Dagster fixes the shape of a run before it starts. A step whose required upstrea
 | branch not taken, own asset | optional output not yielded: not materialized, steps below skipped, run succeeds | exact |
 | branch not taken, folded into one asset | not executed, no state | state lost: declare it |
 | join with `none_failed_min_one_success` / `one_success` | `graph_asset` with a fan-in `list` input | exact, same run |
-| `all_done` after an upstream **failure**, its own step | not expressible in the same run | hooks, `try/finally` or a run-failure sensor approximate it |
+| `all_done` after an upstream **failure**, its own step | executor `require_upstream_step_success: false` + a `done` signal (Trigger rules) | exact in a launched run; in-process runs stop at the failure |
 | mapped task with 0 items | `DynamicOut(is_required=False)`: everything below skipped | exact |
 | `deferred`, `queued`, `scheduled`, `removed` | none | not expressible |
 | sensor `mode="reschedule"` | a Dagster sensor that requests the run | closest |
@@ -146,7 +146,9 @@ Never yield nothing from an ordinary (required-output) asset: that is a failure.
 
 **`all_done` tail below a task that may skip:** keep its edge. Make the tail a `graph_asset` taking every upstream asset as an input, each through a pass-through op, into a fan-in list: it runs with whichever upstreams materialized.
 
-**`all_done` tail below a task that may fail, same run:** the failing upstream catches its own error after its last retry and returns `dg.Output(None, metadata={"airflow/state": "failed", "error": str(e)})`; the tail is an ordinary asset below it. Raise while `context.retry_number` is below the retry count so retries still apply. Declare that the Dagster step succeeds and a failure hook will not fire (write the `on_failure_callback` effect in the asset).
+**`all_done` join below tasks that may fail, its own step (preferred):** the same executor setting as full setup/teardown (Setup and teardown below): `step_dependency_config: {require_upstream_step_success: false}` on the job's executor, each upstream op yields a `Nothing` output `done` **before** its work, and the join takes those `done` signals as inputs. A failed upstream still lets the join run as its own step, as Airflow's `all_done` does; every other step still needs its real inputs, so nothing else runs after the failure. Works for ops in a job and ops inside a `graph_multi_asset`. Test with `dg.execute_job(dg.reconstructable(...))`: `execute_in_process` and `dg.materialize` ignore the executor config. Record: `- trigger rules: preserved (all_done via executor require_upstream_step_success=false)`. A join that must also run when an upstream was **skipped** keeps the fan-in `list` above.
+
+**`all_done` tail below a task that may fail, without the executor setting:** the failing upstream catches its own error after its last retry and returns `dg.Output(None, metadata={"airflow/state": "failed", "error": str(e)})`; the tail is an ordinary asset below it. Raise while `context.retry_number` is below the retry count so retries still apply. Declare that the Dagster step succeeds and a failure hook will not fire (write the `on_failure_callback` effect in the asset).
 
 Header: `<task>: folded into `<asset>`: trigger_rule all_done becomes try/finally`. Record: `- trigger rules: preserved` or `not preserved: <why>`.
 
