@@ -5,6 +5,9 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -109,7 +112,25 @@ def main(ctx: click.Context, registry_url: str | None, refresh: bool) -> None:
 
 
 @main.command()
-@click.argument("component_id")
+@click.argument("component_id", required=False)
+@click.option(
+    "--from-plan",
+    "from_plan",
+    type=click.Path(dir_okay=False, allow_dash=True),
+    help=(
+        "Install several components in one call from a JSON plan file ('-' reads "
+        "stdin): {\"components\": [{\"id\": ..., \"target_dir\": ..., "
+        "\"attributes\": {...}}]}. Implies --as-package. Each component's final "
+        "defs.yaml is written directly (no placeholder stub) and the union of their "
+        "requirements is installed in ONE package-manager call."
+    ),
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="With --from-plan: print a JSON summary on stdout (progress goes to stderr).",
+)
 @click.option("--target-dir", help="Install to this directory instead of the default location.")
 @click.option("--force", is_flag=True, help="Overwrite an existing non-empty target directory.")
 @click.option(
@@ -158,7 +179,9 @@ def main(ctx: click.Context, registry_url: str | None, refresh: bool) -> None:
 @click.pass_context
 def add(
     ctx: click.Context,
-    component_id: str,
+    component_id: str | None,
+    from_plan: str | None,
+    as_json: bool,
     target_dir: str | None,
     force: bool,
     no_install: bool,
@@ -199,7 +222,28 @@ def add(
         dagster-component add one_hot_encoding@a1b2c3d               # pinned to a commit SHA
         dagster-component add postgres_resource --as-package         # use the pypi package
         dagster-component add s3_parquet_io_manager --yes            # non-interactive/scripted use
+        dagster-component add --from-plan plan.json --auto-install   # several at once
     """
+    if from_plan:
+        if component_id:
+            raise click.UsageError("Give either COMPONENT_ID or --from-plan, not both.")
+        if target_dir:
+            raise click.UsageError("--target-dir is per component in --from-plan (each entry's target_dir).")
+        _add_from_plan(
+            ctx,
+            from_plan,
+            force=force,
+            no_install=no_install,
+            auto_install=auto_install,
+            yes=yes,
+            manager=manager,
+            as_json=as_json,
+        )
+        return
+    if not component_id:
+        raise click.UsageError("Missing argument 'COMPONENT_ID' (or use --from-plan).")
+    if as_json:
+        raise click.UsageError("--json only applies to --from-plan.")
     if as_package:
         _add_as_package(
             ctx,
@@ -1839,6 +1883,322 @@ def _add_as_package(
         f"\nThe component is referenced as [bold]{component_type}[/bold] — "
         "no files were copied. Run `dagster dev` to load it."
     )
+
+
+# ── add --from-plan (several components, one install) ─────────────────────────
+
+_PLAIN_YAML = re.compile(r"^[A-Za-z_][A-Za-z0-9_./-]*$")
+_YAML_RESERVED = {"true", "false", "yes", "no", "on", "off", "null", "y", "n", "~"}
+
+
+def _yaml_scalar(value: object) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return json.dumps(value)
+    text = str(value)
+    if _PLAIN_YAML.match(text) and text.lower() not in _YAML_RESERVED:
+        return text
+    # A JSON string is a valid YAML double-quoted scalar.
+    return json.dumps(text, ensure_ascii=False)
+
+
+def _yaml_lines(value: object, indent: int = 0) -> list[str]:
+    """Block-style YAML for plain JSON data (dicts, lists, scalars).
+
+    The CLI has no YAML dependency; the plan's attributes are JSON, so this
+    small emitter is all a defs.yaml needs."""
+    pad = "  " * indent
+    lines: list[str] = []
+    if isinstance(value, dict):
+        for key, val in value.items():
+            k = _yaml_scalar(str(key))
+            if isinstance(val, (dict, list)) and val:
+                lines.append(f"{pad}{k}:")
+                lines += _yaml_lines(val, indent + 1)
+            elif isinstance(val, dict):
+                lines.append(f"{pad}{k}: {{}}")
+            elif isinstance(val, list):
+                lines.append(f"{pad}{k}: []")
+            else:
+                lines.append(f"{pad}{k}: {_yaml_scalar(val)}")
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, (dict, list)) and item:
+                sub = _yaml_lines(item, indent + 1)
+                lines.append(f"{pad}- {sub[0].lstrip()}")
+                lines += sub[1:]
+            elif isinstance(item, dict):
+                lines.append(f"{pad}- {{}}")
+            elif isinstance(item, list):
+                lines.append(f"{pad}- []")
+            else:
+                lines.append(f"{pad}- {_yaml_scalar(item)}")
+    else:
+        lines.append(f"{pad}{_yaml_scalar(value)}")
+    return lines
+
+
+def _published_component_type(component: dict) -> str | None:
+    """The `type:` an --as-package defs.yaml uses for this component."""
+    component_type = component.get("component_type") or _guess_component_type(component)
+    if component_type and component_type.startswith("dagster_component_templates."):
+        component_type = component_type.replace(
+            "dagster_component_templates.", "dagster_community_components.", 1
+        )
+    return component_type
+
+
+def _component_requirements(component: dict) -> list[str]:
+    """A component's pip requirements: the manifest's `dependencies.pip`, else its requirements.txt."""
+    pip = (component.get("dependencies") or {}).get("pip")
+    if isinstance(pip, list):
+        return [str(p).strip() for p in pip if str(p).strip()]
+    try:
+        text = fetch_file(file_url_for(component, "requirements.txt")).decode("utf-8")
+    except Exception:
+        return []
+    return [
+        line.strip() for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
+_MISSING_REQUIREMENTS_SCRIPT = r"""
+import json, re, sys
+from importlib import metadata
+try:
+    from packaging.requirements import Requirement
+except Exception:
+    Requirement = None
+missing = []
+for line in json.loads(sys.argv[1]):
+    name, spec, marker = re.split(r"[\s\[<>=!~;]", line, maxsplit=1)[0], None, None
+    if Requirement is not None:
+        try:
+            r = Requirement(line)
+            name, spec, marker = r.name, r.specifier, r.marker
+        except Exception:
+            pass
+    if marker is not None and not marker.evaluate():
+        continue
+    try:
+        version = metadata.version(name)
+    except metadata.PackageNotFoundError:
+        missing.append(line)
+        continue
+    if spec and not spec.contains(version, prereleases=True):
+        missing.append(line)
+print(json.dumps(missing))
+"""
+
+
+def _missing_requirements(requirements: list[str], python: str) -> list[str]:
+    """Which requirements the project's environment doesn't already satisfy (all of them if it can't tell)."""
+    if not requirements:
+        return []
+    try:
+        proc = subprocess.run(
+            [python, "-c", _MISSING_REQUIREMENTS_SCRIPT, json.dumps(requirements)],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout.strip().splitlines()[-1])
+    except Exception:
+        pass
+    return list(requirements)
+
+
+def _batch_install_command(
+    packages: list[str], *, manager: str, python: str, project_root: Path | None
+) -> list[str]:
+    """One command for the whole batch. In a uv project, `uv add` records the
+    packages in pyproject.toml so a later `uv sync` keeps them; otherwise the
+    same install `add` uses for a single component."""
+    resolved = manager
+    if resolved == "auto":
+        resolved = "uv" if shutil.which("uv") else "pip"
+    if resolved == "uv" and project_root is not None and (project_root / "pyproject.toml").exists():
+        return ["uv", "add", *packages]
+    return install_command(packages, manager=manager, python=python)
+
+
+def _load_plan(source: str) -> list[dict]:
+    try:
+        raw = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, json.JSONDecodeError) as e:
+        raise click.UsageError(f"--from-plan: can't read the plan: {e}") from e
+    items = data.get("components") if isinstance(data, dict) else data
+    if not isinstance(items, list) or not items:
+        raise click.UsageError("--from-plan: expected {\"components\": [ ... ]} with at least one entry.")
+    for i, item in enumerate(items):
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+            raise click.UsageError(f"--from-plan: entry {i} needs an \"id\".")
+        attrs = item.get("attributes")
+        if attrs is not None and not isinstance(attrs, dict):
+            raise click.UsageError(f"--from-plan: entry {i} ({item['id']}): \"attributes\" must be an object.")
+    return items
+
+
+def _add_from_plan(
+    ctx: click.Context,
+    source: str,
+    *,
+    force: bool,
+    no_install: bool,
+    auto_install: bool,
+    yes: bool,
+    manager: str,
+    as_json: bool,
+) -> None:
+    """Write several --as-package defs.yaml files and install their requirements once.
+
+    Everything is checked before anything is written: an unknown id or an
+    existing defs.yaml (without --force) fails the whole plan, so a half-applied
+    plan never lands on disk."""
+    out = Console(stderr=True) if as_json else console
+    items = _load_plan(source)
+    registry: Registry = ctx.obj["registry"]
+    project_root = find_project_root()
+    base = project_root or Path.cwd()
+
+    planned: list[dict] = []
+    seen_dirs: set[Path] = set()
+    problems: list[str] = []
+    for item in items:
+        cid, ref = parse_component_ref(item["id"])
+        if ref:
+            out.print(f"[yellow]⚠[/yellow] {cid}: --from-plan ignores @ref pinning (pin the package version instead).")
+        cid = _resolve_alias(registry, cid)
+        component = registry.get(cid)
+        if not component:
+            problems.append(f"Component not found: {cid}")
+            continue
+        component_type = item.get("type") or _published_component_type(component)
+        if not component_type:
+            problems.append(f"{cid}: no component_type in the registry")
+            continue
+        target = item.get("target_dir")
+        if target:
+            target_dir = Path(target)
+            if not target_dir.is_absolute():
+                target_dir = base / target_dir
+        else:
+            target_dir = base / "components" / component.get("category", "other") / cid
+        target_dir = target_dir.resolve()
+        if target_dir in seen_dirs:
+            problems.append(f"{cid}: two entries write to {target_dir}")
+            continue
+        seen_dirs.add(target_dir)
+        defs_yaml = target_dir / "defs.yaml"
+        if defs_yaml.exists() and not force:
+            problems.append(f"{defs_yaml} already exists (use --force to overwrite)")
+            continue
+        planned.append({
+            "id": cid,
+            "component": component,
+            "component_type": component_type,
+            "target_dir": target_dir,
+            "defs_yaml": defs_yaml,
+            "attributes": item.get("attributes") or {},
+        })
+    if problems:
+        for p in problems:
+            err.print(f"[red]✗[/red] {p}")
+        if as_json:
+            click.echo(json.dumps({"ok": False, "errors": problems}, indent=2))
+        sys.exit(1)
+
+    # Requirements: the union over the plan, plus the umbrella package if the
+    # project doesn't have it, minus what the project already satisfies.
+    py = project_python(project_root)
+    wanted: list[str] = []
+    for p in planned:
+        for req in _component_requirements(p["component"]):
+            if req not in wanted:
+                wanted.append(req)
+    if not package_installed("dagster_community_components", python=py):
+        wanted.insert(0, "dagster-community-components")
+    missing = _missing_requirements(wanted, py) if wanted else []
+
+    out.print(f"Plan: {len(planned)} component(s)")
+    for p in planned:
+        out.print(f"  • {p['id']} → [dim]{p['defs_yaml']}[/dim]")
+    if missing:
+        out.print(f"Dependencies to install ({len(missing)}): {', '.join(missing)}")
+    if not auto_install and not yes and _stdin_is_interactive() and source != "-":
+        if not click.confirm("\nContinue?", default=True):
+            out.print("[yellow]Aborted.[/yellow]")
+            sys.exit(1)
+
+    written: list[dict] = []
+    for p in planned:
+        body: list[str] = []
+        schema_url = p["component"].get("schema_url")
+        if schema_url:
+            body.append(f"# yaml-language-server: $schema={schema_url}")
+        body.append(f"type: {p['component_type']}")
+        if p["attributes"]:
+            body.append("attributes:")
+            body += _yaml_lines(p["attributes"], 1)
+        p["target_dir"].mkdir(parents=True, exist_ok=True)
+        p["defs_yaml"].write_text("\n".join(body) + "\n", encoding="utf-8")
+        (p["target_dir"] / ".dg-community.json").write_text(
+            json.dumps(
+                {
+                    "id": p["id"],
+                    "name": p["component"].get("name"),
+                    "category": p["component"].get("category"),
+                    "mode": "as_package",
+                    "component_type": p["component_type"],
+                    "registry_url": p["component"].get("component_url"),
+                    "installed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        out.print(f"[green]✓[/green] Wrote {p['defs_yaml']}")
+        written.append({
+            "id": p["id"],
+            "component_type": p["component_type"],
+            "target_dir": str(p["target_dir"]),
+            "defs_yaml": str(p["defs_yaml"]),
+        })
+
+    install = {"packages": missing, "ran": False, "returncode": None, "command": None}
+    if missing:
+        cmd = _batch_install_command(missing, manager=manager, python=py, project_root=project_root)
+        install["command"] = " ".join(cmd)
+        if no_install:
+            out.print(f"[yellow]·[/yellow] Skipped installing dependencies (--no-install): {install['command']}")
+        else:
+            out.print(f"\nInstalling {len(missing)} package(s) in one call...")
+            # stdout is the JSON summary when --json: keep the installer's own output off it.
+            proc = subprocess.run(
+                cmd, check=False, cwd=str(project_root) if project_root else None,
+                capture_output=as_json, text=True,
+            )
+            if as_json:
+                sys.stderr.write((proc.stdout or "") + (proc.stderr or ""))
+            install["ran"] = True
+            install["returncode"] = proc.returncode
+            if proc.returncode != 0:
+                err.print(f"[yellow]⚠[/yellow] Install exited with code {proc.returncode}. Resolve manually:\n   {install['command']}")
+            else:
+                out.print("[green]✓[/green] Dependencies installed")
+    else:
+        out.print("[green]✓[/green] Dependencies already satisfied")
+
+    ok = not install["ran"] or install["returncode"] == 0
+    if as_json:
+        click.echo(json.dumps({"ok": ok, "components": written, "install": install}, indent=2))
+    if not ok:
+        sys.exit(2)
 
 
 def _inject_schema_comment(

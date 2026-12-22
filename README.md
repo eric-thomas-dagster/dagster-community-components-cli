@@ -60,6 +60,23 @@ dagster-component add great_expectations_check --no-install   # skip pip install
 dagster-component add snowflake_resource --manager uv         # use uv even if pip is on PATH
 ```
 
+Several components at once (`--as-package` style), each with its own folder and attributes:
+
+```bash
+dagster-component add --from-plan plan.json --auto-install --json
+```
+
+```json
+{"components": [
+  {"id": "polars_pipeline", "target_dir": "src/my_proj/defs/revenue_by_region",
+   "attributes": {"asset_name_prefix": "revenue_by_region"}},
+  {"id": "cron_schedule", "target_dir": "src/my_proj/defs/morning_run",
+   "attributes": {"cron_schedule": "0 7 * * *"}}
+]}
+```
+
+Every entry's final `defs.yaml` is written directly (no placeholder stub), nothing is written if any entry is unknown or already exists (without `--force`), and the union of their requirements that the project doesn't already have is installed in one call (`uv add` in a uv project). `--json` prints a summary on stdout. An entry can carry `"type"` to override the registry's class name.
+
 ### `search <query>`
 
 Search the registry by id, name, description, or tags.
