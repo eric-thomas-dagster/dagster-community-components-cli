@@ -182,7 +182,53 @@ def job_result():
 
 Never make the teardown wait in code for another step (polling the event log): it races and hides the edge. Use `try/finally` inside one op only when setup, work and teardown can share one step. The registry's `scoped_setup_teardown` runs them as resource hooks: setup and teardown then have no step state. Tested in [examples.md](examples.md#6-teardown-that-runs-after-a-failure).
 
-**Nested scopes.** When a teardown has work downstream of it (an inner setup/teardown inside an outer one), Airflow runs that work after an inner worker fails, because the inner teardown succeeds. Dagster does not run it. Choose and record one: (a) accept it: the downstream work shows not run after an inner failure (`- setup/teardown: partially preserved: work after <inner_teardown> does not run when an inner worker fails`); or (b) when that work must run, make the inner worker catch its own error, record it (`context.log.error`, output metadata `failed: true`) and return a marker so the rest continues; the worker then shows success, not failed, and the run succeeds where Airflow's would fail: declare both. Never (b) without saying so.
+**Full Airflow semantics, including nested scopes: an executor that waits for upstream steps to finish, not succeed.** Configure the job's executor with `step_dependency_config: {require_upstream_step_success: false}`. Each worker yields a `Nothing` output `done` **before** its work, and the teardown takes that `done` (plus the setup's value) as inputs. A failed worker then still lets its teardown run as its own step, and work below the teardown (an outer worker after an inner teardown) runs too, as in Airflow. Every other step still needs its inputs, so nothing else runs after a failure: only ops fed a `done` signal do. Prefer this when teardowns are ops in a job (a DAG that persists nothing) or when work sits below a teardown.
+
+```python
+def maybe_fail(name: str) -> None:       # stands in for the task's real work
+    if os.environ.get("FAIL_TASK") == name:
+        raise RuntimeError(f"{name} failed")
+
+@dg.op
+def outer_setup() -> str:
+    return "cluster"
+
+@dg.op(out={"done": dg.Out(dg.Nothing), "result": dg.Out(is_required=False)})
+def inner_worker(context, cluster: str):
+    yield dg.Output(None, "done")        # signal first: the teardown may run even if the work fails
+    maybe_fail("inner_worker")
+    yield dg.Output("ok", "result")
+
+@dg.op(ins={"worker_done": dg.In(dg.Nothing)})
+def inner_teardown(cluster: str) -> str:  # runs after inner_worker, success or failure
+    return cluster
+
+@dg.op(out={"done": dg.Out(dg.Nothing)})
+def outer_worker(cluster: str):           # below inner_teardown: runs after an inner failure, as in Airflow
+    yield dg.Output(None, "done")
+    maybe_fail("outer_worker")
+
+@dg.op(ins={"worker_done": dg.In(dg.Nothing)})
+def outer_teardown(cluster: str) -> None:
+    pass
+
+# Every step waits for its upstream steps to finish, not to succeed. A step still never
+# runs without its inputs, so only ops fed a "done" signal (the teardowns) run after a failure.
+teardown_executor = dg.in_process_executor.configured(
+    {"step_dependency_config": {"require_upstream_step_success": False}}
+)
+
+@dg.job(executor_def=teardown_executor)
+def nested_setup_teardown():
+    cluster = outer_setup()
+    done, _result = inner_worker(cluster)
+    after_inner = inner_teardown(cluster, worker_done=done)
+    outer_teardown(cluster, worker_done=outer_worker(after_inner))
+```
+
+Limits: `execute_in_process` and `dg.materialize` replace the job's executor and ignore this config, so test with `dg.execute_job(dg.reconstructable(...))` (examples.md, 7) and say in the decision record that in-process runs stop at the first failure. The setting applies to the whole job: give every op its real inputs so it cannot start early. A teardown that fails fails the run (Airflow ignores teardown results): declare it if a teardown can fail. Record: `- setup/teardown: preserved (executor require_upstream_step_success=false; teardowns run after failed workers as their own steps)`.
+
+If you cannot use it (the steps are assets in a `graph_asset` launched by automation, or the team runs jobs in process), use the failure-hook pattern above and, for nested scopes, declare that work below an inner teardown does not run after an inner failure.
 
 Header: `<teardown>: replaced by op `teardown`; after a failed worker it runs in failure hook `teardown_on_failure` (no step state)`. Record: `- setup/teardown: preserved (teardown after failure runs in a hook; its step shows not run)`.
 
