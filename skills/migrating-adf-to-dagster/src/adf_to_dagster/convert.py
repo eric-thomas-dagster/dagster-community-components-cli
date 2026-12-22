@@ -24,7 +24,7 @@ from .questions import pipeline_questions, render_questions
 from .split import plan as plan_split
 
 CONVERTED, REVIEW, UNMAPPED = "converted", "review", "unmapped"
-REGISTRY_PIN = "dagster-community-components>=0.10.237"       # the release the converter's emitted fields and resource calls were run against (0.10.236: Batch reference_files os: auto; 0.10.235: SalesforceV2 client credentials, WebHook auth through http_resource, Batch reference files; 0.10.234: semantic model ids read at run time, Synapse Spark job overrides, webhook callback, Azure ML, Batch and Salesforce file components)
+REGISTRY_PIN = "dagster-community-components>=0.10.266"       # the release the converter's emitted fields and resource calls were run against (0.10.266: http_resource caches one session per instance, closed by the runtime after each call; 0.10.236: Batch reference_files os: auto; 0.10.235: SalesforceV2 client credentials, WebHook auth through http_resource, Batch reference files; 0.10.234: semantic model ids read at run time, Synapse Spark job overrides, webhook callback, Azure ML, Batch and Salesforce file components)
 
 RUNTIME_SOURCE = (resources.files("adf_to_dagster") / "runtime.py").read_text(encoding="utf-8-sig")
 DFLOW_SOURCE = (resources.files("adf_to_dagster") / "dflow.py").read_text(encoding="utf-8-sig")

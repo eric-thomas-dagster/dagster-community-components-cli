@@ -253,7 +253,7 @@ def test_databricks_notebook_is_translated_with_cluster_and_parameters(syn, monk
     item = next(i for i in result.items if i.source == "Notebook")
     assert not any("libraries" in n for n in item.notes)
     py = (out / "pyproject.toml").read_text()
-    assert "databricks-sdk" in py and "dagster-community-components>=0.10.237" in py
+    assert "databricks-sdk" in py and "dagster-community-components>=0.10.266" in py
     ls = next(i for i in result.items if i.source == "DbxLS")
     assert "DATABRICKS_TOKEN" in ls.artifact and "adb-123" in " ".join(ls.notes)
 

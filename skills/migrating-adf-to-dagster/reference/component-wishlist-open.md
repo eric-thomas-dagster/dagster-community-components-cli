@@ -1,10 +1,20 @@
 # Open gaps for the components (handoff, gaps only)
 
-Re-checked against `dagster-community-components` **0.10.236** (2026-12-15; the released wheel the converter's tests run against: `tests/test_registry_adoption.py`, `tests/test_registry_adoption_0_10_234.py`, `tests/test_registry_adoption_0_10_235.py`, `tests/test_registry_adoption_0_10_236.py`, `tests/test_trigger_conformance.py`). "Run" means executed in that environment (faked Azure, Livy, Dataverse and HTTP transports, a local fsspec stand-in, a local `http.server`, sqlite, dry runs; never a live service); "read" means checked in `component.py` there. `component-wishlist.md` is the evidence trail (written against 0.10.178 and 0.10.179); this file is only what is still open. Components do not share helpers, so each ask is per component.
+Re-checked against `dagster-community-components` **0.10.266** (2026-12-22; the released wheel the converter's tests run against: `tests/test_registry_adoption.py`, `tests/test_registry_adoption_0_10_234.py`, `tests/test_registry_adoption_0_10_235.py`, `tests/test_registry_adoption_0_10_236.py`, `tests/test_registry_adoption_0_10_266.py`, `tests/test_trigger_conformance.py`). "Run" means executed in that environment (faked Azure, Livy, Dataverse and HTTP transports, a local fsspec stand-in, a local `http.server`, sqlite, dry runs; never a live service); "read" means checked in `component.py` there. `component-wishlist.md` is the evidence trail (written against 0.10.178 and 0.10.179); this file is only what is still open. Components do not share helpers, so each ask is per component.
 
 ## Open
 
-**2026-12-15: no registry ask is open.** Rows 18 to 20 were released in 0.10.235 (templates #270) and row 21 in 0.10.236 (templates #274); the converter has adopted all four (see "Closed in 0.10.236" and "Closed in 0.10.235" below).
+**2026-12-22: no registry ask is open** (re-confirmed on 0.10.266). Rows 18 to 20 were released in 0.10.235 (templates #270) and row 21 in 0.10.236 (templates #274); the converter has adopted all four (see "Closed in 0.10.236" and "Closed in 0.10.235" below).
+
+Re-confirmed on 0.10.266 (2026-12-22), the rows a hand-over still listed as open. Each was adopted earlier, and its run test passes on 0.10.266 in the full suite. The fields were read in that wheel's `component.py`:
+- Row 3, `http_resource`: `oauth2_client_id` and `auth_type: azure_client_certificate` are still there. The runtime no longer fetches a token itself.
+- Row 6, `webhook_callback_asset`: `callback_mode` and `resource_key` are still there.
+- Row 7, `azure_ml_pipeline_job_asset` (`region`) and `azure_batch_task_asset` (`reference_files`, the `batch.node.windows` check behind `os: auto`) are still there.
+- Row 8, `salesforce_resource`: `auth_mode: client_credentials` is still there. The converter uses `salesforce_to_file_asset`, not `salesforce_ingestion`.
+- Row 17, `adls_to_database_asset` `json_path_mappings`: a relative path is still written dotted, and bracket form for a key that dotted form cannot spell (`split._yaml_safe_json_path`). The component turns the list that Dagster's Jinja rendering makes back into the path (0.10.234).
+- `dagster-component search --json`: `hdinsight` and `mapreduce` return `[]`, so HDInsight stays without a component. `kusto query` returns `kusto_command_asset` (control commands) and `dataframe_from_kusto` (a query as its own asset), so a KQL query stays a stub, as noted below.
+
+0.10.238 to 0.10.266 changed what the converter calls in two places. First, the HTTP resource now keeps one session per instance (templates #404). The runtime now closes that session itself (see "0.10.266" below). Second, `key_vault_resource` keeps one `SecretClient` (templates #405). That needs no change: the runtime keeps one KeyVaultResource per vault for the run, and the Key Vault tests in `tests/test_convert.py`, `tests/test_operations.py` and `tests/test_registry_adoption_0_10_235.py` pass on 0.10.266. The aliases removed from `sql_asset` (`connection_env_var`, `connection_env`) and `cron_schedule` (`asset_selection`) in templates #303 are not written by the converter. The op renames in templates #397 touch no component the converter emits.
 
 Not registry gaps (kept as stubs on purpose):
 - A KQL **query** (not a `.` control command) stays a stub: it has no in-pipeline result to feed later activities, and `dataframe_from_kusto` reads a query as its own asset (`test_row11_a_kql_query_is_not_a_control_command_and_stays_a_loud_stub`).
@@ -19,6 +29,14 @@ Still with no registry ask: HDInsight MapReduce and on-demand HDInsight clusters
 Note on SQL to JSON: the inline copy's `default=str` is the converter's own choice, not verified against ADF; if ADF writes decimals as numbers and ISO datetimes, the fix is on the inline side and the component would then match. Checked on 2026-12-14: Microsoft's format and type-mapping pages (format-json, copy-activity-schema-and-type-mapping, the Azure SQL connector's type table) give the interim types (Decimal, DateTime, Guid, Byte[]) but not how the JSON sink writes them, so this stays open until a real ADF copy's output is compared.
 
 Not registry gaps (fixed in the converter, from the same corpus): `@{activity('x')}` used whole, blob and ADLS datasets with no container, HTTP linked service urls over their own parameters, GetMetadata `columnCount` / `structure` (control flow the converter runs itself), unfinished activities. A user-assigned managed identity on a Web activity reads its client id from `ADF_WEB_..._MI_CLIENT_ID` (`http_resource` has `azure_managed_identity_client_id`). `adls_monitor` polls (latency is the sensor interval) where a BlobEventsTrigger is pushed: by design; `event_grid_sensor` is the push alternative. HDInsight on-demand clusters stay stubs: no component creates a cluster.
+
+## 0.10.266: runtime follow-up (released wheel; a local `http.server`; never a live service)
+
+The skill's floor is `dagster-community-components>=0.10.266`. The tests named here are in `tests/test_registry_adoption_0_10_266.py`.
+
+| Change | What the converter does | How verified |
+|---|---|---|
+| `http_resource` keeps one `requests.Session` per instance, closed by `teardown_after_execution`, and re-applies auth on reuse (templates #404) | `adf_web` builds one HTTPResource per call, outside any Dagster resource scope, so it now calls `teardown_after_execution` once the call returns or fails. `adf_http_source` closes the caller-owned session from `get_session()` (`with`) | **run** against a local `http.server`: `test_a_web_call_closes_its_http_resource_session_after_the_request` (Basic auth, one closed session per call), `test_a_failed_web_call_still_closes_its_session`, `test_an_http_linked_service_download_closes_the_session_it_owns`, `test_http_resource_keeps_one_session_per_instance_in_the_installed_wheel` |
 
 ## Closed in 0.10.236, ADOPTED by the converter (released wheel; a faked azure-batch 14.2 client; never a live service)
 

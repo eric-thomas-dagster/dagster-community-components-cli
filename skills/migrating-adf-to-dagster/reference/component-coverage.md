@@ -48,6 +48,16 @@ Why Python is the default: a pipeline is one run with shared state (variables, `
 | BlobEventsTrigger | 1 | sensor (`adls_monitor`) when the trigger names its storage account, container and a plain path filter; else UNMAPPED (the fixture names no scope) | `adls_monitor` (`file_pattern`, `run_config_template` with `{file_name}` / `{directory}` / `{container}`, `ignore_empty_files`, `event_mode`, `start_from`): ADOPTED (0.10.227; `start_from: now` 0.10.228) | RUN with a faked listing: the RunRequest carries `@triggerBody().fileName` / `folderPath` as the pipeline parameters. Differences: it polls (every 30s) where ADF is pushed Event Grid events; it authenticates with DefaultAzureCredential; `start_from: now`: the first tick records a baseline, so files already there are not re-run. |
 | CustomEventsTrigger | 0 | sensor (`event_grid_sensor`) reading a Storage Queue the topic's Event Grid subscription delivers to; UNMAPPED when it names no event types | `event_grid_sensor` (`source: storage_queue`, `event_types`, `subject_begins_with` / `subject_ends_with`, `run_config_template` with `{subject}` / `{event_type}` / `{data.<path>}`): ADOPTED (0.10.229) | RUN with a faked queue: the matching event's RunRequest carries `@triggerBody().event.subject` and `.data.<path>` as the pipeline parameters, and a non-matching event is filtered out. Difference: ADF subscribes to the topic itself; here an Event Grid subscription must deliver to the queue |
 
+## What the 0.10.266 adoption changed
+
+1. The generated project pins `dagster-community-components>=0.10.266`. The whole suite was re-run on 0.10.266 (count in `README.md`).
+2. `http_resource` now keeps one session per instance, closed by `teardown_after_execution` (templates #404). The runtime builds one resource per Web activity call, so `adf_web` now calls `teardown_after_execution` once the call ends. `adf_http_source` closes the session that `get_session()` hands it. Run against a local `http.server` in `tests/test_registry_adoption_0_10_266.py`.
+3. Nothing else from 0.10.238 to 0.10.266 needed a change:
+   - The aliases removed from `sql_asset` and `cron_schedule` (templates #303) are not emitted.
+   - The op renames (templates #397) touch no emitted component.
+   - `key_vault_resource`'s single `SecretClient` (templates #405) fits the runtime's one resource per vault.
+4. No open wishlist row was closed: none was open. Fixtures: no change, because what the converter emits did not change.
+
 ## What the 0.10.236 adoption changed
 
 1. The generated project pins `dagster-community-components>=0.10.236`.
