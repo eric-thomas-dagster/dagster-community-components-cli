@@ -967,7 +967,8 @@ def test_project_python_prefers_project_venv(tmp_path: Path, monkeypatch):
 
     venv = _make_project_with_venv(tmp_path, with_package=False)
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
-    assert Path(project_python(tmp_path)).resolve().is_relative_to(venv.resolve())
+    # Not .resolve() on the interpreter: on Linux it's a symlink out of the venv.
+    assert Path(project_python(tmp_path)).parent.parent.resolve() == venv.resolve()
 
 
 def test_cli_add_as_package_sees_package_in_project_venv(tmp_path: Path, monkeypatch):
@@ -1051,3 +1052,212 @@ def test_output_glyphs_do_not_crash_on_cp1252_pipe(tmp_path: Path):
     )
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
     assert "✓ ok" in proc.stdout.decode("utf-8")
+
+
+# ── add --from-plan ────────────────────────────────────────────────────────────
+
+_PLAN_MANIFEST = {
+    "version": "1.0.0",
+    "components": [
+        {
+            "id": "polars_pipeline",
+            "name": "Polars Pipeline",
+            "category": "transformation",
+            "component_type": "dagster_community_components.PolarsPipelineComponent",
+            "component_url": "https://raw.example.com/assets/polars_pipeline/component.py",
+            "schema_url": "https://raw.example.com/assets/polars_pipeline/schema.json",
+            "dependencies": {"pip": ["dagster", "polars"]},
+        },
+        {
+            "id": "cron_schedule",
+            "name": "CronSchedule",
+            "category": "infrastructure",
+            "component_type": "dagster_community_components.CronScheduleComponent",
+            "component_url": "https://raw.example.com/schedules/cron_schedule/component.py",
+            "dependencies": {"pip": ["polars", "croniter>=1.0"]},
+        },
+    ],
+}
+
+
+def _write_plan(tmp_path: Path, components: list[dict]) -> Path:
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"components": components}))
+    return plan
+
+
+def _run_plan(tmp_path: Path, args: list[str], *, missing=None, installed=True):
+    """Invoke `add --from-plan` with the registry, project and env stubbed out.
+
+    Returns (result, install_calls)."""
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "proj"\n')
+    runner = CliRunner()
+    calls: list = []
+
+    class _Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return _Proc()
+
+    with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
+        "dagster_component_cli.cli.find_project_root", return_value=tmp_path
+    ), patch(
+        "dagster_component_cli.cli.package_installed", return_value=installed
+    ), patch(
+        "dagster_component_cli.cli.project_python", return_value="python"
+    ), patch(
+        "dagster_component_cli.cli._missing_requirements",
+        side_effect=(lambda reqs, py: list(reqs)) if missing is None else (lambda reqs, py: missing),
+    ), patch(
+        "dagster_component_cli.cli.shutil.which", return_value="/usr/bin/uv"
+    ), patch("dagster_component_cli.cli.subprocess.run", side_effect=fake_run):
+        MockReg.return_value = _registry_with(_PLAN_MANIFEST)
+        result = runner.invoke(main, args)
+    return result, calls
+
+
+def test_add_from_plan_writes_final_defs_and_installs_once(tmp_path: Path):
+    plan = _write_plan(tmp_path, [
+        {
+            "id": "polars_pipeline",
+            "target_dir": "src/proj/defs/revenue_by_region",
+            "attributes": {
+                "asset_name_prefix": "revenue_by_region",
+                "source": {"kind": "upstream_asset", "upstream_asset_key": "sales"},
+                "steps": [{"group_by": ["region"], "agg": {"revenue": "sum"}}],
+                "write_csv": True,
+                "note": "Revenue: by region",
+            },
+        },
+        {
+            "id": "cron_schedule",
+            "target_dir": "src/proj/defs/morning_schedule",
+            "attributes": {"cron_schedule": "0 7 * * *", "asset_selection": ["revenue_by_region"]},
+        },
+    ])
+    result, calls = _run_plan(
+        tmp_path, ["add", "--from-plan", str(plan), "--auto-install", "--manager", "uv", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+
+    rev = tmp_path / "src/proj/defs/revenue_by_region/defs.yaml"
+    sched = tmp_path / "src/proj/defs/morning_schedule/defs.yaml"
+    assert rev.exists() and sched.exists()
+    text = rev.read_text()
+    assert "type: dagster_community_components.PolarsPipelineComponent" in text
+    assert "TODO" not in text  # final config, no stub placeholder
+    assert (tmp_path / "src/proj/defs/revenue_by_region/.dg-community.json").exists()
+    # Nothing at the component-id folder (no stub that a load could trip over)
+    assert not (tmp_path / "src/proj/defs/polars_pipeline").exists()
+
+    yaml = __import__("pytest").importorskip("yaml")
+    parsed = yaml.safe_load(text)
+    assert parsed["attributes"] == {
+        "asset_name_prefix": "revenue_by_region",
+        "source": {"kind": "upstream_asset", "upstream_asset_key": "sales"},
+        "steps": [{"group_by": ["region"], "agg": {"revenue": "sum"}}],
+        "write_csv": True,
+        "note": "Revenue: by region",
+    }
+    assert yaml.safe_load(sched.read_text())["attributes"]["cron_schedule"] == "0 7 * * *"
+
+    # ONE install call for the union of requirements, recorded with `uv add`.
+    assert len(calls) == 1
+    cmd, kwargs = calls[0]
+    assert cmd[:2] == ["uv", "add"]
+    assert cmd[2:] == ["dagster", "polars", "croniter>=1.0"]
+    assert kwargs["cwd"] == str(tmp_path)
+
+    summary = json.loads(result.stdout[result.stdout.index("{"):])
+    assert summary["ok"] is True
+    assert [c["id"] for c in summary["components"]] == ["polars_pipeline", "cron_schedule"]
+    assert summary["install"]["ran"] is True
+
+
+def test_add_from_plan_skips_install_when_satisfied(tmp_path: Path):
+    plan = _write_plan(tmp_path, [{"id": "cron_schedule", "target_dir": "d/s", "attributes": {}}])
+    result, calls = _run_plan(tmp_path, ["add", "--from-plan", str(plan), "--auto-install"], missing=[])
+    assert result.exit_code == 0, result.output
+    assert calls == []
+    text = (tmp_path / "d/s/defs.yaml").read_text()
+    assert "attributes" not in text
+
+
+def test_add_from_plan_adds_umbrella_package_when_missing(tmp_path: Path):
+    plan = _write_plan(tmp_path, [{"id": "cron_schedule", "target_dir": "d/s"}])
+    result, calls = _run_plan(
+        tmp_path, ["add", "--from-plan", str(plan), "--auto-install", "--manager", "uv"], installed=False
+    )
+    assert result.exit_code == 0, result.output
+    assert calls[0][0][2] == "dagster-community-components"
+
+
+def test_add_from_plan_unknown_id_writes_nothing(tmp_path: Path):
+    plan = _write_plan(tmp_path, [
+        {"id": "cron_schedule", "target_dir": "d/s"},
+        {"id": "nope_component", "target_dir": "d/n"},
+    ])
+    result, calls = _run_plan(tmp_path, ["add", "--from-plan", str(plan), "--auto-install"])
+    assert result.exit_code == 1
+    assert "nope_component" in result.output
+    assert not (tmp_path / "d").exists()
+    assert calls == []
+
+
+def test_add_from_plan_refuses_existing_without_force(tmp_path: Path):
+    (tmp_path / "d/s").mkdir(parents=True)
+    (tmp_path / "d/s/defs.yaml").write_text("type: x\n")
+    plan = _write_plan(tmp_path, [{"id": "cron_schedule", "target_dir": "d/s"}])
+    result, _ = _run_plan(tmp_path, ["add", "--from-plan", str(plan), "--auto-install"])
+    assert result.exit_code == 1
+    assert (tmp_path / "d/s/defs.yaml").read_text() == "type: x\n"
+    result, _ = _run_plan(tmp_path, ["add", "--from-plan", str(plan), "--auto-install", "--force"])
+    assert result.exit_code == 0, result.output
+    assert "CronScheduleComponent" in (tmp_path / "d/s/defs.yaml").read_text()
+
+
+def test_add_from_plan_same_component_twice(tmp_path: Path):
+    plan = _write_plan(tmp_path, [
+        {"id": "cron_schedule", "target_dir": "d/a", "attributes": {"cron_schedule": "0 7 * * *"}},
+        {"id": "cron_schedule", "target_dir": "d/b", "attributes": {"cron_schedule": "0 8 * * *"}},
+    ])
+    result, _ = _run_plan(tmp_path, ["add", "--from-plan", str(plan), "--auto-install", "--no-install"])
+    assert result.exit_code == 0, result.output
+    assert '"0 8 * * *"' in (tmp_path / "d/b/defs.yaml").read_text()
+
+
+def test_add_from_plan_type_override(tmp_path: Path):
+    plan = _write_plan(tmp_path, [
+        {"id": "cron_schedule", "target_dir": "d/s", "type": "dagster_community_components.RealName"},
+    ])
+    result, _ = _run_plan(tmp_path, ["add", "--from-plan", str(plan), "--auto-install"])
+    assert result.exit_code == 0, result.output
+    assert "type: dagster_community_components.RealName" in (tmp_path / "d/s/defs.yaml").read_text()
+
+
+def test_add_requires_id_or_plan(tmp_path: Path):
+    result = CliRunner().invoke(main, ["add"])
+    assert result.exit_code != 0
+    assert "COMPONENT_ID" in result.output
+
+
+def test_add_help_lists_from_plan():
+    """Designer feature-detects batch support from this help text."""
+    result = CliRunner().invoke(main, ["add", "--help"])
+    assert "--from-plan" in result.output
+
+
+def test_yaml_lines_round_trip():
+    yaml = __import__("pytest").importorskip("yaml")
+    from dagster_component_cli.cli import _yaml_lines
+
+    data = {
+        "a": "plain", "b": "needs: quoting", "c": "yes", "d": None, "e": 3, "f": 1.5,
+        "g": [1, "x", {"k": "v", "n": [True, False]}], "h": {}, "i": [], "j": "multi\nline",
+        "k": [[1, 2], []], "l": "", "m": "0 7 * * *", "n": "123", "o": "üñí",
+    }
+    assert yaml.safe_load("\n".join(_yaml_lines(data))) == data
