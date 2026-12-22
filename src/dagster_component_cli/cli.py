@@ -37,6 +37,37 @@ from .project import (
 from .registry import Registry, fetch_file
 from .templates import CLAUDE_MD, COPILOT_INSTRUCTIONS, CURSORRULES
 
+
+def _make_streams_unicode_safe() -> None:
+    """Keep output glyphs (✓ ✗ ⚠ ·) from crashing the CLI.
+
+    On Windows, a piped or redirected stdout/stderr defaults to the ANSI code
+    page (cp1252), which cannot encode them: rich raised UnicodeEncodeError
+    *after* the work was done, so commands like `add --as-package` exited
+    non-zero although they had succeeded. Piped output switches to UTF-8 (what
+    agents and CI read); a console that can't encode keeps its encoding and
+    replaces the glyph instead of raising.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        try:
+            "✓✗⚠·→".encode(encoding)
+            continue
+        except (UnicodeEncodeError, LookupError):
+            pass
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            if stream.isatty():
+                reconfigure(errors="replace")
+            else:
+                reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
+_make_streams_unicode_safe()
 console = Console()
 err = Console(stderr=True, style="red")
 
