@@ -208,7 +208,9 @@ def _job(defs):
 def test_definitions_load_through_the_projects_loader_and_hold_assets():
     defs = _defs()
     dg.Definitions.validate_loadable(defs)
-    assert defs.assets, "the project defines no asset"
+    # a DAG that persists nothing is rewritten as a job of ops (no asset): then the job named after the DAG must be a job of ops
+    op_job = any(j.name == JOB and isinstance(j, dg.JobDefinition) for j in (defs.jobs or []))
+    assert defs.assets or op_job, "the project defines no asset, and no job of ops named after the DAG"
 
 
 def test_job_and_schedule_match_the_airflow_dag():

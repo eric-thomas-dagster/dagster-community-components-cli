@@ -17,9 +17,10 @@ Gates (all must pass; a gate that cannot run FAILS, it is never skipped silently
                            same value as Airflow's (a task `folded into` another has no value of its own to compare). Without a baseline: `not run (no baseline)`, which does not fail the gate and is recorded as such.
   5. no secret values      no credential-looking literal in the module or the component YAML.
   6. no invented APIs      every import resolves to a real module and name, and every `type:` in the component YAML is an importable class.
-  7. tasks accounted for   the module docstring names every Airflow task and says what happened to it (replaced, folded, dropped).
+  7. tasks accounted for   the header (every module docstring, leading `#` comment block and defs.yaml comment block, merged) names every Airflow task and says what happened to it (replaced, folded, dropped),
+                           and the asset or op it names exists in the loaded definitions.
   8. task states           where an Airflow baseline exists (`--baseline DIR` with airflow1.json/airflow2.json; runs under exec_guard.py): the project is run in the measurement's sandbox and each task's final state (success, failed,
-                           skipped, upstream_failed), the outcome, the failure behaviour and the observable effects (files, SQLite rows, HTTP requests, mails, S3 objects) are compared with Airflow's; the gate
+                           skipped, upstream_failed; for a task mapped to an op, that op's step), the outcome, the failure behaviour and the observable effects (files, SQLite rows, HTTP requests, mails, S3 objects) are compared with Airflow's; the gate
                            names every task that differs. A task folded into another asset whose Airflow state is `skipped` (a branch not taken) is an accepted representation difference only when the
                            decision record declares `fallback to plain Python: <reason>` (or `not preserved`); the native optional-output form is the expected path, where the skipped state itself is compared. Without a baseline: `not run`, which does not fail the gate.
   9. decision record       the header has a `Decision record:` section with `- <behaviour>: preserved | not preserved: <why>` for every behaviour the spec flags (skip/branch, trigger rules, retries, pools,
@@ -315,18 +316,20 @@ def g_apis(texts: dict[str, str], project: Path, pkg: str) -> dict[str, Any]:
 
 
 def g_tasks(spec: dict[str, Any], header: str, summary: dict[str, Any]) -> dict[str, Any]:
-    """Every Airflow task is named in the header (module docstring or defs.yaml comment block) with what happened to it, and a task `replaced by`, `folded into` or `merged into` an asset names an asset KEY that exists in the
-    loaded definitions (resolved as the behaviour comparison resolves it: full key, last segment or function name)."""
+    """Every Airflow task is named in the header (module docstrings, leading `#` comment blocks of the modules, defs.yaml comment blocks: merged) with what happened to it, and a task `replaced by`, `folded into` or `merged into`
+    names an asset KEY or an op that exists in the loaded definitions (resolved as the behaviour comparison resolves it: full key, last segment or function name; an op by its name or node handle, inside a graph-backed
+    asset or in a job of ops)."""
     missing = [t["task_id"] for t in spec["tasks"] if t["task_id"] not in header]
     nostatus = [t["task_id"] for t in spec["tasks"] if t["task_id"] in header and not re.search(rf"{re.escape(t['task_id'])}[^\n]*(replaced|folded|dropped|merged)", header)]
     unresolved: list[str] = []
     if "error" not in summary and not missing and not nostatus:
         import behavior_compare as BC
-        tm = BC.parse_header(header, [t["task_id"] for t in spec["tasks"]], sorted(summary["assets"]), {k: v for k, v in summary["assets"].items() if v})
-        unresolved = [f"{t} ({v['mode']} but no loaded asset key matches)" for t, v in tm.items() if v["mode"] in ("replaced", "folded", "merged") and not v["asset"]]
+        ops = summary.get("ops") or {}
+        tm = BC.name_matched_ops(BC.parse_header(header, [t["task_id"] for t in spec["tasks"]], sorted(summary["assets"]), {k: v for k, v in summary["assets"].items() if v}, ops), ops)
+        unresolved = [f"{t} ({v['mode']} but no loaded asset key or op matches)" for t, v in tm.items() if v["mode"] in ("replaced", "folded", "merged") and not v["asset"] and not v.get("op")]
     ok = not missing and not nostatus and not unresolved
     return gate("tasks_accounted_for", ok, "every Airflow task is named in the header with what happened to it, and each asset it names exists in the loaded definitions" if ok
-                else f"missing from the header: {missing}; named without replaced/folded/dropped/merged: {nostatus}; asset not found among the loaded asset keys: {unresolved}")
+                else f"missing from the header: {missing}; named without replaced/folded/dropped/merged: {nostatus}; asset not found among the loaded asset keys (nor an op among the loaded ops): {unresolved}")
 
 
 GATED_RULES = {"all_done", "all_failed", "one_failed", "one_success", "none_failed", "none_failed_min_one_success", "none_failed_or_skipped", "none_skipped", "always"}
@@ -373,7 +376,7 @@ def g_states(spec: dict[str, Any], project: Path, baseline: Path | None, source:
     dims = res["dimensions"]
     problems = []
     for x in (dims.get("tasks", {}).get("evidence") or {}).get("differences", []) if dims.get("tasks", {}).get("verdict") == "differ" else []:
-        problems.append(f"task `{x['task']}`: Airflow {x['airflow']}, rewrite {x['route']}" + (f" (asset `{x['asset']}`)" if x.get("asset") else ""))
+        problems.append(f"task `{x['task']}`: Airflow {x['airflow']}, rewrite {x['route']}" + (f" (op `{x['op']}`)" if x.get("op") else f" (asset `{x['asset']}`)" if x.get("asset") else ""))
     for n in ("outcome", "failure", "files", "sqlite", "http", "smtp", "s3"):
         if dims.get(n, {}).get("verdict") == "differ":
             problems.append(f"{n}: {json.dumps(dims[n].get('evidence'), default=str)[:240]}")
