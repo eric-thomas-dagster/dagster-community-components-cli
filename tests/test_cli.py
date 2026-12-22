@@ -967,7 +967,8 @@ def test_project_python_prefers_project_venv(tmp_path: Path, monkeypatch):
 
     venv = _make_project_with_venv(tmp_path, with_package=False)
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
-    assert Path(project_python(tmp_path)).resolve().is_relative_to(venv.resolve())
+    # Not .resolve() on the interpreter: on Linux it's a symlink out of the venv.
+    assert Path(project_python(tmp_path)).parent.parent.resolve() == venv.resolve()
 
 
 def test_cli_add_as_package_sees_package_in_project_venv(tmp_path: Path, monkeypatch):

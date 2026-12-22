@@ -233,7 +233,11 @@ def package_installed(module: str, *, python: str | None = None) -> bool:
     import the package, so this stays fast even for heavy packages.
     """
     python = python or project_python()
-    if Path(python).resolve() == Path(sys.executable).resolve():
+    # Compare the paths as given, NOT resolved: a venv's bin/python is a symlink
+    # to its base interpreter, so on Linux/macOS the project's venv python and
+    # the CLI's own (uvx tool venv) python often resolve to the SAME file -- and
+    # an in-process check then looked at the CLI's environment, not the project's.
+    if os.path.abspath(python) == os.path.abspath(sys.executable):
         import importlib.util
 
         return importlib.util.find_spec(module) is not None
