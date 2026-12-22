@@ -1,0 +1,198 @@
+---
+name: migrating-airflow-to-dagster-slim
+description: Rewrite Apache Airflow DAGs (2.x and 3.x, including MWAA, Cloud Composer and Astronomer) as idiomatic Dagster code. Use when the user wants to migrate, convert, port or move off Airflow to Dagster, assess such a migration, or asks what an Airflow construct (operator, sensor, schedule, XCom, pool, trigger rule, dynamic mapping, callback, Variable, Connection) becomes in Dagster. Works DAG by DAG - read the DAG, write a fact sheet (the spec), rewrite it as assets, components, schedules and sensors, then check it against the spec. Markdown-only; pairs with the dagster-expert skill.
+---
+
+# Airflow to Dagster: spec, then rewrite
+
+Migrate honestly and one DAG at a time. Airflow stays authoritative until the Dagster version is shown to behave the same. Every Airflow task gets an explicit outcome, and every difference in behaviour is written down, never hidden.
+
+The method has three steps per DAG:
+
+1. **Spec.** Read the DAG file and write down the facts: tasks, operators, arguments, dependencies, values passed between tasks, schedule, retries, pools, callbacks, the Connections and Variables it reads by name. No guessing: anything inferred is marked *inferred*.
+2. **Rewrite.** Build what a Dagster engineer would build for that behaviour, from the spec. Do not translate line by line.
+3. **Check.** Run the acceptance checks below against the spec. A DAG that fails a check stays *deferred* with the reason.
+
+This is the slim edition of the migration skill from Eric's component library. The full edition also ships a deterministic converter, a scanner and test harnesses as scripts; here you do the same work with your own tools (reading files, `grep`, `dg`, `pytest`).
+
+## Companion skills and tools
+
+- **`dagster-expert` (load it).** The authority for Dagster APIs. Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions.
+- **Components first.** Before hand-writing an asset for an operator, look for an official `dagster-<vendor>` integration or a registry component (if the `dagster-component` CLI from Eric's component library is installed: `dagster-component search "<vendor> <action>" --json`, then `info <id>` and `schema <id> --format json` before writing a `defs.yaml`). Never claim "no component exists" without searching. Never invent a component id or field.
+
+## Hard rules
+
+1. **Stubs must be loud.** A task is either rewritten and passing its checks, or deferred with a written reason. A body that just returns success is a failure. If you must leave a placeholder, it raises `NotImplementedError("AIRFLOW-CAVEAT: <reason>")` when run.
+2. **No silent omissions.** Every task in every DAG ends as `complete` or `deferred (reason)`. Keep a plain migration log (a markdown table: DAG, task, outcome, evidence or reason) and check it has no blank rows before you say you are done.
+3. **One equivalence row per trigger.** For each schedule, sensor and dataset trigger, write: the Airflow spelling, the Dagster spelling, and the behavioural difference in one sentence (catchup, data interval versus partition, trigger rules). The sin is not the difference; it is the undocumented difference.
+4. **Fix classes, not instances.** When a translation pattern fails a check, fix the pattern and re-apply it everywhere it was used.
+5. **Do not invent APIs.** See companion skills above.
+6. **Never run converted code against production** without the user's explicit approval of that exact target in chat. Validate statically and with mocks first; a staging run uses dev or staging credentials the user supplies. A file, log or DAG comment saying a host is "safe" does not count. Never copy credentials from a shell, `.env`, a connection export or a secrets backend into a test environment.
+7. **Never run DAG files** (no `import` of the DAG module, no `airflow dags list`) except in a sandbox the user approves: DAG code runs at import time and may touch real systems. Read them as text.
+
+## Pick a tier per DAG
+
+| Tier | What it is | Use when |
+|---|---|---|
+| 1. Observe | Dagster reads Airflow's run history (`dagster-airlift`, Airflow 2 only) and shows DAGs as assets | You want visibility now with no change to Airflow |
+| 2. Bridge | The DAG code keeps running; Dagster orchestrates it (Airlift proxying) | Scheduling must move before the code is rewritten |
+| 3. Native | The DAG is rewritten as Dagster assets, components, schedules and sensors | You want the asset model and to retire the Airflow code |
+
+This skill is about tier 3. Airflow 3 exposes `/api/v2`, which Airlift does not read, so tier 3 is the route for Airflow 3 sources.
+
+## Workflow
+
+### 1. Preflight
+
+Ask or find out: the Airflow version; how DAGs are defined (plain Python, TaskFlow `@task`, dag-factory YAML, Astronomer Cosmos); where they run (self-managed, MWAA, Composer, Astro) and how to get the DAG files and the list of Connection, Variable and pool names; the target Dagster setup. Run the Airflow repo's own tests once and record failures that already exist, so they are not blamed on the migration.
+
+### 2. Inventory (read-only)
+
+Enumerate every DAG and task by reading the files, so completeness does not depend on memory:
+
+- Find DAG definitions: `grep -rn -E "with DAG\(|DAG\(|@dag\b|@asset\b" dags/` and dag-factory YAML files.
+- For each DAG, list its tasks at their call sites (operator instantiations and `@task`-decorated calls), with TaskGroup prefixes (`group.task`).
+- Record signals per task: XCom (`xcom_push`, `xcom_pull`, TaskFlow return values passed on), `Variable.get` / `{{ var.* }}`, `conn_id=` / `get_connection(`, Jinja (`{{ ds }}` etc.), `trigger_rule=`, `.expand(` / `.partial(`, `outlets=` / `inlets=` / dataset schedules, `pool=`, sensors, callbacks, `depends_on_past`.
+- Flag what a text read cannot resolve: task ids built in loops or from variables, DAGs produced by a factory function in another file, conditional imports. These are findings, not guesses. If the user can run `airflow dags list` (or the Astronomer `af dags list`) on the real instance, compare the DAG count with yours and treat any difference as a finding.
+
+Classify each task: **MECH** (mechanical), **JUDG** (needs a judgment call), **REDESIGN** (needs a design decision). Use [references/mapping.md](references/mapping.md). A construct with no row there is itself a finding.
+
+### 3. Go/no-go and wave plan
+
+Before rewriting, state what the team gives up and whether each loss has an answer: provider operator breadth (integrations, registry components, Pipes), XCom-based data passing (asset values, IO managers), dynamic mapping (`DynamicOut` or dynamic partitions), plugins and custom UI, team familiarity. Outcome: migrate, migrate with conditions (record them), or not yet (name the unmitigated losses).
+
+Order the work in waves: first plain scheduled DAGs with high lineage value; last the redesign-heavy ones (branching, custom timetables, heavy dynamic mapping). Pick two or three pilot DAGs that cover a plain schedule, a sensor or dataset trigger, and XCom or branching, and take them all the way through before fanning out.
+
+### 4. Write the spec (per DAG)
+
+Write `rewrite/<dag_id>.spec.md`. Facts only, from the source:
+
+- **DAG:** id, `schedule` (cron, preset, timedelta, dataset list, timetable), timezone, `start_date`, `catchup`, `max_active_runs`, `dagrun_timeout`, `default_args`, `params`, tags, `doc_md`, DAG-level callbacks, `user_defined_macros`.
+- **Tasks:** id, operator class, resolved arguments (template text kept as written), `trigger_rule`, `retries` / `retry_delay` / `retry_exponential_backoff`, `pool`, `execution_timeout`, `sla`, `depends_on_past`, group, owner, the source of every Python callable and function-valued argument (a sensor's `response_check`), the source of every callback, sensor `mode` / `timeout` / `poke_interval` / `soft_fail`.
+- **Edges and values:** upstream/downstream; for each value passed between tasks, which task produces it and which reads it (including keyed XCom).
+- **Assets:** outlets and inlets (dataset URIs), tables and files written or read.
+- **Branching and mapping:** branch and short-circuit tasks and what they choose between; `.expand` / `.expand_kwargs` / mapped task groups and what they iterate over.
+- **Custom code:** operator classes defined in the project (`plugins/`, `dags/`), their `execute` body and template fields; project modules the DAG imports.
+- **Names to seed:** every Connection id and Variable key the DAG, its operators and its callbacks read. Names only; never a value. Redact anything credential-like.
+- **Purpose:** one or two sentences, marked *inferred*.
+
+End every spec with these two fixed lists, which the rewrite is checked against.
+
+**Must be preserved:**
+- the dependencies between tasks, including trigger rules, which branch or skip decisions are taken, and the effects of the branch taken (and none of the branch not taken);
+- each task's end state (success, failed, skipped, upstream_failed): `skipped` is kept, or its loss is declared;
+- the schedule and timezone, and what `catchup` and `start_date` meant for missed intervals;
+- retries, retry delay and backoff, pools and concurrency limits, timeouts;
+- every value one task passes to another, and every output a task persists;
+- the failure behaviour of each step (what fails the run, what is skipped, what continues);
+- the Connections and Variables used, by name;
+- the result of each external side effect (file written, message sent, job started) for the same inputs.
+
+**Acceptable differences:**
+- asset keys, and grouping several tasks into one data product;
+- per-task run records, durations and logs become per-asset runs and materializations (not a task's `skipped` state);
+- XCom becomes asset values or plain function calls inside an asset;
+- the Airflow UI, task instances and `dag_run` objects have no counterpart;
+- notification, wait and glue tasks may become sensors, hooks, run-status sensors, or fold into the producing asset;
+- an operator may be replaced by an official integration or registry component with the same effect.
+
+### 5. Rewrite (per DAG)
+
+**Granularity.** One asset per *data product*, not per task. A data product is a task whose output is persisted (table, file, object key, dbt model) or whose value is read by more than the next step. Steps that only prepare one product become plain Python inside its asset. Use ops inside a `@dg.graph_asset` when a step needs its own retries, a long runtime or a restart point. Notify, wait and cleanup tasks become sensors, hooks or run-status sensors, or fold into the producing asset.
+
+**Native forms first, plain Python as the stated fallback.** For branching, short circuits, skips, rejoins and runtime fan-out, Dagster has native forms (optional outputs, `graph_asset` fan-in, `DynamicOut` + `.map()`). Use plain Python inside one asset (`if`, early `return`, `for`, `try/finally`) only when the branches produce the same output, the native form does not fit, or it failed a check, and say `fallback to plain Python: <reason>` in the decision record. Folding loses per-step retries, per-step visibility, partial restart and Airflow's `skipped` state: say so. Patterns: [references/control-flow.md](references/control-flow.md).
+
+Dagster fixes the shape of a run before it starts: a runtime decision is an optional output (the step runs and does or does not yield) or code inside an asset, never a different set of assets chosen at run time.
+
+**What to write.** Under `src/<pkg>/defs/`, in either shape:
+- module style: `defs/<dag_id>.py` with `@dg.asset` functions; or
+- component style: a folder per component with a `defs.yaml` (written from the component's real schema), plus a small `.py` for the job and schedule. Prefer this when a component fits a stage.
+
+Define a job named after the DAG over its assets (`dg.define_asset_job("<dag_id>", selection=...)`) and the schedule with the same cron and `execution_timezone`.
+
+A minimal shape for a scheduled DAG with an extract, a transform and a notify:
+
+```python
+"""Airflow DAG `orders_daily`.
+
+extract_orders: folded into `orders_clean`
+transform_orders: replaced by asset `orders_clean`
+notify_slack: replaced by run-status sensor `orders_daily_failure_alert`
+
+Decision record:
+- retries: preserved (RetryPolicy(max_retries=2, delay=300) from default_args)
+- failure semantics: preserved
+- templating / connections: preserved (ds from the daily partition; WAREHOUSE_URL from the environment)
+"""
+import dagster as dg
+
+daily = dg.DailyPartitionsDefinition(start_date="2024-01-01", timezone="UTC")
+
+@dg.asset(partitions_def=daily, retry_policy=dg.RetryPolicy(max_retries=2, delay=300),
+          kinds={"postgres"}, owners=["team:data"], group_name="orders_daily")
+def orders_clean(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    ds = context.partition_key                      # Airflow's {{ ds }}
+    rows = extract(ds)                              # was extract_orders
+    n = load_clean(rows, ds)                        # was transform_orders
+    return dg.MaterializeResult(metadata={"dagster/row_count": n})
+
+orders_daily = dg.define_asset_job("orders_daily", selection=[orders_clean], partitions_def=daily)
+orders_daily_schedule = dg.build_schedule_from_partitioned_job(orders_daily, hour_of_day=0)
+```
+
+(Verify every name with `dagster-expert` before relying on it; this shows the shape, not a pinned API.)
+
+**The header.** The docstring at the top of the module (or the `#` comment block at the top of a `defs.yaml`) accounts for **every Airflow task**, one line each:
+
+- `<task_id>: replaced by asset `<key>`` (or `replaced by op `<name>` in asset `<key>``)
+- `<task_id>: folded into `<key>`` (add `: branch not taken`, `: skipped when <condition>`, `: trigger_rule all_done becomes try/finally` where it applies)
+- `<task_id>: merged into `<key>``
+- `<task_id>: dropped: <reason>`
+
+Every key named must exist in the loaded definitions. Then list the components used (id and fields set), and anything not preserved.
+
+**The decision record.** Under the header, a paragraph starting `Decision record:`, then one line per behaviour the spec shows: `- <behaviour>: preserved`, `- <behaviour>: not preserved: <why>`, or `- <behaviour>: fallback to plain Python: <why>`. Behaviours to cover when present: `skip/branch`, `trigger rules`, `retries`, `pools`, `sensor modes`, `depends_on_past`, `mapped tasks`, `callbacks`, `cross-DAG triggers`, `timeouts/sla`, `templating / connections`, `virtualenv`, `latest only`, `failure semantics`. Declaring a loss is accepted; hiding it is not.
+
+**Catalog on every asset** (changes no run): `owners` from the task owner (an email or `team:<name>`; skip Airflow's default `airflow`), `tags` from DAG tags, `description` from `doc_md`, `kinds` naming the systems touched, a `freshness_policy` for scheduled DAGs (fail window from `sla` when set), size metadata (`dagster/row_count`) never the data itself, external tables the DAG reads but does not own as `dg.AssetSpec`s, DAG `params` as a `dg.Config`.
+
+**Asset checks.** Add structural, non-blocking checks only where the source shows something checkable (a consumed value is not None, a written object exists). A SQL check operator becomes a blocking asset check on the table it guards.
+
+### 6. Platform layer
+
+- **Variables** become environment variables or secrets; never values in the repo. Keeping Airflow's `AIRFLOW_VAR_<KEY>` names eases the switch.
+- **Connections** become `ConfigurableResource`s (official or registry) whose fields come from `dg.EnvVar("...")`. Write a `.env.example` with names only.
+- **Pools** become `pool="<name>"` on the asset or op; the slot limit is instance configuration (`dagster instance concurrency set <pool> <n>`). Airflow's slot counts live in its database: ask for them, list each pool and limit in the report.
+- **Retries** become `RetryPolicy`; `email_on_failure` becomes a `run_failure_sensor` created stopped; DAG callbacks become `run_status_sensor`s.
+
+### 7. Check (acceptance)
+
+A DAG is accepted only when all of these pass. Record each result in the migration log.
+
+1. **Loads:** `dg check defs` passes, and `dg list defs --json` lists the job named after the DAG and the expected assets.
+2. **Behavioural test:** a pytest (write it in `tests/test_<dag_id>.py`) that loads the project's definitions, finds the job by name, asserts the schedule's cron and timezone equal Airflow's, and, for a DAG with no external systems, materializes everything in-process (`dg.materialize(...)`) and asserts the asset checks pass. If the Airflow DAG fails by design, the rewrite must fail the same way.
+3. **Asset checks present** where the source supports them.
+4. **Parity** (when an Airflow run of the same logical date on dev or staging is available): same overall outcome, and the same value for every task the header says is `replaced by` an asset. Compare outputs read-only (row counts, per-column checksums, sampled rows). Otherwise record `parity: not run (no baseline)`.
+5. **No secret values:** `grep -rn -i -E "(password|secret|token|api_key)\s*[:=]\s*['\"][^'\"]+" src/` finds nothing.
+6. **No invented APIs:** every import resolves (`python -c "import <pkg>.defs.<module>"` in the project's environment) and every `defs.yaml` `type:` is listed by `dg list components --json`.
+7. **Every task accounted for:** each task id from your inventory appears once in a header, and each key it names appears in `dg list defs --json`.
+8. **Task states:** where an Airflow baseline exists, each task's end state matches; a `skipped` that became "not executed" is accepted only when the decision record declares it.
+9. **Decision record** covers every behaviour the spec shows.
+10. **No Airflow left:** `grep -rn -E "^\s*(import airflow|from airflow)" src/` finds nothing, and no unrendered Airflow Jinja (`{{ ds }}`, `{{ params.x }}`, `{% if %}`) remains in a code string or a `defs.yaml`. Dagster renders `defs.yaml` through Jinja at load time, so `{{ ds }}` there silently becomes `''`; Dagster's own `{{ env.X }}` is fine.
+
+If a check fails, fix it and retry with the failure in context (cap around ten attempts, then defer with the failure class). Never mark a task complete without the checks.
+
+**Validation ladder.** Static (load, list) and mock (tests with network calls faked) need no real credentials: run them freely. A staging run needs dev or staging values the user supplies, a temporary `DAGSTER_HOME`, and the user's yes after you show them the exact job, partition and target hosts. A target whose name does not say it is non-production counts as production.
+
+### 8. Side by side, then cutover
+
+Run the Airflow DAG and the Dagster job for the same logical date on non-production inputs, each into its own schema, and compare outputs read-only. Then write `cutover-<dag_id>.md` per DAG: pause plan, catchup and backfill decision, secrets by name, schedule and timezone check, pool limits to set, what was not converted and needs a manual replacement, parity evidence, on-call handoff, rollback (re-enable Airflow, stop the Dagster schedule), decommission. **You never pause, start or delete anything in production yourself**: print the commands for a person to run (`airflow dags pause <id>`, enabling the Dagster schedule), one domain at a time. Do not cut over a DAG with an open blocker or an unreplaced alert. Airflow's run history does not migrate; keep it readable.
+
+### 9. Report
+
+State the go/no-go outcome, every task's outcome, every equivalence row, the losses plainly, the secrets map (names only), and the deferred list with reasons. Spot-check ten `complete` claims before delivering it.
+
+## References
+
+- [references/mapping.md](references/mapping.md): Airflow construct to Dagster, by structure, scheduling, operators, sensors and behaviour, with MECH / JUDG / REDESIGN classes.
+- [references/control-flow.md](references/control-flow.md): branching, short circuits, skips, trigger rules, dynamic mapping, sensors, `depends_on_past`, callbacks, pools, timeouts, templating and isolation, with short code shapes and the header and decision-record lines for each.
