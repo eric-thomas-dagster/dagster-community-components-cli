@@ -14,6 +14,15 @@ In Claude Code:
 
 Or upload the `skills/migrating-airflow-to-dagster-slim/` folder as a skill on claude.ai.
 
+The skill checks every Dagster API against the `dagster-expert` skill, which ships in Dagster's own `dagster` plugin:
+
+```
+/plugin marketplace add dagster-io/skills
+/plugin install dagster@dagster
+```
+
+If you have the older `dagster-expert` plugin installed, uninstall it (`/plugin uninstall dagster-expert`): it is now a stub with no Dagster guidance, and with both installed the stub may load instead.
+
 ## What it contains
 
 - `skills/migrating-airflow-to-dagster-slim/SKILL.md`: the workflow, hard rules and acceptance checks.

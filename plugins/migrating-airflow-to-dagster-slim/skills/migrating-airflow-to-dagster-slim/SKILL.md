@@ -22,7 +22,7 @@ This is the slim edition of the migration skill from Eric's component library. T
 
 ## Companion skills and tools
 
-- **`dagster-expert` (load it).** The authority for Dagster APIs. Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
+- **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills); the older plugin named `dagster-expert` is now an empty stub, so uninstall it. Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
 - **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions.
 - **Components first.** Before hand-writing an asset for an operator, look for an official `dagster-<vendor>` integration or a registry component (if the `dagster-component` CLI from Eric's component library is installed: `dagster-component search "<vendor> <action>" --json`, then `info <id>` and `schema <id> --format json` before writing a `defs.yaml`). Never claim "no component exists" without searching. Never invent a component id or field.
 
