@@ -73,14 +73,36 @@ def yaml_header(text: str) -> str:
     return "\n".join(out)
 
 
+def py_header_comments(src: str) -> str:
+    """The `#` comment lines at the head of a Python module (before its first statement other than the docstring), one leading space removed: a module may carry its header accounting there.
+    The same reading as parity/behavior_compare.py `py_header_comments` (the gates and the behaviour comparison must see the same header)."""
+    try:
+        body = ast.parse(src).body
+    except SyntaxError:
+        return ""
+    if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) and isinstance(body[0].value.value, str):
+        body = body[1:]
+    stop = body[0].lineno - 1 if body else len(src.splitlines())
+    if body and getattr(body[0], "decorator_list", None):
+        stop = min(stop, min(d.lineno for d in body[0].decorator_list) - 1)
+    out = []
+    for ln in src.splitlines()[:stop]:
+        s = ln.strip()
+        if s.startswith("#") and not s.startswith("#!") and not re.match(r"#.*coding[:=]", s):
+            out.append(s[1:][1:] if s[1:2] == " " else s[1:])
+    return "\n".join(out)
+
+
 def doc_of_source(path: str | Path, src: str) -> str:
-    """the header text of one file: a Python module's docstring, or a defs.yaml's comment block."""
+    """the header text of one file: a Python module's docstring followed by its leading `#` comment block, or a defs.yaml's comment block."""
     if str(path).endswith((".yaml", ".yml")):
         return yaml_header(src)
     try:
-        return ast.get_docstring(ast.parse(src)) or ""
+        doc = ast.get_docstring(ast.parse(src)) or ""
     except SyntaxError:
         return ""
+    com = py_header_comments(src)
+    return doc + ("\n" + com if doc and com else com)
 
 
 def sources(project: Path, pkg: str | None = None) -> dict[str, str]:
@@ -196,6 +218,31 @@ for a in defs.assets or []:
             except Exception:
                 pass
 out["assets"] = {{k: node.get(k) for k in sorted(set(keys))}}
+def _ops(gd, prefix=""):
+    o = {{}}
+    for n in getattr(gd, "nodes", None) or []:
+        h = prefix + n.name
+        if getattr(n.definition, "node_defs", None) is not None:
+            o.update(_ops(n.definition, h + "."))
+        else:
+            o[h] = n.definition.name
+    return o
+ops = {{}}
+try:
+    for a in defs.assets or []:
+        if isinstance(a, dg.AssetsDefinition):
+            nd = a.node_def
+            if getattr(nd, "node_defs", None) is not None:
+                ops.update({{h: {{"op": n, "asset_node": nd.name}} for h, n in _ops(nd, nd.name + ".").items()}})
+            else:
+                ops[nd.name] = {{"op": nd.name, "asset_node": nd.name, "asset_op": True}}
+    for j in defs.jobs or []:
+        if isinstance(j, dg.JobDefinition):
+            for h, n in _ops(j.graph).items():
+                ops.setdefault(h, {{"op": n, "asset_node": None, "job": j.name}})
+except Exception:
+    pass
+out["ops"] = ops
 out["jobs"] = sorted(j.name for j in (defs.jobs or []))
 out["schedules"] = [{{"name": s.name, "cron": s.cron_schedule if isinstance(s.cron_schedule, str) else list(s.cron_schedule), "timezone": s.execution_timezone or "UTC"}} for s in (defs.schedules or []) if isinstance(s, dg.ScheduleDefinition)]
 out["sensors"] = sorted(s.name for s in (defs.sensors or []))
@@ -204,7 +251,7 @@ print("SUMMARY:" + json.dumps(out))
 
 
 def defs_summary(project: Path, pkg: str | None = None, python: str | None = None, timeout: int = 180) -> dict[str, Any]:
-    """{assets: {key: node name}, checks: ['asset:check'], jobs: [name], schedules: [{name, cron, timezone}], sensors: [name]} of the LOADED definitions, from a subprocess (so a failing import is reported, not raised).
+    """{assets: {key: node name}, ops: {node handle: {op, asset_node}}, checks: ['asset:check'], jobs: [name], schedules: [{name, cron, timezone}], sensors: [name]} of the LOADED definitions, from a subprocess (so a failing import is reported, not raised).
     On failure: {'error': '...'}."""
     project = Path(project).resolve()
     pkg = pkg or package_of(project)

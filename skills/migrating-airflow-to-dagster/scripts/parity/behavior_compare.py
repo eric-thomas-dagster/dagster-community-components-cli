@@ -1,7 +1,8 @@
 """Compare one route's behaviour with the original DAG's behaviour in real Airflow, dimension by dimension. Pure functions: no Airflow, no Dagster import.
 
 Inputs are the JSON files `run_airflow.py` (twice: the baseline and its repeat) and `run_dagster.py` (once per route) write, the DAG's spec (`dag_spec.py`, which carries the Airflow metadata), and the
-route's task map (which Airflow task became which Dagster asset). Every dimension ends as one of:
+route's task map (which Airflow task became which Dagster asset, or which op: a task the header maps to an op inside a graph-backed asset or in a job of ops is judged by that op's STEP and compared on the op's
+output value, and the ordering is read from the run's step graph). Every dimension ends as one of:
 
     match         both sides were compared and agree
     differ        both sides were compared and disagree (the evidence lists exactly what)
@@ -255,9 +256,16 @@ def baseline_class(a1: dict[str, Any], a2: dict[str, Any] | None, spec: dict[str
 
 
 # ---- task map ------------------------------------------------------------------------------------------------------------------------------------------
-def parse_header(doc: str, task_ids: list[str], asset_keys: list[str], node_names: dict[str, str]) -> dict[str, dict[str, Any]]:
-    """The rewrite's header accounting: task_id -> {mode: replaced|folded|merged|dropped|None, asset: key|None}. `asset` is resolved against the loaded assets (full key, last segment, or function name)."""
+OP_WORDS = ("op", "ops", "step", "steps")
+
+
+def parse_header(doc: str, task_ids: list[str], asset_keys: list[str], node_names: dict[str, str], ops: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    """The rewrite's header accounting: task_id -> {mode: replaced|folded|merged|dropped|None, asset: key|None} plus `op`: a node handle when the line maps the task to an op (`replaced by op `x` in asset `y``,
+    an op of a job of ops). `asset` is resolved against the loaded assets (full key, last segment, or function name); `op` against the route's ops `{node handle: op name | {"op": name, ...}}` (the op's name, the
+    handle, or its last segment; an op named in several graph-backed assets is narrowed to the asset the line names). A name preceded by `op` / `step` is an op; any other name is an asset first, and an op only
+    when no name on the line is an asset."""
     out: dict[str, dict[str, Any]] = {}
+    opname = {h: (v.get("op") if isinstance(v, dict) else v) for h, v in (ops or {}).items()}
 
     def resolve(name: str) -> str | None:
         name = name.strip().strip("`")
@@ -270,9 +278,18 @@ def parse_header(doc: str, task_ids: list[str], asset_keys: list[str], node_name
             if fn == name:
                 return k
         return None
+
+    def resolve_op(name: str, asset: str | None = None) -> str | None:
+        name = name.strip().strip("`")
+        cands = sorted(h for h, o in opname.items() if name in (h, o, h.split(".")[-1]))
+        if len(cands) > 1 and asset and node_names.get(asset):
+            cands = [h for h in cands if h.startswith(node_names[asset] + ".")] or cands
+        if len(cands) > 1:
+            cands = [h for h in cands if h.split(".")[-1] == name] or cands
+        return cands[0] if cands else None
+    lines = doc.splitlines()
     for tid in task_ids:
-        mode, asset = None, None
-        lines = doc.splitlines()
+        mode, asset, op = None, None, None
         own = [ln for ln in lines if re.match(rf"\s*[-*]?\s*`?{re.escape(tid)}`?\s*[:(]", ln)]      # the task's own accounting line first: another task's line may mention this id in passing
         for ln in own + [x for x in lines if x not in own]:
             if not re.search(rf"(?<![\w]){re.escape(tid)}(?![\w])", ln):
@@ -282,43 +299,106 @@ def parse_header(doc: str, task_ids: list[str], asset_keys: list[str], node_name
                 continue
             mode = m.group(1)
             after, before = ln.split(m.group(0), 1)[1], ln.split(m.group(0), 1)[0]
-            for t in re.findall(r"`([^`]+)`", after) + [x for x in re.findall(r"`([^`]+)`", before) if x != tid]:     # after the mode word first, and there an asset named like the task counts (`x: replaced by asset `x``); before it, the task's own backticked name does not
-                if r := resolve(t):
+            named = [(w.lower(), t) for w, t in re.findall(r"(?:(\w+)\s+)?`([^`]+)`", after)]
+            op_only = []
+            for w, t in named + [("", x) for x in re.findall(r"`([^`]+)`", before) if x != tid]:     # after the mode word first, and there an asset named like the task counts (`x: replaced by asset `x``); before it, the task's own backticked name does not
+                if w in OP_WORDS:
+                    op = op or resolve_op(t)
+                    continue
+                if asset is None and (r := resolve(t)):
                     asset = r
-                    break
+                elif opname and (o := resolve_op(t)):
+                    op_only.append(o)
             if asset is None:
-                for t in re.findall(r"\b([A-Za-z_][\w./-]*)\b", ln.split(m.group(0), 1)[1]):
+                for t in re.findall(r"\b([A-Za-z_][\w./-]*)\b", after):
                     if (r := resolve(t)):
                         asset = r
                         break
+            if op is None and asset is None and op_only and mode != "dropped":
+                op = op_only[0]
+            if op and asset and len([h for h, o in opname.items() if o == opname[op]]) > 1:          # the same op name in several graphs: the one inside the asset the line names
+                op = resolve_op(opname[op], asset) or op
             break
-        out[tid] = {"mode": mode, "asset": asset}
+        out[tid] = {"mode": mode, "asset": asset, **({"op": op} if op and mode != "dropped" else {})}
     return out
 
 
+def name_matched_ops(taskmap: dict[str, dict[str, Any]], ops: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """A task the header maps to no asset and no op, while the route has exactly one op named like the task (its op name or node name, not a plain asset's own op): mapped to that op (`by: name`)."""
+    for tid, v in taskmap.items():
+        if v.get("mode") == "dropped" or v.get("asset") or v.get("op"):
+            continue
+        c = sorted(h for h, o in (ops or {}).items() if not (isinstance(o, dict) and o.get("asset_op")) and tid in ((o.get("op") if isinstance(o, dict) else o), h.split(".")[-1]))
+        if len(c) == 1:
+            v["op"], v["by"] = c[0], "name"
+    return taskmap
+
+
 def rewrite_taskmap(sources: dict[str, str], spec: dict[str, Any], route: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], str | None]:
-    """task id -> {mode, asset} from the rewrite's header, over {path: source} of its defs modules and the route's run result (its assets)."""
+    """task id -> {mode, asset[, op]} from the rewrite's header (merged over every file that carries accounting), over {path: source} of its defs modules and the route's run result (its assets and ops)."""
     ids = [t["task_id"] for t in spec["tasks"]]
-    doc, path = module_doc_with_accounting(sources, ids)
-    assets = (route.get("structure") or {}).get("assets") or {}
-    return parse_header(doc, ids, sorted(assets), {k: v.get("node") for k, v in assets.items()}), path
+    doc, paths = header_accounting(sources, ids)
+    st = route.get("structure") or {}
+    assets = st.get("assets") or {}
+    ops = st.get("ops") or {}
+    tm = parse_header(doc, ids, sorted(assets), {k: v.get("node") for k, v in assets.items()}, ops)
+    return name_matched_ops(tm, ops), (", ".join(paths) or None)
+
+
+def yaml_comment_block(src: str) -> str:
+    return "\n".join((ln.strip()[1:][1:] if ln.strip()[1:2] == " " else ln.strip()[1:]) for ln in src.splitlines() if ln.strip().startswith("#") and not ln.strip().startswith("# yaml-language-server"))
+
+
+def py_header_comments(src: str) -> str:
+    """The `#` comment lines at the head of a Python module (before its first statement other than the docstring), one leading space removed: a module may carry its header accounting there instead of in a docstring."""
+    try:
+        body = ast.parse(src).body
+    except SyntaxError:
+        return ""
+    if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) and isinstance(body[0].value.value, str):
+        body = body[1:]
+    stop = body[0].lineno - 1 if body else len(src.splitlines())
+    if body and getattr(body[0], "decorator_list", None):
+        stop = min(stop, min(d.lineno for d in body[0].decorator_list) - 1)
+    out = []
+    for ln in src.splitlines()[:stop]:
+        s = ln.strip()
+        if s.startswith("#") and not s.startswith("#!") and not re.match(r"#.*coding[:=]", s):
+            out.append(s[1:][1:] if s[1:2] == " " else s[1:])
+    return "\n".join(out)
+
+
+def header_of_source(path: str, src: str) -> str:
+    """the header text of one file: a defs.yaml's comment block, or a Python module's docstring followed by its leading `#` comment block."""
+    if str(path).endswith((".yaml", ".yml")):
+        return yaml_comment_block(src)
+    try:
+        doc = ast.get_docstring(ast.parse(src)) or ""
+    except SyntaxError:
+        return ""
+    com = py_header_comments(src)
+    return doc + ("\n" + com if doc and com else com)
+
+
+def header_accounting(sources: dict[str, str], task_ids: list[str]) -> tuple[str, list[str]]:
+    """The header accounting of the whole project, merged: every defs module's docstring and leading `#` comment block and every defs.yaml comment block, the file naming the most tasks first (so where two files
+    account for the same task, the main header's line wins: files are ordered by how many tasks have their own accounting line there, then by how many tasks they name; `parse_header` takes each task's OWN line
+    wherever it is). Returns (text, the paths that name a task)."""
+    docs = []
+    for path, src in sorted(sources.items()):
+        doc = header_of_source(path, src)
+        own = sum(1 for t in task_ids if re.search(rf"^\s*[-*]?\s*`?{re.escape(t)}`?\s*[:(].*\b(?:replaced|folded|merged|dropped)\b", doc, re.M))
+        n = sum(1 for t in task_ids if re.search(rf"(?<![\w]){re.escape(t)}(?![\w])", doc))
+        if doc:
+            docs.append((-own, -n, str(path), doc))
+    docs.sort()
+    return "\n\n".join(d for *_, d in docs), [p for _, n, p, _ in docs if n < 0]
 
 
 def module_doc_with_accounting(sources: dict[str, str], task_ids: list[str]) -> tuple[str, str | None]:
-    """the module docstring that names the most Airflow tasks (the header accounting), over {path: source}."""
-    best, best_n, best_path = "", -1, None
-    for path, src in sorted(sources.items()):
-        if str(path).endswith((".yaml", ".yml")):                       # a component folder's header: the `#` comment block of its defs.yaml
-            doc = "\n".join((ln.strip()[1:][1:] if ln.strip()[1:2] == " " else ln.strip()[1:]) for ln in src.splitlines() if ln.strip().startswith("#") and not ln.strip().startswith("# yaml-language-server"))
-        else:
-            try:
-                doc = ast.get_docstring(ast.parse(src)) or ""
-            except SyntaxError:
-                continue
-        n = sum(1 for t in task_ids if t in doc)
-        if n > best_n:
-            best, best_n, best_path = doc, n, path
-    return best, best_path
+    """kept for callers of the old name: the merged header accounting (`header_accounting`) and the first file that names a task."""
+    doc, paths = header_accounting(sources, task_ids)
+    return doc, (paths[0] if paths else None)
 
 
 def airflow_overall(a1: dict[str, Any], spec: dict[str, Any]) -> tuple[str, str | None]:
@@ -391,6 +471,48 @@ def dagster_states(route: dict[str, Any]) -> dict[str, str]:
         else:
             out[k] = s
     return out
+
+
+def step_states(route: dict[str, Any]) -> dict[str, str]:
+    """node handle -> success | failed | skipped | upstream_failed, from the run's step record (`run_dagster.step_record`): a step that never started is upstream_failed when a step it depends on (transitively, across
+    graph-backed assets) failed, otherwise skipped (a branch not taken, an optional output not yielded)."""
+    steps = route.get("steps") or {}
+    anc = reach({h: set(v.get("upstream") or []) for h, v in steps.items()})
+    st = {h: norm_state(v.get("state")) for h, v in steps.items()}
+    out = {}
+    for h, s_ in st.items():
+        if s_ == "not_run":
+            out[h] = "upstream_failed" if any(st.get(a) in ("failed", "upstream_failed") for a in anc.get(h, set())) else "skipped"
+        else:
+            out[h] = s_
+    return out
+
+
+def op_value(outputs: dict[str, Any], ax: Any) -> Any:
+    """The value of an op for a task's XCom: its only yielded output; with several (a branch op yields the followed ids on each followed output, a short circuit its condition on `result` and a token on `go`) the one equal
+    to Airflow's value, else `result`, else the first by name. None when the op yielded nothing."""
+    vals = {k: v for k, v in (outputs or {}).items() if v is not None}
+    if not vals:
+        return None
+    if len(vals) == 1:
+        return next(iter(vals.values()))
+    for k in sorted(vals):
+        if same_value(ax, vals[k]):
+            return vals[k]
+    return vals.get("result", vals[sorted(vals)[0]])
+
+
+def same_value(ax: Any, rv: Any) -> bool:
+    """Airflow's XCom record against a route's value (JSON text): equal as text, or for a mapped task (a list of per-instance records) equal to the route's collected list."""
+    a_cmp = ax if not isinstance(ax, list) else json.dumps([json.loads(x) for x in ax], sort_keys=True)
+    if a_cmp == rv:
+        return True
+    if isinstance(ax, list):
+        try:
+            return json.loads(rv) == [json.loads(x) for x in ax]
+        except Exception:
+            return False
+    return False
 
 
 def compare_maps(label: str, a1: dict[str, Any], a2: dict[str, Any] | None, route: dict[str, Any], show: int = 8) -> dict[str, Any]:
@@ -467,6 +589,7 @@ def compare(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] | None,
 
     # --- task outcomes
     ds = dagster_states(route)
+    ss = step_states(route)                                              # a task the header maps to an op (inside a graph-backed asset, or in a job of ops) is judged by that op's STEP, not by an asset
     a_tasks = a1.get("tasks", {})
     a2_tasks = (a2 or {}).get("tasks", {})
     # a task whose final state is not the same in EVERY recorded Airflow run (the two this measurement ran, plus any earlier run of the same DAG the kit baked in: `extra_runs`) is nondeterministic in the baseline:
@@ -497,8 +620,15 @@ def compare(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] | None,
             skipped.append(f"{tid}: dropped by the route (header)")
             excused_tasks[tid] = "dropped by the route by design (glue)"
             continue
+        op = tm.get("op")
+        if op and op in ss:
+            rs = ss[op]
+            cmp_rows.append({"task": tid, "op": op, **({"asset": asset} if asset else {}), "mode": tm.get("mode") or "mapped", "airflow": at, "route": rs})
+            if at != rs and not (at in ("skipped", "upstream_failed") and rs in ("skipped", "upstream_failed")):
+                bad.append({"task": tid, "op": op, "airflow": at, "route": rs})
+            continue
         if not asset or asset not in ds:
-            bad.append({"task": tid, "airflow": at, "route": "no asset accounts for this task" + (f" (header says {tm.get('mode')} but names no loadable asset)" if tm.get("mode") else "")})
+            bad.append({"task": tid, "airflow": at, "route": "no asset or op accounts for this task" + (f" (header says {tm.get('mode')} but names no loadable asset or op)" if tm.get("mode") else "")})
             continue
         rs = ds[asset]
         if at == "skipped" and rs == "success" and tm.get("mode") in ("folded", "merged") and accept_folded_skips and route_kind == "rewrite":
@@ -541,11 +671,11 @@ def compare(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] | None,
                 vskip.append(f"{tid}: {tm['mode']} into another asset, no value of its own")
             continue
         asset = tm.get("asset") if route_kind == "rewrite" else (taskmap.get(tid) or {}).get("asset")
-        if not asset or asset not in route.get("assets", {}):
+        op = tm.get("op") if route_kind == "rewrite" and tm.get("op") in (route.get("steps") or {}) else None       # an op's own output value, not the asset's: a branch op, a mapped op, an op of a job of ops
+        if not op and (not asset or asset not in route.get("assets", {})):
             continue
         ax = (a_tasks.get(tid, {}).get("xcom") or {}).get("return_value")
         ax2 = ((a2_tasks.get(tid, {}).get("xcom") or {}).get("return_value")) if a2 else ax
-        rv = route["assets"][asset].get("value")
         if ax is None or ax in ("null", "[null]"):
             vskip.append(f"{tid}: Airflow recorded no value")
             continue
@@ -559,24 +689,20 @@ def compare(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] | None,
         if isinstance(ax, str) and re.match(r'^"?[\w.]+@version=\d+\(', ax):
             vskip.append(f"{tid}: Airflow's XCom record is a serializer-encoded object ({ax[:40].strip(chr(34))}...), not comparable as JSON")
             continue
+        rv = op_value(route["steps"][op].get("outputs"), ax) if op else route["assets"][asset].get("value")
         if rv is None or rv == "null":
             (vdiff if tid in consumed else vskip).append({"task": tid, "airflow": str(ax)[:120], "route": "no value", "consumed": tid in consumed} if tid in consumed else f"{tid}: route returns no value and nothing consumes Airflow's")
             continue
         vals.append(tid)
         a_cmp = ax if not isinstance(ax, list) else json.dumps([json.loads(x) for x in ax], sort_keys=True)
         r_cmp = rv
-        same = a_cmp == r_cmp
-        if not same and isinstance(ax, list):                               # a mapped task: Airflow's instances against the route's collected list
-            try:
-                same = json.loads(rv) == [json.loads(x) for x in ax]
-            except Exception:
-                pass
+        same = same_value(ax, rv)                                           # a mapped task: Airflow's instances against the route's collected list
         if not same and isinstance(ax, str) and isinstance(rv, str) and (why := wallclock_only_difference(ax, rv, a1.get("run_epoch"))):
             vskip.append(f"{tid}: {why}")
             vals.pop()
             continue
         if not same:
-            vdiff.append({"task": tid, "airflow": str(a_cmp)[:160], "route": str(r_cmp)[:160], "consumed": tid in consumed})
+            vdiff.append({"task": tid, "airflow": str(a_cmp)[:160], "route": str(r_cmp)[:160], "consumed": tid in consumed, **({"op": op} if op else {})})
     if vdiff:
         dims["values"] = dim(DIFFER, evidence={"differences": vdiff[:12], "not_compared": vskip[:8]}, compared=len(vals) + len(vdiff), any_consumed=any(isinstance(d, dict) and d.get("consumed") for d in vdiff))
     elif vals:
@@ -612,7 +738,7 @@ def compare(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] | None,
     stub_errs = stub_failures(route, base_text)
     note_missing_modules(out, route, base_text)
     if out["rollup"]["verdict"] == "matches-baseline-failure":
-        route_errs = [e for a in (route.get("assets") or {}).values() if a.get("state") == "failed" for e in (a.get("errors") or [])]
+        route_errs = [e for a in (route.get("assets") or {}).values() if a.get("state") == "failed" for e in (a.get("errors") or [])] or [e for x in (route.get("steps") or {}).values() if x.get("state") == "failed" for e in (x.get("errors") or [])]
         out["rollup"]["cause"] = failure_cause(a1.get("errors", []), route_errs)
     if out["rollup"]["verdict"] == "matches-baseline-failure" and stub_errs:           # the route "fails the same way" only because a loud stub (AIRFLOW-CAVEAT) fails: nothing was converted
         out["rollup"]["detail"] = "stub-matches-failure"
@@ -640,11 +766,12 @@ def metadata_dims(spec: dict[str, Any], route: dict[str, Any], taskmap: dict[str
     for tid, t in sorted(tasks.items()):
         tm = taskmap.get(tid, {})
         asset = tm.get("asset")
-        if not asset or asset not in (st.get("assets") or {}) or tm.get("mode") not in ("replaced", None):
+        op_ = tm.get("op") if tm.get("op") in (st.get("ops") or {}) and tm.get("mode") in ("replaced", None) else None
+        if not op_ and (not asset or asset not in (st.get("assets") or {}) or tm.get("mode") not in ("replaced", None)):
             if tm.get("mode") in ("folded", "merged"):
                 rskip.append(f"{tid}: {tm['mode']} into another asset")
             continue
-        a = st["assets"][asset]
+        a = st["ops"][op_] if op_ else st["assets"][asset]                  # a task mapped to an op: that op's own retry policy and pool
         retries = int(t.get("retries") or 0)
         pol = a.get("retry") or []
         got = max((p["max_retries"] for p in pol), default=0)
@@ -660,13 +787,30 @@ def metadata_dims(spec: dict[str, Any], route: dict[str, Any], taskmap: dict[str
             prows.append(tid)
             if (pool and pool not in route_pools) or (not pool and route_pools):
                 pbad.append({"task": tid, "airflow": pool, "route": route_pools})
-    out["retries"] = dim(DIFFER, evidence={"differences": rbad[:10]}) if rbad else (dim(MATCH, compared=len(rrows), evidence={"not_compared": rskip[:5]} if rskip else None) if rrows else dim(NOT, "no task maps one to one to an asset"))
+    out["retries"] = dim(DIFFER, evidence={"differences": rbad[:10]}) if rbad else (dim(MATCH, compared=len(rrows), evidence={"not_compared": rskip[:5]} if rskip else None) if rrows else dim(NOT, "no task maps one to one to an asset or an op"))
     out["pools"] = dim(DIFFER, evidence={"differences": pbad[:10]}) if pbad else (dim(MATCH, compared=len(prows)) if prows else dim(NOT, "neither the DAG nor the route uses a pool"))
     # dependencies among mapped tasks: Airflow's order against the route's asset graph
     edges = {t: set(tt.get("upstream", [])) for t, tt in tasks.items()}
     ar = reach(edges)
-    amap = {t: taskmap[t]["asset"] for t in tasks if taskmap.get(t, {}).get("asset") in (st.get("assets") or {})}
-    rd = reach({k: set(v.get("deps", [])) for k, v in (st.get("assets") or {}).items()})
+    steps = route.get("steps") or {}
+    if steps and any(v.get("op") for v in taskmap.values()):
+        # some task maps to an op: the ordering is read from the run's STEP graph (op to op inside a graph-backed asset, and across assets), each task placed at its op, or at the step that yields its asset
+        amap = {}
+        for t in tasks:
+            tm = taskmap.get(t, {})
+            if tm.get("mode") == "dropped":
+                continue
+            if tm.get("op") in steps:
+                amap[t] = tm["op"]
+            elif tm.get("asset") in (st.get("assets") or {}):
+                a_ = st["assets"][tm["asset"]]
+                u_ = a_.get("step") if a_.get("step") in steps else (a_.get("node") if a_.get("node") in steps else None)
+                if u_:
+                    amap[t] = u_
+        rd = reach({h: set(v.get("upstream") or []) for h, v in steps.items()})
+    else:
+        amap = {t: taskmap[t]["asset"] for t in tasks if taskmap.get(t, {}).get("asset") in (st.get("assets") or {})}
+        rd = reach({k: set(v.get("deps", [])) for k, v in (st.get("assets") or {}).items()})
     miss, extra, n = [], [], 0
     for u, au in amap.items():
         for v, av in amap.items():
@@ -684,7 +828,7 @@ def metadata_dims(spec: dict[str, Any], route: dict[str, Any], taskmap: dict[str
     elif n:
         out["dependencies"] = dim(MATCH, compared=n)
     else:
-        out["dependencies"] = dim(NOT, "no ordering between tasks that map to different assets")
+        out["dependencies"] = dim(NOT, "no ordering between tasks that map to different assets or ops")
     jobs = st.get("jobs", [])
     out["job"] = dim(MATCH if spec["dag_id"] in jobs else DIFFER, evidence=None if spec["dag_id"] in jobs else {"expected_job": spec["dag_id"], "route_jobs": jobs}) if route_kind == "rewrite" else dim(MATCH if jobs else NOT, reason=None if jobs else "the converter defines no job in the module (it schedules assets)")
     return out

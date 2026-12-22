@@ -75,7 +75,7 @@ def compare_project(project: Path, spec: dict[str, Any], baseline_dir: Path, sou
 
 HINTS = {
     "outcome": "the run ended differently from Airflow's run",
-    "tasks": "a task ended in a different state from Airflow's (success / failed / skipped / upstream_failed); a task folded into another asset is judged by its asset",
+    "tasks": "a task ended in a different state from Airflow's (success / failed / skipped / upstream_failed); a task the header maps to an op is judged by that op's step, a task folded into another asset by its asset",
     "values": "a value Airflow returned (XCom) differs from the asset's value",
     "files": "files created or changed differ (name or content hash)",
     "sqlite": "SQLite rows differ", "http": "HTTP requests sent differ (method, URL, body)", "smtp": "mails sent differ", "s3": "S3 objects differ",
@@ -105,7 +105,7 @@ def render(res: dict[str, Any]) -> str:
         ev = d.get("evidence") or {}
         if n == "tasks":
             for x in ev.get("differences", []):
-                L.append(f"               - task `{x['task']}`: Airflow {x['airflow']}, yours {x['route']}" + (f" (asset `{x['asset']}`)" if x.get("asset") else ""))
+                L.append(f"               - task `{x['task']}`: Airflow {x['airflow']}, yours {x['route']}" + (f" (op `{x['op']}`)" if x.get("op") else f" (asset `{x['asset']}`)" if x.get("asset") else ""))
             for a in ev.get("accepted_representation", []):
                 L.append(f"               accepted: {a['task']}: folded into `{a['asset']}` (Airflow skipped)")
         elif n in ("values",):

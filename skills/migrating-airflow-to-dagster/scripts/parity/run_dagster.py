@@ -7,7 +7,8 @@
 
 The converter's output is loaded as one code location (its `definitions.py`, or its whole `defs/` folder of DAG folders and `defs.yaml` components; the older one-module-per-DAG
 layout is loaded module by module) and the DAG's assets are materialized, as `parity_dg.py` does. A rewrite is loaded the way `dg` loads the project, and its job named after the DAG is executed when there is one
-(otherwise every asset is materialized and that is recorded). Runs in the interpreter given by the caller: for a rewrite, the project's own virtualenv when it has one.
+(otherwise every asset is materialized and that is recorded); a rewrite with no asset (a job of ops, for a DAG that persists nothing) runs that job. Besides each asset's outcome, every op's STEP is recorded
+(`steps`: state, yielded output values, the steps it reads from) and the ops the route defines (`structure.ops`), so a task mapped to an op is judged by its step. Runs in the interpreter given by the caller: for a rewrite, the project's own virtualenv when it has one.
 """
 import importlib
 import json
@@ -222,6 +223,142 @@ def converter_dag_assets(dag_id):
     return [v for v in vals if isinstance(v, dg.AssetsDefinition) and not isinstance(v, dg.AssetChecksDefinition)]
 
 
+def producer(a, k):
+    """(node name inside the graph or None, the graph's closure of upstream node names) for the asset key k."""
+    gd = a.node_def
+    if getattr(gd, "node_defs", None) is None:
+        return None, set()
+    out_name = next((o for o, kk in a.keys_by_output_name.items() if kk == dg.AssetKey.from_user_string(k)), None)
+    node = next((m.maps_from.node_name for m in gd.output_mappings if m.graph_output_name == out_name), None)
+    anc, stack = set(), [node] if node else []
+    try:
+        while stack:
+            n = stack.pop()
+            for ups in gd.dependency_structure.input_to_upstream_outputs_for_node(n).values():
+                for oh in ups:
+                    if oh.node_name not in anc:
+                        anc.add(oh.node_name)
+                        stack.append(oh.node_name)
+    except Exception:
+        pass
+    return node, anc
+
+
+def producer_step(a, k):
+    """the step (node handle) that yields the asset key k: `<graph>.<op>` inside a graph-backed asset, the asset's own node otherwise."""
+    try:
+        node, _ = producer(a, k)
+        return f"{a.node_def.name}.{node}" if node else a.node_def.name
+    except Exception:
+        return None
+
+
+def op_nodes(gd, prefix=""):
+    """{node handle: op definition} of every op under a graph definition, by the handle its step key carries (`graph.op`, nested graphs joined with dots)."""
+    out = {}
+    for n in getattr(gd, "nodes", None) or []:
+        h = prefix + n.name
+        if getattr(n.definition, "node_defs", None) is not None:
+            out.update(op_nodes(n.definition, h + "."))
+        else:
+            out[h] = n.definition
+    return out
+
+
+def op_policy(op):
+    rp = getattr(op, "retry_policy", None)
+    pool = getattr(op, "pool", None) or (getattr(op, "tags", None) or {}).get("dagster/concurrency_key")
+    return ([{"max_retries": rp.max_retries, "delay_s": rp.delay, "backoff": str(rp.backoff) if rp.backoff else None}] if rp is not None else []), ([str(pool)] if pool else [])
+
+
+def op_structure(assets_, jobs_):
+    """{node handle: {op, asset_node, retry, pool}} of every op the route defines: the ops inside graph-backed assets (handle `<asset node>.<op>`), a plain asset's own op (handle = its node, asset_node = itself)
+    and the ops of a job of ops (`@dg.job`, handle = the node name). An Airflow task the header maps to an op is judged by that op's step."""
+    out = {}
+    try:
+        for a in assets_:
+            nd = a.node_def
+            if getattr(nd, "node_defs", None) is not None:
+                for h, op in op_nodes(nd, nd.name + ".").items():
+                    r_, p_ = op_policy(op)
+                    out[h] = {"op": op.name, "asset_node": nd.name, "retry": r_, "pool": p_}
+            else:
+                r_, p_ = op_policy(nd)
+                out[nd.name] = {"op": nd.name, "asset_node": nd.name, "retry": r_, "pool": p_, "asset_op": True}
+        for j in jobs_:
+            if isinstance(j, dg.JobDefinition):                                     # an asset job's ops are already listed under their assets (same handles); only a job of ops adds any
+                for h, op in op_nodes(j.graph).items():
+                    if h not in out:
+                        r_, p_ = op_policy(op)
+                        out[h] = {"op": op.name, "asset_node": None, "retry": r_, "pool": p_, "job": j.name}
+    except Exception as e_:  # noqa: BLE001
+        res["notes"].append(f"the op structure could not be read: {type(e_).__name__}: {str(e_)[:120]}")
+    return out
+
+
+MAPPED = re.compile(r"\[[^\]]*\]$")
+
+
+def step_record(r_, inst_):
+    """{node handle: {state, errors, outputs, upstream, mapped}} from the run's step events: success (the step ran and succeeded), failed, skipped (STEP_SKIPPED: an optional input was not yielded), not_run (never started:
+    the comparison resolves it to upstream_failed behind a failed step, else skipped). A mapped op's instances (`op[0]`, `op[1]`) are one node: failed when any instance failed. `outputs` holds each yielded output's value (JSON):
+    a mapped op's or a dynamic output's values are a list in mapping-key order (Airflow's map_index order). `upstream` is the node handles each step reads from, from the run's execution plan (across graph-backed assets too)."""
+    out = {}
+    fails_ = {}
+    for e in r_.all_events:
+        if not e.step_key:
+            continue
+        h = MAPPED.sub("", e.step_key)
+        s = out.setdefault(h, {"started": 0, "succeeded": 0, "failed": 0, "skipped": 0, "mapped": 0, "outputs": {}, "dynamic": set(), "errors": []})
+        t = e.event_type_value
+        if t == "STEP_START":
+            s["started"] += 1
+            s["mapped"] += e.step_key != h
+        elif t == "STEP_SUCCESS":
+            s["succeeded"] += 1
+        elif t == "STEP_SKIPPED":
+            s["skipped"] += 1
+        elif t == "STEP_FAILURE":
+            s["failed"] += 1
+            err = e.event_specific_data.error
+            while err is not None and getattr(err, "cause", None) is not None:
+                err = err.cause
+            s["errors"].append(f"{err.cls_name}: {(err.message or '').strip().splitlines()[-1][:300] if err.message else ''}" if err else "failed")
+        elif t == "STEP_OUTPUT":
+            soh = e.event_specific_data.step_output_handle
+            s["outputs"].setdefault(soh.output_name, None)
+            if soh.mapping_key is not None:
+                s["dynamic"].add(soh.output_name)
+    ups = {}
+    try:
+        snap = inst_.get_execution_plan_snapshot(r_.dagster_run.execution_plan_snapshot_id)
+        for st in snap.steps:
+            h = MAPPED.sub("", st.key)
+            ups.setdefault(h, set()).update(MAPPED.sub("", x.step_key) for i in st.inputs for x in i.upstream_output_handles)
+    except Exception as e_:  # noqa: BLE001
+        res["notes"].append(f"the step dependencies could not be read: {type(e_).__name__}")
+
+    def keyed(d):
+        ks = list(d)
+        ks.sort(key=lambda x: (0, int(x), "") if str(x).isdigit() else (1, 0, str(x)))
+        return [d[k] for k in ks]
+    rec = {}
+    for h in sorted(set(out) | set(ups)):
+        s = out.get(h) or {"started": 0, "succeeded": 0, "failed": 0, "skipped": 0, "mapped": 0, "outputs": {}, "dynamic": set(), "errors": []}
+        state = "failed" if s["failed"] else "success" if s["succeeded"] else "skipped" if s["skipped"] and not s["started"] else "not_run"
+        vals = {}
+        for name in s["outputs"]:
+            try:
+                v = r_.output_for_node(h, name)
+                if isinstance(v, dict) and (s["mapped"] or name in s["dynamic"]):
+                    v = keyed(v)
+                vals[name] = json.dumps(v, sort_keys=True, default=repr)[:200000]
+            except Exception:
+                vals[name] = None
+        rec[h] = {"state": state, "errors": s["errors"], "outputs": vals, "upstream": sorted(ups.get(h, set()) - {h}), "mapped": s["mapped"]}
+    return rec
+
+
 try:
     assets, checks, jobs, schedules, sensors, resources, defs = [], [], [], [], [], {}, None
     if cfg["kind"] == "converter" and converter_layout() == "location":
@@ -311,7 +448,10 @@ try:
             sensors = list(defs.sensors or [])
             resources = dict(defs.resources or {})
     if not assets:
-        raise RuntimeError("no asset was found in the route's output")
+        if cfg["kind"] == "rewrite" and cfg["dag_id"] in [j.name for j in jobs]:
+            res["notes"].append("no asset: the project is a job of ops (a DAG that persists nothing); its job named after the DAG is run and judged by its steps")
+        else:
+            raise RuntimeError("no asset was found in the route's output" + (", and no job named after the DAG" if cfg["kind"] == "rewrite" else ""))
     sk = {ident(k): a for a in assets for k in a.keys}
     key_of = {ident(k): k for a in assets for k in a.keys}
     cron = lambda s: s.cron_schedule if isinstance(s.cron_schedule, str) else list(s.cron_schedule)  # noqa: E731
@@ -319,7 +459,8 @@ try:
         "jobs": sorted(j.name for j in jobs),
         "schedules": [{"name": s.name, "cron": cron(s), "timezone": s.execution_timezone or "UTC", "job": getattr(s, "job_name", None)} for s in schedules],
         "sensors": sorted(s.name for s in sensors),
-        "assets": {k: {"deps": sorted(ident(d) for d in a.asset_deps.get(dg.AssetKey.from_user_string(k), [])), "node": a.node_def.name, "retry": retry_of(a, key_of[k]), "pool": pool_of(a, key_of[k]), "group": next(iter(a.group_names_by_key.values()), None)} for k, a in sk.items()},
+        "assets": {k: {"deps": sorted(ident(d) for d in a.asset_deps.get(dg.AssetKey.from_user_string(k), [])), "node": a.node_def.name, "step": producer_step(a, k), "retry": retry_of(a, key_of[k]), "pool": pool_of(a, key_of[k]), "group": next(iter(a.group_names_by_key.values()), None)} for k, a in sk.items()},
+        "ops": op_structure(assets, jobs),
     }
 
     class TO(Exception):
@@ -444,26 +585,6 @@ try:
                 base = f"{graph_name}.{node}"
                 return step == base or step.startswith(base + ".") or step.startswith(base + "[")
 
-            def producer(a, k):
-                """(node name inside the graph or None, the graph's closure of upstream node names) for the asset key k."""
-                gd = a.node_def
-                if getattr(gd, "node_defs", None) is None:
-                    return None, set()
-                out_name = next((o for o, kk in a.keys_by_output_name.items() if kk == dg.AssetKey.from_user_string(k)), None)
-                node = next((m.maps_from.node_name for m in gd.output_mappings if m.graph_output_name == out_name), None)
-                anc, stack = set(), [node] if node else []
-                try:
-                    while stack:
-                        n = stack.pop()
-                        for ups in gd.dependency_structure.input_to_upstream_outputs_for_node(n).values():
-                            for oh in ups:
-                                if oh.node_name not in anc:
-                                    anc.add(oh.node_name)
-                                    stack.append(oh.node_name)
-                except Exception:
-                    pass
-                return node, anc
-
             for k, a in sk.items():
                 nm = a.node_def.name
                 node, anc = producer(a, k)
@@ -497,6 +618,10 @@ try:
                 if e.event_type_value == "ASSET_CHECK_EVALUATION":
                     d = e.event_specific_data
                     res["checks"].append({"check": d.check_name, "asset": d.asset_key.to_user_string(), "passed": bool(d.passed)})
+            try:
+                res["steps"] = step_record(r, inst)
+            except Exception as e_:  # noqa: BLE001
+                res["notes"].append(f"the step states could not be recorded: {type(e_).__name__}: {str(e_)[:160]}")
         except TO:
             res["error"] = f"timeout {cfg.get('timeout_s', 300)}s"
         finally:

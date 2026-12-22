@@ -287,7 +287,8 @@ def run_one(a: argparse.Namespace, entry: dict[str, Any], key: str) -> dict[str,
     profile = load_profile(PROFILE_FILE, key)
     res = execute(priv / "behavior" / name, priv / "sandboxes" / name, spec, row["dag_id"], C.dag_file(work, manifest, row), work / "repos" / row["repo"],
                   a.venv_2 if row["airflow"] == "2" else a.venv_3, a.dagster_python, conv, work / a.run / name / "out" / entry["project"], routes, a.timeout, a.sleep_cap,
-                  deferred=stratum == "deferred", seed=seed_for(C.dag_file(work, manifest, row), work / "repos" / row["repo"], profile), extra_runs=earlier_baseline_runs(work, a.run, name), trace=not getattr(a, "no_trace", False), profile=profile, allow_install=getattr(a, "allow_install", False))
+                  deferred=stratum == "deferred", seed=seed_for(C.dag_file(work, manifest, row), work / "repos" / row["repo"], profile), extra_runs=earlier_baseline_runs(work, a.run, name), trace=not getattr(a, "no_trace", False), profile=profile, allow_install=getattr(a, "allow_install", False),
+                  reuse_baseline=getattr(a, "reuse_baseline", False))
     res.update({"key": key, "stratum": stratum, "manifest_stratum": row["converter"], "pattern": row["pattern"], "repo": row["repo"]})
     (priv / "behavior" / name / "behavior.json").write_text(json.dumps(res, indent=1, sort_keys=True, default=str) + "\n")
     return res
@@ -307,8 +308,10 @@ def earlier_baseline_runs(work: Path, run: str, name: str) -> list[dict[str, Any
 
 
 def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path: Path, root: Path, af_py: str, dagster_python: str, conv: dict[str, Any] | None, project: Path,
-            routes: list[str], timeout: int = 300, cap: float | None = None, deferred: bool = False, seed: dict[str, str] | None = None, extra_runs: list[dict[str, Any]] | None = None, trace: bool = True, profile: dict[str, Any] | None = None, allow_install: bool = False) -> dict[str, Any]:
-    """The four executions and the comparison for one DAG. `conv` is {"src": converted source dir, "report": the converter's report entry} or None; `project` is the rewrite's project root."""
+            routes: list[str], timeout: int = 300, cap: float | None = None, deferred: bool = False, seed: dict[str, str] | None = None, extra_runs: list[dict[str, Any]] | None = None, trace: bool = True, profile: dict[str, Any] | None = None, allow_install: bool = False,
+            reuse_baseline: bool = False) -> dict[str, Any]:
+    """The four executions and the comparison for one DAG. `conv` is {"src": converted source dir, "report": the converter's report entry} or None; `project` is the rewrite's project root.
+    `reuse_baseline`: the two Airflow runs already recorded in `out_dir` (airflow1/2.json and their logs, from an earlier measurement of the same DAG) are kept and Airflow is not run again; only the routes run."""
     out_dir, sb, dag_path, root, project = (Path(p).resolve() for p in (out_dir, sb, dag_path, root, project))
     af_py, dagster_python = str(Path(af_py).absolute()), str(Path(dagster_python).absolute())          # absolute, but not resolved: a virtualenv's python is a symlink and its bin directory must stay on the PATH
     if conv:
@@ -321,7 +324,8 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
     path_with = lambda py: {"PATH": str(Path(py).parent) + os.pathsep + os.environ.get("PATH", "")}      # noqa: E731  # `python`, `uv`, `dbt` of the route's own environment are on the PATH
     serial = writes_shared_paths(dag_path)
     kill_notes: dict[str, str | None] = {}
-    for label in ("airflow1", "airflow2"):
+    reuse = reuse_baseline and all((out_dir / f"{x}.json").exists() and (out_dir / f"{x}.log").exists() for x in ("airflow1", "airflow2"))
+    for label in () if reuse else ("airflow1", "airflow2"):
         r = fresh(sb / label)
         cfg = {"dag_file": str(dag_path), "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([root, dag_path.parent]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / f"{label}.json"), "timeout_s": timeout}
         (r / "config.json").write_text(json.dumps(cfg))
@@ -433,7 +437,7 @@ def assess(out_dir: Path, spec: dict[str, Any], dag_id: str, rep: dict[str, Any]
             r["stub_assets"] = sorted({tm[t]["asset"] for t in EC.converter_stratum(rep)[1] if t in tm and tm[t].get("asset")})       # a failing step that is a converter stub is never the DAG's own failure
         else:
             tm, hdr = rewrite_taskmap(project, spec, r)
-            r.setdefault("notes", []).append(f"header accounting read from {hdr}")
+            r.setdefault("notes", []).append(f"header accounting read from {hdr}")         # every file that accounts for a task, merged
         if route == "converter" and environment and environment.get("status") in ("failed", "timeout", "offline"):
             miss = missing_module(str(r.get("error")) + "\n" + "\n".join(map(str, r.get("errors") or [])), environment.get("requirements") or [])
             if miss:
@@ -525,6 +529,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--allow-install", action="store_true", help="let the harness install the converted project's requirements (converted_requirements.txt) into an overlay: wheels only, plain requirement lines only, "
                        "credentials removed, only the package index reachable. Off by default: installing runs third-party code")
         p.add_argument("--no-trace", action="store_true", help="do not record the call and command trace (the observation layer)")
+        p.add_argument("--reuse-baseline", action="store_true", help="keep the Airflow runs already recorded in <run>-private/behavior/<dag>/ (airflow1/2.json and logs) and run only the routes: for re-scoring the routes "
+                       "with a changed harness without running Airflow again (a DAG without recorded runs still runs Airflow)")
         if n == "one":
             p.add_argument("--key", required=True)
         else:
