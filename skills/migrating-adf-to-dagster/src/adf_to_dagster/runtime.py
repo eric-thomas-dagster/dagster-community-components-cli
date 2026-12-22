@@ -939,6 +939,9 @@ def adf_web(ctx: Ctx, name: str, url, method: str = "GET", headers: dict | None 
         if "still 202" in str(e):
             raise AdfFail(f"{name}: the asynchronous request did not complete in time ({e})")
         raise
+    finally:
+        # registry 0.10.266 (templates #404): the resource keeps one session per instance; this instance serves one call, so its session is closed here
+        res.teardown_after_execution(None)
     try:
         parsed = _json.loads(text)
     except ValueError:
@@ -1147,7 +1150,11 @@ def adf_http_source(ctx: "Ctx", name: str, url, *, method: str = "GET", headers=
         if not pfx:
             raise AdfExprError(f"set {a['pfx_env']} to the client certificate (a .pfx path or its base64 PKCS#12 content; the HTTP linked service's embeddedCertData)")
         kw.update(client_cert_pfx=pfx, client_cert_password=_conn_url(a.get("password_env") or "") or "")
-    session = HTTPResource(**kw).get_session()
+    with HTTPResource(**kw).get_session() as session:                              # get_session() returns a session the caller owns and closes
+        return _http_source_download(ctx, session, a, d, fname, name, method, url, headers, body, timeout_s, verify)
+
+
+def _http_source_download(ctx: "Ctx", session, a: dict, d: str, fname: str, name: str, method: str, url, headers, body, timeout_s: float, verify: bool) -> str:
     if a.get("type") in ("Basic", "Digest"):
         user = a.get("user") or _conn_url(a.get("user_env") or "")
         pwd = _conn_url(a["password_env"])

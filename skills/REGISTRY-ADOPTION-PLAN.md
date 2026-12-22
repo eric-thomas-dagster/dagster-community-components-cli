@@ -76,12 +76,20 @@ The open list is `migrating-adf-to-dagster/reference/component-wishlist-open.md`
   - templates #207: JSON path mappings into SQL run on `adls_to_database_asset`.
   - templates #210: anonymous HTTP byte copies run on `http_file_download_asset`.
 - **Default changes:** none affects ADF. Nothing selects `wait_until_asset`'s op by name, and `controlm_integration`, `sort` and `cross_tab` are not used.
-- **Still open** (`component-wishlist-open.md` rows 3, 6 to 8 and 17):
-  - `http_resource`: a literal OAuth2 client id, and Entra ID certificate auth.
-  - A webhook op that waits for its callback.
-  - Azure ML pipeline and Azure Batch components.
-  - A Salesforce V2 adoption check.
-  - How to write relative paths in `json_path_mappings`, since Dagster's native Jinja rendering evaluates `"['sku']"` as a list.
+- **Still open, as of then** (`component-wishlist-open.md` rows 3, 6 to 8 and 17). All were adopted on 0.10.234 to 0.10.236 (PRs #137, #145, #148). The pin went to 0.10.237 in #149.
+
+### ADF: 0.10.266 adopted (2026-12-22)
+
+- The converter and its generated projects pin `>=0.10.266`. The full ADF suite was re-run on 0.10.266.
+- **Open wishlist rows:** none. Rows 3, 6, 7, 8 and 17 were re-confirmed adopted. Their run tests pass on 0.10.266, and their fields were read in that wheel's `component.py`.
+- **Adopted:**
+  - templates #404: `http_resource` now caches one session per instance. The runtime builds one resource per Web activity call, so it closes that session through `teardown_after_execution`. The HTTP linked-service download closes the session that `get_session()` hands it.
+  - Tested in `tests/test_registry_adoption_0_10_266.py` against a local `http.server`.
+- **Default changes:** none affects ADF.
+  - The aliases removed in templates #303 (`sql_asset` `connection_env_var` / `connection_env`, `cron_schedule` `asset_selection`) are not emitted.
+  - The op renames in templates #397 touch no emitted component.
+  - `key_vault_resource`'s cached `SecretClient` (templates #405) fits the runtime's one resource per vault.
+- **Still without a component:** HDInsight MapReduce and on-demand clusters. `dagster-component search "hdinsight" --json` and `search "mapreduce" --json` both return `[]`.
 
 ## StreamSets
 
