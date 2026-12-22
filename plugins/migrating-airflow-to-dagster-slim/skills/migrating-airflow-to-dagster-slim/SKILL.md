@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Airflow DAG files are only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.3.1"
+  version: "1.3.2"
 ---
 
 # Airflow to Dagster: spec, then rewrite

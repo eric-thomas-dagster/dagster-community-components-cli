@@ -1,6 +1,6 @@
 # Worked examples
 
-Six Airflow patterns and their Dagster rewrites, each with the module header, the decision record and the test that proves the behaviour. Every example below was run on Dagster 1.13 (`pytest`, real `dg.materialize()` runs): copy the shapes, then check names with `dagster-expert` for your version.
+Seven Airflow patterns and their Dagster rewrites, each with the module header, the decision record and the test that proves the behaviour. Every example below was run on Dagster 1.13 (`pytest`, real `dg.materialize()` runs): copy the shapes, then check names with `dagster-expert` for your version.
 
 ## Contents
 
@@ -11,6 +11,7 @@ Six Airflow patterns and their Dagster rewrites, each with the module header, th
 - [4. Dataset trigger (`schedule=[Dataset(...)]`)](#4-dataset-trigger)
 - [5. Branch tasks as assets](#5-branch-tasks-as-assets)
 - [6. Teardown that runs after a failure](#6-teardown-that-runs-after-a-failure)
+- [7. Nested setup and teardown, full Airflow semantics](#7-nested-setup-and-teardown-full-airflow-semantics)
 
 ## Test helper: step states
 
@@ -439,4 +440,93 @@ def test_teardown_still_runs_when_work_fails(monkeypatch):
     assert not r.success
     assert m.CALLS == ["setup", "work", "teardown"]          # teardown ran, from the hook
     assert "job_result.teardown" not in step_states(r)        # its step did not run: declare it
+```
+
+## 7. Nested setup and teardown, full Airflow semantics
+
+Airflow: an inner setup/teardown scope inside an outer one; `outer_worker` runs after `inner_teardown`. When `inner_worker` fails, Airflow still runs `inner_teardown`, `outer_worker` and `outer_teardown`, and the run fails.
+
+```python
+import os
+import dagster as dg
+
+def maybe_fail(name: str) -> None:       # stands in for the task's real work
+    if os.environ.get("FAIL_TASK") == name:
+        raise RuntimeError(f"{name} failed")
+
+@dg.op
+def outer_setup() -> str:
+    return "cluster"
+
+@dg.op(out={"done": dg.Out(dg.Nothing), "result": dg.Out(is_required=False)})
+def inner_worker(context, cluster: str):
+    yield dg.Output(None, "done")        # signal first: the teardown may run even if the work fails
+    maybe_fail("inner_worker")
+    yield dg.Output("ok", "result")
+
+@dg.op(ins={"worker_done": dg.In(dg.Nothing)})
+def inner_teardown(cluster: str) -> str:  # runs after inner_worker, success or failure
+    return cluster
+
+@dg.op(out={"done": dg.Out(dg.Nothing)})
+def outer_worker(cluster: str):           # below inner_teardown: runs after an inner failure, as in Airflow
+    yield dg.Output(None, "done")
+    maybe_fail("outer_worker")
+
+@dg.op(ins={"worker_done": dg.In(dg.Nothing)})
+def outer_teardown(cluster: str) -> None:
+    pass
+
+# Every step waits for its upstream steps to finish, not to succeed. A step still never
+# runs without its inputs, so only ops fed a "done" signal (the teardowns) run after a failure.
+teardown_executor = dg.in_process_executor.configured(
+    {"step_dependency_config": {"require_upstream_step_success": False}}
+)
+
+@dg.job(executor_def=teardown_executor)
+def nested_setup_teardown():
+    cluster = outer_setup()
+    done, _result = inner_worker(cluster)
+    after_inner = inner_teardown(cluster, worker_done=done)
+    outer_teardown(cluster, worker_done=outer_worker(after_inner))
+```
+
+Test (on the real executor; `execute_in_process` ignores the executor config):
+
+```python
+import dagster as dg
+import pytest
+
+def run(fail=None, monkeypatch=None):
+    if fail: monkeypatch.setenv("FAIL_TASK", fail)
+    # execute_in_process and dg.materialize replace the job's executor and ignore this config:
+    # test with execute_job on the real executor.
+    with dg.instance_for_test() as inst:
+        r = dg.execute_job(dg.reconstructable(_job_def), instance=inst, raise_on_error=False)
+        states = {}
+        for e in r.all_events:
+            if e.is_step_success: states[e.step_key] = "success"
+            elif e.is_step_failure: states[e.step_key] = "failed"
+            elif e.is_step_skipped: states[e.step_key] = "skipped"
+        return r.success, states
+
+def _job_def():
+    import ex_teardown_nested
+    return ex_teardown_nested.nested_setup_teardown
+
+def test_all_success(monkeypatch):
+    ok, s = run(monkeypatch=monkeypatch)
+    assert ok and set(s.values()) == {"success"} and len(s) == 5
+
+def test_inner_failure_still_runs_teardowns_and_outer_work(monkeypatch):
+    ok, s = run("inner_worker", monkeypatch)
+    assert not ok
+    assert s["inner_worker"] == "failed"
+    assert s["inner_teardown"] == "success"
+    assert s["outer_worker"] == "success"       # Airflow runs it: inner_teardown succeeded
+    assert s["outer_teardown"] == "success"
+
+def test_outer_failure_still_runs_outer_teardown(monkeypatch):
+    ok, s = run("outer_worker", monkeypatch)
+    assert not ok and s["outer_worker"] == "failed" and s["outer_teardown"] == "success"
 ```
