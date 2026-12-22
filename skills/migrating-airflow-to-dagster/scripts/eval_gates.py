@@ -70,7 +70,7 @@ def one(a: argparse.Namespace, key: str, v: dict[str, Any]) -> dict[str, Any]:
     rep_json["style"] = "component" if RPJ.component_dirs(project, pkg) else "module"
     (priv / "gates" / f"{v['dir']}.report.json").write_text(json.dumps(rep_json, indent=1) + "\n")
     py = project / ".venv" / "bin" / "python"
-    spec = d / "spec.json"
+    spec = d / "spec.json" if (d / "spec.json").exists() else priv / "specs" / f"{v['dir']}.spec.json"     # arm S kits hold no spec: the gates read the harness's private copy
     cmd = [str(py) if py.exists() else a.dagster_python, str(C.HERE / "accept_rewrite.py"), "--spec", str(spec), "--project", str(project), "--out", str(out)]
     cmd += ["--execute", *[x for h in a.allow_network for x in ("--allow-network", h)], *(["--sandbox-env", str(a.sandbox_env)] if a.sandbox_env else []),
             *[x for h in a.confirm_production for x in ("--confirm-production", h)]]          # accept_rewrite.py runs the project's code and refuses without --execute; eval_gates.py itself was opted in (main), so each gate run is forwarded the same opt-in, network allow list and production confirmations

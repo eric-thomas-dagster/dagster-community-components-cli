@@ -21,6 +21,9 @@ Airflow, nothing re-run); `--venv-2/--venv-3` run the original DAG twice now. Wi
 ARM C (a sample entry with `"arm": "C"`, with `--converter-dir`): arm A plus `reference/converter/` (the converter's project for THIS DAG, read-only, report reduced to the DAG's entry) and the prompt in `--converter-mode reference`;
 TASK.md rules 2 and 6 are relaxed for this arm only and say so. Cold arms (A, B) are unchanged.
 
+ARM S (a sample entry with `"arm": "S"`, with `--slim-skill`): the markdown-only slim skill (`skills/migrating-airflow-to-dagster-slim/`) under `skill/`, the original DAG under `source/`, and nothing
+else this skill generates: no spec, no prompt, no tools, no baseline (the harness keeps the private spec and baseline for scoring). It measures what the slim skill alone gives a worker.
+
 `check` fails when a worker folder holds converter output (a converted module, the shared runtime, a conversion report, a caveat marker) or any other sampled DAG's data (its id, its source file,
 its spec), or a path of this machine's user. It also verifies the kit is self-contained: every module a tool imports is in `tools/`, the baseline is present and holds nothing but this DAG's Airflow run. It is the guard that the rewrites are cold.
 """
@@ -107,6 +110,52 @@ Passing the gates does not mean the behaviour is right.
 8. The header docstring ends with a **decision record**: a paragraph that starts with the line `Decision record:` and one line per non-obvious behaviour, `- <behaviour>: preserved` or
    `- <behaviour>: not preserved: <why>`, for `skip/branch`, `trigger rules`, `retries`, `pools`, `sensor modes`, `depends_on_past`, `failure semantics`, `mapped tasks` (every one the spec shows). The
    `decision_record` gate checks it exists and covers them; a declared loss is accepted, a hidden one is not.
+"""
+
+TASK_SLIM_MD = """# Task: rewrite Airflow DAG `{dag_id}` as Dagster code
+
+You are one of several independent workers. You write the Dagster code for ONE DAG, and nothing else. Your result is measured by running it against the original DAG in real Airflow, so what it DOES
+matters more than how it looks.
+
+## What is in this folder
+
+| Path | What |
+|---|---|
+| `skill/` | the skill to follow: `skill/SKILL.md` and its `references/`. Read `skill/SKILL.md` first and follow its workflow for this one DAG (spec, rewrite, check) |
+| `source/` | the original DAG file and the local files it imports or reads, at their repository paths |
+| `out/` | where your Dagster project goes |
+| `WORKER_REPORT.md` | fill it in when you finish |
+
+## What to produce
+
+1. A Dagster project under `out/{project}/`, created with `cd out && uvx create-dagster project {project} --uv-sync` (never by hand), so it has its own `.venv` with Dagster. Add what your code needs with
+   `uv add` inside the project (for example `pytest`, `requests`, `moto[s3]`).
+2. The rewrite under `out/{project}/src/{project}/defs/` (module style, `defs/{module}.py`, or component style, as the skill describes), with the header that accounts for every Airflow task and the
+   decision record the skill describes. A job named `{dag_id}` over the DAG's assets, and the DAG's schedule.
+3. The spec the skill asks for, at `out/spec.md`.
+4. Your own tests under `out/{project}/tests/` that check what the DAG does (values, files, rows, requests it makes), not only that it loads.
+5. `WORKER_REPORT.md` filled in.
+
+Check your work with the skill's acceptance checks (its section 7). Parity against Airflow cannot be run here: Airflow is not installed.
+
+## The sandbox your code is measured in (the same for the original DAG)
+
+- The working directory is a scratch folder that holds the project files shown in `source/` at their repository paths (for example `include/data.csv`), unchanged. Write files relative to it; do not use absolute paths outside it.
+- Connections are environment variables `AIRFLOW_CONN_<CONN_ID>` holding a connection URI (what Airflow itself reads): read the host, login, schema from there instead of hardcoding. Defaults exist
+  for `sqlite_default`, `http_default`, `smtp_default`, `aws_default`. Variables are `AIRFLOW_VAR_<NAME>` (upper case). Never put a credential in code.
+- There is no network. HTTP through `requests` or `urllib` is answered with 200 `{{"ok": true}}` and recorded (method, URL, body). `smtplib` is a recorder. S3 through boto3 is a local stand-in (moto).
+  SQLite files are real. `time.sleep` is real.
+{profile_note}
+## Rules
+
+1. Follow `skill/SKILL.md`. Use the `dagster-expert` and `dagster-community-components` skills where it says to (load them by name; the second is also at `{dcc_skill}`). Never invent an API, a component id or a field.
+2. Do NOT read, search or run anything under the `migrating-airflow-to-dagster` skill folder of that repository (the full edition), anywhere in the repository's `examples/`, `evals/` or `reference/`,
+   or any converter output. Do not look at any other DAG's folder or results. Work only from this folder and the skills named in rule 1.
+3. Preserve what the original DAG does: the same effects, in the same order, with the same values, failing where the original fails (a task that fails by design must still fail, and what ran after it
+   must still run or not run). Where you cannot, say so in the decision record and in `WORKER_REPORT.md`; do not hide it.
+4. No secrets, no customer names, nothing outside this folder (except `uv` and registry downloads).
+5. When the source is ambiguous, pick the reading it supports, and write the assumption in `WORKER_REPORT.md`.
+6. Count your attempts: every time you run your checks after changing code is one attempt. Report the number honestly.
 """
 
 RULE2_COLD = """2. Do NOT read, search or run anything under the `migrating-airflow-to-dagster` skill folder of that repository, anywhere in the repository's `examples/` or `reference/`, or any converter output. Do not look at any
@@ -227,7 +276,7 @@ def converter_reference(conv_dir: Path, repo: str, spec: dict[str, Any], dest: P
             rep.pop(k)
         (dest / "report.json").write_text(clean_baseline(C.scrub(json.dumps(rep, indent=1, sort_keys=True), work)) + "\n")
         names = {rewrite_prompt.safe_id(spec["dag_id"]), C.safe(spec["dag_id"])}           # the converter names the module with `safe` (a leading digit gets `_`); the prompt's id may not
-        mods = sorted({m for n in names for m in src.glob(f"src/*/defs/{n}.py")})
+        mods = sorted({m for n in names for m in [*src.glob(f"src/*/defs/{n}.py"), *(f for f in src.glob(f"src/*/defs/{n}/**/*") if f.is_file() and f.suffix in (".py", ".yaml") and "__pycache__" not in f.parts)]})   # a module per DAG, or (current converter) a folder per DAG
         if not mods and (dags[spec["dag_id"]].get("status") or "converted") != "deferred":
             raise FileNotFoundError(f"{spec['dag_id']}: the report says `{dags[spec['dag_id']].get('status')}` but no module {sorted(names)} exists under {src}/src/*/defs/")
         files = mods + sorted(src.glob("src/*/runtime.py"))
@@ -311,11 +360,17 @@ def make(a: argparse.Namespace) -> int:
         spec, md = C.make_spec(work, row)
         project = module = C.safe(row["dag_id"])
         project = f"rw_{project.lstrip('_')}"[:60]
-        (d / "spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n")
-        (d / "spec.md").write_text(md)
         arm = e.get("arm", "A")                                              # kits without an arm (earlier runs) are arm A: they always had the feedback tool
+        if arm != "S":                                                       # ARM S gets no spec: writing one is the worker's job under the slim skill
+            (d / "spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n")
+            (d / "spec.md").write_text(md)
         conv_note = None
-        if arm == "C":
+        if arm == "S":
+            if not getattr(a, "slim_skill", None):
+                raise SystemExit("arm S needs --slim-skill (the slim skill folder, skills/migrating-airflow-to-dagster-slim)")
+            shutil.copytree(a.slim_skill, d / "skill", ignore=shutil.ignore_patterns("__pycache__"))
+            prompt = None
+        elif arm == "C":
             if not getattr(a, "converter_dir", None):
                 raise SystemExit("arm C needs --converter-dir (the converter's output directories, `<repo>.<airflow>.ra/`)")
             conv_note = converter_reference(a.converter_dir, row["repo"], spec, d / "reference" / "converter", work)
@@ -324,7 +379,8 @@ def make(a: argparse.Namespace) -> int:
             prompt = rewrite_prompt.render(spec, md, None, project, project, converter_project=cp, converter_mode="reference")
         else:
             prompt = rewrite_prompt.render(spec, md, None, project, project)
-        (d / "prompt.md").write_text(fix_module_name(prompt, row["dag_id"], module))
+        if prompt is not None:
+            (d / "prompt.md").write_text(fix_module_name(prompt, row["dag_id"], module))
         root = work / "repos" / row["repo"]
         src = C.dag_file(work, manifest, row)
         C.copy_tree_file(root, src, d / "source")
@@ -345,12 +401,14 @@ def make(a: argparse.Namespace) -> int:
         if arm in ("A", "C"):
             if (priv / "baseline" / name).exists():
                 shutil.copytree(priv / "baseline" / name, d / "tools" / "baseline", dirs_exist_ok=True)
+        elif arm == "S":                                                     # ARM S: no tools of this skill at all (no gates, no sandbox runner, no feedback tool, no baseline)
+            shutil.rmtree(d / "tools", ignore_errors=True)
         else:
             (d / "tools" / "compare_behavior.py").unlink(missing_ok=True)
             shutil.rmtree(d / "tools" / "baseline", ignore_errors=True)
         fmt = dict(dag_id=row["dag_id"], project=project, module=module, dcc_skill=dcc, profile_note=profile_note(profile))
-        (d / "TASK.md").write_text(TASK_MD.format(**fmt, **arm_text(arm, fmt)))
-        (d / "WORKER_REPORT.md").write_text(REPORT_MD.format(dag_id=row["dag_id"], project=project, report_behaviour=(REPORT_BEHAVIOUR_A if arm == "A" else REPORT_BEHAVIOUR_B)))
+        (d / "TASK.md").write_text(TASK_SLIM_MD.format(**fmt) if arm == "S" else TASK_MD.format(**fmt, **arm_text(arm, fmt)))
+        (d / "WORKER_REPORT.md").write_text(REPORT_MD.format(dag_id=row["dag_id"], project=project, report_behaviour=(REPORT_BEHAVIOUR_A if arm in ("A", "C") else REPORT_BEHAVIOUR_B)).replace("this folder's prompt", "the slim skill in `skill/`" if arm == "S" else "this folder's prompt"))
         (priv / "specs").mkdir(exist_ok=True)
         (priv / "specs" / f"{name}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n")
         index[e["key"]] = {"arm": arm, "group": e.get("group"), "baseline": base_note, "converter_reference": conv_note, "dir": name, "dag_id": row["dag_id"], "project": project, "module": module, "stratum": e["stratum"], "pattern": e["pattern"], "repo": row["repo"],
@@ -370,6 +428,15 @@ def make(a: argparse.Namespace) -> int:
 
 def check_dir(d: Path, own_id: str, others: list[str], banned_paths: list[str], allow: str = "", arm: str = "A") -> list[str]:
     out: list[str] = []
+    if arm == "S":                                                       # ARM S holds the slim skill and the source, nothing this skill generates
+        for f in ("spec.json", "spec.md", "prompt.md", "tools"):
+            if (d / f).exists():
+                out.append(f"{d.name}: arm S kit holds {f}")
+        if not (d / "skill" / "SKILL.md").exists():
+            out.append(f"{d.name}: arm S kit has no skill/SKILL.md")
+        for f in (d / "skill").rglob("*") if (d / "skill").exists() else []:
+            if f.is_file() and f.suffix != ".md":
+                out.append(f"{d.name}: arm S skill/ holds a non-markdown file ({f.relative_to(d)})")
     if arm != "C" and (d / "reference").exists():
         out.append(f"{d.name}: reference/ exists in a cold arm {arm} kit (only arm C holds the converter's project)")
     if arm == "C":
@@ -383,7 +450,7 @@ def check_dir(d: Path, own_id: str, others: list[str], banned_paths: list[str], 
                 dags = {}
             if list(dags) != [own_id]:
                 out.append(f"{d.name}: reference/converter/report.json must hold exactly this DAG's entry (has {sorted(dags)})")
-        if any(os.access(f, os.W_OK) for f in rd.rglob("*") if f.is_file()):
+        if any(f.stat().st_mode & 0o222 for f in rd.rglob("*") if f.is_file()):      # the mode bits, not os.access: root may write any file
             out.append(f"{d.name}: reference/converter/ is not read-only")
     # another sampled DAG's id may legitimately appear because the worker's OWN source names it (its own file name, or a comment or `dag_id=` argument that points at another DAG): that is the worker's own
     # data, not a leak. An id that is NOT in the worker's own source files is still flagged.
@@ -402,12 +469,12 @@ def check_dir(d: Path, own_id: str, others: list[str], banned_paths: list[str], 
         if allow:
             text = text.replace(allow, "<dcc-skill>")
         for m in CONVERTER_MARKERS:
-            if m in text and rel.parts[0] != "tools" and not in_ref and not (arm == "C" and str(rel) in ("prompt.md", "TASK.md")):
+            if m in text and rel.parts[0] not in ("tools", "skill") and not in_ref and not (arm == "C" and str(rel) in ("prompt.md", "TASK.md")):
                 out.append(f"{d.name}: {rel} contains the converter marker `{m}`")
         for p in banned_paths:
             if p and p in text:
                 out.append(f"{d.name}: {rel} contains a local path ({p[:20]}...)")
-        if rel.parts[0] in ("source",):
+        if rel.parts[0] in ("source", "skill"):
             continue
         for o in others:
             if o == own_id or len(o) <= 6 or re.search(rf"(?<![\w-]){re.escape(o)}(?![\w-])", own_src):
@@ -431,7 +498,8 @@ def check_all(work: Path, run: str, index: dict[str, Any], dcc: str = "") -> lis
             out.append(f"{v['dir']}: folder missing")
             continue
         out += check_dir(d, v["dag_id"], ids, banned, dcc, v.get("arm", "A"))
-        out += tools_problems(d, v["dag_id"], v.get("arm", "A"), not str(v.get("baseline", "none")).startswith("none"))
+        if v.get("arm", "A") != "S":                                     # ARM S has no tools/ (check_dir verifies that)
+            out += tools_problems(d, v["dag_id"], v.get("arm", "A"), not str(v.get("baseline", "none")).startswith("none"))
         # the source folder must hold no other sampled DAG's file
         src_files = [str(p.relative_to(d / "source")) for p in (d / "source").rglob("*.py")]
         for k, o in index.items():
@@ -498,13 +566,13 @@ def check(a: argparse.Namespace) -> int:
     problems = check_all(work, a.run, index, meta["dcc_skill"])
     for p in problems:
         print("PROBLEM:", p)
-    arms = {x: sum(1 for v in index.values() if v.get("arm", "A") == x) for x in ("A", "B", "C")}
+    arms = {x: sum(1 for v in index.values() if v.get("arm", "A") == x) for x in ("A", "B", "C", "S")}
     if problems:
         verdict = f"{len(problems)} problem(s)"
     else:
         verdict = "clean (no converter output outside arm C's reference/converter, no other DAG data, no local path" + ("; every arm B kit holds no feedback tool and no baseline" if arms["B"] else "") \
                   + ("; every arm C kit holds only its own DAG's converter project, read-only, under reference/converter/" if arms["C"] else "") + ")"
-    print(f"checked {len(index)} worker folders (arm A {arms['A']}, arm B {arms['B']}, arm C {arms['C']}): {verdict}")
+    print(f"checked {len(index)} worker folders (arm A {arms['A']}, arm B {arms['B']}, arm C {arms['C']}, arm S {arms['S']}): {verdict}")
     return 1 if problems else 0
 
 
@@ -518,6 +586,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--run", required=True)
     m.add_argument("--dcc-skill")
     m.add_argument("--converter-dir", type=Path, help="ARM C only (a sample entry with `\"arm\": \"C\"`): the converter's output directories (`<dir>/<repo>.<airflow>.ra/report.json` + `src/`); each arm C kit gets that DAG's project, read-only, under reference/converter/. Cold arms never get it")
+    m.add_argument("--slim-skill", type=Path, help="ARM S only (a sample entry with `\"arm\": \"S\"`): the slim skill folder (skills/migrating-airflow-to-dagster-slim), copied whole into each arm S kit under skill/")
     m.add_argument("--baseline-dir", type=Path, help="a folder of per-DAG baselines `<dir>/<repo>__<dag>/out/airflow{1,2}.json` (eval_baseline.py's output, `<work>/baselines`): copied, not re-run")
     m.add_argument("--baseline-from", help="an earlier run of the same DAGs whose raw Airflow results to bake into each kit (its <work>/<RUN>-private/behavior/<dag>/airflow{1,2}.json)")
     m.add_argument("--venv-2")
