@@ -519,6 +519,19 @@ def _ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def _qualified(name: str) -> str:
+    """A table name as SnapLogic shows it ("ods"."client", ods.client, client): each dotted part quoted once."""
+    parts = re.findall(r'"((?:[^"]|"")*)"|([^."]+)', name or "")
+    return ".".join(_ident((q.replace('""', '"') if q else b).strip()) for q, b in parts if (q or b).strip())
+
+
+def lookup_sql(table: str, columns: list[str], out_fields: list[str]) -> str:
+    """Redshift Lookup: SELECT the output fields (every column when none) FROM the table WHERE each column = %s, AND-ed (psycopg2 placeholders)."""
+    sel = ", ".join(_qualified(f) for f in out_fields) or "*"
+    where = " AND ".join(f"{_qualified(col)} = %s" for col in columns)
+    return f"SELECT {sel} FROM {_qualified(table)} WHERE {where}"
+
+
 def sql_literal(v: Any) -> str:
     if v is None:
         return "NULL"
@@ -940,6 +953,22 @@ def run_child(pkg: str, child: str, params: dict, outputs: list[str], known: lis
     for op in outputs:
         out.extend(r.output_for_node(f"{child}.{op}", "output0") or [])
     return out
+
+
+def run_named_child(pkg: str, path: Any, params: dict, caller: str) -> list:
+    """Pipeline Execute with a child chosen at run time: the value's last path segment names the pipeline; it runs in-process (run_child) when the project
+    converted it (snaplogic_children.json, written beside this module), else the op fails naming it."""
+    name = str(path or "").strip().rstrip("/").rsplit("/", 1)[-1]
+    if not name:
+        caveat(f"Pipeline Execute: the run-time child pipeline expression gave {path!r}, not a pipeline name")
+    index_file = Path(__file__).with_name("snaplogic_children.json")
+    index = json.loads(index_file.read_text(encoding="utf-8")) if index_file.exists() else {}
+    info = index.get(name)
+    if info is None:
+        caveat(f"Pipeline Execute: run-time child {name!r} (from {path!r}) is not converted in this project: export it with this pipeline")
+    if info.get("why") or info.get("slug") == caller:
+        caveat(f"Pipeline Execute: run-time child {name!r} cannot run inside this pipeline: {info.get('why') or 'it executes itself'}")
+    return run_child(pkg, info["slug"], params, info["outputs"], info["known"], info["typed"])
 
 
 # ---- sort, aggregate, group, binary, files, email ----------------------------------------------------------------------------------------
