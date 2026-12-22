@@ -182,6 +182,8 @@ def job_result():
 
 Never make the teardown wait in code for another step (polling the event log): it races and hides the edge. Use `try/finally` inside one op only when setup, work and teardown can share one step. The registry's `scoped_setup_teardown` runs them as resource hooks: setup and teardown then have no step state. Tested in [examples.md](examples.md#6-teardown-that-runs-after-a-failure).
 
+**Nested scopes.** When a teardown has work downstream of it (an inner setup/teardown inside an outer one), Airflow runs that work after an inner worker fails, because the inner teardown succeeds. Dagster does not run it. Choose and record one: (a) accept it: the downstream work shows not run after an inner failure (`- setup/teardown: partially preserved: work after <inner_teardown> does not run when an inner worker fails`); or (b) when that work must run, make the inner worker catch its own error, record it (`context.log.error`, output metadata `failed: true`) and return a marker so the rest continues; the worker then shows success, not failed, and the run succeeds where Airflow's would fail: declare both. Never (b) without saying so.
+
 Header: `<teardown>: replaced by op `teardown`; after a failed worker it runs in failure hook `teardown_on_failure` (no step state)`. Record: `- setup/teardown: preserved (teardown after failure runs in a hook; its step shows not run)`.
 
 ## Dynamic mapping

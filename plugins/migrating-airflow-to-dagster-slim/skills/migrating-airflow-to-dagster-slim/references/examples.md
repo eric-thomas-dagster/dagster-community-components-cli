@@ -197,6 +197,8 @@ def test_falsy_skips_downstream(monkeypatch):
 
 ## 3. Dynamic mapping
 
+This is the hand-written shape. Try the registry's `dynamic_fanout_asset` first (control-flow.md, Dynamic mapping); write this only when the component cannot express the DAG, and say why in the decision record.
+
 Airflow:
 
 ```python
