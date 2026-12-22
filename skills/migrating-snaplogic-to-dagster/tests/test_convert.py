@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from snaplogic_to_dagster.convert import LOAD_TIME_DEPS, convert_files
+from snaplogic_to_dagster.convert import convert_files
 
 FIX = Path(__file__).parent / "fixtures"
 CORPUS = Path.home() / "snaplogic-corpus" / "files"
@@ -168,8 +168,8 @@ def test_corpus_converts_and_loads(tmp_path):
     files = sorted(CORPUS.glob("*.slp"))
     out2 = tmp_path / "loadable"
     p2 = convert_files(files, out2)
-    # registry components that import their library at build time (SnowflakeResourceComponent: dagster_snowflake, wishlist) fail to load without it: say which
-    # of the generated project's dependencies the test interpreter lacks, instead of a component-tree dump
+    # a registry component that imports its library at build time fails to load without it: name what the test interpreter lacks instead of a component-tree
+    # dump (BUILD_TIME_IMPORTS is empty since 0.10.232, when SnowflakeResourceComponent moved its dagster_snowflake import to first use)
     missing = _missing_build_deps(out2 / "pyproject.toml")
     assert not missing, (f"SNAPLOGIC_TEST_PY ({REG_PY}) lacks {missing}, which the generated project lists and its components import when they load: "
                          f"uv pip install --python {REG_PY} {' '.join(missing)}")
@@ -178,14 +178,6 @@ def test_corpus_converts_and_loads(tmp_path):
     script = ("from snaplogic_project.definitions import defs\n"
               "d = defs()\n"
               "import json\nprint('ASSETS' + json.dumps([k.to_user_string() for k in d.resolve_asset_graph().get_all_asset_keys()]))\n")
-    # a few registry components import their client package while the project loads (LOAD_TIME_DEPS): the project lists them in pyproject.toml, and the
-    # load check needs them installed in SNAPLOGIC_TEST_PY (the rest import lazily, so the project loads without them)
-    pyproject = (out2 / "pyproject.toml").read_text(encoding="utf-8")
-    needed = {pkg: mod for r in p2.pipelines for a in r.accounts for pkg, mod in LOAD_TIME_DEPS.get(a.component or "", {}).items()}
-    assert all(f'"{pkg}"' in pyproject for pkg in needed), needed
-    missing = sorted(pkg for pkg, mod in needed.items() if not _has(mod))
-    if missing:
-        pytest.skip(f"the generated project needs {missing} to load (listed in its pyproject.toml); install them in SNAPLOGIC_TEST_PY to run the load check")
     p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=out2, timeout=600)
     assert p.returncode == 0, p.stderr[-3000:]
     keys = set(json.loads(p.stdout.split("ASSETS", 1)[1].strip().splitlines()[0]))

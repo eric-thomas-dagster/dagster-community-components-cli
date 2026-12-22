@@ -2746,9 +2746,6 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
 COMPONENT_DEPS = {"HTTPResourceComponent": ["requests"], "MssqlResourceComponent": ["sqlalchemy>=2", "pymssql"], "RedshiftResourceComponent": ["dagster-aws", "psycopg2-binary"],
                   "SnowflakeResourceComponent": ["dagster-snowflake"], "SalesforceResourceComponent": ["requests"], "S3ResourceComponent": ["dagster-aws", "boto3"],
                   "SFTPResourceComponent": ["paramiko"]}
-# the subset a registry component imports while the project LOADS (the others import theirs at the first real call): without it, no pipeline loads.
-# Empty since 0.10.232: SnowflakeResourceComponent defers its dagster_snowflake import too (templates #201).
-LOAD_TIME_DEPS: dict[str, dict[str, str]] = {}
 
 
 def project_deps(results: list[PipelineResult], emitted: dict[str, Account], has_tasks: bool = False) -> list[str]:
