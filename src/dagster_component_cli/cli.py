@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import importlib
 import json
 import os
 import sys
@@ -19,8 +18,11 @@ from .installer import (
     InstallError,
     fetch_component_files,
     file_url_for,
+    install_command,
     install_requirements,
+    package_installed,
     parse_component_ref,
+    project_python,
     remove_component,
     write_files,
     write_marker,
@@ -1589,6 +1591,32 @@ def _guess_component_type(component: dict) -> str | None:
     return f"dagster_component_templates.{''.join(parts)}Component"
 
 
+def _stdin_is_interactive() -> bool:
+    """Whether a person can answer a prompt on stdin.
+
+    `isatty()` alone is not enough on Windows: the NUL device (`< /dev/null`,
+    `stdin=DEVNULL`) reports as a tty there, so also require that stdin is a
+    real console (GetConsoleMode succeeds).
+    """
+    stdin = sys.stdin
+    try:
+        if stdin is None or not stdin.isatty():
+            return False
+    except (AttributeError, ValueError):
+        return False
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(stdin.fileno())
+        mode = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    except Exception:
+        return False
+
+
 def _add_as_package(
     ctx: click.Context,
     component_id: str,
@@ -1627,34 +1655,46 @@ def _add_as_package(
             "dagster_component_templates.", "dagster_community_components.", 1
         )
 
-    # Check if dagster-community-components is installed
-    try:
-        importlib.import_module("dagster_community_components")
-        installed = True
-    except ImportError:
-        installed = False
-
-    if not installed:
+    # Check the PROJECT's environment, not the CLI's own interpreter: under
+    # `uvx dagster-component` the CLI runs from a throwaway tool venv, so an
+    # in-process import always failed even after `uv add
+    # dagster-community-components` in the project.
+    project_root = find_project_root()
+    py = project_python(project_root)
+    if not package_installed("dagster_community_components", python=py):
+        pkg = "dagster-community-components"
+        cmd = " ".join(install_command([pkg], manager=manager, python=py))
         console.print(
-            "[yellow]·[/yellow] [bold]dagster-community-components[/bold] is not installed."
+            f"[yellow]·[/yellow] [bold]{pkg}[/bold] is not installed in the "
+            f"project environment ([dim]{py}[/dim])."
         )
-        if auto_install or yes or click.confirm(
-            "Install it now (pip install dagster-community-components)?", default=True
-        ):
-            rc = install_requirements(["dagster-community-components"], manager=manager)
+        interactive = _stdin_is_interactive()
+        if no_install:
+            do_install = False
+        elif auto_install or yes:
+            do_install = True
+        elif interactive:
+            do_install = click.confirm(f"Install it now ({cmd})?", default=True)
+        else:
+            # Never block on a prompt when nobody is at a terminal (agents,
+            # CI, piped stdin): write the stub and say how to install.
+            do_install = False
+        if do_install:
+            rc = install_requirements([pkg], manager=manager, python=py)
             if rc != 0:
                 err.print(
-                    f"[red]✗[/red] pip install failed (exit {rc}). Resolve manually:\n"
-                    f"   pip install dagster-community-components"
+                    f"[red]✗[/red] Install failed (exit {rc}). Resolve manually:\n"
+                    f"   {cmd}"
                 )
                 sys.exit(1)
-            console.print("[green]✓[/green] Installed dagster-community-components")
+            console.print(f"[green]✓[/green] Installed {pkg}")
         else:
-            console.print("[yellow]Aborted.[/yellow]")
-            sys.exit(1)
+            err.print(
+                f"[yellow]⚠[/yellow] Writing the stub anyway. Install the package "
+                f"before `dagster dev`:\n   uv add {pkg}   [dim](or: {cmd})[/dim]"
+            )
 
     # Resolve target directory for the stub defs.yaml.
-    project_root = find_project_root()
     if target_dir:
         stub_dir = Path(target_dir).resolve()
     else:

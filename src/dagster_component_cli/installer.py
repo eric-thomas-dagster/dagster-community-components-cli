@@ -188,18 +188,96 @@ def parse_requirements(target_dir: Path) -> list[str]:
     return out
 
 
-def install_requirements(packages: list[str], *, manager: str = "auto") -> int:
-    """Install pip packages. Returns the subprocess exit code (0 = success)."""
+def _venv_python(venv: Path) -> Path | None:
+    """Return the interpreter inside a virtualenv directory, if it has one."""
+    for rel in (("Scripts", "python.exe"), ("bin", "python"), ("bin", "python3")):
+        candidate = venv.joinpath(*rel)
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def project_python(project_root: Path | None = None) -> str:
+    """Return the Python interpreter of the user's project environment.
+
+    The CLI usually runs from its own environment (`uvx dagster-component`,
+    `pipx`, a tool venv), so `sys.executable` is NOT the interpreter that
+    `dagster dev` / `dg` will use. Look, in order, for:
+
+    1. `<project_root>/.venv` (what `create-dagster` and `uv add` use),
+    2. the active virtualenv (`VIRTUAL_ENV`),
+    3. the CLI's own interpreter, as a last resort.
+    """
+    if project_root is None:
+        from .project import find_project_root
+
+        project_root = find_project_root()
+    if project_root is not None:
+        py = _venv_python(Path(project_root) / ".venv")
+        if py is not None:
+            return str(py)
+    active = os.environ.get("VIRTUAL_ENV")
+    if active:
+        py = _venv_python(Path(active))
+        if py is not None:
+            return str(py)
+    return sys.executable
+
+
+def package_installed(module: str, *, python: str | None = None) -> bool:
+    """Whether `module` is importable by the project's interpreter.
+
+    Runs `importlib.util.find_spec` in a subprocess of `python` (default:
+    `project_python()`), so the answer reflects the project's environment
+    rather than the CLI's own. `find_spec` on a top-level name does not
+    import the package, so this stays fast even for heavy packages.
+    """
+    python = python or project_python()
+    if Path(python).resolve() == Path(sys.executable).resolve():
+        import importlib.util
+
+        return importlib.util.find_spec(module) is not None
+    code = (
+        "import importlib.util, sys; "
+        f"sys.exit(0 if importlib.util.find_spec({module!r}) else 1)"
+    )
+    try:
+        proc = subprocess.run(
+            [python, "-c", code],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
+def install_command(
+    packages: list[str], *, manager: str = "auto", python: str | None = None
+) -> list[str]:
+    """The command `install_requirements` would run, targeting `python`."""
+    python = python or project_python()
+    if manager == "auto":
+        manager = _detect_package_manager()
+    if manager == "uv":
+        return ["uv", "pip", "install", "--python", python, *packages]
+    return [python, "-m", "pip", "install", *packages]
+
+
+def install_requirements(
+    packages: list[str], *, manager: str = "auto", python: str | None = None
+) -> int:
+    """Install pip packages into the project's environment.
+
+    Returns the subprocess exit code (0 = success). `python` defaults to
+    `project_python()` — the project's `.venv`, not the CLI's interpreter.
+    """
     if not packages:
         return 0
 
-    if manager == "auto":
-        manager = _detect_package_manager()
-
-    if manager == "uv":
-        cmd = ["uv", "pip", "install", *packages]
-    else:
-        cmd = [sys.executable, "-m", "pip", "install", *packages]
+    cmd = install_command(packages, manager=manager, python=python)
 
     proc = subprocess.run(cmd, check=False)
     return proc.returncode

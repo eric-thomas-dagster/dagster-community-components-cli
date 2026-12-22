@@ -593,15 +593,14 @@ def test_cli_add_as_package_writes_stub(tmp_path: Path):
     """--as-package should write a stub defs.yaml with the dotted type, no file copy."""
     runner = CliRunner()
     with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
-        "dagster_component_cli.cli.importlib"
-    ) as mock_importlib, patch(
+        "dagster_component_cli.cli.package_installed", return_value=True
+    ), patch(
         "dagster_component_cli.cli.find_project_root"
     ) as mock_root, patch(
         "dagster_component_cli.cli.fetch_file"
     ) as mock_fetch_file:
         MockReg.return_value = _registry_with(_POSTGRES_AS_PACKAGE_MANIFEST)
-        # Pretend the package IS installed so we skip pip install
-        mock_importlib.import_module.return_value = object()
+        # package_installed is patched to True, so no install is attempted.
         mock_root.return_value = tmp_path
         # schema.json: asset_name IS required for this component, so the
         # legacy placeholder behavior still applies to it specifically.
@@ -631,14 +630,13 @@ def test_cli_add_as_package_writes_stub(tmp_path: Path):
 def test_cli_add_as_package_marker_records_mode(tmp_path: Path):
     runner = CliRunner()
     with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
-        "dagster_component_cli.cli.importlib"
-    ) as mock_importlib, patch(
+        "dagster_component_cli.cli.package_installed", return_value=True
+    ), patch(
         "dagster_component_cli.cli.find_project_root"
     ) as mock_root, patch(
         "dagster_component_cli.cli.fetch_file"
     ) as mock_fetch_file:
         MockReg.return_value = _registry_with(_POSTGRES_AS_PACKAGE_MANIFEST)
-        mock_importlib.import_module.return_value = object()
         mock_root.return_value = tmp_path
         mock_fetch_file.return_value = json.dumps({"attributes": {}}).encode()
         result = runner.invoke(
@@ -657,8 +655,8 @@ def test_cli_add_as_package_omits_placeholder_when_not_required(tmp_path: Path):
     field) should not get a bogus `asset_name: <id>` placeholder."""
     runner = CliRunner()
     with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
-        "dagster_component_cli.cli.importlib"
-    ) as mock_importlib, patch(
+        "dagster_component_cli.cli.package_installed", return_value=True
+    ), patch(
         "dagster_component_cli.cli.find_project_root"
     ) as mock_root, patch(
         "dagster_component_cli.cli.fetch_file"
@@ -676,7 +674,6 @@ def test_cli_add_as_package_omits_placeholder_when_not_required(tmp_path: Path):
                 }
             ],
         })
-        mock_importlib.import_module.return_value = object()
         mock_root.return_value = tmp_path
         mock_fetch_file.return_value = json.dumps(
             {
@@ -704,14 +701,13 @@ def test_cli_add_as_package_no_required_fields_omits_attributes_block(tmp_path: 
     no placeholder is safer than a guessed one."""
     runner = CliRunner()
     with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
-        "dagster_component_cli.cli.importlib"
-    ) as mock_importlib, patch(
+        "dagster_component_cli.cli.package_installed", return_value=True
+    ), patch(
         "dagster_component_cli.cli.find_project_root"
     ) as mock_root, patch(
         "dagster_component_cli.cli.fetch_file"
     ) as mock_fetch_file:
         MockReg.return_value = _registry_with(_POSTGRES_AS_PACKAGE_MANIFEST)
-        mock_importlib.import_module.return_value = object()
         mock_root.return_value = tmp_path
         mock_fetch_file.return_value = json.dumps({"attributes": {}}).encode()
         result = runner.invoke(
@@ -729,14 +725,13 @@ def test_cli_add_as_package_no_stub_attributes_flag(tmp_path: Path):
     schema — and doesn't even bother fetching schema.json."""
     runner = CliRunner()
     with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
-        "dagster_component_cli.cli.importlib"
-    ) as mock_importlib, patch(
+        "dagster_component_cli.cli.package_installed", return_value=True
+    ), patch(
         "dagster_component_cli.cli.find_project_root"
     ) as mock_root, patch(
         "dagster_component_cli.cli.fetch_file"
     ) as mock_fetch_file:
         MockReg.return_value = _registry_with(_POSTGRES_AS_PACKAGE_MANIFEST)
-        mock_importlib.import_module.return_value = object()
         mock_root.return_value = tmp_path
         result = runner.invoke(
             main,
@@ -932,3 +927,107 @@ def test_sync_components_init_locked_wraps_the_scan_and_rewrite(tmp_path: Path):
     assert n == 1
     assert calls == [components_dir / ".dg-community-init.lock"]
     assert "CompAComponent" in (components_dir / "__init__.py").read_text()
+
+
+# ── --as-package checks the PROJECT's environment ─────────────────────────────
+
+
+def _make_project_with_venv(root: Path, *, with_package: bool) -> Path:
+    """A create-dagster-like project whose real `.venv` may hold the package.
+
+    The CLI's own interpreter does NOT have `dagster_community_components`, so
+    this reproduces `uvx dagster-component add ... --as-package` run inside a
+    project after `uv add dagster-community-components`.
+    """
+    import subprocess
+    import sys
+
+    (root / "pyproject.toml").write_text('[project]\nname = "myproj"\n')
+    venv = root / ".venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True
+    )
+    if with_package:
+        py = next(
+            p for p in (venv / "Scripts" / "python.exe", venv / "bin" / "python")
+            if p.exists()
+        )
+        purelib = subprocess.run(
+            [str(py), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        pkg = Path(purelib) / "dagster_community_components"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("")
+    return venv
+
+
+def test_project_python_prefers_project_venv(tmp_path: Path, monkeypatch):
+    from dagster_component_cli.installer import project_python
+
+    venv = _make_project_with_venv(tmp_path, with_package=False)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    assert Path(project_python(tmp_path)).resolve().is_relative_to(venv.resolve())
+
+
+def test_cli_add_as_package_sees_package_in_project_venv(tmp_path: Path, monkeypatch):
+    """Regression (2026-12-22 benchmark): the package installed in the
+    project's .venv must count as installed, with no prompt and no install."""
+    import importlib.util
+
+    assert importlib.util.find_spec("dagster_community_components") is None
+    _make_project_with_venv(tmp_path, with_package=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    runner = CliRunner()
+    with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
+        "dagster_component_cli.cli.fetch_file"
+    ) as mock_fetch_file, patch(
+        "dagster_component_cli.cli.install_requirements"
+    ) as mock_install:
+        MockReg.return_value = _registry_with(_POSTGRES_AS_PACKAGE_MANIFEST)
+        mock_fetch_file.return_value = json.dumps({"attributes": {}}).encode()
+        result = runner.invoke(main, ["add", "postgres_resource", "--as-package"])
+    assert result.exit_code == 0, result.output
+    assert "not installed" not in result.output
+    mock_install.assert_not_called()
+    assert (tmp_path / "components" / "resource" / "postgres_resource" / "defs.yaml").exists()
+
+
+def test_cli_add_as_package_never_prompts_without_tty(tmp_path: Path, monkeypatch):
+    """Package missing and stdin not a terminal: no prompt, no install; the
+    stub is still written and the install command is printed."""
+    _make_project_with_venv(tmp_path, with_package=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    runner = CliRunner()
+    with patch("dagster_component_cli.cli.Registry") as MockReg, patch(
+        "dagster_component_cli.cli.fetch_file"
+    ) as mock_fetch_file, patch(
+        "dagster_component_cli.cli.install_requirements"
+    ) as mock_install, patch(
+        "dagster_component_cli.cli.click.confirm"
+    ) as mock_confirm:
+        MockReg.return_value = _registry_with(_POSTGRES_AS_PACKAGE_MANIFEST)
+        mock_fetch_file.return_value = json.dumps({"attributes": {}}).encode()
+        result = runner.invoke(main, ["add", "postgres_resource", "--as-package"])
+    assert result.exit_code == 0, result.output
+    mock_confirm.assert_not_called()
+    mock_install.assert_not_called()
+    assert "uv add dagster-community-components" in result.output
+    assert (tmp_path / "components" / "resource" / "postgres_resource" / "defs.yaml").exists()
+
+
+def test_stdin_is_interactive_false_for_null_device():
+    """`< /dev/null` (NUL on Windows, which claims isatty()) is not interactive."""
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; from dagster_component_cli.cli import _stdin_is_interactive; "
+        "sys.exit(1 if _stdin_is_interactive() else 0)"
+    )
+    with open(os.devnull) as devnull:
+        proc = subprocess.run([sys.executable, "-c", code], stdin=devnull, check=False)
+    assert proc.returncode == 0
