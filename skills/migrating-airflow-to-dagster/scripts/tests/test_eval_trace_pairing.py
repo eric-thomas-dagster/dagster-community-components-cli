@@ -274,3 +274,9 @@ def test_a_plain_dict_task_context_is_masked_but_a_user_dict_is_not():
     import call_trace as CT
     assert CT.plain({"ti": object(), "dag": object(), "dag_run": object(), "run_id": "r", "ds": "2026-01-01"}) == "<airflow-context>"   # task_graph_job's **kwargs context
     assert CT.plain({"ti": 1, "dag": 2, "run_id": "r"}) != "<airflow-context>"                                                        # a user dict without dag_run keeps its text
+
+
+def test_a_pathlike_asset_matches_its_name_as_text():
+    base = [call("pull", {"asset": "<path launch-temperature>", "dag_id": "'p'"}, "None")]
+    assert cc(base, [call("pull", {"asset": "'launch-temperature'", "dag_id": "'p'"}, "None")])["verdict"] == "match"
+    assert cc(base, [call("pull", {"asset": "'solar-activity'", "dag_id": "'p'"}, "None")])["verdict"] == "differ"

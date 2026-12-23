@@ -174,11 +174,16 @@ def norm_event(e: dict[str, Any], run_epoch: float | None, partition_key: str | 
     return json.dumps(args), mask(read_partition_key(norm_value(sub_paths(e.get("ret"), subs)), partition_key), run_epoch), e.get("exc")      # the parameters' order is kept: the positional comparison reads it
 
 
+PATHLIKE = re.compile(r"<path ([^<>']*)>")
+
+
 def _wild_match(a: str | None, b: str | None) -> bool:
     if a == b:
         return True
     if a is None or b is None:
         return False
+    if (PATHLIKE.search(a) or PATHLIKE.search(b)) and PATHLIKE.sub(lambda m: repr(m.group(1)), a) == PATHLIKE.sub(lambda m: repr(m.group(1)), b):
+        return True                                                           # an os.PathLike against its text: Airflow 3's Asset is PathLike (`<path launch-temperature>`), a rewrite passes the asset key `'launch-temperature'`
     for x, y in ((a, b), (b, a)):
         if any(w in x for w in WILD) and y != "None":
             rx = "".join(".+?" if p in WILD else re.escape(p) for p in re.split("(" + "|".join(map(re.escape, WILD)) + ")", x))
