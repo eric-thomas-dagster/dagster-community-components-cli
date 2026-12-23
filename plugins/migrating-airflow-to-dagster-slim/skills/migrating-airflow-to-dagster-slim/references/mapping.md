@@ -95,7 +95,7 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 
 | Airflow | Dagster | Class | Notes |
 |---|---|---|---|
-| `retries`, `retry_delay`, `retry_exponential_backoff` | `dg.RetryPolicy(max_retries=, delay=, backoff=dg.Backoff.EXPONENTIAL)` | MECH | Folded steps share one policy |
+| `retries`, `retry_delay`, `retry_exponential_backoff` | `dg.RetryPolicy(max_retries=, delay=)` (no `backoff`: constant delay, Airflow's default); add `backoff=dg.Backoff.EXPONENTIAL` only for `retry_exponential_backoff` | MECH | Folded steps share one policy; registry fan-outs: `retry_backoff: fixed` |
 | `pool`, `pool_slots` | `pool="<name>"` on the asset or op (not on a `graph_asset`: put it on its ops); limit via `dagster instance concurrency set` | MECH | `pool_slots > 1` and per-run limits have no one-to-one form |
 | `max_active_tis_per_dag` | A pool of that size for the task | JUDG | Shared by every run |
 | `execution_timeout` | A deadline in the step (`signal.alarm`, a subprocess `timeout=`, the client's timeout) | MECH | |
