@@ -131,10 +131,13 @@ Fallback: an early `return` in the asset holding the guarded work. Never mark th
 - When the skip must stay visible and downstream must still run: materialize with metadata `{"airflow/state": "skipped"}` and return a sentinel; an `all_success` consumer checks the sentinel and propagates it, an `all_done` consumer ignores it. Header: `<task>: replaced by asset `<key>`; Airflow's skipped state is recorded as metadata airflow/state=skipped`.
 - Fallback: `if <condition>: return` before the work inside the asset.
 - Bash: exit 99 skips, any other non-zero exit fails. Reproduce both.
+- In a job of ops: the op yields none of its outputs, so steps below it end `STEP_SKIPPED`, and it logs `airflow/state: skipped` (log line or output metadata). Its own step ends success: declare that. `task_graph_job` does this for `skip_exit_code` and for a callable raising `SkipStep` / `AirflowSkipException`.
 
 Never yield nothing from an ordinary (required-output) asset: that is a failure.
 
 ## Trigger rules
+
+**In a job of bash / Python tasks, use `task_graph_job` first.** Its `trigger_rule` field implements `all_success`, `all_done`, `none_failed`, `none_failed_min_one_success` and `one_success`, and records each step's Airflow state in `airflow/state` metadata. Hand-write the patterns below only when its fields cannot express the task. Under the default `all_success`, a hand-written join takes one input per upstream, never one fan-in list: a list input runs as soon as any upstream has produced, so a skipped upstream no longer stops it.
 
 | Rule | Folded into one asset | Separate assets |
 |---|---|---|
@@ -360,7 +363,8 @@ Record: `- templating / connections: preserved` or `not preserved: <why>`.
 ## XCom and TaskGroups
 
 - A value the next asset needs: return it and take it as an asset argument. A value only for observability: `context.add_output_metadata(...)`. Tasks folded into one asset use local variables. Keyed pulls or pulls from several tasks: return a dict keyed by those names. Keep large or sensitive values out of metadata.
-- TaskGroup: tasks that persist distinct outputs become separate assets with `group_name` and `key_prefix` (`group.task` becomes key `group/task`; consumers name it with `dg.AssetIn(key=["group", "task"])`). A group used as a template becomes a factory function returning asset definitions.
+- TaskGroup in a job of ops: a nested `@dg.graph` named after the group, so step keys equal the Airflow task ids (`group1.task1`; nested groups nest graphs). Do not flatten ids to `group1__task1`. `task_graph_job` builds this from dotted step ids.
+- TaskGroup in assets: tasks that persist distinct outputs become separate assets with `group_name` and `key_prefix` (`group.task` becomes key `group/task`; consumers name it with `dg.AssetIn(key=["group", "task"])`). A group used as a template becomes a factory function returning asset definitions.
 
 ## Virtualenv, external Python, containers
 
