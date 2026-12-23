@@ -58,7 +58,8 @@ def canon(v):
         return repr(v)
 
 
-res = {"dag_id": cfg["dag_id"], "airflow_version": None, "state": None, "tasks": {}, "error": None, "errors": [], "observed": None}
+res = {"dag_id": cfg["dag_id"], "airflow_version": None, "state": None, "tasks": {}, "error": None, "errors": [], "observed": None,
+       "code_paths": {"dag_file": str(Path(cfg["dag_file"]).resolve()), "roots": [str(Path(repo).resolve())] if repo else []}}      # the calls comparison reads the DAG file's own path (`__file__`) as a placeholder
 import airflow  # noqa: E402
 
 res["airflow_version"] = airflow.__version__

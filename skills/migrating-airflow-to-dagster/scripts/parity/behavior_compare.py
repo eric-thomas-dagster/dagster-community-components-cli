@@ -12,12 +12,14 @@ A dimension where nothing was observed on either side is `not-compared`, never `
 nondeterministic and are excluded (listed as such), not counted as a difference.
 
 Roll-up (`rollup`):
-    baseline-failed             the baseline failed for an environmental reason (missing package, unreachable service, undefined connection or variable, or a virtualenv / external-interpreter task that cannot build in the sandbox): excluded from rates
+    baseline-failed             the baseline failed for an environmental reason (missing package, unreachable service, undefined connection or variable, or a virtualenv / external-interpreter task that cannot build in the sandbox), or failed inside Airflow itself
+                                (every failing traceback's innermost frame is in the installed `airflow` package and none of the DAG's own code is on the stack: an Airflow framework failure): excluded from rates
     not-comparable              the baseline is unstable (outcome differs between its two runs) or the harness itself failed
     matches-baseline-failure    the baseline fails by design (the DAG's own code fails) and the route fails the same way, with nothing else different.
                                 If the route's failing step is a loud converter stub (AIRFLOW-CAVEAT) the rollup carries detail `stub-matches-failure`: reported separately, not counted as success
     different                   a behavioural dimension differs (outcome, a task's outcome, consumed values, files, SQLite rows, HTTP requests, mail, S3 objects, failure behaviour)
-    equivalent-with-differences only metadata differs (schedule, retries, pools, dependencies, job) or the only value difference is a value nothing consumes
+    equivalent-with-differences only metadata differs (schedule, retries, pools, dependencies, job) or the only value difference is a value nothing consumes,
+                                or a task's state is DECLARED rather than shown (a step that ended success, produced none of its outputs, and carries an `airflow/state` marker equal to Airflow's state)
     equivalent                  every compared dimension matches
 """
 
@@ -221,6 +223,43 @@ def compare_stdout(a1: dict[str, Any], a2: dict[str, Any] | None, route: dict[st
 
 
 # ---- baseline classification -----------------------------------------------------------------------------------------------------------------------------
+TRACEBACK_HEAD = "Traceback (most recent call last):"
+TB_FRAME = re.compile(r'^\s*File "([^"]+)", line \d+, in (\S+)', re.M)
+TB_EXC = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Failure|Timeout)\b.*)$", re.M)
+AIRFLOW_PKG_FRAME = re.compile(r"[/\\](?:site|dist)-packages[/\\]airflow[/\\]")
+NOT_OWN_FRAME = re.compile(r"[/\\](?:site|dist)-packages[/\\]|[/\\]lib[/\\](?:python)?3\.?\d+[/\\]|^<|[/\\](?:run_airflow|sandbox|exec_guard|call_trace|harness_cfg)\.py$")
+
+
+def tracebacks(text: str) -> list[dict[str, Any]]:
+    """Every Python traceback in a run's text: its frames (file, function) outermost first, and the exception line that ends it (None when the text was cut before it)."""
+    out = []
+    for block in text.split(TRACEBACK_HEAD)[1:]:
+        frames = TB_FRAME.findall(block)
+        if not frames:
+            continue
+        last = list(TB_FRAME.finditer(block))[-1]
+        m = TB_EXC.search(block, last.end())
+        out.append({"frames": frames, "exception": m.group(1).strip()[:300] if m else None})
+    return out
+
+
+def framework_failure(text: str) -> dict[str, Any] | None:
+    """An Airflow FRAMEWORK failure: the run's text holds at least one traceback, and in EVERY traceback the innermost frame is inside the installed `airflow` package (`site-packages/airflow/...`) and no frame is
+    the DAG's own code (the DAG file, a module of the DAG's repository: any file outside site-packages, the standard library and this harness). Then Airflow itself broke (for example BashOperator calling `.endswith`
+    on the `LiteralValue` that `literal()` returns, Airflow 2.10), not the DAG: a rewrite is not required to reproduce it. A single traceback with the DAG's code on its stack, or one whose innermost frame is elsewhere,
+    makes it the DAG's failure (None)."""
+    tbs = tracebacks(text)
+    if not tbs:
+        return None
+    for tb in tbs:
+        inner = tb["frames"][-1][0]
+        if not AIRFLOW_PKG_FRAME.search(inner) or any(not NOT_OWN_FRAME.search(f) for f, _ in tb["frames"]):
+            return None
+    last = tbs[-1]
+    inner = last["frames"][-1]
+    return {"exception": last["exception"], "frame": f"{inner[0][inner[0].find('airflow'):]} in {inner[1]}", "tracebacks": len(tbs)}
+
+
 def baseline_class(a1: dict[str, Any], a2: dict[str, Any] | None, spec: dict[str, Any] | None = None) -> tuple[str, str]:
     """('ok' | 'baseline-failed' | 'by-design-failure' | 'unstable', reason)"""
     text = "\n".join(a1.get("errors", [])) + "\n" + str(a1.get("error") or "")
@@ -251,6 +290,11 @@ def baseline_class(a1: dict[str, Any], a2: dict[str, Any] | None, spec: dict[str
         return "baseline-failed", f"the baseline failed for an environmental reason ({m.group(0)[:60]}): {text.strip().splitlines()[-1][:200] if text.strip() else ''}"
     if a2 and (airflow_overall(a2, spec)[0] if spec else str(a2.get("state", ""))).lower() != state:
         return "unstable", "the baseline's outcome differs between its two runs"
+    fw = framework_failure(text)
+    fw2 = framework_failure("\n".join(map(str, a2.get("errors", []))) + "\n" + str(a2.get("error") or "")) if a2 else fw     # both runs failed (checked above): both must be Airflow's own failure
+    if fw and fw2:
+        return "baseline-failed", (f"airflow-framework: the failing task fails inside Airflow itself, not in the DAG's code ({fw['exception'] or 'exception not shown'}; innermost frame {fw['frame']}; no frame of the DAG's "
+                                   f"own code on the stack, in any of the {fw['tracebacks']} traceback(s)): this Airflow version cannot run the task as written, so there is no behaviour of the DAG's to compare")
     return "by-design-failure", "the baseline fails and the error is not environmental: the DAG's own code fails"
 
 
@@ -487,6 +531,30 @@ def step_states(route: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+AIRFLOW_STATES = ("success", "failed", "skipped", "upstream_failed")
+
+
+def declared_state(step: dict[str, Any]) -> str | None:
+    """The Airflow state a step DECLARES instead of showing it (a Dagster step cannot end `skipped`): it ended success, produced none of its declared outputs, and carries an `airflow/state` marker
+    (`run_dagster.step_record`: `state_markers`). Two forms count:
+      * the step yielded no output at all and its own log says `airflow/state: X` / `airflow/state=X` (one state; several different ones declare nothing);
+      * every output it did yield is a state record: each carries `airflow/state` metadata, all with the same X (the library's `task_graph_job`: a skipped step yields only its `state` output, a step that did not
+        run under a non-default trigger rule yields its outcome envelope, each with `airflow/state` metadata).
+    A log marker on a step that yielded an output, an output without the marker, or the marker `success` declares nothing (None)."""
+    if norm_state(step.get("state")) != "success":
+        return None
+    marks = step.get("state_markers") or {}
+    produced = list((step.get("outputs") or {}).keys())
+    if produced:
+        meta = marks.get("metadata") or {}
+        vals = {meta.get(o) for o in produced}
+        x = vals.pop() if len(vals) == 1 else None
+    else:
+        logs = set(marks.get("log") or [])
+        x = logs.pop() if len(logs) == 1 else None
+    return x if x in AIRFLOW_STATES and x != "success" else None
+
+
 def op_value(outputs: dict[str, Any], ax: Any) -> Any:
     """The value of an op for a task's XCom: its only yielded output; with several (a branch op yields the followed ids on each followed output, a short circuit its condition on `result` and a token on `go`) the one equal
     to Airflow's value, else `result`, else the first by name. None when the op yielded nothing."""
@@ -596,7 +664,7 @@ def compare(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] | None,
     runs = [r for r in [a2, *(extra_runs or [])] if r and r.get("tasks")]
     nd_states = {t: sorted({norm_state(a_tasks[t].get("state"))} | {norm_state((r.get("tasks") or {}).get(t, {}).get("state")) for r in runs if t in (r.get("tasks") or {})}) for t in a_tasks}
     nd_tasks = {t for t, v in nd_states.items() if len(v) > 1}
-    cmp_rows, bad, skipped, accepted = [], [], [], []
+    cmp_rows, bad, skipped, accepted, declared = [], [], [], [], []
     excused_tasks: dict[str, str] = {}                                   # tasks whose own code is not expected to have run on the route: their callables are not required in the call trace
     nd_dec = nondeterministic_decisions(spec)
     nd_skip = descendants(spec, set(nd_dec)) if nd_dec else set()
@@ -622,6 +690,15 @@ def compare(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] | None,
         op = tm.get("op")
         if op and op in ss:
             rs = ss[op]
+            dec = declared_state((route.get("steps") or {}).get(op) or {}) if rs == "success" else None
+            if dec:                                                      # the step ran to success and declares the Airflow state it stands for: compared as declared, never as shown
+                if dec == at:
+                    cmp_rows.append({"task": tid, "op": op, **({"asset": asset} if asset else {}), "mode": tm.get("mode") or "mapped", "airflow": at, "route": dec, "declared": True})
+                    declared.append({"task": tid, "op": op, "airflow": at, "route": "success", "declared": dec, "why": f"declared via airflow/state marker: the step ended success with no output of its own and declares `{dec}`"})
+                else:
+                    cmp_rows.append({"task": tid, "op": op, **({"asset": asset} if asset else {}), "mode": tm.get("mode") or "mapped", "airflow": at, "route": "success"})
+                    bad.append({"task": tid, "op": op, "airflow": at, "route": f"success (declared {dec} via airflow/state marker, which contradicts Airflow)"})
+                continue
             cmp_rows.append({"task": tid, "op": op, **({"asset": asset} if asset else {}), "mode": tm.get("mode") or "mapped", "airflow": at, "route": rs})
             if at != rs and not (at in ("skipped", "upstream_failed") and rs in ("skipped", "upstream_failed")):
                 bad.append({"task": tid, "op": op, "airflow": at, "route": rs})
@@ -647,11 +724,12 @@ def compare(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] | None,
     nd_note = {"nondeterministic_decisions": nd_dec, "not_compared_tasks": sorted(nd_skip)} if nd_dec else None
     nd_base = {t: nd_states[t] for t in sorted(nd_tasks) if t not in nd_skip}
     base_ev = {"nondeterministic_baseline": nd_base} if nd_base else {}
+    dec_ev = {"declared_differences": declared[:20]} if declared else {}
     if bad:
-        dims["tasks"] = dim(DIFFER, evidence={"differences": bad[:20], "not_compared": skipped[:10], **base_ev, **({"accepted_representation": accepted[:20]} if accepted else {})}, compared=len(cmp_rows))
+        dims["tasks"] = dim(DIFFER, evidence={"differences": bad[:20], "not_compared": skipped[:10], **base_ev, **({"accepted_representation": accepted[:20]} if accepted else {}), **dec_ev}, compared=len(cmp_rows))
     elif cmp_rows:
-        ev = {**({"not_compared": skipped[:10]} if skipped else {}), **base_ev, **({"accepted_representation": accepted[:20]} if accepted else {})}
-        dims["tasks"] = dim(MATCH, evidence=ev or None, compared=len(cmp_rows))
+        ev = {**({"not_compared": skipped[:10]} if skipped else {}), **base_ev, **({"accepted_representation": accepted[:20]} if accepted else {}), **dec_ev}
+        dims["tasks"] = dim(MATCH, evidence=ev or None, compared=len(cmp_rows), **({"declared": len(declared)} if declared else {}))
     else:
         dims["tasks"] = dim(NOT, ("nondeterministic: not compared: " + "; ".join(sorted(set(nd_dec.values())))[:200]) if nd_dec and skipped else "no task could be compared: " + "; ".join(skipped[:3]))
     if nd_note:
@@ -889,21 +967,22 @@ def rollup(dims: dict[str, dict[str, Any]], bclass: str, breason: str, ran: bool
     notc = {n: d.get("reason") for n, d in dims.items() if d["verdict"] == NOT}
     beh = [n for n in differ if n in BEHAVIOUR and not (n == "values" and not dims[n].get("any_consumed"))]
     meta = [n for n in differ if n not in beh]
+    declared = [n for n in compared if dims[n].get("declared")]               # a match only because a step DECLARES its state (`airflow/state` marker): a difference, declared
     info = [n for n in compared if n in SUBSTANTIVE]
-    base = {"differing": differ, "matching": compared, "not_compared": notc, "thin": not info, "unobserved": sorted(unobserved(dims)) if not info else []}
+    base = {"differing": differ, "matching": compared, "not_compared": notc, "thin": not info, "unobserved": sorted(unobserved(dims)) if not info else [], **({"declared": declared} if declared else {})}
     if bclass == "baseline-failed":
         return {"verdict": "baseline-failed", "why": breason, **base}
     if bclass == "unstable":
         return {"verdict": "not-comparable", "why": breason, **base}
     if bclass == "by-design-failure":
         if not differ and dims["outcome"]["verdict"] == MATCH:
-            return {"verdict": "matches-baseline-failure", "why": breason + "; the route fails the same way", **base}
+            return {"verdict": "matches-baseline-failure", "why": breason + "; the route fails the same way" + (f" (task state(s) declared via airflow/state marker: {', '.join(declared)})" if declared else ""), **base}
     if not ran:
         return {"verdict": "different", "why": "the route could not be executed", **base}
     if dims["outcome"]["verdict"] == NOT and dims["tasks"]["verdict"] == NOT:
         return {"verdict": "not-comparable", "why": "neither the overall outcome nor any task outcome could be compared", **base}
     if beh:
         return {"verdict": "different", "why": "behaviour differs in: " + ", ".join(beh), **base}
-    if meta or differ:
-        return {"verdict": "equivalent-with-differences", "why": "differs only in: " + ", ".join(differ), **base}
+    if meta or differ or declared:
+        return {"verdict": "equivalent-with-differences", "why": "differs only in: " + ", ".join(differ + [f"{n} (declared via airflow/state marker: {dims[n]['declared']} task(s))" for n in declared]), **base}
     return {"verdict": "equivalent", "why": "every compared dimension matches" + ("; only the outcome and structure were observable (thin)" if base["thin"] else ""), **base}

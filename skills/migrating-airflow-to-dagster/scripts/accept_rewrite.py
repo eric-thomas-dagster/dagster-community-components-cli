@@ -16,7 +16,8 @@ Gates (all must pass; a gate that cannot run FAILS, it is never skipped silently
   4. parity                when an Airflow baseline (`--parity`) exists for the DAG: the rewrite materializes with the same overall outcome, and each task the header says is `replaced by` an asset gets the
                            same value as Airflow's (a task `folded into` another has no value of its own to compare). Without a baseline: `not run (no baseline)`, which does not fail the gate and is recorded as such.
   5. no secret values      no credential-looking literal in the module or the component YAML.
-  6. no invented APIs      every import resolves to a real module and name, and every `type:` in the component YAML is an importable class.
+  6. no invented APIs      every import resolves to a real module and name, and every `type:` in the component YAML is an importable class. A package the source DAG installs only inside a task's
+                           throwaway virtualenv (`requirements=` of `@task.virtualenv` / `PythonVirtualenvOperator`, read from `--source`) may be missing: only those packages, only when not installed.
   7. tasks accounted for   the header (every module docstring, leading `#` comment block and defs.yaml comment block, merged) names every Airflow task and says what happened to it (replaced, folded, dropped),
                            and the asset or op it names exists in the loaded definitions.
   8. task states           where an Airflow baseline exists (`--baseline DIR` with airflow1.json/airflow2.json; runs under exec_guard.py): the project is run in the measurement's sandbox and each task's final state (success, failed,
@@ -27,6 +28,7 @@ Gates (all must pass; a gate that cannot run FAILS, it is never skipped silently
                            sensor modes, depends_on_past, failure semantics, mapped tasks); `not preserved` needs a reason. The declared losses are recorded in the gate result.
 
   10. lint                 no Airflow import and no unrendered Airflow Jinja (`{{ ds }}`, `{{ params.x }}`, `{% if %}`) in a string of the rewrite or in a defs.yaml (docstrings and comments may quote the original).
+                           A string equal to one the source DAG wraps in `literal(...)` is the text the DAG asked to print and passes.
   Before the gates: when `<dag>.envelope.json` sits next to the spec (written by `rewrite_prompt.py`), the spec's hash must equal the one the worker was given; a changed spec fails the run.
 
 ADVISORY output (never a failure, never changes a result or the exit code): a gate's result may carry `advice` lines, printed as `advice  <gate>: ...`: a lost ordering declared for a task with a trigger rule
@@ -116,8 +118,8 @@ def expected_failure(spec: dict[str, Any], baseline: Path | None) -> dict[str, A
     if baseline is None or not (Path(baseline) / "airflow1.json").exists():
         return None
     import behavior_compare as BC
-    a1 = json.loads((Path(baseline) / "airflow1.json").read_text())
-    a2 = json.loads((Path(baseline) / "airflow2.json").read_text()) if (Path(baseline) / "airflow2.json").exists() else None
+    import compare_behavior as CB
+    a1, a2 = CB.load_baseline(Path(baseline))                              # with each failed run's process output (the failing task's traceback), when the baseline folder holds it
     cls, why = BC.baseline_class(a1, a2, spec)
     if cls == "by-design-failure" or (cls == "baseline-failed" and "virtualenv" in why):
         failed = sorted(t for t, v in (a1.get("tasks") or {}).items() if BC.norm_state(v.get("state")) == "failed")
@@ -224,11 +226,95 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
     return ids
 
 
-def lint_worker_output(texts: dict[str, str]) -> list[str]:
+LITERAL_MODULES = ("airflow.sdk", "airflow.utils.template", "airflow.sdk.definitions.template")
+
+
+def source_dag_texts(spec: dict[str, Any], source: Path | None) -> dict[str, str]:
+    """The ORIGINAL DAG file's text, read from the kit's `source/` folder: the file(s) named as the spec's `file`. Empty without a source folder or when no file has that name."""
+    if source is None or not Path(source).is_dir() or not spec.get("file"):
+        return {}
+    name = Path(str(spec["file"])).name
+    return {str(f): f.read_text(encoding="utf-8", errors="replace") for f in sorted(Path(source).rglob(name)) if f.is_file()}
+
+
+def literal_strings(dag_texts: dict[str, str]) -> set[str]:
+    """The string constants the source DAG wraps in Airflow's `literal(...)` (imported from airflow.sdk or airflow.utils.template, under any alias, or called as `<module>.literal`): their `{{ }}` is meant to be
+    printed, not rendered. Only a plain string constant as the first argument counts."""
+    out: set[str] = set()
+    for text in dag_texts.values():
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        names, mods = set(), set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom) and n.module in LITERAL_MODULES:
+                names |= {a.asname or a.name for a in n.names if a.name == "literal"}
+            elif isinstance(n, ast.Import):
+                mods |= {a.asname or a.name for a in n.names if a.name in LITERAL_MODULES}
+        for n in ast.walk(tree):
+            if not (isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str)):
+                continue
+            f = n.func
+            if (isinstance(f, ast.Name) and f.id in names) or (isinstance(f, ast.Attribute) and f.attr == "literal" and ast.unparse(f.value) in mods):
+                out.add(n.args[0].value)
+    return out
+
+
+def norm_dist(name: str) -> str:
+    return re.sub(r"[-_.]+", "_", name.strip()).lower()
+
+
+def requirement_names(lines: list[str]) -> set[str]:
+    """`colorama==0.4.0` -> `colorama` (the distribution name, normalised: case, `-` / `_` / `.`); options (`-r`, `--index-url`), comments and URLs are not names."""
+    out = set()
+    for r in lines:
+        r = r.split("#", 1)[0].strip()
+        if not r or r.startswith("-") or "://" in r:
+            continue
+        nm = re.split(r"[<>=!~;\[\s@(]", r, maxsplit=1)[0]
+        if nm:
+            out.add(norm_dist(nm))
+    return out
+
+
+def virtualenv_requirements(dag_texts: dict[str, str]) -> set[str]:
+    """The packages the source DAG installs only inside a task's throwaway virtualenv: the `requirements=` of `@task.virtualenv(...)` / `task.virtualenv(...)` and of `PythonVirtualenvOperator(...)`, as a list or
+    tuple of string constants, or a string constant naming a requirements file (read relative to the DAG file). Normalised names (`requirement_names`)."""
+    out: set[str] = set()
+    for path, text in dag_texts.items():
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Call):
+                continue
+            f = n.func
+            fname = f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else "")
+            if fname not in ("virtualenv", "PythonVirtualenvOperator"):
+                continue
+            for kw in n.keywords:
+                if kw.arg != "requirements":
+                    continue
+                v = kw.value
+                if isinstance(v, (ast.List, ast.Tuple)):
+                    out |= requirement_names([e.value for e in v.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)])
+                elif isinstance(v, ast.Constant) and isinstance(v.value, str):
+                    rf = (Path(path).parent / v.value)
+                    if rf.is_file():
+                        out |= requirement_names(rf.read_text(encoding="utf-8", errors="replace").splitlines())
+                    else:
+                        out |= requirement_names([v.value]) if not v.value.endswith(".txt") else set()
+    return out
+
+
+def lint_worker_output(texts: dict[str, str], literals: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """What a rewrite must not contain: an import of Airflow (the Dagster project does not depend on it) and an Airflow Jinja template that nothing renders (`{{ ds }}`, `{{ params.x }}`, `{% if %}`):
     in a string literal of a Python module (docstrings and comments are the header, which may quote the original) or anywhere in a defs.yaml outside comments; and, in a defs.yaml, a 0.10.227
     `template_vars` token (`{ds}`, `{ts_nodash}`, ...) in a component that does not set `template_vars: true` (it would stay literal text). Dagster's own `{{ env.X }}` / `{{ context... }}`
-    template syntax in a defs.yaml is not Airflow Jinja and passes. The idea (a lint on the worker's returned code) is from Databricks flowx's gap-resolution contract (Apache-2.0); this implementation is our own."""
+    template syntax in a defs.yaml is not Airflow Jinja and passes. `literals`: the strings the source DAG wraps in `literal(...)` (`literal_strings`): a Python string constant EQUAL to one of them is the text the DAG
+    asked to print, braces included, and is not flagged. The idea (a lint on the worker's returned code) is from Databricks flowx's gap-resolution contract (Apache-2.0); this implementation is our own."""
     hits: list[str] = []
     for name, text in texts.items():
         fn = Path(name).name
@@ -255,20 +341,30 @@ def lint_worker_output(texts: dict[str, str]) -> list[str]:
                 hits.append(f"{fn} line {n.lineno}: `from {n.module} import ...` (a rewrite must not depend on Airflow)")
         docs = _docstring_nodes(tree)
         for n in ast.walk(tree):
-            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and n.value not in literals:
                 m = AIRFLOW_JINJA.search(n.value)
                 if m:
                     hits.append(f"{fn} line {n.lineno}: unrendered Airflow Jinja `{m.group(0)[:40]}` in a string (nothing renders it in Dagster)")
     return hits
 
 
-def g_lint(texts: dict[str, str]) -> dict[str, Any]:
-    hits = lint_worker_output(texts)
-    return gate("no_airflow_or_jinja", not hits, "no Airflow import and no unrendered Airflow Jinja" if not hits else "; ".join(hits[:6]))
+def g_lint(texts: dict[str, str], literals: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+    hits = lint_worker_output(texts, literals)
+    used = sorted(lit for lit in literals if any(lit in t for t in texts.values()))
+    ok_note = "no Airflow import and no unrendered Airflow Jinja" + (f" (exempt, the source DAG wraps them in literal(...) so the braces are printed: {used[:3]})" if used else "")
+    return gate("no_airflow_or_jinja", not hits, ok_note if not hits else "; ".join(hits[:6]))
 
 
-def g_apis(texts: dict[str, str], project: Path, pkg: str) -> dict[str, Any]:
-    bad = []
+def g_apis(texts: dict[str, str], project: Path, pkg: str, venv_only: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+    """`venv_only`: the packages the source DAG installs only inside a task's throwaway virtualenv (`virtualenv_requirements`): an import of one of those that is not installed (ModuleNotFoundError) is not an
+    invented API; it is recorded in the detail. Any other failing import, and any missing name of an installed module, still fails."""
+    bad, exempt = [], []
+
+    def venv_missing(mod: str, e: Exception) -> bool:
+        if isinstance(e, ModuleNotFoundError) and norm_dist(mod.split(".")[0]) in venv_only and (e.name or "").split(".")[0] == mod.split(".")[0]:
+            exempt.append(mod)
+            return True
+        return False
     sys.path[:0] = [str(project / "src"), str(project)]
     try:
         for name, text in texts.items():
@@ -283,7 +379,8 @@ def g_apis(texts: dict[str, str], project: Path, pkg: str) -> dict[str, Any]:
                         try:
                             mod = importlib.import_module(node.module)
                         except Exception as e:  # noqa: BLE001
-                            bad.append(f"import {node.module} ({type(e).__name__})")
+                            if not venv_missing(node.module, e):
+                                bad.append(f"import {node.module} ({type(e).__name__})")
                             continue
                         for a in node.names:
                             if a.name != "*" and not hasattr(mod, a.name):
@@ -296,7 +393,8 @@ def g_apis(texts: dict[str, str], project: Path, pkg: str) -> dict[str, Any]:
                             try:
                                 importlib.import_module(a.name)
                             except Exception as e:  # noqa: BLE001
-                                bad.append(f"import {a.name} ({type(e).__name__})")
+                                if not venv_missing(a.name, e):
+                                    bad.append(f"import {a.name} ({type(e).__name__})")
             else:
                 for m in re.finditer(r"^type:\s*([\w.]+)\s*$", text, re.M):
                     t = m.group(1)
@@ -311,7 +409,8 @@ def g_apis(texts: dict[str, str], project: Path, pkg: str) -> dict[str, Any]:
                         bad.append(f"component type {t} ({type(e).__name__})")
     finally:
         del sys.path[:2]
-    return gate("no_invented_apis", not bad, "every import and component type resolves" if not bad else "; ".join(bad[:6]))
+    note = f" (not installed, and installed by the source DAG only inside a task's virtualenv: {sorted(set(exempt))})" if exempt else ""
+    return gate("no_invented_apis", not bad, ("every import and component type resolves" + note) if not bad else "; ".join(bad[:6]))
 
 
 def g_tasks(spec: dict[str, Any], header: str, summary: dict[str, Any]) -> dict[str, Any]:
@@ -385,7 +484,9 @@ def g_states(spec: dict[str, Any], project: Path, baseline: Path | None, source:
                         "(the expected path for branches) or declare `- skip/branch: fallback to plain Python: <reason>` in the decision record")
     n = dims.get("tasks", {}).get("compared", 0)
     nd = (dims.get("tasks", {}).get("evidence") or {}).get("nondeterministic_baseline") or {}
-    note = (f"; {len(accepted)} folded not-taken task(s) accepted as a representation difference (declared)" if accepted and not problems else "") + (f"; {len(nd)} task(s) `nondeterministic: not compared` (the Airflow baseline's runs disagree on them)" if nd else "")
+    declared = (dims.get("tasks", {}).get("evidence") or {}).get("declared_differences") or []
+    note = (f"; {len(accepted)} folded not-taken task(s) accepted as a representation difference (declared)" if accepted and not problems else "") + (f"; {len(nd)} task(s) `nondeterministic: not compared` (the Airflow baseline's runs disagree on them)" if nd else "") + \
+        (f"; {len(declared)} task state(s) declared via airflow/state marker, not shown by Dagster: " + ", ".join(f"`{d['task']}` {d['declared']}" for d in declared[:6]) if declared and not problems else "")
     g = gate("task_states", not problems, (f"{n} task(s) compared; outcome, failure behaviour and effects match Airflow" + note) if not problems else "; ".join(problems)[:900])
     advice = advice_calls(dims)
     if advice:
@@ -441,7 +542,9 @@ def run_gates(spec: dict[str, Any], module: str | None, project: Path, defs_dir:
         return [gate("definitions_load", False, f"no rewrite found under {project}: expected src/<package>/defs/ with a Python module or a component folder holding a defs.yaml")]
     header = RPJ.header_text(project, pkg)
     summary = RPJ.defs_summary(project, pkg, python=RPJ.project_python(project))
-    return [g_load(project, pkg, module), g_tests(spec, module, project, baseline), g_checks(spec, texts, summary), g_parity(spec, project, pkg, parity, header), g_literal_scan(texts), g_lint(texts), g_apis(texts, project, pkg),
+    dag_texts = source_dag_texts(spec, source)                             # the original DAG, for what it asked for itself: literal(...) text, virtualenv-only packages
+    return [g_load(project, pkg, module), g_tests(spec, module, project, baseline), g_checks(spec, texts, summary), g_parity(spec, project, pkg, parity, header), g_literal_scan(texts),
+            g_lint(texts, literal_strings(dag_texts)), g_apis(texts, project, pkg, virtualenv_requirements(dag_texts)),
             g_tasks(spec, header, summary), g_states(spec, project, baseline, source, header), g_decision(spec, header)]
 
 

@@ -76,8 +76,10 @@ def one(a: argparse.Namespace, key: str, v: dict[str, Any]) -> dict[str, Any]:
     # the Airflow baseline for the task_states gate: the kit's own (arm A) or the harness's private copy (arm B kits hold none: the worker never sees it)
     for bdir in (d / "tools" / "baseline", priv / "baseline" / v["dir"]):
         if (bdir / "airflow1.json").exists():
-            cmd += ["--baseline", str(bdir), "--source", str(d / "source")]
+            cmd += ["--baseline", str(bdir)]
             break
+    if (d / "source").is_dir():                                                # the original DAG: the sandbox's seed for task_states, and what the lint and import gates read from it (literal(...) text, virtualenv-only packages)
+        cmd += ["--source", str(d / "source")]
     try:
         r = C.run_group(cmd, timeout=a.timeout, env=EG.child_env({**{k: x for k, x in os.environ.items() if k != "VIRTUAL_ENV"}, "PYTHONPATH": os.pathsep.join([str(C.HERE), *[p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]]), "EVAL_KIT_TOOLS": str(d / "tools")}), cwd=str(project))
     except subprocess.TimeoutExpired:

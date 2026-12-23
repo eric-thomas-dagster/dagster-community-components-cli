@@ -235,9 +235,9 @@ def bake_baseline(a: argparse.Namespace, work: Path, manifest: dict[str, Any], r
     else:
         return "none: no --baseline-from and no Airflow interpreters were given"
     dest.mkdir(parents=True, exist_ok=True)
-    for f in ("airflow1.json", "airflow2.json"):
+    for f in ("airflow1.json", "airflow2.json", "airflow1.log", "airflow2.log"):         # the logs: a failed run's traceback, which the gates' baseline classifier reads (they stay in the harness's private copy)
         if (src_dir / f).exists():
-            (dest / f).write_text(clean_baseline(C.scrub((src_dir / f).read_text(), work)))
+            (dest / f).write_text(clean_baseline(C.scrub((src_dir / f).read_text(encoding="utf-8", errors="replace"), work)), encoding="utf-8")
     return how
 
 
@@ -399,7 +399,7 @@ def make(a: argparse.Namespace) -> int:
         base_note = bake_baseline(a, work, manifest, row, name, spec, priv / "baseline" / name, profile)
         if arm in ("A", "C"):
             if (priv / "baseline" / name).exists():
-                shutil.copytree(priv / "baseline" / name, d / "tools" / "baseline", dirs_exist_ok=True)
+                shutil.copytree(priv / "baseline" / name, d / "tools" / "baseline", dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.log"))      # the worker's copy: the results only, as before
         elif arm == "S":                                                     # ARM S: no tools of this skill at all (no gates, no sandbox runner, no feedback tool, no baseline)
             shutil.rmtree(d / "tools", ignore_errors=True)
         else:
