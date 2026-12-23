@@ -1021,7 +1021,7 @@ def component_for(proj: Project, pkg: Package, e: Executable) -> tuple[str | Non
         for k in ("CC", "BCC"):
             if pr.get(k):
                 attrs[k.lower()] = [a.strip() for a in re.split(r"[;,]", pr[k]) if a.strip()]
-        notes = ["runs on email_send_asset through smtp_resource `ssis_smtp_" + slug(c.name) + "` (host from the SMTP connection, port 25)"]
+        notes = ["runs on email_send_asset through smtp_resource `ssis_smtp_" + slug(c.name) + "` (SMTP_HOST, else the SMTP connection's server; SMTP_PORT, else 25)"]
         prio = str(pr.get("Priority", "Normal") or "Normal").strip().lower()
         if prio in ("high", "low"):                     # registry 0.10.232 (templates #197): X-Priority / X-MSMail-Priority / Importance headers
             attrs["priority"] = prio
@@ -1264,7 +1264,8 @@ def convert_package(proj: Project, pkg: Package, slugs: dict, callers: dict) -> 
                         host = re.search(r"SmtpServer=([^;]+)", cmn.conn_str, re.I).group(1)
                         ssl = re.search(r"EnableSsl=True", cmn.conn_str, re.I) is not None
                         comps[f"{sl}__smtp_{slug(cmn.name)}"] = yaml.safe_dump({"type": "dagster_community_components.SMTPResourceComponent", "attributes": {
-                            "resource_key": a["resource_key"], "host": host, "port": 25, "use_tls": ssl}}, sort_keys=False)
+                            "resource_key": a["resource_key"], "host": "{{ env.SMTP_HOST or '" + host.replace("'", "") + "' }}",
+                            "port": "{{ env.SMTP_PORT or 25 }}", "use_tls": ssl}}, sort_keys=False)   # SMTP_HOST / SMTP_PORT as the runtime's send_mail reads them
                     if p.resource:
                         comps[f"{sl}__{p.resource}"] = yaml.safe_dump({"type": f"dagster_community_components.{p.type}", "attributes": a}, sort_keys=False)
                         continue
