@@ -6,7 +6,6 @@ graph operators, `tag:`, `path:`, `config.*:`, `fqn` wildcards, `@` and `n+` mea
 Keys come from dagster-dbt's own `build_dbt_specs`, so they match the component's keys (no prefix: see convert.py for the
 multi-project prefix). State-based methods (`state:`, `result:`, `source_status:`) need run artifacts and are refused.
 """
-from __future__ import annotations
 
 import contextlib
 import json

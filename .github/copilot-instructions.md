@@ -394,8 +394,9 @@ comment so the user can override.
      upstream DataFrame is passed in)
    - `deps: [foo]` → ordering-only lineage; nothing is loaded at runtime
 4. **No future annotations.** Don't use `from __future__ import annotations`
-   in Dagster code — annotations are read at runtime and the future import
-   turns them into strings, breaking context-type validation.
+   anywhere — Dagster code, scripts, tests, or code you generate. Dagster resolves
+   type hints at runtime and the future import turns them into strings, breaking
+   context-type validation.
 5. **Sinks return `Output(value=None)`.** Components like `dataframe_to_csv`,
    `mongodb_writer`, `dataframe_to_avro` are sinks — they write to their own
    destination and return `None`. When combined with a project-level IO

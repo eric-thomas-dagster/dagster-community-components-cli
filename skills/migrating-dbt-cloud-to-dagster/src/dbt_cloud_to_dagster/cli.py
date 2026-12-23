@@ -6,7 +6,6 @@
     dbt-cloud-to-dagster validate migrated/ [--execute]
     dbt-cloud-to-dagster status summary migrated/migration_manifest.json
 """
-from __future__ import annotations
 
 import json
 import shutil

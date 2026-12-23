@@ -30,7 +30,6 @@ unwrapped, paths masked; the working directory is not compared (Airflow runs a B
 (rewrite: listed); a command only the route ran (its own `python run.py` for an isolated task, a version probe) is listed, never a difference. Commands that are the harness's or the framework's own
 (`FRAMEWORK_COMMANDS`) are dropped on both sides.
 """
-from __future__ import annotations
 
 import json
 import re

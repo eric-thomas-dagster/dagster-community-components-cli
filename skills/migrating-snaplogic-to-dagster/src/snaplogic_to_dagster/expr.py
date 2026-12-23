@@ -12,7 +12,6 @@ raises `Unsupported`; the caller turns that into a loud TODO that carries the or
 The emitted Python calls helpers in the generated project's `snaplogic_rt.py` (`sl`), which are strict: comparing values of different types, a non-boolean
 in `&&`, `||`, `!` or a ternary test, or a missing field (unless the snap sets nullSafeAccess) raises `SnapLogicCaveat` at run time instead of guessing a coercion.
 """
-from __future__ import annotations
 
 import re
 from dataclasses import dataclass

@@ -29,7 +29,6 @@ filter-scoped or wildcard block, and both kinds of block in one scan, fail the r
 A `warn:` outcome exits 1 in `soda scan`, which fails a BashOperator task; the component reports it as a WARN-severity check that does not fail the run, so a file with a `warn:` threshold gets
 `severity_override: ERROR` (a warning then fails the blocking check, as exit code 1 failed the task).
 """
-from __future__ import annotations
 
 import posixpath
 import re

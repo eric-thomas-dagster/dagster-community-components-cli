@@ -10,7 +10,6 @@ Environment:
   SDC_SECRET_<NAME>             value of a credential-like runtime parameter (never stored in the project)
   SDC_SQLALCHEMY_URL_<STAGE>    full SQLAlchemy URL for a JDBC stage, replacing the one derived from the stage's JDBC URL
 """
-from __future__ import annotations
 
 import copy
 import datetime as _dt

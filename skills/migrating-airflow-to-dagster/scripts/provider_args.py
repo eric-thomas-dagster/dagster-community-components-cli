@@ -11,7 +11,6 @@ argument dictionary to, and the argument names it touches are collected:
 Generate: `python3 provider_args.py --write ../reference/provider-arg-table.md`; `tests/test_provider_args.py` fails when the file differs from `render()`.
 The idea of a per-argument consumed / ignored table is from Databricks flowx (Apache-2.0); this implementation is our own.
 """
-from __future__ import annotations
 
 import ast
 import inspect

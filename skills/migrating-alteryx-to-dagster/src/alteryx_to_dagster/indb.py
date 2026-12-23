@@ -11,7 +11,6 @@ the database's own SQL, so they are copied as written.
 The old project (eric-thomas-dagster/alteryx-to-dagster, indb_collapse.py) matched the AlteryxConnectorsGui.InDb* plugin
 names. The In-DB workflows in the test corpus use LockInGui.LockIn*, which is what this module reads.
 """
-from __future__ import annotations
 
 import re
 

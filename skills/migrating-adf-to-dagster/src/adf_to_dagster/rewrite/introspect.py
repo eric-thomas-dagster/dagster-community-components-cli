@@ -1,6 +1,5 @@
 """Read a Dagster project the same way for both routes: its loaded definitions (in a subprocess, as JSON), the text of a unit's files, and the header docstring that accounts for
 every source object. Shared by the gates and the equivalence check."""
-from __future__ import annotations
 
 import ast
 import json

@@ -11,7 +11,6 @@ usual cause is a file Airflow could not import (listed in `import_errors`). The 
   covered    the DAG has a unit flagged dynamic_id / in_loop / mapped that plausibly accounts for it
   added      no static unit accounts for it: now added from the runtime view
 """
-from __future__ import annotations
 
 import argparse
 import json

@@ -1,6 +1,5 @@
 """`<unit>.prompt.md`: a self-contained prompt that asks Claude to write one unit's Dagster code from scratch, from its spec. Deterministic text around the spec; it holds no secret
 value (the spec has none). Each platform adds its own idioms (`IDIOMS` here for ADF / Synapse / Fabric; `ssis_to_dagster.rewrite.ssis_spec.IDIOMS` for SSIS)."""
-from __future__ import annotations
 
 DCC = "skills/dagster-community-components/SKILL.md"
 

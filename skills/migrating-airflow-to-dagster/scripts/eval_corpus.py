@@ -15,7 +15,6 @@ What `build` does, per repo in the repo list (all public; nothing private):
 
 The manifest is a table (one row per DAG, sorted), deterministic for the same clones, with no timestamps and no secret values. Intermediate files stay in DIR.
 """
-from __future__ import annotations
 
 import argparse
 import collections

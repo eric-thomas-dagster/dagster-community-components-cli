@@ -11,7 +11,6 @@ Control parameters: before converting, each value an Action fills from a control
 (ZZCP<n>ZZ). In the generated code the marker inside a string literal becomes string concatenation with cp[n] (the
 control field's value as text, as Alteryx passes it); a bare marker (a numeric slot) becomes rt.cp_number(cp[n]).
 """
-from __future__ import annotations
 
 import copy
 import io

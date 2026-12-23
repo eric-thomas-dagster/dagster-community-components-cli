@@ -25,7 +25,6 @@ CONFIG.json
 
 Each side runs in its own interpreter because Airflow and Dagster usually cannot share an environment.
 """
-from __future__ import annotations
 
 import argparse
 import hashlib

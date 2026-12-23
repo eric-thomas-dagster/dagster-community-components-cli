@@ -36,7 +36,6 @@ With `--manifest`, every unit of the DAG gets `route: rewrite` and the gate resu
 already complete stay or become `deferred` with the failure, and the converter's output (if any) remains the fallback. A unit the converter already completed keeps `route: converter` and gets a
 `rewrite_attempt` note. Nothing is marked complete without the gates.
 """
-from __future__ import annotations
 
 import argparse
 import ast

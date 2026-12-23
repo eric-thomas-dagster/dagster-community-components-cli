@@ -9,7 +9,6 @@ Two halves:
   partition keys and requests the runs when Airflow's scheduler would queue one (every event for a one-to-one mapping, the window complete for a rollup, every
   asset aligned on one key for a per-asset mapper config).
 """
-from __future__ import annotations
 
 from typing import Any
 

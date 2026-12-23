@@ -1,7 +1,5 @@
 """Registry client — fetches, caches, and searches the community components manifest."""
 
-from __future__ import annotations
-
 import json
 import os
 import re

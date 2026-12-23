@@ -1,7 +1,5 @@
 """Click-based CLI for `dagster-component`."""
 
-from __future__ import annotations
-
 import contextlib
 import json
 import os

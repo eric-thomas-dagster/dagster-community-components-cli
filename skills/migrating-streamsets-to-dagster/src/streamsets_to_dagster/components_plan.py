@@ -5,7 +5,6 @@
 This module maps stages onto those ops and says plainly what has no op yet. `plan` only plans; `sdc_frame` (opt-in `--dataframe-route`) emits the ops for linear pipelines. Expression Evaluator stages whose EL translates column-wise (`el.translate_polars`) map to
 `with_columns` `python_expressions`; Stream Selectors to `route` (planned only: nothing emits a fan-out).
 """
-from __future__ import annotations
 
 import re
 

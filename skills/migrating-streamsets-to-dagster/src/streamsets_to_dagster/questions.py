@@ -1,5 +1,4 @@
 """Per-pipeline questions the converter cannot answer from an export, kept in the manifest so `report` reproduces them."""
-from __future__ import annotations
 
 import re
 

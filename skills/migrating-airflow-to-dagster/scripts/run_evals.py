@@ -11,7 +11,6 @@ Criteria (per case, in `evals/cases.json`):
   no_secret_values     none of the case's `forbid` strings (fake secrets planted in the IR), and no credential-looking literal, appears in any generated file or in the report
 Exit status is nonzero if any criterion of any case fails. The evals use fixtures only: they need dagster and pytest, not Airflow.
 """
-from __future__ import annotations
 
 import argparse
 import importlib

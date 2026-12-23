@@ -9,7 +9,6 @@ credentials, and the spec never adds any).
 Files, aligned with the RunMyJobs and Airflow rewrite routes: `<unit>.spec.json` (this dict), `<unit>.spec.md` (the same facts as markdown), `ESTATE.md` / `estate.json`,
 then `<unit>.prompt.md` (`prompt`) and `<unit>.gates.json` (`accept`).
 """
-from __future__ import annotations
 
 import json
 import re

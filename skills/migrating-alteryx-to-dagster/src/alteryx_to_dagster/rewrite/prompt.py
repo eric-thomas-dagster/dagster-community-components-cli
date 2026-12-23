@@ -2,7 +2,6 @@
 write one workflow's Dagster code from scratch, from its spec. Deterministic text around the spec; no secret value (the
 spec has none). It spends model effort per workflow: use it where the converter stubs or leaves TODOs, or where idiomatic
 output matters (SKILL.md, "Two routes")."""
-from __future__ import annotations
 
 DCC = "skills/dagster-community-components/SKILL.md"
 

@@ -4,7 +4,6 @@ Output calls into the generated project's runtime (`fx.*`). Variables available 
 parameters, i.e. the pipeline's constants), `f` (field context inside Field Mapper). Anything outside the supported list raises
 Untranslatable and the stage becomes a loud stub: an unknown function is never guessed at.
 """
-from __future__ import annotations
 
 import re
 

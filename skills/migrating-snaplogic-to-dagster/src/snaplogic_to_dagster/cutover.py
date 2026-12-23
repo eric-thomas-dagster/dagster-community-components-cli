@@ -1,6 +1,5 @@
 """Cutover pack: CONNECTIONS.md (SnapLogic Accounts -> Dagster resources), .env.example (names only), CUTOVER.md (per-pipeline checklist with the coverage line),
 DEFERRED.md (every snap that is not plainly native). Nothing here touches SnapLogic or a Dagster deployment, and no value is ever written."""
-from __future__ import annotations
 
 from pathlib import Path
 

@@ -5,7 +5,6 @@ Documented (2025.4 docs): <base>/api-rest/list/{type}?check=export, .../object/{
 tolerantly below) and whether SubmitFrame/JobGroup are listable. On RunMyJobs SaaS the built-in
 interface is only reachable from inside RunMyJobs; use an exported CAR instead.
 """
-from __future__ import annotations
 
 import base64
 import re

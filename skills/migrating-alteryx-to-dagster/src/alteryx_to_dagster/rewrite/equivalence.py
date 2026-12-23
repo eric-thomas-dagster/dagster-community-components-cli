@@ -5,7 +5,6 @@ one asset, that asset against the converter's asset for the same tool. Each side
 The converter's result is not Alteryx's: a difference names which side to check against the spec (and, when given,
 against the files Alteryx wrote, which `accept --expected` compares).
 """
-from __future__ import annotations
 
 import json
 import shutil

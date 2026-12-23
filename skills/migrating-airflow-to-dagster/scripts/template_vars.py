@@ -13,7 +13,6 @@ run's Airflow context. `yaml_jinja_leaks` is the converter's last check on every
 Values (read in the 0.10.227 wheel, `_run_template_vars`): a partitioned run takes the logical date from the start of the partition's time window; an unpartitioned run takes it from its
 schedule tick (the `dagster/scheduled_execution_time` tag), else the current UTC time, with data_interval_start == data_interval_end. `prev_ds` / `next_ds` are calendar days around ds.
 """
-from __future__ import annotations
 
 import re
 from typing import Any

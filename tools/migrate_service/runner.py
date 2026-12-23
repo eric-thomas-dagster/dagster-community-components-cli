@@ -22,7 +22,6 @@ Both write WORK/status.json as they go: {"phase", "message", "log": [...]}; the 
 The skills are read from the checkout this file lives in (tools/migrate_service/../../skills), so the page always
 runs the skill version it fetched; report.json names that commit (SKILL_COMMIT env var, or `git rev-parse`).
 """
-from __future__ import annotations
 
 import argparse
 import json

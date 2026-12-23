@@ -12,8 +12,6 @@ Public entry points:
     * ``main() -> None``                                 — the CLI / uvx entry
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import re

@@ -135,7 +135,7 @@ def test_context_dates_have_pendulum_helpers(tmp_path):
 
 def _runtime(major=3):
     ns: dict = {}
-    exec(C.RUNTIME.replace("from __future__ import annotations", "").replace("AF_RT_MAJOR = 2", f"AF_RT_MAJOR = {major}"), ns)
+    exec(C.RUNTIME.replace("AF_RT_MAJOR = 2", f"AF_RT_MAJOR = {major}"), ns)
     return ns
 
 

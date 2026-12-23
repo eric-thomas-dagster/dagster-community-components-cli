@@ -4,7 +4,6 @@ An ADF value is either a literal or {"value": "...", "type": "Expression"}. Insi
 interpolation into text; "@@" is a literal "@". Anything outside the supported list raises Untranslatable and the activity becomes a loud stub:
 we never guess what an unknown function does.
 """
-from __future__ import annotations
 
 import re
 

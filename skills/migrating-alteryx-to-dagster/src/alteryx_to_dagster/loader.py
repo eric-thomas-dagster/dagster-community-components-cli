@@ -9,7 +9,6 @@ multi-input tools) follows eric-thomas-dagster/alteryx-to-dagster `parser.py`. A
 MetaInfo kept per output anchor, user AnnotationText preferred over DefaultAnnotationText, workflow constants, wireless
 connections, and errors that name the file instead of a bare ParseError.
 """
-from __future__ import annotations
 
 import shutil
 import tempfile

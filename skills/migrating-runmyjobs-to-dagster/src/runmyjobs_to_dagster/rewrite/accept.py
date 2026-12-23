@@ -19,7 +19,6 @@ With a manifest, every unit of the rewrite unit gets `route: rewrite` and the ga
 units that are not already complete stay or become `deferred` with the failure, and the converter's output remains the fallback. A unit the converter already completed keeps
 `route: converter` and gets a `rewrite_attempt` note. Nothing is marked complete without the gates.
 """
-from __future__ import annotations
 
 import ast
 import json

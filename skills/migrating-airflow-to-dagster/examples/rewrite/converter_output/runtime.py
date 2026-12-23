@@ -1,5 +1,4 @@
 """Helpers used by the converted DAGs. Each mirrors what the Airflow operator or hook does."""
-from __future__ import annotations
 
 import os
 import subprocess

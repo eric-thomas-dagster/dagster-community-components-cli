@@ -1,5 +1,4 @@
 """The converter's SAP output, run for real (dg.materialize) against a fake XBP system written from SAP's interface documentation."""
-from __future__ import annotations
 
 import sys
 from pathlib import Path

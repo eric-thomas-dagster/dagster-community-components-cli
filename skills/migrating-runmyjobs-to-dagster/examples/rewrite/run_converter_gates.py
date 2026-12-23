@@ -4,7 +4,6 @@
 
 Needs this skill's dev environment (dagster, dg, dagster-community-components). The model fixtures are the skill's own tests/fixtures and bundled sample.
 """
-from __future__ import annotations
 
 import json
 import subprocess

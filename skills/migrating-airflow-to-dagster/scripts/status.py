@@ -10,7 +10,6 @@
 Only this script (or its functions) should change a unit's `status`; plan fields (`target`) are the
 planner's to write.
 """
-from __future__ import annotations
 
 import argparse
 import json

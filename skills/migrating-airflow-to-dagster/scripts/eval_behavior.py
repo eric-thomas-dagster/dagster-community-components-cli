@@ -14,7 +14,6 @@ schedule, retries, pools, dependencies, job. Writes `<work>/<run>-private/behavi
 The converted project's requirements are NOT installed unless you pass `--allow-install` (installing runs third-party code): then `converted_requirements.txt` is installed into a per-set overlay, plain
 requirement lines only (no `-r`, `--index-url`, `pkg @ url`), wheels only, credentials removed, only the package index reachable. Without it a missing package is an environment note.
 """
-from __future__ import annotations
 
 import argparse
 import hashlib

@@ -4,7 +4,6 @@ Everything here is deliberately plain Python: the pipeline's activity graph is g
 With ADF_DRY_RUN=1 nothing leaves the process: web calls and SQL are logged and return empty results, waits do not sleep, loops run once
 at most, and a stub (adf_caveat) still fails, so a dry run proves structure and wiring, not behavior.
 """
-from __future__ import annotations
 
 import base64 as _b64
 import json as _json

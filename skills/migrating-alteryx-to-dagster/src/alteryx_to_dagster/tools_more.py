@@ -5,7 +5,6 @@ generated `alteryx_rt` (status python*, with python_reason saying which registry
 component/Python choice for each tool rests on reference/registry-audit.md: what the 0.10.231 component (0.10.232 changes noted there) actually does
 with order, nulls, case and errors, read from its source.
 """
-from __future__ import annotations
 
 import json
 import re

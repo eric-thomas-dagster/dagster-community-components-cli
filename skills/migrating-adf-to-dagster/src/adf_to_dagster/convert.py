@@ -4,7 +4,6 @@ One asset per pipeline: the activity graph becomes generated functions run in de
 on Failed or Completed handles a failure, Skipped propagates). Every activity is translated, translated with a stated caveat, or a stub that
 fails with `ADF-CAVEAT: <reason>`; nothing is dropped silently.
 """
-from __future__ import annotations
 
 import json
 import re

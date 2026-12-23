@@ -321,7 +321,7 @@ def test_object_storage_path_imported_inside_a_callable_is_the_shim(tmp_path):
 
 def _rt():
     ns: dict = {}
-    exec(C.RUNTIME.replace("from __future__ import annotations", ""), ns)
+    exec(C.RUNTIME, ns)
     return ns
 
 

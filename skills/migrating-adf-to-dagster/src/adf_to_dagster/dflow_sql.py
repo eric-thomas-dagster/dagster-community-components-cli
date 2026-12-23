@@ -10,7 +10,6 @@ each flow through both and compare the rows. A flow, expression or option that h
 Columns must be known: every stream carries its column list and types, taken from the sources' declared `output(...)` projections and propagated through each
 transformation. A flow that relies on schema drift (columns it never declares) is refused.
 """
-from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field

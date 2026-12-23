@@ -7,7 +7,6 @@ JobGroup or TimeWindow, so schedules and time-window definitions cannot come fro
 use a CAR export for them. Input: a directory of JSON files (as written by `fetch-ext`) or one file;
 each file is either a list-response {"results": [...]} or a single object.
 """
-from __future__ import annotations
 
 import json
 from pathlib import Path

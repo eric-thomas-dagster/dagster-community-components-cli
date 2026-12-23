@@ -4,7 +4,6 @@
 A project with `src/<pkg>/definitions.py` is loaded through it (so `defs_with_automation_rules` and other wrappers apply); otherwise `defs/` is loaded with
 `load_from_defs_folder`.
 """
-from __future__ import annotations
 
 import ast
 import json

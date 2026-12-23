@@ -1,7 +1,5 @@
 """Project detection and component install-path resolution."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 

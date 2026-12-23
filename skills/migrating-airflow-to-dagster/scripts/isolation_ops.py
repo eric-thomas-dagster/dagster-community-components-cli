@@ -19,7 +19,6 @@ executors). So:
 The functions are pure on the IR (no Dagster, no Airflow import), so the mapping is testable without them. `plan` raises ValueError with the reason when a task
 cannot be converted; convert_ir.py turns it into its usual marked stub.
 """
-from __future__ import annotations
 
 import json
 import re

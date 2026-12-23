@@ -4,7 +4,6 @@ It is strict where the documentation is: it accepts only the documented function
 the documented one-character status (P scheduled, S released, Y ready, R active, F finished, A cancelled). A call the real interface does not
 have raises, as an RFC would (function module not found). It checks the shape of the conversation, not SAP's behavior.
 """
-from __future__ import annotations
 
 import contextlib
 

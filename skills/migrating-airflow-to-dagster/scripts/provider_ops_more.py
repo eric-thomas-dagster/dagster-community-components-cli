@@ -7,7 +7,6 @@ step body. The runtime helpers the generated code calls are in MORE_RUNTIME, app
 
 Checked how: see the tests in tests/test_provider_ops_more.py and reference/conversion.md ("How each mapping was checked").
 """
-from __future__ import annotations
 
 from typing import Any, Callable
 

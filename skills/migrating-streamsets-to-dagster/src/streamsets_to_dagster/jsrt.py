@@ -3,7 +3,6 @@
 The transpiler (`jstopy.py`) maps JavaScript operators and property access onto these helpers so that a script keeps its JavaScript meaning
 (truthiness, `+` on strings, `==` versus `===`, `undefined` versus `null`, string and array methods) while the generated code is plain Python.
 """
-from __future__ import annotations
 
 import functools
 import json

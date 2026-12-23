@@ -4,7 +4,6 @@ a per-pipeline cutover checklist and a deferred list. Nothing here touches ADF o
 `build` runs in `convert` (it needs the factory) and stores a small `cutover` record in the manifest; the `render_*` functions work from the manifest
 alone, so regenerating after `status advance|defer` shows the current dispositions.
 """
-from __future__ import annotations
 
 import re
 

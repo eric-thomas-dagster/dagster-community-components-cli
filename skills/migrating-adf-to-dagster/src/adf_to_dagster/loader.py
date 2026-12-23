@@ -9,7 +9,6 @@ Two layouts, mixed freely in one folder:
 Secrets never reach the model: SecureString values, Key Vault secret references' values and any key that looks like a credential are
 dropped here (the Key Vault secret *name* is kept so the report can say what to set).
 """
-from __future__ import annotations
 
 import json
 import re

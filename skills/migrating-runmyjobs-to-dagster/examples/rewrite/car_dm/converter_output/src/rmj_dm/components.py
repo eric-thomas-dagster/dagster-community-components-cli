@@ -4,7 +4,6 @@ Each class subclasses the community component and adds `dry_run` (an attribute, 
 shell command or SQL is rendered and logged but not executed, so dependencies, pools, retries and parameter substitution can be exercised
 without touching a customer system. Without the flag these behave exactly like the registry components.
 """
-from __future__ import annotations
 
 import os
 import shlex

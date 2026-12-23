@@ -9,7 +9,6 @@ Both outputs support it: the python runtime honors RMJ_DRY_RUN, and every genera
 `dry_run: "{{ env.RMJ_DRY_RUN == '1' }}"` (registry 0.10.206 `dry_run` field, resolved when the definitions load). A components project whose
 YAML has such a component without that switch would run the real commands, so it is refused.
 """
-from __future__ import annotations
 
 import json
 import subprocess

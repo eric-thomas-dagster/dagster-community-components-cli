@@ -10,7 +10,6 @@
                  `@provide_session` operator, `session.query(Variable)`) never sees environment variables. No AIRFLOW_VAR_* / AIRFLOW_CONN_* is set on this side.
   Dagster side:  AIRFLOW_VAR_<KEY> / AIRFLOW_CONN_<ID> (JSON), which is what the converted code reads.
 """
-from __future__ import annotations
 
 import json
 import os

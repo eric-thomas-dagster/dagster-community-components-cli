@@ -19,7 +19,6 @@ All must pass; a gate that cannot run FAILS, it is never skipped silently.
 Passing means the structure, schedules, retries, texts and accounting match the source and the unit loads and (where safe) runs. It does not mean results match the source system's:
 run both in parallel before cutover.
 """
-from __future__ import annotations
 
 import ast
 import json

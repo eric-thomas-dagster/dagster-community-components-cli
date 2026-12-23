@@ -8,7 +8,6 @@ a package the extraction environment does not have. Nothing is hidden:
   - each DAG records the stand-in modules its file imported (`stand_ins`), and the converter adds a degraded caveat naming them.
 Airflow's own modules (`airflow.*`) never get a stand-in: a removed Airflow import path stays an import error.
 """
-from __future__ import annotations
 
 import importlib.abc
 import importlib.machinery

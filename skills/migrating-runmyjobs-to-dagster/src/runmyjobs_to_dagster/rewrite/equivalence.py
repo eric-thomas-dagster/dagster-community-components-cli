@@ -4,7 +4,6 @@ Each side is measured against the same reference: the facts in the unit's spec (
 one deviates, the report says which one matches the source facts. Where neither can be read by a machine (what replaced a precondition or a status handler) the report puts the two
 statements side by side and says it did not compare them.
 """
-from __future__ import annotations
 
 import re
 import sys

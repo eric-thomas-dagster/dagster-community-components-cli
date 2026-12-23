@@ -2,7 +2,6 @@
 
 Only what was observed in real workflow XML is modelled (docs/DESIGN.md lists the shapes and where they were read).
 """
-from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET

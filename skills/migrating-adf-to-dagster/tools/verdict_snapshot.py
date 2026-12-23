@@ -15,7 +15,6 @@ Outcomes (what a result does and does NOT show; no ADF run is available, so noth
 Order, best to worst: ok = fail-activity > split > stub > UNEXPECTED. Exit status is 1 on any regression: a worse outcome or class, more stubs or more notes
 (a new stated difference), or a snapshot pipeline that is missing from the run. Improvements and new pipelines are listed, never failing; re-save to accept them.
 """
-from __future__ import annotations
 
 import argparse
 import json

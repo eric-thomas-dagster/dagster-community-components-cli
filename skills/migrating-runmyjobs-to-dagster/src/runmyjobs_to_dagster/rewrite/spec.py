@@ -8,7 +8,6 @@ command is replaced too (the spec says how many); connections are NAMES only.
 Spec format (kept generic so the other migration skills' rewrite routes can align): `<unit>.spec.json` (this dict) and `<unit>.spec.md` (the same facts as markdown),
 `ESTATE.md` / `estate.json`, then `<unit>.prompt.md` and `<unit>.gates.json` from the later steps.
 """
-from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field

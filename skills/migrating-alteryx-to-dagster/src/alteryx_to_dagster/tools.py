@@ -5,7 +5,6 @@ semantics (reference/mapping.md says which, and reference/semantics.md where eac
 tool becomes a Python asset calling `alteryx_rt` (the reason is recorded in python_reason and the wishlist), and what
 cannot be converted at all is a stub that fails with ALTERYX-CAVEAT.
 """
-from __future__ import annotations
 
 import json
 import re

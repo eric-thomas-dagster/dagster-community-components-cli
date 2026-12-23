@@ -1,7 +1,6 @@
 """Write `rewrite/<unit>.prompt.md` (and `ESTATE.prompt.md`): a self-contained prompt asking a Claude worker to write one SnapLogic pipeline's Dagster code from scratch,
 from its spec. Deterministic text around the spec; it contains no secret value (the spec has none). It spends model effort per pipeline: SKILL.md, "Two routes", says
 where that pays."""
-from __future__ import annotations
 
 DCC = "skills/dagster-community-components/SKILL.md"
 

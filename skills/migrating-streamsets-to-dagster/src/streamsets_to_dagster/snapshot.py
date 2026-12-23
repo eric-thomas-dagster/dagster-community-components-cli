@@ -3,7 +3,6 @@
 Scope, stated plainly: this snapshot records what the CONVERTER produces for the committed fixtures (classification, stubs, translated-stage counts). It is not a parity verdict:
 it never runs StreamSets, so it cannot say a result is equivalent. Parity cases against a real engine are the tests in `tests/test_sdc_parity*.py` (see docs/PARITY.md).
 """
-from __future__ import annotations
 
 import json
 from pathlib import Path

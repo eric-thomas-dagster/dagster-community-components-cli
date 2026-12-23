@@ -3,7 +3,6 @@
 Documents are Python dicts; a stream is a list of documents or of `Blob`s (SnapLogic binary data). The helpers are strict on purpose: where SnapLogic's own
 coercion rules were not verified, they raise `SnapLogicCaveat` instead of guessing. Nothing here was compared with a SnapLogic engine.
 """
-from __future__ import annotations
 
 import copy
 import csv

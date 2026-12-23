@@ -19,7 +19,6 @@ Needs: Python 3.10+ with pyyaml, jinja2 and croniter (pip install pyyaml jinja2 
 (Docker Desktop on macOS or Windows); images are pulled once (apache/airflow, python:3.12-slim) and, for --run, the converted
 project's requirements are installed while the image builds: that is the only step with network access.
 """
-from __future__ import annotations
 
 import argparse
 import collections

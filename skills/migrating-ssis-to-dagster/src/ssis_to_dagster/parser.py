@@ -9,7 +9,6 @@ Inputs (any mix in one folder, or a single file):
 
 Secrets never leave this module: passwords in connection strings, Sensitive parameters and encrypted properties are dropped and counted.
 """
-from __future__ import annotations
 
 import io
 import re

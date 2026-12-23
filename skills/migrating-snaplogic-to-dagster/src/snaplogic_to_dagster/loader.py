@@ -3,7 +3,6 @@
 Two top-level shapes occur in real exports: the classic one (`class_id`, `class_version`) and a newer one with `class_fqid` ("com-snaplogic-pipeline_9"), `snode_id`, `path_id`.
 Both are accepted. A file that is not valid JSON or has no `snap_map` raises `SlpError`; unexpected shapes inside become warnings on the pipeline, never silent drops.
 """
-from __future__ import annotations
 
 import json
 from pathlib import Path

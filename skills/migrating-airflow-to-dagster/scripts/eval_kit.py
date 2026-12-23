@@ -27,7 +27,6 @@ else this skill generates: no spec, no prompt, no tools, no baseline (the harnes
 `check` fails when a worker folder holds converter output (a converted module, the shared runtime, a conversion report, a caveat marker) or any other sampled DAG's data (its id, its source file,
 its spec), or a path of this machine's user. It also verifies the kit is self-contained: every module a tool imports is in `tools/`, the baseline is present and holds nothing but this DAG's Airflow run. It is the guard that the rewrites are cold.
 """
-from __future__ import annotations
 
 import argparse
 import json

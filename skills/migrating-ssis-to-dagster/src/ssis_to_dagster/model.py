@@ -1,5 +1,4 @@
 """In-memory model of an SSIS project: packages, control flow, data flows, connection managers, parameters, variables and environments."""
-from __future__ import annotations
 
 from dataclasses import dataclass, field
 

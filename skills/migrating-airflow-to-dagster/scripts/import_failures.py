@@ -7,7 +7,6 @@ fix the environment and re-extract, or write the DAG from its source with the re
 The idea (a static summary for DAGs that do not import) comes from Databricks flowx (Apache-2.0), where static parsing is the only path; this is our own implementation of the
 narrow part we need and converts nothing by itself.
 """
-from __future__ import annotations
 
 import hashlib
 import re

@@ -3,7 +3,6 @@
 Anything the export holds is converted; anything it cannot hold (business keys, owners, connection details, where an event is raised) is asked here, so
 MIGRATION.md ends with a list a person can work through chain by chain.
 """
-from __future__ import annotations
 
 import re
 

@@ -7,7 +7,6 @@ parameters, `r["Name"]` for columns, `fx.<function>(...)` for operators and func
 
 `translate(text)` raises `ExprError` on anything it cannot read; the caller turns that into a stub, never into a guess.
 """
-from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field

@@ -6,7 +6,6 @@ top-level task is its own asset, joined by its Success constraints, and tasks a 
 -> `sql_asset`; a data flow that only copies one SQL source into one SQL table -> `sql_to_database_asset`). Anything else that is not translated is
 a stub that fails with SSIS-CAVEAT and is listed in MIGRATION.md with the reason, never dropped.
 """
-from __future__ import annotations
 
 import json
 import re

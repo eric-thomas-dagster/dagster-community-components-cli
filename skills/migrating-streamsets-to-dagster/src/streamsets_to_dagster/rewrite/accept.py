@@ -22,7 +22,6 @@ With a manifest, every unit of the pipeline gets `route: rewrite` and the gate r
 failed: units not already complete become `deferred` with the failure, and the converter's output remains the fallback. A unit the converter already completed keeps
 `route: converter` and gets a `rewrite_attempt` note. Nothing is marked complete without the gates.
 """
-from __future__ import annotations
 
 import ast
 import json

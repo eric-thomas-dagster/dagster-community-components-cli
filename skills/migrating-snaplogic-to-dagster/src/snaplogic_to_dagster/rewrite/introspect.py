@@ -1,7 +1,6 @@
 """Load a Dagster project's definitions in a subprocess (the interpreter given, which needs dagster) and report them as JSON: assets (key, parents), asset checks,
 jobs, schedules, sensors. Also: where a unit's files are, their header docstrings, and the header-line grammar that accounts for each snap.
 Ported from the RunMyJobs skill's rewrite route (same grammar, so the routes stay aligned)."""
-from __future__ import annotations
 
 import ast
 import json

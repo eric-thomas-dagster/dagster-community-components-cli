@@ -17,7 +17,6 @@ order, so no single pattern and no single repository dominates, and a repository
 
 With --baselines (from eval_baseline.py) only DAGs whose Airflow baseline ran are sampled. Same manifest, baselines and seed give the same file. Writes sample.json and a readable sample.md.
 """
-from __future__ import annotations
 
 import argparse
 import collections

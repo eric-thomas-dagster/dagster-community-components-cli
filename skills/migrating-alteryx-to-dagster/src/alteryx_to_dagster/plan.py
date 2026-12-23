@@ -1,5 +1,4 @@
 """What each Alteryx tool becomes: the plan the converter emits and the report describes."""
-from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field

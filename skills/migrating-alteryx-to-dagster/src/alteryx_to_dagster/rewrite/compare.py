@@ -1,6 +1,5 @@
 """Compare two tables the way the corpus comparison does: same field names, same rows as a multiset (order reported
 separately), values normalised (Null and "" equal, numbers compared to 9 significant digits, dates as text)."""
-from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path

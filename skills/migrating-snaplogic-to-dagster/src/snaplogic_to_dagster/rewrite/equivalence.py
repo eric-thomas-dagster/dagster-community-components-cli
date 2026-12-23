@@ -12,7 +12,6 @@ Verdicts (SKILL.md hard rule 6):
   not comparable         the pipeline calls an external system (an account, a child pipeline not in the export) or writes no file: nothing is run, and the report says why
 Nothing here ran SnapLogic: "equivalent" means the two Dagster routes agree with each other on these inputs, not that either matches SnapLogic.
 """
-from __future__ import annotations
 
 import csv
 import io

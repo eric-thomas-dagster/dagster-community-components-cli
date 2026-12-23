@@ -13,7 +13,6 @@ registry component fits and the converter does not use it; C an official dagster
 Matching is a HEURISTIC; each row carries a confidence (`curated+schema` = a person read the component's schema.json and the pairing is in
 CURATED; `name-match` = keyword scoring only, not read).
 """
-from __future__ import annotations
 
 import argparse
 import ast

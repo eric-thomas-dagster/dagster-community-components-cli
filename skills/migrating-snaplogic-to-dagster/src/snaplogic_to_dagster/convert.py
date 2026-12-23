@@ -11,7 +11,6 @@ Snap statuses
   stub             a known snap class with no converter yet: the op fails loudly
   unsupported      a snap class this converter has no mapping for: the op fails loudly
 """
-from __future__ import annotations
 
 import hashlib
 import json

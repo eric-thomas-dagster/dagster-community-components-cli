@@ -15,7 +15,6 @@ Two tables:
 do the same: 0.10.193 and 0.10.194 earlier; every row re-run against 0.10.207 for the current release (0.10.206 is where the Slack webhook `channel` and the Databricks poll changed; 0.10.207 added `soda_check` named checks, `variables`, `working_directory` and directory expansion, see the wishlist). A resource not in the installed release must never be emitted; `ANNOUNCED_NOT_VERIFIED` names those the registry has announced and the
 converter has not run yet (empty when everything announced has been run).
 """
-from __future__ import annotations
 
 import ast
 import json

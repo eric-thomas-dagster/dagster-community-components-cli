@@ -8,7 +8,6 @@ drops credential literals, and a configuration or parameter whose name looks lik
 Format, aligned with the Airflow and RunMyJobs skills' rewrite routes: `rewrite/<unit>.spec.json` (this dict) and `rewrite/<unit>.spec.md` (the same facts as markdown),
 `ESTATE.md` / `estate.json`, then `<unit>.prompt.md` and `<unit>.gates.json` from the later steps. The unit is a pipeline; `unit_id` is its slug.
 """
-from __future__ import annotations
 
 import json
 import re

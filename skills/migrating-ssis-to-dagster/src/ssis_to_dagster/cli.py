@@ -1,5 +1,4 @@
 """ssis-to-dagster: inventory, convert, validate, and the rewrite route (analyze, prompt, accept, equivalence)."""
-from __future__ import annotations
 
 import json
 from collections import Counter

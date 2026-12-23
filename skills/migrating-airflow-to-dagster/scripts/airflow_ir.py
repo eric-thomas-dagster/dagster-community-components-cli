@@ -14,7 +14,6 @@ Because Airflow has already expanded loops, factories, dag-factory YAML and Blue
 they really are: every task, resolved arguments, dependencies, schedule, retries, pools, groups, callable source.
 `convert_ir.py` turns this IR into Dagster code and reports what it cannot convert.
 """
-from __future__ import annotations
 
 import argparse
 import inspect

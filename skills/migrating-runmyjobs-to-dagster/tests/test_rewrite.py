@@ -1,5 +1,4 @@
 """The rewrite route: spec (facts only, no secrets), prompt, acceptance gates, manifest record, equivalence."""
-from __future__ import annotations
 
 import json
 import shutil

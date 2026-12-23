@@ -1,7 +1,5 @@
 """Component installation — fetch files, write to disk, install requirements."""
 
-from __future__ import annotations
-
 import json
 import os
 import shutil

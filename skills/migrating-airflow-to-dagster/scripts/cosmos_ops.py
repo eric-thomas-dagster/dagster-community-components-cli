@@ -18,7 +18,6 @@ field is `{{ env_var('<CONN>_<FIELD>') }}`; the names are listed in the report.
 
 The functions are pure on the IR (no Dagster, no dbt, no Airflow import), so the whole mapping is testable without any of them.
 """
-from __future__ import annotations
 
 import json
 import re

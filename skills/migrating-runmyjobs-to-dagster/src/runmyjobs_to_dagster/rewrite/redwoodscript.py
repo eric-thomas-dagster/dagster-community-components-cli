@@ -4,7 +4,6 @@ Detection is by the RunMyJobs API calls in the source (`jcsSession.waitForJob`, 
 public exports (`tests/fixtures/redwood_public`, Apache-2.0): 25 RedwoodScript sources (22 definitions, 3 inline chain scripts), every one of which matches a pattern below (`plain` when it calls no RunMyJobs API beyond output). A script is
 matched, not understood: the spec lists the evidence (the API names found) so the rewrite reads the source with the right pattern in mind.
 """
-from __future__ import annotations
 
 import re
 

@@ -1,7 +1,5 @@
 """Smoke tests for the CLI — run with `pytest`."""
 
-from __future__ import annotations
-
 import json
 from pathlib import Path
 from unittest.mock import patch

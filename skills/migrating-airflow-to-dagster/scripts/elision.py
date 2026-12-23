@@ -18,7 +18,6 @@ A task may be removed only if, outside the group of tasks removed or folded toge
 deleted, inside the same asset step as the jobs (create before the first job, delete in a `finally` after the last, which is what an ALL_DONE delete does), so there is no
 cross-task cluster state left to lose. Where any condition fails the three kinds of task stay as they are and the reason is in the report.
 """
-from __future__ import annotations
 
 import copy
 import re

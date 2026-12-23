@@ -5,7 +5,6 @@ A Transformer pipeline is a DataFrame job: file origins, join, aggregate, sort, 
 into `defs.yaml` files for those components, one asset per destination (each carrying only the steps that feed it). It refuses (returns the gaps) rather than emit a pipeline it
 cannot represent.
 """
-from __future__ import annotations
 
 import re
 

@@ -16,7 +16,6 @@ Component-backed activities (top level of the pipeline only):
   Script whose output nothing reads              -> SqlAssetComponent (sql_statements, named_parameters)
   SqlServerStoredProcedure  -> SqlServerStoredProcedureWorkspaceComponent (declared procedures, no discovery)
 """
-from __future__ import annotations
 
 import codecs
 import json

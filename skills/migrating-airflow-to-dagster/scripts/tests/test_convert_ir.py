@@ -217,7 +217,7 @@ def test_sql_on_a_non_snowflake_connection_is_a_generic_sql_step_and_unsupported
 
 def test_runtime_copy_sql_matches_airflows_template():
     ns = {}
-    exec(C.RUNTIME.split("def snowflake_run")[0].replace("from __future__ import annotations", ""), ns)
+    exec(C.RUNTIME.split("def snowflake_run")[0], ns)
     sql = ns["copy_into_sql"](table="T", stage="ST", file_format="F", schema="RAW", prefix="a/", files=["x'y.csv"], copy_options="ON_ERROR = CONTINUE")
     assert " ".join(sql.split()) == "COPY INTO RAW.T FROM @ST/a/ FILES=('x''y.csv') FILE_FORMAT=F ON_ERROR = CONTINUE"
 
@@ -287,7 +287,7 @@ def test_bash_execution_timeout_is_enforced_as_a_failure():
     code, _ = convert(dag([task("b", "BashOperator", template_fields={"bash_command": "sleep 5"}, execution_timeout_s=1.0)], kind="manual"))
     assert "timeout=1.0" in code
     ns = {}
-    exec(C.RUNTIME.split("def copy_into_sql")[0].replace("from __future__ import annotations", ""), ns)
+    exec(C.RUNTIME.split("def copy_into_sql")[0], ns)
     class Ctx:
         class log:
             info = staticmethod(lambda *_: None)
@@ -307,7 +307,7 @@ def test_default_dag_settings_do_not_defer():
 def _runtime():
     pytest.importorskip("dagster")
     ns: dict = {}
-    exec(C.RUNTIME.replace("from __future__ import annotations", ""), ns)
+    exec(C.RUNTIME, ns)
     return ns
 
 

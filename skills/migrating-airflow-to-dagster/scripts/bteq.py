@@ -19,7 +19,6 @@ while the resource stops at the first failure.
 `parse_tpt` classifies a Teradata Parallel Transporter script (DEFINE JOB, operators, APPLY): TPT is a bulk loader/exporter and there is no registry resource for it, so it is never converted; the constructs are named so
 the work is visible. `redact` removes a password written in `.LOGON` / `USING ... PASSWORD` from script text that is carried into a report.
 """
-from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field

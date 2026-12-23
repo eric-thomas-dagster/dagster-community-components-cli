@@ -15,7 +15,6 @@ the IR's defaults. Airflow 2 and 3 differ in two defaults the DAG file does not 
 
 What this does not do: follow helper imports deeper than 4 calls, import anything, evaluate anything with side effects, or honour `.airflowignore`.
 """
-from __future__ import annotations
 
 import argparse
 import ast

@@ -18,7 +18,6 @@ A spec holds facts read from the source, never values of secrets. Everything a p
   converter                              {disposition, stubbed, degraded, call_assets, assets}: what the converter does with the unit today
   manifest_units                         the converter manifest's unit ids this unit covers
 """
-from __future__ import annotations
 
 import json
 import re

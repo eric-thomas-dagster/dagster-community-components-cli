@@ -10,7 +10,6 @@ A kit is identified by (run, last path component). Two rows for one kit (a relau
 `paired.json` is `eval_paired.py --json`. In the report: tokens per DAG by run (mean, median), tokens per strict and per strict-substantive result, and for the hybrid the tokens spent only on the DAGs the converter did not convert
 strict-substantive, against rewriting every DAG with the same arm. Tokens are model tokens as the agent runtime reports them; no price is assumed.
 """
-from __future__ import annotations
 
 import argparse
 import json

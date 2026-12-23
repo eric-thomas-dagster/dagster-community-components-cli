@@ -4,7 +4,6 @@ The output is an ordinary Python module with `init(state, log, sdc, sdcFunctions
 semantics that Python lacks (truthiness, `+`, `==` and `===`, `undefined`, string and array methods) are expressed as calls to `jsrt.J`. A construct the transpiler does
 not handle raises Unsupported, and the caller falls back to running the script in QuickJS: nothing is ever translated by guessing.
 """
-from __future__ import annotations
 
 import keyword
 import re

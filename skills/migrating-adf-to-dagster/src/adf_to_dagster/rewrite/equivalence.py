@@ -2,7 +2,6 @@
 
 The converter side's step -> asset map comes from the spec (`converter.call_assets`, written when the spec was built); the rewrite side's from its header docstring. Both projects are
 read with the same introspection, so the verdict says which side matches the source on each dimension, not which one is "better"."""
-from __future__ import annotations
 
 import sys
 from pathlib import Path

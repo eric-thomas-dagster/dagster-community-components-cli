@@ -2,7 +2,6 @@
 
 Nothing here changes RunMyJobs or Dagster: it reads the model, the manifest and the generated project, and writes text. Values are never read or written.
 """
-from __future__ import annotations
 
 import re
 from pathlib import Path

@@ -1,5 +1,4 @@
 """MIGRATION.md, migration_report.json, migration_manifest.json, .env.example and the CI template."""
-from __future__ import annotations
 
 import datetime as _dt
 import json

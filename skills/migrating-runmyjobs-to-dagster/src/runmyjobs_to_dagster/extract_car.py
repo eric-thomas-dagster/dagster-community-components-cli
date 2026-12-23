@@ -10,7 +10,6 @@ warnings as "unverified shape". Tests cover synthetic XML only. A submit frame d
 its target; the binding lives on a JobGroup (JobDefinition + SubmitFrame + EndDate), so a
 frame without a JobGroup is reported, not guessed.
 """
-from __future__ import annotations
 
 import re
 import zipfile

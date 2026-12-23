@@ -6,7 +6,6 @@ Libraries named below were checked by importing them (dagster-aws, dagster-snowf
 dagster-airbyte, dagster-fivetran) and reading the constructor's fields; registry components that fit are named in `registry`
 (ids from `dagster-community-components` 0.10.188's manifest) for people who prefer a component to a resource object.
 """
-from __future__ import annotations
 
 import re
 from typing import Any

@@ -1,5 +1,4 @@
 """Estate -> Dagster project. One asset per pipeline; every stage becomes a runtime call, a translated-with-caveat call, or a loud stub."""
-from __future__ import annotations
 
 import json
 import re

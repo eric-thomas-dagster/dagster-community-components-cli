@@ -8,7 +8,6 @@ Layout of a work directory (everything outside the repository):
     <work>/<run>/<dag>/                  what a COLD WORKER gets, one folder per DAG (kit)
     <work>/<run>-private/                specs with converter data, results, behaviour verdicts: workers never get this
 """
-from __future__ import annotations
 
 import ast
 import json

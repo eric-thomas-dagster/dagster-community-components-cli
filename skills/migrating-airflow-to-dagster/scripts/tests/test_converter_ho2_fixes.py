@@ -13,7 +13,7 @@ import convert_ir as C  # noqa: E402
 
 def _rt():
     ns: dict = {}
-    exec(C.RUNTIME.replace("from __future__ import annotations", ""), ns)
+    exec(C.RUNTIME, ns)
     return ns
 
 

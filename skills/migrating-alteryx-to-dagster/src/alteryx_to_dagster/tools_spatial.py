@@ -10,7 +10,6 @@ geometry column, or emit other columns. python_reason on each plan names the com
 
 Spatial objects are GeoJSON text in WGS84 longitude/latitude (runtime_spatial.py says why).
 """
-from __future__ import annotations
 
 from . import plan as P
 from .model import Tool

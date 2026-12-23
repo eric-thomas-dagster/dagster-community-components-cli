@@ -8,7 +8,6 @@ the IR, so `validate_defs.py` can check that the code that was GENERATED loads a
 DAG and its task units are deferred with the converter's reason. Units the converter cannot place (for example a loop-
 generated task id the static scan only knows as a placeholder) stay pending and are listed.
 """
-from __future__ import annotations
 
 import argparse
 import json
