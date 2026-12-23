@@ -342,3 +342,18 @@ def test_an_unchanged_copy_of_the_dag_file_in_the_project_is_the_dag_file():
     assert TC.compare_calls(CALLS_SPEC, a1, a1, r, {}, "rewrite")["verdict"] == "match"
     r["code_paths"].pop("dag_copies")                              # not recorded as a copy (edited, or another file): still differs
     assert TC.compare_calls(CALLS_SPEC, a1, a1, r, {}, "rewrite")["verdict"] == "differ"
+
+
+def test_a_task_graph_job_envelope_is_read_as_its_value():
+    # bench11 setup_teardown_csv_*, planet_conditions: a trigger-rule task_graph_job passes {"state", "value"} envelopes
+    env = json.dumps({"state": "success", "value": [[1, "Joe", 40]]})
+    assert B.op_value({"result": env}, '[[1, "Joe", 40]]') == '[[1, "Joe", 40]]'
+    assert B.op_value({"result": json.dumps({"state": "success", "value": 29.5, "id": "g"})}, "29.5") == "29.5"
+    assert B.op_value({"result": json.dumps({"state": "skipped", "value": None})}, None) is None          # no value unless success
+    assert B.op_value({"result": json.dumps({"state": "success", "value": 1, "other": 2})}, "1") != "1"   # not an envelope: other keys
+    assert B.op_value({"result": json.dumps({"state": "done", "value": 1})}, "1") != "1"                  # not an Airflow state
+
+
+def test_airflow_3_task_log_suffix_is_not_part_of_the_printed_line():
+    text = "+----+--+ [airflow.task] loc=planet_conditions.py:196\nplain\n"
+    assert B.printed_lines(text) == ["+----+--+", "plain"]
