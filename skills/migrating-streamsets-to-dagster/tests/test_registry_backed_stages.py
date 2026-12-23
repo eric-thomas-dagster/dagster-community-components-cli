@@ -110,7 +110,7 @@ def test_geolocation_accepts_the_older_single_database_schema_and_asks_about_the
         {"instanceName": "N_01", "stageName": "x_dest_NullDTarget", "library": "basic", "inputLanes": ["l2"], "outputLanes": [], "eventLanes": [], "configuration": []}]}}
     import tempfile
     with tempfile.TemporaryDirectory() as d:
-        (pathlib.Path(d) / "g.json").write_text(json.dumps(cfg))
+        (pathlib.Path(d) / "g.json").write_text(json.dumps(cfg), encoding="utf-8")
         res = convert(load(d), "geo_pkg")
     assert not [i for i in res.items if i.kind == "stage"]
     assert any("MaxMind account" in q for q in res.questions["geo"])

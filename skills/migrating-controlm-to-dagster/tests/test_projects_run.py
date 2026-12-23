@@ -107,9 +107,9 @@ def test_real_run_with_local_stand_ins(runnable):
              "CTM_AAPI_USER": "u", "CTM_AAPI_PASSWORD": "p", "CTM_DRY_RUN": ""})
     assert "UNPART True []" in out, out
     assert (work / "out" / "data_20260302.csv").exists()            # %%$ODATE -> the scheduled tick's date
-    assert (work / "check.txt").read_text().strip() == "checked 260302"   # %%ODATE (YYMMDD); exit 4 tolerated (Set-To-OK)
+    assert (work / "check.txt").read_text(encoding="utf-8").strip() == "checked 260302"   # %%ODATE (YYMMDD); exit 4 tolerated (Set-To-OK)
     assert (work / "sent" / "fixed.csv").exists()                   # Local -> Local file transfer
-    assert (work / "report.txt").read_text().strip() == "report-ok"  # cross-folder condition: dependency order held
+    assert (work / "report.txt").read_text(encoding="utf-8").strip() == "report-ok"  # cross-folder condition: dependency order held
     import sqlite3
     assert sqlite3.connect(db).execute("select count(*) from loaded").fetchone()[0] == 2
     order = json.loads(out.split("ORDER ", 1)[1].splitlines()[0])[0]

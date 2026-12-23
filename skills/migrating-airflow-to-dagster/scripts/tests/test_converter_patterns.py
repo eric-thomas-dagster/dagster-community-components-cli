@@ -36,11 +36,11 @@ def lib(name):
 
 def convert_and_load(tmp_path, tasks, pkg, kind="once", *extra):
     ir = {"airflow_version": "x", "dags": [dag(tasks, kind=kind)]}
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / pkg / "defs"),
                     "--report", str(tmp_path / "r.json"), *extra], check=True, capture_output=True)
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]["d1"]
-    (tmp_path / pkg / "__init__.py").write_text("")
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]["d1"]
+    (tmp_path / pkg / "__init__.py").write_text("", encoding="utf-8")
     sys.path.insert(0, str(tmp_path))
     assert rep["status"] == "converted", rep
     return rep, importlib.import_module(f"{pkg}.defs.d1"), tmp_path / pkg
@@ -48,7 +48,7 @@ def convert_and_load(tmp_path, tasks, pkg, kind="once", *extra):
 
 def runtime_module(tmp_path):
     p = tmp_path / "rt_check.py"
-    p.write_text(C.RUNTIME)
+    p.write_text(C.RUNTIME, encoding="utf-8")
     spec = importlib.util.spec_from_file_location("rt_check", p)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)

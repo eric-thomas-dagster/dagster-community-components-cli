@@ -96,12 +96,12 @@ def test_advice_does_not_change_a_gate_result_or_the_exit_code(capsys, tmp_path,
     res = [{"gate": "decision_record", "passed": True, "detail": "ok", "advice": ["try all_done_tail"]}]
     monkeypatch.setattr(AR, "run_gates", lambda *a, **k: res)                                       # exit code and printing only
     sp = tmp_path / "s.json"
-    sp.write_text(json.dumps({"dag_id": "d"}))
+    sp.write_text(json.dumps({"dag_id": "d"}), encoding="utf-8")
     assert AR.main(["--spec", str(sp), "--project", str(tmp_path), "--out", str(out)]) == 0
     assert "advice  decision_record: try all_done_tail" in capsys.readouterr().out
 
 
 def test_prompt_sentence_only_for_dags_with_these_shapes():
     assert RPR.__doc__ is not None
-    src = Path(RPR.__file__).read_text()
+    src = Path(RPR.__file__).read_text(encoding="utf-8")
     assert src.count("compare_behavior.py` when your folder has it") == 1

@@ -35,11 +35,11 @@ def _factory(tmp_path, pipelines, datasets):
     fx = tmp_path / "f"
     for sub in ("pipeline", "dataset", "linkedService"):
         (fx / sub).mkdir(parents=True, exist_ok=True)
-    (fx / "linkedService" / "sqldb.json").write_text(json.dumps({"name": "sqldb", "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}))
+    (fx / "linkedService" / "sqldb.json").write_text(json.dumps({"name": "sqldb", "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}), encoding="utf-8")
     for d in datasets:
-        (fx / "dataset" / f"{d['name']}.json").write_text(json.dumps(d))
+        (fx / "dataset" / f"{d['name']}.json").write_text(json.dumps(d), encoding="utf-8")
     for name, acts in pipelines.items():
-        (fx / "pipeline" / f"{name}.json").write_text(json.dumps({"name": name, "properties": {"activities": acts}}))
+        (fx / "pipeline" / f"{name}.json").write_text(json.dumps({"name": name, "properties": {"activities": acts}}), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     mod = types.ModuleType("gen")
     exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
@@ -177,7 +177,7 @@ def test_a_scheduled_pipeline_gets_a_freshness_policy_from_its_trigger(tmp_path)
     trig.mkdir(parents=True)
     (trig / "Daily.json").write_text(json.dumps({"name": "Daily", "properties": {
         "type": "ScheduleTrigger", "pipelines": [{"pipelineReference": {"referenceName": "Load", "type": "PipelineReference"}}],
-        "typeProperties": {"recurrence": {"frequency": "Day", "interval": 1, "startTime": "2024-01-01T06:00:00Z", "timeZone": "UTC"}}}}))
+        "typeProperties": {"recurrence": {"frequency": "Day", "interval": 1, "startTime": "2024-01-01T06:00:00Z", "timeZone": "UTC"}}}}), encoding="utf-8")
     result, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")], "Adhoc": [_lookup("L", "SrcOrders")]},
                            [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "S")])
     assert "__ADF_" not in result.code
@@ -203,7 +203,7 @@ def test_an_untriggered_reader_runs_when_its_upstream_pipeline_updates(tmp_path,
     assert rule["attributes"]["rules"] == [{"name": "adf_after_report", "selection": 'key:"report"', "preset": "eager", "allow_selection": 'key:"load"'}]
     out = tmp_path / "proj"
     write_project(result, out, "autopkg")
-    assert "defs_with_automation_rules(__file__)" in (out / "src" / "autopkg" / "definitions.py").read_text()
+    assert "defs_with_automation_rules(__file__)" in (out / "src" / "autopkg" / "definitions.py").read_text(encoding="utf-8")
     monkeypatch.syspath_prepend(str(out / "src"))
     monkeypatch.chdir(out)
     defs = importlib.import_module("autopkg.definitions").defs()
@@ -227,9 +227,9 @@ def test_annotations_become_tags_and_the_pipeline_shows_the_stores_it_touches(tm
     result, mod = _factory(tmp_path, {"Load": [_copy("CopyOrders", "SrcOrders", "StageOrders")], "Bare": [{"name": "W", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 1}}]},
                            [_sql_ds("SrcOrders", "Orders"), _sql_ds("StageOrders", "S")])
     pj = tmp_path / "f" / "pipeline" / "Load.json"
-    d = json.loads(pj.read_text())
+    d = json.loads(pj.read_text(encoding="utf-8"))
     d["properties"]["annotations"] = ["Finance", "PII data"]
-    pj.write_text(json.dumps(d))
+    pj.write_text(json.dumps(d), encoding="utf-8")
     result = convert(load(tmp_path / "f"), pkg="p")
     mod = types.ModuleType("gen")
     exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)

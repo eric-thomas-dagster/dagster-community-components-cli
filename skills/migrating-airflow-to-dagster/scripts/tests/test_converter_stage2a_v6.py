@@ -25,7 +25,7 @@ def finfo(tmp_path, src, name):
     """A callable's IR record, from source text written to a file (the converter copies source)."""
     src = textwrap.dedent(src)
     f = tmp_path / f"{name}_src.py"
-    f.write_text(src)
+    f.write_text(src, encoding="utf-8")
     import ast
     node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == name)
     return {"name": name, "file": str(f), "module": f"{name}_src", "params": [a.arg for a in node.args.args], "source": src}
@@ -35,12 +35,12 @@ def build(tmp_path, tasks, pkg, mapped_groups=None, kind="once", caveats=True, e
     d = _dag(tasks, kind=kind)
     d["mapped_groups"] = mapped_groups or {}
     d.update(extra_dag or {})
-    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": [d]}))
+    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": [d]}), encoding="utf-8")
     cmd = [sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / pkg / "defs"), "--report", str(tmp_path / "r.json"), "--return-all"]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-800:]
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]["d1"]
-    (tmp_path / pkg / "__init__.py").write_text("")
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]["d1"]
+    (tmp_path / pkg / "__init__.py").write_text("", encoding="utf-8")
     sys.path.insert(0, str(tmp_path))
     return rep, tmp_path / pkg
 
@@ -97,7 +97,7 @@ def group_dag(tmp_path, group_args, form="expand", pkg="g", empty=False):
 def test_mapped_group_over_a_tasks_output_runs_one_step_per_item_and_collects_each_members_values(tmp_path):
     rep, mod = group_dag(tmp_path, {"n": xsrc("numbers")}, pkg="g1")
     assert not rep["caveats"], rep["caveats"]
-    text = (tmp_path / "g1" / "defs" / "d1.py").read_text()
+    text = (tmp_path / "g1" / "defs" / "d1.py").read_text(encoding="utf-8")
     assert ".map(lambda item: group_grp(item" in text and "DynamicOut" in text and "AIRFLOW-CAVEAT" not in text
     res = dg.materialize([graph_assets(mod)[0]], raise_on_error=False)
     assert res.success
@@ -197,11 +197,11 @@ def test_ir_records_mapped_group_inputs_and_group_arguments(tmp_path):
                 t(a)
             kw.expand_kwargs([{"a": 1}, {"a": 2}])
         ir_mg()
-        '''))
+        '''), encoding="utf-8")
     out = tmp_path / "ir.json"
-    r = subprocess.run([py, "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([py, "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert out.exists(), r.stderr[-800:]
-    d = next(x for x in json.loads(out.read_text())["dags"] if x["dag_id"] == "ir_mg")
+    d = next(x for x in json.loads(out.read_text(encoding="utf-8"))["dags"] if x["dag_id"] == "ir_mg")
     assert d["mapped_groups"]["grp"]["args"]["n"]["task_id"] == "numbers"
     assert d["mapped_groups"]["kw"]["form"] == "expand_kwargs" and d["mapped_groups"]["kw"]["args"]["*"]["value"] == [{"a": 1}, {"a": 2}]
     ts = {t["task_id"]: t for t in d["tasks"]}
@@ -209,7 +209,7 @@ def test_ir_records_mapped_group_inputs_and_group_arguments(tmp_path):
     # and the converter runs what the extractor wrote, end to end
     (tmp_path / "pkg").mkdir()
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(out), "--out-dir", str(tmp_path / "pkg" / "defs"), "--report", str(tmp_path / "r.json")], check=True, capture_output=True)
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]["ir_mg"]
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]["ir_mg"]
     assert rep["status"] == "converted" and not [c for c in rep["caveats"] if c["kind"] == "stub"], rep["caveats"]
 
 
@@ -251,7 +251,7 @@ def _closure_dag_file(tmp_path):
         closure()
         ''')
     f = tmp_path / "closure_dag.py"
-    f.write_text(src)
+    f.write_text(src, encoding="utf-8")
     return f
 
 
@@ -265,7 +265,7 @@ def test_a_helper_closing_over_plain_dag_function_locals_is_copied_with_them_and
     ad = graph_assets(mod)[0]
     res = dg.materialize([ad])
     assert res.success
-    text = (tmp_path / "c1" / "defs" / "d1.py").read_text()
+    text = (tmp_path / "c1" / "defs" / "d1.py").read_text(encoding="utf-8")
     assert "SCALE = 3" in text and 'PREFIX = f"p-{SCALE}"' in text
     assert res.output_for_node(ad.node_def.name) == "p-36a!"
 
@@ -294,8 +294,8 @@ def test_an_object_storage_path_argument_becomes_a_pathlib_path_and_the_callable
     assert not rep["caveats"], rep["caveats"]
     mod = load(pkg)
     res = dg.materialize([graph_assets(mod)[0]])
-    assert res.success and _asset_value(mod, res) == str(base / "bear.txt") and (base / "bear.txt").read_text() == "grr"
-    assert "universal-pathlib" in (tmp_path / "o1" / "converted_requirements.txt").read_text()
+    assert res.success and _asset_value(mod, res) == str(base / "bear.txt") and (base / "bear.txt").read_text(encoding="utf-8") == "grr"
+    assert "universal-pathlib" in (tmp_path / "o1" / "converted_requirements.txt").read_text(encoding="utf-8")
 
 
 def test_object_storage_path_with_a_connection_netloc_fails_loudly_when_the_connection_is_missing_and_reads_it_when_set(tmp_path, monkeypatch):
@@ -316,7 +316,7 @@ def test_object_storage_path_imported_inside_a_callable_is_the_shim(tmp_path):
     rep, pkg = build(tmp_path, t, "o2")
     mod = load(pkg)
     res = dg.materialize([graph_assets(mod)[0]])
-    assert res.success and _asset_value(mod, res) is True and target.read_text() == "x"
+    assert res.success and _asset_value(mod, res) is True and target.read_text(encoding="utf-8") == "x"
 
 
 def _rt():
@@ -346,7 +346,7 @@ class MyOp(BaseOperator):
 
 def op_info(tmp_path):
     f = tmp_path / "ops.py"
-    f.write_text(OP_SRC)
+    f.write_text(OP_SRC, encoding="utf-8")
     return {"name": "MyOp", "module": "ops", "file": str(f), "source": textwrap.dedent(OP_SRC[OP_SRC.index("class MyOp"):]), "template_fields": ["url"]}
 
 
@@ -402,15 +402,15 @@ def test_ir_records_mapped_custom_operator_class_partial_arguments_dag_param_and
         with DAG("ir_ops", start_date=datetime(2024, 1, 1), schedule=None, params={"u": "http://a"}) as d:
             MyOp.partial(task_id="m", n=5).expand(url=["a", "b"])
             MyOp(task_id="p", url=d.param("u"), root=ObjectStoragePath("file:///tmp/x/y"))
-        '''))
+        '''), encoding="utf-8")
     out = tmp_path / "ir.json"
-    r = subprocess.run([py, "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([py, "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert out.exists(), r.stderr[-800:]
-    ts = {t["task_id"]: t for t in next(x for x in json.loads(out.read_text())["dags"] if x["dag_id"] == "ir_ops")["tasks"]}
+    ts = {t["task_id"]: t for t in next(x for x in json.loads(out.read_text(encoding="utf-8"))["dags"] if x["dag_id"] == "ir_ops")["tasks"]}
     assert ts["m"]["operator_class"]["name"] == "MyOp" and ts["m"]["is_mapped"] and ts["m"]["args"] == {"n": 5}
     assert ts["p"]["args"]["url"] == "{#dag_param#}{{ params.u }}" and ts["p"]["args"]["root"] == {"object_storage_path": "file:///tmp/x/y"}
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(out), "--out-dir", str(tmp_path / "pkg" / "defs"), "--report", str(tmp_path / "r.json")], check=True, capture_output=True)
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]["ir_ops"]
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]["ir_ops"]
     assert rep["status"] == "converted" and not [c for c in rep["caveats"] if c["kind"] == "stub"], rep["caveats"]
 
 
@@ -457,7 +457,7 @@ def test_airflow_metadata_and_session_calls_stay_loud_stubs_that_name_the_call_a
     for i, (src, (call, eq)) in enumerate(cases.items()):
         name = src.split("def ")[1][0]
         f = tmp_path / f"m{i}.py"
-        f.write_text(src)
+        f.write_text(src, encoding="utf-8")
         info = {"name": name, "file": str(f), "module": f"m{i}", "params": [], "source": f"def {name}():\n" + src.split(":\n", 1)[1] if False else src[src.index(f"def {name}"):]}
         sub = tmp_path / f"c{i}"
         sub.mkdir()

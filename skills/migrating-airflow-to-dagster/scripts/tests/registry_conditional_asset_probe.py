@@ -22,7 +22,7 @@ sys.path.insert(0, str(d))
         return False
     def truthy():
         return True
-'''))
+'''), encoding="utf-8")
 
 
 def run(*comps):

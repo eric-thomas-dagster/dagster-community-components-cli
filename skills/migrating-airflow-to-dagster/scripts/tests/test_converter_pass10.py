@@ -25,10 +25,10 @@ def mat_meta(res):
 def extract(tmp_path, source, name="d.py", major=2, seed="0"):
     dags = tmp_path / "dags"
     dags.mkdir(exist_ok=True)
-    (dags / name).write_text(textwrap.dedent(source))
+    (dags / name).write_text(textwrap.dedent(source), encoding="utf-8")
     out = tmp_path / f"ir_{seed}.json"
     r = subprocess.run([af_python(major), "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)],
-                       capture_output=True, text=True, timeout=600, env={**os.environ, "PYTHONHASHSEED": seed})
+                       capture_output=True, text=True, timeout=600, env={**os.environ, "PYTHONHASHSEED": seed}, encoding="utf-8")
     assert out.exists(), r.stderr[-1500:]
     return out
 
@@ -36,7 +36,7 @@ def extract(tmp_path, source, name="d.py", major=2, seed="0"):
 def convert_ir_file(ir, out_dir, seed="0"):
     out_dir.mkdir(parents=True, exist_ok=True)
     r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(ir), "--out-dir", str(out_dir / "defs"), "--report", str(out_dir / "r.json"), "--return-all"],
-                       capture_output=True, text=True, env={**os.environ, "PYTHONHASHSEED": seed})
+                       capture_output=True, text=True, env={**os.environ, "PYTHONHASHSEED": seed}, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-1500:]
 
 
@@ -61,7 +61,7 @@ DETERMINISM = '''
 def test_two_runs_of_extract_and_convert_are_byte_identical(tmp_path):
     ir_a, ir_b = extract(tmp_path, DETERMINISM, seed="1"), extract(tmp_path, DETERMINISM, seed="2")
     assert ir_a.read_bytes() == ir_b.read_bytes()
-    ir = json.loads(ir_a.read_text())
+    ir = json.loads(ir_a.read_text(encoding="utf-8"))
     assert [d["dag_id"] for d in ir["dags"]] == ["a_dag", "m_dag", "z_dag"]                   # sorted by id, not the DagBag's order
     convert_ir_file(ir_a, tmp_path / "ca", seed="3")
     convert_ir_file(ir_b, tmp_path / "cb", seed="4")
@@ -80,14 +80,14 @@ DETERMINISM3 = '''
 
 
 def test_time_sensor_target_records_the_time_of_day_not_the_extraction_date(tmp_path):
-    ir = json.loads(extract(tmp_path, DETERMINISM3, major=3).read_text())
+    ir = json.loads(extract(tmp_path, DETERMINISM3, major=3).read_text(encoding="utf-8"))
     assert ir["dags"][0]["tasks"][0]["sensor"]["target_datetime"].startswith("2000-01-01T09:30:00")
 
 
 def test_converter_ignores_the_order_of_dags_in_the_ir(tmp_path):
-    ir = json.loads(extract(tmp_path, DETERMINISM).read_text())
+    ir = json.loads(extract(tmp_path, DETERMINISM).read_text(encoding="utf-8"))
     shuffled = dict(ir, dags=list(reversed(ir["dags"])))
-    (tmp_path / "shuf.json").write_text(json.dumps(shuffled))
+    (tmp_path / "shuf.json").write_text(json.dumps(shuffled), encoding="utf-8")
     convert_ir_file(tmp_path / "ir_0.json", tmp_path / "c1")
     convert_ir_file(tmp_path / "shuf.json", tmp_path / "c2")
     assert tree(tmp_path / "c1") == tree(tmp_path / "c2")
@@ -479,7 +479,7 @@ def test_max_active_tis_per_dagrun_is_enforced_by_the_jobs_executor(tmp_path, mo
     with dg.DagsterInstance.local_temp(tempdir=str(tmp_path / "dgh")) as instance:
         res = dg.execute_job(job, instance=instance, raise_on_error=False)
         assert res.success, [str(e.event_specific_data.error)[:500] for e in res.get_step_failure_events()]
-    rows = sorted((float(ln.split()[1]), 1 if ln.startswith("start") else -1) for ln in log.read_text().splitlines())
+    rows = sorted((float(ln.split()[1]), 1 if ln.startswith("start") else -1) for ln in log.read_text(encoding="utf-8").splitlines())
     running = peak = 0
     for _, d in rows:
         running += d
@@ -522,7 +522,7 @@ def test_max_consecutive_failed_dag_runs_on_an_unscheduled_dag_is_a_note_not_a_c
     ir, rep, pkg = extract_and_convert(tmp_path, MAX_FAILED.replace('schedule="@daily"', "schedule=None"), pkg="p10maxfail2", major=2)
     assert rep["d"]["status"] == "converted"
     assert not [c for c in rep["d"].get("caveats", []) if "max_consecutive" in c["reason"]], rep["d"]["caveats"]
-    assert "has no effect here" in (pkg / "defs" / "d.py").read_text()
+    assert "has no effect here" in (pkg / "defs" / "d.py").read_text(encoding="utf-8")
 
 
 DOP = '''
@@ -546,7 +546,7 @@ def test_depends_on_past_on_an_empty_task_is_a_note_and_the_python_task_is_guard
     assert rep["d"]["status"] == "converted"
     reasons = " ".join(c["reason"] for c in rep["d"].get("caveats", []))
     assert "depends_on_past is checked by failing the step" in reasons and "is not enforced" not in reasons, rep["d"]["caveats"]
-    text = (pkg / "defs" / "d.py").read_text()
+    text = (pkg / "defs" / "d.py").read_text(encoding="utf-8")
     assert "af_depends_on_past(context)" in text and "depends_on_past on the empty task(s) start" in text
     mod = load_dag(pkg, "d")
     with dg.DagsterInstance.ephemeral() as instance:

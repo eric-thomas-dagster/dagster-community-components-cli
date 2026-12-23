@@ -85,11 +85,11 @@ def test_external_python_runs_the_function_in_the_given_interpreter_through_pipe
     assert rep["status"] == "converted" and sorted(rep["external_files"]) == ["external_python/d__classic_op.py", "external_python/d__deco.py"]
     assert not any(c["kind"] == "stub" for c in rep["caveats"])
     assert any("DECO_PYTHON" in n for n in rep["notes"]) and rep["isolated"]["deco"]["python"] == py and rep["isolated"]["deco"]["python_env"] == "DECO_PYTHON"
-    script = (pkg / "external_python" / "d__deco.py").read_text()
+    script = (pkg / "external_python" / "d__deco.py").read_text(encoding="utf-8")
     assert "open_dagster_pipes" in script and "def deco(x, y=10):" in script and "@task" not in script and "airflow" not in script.replace("Airflow task", "")
     mod = load_dag(pkg, "d")
-    src = (pkg / "defs" / "d.py").read_text()
-    assert "af_pipes_run(" in src and "dg.PipesSubprocessClient()" in (pkg / "runtime.py").read_text()          # the client is called from runtime.py
+    src = (pkg / "defs" / "d.py").read_text(encoding="utf-8")
+    assert "af_pipes_run(" in src and "dg.PipesSubprocessClient()" in (pkg / "runtime.py").read_text(encoding="utf-8")          # the client is called from runtime.py
     res = dg.materialize([mod.t_deco, mod.t_classic_op, mod.t_after], raise_on_error=False)
     assert res.success
     out = capfd.readouterr().out
@@ -215,7 +215,7 @@ def test_virtualenv_runs_in_process_adds_its_requirements_and_says_so_loudly(tmp
     tv = next(t for t in ir["tasks"] if t["task_id"] == "deco")
     assert tv["args"]["python_version"] == "3.11" and tv["args"]["system_site_packages"] is False and tv["args"]["requirements"] == ["numpy~=1.26.0", "pandas==2.0.0"]   # the extractor reads the decorator's settings
     assert rep["status"] == "converted" and not rep.get("external_files")
-    reqs = (pkg / "converted_requirements.txt").read_text().split()
+    reqs = (pkg / "converted_requirements.txt").read_text(encoding="utf-8").split()
     assert {"numpy~=1.26.0", "pandas==2.0.0", "tabulate>=0.9"} <= set(reqs)             # pinned as given, in the project's requirements
     by_task = {c["task"]: c["reason"] for c in rep["caveats"]}
     for word in ("NO DYNAMIC PER-STEP VIRTUALENV", "in-process", "converted_requirements.txt", "separate Dagster code location", "system_site_packages=False", "python_version='3.11'"):
@@ -251,7 +251,7 @@ BRANCH_VENV = '''
 
 def test_branch_virtualenv_branches_in_process_with_the_same_caveat(tmp_path, capfd):
     ir, rep, pkg = convert(tmp_path, BRANCH_VENV)
-    assert rep["status"] == "converted" and "numpy~=1.24.4" in (pkg / "converted_requirements.txt").read_text()
+    assert rep["status"] == "converted" and "numpy~=1.24.4" in (pkg / "converted_requirements.txt").read_text(encoding="utf-8")
     assert any(c["task"] == "pick" and "NO DYNAMIC PER-STEP VIRTUALENV" in c["reason"] for c in rep["caveats"])
     from test_converter_stage2a_v8 import run_assets
     res = run_assets(load_dag(pkg, "d"))
@@ -296,11 +296,11 @@ def test_conflicts_between_dags_are_reported_for_the_project(tmp_path):
         t = task("v", "PythonVirtualenvOperator", callable=fn("three"), op_args=[], op_kwargs={}, template_fields={"requirements": [pin]}, args={"system_site_packages": True, "inherit_env": True, "pip_install_options": ["--no-cache-dir"]})   # pip options: not the uv form, so in-process with the project's requirements
         return {**_dag([t], kind="once"), "dag_id": dag_id}
     import subprocess
-    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": [ir_with("a", "numpy~=1.24.4"), ir_with("b", "numpy~=1.26.0")]}))
+    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": [ir_with("a", "numpy~=1.24.4"), ir_with("b", "numpy~=1.26.0")]}), encoding="utf-8")
     r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pkg" / "defs"), "--report", str(tmp_path / "r.json")],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-800:]
-    rep = json.loads((tmp_path / "r.json").read_text())
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
     assert rep["dependency_conflicts"] and "a.v" in rep["dependency_conflicts"][0] and "b.v" in rep["dependency_conflicts"][0]
     for k in ("a", "b"):
         assert any("numpy~=1.24.4" in c["reason"] and "numpy~=1.26.0" in c["reason"] for c in rep["dags"][k]["caveats"])
@@ -365,7 +365,7 @@ def fake_pipes_clients(monkeypatch):
 def test_task_docker_and_task_kubernetes_become_pipes_container_clients(tmp_path, fake_pipes_clients):
     ir, rep, pkg = convert(tmp_path, CONTAINERS)
     assert rep["status"] == "converted" and not any(c["kind"] == "stub" for c in rep["caveats"])
-    assert {"dagster-docker", "dagster-k8s"} <= set((pkg / "converted_requirements.txt").read_text().split())
+    assert {"dagster-docker", "dagster-k8s"} <= set((pkg / "converted_requirements.txt").read_text(encoding="utf-8").split())
     reasons = " ".join(c["reason"] for c in rep["caveats"])
     assert "mem_limit" in reasons and "node_selector" in reasons and "UNVERIFIED" in reasons                    # what is not carried is named
     mod = load_dag(pkg, "d")
@@ -398,7 +398,7 @@ OPERATORS = '''
 
 def test_docker_and_pod_operators_keep_their_shims(tmp_path):
     ir, rep, pkg = convert(tmp_path, OPERATORS)
-    src = (pkg / "defs" / "d.py").read_text()
+    src = (pkg / "defs" / "d.py").read_text(encoding="utf-8")
     assert "docker_run('alpine:3'" in src and "k8s_pod_run(context, image='alpine:3'" in src and "af_pipes_run" not in src
     assert not rep.get("external_files") and not any(c["kind"] == "stub" for c in rep["caveats"])
 
@@ -421,5 +421,5 @@ def test_a_virtualenv_task_uv_can_rebuild_runs_through_pipes_and_keeps_its_requi
     """0.10.232: with requirements that pin, a standalone callable and no pip_install_options the Python output runs the function in a uv environment through Pipes (the in-process route above is for the rest)."""
     ir, rep, pkg = convert(tmp_path, UV_VENV)
     assert rep["status"] == "converted" and rep["external_files"] == ["external_python/d__deco.py"]
-    assert "numpy" not in ((pkg / "converted_requirements.txt").read_text() if (pkg / "converted_requirements.txt").exists() else "")
+    assert "numpy" not in ((pkg / "converted_requirements.txt").read_text(encoding="utf-8") if (pkg / "converted_requirements.txt").exists() else "")
     assert not any("NO DYNAMIC PER-STEP VIRTUALENV" in c["reason"] for c in rep["caveats"] if c["task"] == "deco")

@@ -58,9 +58,9 @@ def project(tmp, body):
     p = tmp / "proj"
     d = p / "src" / "rw_br" / "defs"
     d.mkdir(parents=True)
-    (p / "src" / "rw_br" / "__init__.py").write_text("")
-    (d / "__init__.py").write_text("")
-    (d / "br.py").write_text(body)
+    (p / "src" / "rw_br" / "__init__.py").write_text("", encoding="utf-8")
+    (d / "__init__.py").write_text("", encoding="utf-8")
+    (d / "br.py").write_text(body, encoding="utf-8")
     return p
 
 
@@ -71,15 +71,15 @@ def baseline(tmp, project_dir, states=None):
     a = {"dag_id": "br", "state": "success", "tasks": {t: {"state": s, "xcom": {}} for t, s in (states or {"decide": "success", "a": "success", "b": "skipped"}).items()}, "observed": ok["observed"], "errors": [], "error": None}
     bd = tmp / "baseline"
     bd.mkdir()
-    (bd / "airflow1.json").write_text(json.dumps(a))
-    (bd / "airflow2.json").write_text(json.dumps(a))
+    (bd / "airflow1.json").write_text(json.dumps(a), encoding="utf-8")
+    (bd / "airflow2.json").write_text(json.dumps(a), encoding="utf-8")
     return bd
 
 
 def test_state_gate_accepts_a_declared_folded_not_taken_branch_and_names_the_task_otherwise(tmp_path):
     p = project(tmp_path, GOOD.format(record=RECORD, extra="pass"))
     bd = baseline(tmp_path, p)
-    src = (p / "src/rw_br/defs/br.py").read_text()
+    src = (p / "src/rw_br/defs/br.py").read_text(encoding="utf-8")
     g = A.g_states(BRANCH_SPEC, p, bd, None, DOC(src))
     assert g["passed"], g["detail"]
     assert "accepted" in g["detail"]
@@ -93,16 +93,16 @@ def test_state_gate_flags_an_unchosen_branch_that_ran_and_a_wrong_state_names_th
     bd = baseline(tmp_path, p)
     # the rewrite also does the branch that was not taken: its side effect (a file) appears
     bad = GOOD.format(record=RECORD, extra='Path("b.txt").write_text("b")')
-    (p / "src/rw_br/defs/br.py").write_text(bad)
+    (p / "src/rw_br/defs/br.py").write_text(bad, encoding="utf-8")
     g = A.g_states(BRANCH_SPEC, p, bd, None, DOC(bad))
     assert not g["passed"] and "files" in g["detail"] and "b.txt" in g["detail"]
     # Airflow says task a failed but the rewrite succeeds: the gate names `a`
     p2 = project(tmp_path / "x" if (tmp_path / "x").mkdir() is None else tmp_path, GOOD.format(record=RECORD, extra="pass"))
-    a1 = json.loads((bd / "airflow1.json").read_text())
+    a1 = json.loads((bd / "airflow1.json").read_text(encoding="utf-8"))
     a1["tasks"]["a"]["state"] = "failed"
     a1["state"] = "failed"
-    (bd / "airflow1.json").write_text(json.dumps(a1))
-    (bd / "airflow2.json").write_text(json.dumps(a1))
+    (bd / "airflow1.json").write_text(json.dumps(a1), encoding="utf-8")
+    (bd / "airflow2.json").write_text(json.dumps(a1), encoding="utf-8")
     g = A.g_states(BRANCH_SPEC, p2, bd, None, DOC(GOOD.format(record=RECORD, extra="pass")))
     assert not g["passed"] and "task `a`: Airflow failed, rewrite success" in g["detail"]
 
@@ -170,22 +170,22 @@ def test_header_parse_prefers_the_tasks_own_line():
 # ---- the kit is self-contained ------------------------------------------------------------------------------------------------------------------
 def make_work(tmp):
     FX = HERE / "fixtures_behavior"
-    ir = json.loads((FX / "ir.json").read_text())
+    ir = json.loads((FX / "ir.json").read_text(encoding="utf-8"))
     w = tmp / "work"
     repo = w / "repos" / "fixrepo"
     (repo / "dags").mkdir(parents=True)
     for f in (FX / "dags").glob("*.py"):
-        (repo / "dags" / f.name).write_text(f.read_text())
+        (repo / "dags" / f.name).write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
     (w / "irs").mkdir()
-    (w / "irs" / "fixrepo.2.json").write_text((FX / "ir.json").read_text())
+    (w / "irs" / "fixrepo.2.json").write_text((FX / "ir.json").read_text(encoding="utf-8"), encoding="utf-8")
     rows = [{"key": f"fixrepo::{d['dag_id']}", "repo": "fixrepo", "dag_id": d["dag_id"], "file": d["file"].replace("dags/", "", 1), "airflow": "2", "eligible": True, "converter": "clean", "pattern": "python", "patterns": ["python"]} for d in ir["dags"]]
-    (w / "manifest.json").write_text(json.dumps({"repos": {"fixrepo": {"dag_folders": ["dags"]}}, "dags": rows}))
-    (w / "sample.json").write_text(json.dumps({"seed": 1, "label": "t", "dags": [{"key": r["key"], "dag_id": r["dag_id"], "repo": "fixrepo", "stratum": "clean", "pattern": "python"} for r in rows]}))
+    (w / "manifest.json").write_text(json.dumps({"repos": {"fixrepo": {"dag_folders": ["dags"]}}, "dags": rows}), encoding="utf-8")
+    (w / "sample.json").write_text(json.dumps({"seed": 1, "label": "t", "dags": [{"key": r["key"], "dag_id": r["dag_id"], "repo": "fixrepo", "stratum": "clean", "pattern": "python"} for r in rows]}), encoding="utf-8")
     for r in rows:                                                             # an earlier run's raw Airflow results (synthetic, Airflow's format)
         bd = w / "base-private" / "behavior" / r["dag_id"]
         bd.mkdir(parents=True)
         for f in ("airflow1.json", "airflow2.json"):
-            (bd / f).write_text(json.dumps({"dag_id": r["dag_id"], "state": "success", "tasks": {}, "observed": {"files": {}, "sqlite": {}, "http": [], "smtp": [], "s3": {}}, "errors": [], "error": None, "airflow_version": "2.10.0"}))
+            (bd / f).write_text(json.dumps({"dag_id": r["dag_id"], "state": "success", "tasks": {}, "observed": {"files": {}, "sqlite": {}, "http": [], "smtp": [], "s3": {}}, "errors": [], "error": None, "airflow_version": "2.10.0"}), encoding="utf-8")
     return w
 
 
@@ -197,23 +197,23 @@ def test_kit_with_baseline_is_self_contained_and_the_tool_runs_from_it_alone(tmp
     tools = {p.name for p in (d / "tools").iterdir() if p.is_file()}
     assert {"compare_behavior.py", "behavior_compare.py", "harness_cfg.py", "rewrite_patterns.py", "accept_rewrite.py", "run_dagster.py"} <= tools
     assert (d / "tools" / "baseline" / "airflow1.json").exists()
-    index = json.loads((w / "kit-private" / "kit_index.json").read_text())
+    index = json.loads((w / "kit-private" / "kit_index.json").read_text(encoding="utf-8"))
     assert K.check_all(w, "kit", index, a.dcc_skill) == []
     # no other DAG's data and no converter output reached the baseline
     for f in (d / "tools" / "baseline").glob("*.json"):
-        assert json.loads(f.read_text())["dag_id"] == "fixture_pipeline"
+        assert json.loads(f.read_text(encoding="utf-8"))["dag_id"] == "fixture_pipeline"
     # the tool runs with nothing but the kit on the path (-I: no PYTHONPATH, no script directory on sys.path), against a one-asset project
     proj = d / "out" / "rw_fixture_pipeline"
     defs = proj / "src" / "rw_fixture_pipeline" / "defs"
     defs.mkdir(parents=True)
-    (defs / "fixture_pipeline.py").write_text('"""t: folded into `x`"""\nimport dagster as dg\n\n\n@dg.asset\ndef x() -> None:\n    pass\n\n\nj = dg.define_asset_job("fixture_pipeline", selection=[x])\ndefs = dg.Definitions(assets=[x], jobs=[j])\n')
-    spec = json.loads((d / "spec.json").read_text())
-    r = subprocess.run([sys.executable, "-I", "tools/compare_behavior.py", "--execute", "--project", str(proj), "--spec", "spec.json", "--source", "source"], cwd=d, capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+    (defs / "fixture_pipeline.py").write_text('"""t: folded into `x`"""\nimport dagster as dg\n\n\n@dg.asset\ndef x() -> None:\n    pass\n\n\nj = dg.define_asset_job("fixture_pipeline", selection=[x])\ndefs = dg.Definitions(assets=[x], jobs=[j])\n', encoding="utf-8")
+    spec = json.loads((d / "spec.json").read_text(encoding="utf-8"))
+    r = subprocess.run([sys.executable, "-I", "tools/compare_behavior.py", "--execute", "--project", str(proj), "--spec", "spec.json", "--source", "source"], cwd=d, capture_output=True, text=True, env={"PATH": os.environ["PATH"]}, encoding="utf-8")
     assert "VERDICT:" in r.stdout and "Airflow baseline:" in r.stdout and "DIFFERENT" in r.stdout or "match" in r.stdout, r.stdout + r.stderr
     assert r.returncode in (0, 1), r.stdout + r.stderr
     # no baseline: exit 2 with a plain message
     shutil.rmtree(d / "tools" / "baseline")
-    r = subprocess.run([sys.executable, "-I", "tools/compare_behavior.py", "--execute", "--project", str(proj), "--spec", "spec.json"], cwd=d, capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+    r = subprocess.run([sys.executable, "-I", "tools/compare_behavior.py", "--execute", "--project", str(proj), "--spec", "spec.json"], cwd=d, capture_output=True, text=True, env={"PATH": os.environ["PATH"]}, encoding="utf-8")
     assert r.returncode == 2 and "no Airflow baseline" in r.stdout
     assert spec["dag_id"] == "fixture_pipeline"
 
@@ -223,13 +223,13 @@ def test_kit_check_fails_when_a_tool_imports_something_that_is_not_in_the_kit_or
     a = argparse.Namespace(work=w, manifest=w / "manifest.json", sample=w / "sample.json", run="kit", dcc_skill="/example/skills/dagster-community-components", baseline_from="base")
     assert K.make(a) == 0
     d = w / "kit" / "fixture_pipeline"
-    index = json.loads((w / "kit-private" / "kit_index.json").read_text())
+    index = json.loads((w / "kit-private" / "kit_index.json").read_text(encoding="utf-8"))
     (d / "tools" / "harness_cfg.py").unlink()
     assert any("harness_cfg" in p for p in K.check_all(w, "kit", index, a.dcc_skill))
     shutil.copy2(SCRIPTS / "parity" / "harness_cfg.py", d / "tools" / "harness_cfg.py")
-    other = json.loads((d / "tools" / "baseline" / "airflow1.json").read_text())
+    other = json.loads((d / "tools" / "baseline" / "airflow1.json").read_text(encoding="utf-8"))
     other["dag_id"] = "fixture_fails"
-    (d / "tools" / "baseline" / "airflow1.json").write_text(json.dumps(other))
+    (d / "tools" / "baseline" / "airflow1.json").write_text(json.dumps(other), encoding="utf-8")
     assert any("another DAG's result" in p for p in K.check_all(w, "kit", index, a.dcc_skill))
 
 
@@ -275,12 +275,12 @@ def test_state_gate_compares_skipped_states_when_the_rewrite_uses_optional_outpu
     bd = tmp_path / "bl"
     bd.mkdir()
     for f in ("airflow1.json", "airflow2.json"):
-        (bd / f).write_text(json.dumps(a))
+        (bd / f).write_text(json.dumps(a), encoding="utf-8")
     g = A.g_states(BRANCH_SPEC, p, bd, None, DOC(OPTIONAL))
     assert g["passed"], g["detail"]                                            # b: Airflow skipped, asset_b not materialized -> skipped: a real state match, no declaration needed
     a["tasks"]["b"]["state"] = "success"                                       # Airflow says b succeeded: the rewrite skipped it
     for f in ("airflow1.json", "airflow2.json"):
-        (bd / f).write_text(json.dumps(a))
+        (bd / f).write_text(json.dumps(a), encoding="utf-8")
     g = A.g_states(BRANCH_SPEC, p, bd, None, DOC(OPTIONAL))
     assert not g["passed"] and "task `b`: Airflow success, rewrite skipped" in g["detail"]
 
@@ -347,7 +347,7 @@ def baseline_dir(tmp, a1):
     bd = tmp / "bl_fail"
     bd.mkdir()
     for f in ("airflow1.json", "airflow2.json"):
-        (bd / f).write_text(json.dumps(a1))
+        (bd / f).write_text(json.dumps(a1), encoding="utf-8")
     return bd
 
 

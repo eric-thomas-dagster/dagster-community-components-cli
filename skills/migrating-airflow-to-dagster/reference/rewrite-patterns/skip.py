@@ -18,7 +18,7 @@ def skipped_output(reason: str) -> dg.Output:
 
 @dg.asset
 def maybe_skips() -> dg.Output:
-    proc = subprocess.run(["bash", "-c", "exit 99"], capture_output=True, text=True)
+    proc = subprocess.run(["bash", "-c", "exit 99"], capture_output=True, text=True, encoding="utf-8")
     if proc.returncode == SKIP_EXIT_CODE:
         return skipped_output("exit code 99")
     if proc.returncode != 0:

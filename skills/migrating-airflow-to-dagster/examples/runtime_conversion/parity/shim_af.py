@@ -7,4 +7,4 @@ import shim_scenarios as S
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 with mock.patch.object(S3Hook, "get_conn", return_value=S.FakeClient()):
     out = S.run(S3Hook(aws_conn_id="aws_default"))
-json.dump(out, open("shim_af.json", "w"), indent=1); print("airflow hook scenarios:", len(out))
+json.dump(out, open("shim_af.json", "w", encoding="utf-8"), indent=1); print("airflow hook scenarios:", len(out))

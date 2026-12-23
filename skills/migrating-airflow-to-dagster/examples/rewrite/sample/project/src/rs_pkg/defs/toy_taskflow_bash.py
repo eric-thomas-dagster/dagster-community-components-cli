@@ -27,7 +27,7 @@ def _compose_command(data: dict) -> str:
 
 @dg.asset(key=["toy_taskflow_bash", "dogless_notice"], group_name="toy_taskflow_bash", kinds={"python", "shell"}, description="The notice about who has no dog, printed by a shell command.")
 def dogless_notice(context: dg.AssetExecutionContext) -> str:
-    proc = subprocess.run(["bash", "-c", _compose_command(_owner_data())], capture_output=True, text=True)
+    proc = subprocess.run(["bash", "-c", _compose_command(_owner_data())], capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         raise dg.Failure(description=f"the command exited {proc.returncode}", metadata={"stderr": proc.stderr[-2000:]})
     context.log.info(proc.stdout.strip())

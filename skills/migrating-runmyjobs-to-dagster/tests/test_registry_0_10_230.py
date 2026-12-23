@@ -60,7 +60,7 @@ def test_a_windowed_task_chain_continues_too(tmp_path):
 
 
 def test_on_window_closed_is_checked_when_the_model_loads(tmp_path):
-    (tmp_path / "m.yaml").write_text("process_definitions:\n- {name: P, type: os, command: echo, run_window: '00:00-24:00 UTC', on_window_closed: skip}\n")
+    (tmp_path / "m.yaml").write_text("process_definitions:\n- {name: P, type: os, command: echo, run_window: '00:00-24:00 UTC', on_window_closed: skip}\n", encoding="utf-8")
     with pytest.raises(ModelError, match="on_window_closed"):
         load_model(tmp_path / "m.yaml")
 

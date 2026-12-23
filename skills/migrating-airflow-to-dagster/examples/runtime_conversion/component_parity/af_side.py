@@ -33,4 +33,4 @@ step("upload replace", LocalFilesystemToS3Operator(task_id="u", filename=tmp.nam
 step("upload no replace, key exists", LocalFilesystemToS3Operator(task_id="u", filename=tmp.name, dest_key="exists.txt", dest_bucket="b", replace=False))
 step("upload no replace, key absent", LocalFilesystemToS3Operator(task_id="u", filename=tmp.name, dest_key="k/new.txt", dest_bucket="b", replace=False))
 out["_local_file"] = tmp.name
-json.dump(out, open("af_out.json", "w"), indent=1); print("airflow operator scenarios:", len(out) - 1)
+json.dump(out, open("af_out.json", "w", encoding="utf-8"), indent=1); print("airflow operator scenarios:", len(out) - 1)

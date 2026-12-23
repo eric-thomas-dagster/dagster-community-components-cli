@@ -75,11 +75,11 @@ RUN = textwrap.dedent('''
 def test_decorated_task_parameters_come_from_default_args(tmp_path):
     dd = tmp_path / "dags"
     dd.mkdir()
-    (dd / "d.py").write_text(DAG)
+    (dd / "d.py").write_text(DAG, encoding="utf-8")
     ir, rep = tmp_path / "ir.json", tmp_path / "report.json"
-    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(dd), "--out", str(ir)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(dd), "--out", str(ir)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    tasks = {t["task_id"]: t for t in json.loads(ir.read_text())["dags"][0]["tasks"]}
+    tasks = {t["task_id"]: t for t in json.loads(ir.read_text(encoding="utf-8"))["dags"][0]["tasks"]}
     assert tasks["outer.t1"]["op_kwargs"]["times"] == 2                 # the group's default_args win over the DAG's
     assert tasks["outer.inner.t2"]["op_kwargs"]["times"] == 3           # the inner group's win over the outer's
     assert tasks["own"]["op_kwargs"]["times"] == 4                      # the call's own argument wins
@@ -87,9 +87,9 @@ def test_decorated_task_parameters_come_from_default_args(tmp_path):
     assert "times" not in tasks["classic"]["op_kwargs"]                 # classic PythonOperator: Airflow does not do this
     assert "retries" not in tasks["dag_level"]["op_kwargs"]             # only keys that name a parameter
     r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--output", "python", "--out-dir", str(tmp_path / "p" / "pkg" / "defs"), "--report", str(rep)],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    r = subprocess.run([sys.executable, "-c", RUN], cwd=tmp_path / "p", capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-c", RUN], cwd=tmp_path / "p", capture_output=True, text=True, encoding="utf-8")
     line = next((ln for ln in r.stdout.splitlines() if ln.startswith("RESULT=")), None)
     assert line, r.stderr[-2000:]
     got = json.loads(line.split("=", 1)[1])

@@ -49,7 +49,7 @@ def load_profile(path: Path | None, key: str) -> dict[str, Any]:
     import json
     if path is None or not Path(path).exists():
         return {}
-    d = json.loads(Path(path).read_text())
+    d = json.loads(Path(path).read_text(encoding="utf-8"))
     prof = {**(d.get("*") or {}), **(d.get(key) or {})}
     bad = sorted(set(prof) - set(PROFILE_KEYS) - {"note"})
     if bad:
@@ -87,4 +87,4 @@ def kit_profile(tools_dir: Path) -> dict[str, Any]:
     """the profile the kit builder shipped in a worker kit's tools/profile.json ({} when the DAG has none): the worker's own sandbox runs then use the retry cap, buckets and HTTP shapes the measurement uses."""
     import json
     f = Path(tools_dir) / "profile.json"
-    return json.loads(f.read_text()) if f.exists() else {}
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}

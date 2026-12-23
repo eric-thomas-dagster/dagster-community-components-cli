@@ -42,7 +42,7 @@ def converter_start(spec: dict, directory: Path) -> dict | None:
     rp = next((p for p in (directory / "report.json", directory / "conversion_report.json") if p.exists()), None)
     if rp is None:
         raise FileNotFoundError(f"no report.json in the converter project {directory}")
-    e = ((json.loads(rp.read_text()).get("dags")) or {}).get(spec["dag_id"])
+    e = ((json.loads(rp.read_text(encoding="utf-8")).get("dags")) or {}).get(spec["dag_id"])
     if not e:
         return None
     mods = sorted(directory.glob(f"src/*/defs/{safe_id(spec['dag_id'])}.py")) or sorted(directory.glob(f"**/defs/{safe_id(spec['dag_id'])}.py"))
@@ -269,14 +269,14 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     specs = sorted(a.spec.glob("*.spec.json")) if a.spec.is_dir() else [a.spec]
     for p in specs:
-        spec = json.loads(p.read_text())
-        md = p.with_name(p.name.replace(".spec.json", ".spec.md")).read_text()
+        spec = json.loads(p.read_text(encoding="utf-8"))
+        md = p.with_name(p.name.replace(".spec.json", ".spec.md")).read_text(encoding="utf-8")
         cp = converter_start(spec, a.converter_project) if a.converter_project else None
         out = (a.out_dir or p.parent) / f"{spec['dag_id']}.prompt.md"
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(render(spec, md, a.converter_module, a.project, a.package, converter_project=cp, spec_ref=a.spec_ref, converter_mode=a.converter_mode))
+        out.write_text(render(spec, md, a.converter_module, a.project, a.package, converter_project=cp, spec_ref=a.spec_ref, converter_mode=a.converter_mode), encoding="utf-8")
         env = rewrite_envelope.envelope(spec, md, cp, rewrite_envelope.source_hashes(spec, [Path(r) for r in a.source_root]))
-        out.with_name(f"{spec['dag_id']}.envelope.json").write_text(json.dumps(env, indent=1, sort_keys=True) + "\n")
+        out.with_name(f"{spec['dag_id']}.envelope.json").write_text(json.dumps(env, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         print(f"wrote {out}" + (" (no converter entry for this DAG: spec alone)" if a.converter_project and not cp else ""))
     return 0
 

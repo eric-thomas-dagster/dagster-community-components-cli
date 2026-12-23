@@ -102,4 +102,4 @@ def test_a_dry_run_sends_nothing(tmp_path):
     out = _run_in_project(proj, "r = job.execute_in_process(raise_on_error=False, asset_selection=[dg.AssetKey('ch__calc')])\nprint('OUT', r.success)\n",
                           {"RMJ_DRY_RUN": "1", "RMJ_BRIDGE_ENDPOINT": "http://127.0.0.1:9"})
     assert out == ["True"]
-    assert yaml.safe_load((proj / "src/demo/defs/rmj_bridge/defs.yaml").read_text())["attributes"]["dry_run"] == "{{ env.RMJ_DRY_RUN == '1' }}"
+    assert yaml.safe_load((proj / "src/demo/defs/rmj_bridge/defs.yaml").read_text(encoding="utf-8"))["attributes"]["dry_run"] == "{{ env.RMJ_DRY_RUN == '1' }}"

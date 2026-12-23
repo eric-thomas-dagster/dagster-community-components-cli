@@ -58,14 +58,14 @@ def sign_test(b: int, c: int) -> float:
 
 def gather(work: Path, run: str) -> dict[str, dict[str, Any]]:
     priv = work / f"{run}-private"
-    index = json.loads((priv / "kit_index.json").read_text())
+    index = json.loads((priv / "kit_index.json").read_text(encoding="utf-8"))
     out: dict[str, dict[str, Any]] = {}
     for key, v in index.items():
         d = v["dir"]
         rec: dict[str, Any] = {"key": key, "dir": d, "run": run, **{k: v[k] for k in ("dag_id", "stratum", "pattern", "repo", "project")}, "arm": v.get("arm"), "group": v.get("group"), "behavior": None, "gates": None, "report": None}
         for name, path in (("behavior", priv / "behavior" / d / "behavior.json"), ("gates", priv / "gates" / f"{d}.gates.json"), ("report", priv / "gates" / f"{d}.report.json")):
             if path.exists():
-                rec[name] = json.loads(path.read_text())
+                rec[name] = json.loads(path.read_text(encoding="utf-8"))
         # a route whose failing step is a loud converter stub that "matches" a failing baseline is reported as its own verdict, never as a success
         rec["verdicts"] = {r: x["rollup"].get("detail") or x["rollup"]["verdict"] for r, x in (rec["behavior"] or {}).get("routes", {}).items()} if rec["behavior"] else {}
         if rec["behavior"] and rec["behavior"].get("stratum"):               # the stratum of the CURRENT converter report (behavior.json), not the one the manifest was built with
@@ -345,7 +345,7 @@ def render(a: argparse.Namespace) -> str:
     if any(v > 1 for v in seen.values()):
         raise SystemExit("a DAG appears in more than one run: " + ", ".join(k for k, v in seen.items() if v > 1))
     manifest = C.load_manifest(a.manifest) if a.manifest and Path(a.manifest).exists() else None
-    costs = json.loads(a.costs.read_text()) if a.costs and a.costs.exists() else {}
+    costs = json.loads(a.costs.read_text(encoding="utf-8")) if a.costs and a.costs.exists() else {}
     cold = a.writers == "cold"
     who = ("**The rewrites in this report were written by fresh agents that did not design the prompts**: each received only its own folder (`TASK.md`, the generated spec and prompt, the original source, the gate tools) "
            "and the `dagster-expert` and `dagster-community-components` skills, and was told not to read the converter's output, the rewrite examples or any other DAG's result; `eval_kit.py check` verified before launch that no folder held converter output or another DAG's data." if cold
@@ -386,7 +386,7 @@ def render(a: argparse.Namespace) -> str:
         rows = manifest["dags"]
         ext = [r for r in rows if r["extracted"]]
         elig = [r for r in rows if r.get("eligible")]
-        base = json.loads(a.baselines.read_text()) if a.baselines and Path(a.baselines).exists() else None
+        base = json.loads(a.baselines.read_text(encoding="utf-8")) if a.baselines and Path(a.baselines).exists() else None
         usable = [r for r in elig if base and base.get(r["key"], {}).get("class") in ("ok", "by-design-failure")]
         A("## The corpus and the sample")
         A("")
@@ -671,7 +671,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=C.SKILL / "reference" / "rewrite-route-evaluation.md")
     a = ap.parse_args(argv)
     text = render(a)
-    a.out.write_text(text)
+    a.out.write_text(text, encoding="utf-8")
     print(f"wrote {a.out} ({len(text.splitlines())} lines)")
     return 0
 

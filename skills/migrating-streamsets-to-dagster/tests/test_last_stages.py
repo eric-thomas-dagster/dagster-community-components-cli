@@ -49,7 +49,7 @@ def test_jdbc_lookup_all_behaviours(tmp_path):
 def test_dev_simulator_replays_files_routes_by_discriminator_and_stamps_events(tmp_path):
     d = tmp_path / "sim"
     d.mkdir()
-    (d / "online_1.csv").write_text("kind,delay_from_start_ms,item\nPerson,0,a\nPerson,1500,b\nOrder,10,c\n")
+    (d / "online_1.csv").write_text("kind,delay_from_start_ms,item\nPerson,0,a\nPerson,1500,b\nOrder,10,c\n", encoding="utf-8")
     run = Run(None, "t", {})
     rt.dev_simulator_origin(run, "D_01", str(d), "*online*.csv", [("Person", "pl"), ("Order", "ol")], "/kind", "/delay_from_start_ms", "/EventTimestamp",
                             delimiter=",", quote="'", outputs=["pl", "ol"])
@@ -102,7 +102,7 @@ FAKE_GROOVY = textwrap.dedent('''\
 
 def fake_groovy(tmp_path, monkeypatch):
     exe = tmp_path / "groovy"
-    exe.write_text(FAKE_GROOVY)
+    exe.write_text(FAKE_GROOVY, encoding="utf-8")
     exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("SDC_GROOVY", str(exe))
 

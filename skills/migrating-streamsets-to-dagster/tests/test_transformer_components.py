@@ -46,10 +46,10 @@ def test_transformer_pipeline_runs_as_registry_components(tmp_path):
     out.mkdir()
     (src / "retail.json").write_text("\n".join(json.dumps(r) for r in [
         {"zip": "1", "sku": "a", "lead": 30, "price": 2.0}, {"zip": "1", "sku": "b", "lead": 10, "price": 3.0},
-        {"zip": "2", "sku": "c", "lead": 40, "price": 5.0}, {"zip": "2", "sku": "d", "lead": 50, "price": 7.0}, {"zip": "2", "sku": "e", "lead": 5, "price": 1.0}]))
-    (src / "stores.json").write_text("\n".join(json.dumps(r) for r in [{"zip": "1", "city": "Oslo"}, {"zip": "2", "city": "Lima"}]))
+        {"zip": "2", "sku": "c", "lead": 40, "price": 5.0}, {"zip": "2", "sku": "d", "lead": 50, "price": 7.0}, {"zip": "2", "sku": "e", "lead": 5, "price": 1.0}]), encoding="utf-8")
+    (src / "stores.json").write_text("\n".join(json.dumps(r) for r in [{"zip": "1", "city": "Oslo"}, {"zip": "2", "city": "Lima"}]), encoding="utf-8")
     (tmp_path / "in").mkdir()
-    (tmp_path / "in" / "p.json").write_text(json.dumps(pipeline(src, out)))
+    (tmp_path / "in" / "p.json").write_text(json.dumps(pipeline(src, out)), encoding="utf-8")
     res = convert(load(tmp_path / "in"), "tf_pkg")
     item = next(i for i in res.items if i.kind == "pipeline")
     assert item.caveat == "components" and not [i for i in res.items if i.kind == "stage"]

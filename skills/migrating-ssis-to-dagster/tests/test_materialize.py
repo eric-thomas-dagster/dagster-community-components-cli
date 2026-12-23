@@ -125,7 +125,7 @@ def test_validate_files_stub_fires_the_package_on_error_handler(cookbook, dw):
         err = pd.read_sql("SELECT * FROM EtlError", c)
     # as in SSIS, OnError fires for the task, then for the package when its errors reach MaximumErrorCount (both bubble to the package handler)
     assert list(err.Source) == ["Check File Header", "ValidateFiles"] and all("SSIS-CAVEAT" in m for m in err.Message)
-    assert (cookbook["out"] / "scripts" / "validatefiles__check_file_header.cs").read_text().count("public void Main()") == 1
+    assert (cookbook["out"] / "scripts" / "validatefiles__check_file_header.cs").read_text(encoding="utf-8").count("public void Main()") == 1
 
 
 def test_scd_splits_new_changing_and_historical_rows(cookbook, dw):

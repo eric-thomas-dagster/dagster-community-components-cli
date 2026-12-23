@@ -260,7 +260,7 @@ def _pe_run(tmp_path, out, base):
     (tmp_path / "home").mkdir(exist_ok=True)
     env = {**os.environ, "PYTHONPATH": str(out / "src"), "DAGSTER_HOME": str(tmp_path / "home"), "SNAPLOGIC_ORG": "acme", "SNAPLOGIC_EMAIL": "e@example.com",
            "SNAPLOGIC_PASSWORD": "pw"}
-    p = subprocess.run([str(REG_PY), "-c", _PE_RUN], capture_output=True, text=True, env=env, cwd=tmp_path, timeout=600)
+    p = subprocess.run([str(REG_PY), "-c", _PE_RUN], capture_output=True, text=True, env=env, cwd=tmp_path, timeout=600, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-3000:]
     return p.stdout
 
@@ -307,7 +307,7 @@ print("\\n".join(e.user_message for e in inst.all_logs(r.run_id) if "simulated i
 '''
     (tmp_path / "home").mkdir()
     env = {**os.environ, "PYTHONPATH": str(out / "src"), "DAGSTER_HOME": str(tmp_path / "home"), "SNAPLOGIC_EMAIL": "e@example.com", "SNAPLOGIC_PASSWORD": "pw"}
-    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path, timeout=600)
+    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path, timeout=600, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-3000:]
     assert "ULTRA https://feed.example.com/api/1/rest/feed-master/queue/acme/Shared/proj/Orders%20Task" in p.stdout
     assert "OK" in p.stdout and "'region': 'eu'" in p.stdout, p.stdout[-2000:]

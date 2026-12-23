@@ -82,7 +82,7 @@ def parse_manifest(dbt_dir: Path, profiles_dir: Path, profile: str, target: str,
     target_path = work / "target"
     cmd = [sys.executable, "-c", "from dbt.cli.main import cli; cli()", "parse", "--project-dir", str(dbt_dir), "--profiles-dir", str(profiles_dir),
            "--profile", profile, "--target", target, "--target-path", str(target_path), "--no-partial-parse", "--quiet"]
-    res = subprocess.run(cmd, env=env, capture_output=True, text=True, cwd=str(dbt_dir))
+    res = subprocess.run(cmd, env=env, capture_output=True, text=True, cwd=str(dbt_dir), encoding="utf-8", errors="replace")
     mf = target_path / "manifest.json"
     if res.returncode != 0 or not mf.is_file():
         raise RuntimeError(f"dbt parse failed for {dbt_dir} (target {target}):\n{(res.stdout or '')[-3000:]}\n{(res.stderr or '')[-3000:]}")

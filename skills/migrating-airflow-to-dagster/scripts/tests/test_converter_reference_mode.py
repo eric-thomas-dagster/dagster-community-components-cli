@@ -25,9 +25,9 @@ def conv_project(root: Path, dag_id="partner_ingest", other=None) -> Path:
                      "caveats": [{"kind": "stub", "task": "fetch_export", "reason": "custom operator"}, {"kind": "degraded", "task": "wait_for_export", "reason": "poke interval ignored"}]}}
     if other:
         dags[other] = {"status": "converted", "caveats": []}
-    (root / "report.json").write_text(json.dumps({"dags": dags}))
-    (root / "src" / "pkg" / "defs" / f"{dag_id}.py").write_text("# Converted from Airflow DAG\nx = 1\n")
-    (root / "src" / "pkg" / "runtime.py").write_text("# runtime\n")
+    (root / "report.json").write_text(json.dumps({"dags": dags}), encoding="utf-8")
+    (root / "src" / "pkg" / "defs" / f"{dag_id}.py").write_text("# Converted from Airflow DAG\nx = 1\n", encoding="utf-8")
+    (root / "src" / "pkg" / "runtime.py").write_text("# runtime\n", encoding="utf-8")
     return root
 
 
@@ -48,22 +48,22 @@ def test_prompt_modes_differ_default_is_reference(tmp_path):
 
 
 def test_cli_converter_mode_default(tmp_path):
-    (tmp_path / "s.spec.json").write_text(json.dumps(SPEC))
-    (tmp_path / "s.spec.md").write_text(MD)
+    (tmp_path / "s.spec.json").write_text(json.dumps(SPEC), encoding="utf-8")
+    (tmp_path / "s.spec.md").write_text(MD, encoding="utf-8")
     conv_project(tmp_path / "cp")
     RP.main([str(tmp_path / "s.spec.json"), "--converter-project", str(tmp_path / "cp"), "--out-dir", str(tmp_path / "o1")])
     RP.main([str(tmp_path / "s.spec.json"), "--converter-project", str(tmp_path / "cp"), "--converter-mode", "start", "--out-dir", str(tmp_path / "o2")])
-    assert "read-only reference" in (tmp_path / "o1" / "partner_ingest.prompt.md").read_text()
-    assert "**Start from it**" in (tmp_path / "o2" / "partner_ingest.prompt.md").read_text()
+    assert "read-only reference" in (tmp_path / "o1" / "partner_ingest.prompt.md").read_text(encoding="utf-8")
+    assert "**Start from it**" in (tmp_path / "o2" / "partner_ingest.prompt.md").read_text(encoding="utf-8")
 
 
 # ---- arm C kit ---------------------------------------------------------------------------------------------------------------------------------------
 def kit_c(work, tmp_path, arm_of=lambda dag: "C"):
     import eval_common as C
-    sample = json.loads((work / "sample.json").read_text())
+    sample = json.loads((work / "sample.json").read_text(encoding="utf-8"))
     for e in sample["dags"]:
         e["arm"] = arm_of(e["dag_id"])
-    (work / "sample.json").write_text(json.dumps(sample))
+    (work / "sample.json").write_text(json.dumps(sample), encoding="utf-8")
     conv = tmp_path / "conv"
     for e in sample["dags"]:
         conv_project(conv / f"fixrepo.2.ra_{e['dag_id']}", e["dag_id"], other="some_other_dag")
@@ -77,15 +77,15 @@ def test_arm_c_kit_holds_the_converter_reference_and_checks_clean(work, tmp_path
     d = work / "kit" / "fixture_pipeline"
     assert rc == 0
     ref = d / "reference" / "converter"
-    assert json.loads((ref / "report.json").read_text())["dags"].keys() == {"fixture_pipeline"}        # only its own DAG's entry
+    assert json.loads((ref / "report.json").read_text(encoding="utf-8"))["dags"].keys() == {"fixture_pipeline"}        # only its own DAG's entry
     assert (ref / "src" / "pkg" / "defs" / "fixture_pipeline.py").exists() and (ref / "src" / "pkg" / "runtime.py").exists()
     assert not any(f.stat().st_mode & 0o222 for f in ref.rglob("*") if f.is_file())
-    task = (d / "TASK.md").read_text()
+    task = (d / "TASK.md").read_text(encoding="utf-8")
     assert "This arm (C) differs" in task and "reference/converter/" in task and "there IS converter output" in task and "Do NOT read" not in task.split("2. ")[1].split("3. ")[0][:200]
-    assert "read-only reference (section 6)" in (d / "prompt.md").read_text() and "`reference/converter`" in (d / "prompt.md").read_text()
+    assert "read-only reference (section 6)" in (d / "prompt.md").read_text(encoding="utf-8") and "`reference/converter`" in (d / "prompt.md").read_text(encoding="utf-8")
     other = work / "kit" / "fixture_fails"                                                              # the cold arm A kit: default text, no reference
-    assert not (other / "reference").exists() and "any converter output" in (other / "TASK.md").read_text() and "There is no converter output to read" in (other / "TASK.md").read_text()
-    index = json.loads((work / "kit-private" / "kit_index.json").read_text())
+    assert not (other / "reference").exists() and "any converter output" in (other / "TASK.md").read_text(encoding="utf-8") and "There is no converter output to read" in (other / "TASK.md").read_text(encoding="utf-8")
+    index = json.loads((work / "kit-private" / "kit_index.json").read_text(encoding="utf-8"))
     dcc = "/example/skills/dagster-community-components"
     assert K.check_all(work, "kit", index, dcc) == []
     assert K.check(argparse.Namespace(work=work, run="kit")) == 0
@@ -93,11 +93,11 @@ def test_arm_c_kit_holds_the_converter_reference_and_checks_clean(work, tmp_path
 
 def test_kit_check_still_rejects_converter_output_in_cold_arms(work, tmp_path):
     kit_c(work, tmp_path, lambda d: "C" if d == "fixture_pipeline" else "A")
-    index = json.loads((work / "kit-private" / "kit_index.json").read_text())
+    index = json.loads((work / "kit-private" / "kit_index.json").read_text(encoding="utf-8"))
     dcc = "/example/skills/dagster-community-components"
     cold = work / "kit" / "fixture_fails"
     (cold / "reference" / "converter").mkdir(parents=True)
-    (cold / "reference" / "converter" / "report.json").write_text("{}")
+    (cold / "reference" / "converter" / "report.json").write_text("{}", encoding="utf-8")
     probs = K.check_all(work, "kit", index, dcc)
     assert any("cold arm A" in p for p in probs) and any("converter output" in p for p in probs)
     # and arm C itself is rejected when it holds another DAG's entry or is writable
@@ -105,7 +105,7 @@ def test_kit_check_still_rejects_converter_output_in_cold_arms(work, tmp_path):
     shutil.rmtree(cold / "reference")
     c = work / "kit" / "fixture_pipeline" / "reference" / "converter"
     (c / "report.json").chmod(0o644)
-    (c / "report.json").write_text(json.dumps({"dags": {"fixture_pipeline": {}, "fixture_fails": {}}}))
+    (c / "report.json").write_text(json.dumps({"dags": {"fixture_pipeline": {}, "fixture_fails": {}}}), encoding="utf-8")
     probs = K.check_all(work, "kit", index, dcc)
     assert any("exactly this DAG" in p for p in probs) and any("not read-only" in p for p in probs)
 

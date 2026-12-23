@@ -107,7 +107,7 @@ SOURCE = '''
 
 
 def _counts(path):
-    return dict(collections.Counter(Path(path).read_text().split())) if Path(path).exists() else {}
+    return dict(collections.Counter(Path(path).read_text(encoding="utf-8").split())) if Path(path).exists() else {}
 
 
 @pytest.fixture(scope="module")
@@ -115,13 +115,13 @@ def airflow_attempts(tmp_path_factory):
     """Attempts per callable under real Airflow (dag.test(), retries=2)."""
     t = tmp_path_factory.mktemp("af")
     (t / "dags").mkdir()
-    (t / "dags" / "d.py").write_text(textwrap.dedent(SOURCE))
+    (t / "dags" / "d.py").write_text(textwrap.dedent(SOURCE), encoding="utf-8")
     out = t / "af_out"
     (t / "run.py").write_text("import sys\nsys.path.insert(0, 'dags')\nfrom airflow.utils.db import initdb\ninitdb()\nimport d\n"
-                              "for x in (d.dag, d.gdag, d.hdag):\n    x.test()\n")
+                              "for x in (d.dag, d.gdag, d.hdag):\n    x.test()\n", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONPATH")}
     env.update({"AIRFLOW_HOME": str(t / "home"), "AIRFLOW__CORE__LOAD_EXAMPLES": "False", "AIRFLOW__CORE__DAGS_FOLDER": str(t / "dags"), "AF_OUT": str(out)})
-    subprocess.run([af_python(2), "-W", "ignore", "run.py"], env=env, cwd=str(t), capture_output=True, text=True, timeout=600)
+    subprocess.run([af_python(2), "-W", "ignore", "run.py"], env=env, cwd=str(t), capture_output=True, text=True, timeout=600, encoding="utf-8", errors="replace")
     return _counts(out)
 
 

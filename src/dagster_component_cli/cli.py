@@ -496,7 +496,7 @@ def analyze_schedules(project_dir: str, output: str, stdout: bool) -> None:
         out_path = Path(output)
         if not out_path.is_absolute():
             out_path = Path(project_dir).resolve() / out_path
-        out_path.write_text(yaml_text)
+        out_path.write_text(yaml_text, encoding="utf-8")
         console.print(f"[green]✓[/green] Wrote {out_path}")
 
     console.print(render_report(result))
@@ -965,7 +965,7 @@ def sync_deps(
     picked_ids: set[str] = set()
     for yaml_path in defs_yamls:
         try:
-            content = yaml_path.read_text()
+            content = yaml_path.read_text(encoding="utf-8")
         except OSError:
             continue
         for m in _re.finditer(r"^\s*type\s*:\s*([^\s#]+)", content, _re.MULTILINE):
@@ -1158,7 +1158,7 @@ def init(
             skipped += 1
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content)
+        path.write_text(content, encoding="utf-8")
         console.print(f"  [green]✓[/green] {relpath}")
         written += 1
 
@@ -1214,7 +1214,7 @@ def _ensure_registry_entry_point(
         return  # not a Python project; skip silently
 
     try:
-        cfg = tomllib.loads(pyproject_path.read_text())
+        cfg = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return
 
@@ -1330,7 +1330,7 @@ def _write_registry_entry_point(pyproject_path: Path, ep_key: str, ep_value: str
     try:
         import tomlkit
 
-        doc = tomlkit.parse(pyproject_path.read_text())
+        doc = tomlkit.parse(pyproject_path.read_text(encoding="utf-8"))
         project = doc.setdefault("project", tomlkit.table())
         entry_points = project.setdefault("entry-points", tomlkit.table())
         # sub-tables live at "entry-points" → "dagster_dg_cli.registry_modules"
@@ -1340,7 +1340,7 @@ def _write_registry_entry_point(pyproject_path: Path, ep_key: str, ep_value: str
             "dagster_dg_cli.registry_modules", tomlkit.table()
         )
         section[ep_key] = ep_value
-        pyproject_path.write_text(tomlkit.dumps(doc))
+        pyproject_path.write_text(tomlkit.dumps(doc), encoding="utf-8")
     except ImportError:
         # No tomlkit — do a plain text append (won't preserve comments
         # in the file but does the job for a fresh scaffold).
@@ -1348,7 +1348,7 @@ def _write_registry_entry_point(pyproject_path: Path, ep_key: str, ep_value: str
             f"\n[project.entry-points.\"dagster_dg_cli.registry_modules\"]\n"
             f"{ep_key} = \"{ep_value}\"\n"
         )
-        with pyproject_path.open("a") as fh:
+        with pyproject_path.open("a", encoding="utf-8") as fh:
             fh.write(block)
 
 
@@ -1372,7 +1372,7 @@ def _locked(lock_path: Path):
         yield
         return
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "w") as fh:
+    with open(lock_path, "w", encoding="utf-8") as fh:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         try:
             yield
@@ -1418,14 +1418,14 @@ def _sync_components_init_locked(components_dir: Path) -> int:
         if init_file.exists():
             m = re.search(
                 r"from\s+\.component\s+import\s+([A-Z][A-Za-z0-9_]*)",
-                init_file.read_text(),
+                init_file.read_text(encoding="utf-8"),
             )
             if m:
                 class_name = m.group(1)
         if class_name is None and component_file.exists():
             m = re.search(
                 r"^class\s+([A-Z][A-Za-z0-9_]*)\s*\([^)]*\bdg\.Component\b",
-                component_file.read_text(),
+                component_file.read_text(encoding="utf-8"),
                 re.MULTILINE,
             )
             if m:
@@ -1448,7 +1448,7 @@ def _sync_components_init_locked(components_dir: Path) -> int:
     block = "\n".join(block_lines)
 
     init_path = components_dir / "__init__.py"
-    existing = init_path.read_text() if init_path.exists() else ""
+    existing = init_path.read_text(encoding="utf-8") if init_path.exists() else ""
     if marker_begin in existing and marker_end in existing:
         new = re.sub(
             re.escape(marker_begin) + r".*?" + re.escape(marker_end),
@@ -1460,7 +1460,7 @@ def _sync_components_init_locked(components_dir: Path) -> int:
     else:
         prefix = existing.rstrip() + "\n\n" if existing.strip() else ""
         new = prefix + block + "\n"
-    init_path.write_text(new)
+    init_path.write_text(new, encoding="utf-8")
     return len(entries)
 
 
@@ -1474,7 +1474,7 @@ def _remove_registry_entry_point(pyproject_path: Path, ep_key: str) -> None:
     try:
         import tomlkit
 
-        doc = tomlkit.parse(pyproject_path.read_text())
+        doc = tomlkit.parse(pyproject_path.read_text(encoding="utf-8"))
         section = (
             doc.get("project", {})
             .get("entry-points", {})
@@ -1490,19 +1490,19 @@ def _remove_registry_entry_point(pyproject_path: Path, ep_key: str) -> None:
             del entry_points["dagster_dg_cli.registry_modules"]
             if not entry_points:
                 del doc["project"]["entry-points"]
-        pyproject_path.write_text(tomlkit.dumps(doc))
+        pyproject_path.write_text(tomlkit.dumps(doc), encoding="utf-8")
     except ImportError:
         # Regex fallback — matches the header + all lines until the next
         # section or EOF. Best-effort; users on old Pythons without
         # tomlkit are the tail case.
         import re
 
-        text = pyproject_path.read_text()
+        text = pyproject_path.read_text(encoding="utf-8")
         pattern = (
             r"\n?\[project\.entry-points\.\"dagster_dg_cli\.registry_modules\"\]\n"
             r"(?:[^\[]*)"
         )
-        pyproject_path.write_text(re.sub(pattern, "\n", text))
+        pyproject_path.write_text(re.sub(pattern, "\n", text), encoding="utf-8")
 
 
 def _editable_install_project(project_root: Path, *, manager: str) -> int:
@@ -1572,7 +1572,7 @@ def _print_next_steps(
             f"  1. Open [dim]{display_path}[/dim] "
             "and edit the attributes for your use case."
         )
-        snippet = yaml_path.read_text().rstrip()
+        snippet = yaml_path.read_text(encoding="utf-8").rstrip()
         if snippet:
             console.print()
             console.print("[dim]" + snippet + "[/dim]")
@@ -1625,7 +1625,7 @@ def _canonicalize_install(
     if not src.exists():
         return
 
-    text = src.read_text()
+    text = src.read_text(encoding="utf-8")
     new_lines: list[str] = []
     rewritten = False
     for line in text.splitlines():
@@ -1642,7 +1642,7 @@ def _canonicalize_install(
 
     defs_dir.mkdir(parents=True, exist_ok=True)
     dest = defs_dir / "defs.yaml"
-    dest.write_text("\n".join(new_lines) + ("\n" if text.endswith("\n") else ""))
+    dest.write_text("\n".join(new_lines) + ("\n" if text.endswith("\n") else ""), encoding="utf-8")
     src.unlink()
 
     # Ensure `src/<pkg>/components/__init__.py` exists. Without this,
@@ -1844,7 +1844,7 @@ def _add_as_package(
     # existed). `os.open(..., O_EXCL)` is atomic at the OS level, so the
     # loser gets a clear error instead.
     if force:
-        stub_path.write_text(stub_text)
+        stub_path.write_text(stub_text, encoding="utf-8")
     else:
         try:
             fd = os.open(stub_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -1855,7 +1855,7 @@ def _add_as_package(
                 f"wait for it to finish instead of forcing.)"
             )
             sys.exit(1)
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(stub_text)
 
     # Write a marker so list/remove can find it
@@ -1873,7 +1873,7 @@ def _add_as_package(
             },
             indent=2,
         )
-        + "\n"
+        + "\n", encoding="utf-8"
     )
 
     console.print(f"[green]✓[/green] Wrote {stub_path}")
@@ -2000,7 +2000,7 @@ def _missing_requirements(requirements: list[str], python: str) -> list[str]:
     try:
         proc = subprocess.run(
             [python, "-c", _MISSING_REQUIREMENTS_SCRIPT, json.dumps(requirements)],
-            capture_output=True, text=True, timeout=120, check=False,
+            capture_output=True, text=True, timeout=120, check=False, encoding="utf-8",
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return json.loads(proc.stdout.strip().splitlines()[-1])
@@ -2179,7 +2179,7 @@ def _add_from_plan(
             # stdout is the JSON summary when --json: keep the installer's own output off it.
             proc = subprocess.run(
                 cmd, check=False, cwd=str(project_root) if project_root else None,
-                capture_output=as_json, text=True,
+                capture_output=as_json, text=True, encoding="utf-8", errors="replace",
             )
             if as_json:
                 sys.stderr.write((proc.stdout or "") + (proc.stderr or ""))
@@ -2217,11 +2217,11 @@ def _inject_schema_comment(
     if ref:
         schema_url = schema_url.replace("/main/", f"/{ref}/", 1)
 
-    text = yaml_path.read_text()
+    text = yaml_path.read_text(encoding="utf-8")
     if "yaml-language-server" in text:
         return  # already injected, don't double up
     header = f"# yaml-language-server: $schema={schema_url}\n"
-    yaml_path.write_text(header + text)
+    yaml_path.write_text(header + text, encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ FILES = {
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("spec4")
-    ir = json.loads(extract(tmp, FILES).read_text())
+    ir = json.loads(extract(tmp, FILES).read_text(encoding="utf-8"))
     d = next(x for x in ir["dags"] if x["dag_id"] == "shared")
     info = {"source_roots": ir.get("source_roots"), "source_files": ir.get("source_files"), "package_versions": ir.get("package_versions")}
     s = DS.build(d, None, None, None, ir.get("airflow_version"), info)
@@ -85,7 +85,7 @@ def test_a_long_sql_argument_is_not_cut_at_1200_characters(built):
 
 def test_parity_names_a_pin_the_interpreter_does_not_satisfy(tmp_path):
     req = tmp_path / "converted_requirements.txt"
-    req.write_text("# c\nduckdb==0.0.1\nSQLAlchemy==1.4.54 ; python_version>'3'\nnot-a-pin\n")
+    req.write_text("# c\nduckdb==0.0.1\nSQLAlchemy==1.4.54 ; python_version>'3'\nnot-a-pin\n", encoding="utf-8")
     pins = PI.read_pins(req)
     assert pins == {"duckdb": "0.0.1", "SQLAlchemy": "1.4.54"}
     miss = PI.pin_mismatches(pins, sys.executable)
@@ -120,7 +120,7 @@ def test_the_kit_spec_carries_libraries_and_project_modules_from_the_ir(tmp_path
     import eval_common as C
     s, md, ir = built
     (tmp_path / "irs").mkdir()
-    (tmp_path / "irs" / "r.2.json").write_text(json.dumps(ir))
+    (tmp_path / "irs" / "r.2.json").write_text(json.dumps(ir), encoding="utf-8")
     row = {"repo": "r", "airflow": "2", "dag_id": "shared", "file": "shared.py", "key": "r::shared"}
     spec, text = C.make_spec(tmp_path, row)
     assert {x["module"] for x in spec["libraries"]} >= {"yaml"} and "Libraries the code imports" in text
@@ -137,6 +137,6 @@ def test_the_harness_profile_environment_sets_real_values_and_replaces_the_place
             "sb = Sandbox(Path(%r), environment=%r).install()\n"
             "print(json.dumps({'v': os.environ['AIRFLOW_VAR_REPORT_DIR'], 'c': json.loads(os.environ['AIRFLOW_CONN_WH']), 'd': os.path.isdir(os.path.join(sb.cwd, 'reports')), 'cwd': str(sb.cwd)}))\n"
             % (str(HERE.parent / "parity"), str(tmp_path / "sb"), prof["environment"]))
-    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, encoding="utf-8")
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["v"] == out["cwd"] + "/reports" and out["c"]["host"] == out["cwd"] + "/data/w.duckdb" and out["d"]

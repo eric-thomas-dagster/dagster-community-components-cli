@@ -84,38 +84,38 @@ def test_fixtures_coverage_and_pack(tmp_path):
     assert [o.label for o in by["scd2_s3_to_sf"].outcomes if o.status not in ("stub", "unsupported")] == ["Select from tgt"]
     assert by["scd2_s3_to_sf"].coverage()["snaps"] == 6
     # honesty: every non-native snap is listed, every stub op fails loudly
-    deferred = (tmp_path / "p" / "DEFERRED.md").read_text()
+    deferred = (tmp_path / "p" / "DEFERRED.md").read_text(encoding="utf-8")
     for r in proj.pipelines:
         for o in r.outcomes:
             if o.status != "native":
                 assert o.label in deferred
-    src = (tmp_path / "p/src/snaplogic_project/defs/scd2_s3_to_sf/scd2_s3_to_sf.py").read_text()
+    src = (tmp_path / "p/src/snaplogic_project/defs/scd2_s3_to_sf/scd2_s3_to_sf.py").read_text(encoding="utf-8")
     assert src.count("sl.caveat(") >= 5                     # one per stub (the ELT Select now converts)
-    cutover = (tmp_path / "p" / "CUTOVER.md").read_text()
+    cutover = (tmp_path / "p" / "CUTOVER.md").read_text(encoding="utf-8")
     assert "component coverage:" in cutover and "not claimed" in cutover and "SnapLogicProjectComponent" in cutover
-    cov = json.loads((tmp_path / "p" / "coverage.json").read_text())
+    cov = json.loads((tmp_path / "p" / "coverage.json").read_text(encoding="utf-8"))
     assert cov["total"]["snaps"] == sum(p["coverage"]["snaps"] for p in cov["pipelines"].values())
     assert "equivalence is not claimed" in cov["label"]
-    env = (tmp_path / "p" / ".env.example").read_text()
+    env = (tmp_path / "p" / ".env.example").read_text(encoding="utf-8")
     assert all(line.endswith("=") or line.startswith("#") or not line for line in env.splitlines())    # names only, never a value
 
 
 def test_runnable_pipeline_statuses(tmp_path):
     f = tmp_path / "synthetic.slp"
-    f.write_text(json.dumps(runnable_pipeline()))
+    f.write_text(json.dumps(runnable_pipeline()), encoding="utf-8")
     proj = convert_files([f], tmp_path / "p")
     cov = proj.pipelines[0].coverage()
     # JSON Formatter is native-with-todo on purpose: its document framing follows the setting names and was not compared with SnapLogic
     assert cov["snaps"] == 5 and cov["native"] == 4 and cov["native-with-todo"] == 1 and cov["converted_pct"] == 100.0, proj.pipelines[0].outcomes
     # the link graph is the Dagster graph
-    src = (tmp_path / "p/src/snaplogic_project/defs/synthetic/synthetic.py").read_text()
+    src = (tmp_path / "p/src/snaplogic_project/defs/synthetic/synthetic.py").read_text(encoding="utf-8")
     assert "r01 = s01_map(i0=r00)" in src and "r04 = s04_write(i0=r03)" in src
 
 
 @needs_dagster
 def test_runnable_pipeline_loads_and_runs(tmp_path):
     f = tmp_path / "synthetic.slp"
-    f.write_text(json.dumps(runnable_pipeline()))
+    f.write_text(json.dumps(runnable_pipeline()), encoding="utf-8")
     out = tmp_path / "p"
     convert_files([f], out)
     root = tmp_path / "files"
@@ -126,16 +126,16 @@ def test_runnable_pipeline_loads_and_runs(tmp_path):
               "assert r.success\n")
     env = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(root), "DAGSTER_HOME": str(tmp_path / "home")}
     (tmp_path / "home").mkdir()
-    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path)
+    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-2000:]
-    assert json.loads((root / "out_r1.json").read_text()) == [{"full_name": "y", "qty": 5, "label": "item-y"}]
+    assert json.loads((root / "out_r1.json").read_text(encoding="utf-8")) == [{"full_name": "y", "qty": 5, "label": "item-y"}]
 
 
 @needs_dagster
 def test_stub_fails_loudly(tmp_path):
     snaps = {"a": _snap("a", "transform-multijoin", "Join", {}, ins=("input0",))}
     f = tmp_path / "stubby.slp"
-    f.write_text(json.dumps(_slp(snaps, [])))
+    f.write_text(json.dumps(_slp(snaps, [])), encoding="utf-8")
     out = tmp_path / "p"
     proj = convert_files([f], out)
     assert proj.pipelines[0].outcomes[0].status == "stub"
@@ -147,7 +147,7 @@ def test_stub_fails_loudly(tmp_path):
               "print(' '.join(str(e.event_specific_data) for e in r.all_events if e.is_failure))\n")
     env = {**os.environ, "PYTHONPATH": str(out / "src"), "DAGSTER_HOME": str(tmp_path / "h")}
     (tmp_path / "h").mkdir()
-    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path)
+    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-2000:]
     assert "SNAPLOGIC-CAVEAT" in p.stdout + p.stderr
 
@@ -178,7 +178,7 @@ def test_corpus_converts_and_loads(tmp_path):
     script = ("from snaplogic_project.definitions import defs\n"
               "d = defs()\n"
               "import json\nprint('ASSETS' + json.dumps([k.to_user_string() for k in d.resolve_asset_graph().get_all_asset_keys()]))\n")
-    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=out2, timeout=600)
+    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=out2, timeout=600, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-3000:]
     keys = set(json.loads(p.stdout.split("ASSETS", 1)[1].strip().splitlines()[0]))
     assert {r.slug for r in p2.pipelines} <= keys        # every pipeline's asset (plus external sources, sinks and task bridges)

@@ -45,20 +45,20 @@ def conv(tmp_path_factory):
     src, pkg = tmp / "dags", tmp / "proj" / "wfpkg"
     for d in (src, pkg):
         d.mkdir(parents=True, exist_ok=True)
-    (pkg / "__init__.py").write_text("")
-    (src / "wf.py").write_text(DAGS)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (src / "wf.py").write_text(DAGS, encoding="utf-8")
     ir, rep = tmp / "ir.json", tmp / "report.json"
-    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(src), "--out", str(ir)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(src), "--out", str(ir)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--service-calls", "registry", "--out-dir", str(pkg / "defs"), "--report", str(rep)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--service-calls", "registry", "--out-dir", str(pkg / "defs"), "--report", str(rep)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     shims = tmp / "shims"
-    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--service-calls", "shims", "--out-dir", str(shims / "defs"), "--report", str(tmp / "rep_shims.json")], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--service-calls", "shims", "--out-dir", str(shims / "defs"), "--report", str(tmp / "rep_shims.json")], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    (tmp / "shims_code.txt").write_text((shims / "defs" / "wf_ok.py").read_text())
+    (tmp / "shims_code.txt").write_text((shims / "defs" / "wf_ok.py").read_text(encoding="utf-8"), encoding="utf-8")
     sys.path.insert(0, str(pkg.parent))
     try:
-        yield pkg, json.loads(ir.read_text()), json.loads(rep.read_text()), (tmp / "shims_code.txt").read_text()
+        yield pkg, json.loads(ir.read_text(encoding="utf-8")), json.loads(rep.read_text(encoding="utf-8")), (tmp / "shims_code.txt").read_text(encoding="utf-8")
     finally:
         sys.path.remove(str(pkg.parent))
         for m in [m for m in sys.modules if m == "wfpkg" or m.startswith("wfpkg.")]:

@@ -43,7 +43,7 @@ def test_rejects_non_pipeline_and_bad_json(tmp_path):
     with pytest.raises(SlpError):
         parse({"hello": 1})
     bad = tmp_path / "x.slp"
-    bad.write_text("{not json")
+    bad.write_text("{not json", encoding="utf-8")
     with pytest.raises(SlpError):
         load(bad)
 

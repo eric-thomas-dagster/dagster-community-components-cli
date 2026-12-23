@@ -15,7 +15,7 @@ from test_convert_ir import _fake_ctx, _runtime  # noqa: E402
 
 def _info(path, name):
     import ast
-    src = Path(path).read_text()
+    src = Path(path).read_text(encoding="utf-8")
     node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == name)
     return {"name": name, "file": str(path), "params": [a.arg for a in node.args.args], "source": ast.get_source_segment(src, node, padded=False)}
 
@@ -23,9 +23,9 @@ def _info(path, name):
 def test_a_helper_the_project_keeps_under_the_airflow_namespace_is_inlined_as_plain_python(tmp_path):
     lib = tmp_path / "src" / "airflow" / "example_dags" / "libs"
     lib.mkdir(parents=True)
-    (lib / "helper.py").write_text("SCALE = 3\n\n\ndef _inner(x):\n    return x * SCALE\n\n\ndef print_stuff(x):\n    print(_inner(x))\n")
+    (lib / "helper.py").write_text("SCALE = 3\n\n\ndef _inner(x):\n    return x * SCALE\n\n\ndef print_stuff(x):\n    print(_inner(x))\n", encoding="utf-8")
     dagf = tmp_path / "src" / "airflow" / "example_dags" / "d.py"
-    dagf.write_text("from airflow.example_dags.libs.helper import print_stuff\n\n\ndef run():\n    print_stuff(2)\n")
+    dagf.write_text("from airflow.example_dags.libs.helper import print_stuff\n\n\ndef run():\n    print_stuff(2)\n", encoding="utf-8")
     code, support = C.resolve_callable(_info(dagf, "run"))
     text = "\n".join(support)
     assert "airflow" not in text and text.index("SCALE = 3") < text.index("def _inner") < text.index("def print_stuff")
@@ -36,14 +36,14 @@ def test_a_helper_the_project_keeps_under_the_airflow_namespace_is_inlined_as_pl
 
 def test_a_real_airflow_import_is_still_refused(tmp_path):
     dagf = tmp_path / "d.py"
-    dagf.write_text("from airflow.providers.foo.hooks import FooHook\n\n\ndef run():\n    return FooHook().x()\n")
+    dagf.write_text("from airflow.providers.foo.hooks import FooHook\n\n\ndef run():\n    return FooHook().x()\n", encoding="utf-8")
     with pytest.raises(C.Defer):
         C.resolve_callable(_info(dagf, "run"))
 
 
 def test_file_is_a_shim_constant_naming_the_original_dag_file_overridable_by_env(tmp_path, monkeypatch):
     dagf = tmp_path / "d.py"
-    dagf.write_text("import os\n\n\ndef run():\n    return os.path.basename(__file__)\n")
+    dagf.write_text("import os\n\n\ndef run():\n    return os.path.basename(__file__)\n", encoding="utf-8")
     code, support = C.resolve_callable(_info(dagf, "run"))
     assert "__file__" not in code and "_AF_DAG_FILE" in code
     ns: dict = {}

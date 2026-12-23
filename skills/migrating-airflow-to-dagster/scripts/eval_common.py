@@ -33,7 +33,7 @@ def safe(n: str) -> str:
 
 
 def load_manifest(path: Path) -> dict[str, Any]:
-    return json.loads(Path(path).read_text())
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def row_for(manifest: dict[str, Any], key: str) -> dict[str, Any]:
@@ -69,7 +69,7 @@ def dedupe_ir(ir: dict[str, Any], files: dict[str, str] | None = None) -> tuple[
 
 
 def ir_dag(work: Path, row: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
-    ir = json.loads((work / "irs" / f"{row['repo']}.{row['airflow']}.json").read_text())
+    ir = json.loads((work / "irs" / f"{row['repo']}.{row['airflow']}.json").read_text(encoding="utf-8"))
     d = pick_ir_dag(ir["dags"], row["dag_id"], row.get("file"))
     if d is None:
         raise KeyError(row["key"])
@@ -86,7 +86,7 @@ def make_spec(work: Path, row: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """The facts-only spec for one DAG with NO converter data and NO Airflow baseline (what a cold worker may see)."""
     import dag_spec
     d, ver = ir_dag(work, row)
-    ir = json.loads((work / "irs" / f"{row['repo']}.{row['airflow']}.json").read_text())
+    ir = json.loads((work / "irs" / f"{row['repo']}.{row['airflow']}.json").read_text(encoding="utf-8"))
     info = {k: ir.get(k) for k in ("source_roots", "source_files", "package_versions")}          # project modules, import roots and the library versions Airflow ran (an older IR has none: the spec then omits them)
     spec = dag_spec.build(d, None, None, None, ver, info)
     text = scrub(json.dumps(spec, sort_keys=True, default=str), work)
@@ -115,7 +115,7 @@ def local_deps(root: Path, dag_path: Path) -> list[Path]:
     while todo:
         f = todo.pop()
         try:
-            tree = ast.parse(f.read_text())
+            tree = ast.parse(f.read_text(encoding="utf-8"))
         except (SyntaxError, UnicodeDecodeError, OSError):
             continue
         for node in ast.walk(tree):
@@ -173,7 +173,7 @@ def python_for(a: Any, major: str) -> str:
 def descendants(pid: int) -> list[int]:
     """Every live descendant of `pid` (children, grandchildren, ...), whatever session or process group it moved to: found through the parent links of `ps`, not through the group."""
     try:
-        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=20).stdout
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=20, encoding="utf-8").stdout
     except (OSError, subprocess.SubprocessError):
         return []
     kids: dict[int, list[int]] = {}
@@ -226,8 +226,8 @@ def wait_deadline(procs: dict[str, subprocess.Popen], deadline: float) -> dict[s
 def run_group(cmd: list[str], timeout: float, env: dict[str, str] | None = None, cwd: str | None = None) -> subprocess.CompletedProcess:
     """`subprocess.run(capture_output=True, timeout=...)` that really stops at the limit: the child runs in its own session, output goes to temporary files (no pipe a surviving grandchild can hold open, which made
     `subprocess.run` block in its post-timeout `communicate()` indefinitely), and on timeout the whole process tree is killed before `subprocess.TimeoutExpired` is raised."""
-    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
-        p = subprocess.Popen(cmd, stdout=out, stderr=err, text=True, env=env, cwd=cwd, start_new_session=True)
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as out, tempfile.TemporaryFile("w+", encoding="utf-8") as err:
+        p = subprocess.Popen(cmd, stdout=out, stderr=err, text=True, env=env, cwd=cwd, start_new_session=True, encoding="utf-8")
         res = wait_deadline({"p": p}, time.monotonic() + timeout)
         out.seek(0)
         err.seek(0)

@@ -35,7 +35,7 @@ import pathlib, yaml
 ROOT = pathlib.Path("src/reusable_trial/defs")
 parts = []
 for f in sorted(ROOT.glob("*/defs.yaml")):
-    attrs = yaml.safe_load(f.read_text())["attributes"]
+    attrs = yaml.safe_load(f.read_text(encoding="utf-8"))["attributes"]
     attrs["retries"] = 0                                   # surface failures now instead of after a 300 s retry delay
     attrs.pop("post_load_sql_file", None)
     parts.append(S3ToSnowflakeLoad(**attrs).build_defs(None))   # context.path is only used for post_load_sql_file, removed above
@@ -56,7 +56,7 @@ for a in assets:
     out["runs"][key] = {"success": r.success, "list_calls": list(LIST_CALLS), "sql_calls": list(SQL_CALLS),
                         "manifest_files": ev["files"].value, "file_count": ev["file_count"].value}
 # schedule ticks at the exact UTC times Airflow's timetable produced
-af = json.load(open("../../af_side.json"))
+af = json.load(open("../../af_side.json", encoding="utf-8"))
 sched = {s.name: s for s in [*defs.schedules, *hdefs.schedules]}
 for dag_id, rec in af.items():
     s = sched.get(f"{dag_id}_schedule")
@@ -72,5 +72,5 @@ for dag_id, rec in af.items():
 out["hourly_ds_rule"] = {"2026-07-01-23:00@Chicago": logical_date_ds("2026-07-01-23:00", "America/Chicago"),
                          "2026-07-01-18:00@Chicago": logical_date_ds("2026-07-01-18:00", "America/Chicago")}
 out["manifest_fn"] = build_load_manifest(["orders/20260701/", "orders/20260701/b.csv", "orders/20260701/a.csv"])
-json.dump(out, open("../../dg_side.json", "w"), indent=1, default=str)
+json.dump(out, open("../../dg_side.json", "w", encoding="utf-8"), indent=1, default=str)
 print("dagster side ran:", sorted(out["runs"]))

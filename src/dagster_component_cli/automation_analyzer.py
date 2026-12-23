@@ -82,7 +82,7 @@ def _run_worker(project_dir: Path) -> dict:
         "uv", "run", "--project", str(project_dir),
         "python", str(worker_path), str(project_dir),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, encoding="utf-8")
     if proc.returncode != 0:
         # stdout still may contain a JSON error payload; try to surface both.
         raise RuntimeError(
@@ -535,7 +535,7 @@ def main() -> int:
         out_path = Path(args.output)
         if not out_path.is_absolute():
             out_path = project_dir / out_path
-        out_path.write_text(yaml_text)
+        out_path.write_text(yaml_text, encoding="utf-8")
         print(f"[wrote] {out_path}")
 
     print(render_report(result))

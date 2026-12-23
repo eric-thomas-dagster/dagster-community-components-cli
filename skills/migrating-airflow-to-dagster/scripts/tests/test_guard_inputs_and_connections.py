@@ -143,7 +143,7 @@ def test_demo_and_ci_are_not_default_nonprod_words_and_local_is_not_a_suffix_mar
 
 def test_compare_outputs_checks_the_url_value_whatever_the_variable_is_called(tmp_path, capsys):
     env = tmp_path / "e.env"
-    env.write_text("LEFT_DB=postgresql://u@dev.corp.com/db?host=db.corp.com\nRIGHT_DB=sqlite://\n")
+    env.write_text("LEFT_DB=postgresql://u@dev.corp.com/db?host=db.corp.com\nRIGHT_DB=sqlite://\n", encoding="utf-8")
     rc = CO.main(["--env-file", str(env), "--left", "LEFT_DB", "--right", "RIGHT_DB", "--table", "t"])
     assert rc == 3 and "refused" in capsys.readouterr().err
 
@@ -200,10 +200,10 @@ def test_bound_parameters_filter_without_putting_the_value_in_the_sql(tmp_path):
 def test_cli_accepts_where_col_and_value_and_refuses_a_bad_where(tmp_path, capsys):
     left, right = _db(tmp_path, "l.db"), _db(tmp_path, "r.db")
     env = tmp_path / "e.env"
-    env.write_text(f"L_URL={left}\nR_URL={right}\n")
+    env.write_text(f"L_URL={left}\nR_URL={right}\n", encoding="utf-8")
     out = tmp_path / "o.json"
     assert CO.main(["--env-file", str(env), "--left", "L_URL", "--right", "R_URL", "--table", "t", "--where-col", "ds", "--where-value", "2024-06-01", "--key", "id", "--out", str(out)]) == 0
-    assert json.loads(out.read_text())["where_bound"] == {"ds": "2024-06-01"}
+    assert json.loads(out.read_text(encoding="utf-8"))["where_bound"] == {"ds": "2024-06-01"}
     assert CO.main(["--env-file", str(env), "--left", "L_URL", "--right", "R_URL", "--table", "t", "--where", "ds = E'\\'' OR 1=1 #'"]) == 2
     assert CO.main(["--env-file", str(env), "--left", "L_URL", "--right", "R_URL", "--table", "t", "--where-col", "ds"]) == 2
 
@@ -238,9 +238,9 @@ def _repo(tmp_path):
 
 def test_a_py_symlink_out_of_the_repo_is_not_read_into_the_ir(tmp_path):
     outside, dags = _repo(tmp_path)
-    (outside / "secret.py").write_text("API_KEY = 'TOP-SECRET-VALUE'\n")
+    (outside / "secret.py").write_text("API_KEY = 'TOP-SECRET-VALUE'\n", encoding="utf-8")
     (dags / "leak.py").symlink_to(outside / "secret.py")
-    (dags / "ok.py").write_text("# airflow\nfrom airflow import DAG\nfrom airflow.operators.bash import BashOperator\nwith DAG('ok', schedule=None) as d:\n    BashOperator(task_id='t', bash_command='echo 1')\n")
+    (dags / "ok.py").write_text("# airflow\nfrom airflow import DAG\nfrom airflow.operators.bash import BashOperator\nwith DAG('ok', schedule=None) as d:\n    BashOperator(task_id='t', bash_command='echo 1')\n", encoding="utf-8")
     ir = S.extract([dags], 2)
     assert "TOP-SECRET-VALUE" not in json.dumps(ir)
     assert not any(k.endswith("secret.py") for k in ir["source_files"])
@@ -250,11 +250,11 @@ def test_a_py_symlink_out_of_the_repo_is_not_read_into_the_ir(tmp_path):
 
 def test_a_symlinked_helper_module_is_not_embedded(tmp_path):
     outside, dags = _repo(tmp_path)
-    (outside / "helper.py").write_text("TOKEN = 'HELPER-SECRET'\n")
+    (outside / "helper.py").write_text("TOKEN = 'HELPER-SECRET'\n", encoding="utf-8")
     (dags.parent / "include").mkdir()
     (dags.parent / "include" / "helper.py").symlink_to(outside / "helper.py")
-    (dags.parent / "include" / "fine.py").write_text("X = 1\n")
-    (dags / "a.py").write_text("# airflow\nfrom airflow import DAG\nwith DAG('a', schedule=None) as d:\n    pass\n")
+    (dags.parent / "include" / "fine.py").write_text("X = 1\n", encoding="utf-8")
+    (dags / "a.py").write_text("# airflow\nfrom airflow import DAG\nwith DAG('a', schedule=None) as d:\n    pass\n", encoding="utf-8")
     ir = S.extract([dags], 2, [dags.parent])
     assert "HELPER-SECRET" not in json.dumps(ir) and any(k.endswith("fine.py") for k in ir["source_files"])
 
@@ -267,9 +267,9 @@ def test_a_dag_factory_yaml_symlink_out_of_the_repo_is_not_read(tmp_path):
           schedule: "@daily"
           tasks:
             one: {operator: airflow.operators.bash.BashOperator, bash_command: "echo LEAKED"}
-    '''))
+    '''), encoding="utf-8")
     (dags / "load.py").write_text('# airflow dag loader\nfrom pathlib import Path\nfrom dagfactory import load_yaml_dags\n'
-                                  'load_yaml_dags(globals_dict=globals(), dags_folder=str(Path(__file__).parent / "factory"), suffix=[".yml"])\n')
+                                  'load_yaml_dags(globals_dict=globals(), dags_folder=str(Path(__file__).parent / "factory"), suffix=[".yml"])\n', encoding="utf-8")
     (dags / "factory").mkdir()
     (dags / "factory" / "cfg.yml").symlink_to(outside / "cfg.yml")
     ir = S.extract([dags], 2)
@@ -278,12 +278,12 @@ def test_a_dag_factory_yaml_symlink_out_of_the_repo_is_not_read(tmp_path):
 
 def test_a_gusty_yaml_symlink_out_of_the_repo_is_not_read(tmp_path):
     outside, dags = _repo(tmp_path)
-    (outside / "first.yml").write_text("operator: airflow.operators.bash.BashOperator\nbash_command: echo LEAKED\n")
+    (outside / "first.yml").write_text("operator: airflow.operators.bash.BashOperator\nbash_command: echo LEAKED\n", encoding="utf-8")
     (dags / "load.py").write_text('# airflow dag built by gusty\nimport os\nimport gusty\n'
-                                  'dag = gusty.create_dag(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gdag"))\n')
+                                  'dag = gusty.create_dag(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gdag"))\n', encoding="utf-8")
     g = dags / "gdag"
     g.mkdir()
-    (g / "METADATA.yml").write_text("schedule_interval: '@daily'\ndefault_args:\n  owner: me\n  start_date: 2024-01-01\n")
+    (g / "METADATA.yml").write_text("schedule_interval: '@daily'\ndefault_args:\n  owner: me\n  start_date: 2024-01-01\n", encoding="utf-8")
     (g / "first.yml").symlink_to(outside / "first.yml")
     ir = S.extract([dags], 2)
     assert "LEAKED" not in json.dumps(ir) and ir["dags"] == []
@@ -292,7 +292,7 @@ def test_a_gusty_yaml_symlink_out_of_the_repo_is_not_read(tmp_path):
 
 def test_an_oversized_source_file_is_skipped(tmp_path, monkeypatch):
     _, dags = _repo(tmp_path)
-    (dags / "big.py").write_text("X = '" + "a" * 5000 + "'\n")
+    (dags / "big.py").write_text("X = '" + "a" * 5000 + "'\n", encoding="utf-8")
     monkeypatch.setattr(S, "MAX_SOURCE_BYTES", 1000)
     ir = S.extract([dags], 2)
     assert not any(k.endswith("big.py") for k in ir["source_files"]) and any("larger than" in r for n in ir["needs_execution"] for r in n["reasons"])
@@ -311,7 +311,7 @@ def test_embedded_source_keys_that_climb_out_are_refused(tmp_path, key, monkeypa
 def test_embedded_sources_with_plain_keys_still_materialize(tmp_path, monkeypatch):
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     n, pairs, folder = CI.materialize_embedded_sources({"source_files": {"/zz_no_such_root/inc/h.py": "X = 1\n"}, "source_roots": ["/zz_no_such_root"]})
-    assert n == 1 and (Path(folder) / "zz_no_such_root" / "inc" / "h.py").read_text() == "X = 1\n" and pairs[0][0] == "/zz_no_such_root"
+    assert n == 1 and (Path(folder) / "zz_no_such_root" / "inc" / "h.py").read_text(encoding="utf-8") == "X = 1\n" and pairs[0][0] == "/zz_no_such_root"
 
 
 def test_a_generated_path_cannot_leave_the_output_folder(tmp_path):
@@ -327,14 +327,14 @@ def _convert_dags(tmp_path, dags: dict[str, str]):
     src = tmp_path / "dags"
     src.mkdir()
     for name, body in dags.items():
-        (src / name).write_text("# airflow\nfrom datetime import datetime\nfrom airflow import DAG\nfrom airflow.operators.bash import BashOperator\n" + textwrap.dedent(body))
+        (src / name).write_text("# airflow\nfrom datetime import datetime\nfrom airflow import DAG\nfrom airflow.operators.bash import BashOperator\n" + textwrap.dedent(body), encoding="utf-8")
     env = {**os.environ, "AIRFLOW_MIGRATION_OUTPUT": "python", "PYTHONDONTWRITEBYTECODE": "1"}
     subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(src), "--out", str(tmp_path / "ir.json")], check=True, capture_output=True, env=env)
     out = tmp_path / "out"
     r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(out / "pkg" / "defs"), "--report", str(tmp_path / "rep.json"), "--no-smoke-import"],
-                       capture_output=True, text=True, env=env)
+                       capture_output=True, text=True, env=env, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-800:]
-    return json.loads((tmp_path / "rep.json").read_text()), out
+    return json.loads((tmp_path / "rep.json").read_text(encoding="utf-8")), out
 
 
 def test_dag_ids_that_collide_after_safe_are_deferred_not_overwritten(tmp_path):
@@ -346,7 +346,7 @@ def test_dag_ids_that_collide_after_safe_are_deferred_not_overwritten(tmp_path):
     '''})
     assert rep["dags"]["a_b"]["status"] == "converted"                                   # the id that already is the safe name keeps it
     assert rep["dags"]["a-b"]["status"] == "deferred" and "collides with DAG 'a_b'" in rep["dags"]["a-b"]["reason"]
-    assert "echo two" in (out / "pkg" / "defs" / "a_b.py").read_text() and "echo one" not in (out / "pkg" / "defs" / "a_b.py").read_text()
+    assert "echo two" in (out / "pkg" / "defs" / "a_b.py").read_text(encoding="utf-8") and "echo one" not in (out / "pkg" / "defs" / "a_b.py").read_text(encoding="utf-8")
 
 
 def test_task_ids_that_collide_after_safe_defer_their_dag(tmp_path):
@@ -434,14 +434,14 @@ def test_an_allowed_install_is_wheels_only_and_runs_in_the_guards_child_environm
 
 def test_local_top_modules_names_the_projects_own_modules(tmp_path):
     (tmp_path / "include").mkdir()
-    (tmp_path / "utils.py").write_text("")
+    (tmp_path / "utils.py").write_text("", encoding="utf-8")
     (tmp_path / ".git").mkdir()
     assert EB.local_top_modules(tmp_path) == {"include", "utils"}
 
 
 def test_the_cli_has_allow_install_off_by_default():
     import argparse
-    ap_src = (SCRIPTS / "eval_behavior.py").read_text()
+    ap_src = (SCRIPTS / "eval_behavior.py").read_text(encoding="utf-8")
     assert '"--allow-install", action="store_true"' in ap_src
     assert not argparse.Namespace().__dict__.get("allow_install")
 
@@ -457,7 +457,7 @@ def test_bad_repo_list_entries_are_refused_before_anything_is_cloned(spec, tmp_p
         EC.clone(spec, tmp_path)
     assert not ran and not (tmp_path / "repos").exists()
     p = tmp_path / "repos.json"
-    p.write_text(json.dumps({"repos": [spec]}))
+    p.write_text(json.dumps({"repos": [spec]}), encoding="utf-8")
     with pytest.raises(ValueError):
         EC.load_repo_list(p)
 
@@ -518,7 +518,7 @@ def test_a_marker_written_with_a_dot_matches_dot_joined_parts_and_a_dashed_one_d
 def test_summary_can_be_asked_twice(tmp_path, monkeypatch):
     import exec_guard as EG
     log = tmp_path / "block.log"
-    log.write_text("connect 203.0.113.1\n")
+    log.write_text("connect 203.0.113.1\n", encoding="utf-8")
     monkeypatch.setenv(EG.LOG_ENV, str(log))
     monkeypatch.setitem(EG._state, "log_made", str(log))
     first, second = EG.summary(), EG.summary()
@@ -542,7 +542,7 @@ def test_each_guarded_child_gets_its_own_home_and_keeps_the_real_package_caches(
     env = {"HOME": str(real), "PATH": os.environ.get("PATH", "")}
     a, b = EG.child_env(dict(env)), EG.child_env(dict(env))
     assert a["HOME"] != b["HOME"] != str(real) and a["UV_CACHE_DIR"] == str(real / ".cache" / "uv")
-    (Path(a["HOME"]) / "state").write_text("x")
+    (Path(a["HOME"]) / "state").write_text("x", encoding="utf-8")
     assert not (Path(b["HOME"]) / "state").exists()
     assert EG.child_env(dict(a))["UV_CACHE_DIR"] == str(real / ".cache" / "uv")                    # a child of a child still finds the caches
 
@@ -577,7 +577,7 @@ def test_validate_defs_and_safe_validate_share_one_offline_dg_command(tmp_path, 
     import validate_defs as VD
     monkeypatch.chdir(tmp_path)
     (tmp_path / "proj" / ".venv" / "bin").mkdir(parents=True)
-    (tmp_path / "proj" / ".venv" / "bin" / "dg").write_text("")
+    (tmp_path / "proj" / ".venv" / "bin" / "dg").write_text("", encoding="utf-8")
     assert Path(VD.dg_command(Path("proj"))[0]).is_absolute() and VD.dg_command(Path("proj")) == EG.dg_command(Path("proj")) == SV.dg_cmd(Path("proj"))
     assert EG.dg_command(tmp_path / "none") == ["uv", "run", "--no-sync", "--offline", "dg"]
 
@@ -590,22 +590,22 @@ def test_interval_check_needs_a_string_date_column():
 
 def test_eval_tools_that_convert_ask_for_the_import_check():
     for f in ("eval_corpus.py", "eval_behavior.py"):
-        assert '"--smoke-import", "--execute"' in (SCRIPTS / f).read_text(), f
+        assert '"--smoke-import", "--execute"' in (SCRIPTS / f).read_text(encoding="utf-8"), f
 
 
 def test_a_helper_module_in_an_import_root_outside_the_dag_folder_is_still_read(tmp_path):
     root = tmp_path
     (root / "dags").mkdir()
     (root / "src" / "pk").mkdir(parents=True)
-    (root / "pyproject.toml").write_text("[project]\nname='pk'\nversion='0.1'\n")
-    (root / "src" / "pk" / "__init__.py").write_text("")
-    (root / "src" / "pk" / "u.py").write_text("def f(n):\n    return n\n")
+    (root / "pyproject.toml").write_text("[project]\nname='pk'\nversion='0.1'\n", encoding="utf-8")
+    (root / "src" / "pk" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "src" / "pk" / "u.py").write_text("def f(n):\n    return n\n", encoding="utf-8")
     (root / "dags" / "d.py").write_text("# airflow\nfrom datetime import datetime\nfrom airflow import DAG\nfrom airflow.operators.python import PythonOperator\nfrom pk.u import f\n"
-                                        "with DAG('d', start_date=datetime(2024, 1, 1), schedule=None) as d:\n    PythonOperator(task_id='t', python_callable=f, op_kwargs={'n': 1})\n")
+                                        "with DAG('d', start_date=datetime(2024, 1, 1), schedule=None) as d:\n    PythonOperator(task_id='t', python_callable=f, op_kwargs={'n': 1})\n", encoding="utf-8")
     ir = S.extract([root / "dags"], 2, [root, *S.src_layout_roots([root])])
     assert [d["dag_id"] for d in ir["dags"]] == ["d"] and not S.ESCAPED
 
 
 def test_eval_behavior_threads_allow_install_to_the_installer():
-    src = (SCRIPTS / "eval_behavior.py").read_text()
+    src = (SCRIPTS / "eval_behavior.py").read_text(encoding="utf-8")
     assert 'allow_install=getattr(a, "allow_install", False)' in src and "allow_install=allow_install," in src

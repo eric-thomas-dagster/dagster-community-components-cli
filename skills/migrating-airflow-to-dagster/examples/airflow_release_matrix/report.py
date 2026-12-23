@@ -2,8 +2,8 @@ import json, glob, os, sys
 vers = sorted({os.path.basename(f)[3:-5] for f in glob.glob('out/ir_*.json')}, key=lambda v: tuple(map(int, v.split('.'))))
 cells = {}; allids = set(); reasons = {}
 for v in vers:
-    ir = json.load(open(f'out/ir_{v}.json')); rep = json.load(open(f'out/conv_{v}/report.json'))['dags']
-    load = json.load(open(f'out/conv_{v}/load.json')) if os.path.exists(f'out/conv_{v}/load.json') and os.path.getsize(f'out/conv_{v}/load.json') else {}
+    ir = json.load(open(f'out/ir_{v}.json', encoding="utf-8")); rep = json.load(open(f'out/conv_{v}/report.json', encoding="utf-8"))['dags']
+    load = json.load(open(f'out/conv_{v}/load.json', encoding="utf-8")) if os.path.exists(f'out/conv_{v}/load.json') and os.path.getsize(f'out/conv_{v}/load.json') else {}
     for d in ir['dags']:
         did = d['dag_id']; allids.add(did); r = rep[did]
         cells[(did, v)] = ('LOADFAIL' if did in load else 'conv') if r['status'] == 'converted' else 'def'

@@ -84,9 +84,9 @@ def test_status_gate(manifest, tmp_path):
 
 def test_cli_writes_manifest(tmp_path):
     out = tmp_path / "m.json"
-    r = subprocess.run([sys.executable, str(HERE.parent / "inventory.py"), str(FIX), "--out", str(out)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(HERE.parent / "inventory.py"), str(FIX), "--out", str(out)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0 and "8 DAGs" in r.stdout
-    assert json.loads(out.read_text())["units"]
+    assert json.loads(out.read_text(encoding="utf-8"))["units"]
 
 
 def test_validate_defs_matches_plan():
@@ -136,7 +136,7 @@ def test_taskflow_argument_passing_is_implicit_xcom(manifest):
 def test_dag_level_outlets_are_flagged(tmp_path):
     f = tmp_path / "d.py"
     f.write_text("from airflow import Dataset\nfrom airflow.decorators import dag, task\n"
-                 "@dag(schedule='@daily', outlets=[Dataset('s3://b/x')])\ndef d():\n    @task\n    def t():\n        return 1\n    t()\n")
+                 "@dag(schedule='@daily', outlets=[Dataset('s3://b/x')])\ndef d():\n    @task\n    def t():\n        return 1\n    t()\n", encoding="utf-8")
     m = inventory.build_manifest(tmp_path, set())
     d = next(u for u in m["units"] if u["kind"] == "dag")
     assert d["classification"] == "JUDG" and "Airflow rejects this" in d["classification_reason"]
@@ -271,8 +271,8 @@ def test_loader_call_is_recorded(dfm):
 
 def test_airflow_1x_import_paths_are_detected_and_warned(tmp_path):
     (tmp_path / "old.py").write_text("from airflow import DAG\nfrom airflow.operators.bash_operator import BashOperator\nfrom airflow.contrib.operators.ssh_operator import SSHOperator\nfrom airflow.hooks.base_hook import BaseHook\n"
-                                     "with DAG('old', schedule_interval='@daily') as d:\n    BashOperator(task_id='a', bash_command='echo')\n")
-    (tmp_path / "new.py").write_text("from airflow import DAG\nfrom airflow.operators.bash import BashOperator\nfrom airflow.sensors.base import BaseSensorOperator\nwith DAG('new', schedule='@daily') as d:\n    BashOperator(task_id='a', bash_command='echo')\n")
+                                     "with DAG('old', schedule_interval='@daily') as d:\n    BashOperator(task_id='a', bash_command='echo')\n", encoding="utf-8")
+    (tmp_path / "new.py").write_text("from airflow import DAG\nfrom airflow.operators.bash import BashOperator\nfrom airflow.sensors.base import BaseSensorOperator\nwith DAG('new', schedule='@daily') as d:\n    BashOperator(task_id='a', bash_command='echo')\n", encoding="utf-8")
     m = inventory.build_manifest(tmp_path, set())
     old = next(u for u in m["units"] if u["kind"] == "dag" and u["dag_id"] == "old")
     assert old["legacy_imports"] == ["airflow.contrib.operators.ssh_operator", "airflow.hooks.base_hook", "airflow.operators.bash_operator"]

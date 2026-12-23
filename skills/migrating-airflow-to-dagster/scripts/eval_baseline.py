@@ -31,7 +31,7 @@ def one(a: argparse.Namespace, row: dict[str, Any]) -> tuple[str, dict[str, Any]
     res = E.execute(base / "out", base / "sandboxes", spec, row["dag_id"], C.dag_file(work, a.manifest_data, row), work / "repos" / row["repo"],
                     a.venv_2 if row["airflow"] == "2" else a.venv_3, sys.executable, None, base / "none", [], a.timeout, seed=E.seed_for(C.dag_file(work, a.manifest_data, row), work / "repos" / row["repo"], profile), profile=profile)
     cls, why = res["baseline"]["class"]
-    a1 = json.loads((base / "out" / "airflow1.json").read_text()) if (base / "out" / "airflow1.json").exists() else {}
+    a1 = json.loads((base / "out" / "airflow1.json").read_text(encoding="utf-8")) if (base / "out" / "airflow1.json").exists() else {}
     return row["key"], {"class": cls, "reason": why[:300], "seconds": res["seconds"], "state": a1.get("state"), "tasks": {t: v.get("state") for t, v in (a1.get("tasks") or {}).items()}}
 
 
@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     a.manifest_data = C.load_manifest(a.manifest)
     out = a.out or a.work / "corpus" / "baselines.json"
-    done = json.loads(out.read_text()) if out.exists() else {}
+    done = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
     if a.rerun_not_ok:
         done = {k: v for k, v in done.items() if v["class"] == "ok"}
     todo = [r for r in a.manifest_data["dags"] if r.get("eligible") and r["key"] not in done and (not a.only or r["dag_id"] in a.only)]
@@ -67,9 +67,9 @@ def main(argv: list[str] | None = None) -> int:
             done[k] = v
             n += 1
             if n % 10 == 0 or n == len(todo):
-                out.write_text(C.scrub(json.dumps(done, indent=1, sort_keys=True), a.work.resolve()) + "\n")
+                out.write_text(C.scrub(json.dumps(done, indent=1, sort_keys=True), a.work.resolve()) + "\n", encoding="utf-8")
                 print(f"  [{n}/{len(todo)}] {dict(collections.Counter(x['class'] for x in done.values()))}", flush=True)
-    out.write_text(C.scrub(json.dumps(done, indent=1, sort_keys=True), a.work.resolve()) + "\n")
+    out.write_text(C.scrub(json.dumps(done, indent=1, sort_keys=True), a.work.resolve()) + "\n", encoding="utf-8")
     print("baseline classes:", dict(collections.Counter(x["class"] for x in done.values())), f"-> {out}")
     return 0
 

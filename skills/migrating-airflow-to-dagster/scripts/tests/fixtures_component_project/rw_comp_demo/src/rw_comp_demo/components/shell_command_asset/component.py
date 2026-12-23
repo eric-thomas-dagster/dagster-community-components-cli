@@ -470,7 +470,7 @@ class ShellCommandAssetComponent(dg.Component, dg.Model, dg.Resolvable):
             proc = subprocess.Popen(
                 cmd, shell=True, cwd=cwd_resolved, env=merged_env, executable="/bin/bash",
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, bufsize=1,
+                text=True, bufsize=1, encoding="utf-8",
             )
 
             timed_out = {"flag": False}

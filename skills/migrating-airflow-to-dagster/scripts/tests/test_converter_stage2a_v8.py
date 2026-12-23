@@ -35,18 +35,18 @@ def extract_and_convert(tmp_path, source, major=2, pkg="x", flags=()):
     """Real Airflow parses `source`; the converter converts what the extractor wrote. Returns (ir dags by id, converter report dags, package dir)."""
     dags = tmp_path / "dags"
     dags.mkdir()
-    (dags / "d.py").write_text(textwrap.dedent(source))
+    (dags / "d.py").write_text(textwrap.dedent(source), encoding="utf-8")
     out = tmp_path / "ir.json"
-    r = subprocess.run([af_python(major), "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([af_python(major), "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert out.exists(), r.stderr[-1500:]
-    irs = {d["dag_id"]: d for d in json.loads(out.read_text())["dags"]}
+    irs = {d["dag_id"]: d for d in json.loads(out.read_text(encoding="utf-8"))["dags"]}
     (tmp_path / pkg).mkdir()
-    (tmp_path / pkg / "__init__.py").write_text("")
+    (tmp_path / pkg / "__init__.py").write_text("", encoding="utf-8")
     r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(out), "--out-dir", str(tmp_path / pkg / "defs"), "--report", str(tmp_path / "r.json"), "--return-all", *flags],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-1500:]
     sys.path.insert(0, str(tmp_path))
-    return irs, json.loads((tmp_path / "r.json").read_text())["dags"], tmp_path / pkg
+    return irs, json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"], tmp_path / pkg
 
 
 def load_dag(pkg_dir, dag_id):
@@ -169,7 +169,7 @@ def test_dataset_objects_passed_to_or_built_in_a_callable_run_as_a_plain_class(t
     assert res.success
     new = value(res, ["ds_dn", "create_new"])
     assert (new.uri, new.extra) == ("my_blob_storage://more", {"owner": "me"})
-    assert "AIRFLOW-CAVEAT" not in (pkg / "defs" / "ds_dn.py").read_text()
+    assert "AIRFLOW-CAVEAT" not in (pkg / "defs" / "ds_dn.py").read_text(encoding="utf-8")
     # the upstream DAG: a task returns a Dataset and another uses it as outlet
     assert reps["ds_up"]["status"] == "converted" and not [c for c in reps["ds_up"]["caveats"] if c["kind"] == "stub"], reps["ds_up"]["caveats"]
     res = run_assets(load_dag(pkg, "ds_up"))
@@ -198,7 +198,7 @@ def runtime_namespace():
         import importlib.util
         import tempfile
         f = Path(tempfile.mkdtemp()) / "pass5_runtime_copy.py"
-        f.write_text(C.RUNTIME)
+        f.write_text(C.RUNTIME, encoding="utf-8")
         spec = importlib.util.spec_from_file_location("pass5_runtime_copy", f)      # loaded by path: no package name that another test could also use
         mod = importlib.util.module_from_spec(spec)
         sys.modules["pass5_runtime_copy"] = mod
@@ -223,7 +223,7 @@ def test_asset_state_store_persists_a_watermark_on_the_asset_across_runs(tmp_pat
         '''), "load")
     f["source"] = f["source"]
     mod_file = tmp_path / "load_src.py"
-    mod_file.write_text('from airflow.sdk import Asset\nORDERS = Asset(name="orders/daily", uri="s3://warehouse/orders/daily")\n' + f["source"])
+    mod_file.write_text('from airflow.sdk import Asset\nORDERS = Asset(name="orders/daily", uri="s3://warehouse/orders/daily")\n' + f["source"], encoding="utf-8")
     t = [task("load", "PythonOperator", callable=f, op_args=[], op_kwargs={})]
     rep, pkg = build(tmp_path, t, "a1")
     assert not rep["caveats"], rep["caveats"]
@@ -234,7 +234,7 @@ def test_asset_state_store_persists_a_watermark_on_the_asset_across_runs(tmp_pat
         vals.append(res.output_for_node(graph_assets(mod)[0].node_def.name))
     assert vals == ["start", "after-1", "after-2"]
     files = list((tmp_path / "state").iterdir())
-    assert len(files) == 1 and json.loads(files[0].read_text())["total_runs"] == 3 and json.loads(files[0].read_text())["summary"] == {"prev": "after-2"}
+    assert len(files) == 1 and json.loads(files[0].read_text(encoding="utf-8"))["total_runs"] == 3 and json.loads(files[0].read_text(encoding="utf-8"))["summary"] == {"prev": "after-2"}
 
 
 def test_asset_state_store_in_a_real_airflow_3_dag_converts_and_runs(tmp_path, monkeypatch):
@@ -323,14 +323,14 @@ def test_task_callbacks_functions_and_notifier_instances_run_with_a_ti_state_and
     rep = reps["cbs"]
     assert rep["status"] == "converted" and not [c for c in rep["caveats"] if c["kind"] == "stub"], rep["caveats"]
     assert not [c for c in rep["caveats"] if "callbacks" in c["reason"] and "not converted" in c["reason"]], rep["caveats"]
-    text = (pkg / "defs" / "cbs.py").read_text()
+    text = (pkg / "defs" / "cbs.py").read_text(encoding="utf-8")
     assert "run_status_sensor" in text and "class Note(BaseNotifier)" in text and text.count("class Note(") == 1
     mod = load_dag(pkg, "cbs")
     from dagster import DagsterInstance
     with DagsterInstance.ephemeral() as inst:
         res = dg.materialize(graph_assets(mod), raise_on_error=False, instance=inst)
         assert not res.success                                        # `bad` fails, as in Airflow
-        lines = log.read_text().splitlines()
+        lines = log.read_text(encoding="utf-8").splitlines()
         # task level: on_execute (default_args) on every attempt, success / retry / failure callbacks, notifier instances, ti.state set by the adapter
         assert lines.count("cb:good:running") == 1 and lines.count("cb:bad:running") == 2
         assert "cb:good:success" in lines and "note:ok:good:success" in lines
@@ -342,7 +342,7 @@ def test_task_callbacks_functions_and_notifier_instances_run_with_a_ti_state_and
         ev = next(e for e in inst.all_logs(run.run_id) if e.dagster_event and e.dagster_event.event_type_value == "PIPELINE_FAILURE")
         sctx = dg.build_run_status_sensor_context(sensor_name=sensor.name, dagster_event=ev.dagster_event, dagster_instance=inst, dagster_run=run)
         sensor(sctx)
-        lines = log.read_text().splitlines()
+        lines = log.read_text(encoding="utf-8").splitlines()
         # an Airflow 2 DAG callback's context carries the run's first task instance (`context["ti"]`; checked against Airflow 2.11, where a DAG callback that reads it runs), so the notifier sees that task and a failed state
         assert "dag_bad:failed:True:task_failure" in lines and "note:dagfail:good:failed" in lines
 
@@ -364,7 +364,7 @@ def test_dag_callback_success_sensor_runs_on_a_successful_run_and_sla_miss_callb
         run = inst.get_run_records()[0].dagster_run
         ev = next(e for e in inst.all_logs(run.run_id) if e.dagster_event and e.dagster_event.event_type_value == "PIPELINE_SUCCESS")
         sensor(dg.build_run_status_sensor_context(sensor_name=sensor.name, dagster_event=ev.dagster_event, dagster_instance=inst, dagster_run=run))
-    line = log.read_text().strip()
+    line = log.read_text(encoding="utf-8").strip()
     assert line.startswith("done:success:success:") and len(line.split(":")[-1]) == 10
 
 
@@ -401,8 +401,8 @@ def test_gather_reports_the_stratum_of_the_current_converter_report_not_the_mani
     import eval_report as R
     priv = tmp_path / "r1-private"
     (priv / "behavior" / "d").mkdir(parents=True)
-    (priv / "kit_index.json").write_text(json.dumps({"k::d": {"dir": "d", "dag_id": "d", "stratum": "stubbed", "pattern": "python", "repo": "k", "project": "p"}}))
-    (priv / "behavior" / "d" / "behavior.json").write_text(json.dumps({"stratum": "clean", "manifest_stratum": "stubbed", "baseline": {"class": ["ok", ""]}, "routes": {"converter": {"rollup": {"verdict": "equivalent"}}}}))
+    (priv / "kit_index.json").write_text(json.dumps({"k::d": {"dir": "d", "dag_id": "d", "stratum": "stubbed", "pattern": "python", "repo": "k", "project": "p"}}), encoding="utf-8")
+    (priv / "behavior" / "d" / "behavior.json").write_text(json.dumps({"stratum": "clean", "manifest_stratum": "stubbed", "baseline": {"class": ["ok", ""]}, "routes": {"converter": {"rollup": {"verdict": "equivalent"}}}}), encoding="utf-8")
     rec = R.gather(tmp_path, "r1")["k::d"]
     assert rec["stratum"] == "clean" and rec["manifest_stratum"] == "stubbed"
 
@@ -411,6 +411,6 @@ def test_eval_behavior_recomputes_the_stratum_from_the_current_report_and_conver
     import eval_behavior as EB
     import eval_corpus as EC
     assert EC.converter_stratum({"status": "converted", "caveats": []})[0] == "clean"
-    src = (HERE.parent / "eval_behavior.py").read_text()
+    src = (HERE.parent / "eval_behavior.py").read_text(encoding="utf-8")
     assert "EC.converter_stratum(rep)[0]" in src and 'row["converter"] != "deferred"' not in src and "manifest_stratum" in src
     assert EB.EC is EC

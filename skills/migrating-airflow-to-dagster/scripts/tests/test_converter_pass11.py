@@ -63,8 +63,8 @@ def test_dataset_and_object_storage_path_arguments_are_rebuilt_and_run(tmp_path,
     monkeypatch.chdir(work)
     res = mat(mod)
     assert res.success, [str(e) for e in res.get_step_failure_events()]
-    assert (work / "out" / "note.txt").read_text() == "hello"
-    assert (work / "out" / "second.txt").read_text().endswith("note.txt")                      # str(path) of the rebuilt path
+    assert (work / "out" / "note.txt").read_text(encoding="utf-8") == "hello"
+    assert (work / "out" / "second.txt").read_text(encoding="utf-8").endswith("note.txt")                      # str(path) of the rebuilt path
     out = res.asset_value(dg.AssetKey(["file", "out", "note_txt"]))
     assert out["uri"] == "file://out/note.txt" and out["fs"]                                  # `.fs` exists on a local path (duckdb `register_filesystem(path.fs)`)
 
@@ -119,8 +119,8 @@ def test_notifier_instances_run_as_task_callbacks(tmp_path, monkeypatch):
     work.mkdir()
     monkeypatch.chdir(work)
     mat(mod)
-    assert (work / "task_ok.txt").read_text() == "good"                                         # task level overrides default_args
-    assert (work / "default_fail.txt").read_text() == "bad"
+    assert (work / "task_ok.txt").read_text(encoding="utf-8") == "good"                                         # task level overrides default_args
+    assert (work / "default_fail.txt").read_text(encoding="utf-8") == "bad"
     assert not (work / "default_ok.txt").exists()
 
 
@@ -205,7 +205,7 @@ def test_kafka_asset_watcher_becomes_a_sensor_that_records_asset_events(tmp_path
     sensors = [v for v in vars(mod).values() if isinstance(v, dg.SensorDefinition)]
     assert [s.name for s in sensors] == ["watched_kafka_watcher"]
     # a module the apply_function path points at: keeps messages whose value starts with "ok"
-    (tmp_path / "include_kafka.py").write_text("def keep(message):\n    v = message.value()\n    return v if v.startswith('ok') else None\n")
+    (tmp_path / "include_kafka.py").write_text("def keep(message):\n    v = message.value()\n    return v if v.startswith('ok') else None\n", encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setenv("AIRFLOW_CONN_KAFKA_DEFAULT", json.dumps({"conn_type": "kafka", "extra": {"bootstrap.servers": "localhost:9092", "group.id": "g1"}}))
     calls = _fake_confluent(monkeypatch, [_Msg("my_topic", 0, 1, "ok-a"), _Msg("my_topic", 0, 2, "skip-me"), _Msg("my_topic", 1, 7, "ok-b")])
@@ -361,16 +361,16 @@ def test_extraction_and_conversion_do_not_depend_on_the_hash_seed_or_the_clock(t
     time.sleep(1.5)                                                                               # a later wall clock
     b = extract(tmp_path, CLOCK, name="clock.py", seed="22")
     assert a.read_bytes() == b.read_bytes()
-    ir = json.loads(a.read_text())
+    ir = json.loads(a.read_text(encoding="utf-8"))
     sensor = next(t for t in ir["dags"][0]["tasks"] if t["task_id"] == "wait_computed")["sensor"]
     assert sensor["target_clock"]["offset_seconds"] == 3600 and "now()" in sensor["target_clock"]["expr"]
-    assert "frozenset" not in a.read_text()                                                       # no unordered set repr in the IR
+    assert "frozenset" not in a.read_text(encoding="utf-8")                                                       # no unordered set repr in the IR
     convert_ir_file(a, tmp_path / "ca", seed="3")
     convert_ir_file(b, tmp_path / "cb", seed="4")
     assert tree(tmp_path / "ca") == tree(tmp_path / "cb")
-    rep = json.loads((tmp_path / "ca" / "r.json").read_text())["dags"]["clocky"]
+    rep = json.loads((tmp_path / "ca" / "r.json").read_text(encoding="utf-8"))["dags"]["clocky"]
     assert any("clock" in c["reason"] and "wait_computed" in (c["task"] or c["reason"]) for c in rep["caveats"]) or any("computed from the clock" in n for n in rep["notes"])
-    code = (tmp_path / "ca" / "defs" / "clocky.py").read_text()
+    code = (tmp_path / "ca" / "defs" / "clocky.py").read_text(encoding="utf-8")
     assert "_AF_TARGET_wait_computed = af_utcnow() + af_timedelta(seconds=3600)" in code        # the same text however often it is extracted; no wall-clock reading in it
     assert "target = _AF_TARGET_wait_computed" in code
 
@@ -401,5 +401,5 @@ def test_template_fields_held_in_a_set_are_emitted_in_sorted_order(tmp_path):
     from test_converter_pass10 import extract
     irs = [extract(tmp_path, SET_TEMPLATE_FIELDS, seed=s) for s in ("1", "2", "3", "4")]
     assert len({p.read_bytes() for p in irs}) == 1
-    task = json.loads(irs[0].read_text())["dags"][0]["tasks"][0]
+    task = json.loads(irs[0].read_text(encoding="utf-8"))["dags"][0]["tasks"][0]
     assert list(task["template_fields"]) == sorted(task["template_fields"]) and len(task["template_fields"]) == 5

@@ -3,7 +3,7 @@ from datetime import datetime
 import dagster_community_components as dcc
 p = next((pathlib.Path(dcc.__file__).parent / "sensors").glob("partition_window_sensor/component.py"))
 spec = importlib.util.spec_from_file_location("pws", p); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-af = json.load(open("af_out.json")); bad = 0
+af = json.load(open("af_out.json", encoding="utf-8")); bad = 0
 FMT = "%Y-%m-%dT%H:%M:%S"
 for name, expected in af.items():
     kind, window, ref = name.split()[0], name.split()[1], name.split()[2]

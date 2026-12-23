@@ -79,7 +79,7 @@ def validation_env(project: Path, report: Path | None, extra: dict[str, str] | N
 
 def run(cmd: list[str], cwd: Path, env: dict[str, str], timeout: int = 900) -> subprocess.CompletedProcess:
     print(f"$ {' '.join(cmd)}", flush=True)
-    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, encoding="utf-8")
 
 
 def dg_cmd(project: Path) -> list[str]:
@@ -176,7 +176,7 @@ def level_staging(project: Path, report: Path | None, a: argparse.Namespace) -> 
     EG.scrub_env(env)
     env.update(file_env)
     env["DAGSTER_HOME"] = tempfile.mkdtemp(prefix="dagster_home_validation_")
-    (Path(env["DAGSTER_HOME"]) / "dagster.yaml").write_text("telemetry:\n  enabled: false\n")
+    (Path(env["DAGSTER_HOME"]) / "dagster.yaml").write_text("telemetry:\n  enabled: false\n", encoding="utf-8")
     p = run(cmd, project, env, timeout=a.timeout)
     print((p.stdout + p.stderr)[-6000:])
     print(f"staging run {'succeeded' if p.returncode == 0 else 'FAILED'}; run history is in {env['DAGSTER_HOME']} (delete it when done). "
@@ -223,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
         rc = level_staging(project, report, a)
         results["staging"] = {"exit": rc, "ran": bool(a.run and rc == 0)}
     if a.out:
-        Path(a.out).write_text(json.dumps(results, indent=2))
+        Path(a.out).write_text(json.dumps(results, indent=2), encoding="utf-8")
     return rc
 
 

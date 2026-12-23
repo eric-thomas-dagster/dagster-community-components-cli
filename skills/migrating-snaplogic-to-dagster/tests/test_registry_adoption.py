@@ -21,7 +21,7 @@ def _with_account(snap: dict, label: str, ref_class: str) -> dict:
 
 def _convert(tmp_path, snaps, links, name="adopt"):
     f = tmp_path / f"{name}.slp"
-    f.write_text(json.dumps(_slp(snaps, links)))
+    f.write_text(json.dumps(_slp(snaps, links)), encoding="utf-8")
     out = tmp_path / "p"
     convert_files([f], out)
     return out
@@ -31,12 +31,12 @@ def test_http_account_has_no_base_url_and_oauth2_uses_the_refresh_token_grant(tm
     snaps = {"a": _with_account(_snap("a", "apisuite-httpclient", "Call", {"httpMethod": _lit("GET"), "uri": _lit("https://x.invalid/items")}), "Api", "com-snaplogic-snaps-apisuite-httpoauth2account"),
              "b": _with_account(_snap("b", "apisuite-httpclient", "Call2", {"httpMethod": _lit("GET"), "uri": _lit("https://x.invalid/items")}), "Basic", "com-snaplogic-snaps-apisuite-basicauthaccount")}
     out = _convert(tmp_path, snaps, [])
-    docs = {yaml.safe_load(p.read_text())["attributes"]["resource_key"]: yaml.safe_load(p.read_text())["attributes"] for p in (out / "src").rglob("resources/*/defs.yaml")}
+    docs = {yaml.safe_load(p.read_text(encoding="utf-8"))["attributes"]["resource_key"]: yaml.safe_load(p.read_text(encoding="utf-8"))["attributes"] for p in (out / "src").rglob("resources/*/defs.yaml")}
     oa, bs = docs["sl_http_api"], docs["sl_http_basic"]
     assert "base_url" not in oa and "base_url" not in bs
     assert oa["auth_type"] == "oauth2_refresh_token" and oa["oauth2_refresh_token_env_var"] == "SL_HTTP_API_REFRESH_TOKEN" and "auth_header_env_var" not in oa
     assert bs["auth_type"] == "basic"
-    env = (out / ".env.example").read_text()
+    env = (out / ".env.example").read_text(encoding="utf-8")
     assert "SL_HTTP_API_REFRESH_TOKEN=" in env and "BASE_URL" not in env
 
 
@@ -80,7 +80,7 @@ def test_oauth2_refresh_token_and_paginate_run_end_to_end(tmp_path):
                  "d": _snap("d", "transform-jsonformatter", "Fmt", {"formatSingleDocument": _lit(False), "jsonLines": _lit(False), "prettyPrint": _lit(False), "contentPath": _lit("$")}, ins=("input0",)),
                  "e": _snap("e", "binary-write", "Write", {"filename": _lit("pages.json"), "fileAction": _lit("OVERWRITE"), "createDir": _lit(True)}, ins=("input0",), outs=())}
         out = _convert(tmp_path, snaps, [("a", "output0", "d", "input0"), ("d", "output0", "e", "input0")])
-        src = (out / "src/snaplogic_project/defs/adopt/adopt.py").read_text()
+        src = (out / "src/snaplogic_project/defs/adopt/adopt.py").read_text(encoding="utf-8")
         assert ".paginate(" in src and "next_url_field='paging.next'" in src and "has_next_field='paging.more'" in src
         root = tmp_path / "files"
         script = ("import dagster as dg\n"
@@ -93,11 +93,11 @@ def test_oauth2_refresh_token_and_paginate_run_end_to_end(tmp_path):
         env = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(root), "DAGSTER_HOME": str(tmp_path / "home"), "SL_HTTP_API_TOKEN_URL": base + "/token",
                "SL_HTTP_API_CLIENT_ID": "cid", "SL_HTTP_API_CLIENT_SECRET": "sec", "SL_HTTP_API_REFRESH_TOKEN": "RT1"}
         (tmp_path / "home").mkdir()
-        p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path)
+        p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path, encoding="utf-8")
         assert p.returncode == 0, p.stderr[-3000:]
     finally:
         srv.shutdown()
-    pages = json.loads((root / "pages.json").read_text())
+    pages = json.loads((root / "pages.json").read_text(encoding="utf-8"))
     assert [x["entity"]["data"] for x in pages] == [[1, 2], [3]] and {x["statusCode"] for x in pages} == {200}
     assert [s for s in _Api.seen if s[0] == "token"] and all(a == "Bearer AT1" for path, a in _Api.seen if path.startswith("/items"))
 
@@ -107,7 +107,7 @@ def test_redshift_insert_binds_parameters_through_the_resource_and_builds_withou
     snaps = {"g": _snap("g", "transform-jsongenerator", "Gen", {"editable_content": _lit('[{"id":1,"name":"it\'s"},{"id":2,"name":null}]'), "arrayElementsAsDocuments": _lit(True)}),
              "r": _with_account(_snap("r", "redshift-insert", "Ins", {"schemaName": _lit("public"), "tableName": _lit("people")}, ins=("inputRows",), outs=()), "RS", "com-snaplogic-snaps-redshift-redshiftdatabaseaccount")}
     out = _convert(tmp_path, snaps, [("g", "output0", "r", "inputRows")])
-    src = (out / "src/snaplogic_project/defs/adopt/adopt.py").read_text()
+    src = (out / "src/snaplogic_project/defs/adopt/adopt.py").read_text(encoding="utf-8")
     assert "execute_query(q[0], q[1])" in src and "get_client().execute_query" not in src
     calls = tmp_path / "calls.json"
     script = f'''
@@ -138,9 +138,9 @@ open({str(calls)!r}, "w").write(json.dumps(rec))
     env = {**os.environ, "PYTHONPATH": str(out / "src"), "DAGSTER_HOME": str(tmp_path / "home"), "SL_REDSHIFT_RS_PASSWORD": "pw", "SL_REDSHIFT_RS_HOST": "h.example", "SL_REDSHIFT_RS_DATABASE": "db",
            "SL_REDSHIFT_RS_USER": "u"}
     (tmp_path / "home").mkdir()
-    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path)
+    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-3000:]
-    init, (sql, params) = json.loads(calls.read_text())
+    init, (sql, params) = json.loads(calls.read_text(encoding="utf-8"))
     assert init == ["init", "h.example"]
     assert sql == 'INSERT INTO "public"."people" ("id", "name") VALUES\n(%s, %s),\n(%s, %s)' and params == [1, "it's", 2, None]          # values bound, not inlined
 

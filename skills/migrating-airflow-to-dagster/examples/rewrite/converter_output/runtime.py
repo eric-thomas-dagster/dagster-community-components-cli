@@ -14,7 +14,7 @@ def run_shell(context: dg.AssetExecutionContext, command: str, env: Optional[dic
     full_env = {**os.environ, **{k: str(v) for k, v in (env or {}).items()}}
     context.log.info(f"$ {command}")
     try:
-        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, env=full_env, cwd=cwd, timeout=timeout)
+        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, env=full_env, cwd=cwd, timeout=timeout, encoding="utf-8")
     except subprocess.TimeoutExpired as e:           # Airflow raises AirflowTaskTimeout: the task fails
         raise dg.Failure(description=f"execution_timeout of {timeout} s exceeded", metadata={"command": command}) from e
     if proc.stdout:
@@ -646,7 +646,7 @@ def af_isolated(fn, requirements=None, python=None, python_version=None, system_
         if reqs:
             opts = (pip_options if isinstance(pip_options, list) else str(pip_options or "").split()) + sum([["--index-url" if i == 0 else "--extra-index-url", u] for i, u in enumerate(index_urls or [])], [])
             cmd = [uv, "pip", "install", "--python", py] + opts + reqs if uv else [py, "-m", "pip", "install"] + opts + reqs
-            done = subprocess.run(cmd, capture_output=True, text=True)
+            done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
             if done.returncode:
                 shutil.rmtree(root, ignore_errors=True)
                 raise dg.Failure(description="could not build the virtualenv: " + done.stderr[-2000:])
@@ -659,10 +659,10 @@ def af_isolated(fn, requirements=None, python=None, python_version=None, system_
                 pickle.dump((list(args), dict(kwargs)), f)
             script = NL.join([*support, src, "import pickle, sys", "args, kwargs = pickle.load(open(sys.argv[1], 'rb'))",
                               f"result = {name}(*args, **kwargs)", "pickle.dump(result, open(sys.argv[2], 'wb'))", ""])
-            with open(os.path.join(d, "run.py"), "w") as f:
+            with open(os.path.join(d, "run.py"), "w", encoding="utf-8") as f:
                 f.write(script)
             env = {**(os.environ if inherit_env else {}), **(env_vars or {})}
-            done = subprocess.run([py, os.path.join(d, "run.py"), os.path.join(d, "in.pkl"), os.path.join(d, "out.pkl")], capture_output=True, text=True, env=env)
+            done = subprocess.run([py, os.path.join(d, "run.py"), os.path.join(d, "in.pkl"), os.path.join(d, "out.pkl")], capture_output=True, text=True, env=env, encoding="utf-8")
             if done.stdout:
                 print(done.stdout)
             if done.returncode:
@@ -895,7 +895,7 @@ def bash_sensor(command, env, retry_exit_code):
     import subprocess
     import tempfile
     with tempfile.TemporaryDirectory(prefix="airflowtmp") as tmp:
-        proc = subprocess.run(["bash", "-c", command], cwd=tmp, env=env, capture_output=True, text=True)
+        proc = subprocess.run(["bash", "-c", command], cwd=tmp, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode == 0:
         return True
     if retry_exit_code is not None:
@@ -1540,7 +1540,7 @@ def spark_submit(conn_env, application, args, opts, env_vars, binary="spark-subm
         cmd.append("--verbose")
     cmd.append(application)
     cmd += [str(x) for x in (args or [])]
-    proc = subprocess.run(cmd, env={**os.environ, **{str(k): str(v) for k, v in (env_vars or {}).items()}}, capture_output=True, text=True)
+    proc = subprocess.run(cmd, env={**os.environ, **{str(k): str(v) for k, v in (env_vars or {}).items()}}, capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         raise dg.Failure(description=f"spark-submit exited {proc.returncode}", metadata={"stderr": proc.stderr[-4000:], "command": " ".join(cmd)})
     return proc.stdout[-2000:]

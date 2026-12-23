@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reason", default="")
     ap.add_argument("--pending", action="store_true")
     a = ap.parse_args(argv)
-    m = json.loads(a.manifest.read_text())
+    m = json.loads(a.manifest.read_text(encoding="utf-8"))
     if a.cmd == "summary":
         text, ok = summary(m)
         print(text)
@@ -75,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"{a.cmd} needs a unit id")
     {"advance": lambda: advance(m, a.unit, a.evidence), "defer": lambda: defer(m, a.unit, a.reason),
      "reopen": lambda: reopen(m, a.unit, a.reason)}[a.cmd]()
-    a.manifest.write_text(json.dumps(m, indent=2) + "\n")
+    a.manifest.write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8")
     print(f"{a.unit} {a.cmd}")
     return 0
 

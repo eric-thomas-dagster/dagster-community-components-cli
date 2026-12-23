@@ -154,7 +154,7 @@ def test_airflow3_variable_get_with_deserialize_json_of_a_non_json_value_is_the_
 def test_a_project_helper_module_is_copied_into_the_converted_project(tmp_path):
     dags = tmp_path / "dags"
     (dags / "sub").mkdir(parents=True)
-    (dags / "helpers.py").write_text("def shout(s):\n    return s.upper() + '!'\n")
+    (dags / "helpers.py").write_text("def shout(s):\n    return s.upper() + '!'\n", encoding="utf-8")
     (dags / "sub" / "d.py").write_text(textwrap.dedent(HEAD + '''
     from helpers import shout
 
@@ -165,19 +165,19 @@ def test_a_project_helper_module_is_copied_into_the_converted_project(tmp_path):
             return shout("hi")
         run()
     d()
-    '''))
+    '''), encoding="utf-8")
     import subprocess
     from test_converter_stage2a_v8 import af_python
     out = tmp_path / "ir.json"
-    r = subprocess.run([af_python(2), "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([af_python(2), "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert out.exists(), r.stderr[-800:]
     (tmp_path / "ho4vend").mkdir()
-    (tmp_path / "ho4vend" / "__init__.py").write_text("")
-    r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(out), "--out-dir", str(tmp_path / "ho4vend" / "defs"), "--report", str(tmp_path / "r.json"), "--return-all"], capture_output=True, text=True)
+    (tmp_path / "ho4vend" / "__init__.py").write_text("", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(out), "--out-dir", str(tmp_path / "ho4vend" / "defs"), "--report", str(tmp_path / "r.json"), "--return-all"], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-800:]
     assert (tmp_path / "ho4vend" / "project_modules" / "helpers.py").exists()
-    assert "project_modules" in (tmp_path / "ho4vend" / "runtime.py").read_text()
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]["d"]
+    assert "project_modules" in (tmp_path / "ho4vend" / "runtime.py").read_text(encoding="utf-8")
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]["d"]
     assert rep["local_modules"] == ["helpers"] and rep["status"] == "converted"
     sys.path.insert(0, str(tmp_path))
     mod = load_dag(tmp_path / "ho4vend", "d")
@@ -263,9 +263,9 @@ def test_a_long_command_cut_at_the_recording_cap_is_compared_on_its_prefix():
 def test_executions_do_not_overlap_when_the_dag_writes_a_shared_absolute_path(tmp_path):
     import eval_behavior as EB
     f = tmp_path / "d.py"
-    f.write_text('open("/tmp/report.txt", "w")\n')
+    f.write_text('open("/tmp/report.txt", "w")\n', encoding="utf-8")
     assert EB.writes_shared_paths(f)
-    f.write_text('url = "http://host/data/x"\nopen(f"{base}/data/x")\n')
+    f.write_text('url = "http://host/data/x"\nopen(f"{base}/data/x")\n', encoding="utf-8")
     assert not EB.writes_shared_paths(f)
 
 
@@ -291,12 +291,12 @@ def test_a_dag_with_no_tasks_says_so():
 def test_a_plugins_folder_beside_the_dags_folder_is_a_local_module_folder(tmp_path):
     (tmp_path / "dags" / "sub").mkdir(parents=True)
     (tmp_path / "plugins").mkdir()
-    (tmp_path / "plugins" / "dual_load.py").write_text("def merge():\n    return 1\n")
+    (tmp_path / "plugins" / "dual_load.py").write_text("def merge():\n    return 1\n", encoding="utf-8")
     f = str(tmp_path / "dags" / "sub" / "d.py")
     assert C.local_modules({"dual_load", "pandas"}, {f}) == {"dual_load"}
     assert C.vendorable_local_modules(C.local_module_paths({"dual_load"}, {f})) == {"dual_load": tmp_path / "plugins" / "dual_load.py"}
-    (tmp_path / "plugins" / "dual_load.py").write_text("def merge():\n    from airflow.sdk import DAG\n")
+    (tmp_path / "plugins" / "dual_load.py").write_text("def merge():\n    from airflow.sdk import DAG\n", encoding="utf-8")
     assert C.vendorable_local_modules(C.local_module_paths({"dual_load"}, {f})) == {}                      # a helper that uses Airflow beyond what the runtime provides is not copied (the note says so)
-    (tmp_path / "plugins" / "dual_load.py").write_text("def merge():\n    from airflow.sdk import Connection\n")
+    (tmp_path / "plugins" / "dual_load.py").write_text("def merge():\n    from airflow.sdk import Connection\n", encoding="utf-8")
     assert C.vendorable_local_modules(C.local_module_paths({"dual_load"}, {f})) == {"dual_load": tmp_path / "plugins" / "dual_load.py"}   # only runtime-provided names: copied, imports rewritten
     assert "from pkg.runtime import Connection" in C.LOCAL_REWRITTEN[str(tmp_path / "plugins" / "dual_load.py")]

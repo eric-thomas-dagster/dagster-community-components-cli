@@ -15,7 +15,7 @@ MOD = str(HERE / "fixtures_ir" / "mod.py")
 
 def fn(name, params=()):
     import ast, inspect, textwrap
-    src = Path(MOD).read_text()
+    src = Path(MOD).read_text(encoding="utf-8")
     node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == name)
     return {"name": name, "file": MOD, "params": list(params) or [a.arg for a in node.args.args],
             "source": textwrap.dedent(ast.get_source_segment(src, node, padded=False)) if not node.decorator_list else
@@ -162,11 +162,11 @@ def test_generated_project_loads_in_dagster(tmp_path):
     pytest.importorskip("dagster")
     ir = {"airflow_version": "x", "dags": [dag([task("a", "BashOperator", template_fields={"bash_command": "echo a"}),
                                                   task("b", "PythonOperator", up=["a"], callable=fn("numbers"), op_args=[], op_kwargs={})])]}
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     defs = tmp_path / "pkg" / "defs"
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(defs),
                     "--report", str(tmp_path / "r.json")], check=True, capture_output=True)
-    (tmp_path / "pkg" / "__init__.py").write_text("")
+    (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
     sys.path.insert(0, str(tmp_path))
     import importlib
     import dagster as dg
@@ -274,10 +274,10 @@ def test_apply_conversion_plans_converted_dags_and_defers_the_rest():
 def test_report_ranks_operators_with_integration_hints(tmp_path):
     ir = {"airflow_version": "x", "dags": [dag([task("a", "BashOperator", template_fields={"bash_command": "true"}),
                                                   task("b", "KubernetesPodOperator"), task("c", "GlueJobOperator")], kind="manual")]}
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pkg" / "defs"),
                     "--report", str(tmp_path / "r.json")], check=True, capture_output=True)
-    ops = json.loads((tmp_path / "r.json").read_text())["operators"]
+    ops = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["operators"]
     assert ops["BashOperator"]["mapped_by_converter"] and ops["BashOperator"]["registry"] == ["shell_command_asset"]
     assert ops["KubernetesPodOperator"]["mapped_by_converter"] and "k8s_job_asset" in ops["KubernetesPodOperator"]["registry"]
     assert not ops["GlueJobOperator"]["mapped_by_converter"] and ops["GlueJobOperator"]["registry"] == ["aws_glue"]
@@ -437,10 +437,10 @@ def test_generated_context_dag_loads_and_runs_in_dagster(tmp_path):
              task("b", up=["a"], callable=fn("pulls"), op_args=[], op_kwargs={}),
              task("c", callable=fn("wants_ds"), op_args=[], op_kwargs={})], kind="manual")
     d["dag_id"] = "dctx"
-    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": [d]}))
+    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": [d]}), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pkg_ctx" / "defs"),
                     "--report", str(tmp_path / "r.json"), "--return-all"], check=True, capture_output=True)
-    (tmp_path / "pkg_ctx" / "__init__.py").write_text("")
+    (tmp_path / "pkg_ctx" / "__init__.py").write_text("", encoding="utf-8")
     sys.path.insert(0, str(tmp_path))
     import importlib
     import dagster as dg
@@ -462,12 +462,12 @@ def _mapped_ir(source):
 def test_mapping_over_a_producers_list_runs_one_partition_per_item(tmp_path):
     dg = pytest.importorskip("dagster")
     ir = {"airflow_version": "x", "dags": [_mapped_ir({"kind": "xcom", "wrapper": "PlainXComArg", "task_id": "p", "key": "return_value"})]}
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     defs = tmp_path / "pkg_map" / "defs"
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(defs),
                     "--report", str(tmp_path / "r.json"), "--mapping", "partitions"], check=True, capture_output=True)
-    assert json.loads((tmp_path / "r.json").read_text())["dags"]["d1"]["status"] == "converted"
-    (tmp_path / "pkg_map" / "__init__.py").write_text("")
+    assert json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]["d1"]["status"] == "converted"
+    (tmp_path / "pkg_map" / "__init__.py").write_text("", encoding="utf-8")
     sys.path.insert(0, str(tmp_path))
     import importlib
     mod = importlib.import_module("pkg_map.defs.d1")
@@ -493,10 +493,10 @@ def test_mapping_over_a_producers_list_runs_one_partition_per_item(tmp_path):
 def test_literal_mapping_runs_each_static_partition(tmp_path):
     dg = pytest.importorskip("dagster")
     ir = {"airflow_version": "x", "dags": [_mapped_ir({"kind": "literal", "value": ["a", 2, {"k": 1}]})]}
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pkg_lit" / "defs"),
                     "--report", str(tmp_path / "r.json"), "--mapping", "partitions"], check=True, capture_output=True)
-    (tmp_path / "pkg_lit" / "__init__.py").write_text("")
+    (tmp_path / "pkg_lit" / "__init__.py").write_text("", encoding="utf-8")
     sys.path.insert(0, str(tmp_path))
     import importlib
     mod = importlib.import_module("pkg_lit.defs.d1")
@@ -531,11 +531,11 @@ def test_unsupported_mapping_shapes_defer_with_a_reason(mut, why, partitions_mod
 
 
 def _convert_and_load(tmp_path, ir, pkg, *extra):
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / pkg / "defs"),
                         "--report", str(tmp_path / "r.json"), *extra], check=True, capture_output=True)
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]["d1"]
-    (tmp_path / pkg / "__init__.py").write_text("")
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]["d1"]
+    (tmp_path / pkg / "__init__.py").write_text("", encoding="utf-8")
     sys.path.insert(0, str(tmp_path))
     import importlib
     assert rep["status"] == "converted", rep
@@ -574,7 +574,7 @@ def test_graph_mapping_runs_a_shell_command_per_expanded_value(tmp_path):
     rep, mod = _convert_and_load(tmp_path, {"airflow_version": "x", "dags": [dag([b], kind="once")]}, "pkg_graph_sh")
     assert rep["status"] == "converted"
     assert dg.materialize([mod.d1_graph]).success
-    assert sorted(out.read_text().split()) == ["one", "two"]
+    assert sorted(out.read_text(encoding="utf-8").split()) == ["one", "two"]
 
 
 def test_graph_mapping_supports_op_args_and_expand_kwargs(tmp_path):
@@ -632,7 +632,7 @@ def test_unknown_operator_and_unsupported_template_become_stubs_in_a_dag_that_ot
     c = task("c", "PythonOperator", up=["k"], trigger_rule="all_done", callable=fn("three"), op_args=[], op_kwargs={})
     rep, mod = _convert_and_load(tmp_path, {"airflow_version": "x", "dags": [dag([a, k, c], kind="once")]}, "pkg_caveat2")
     assert [x["task"] for x in rep["caveats"]] == ["k"] and "SageMakerTransformOperator" in rep["caveats"][0]["reason"]
-    assert "AIRFLOW-CAVEAT" in (tmp_path / "pkg_caveat2" / "defs" / "d1.py").read_text()
+    assert "AIRFLOW-CAVEAT" in (tmp_path / "pkg_caveat2" / "defs" / "d1.py").read_text(encoding="utf-8")
 
 
 def test_external_python_and_virtualenv_callables_run_in_their_own_interpreter(tmp_path):
@@ -692,17 +692,17 @@ def test_named_xcom_of_a_multiple_outputs_task_reads_the_dict_key(tmp_path):
 def test_components_output_writes_yaml_for_dags_whose_tasks_all_have_components(tmp_path):
     ir = {"airflow_version": "x", "dags": [dag([task("a", "BashOperator", template_fields={"bash_command": "echo hi"}, retries=2),
                                                   task("b", "BashOperator", up=["a"], template_fields={"bash_command": "echo {{ ds }}"})], kind="once")]}
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pkg" / "defs"),
                     "--report", str(tmp_path / "r.json"), "--output", "components"], check=True, capture_output=True)
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]["d1"]
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]["d1"]
     assert rep["output"] == "python"                                 # b is templated: no component form, the whole DAG stays Python
     ir["dags"][0]["tasks"][1]["template_fields"]["bash_command"] = "echo bye"
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pkg" / "defs"),
                     "--report", str(tmp_path / "r.json"), "--output", "components"], check=True, capture_output=True)
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]["d1"]
-    text = (tmp_path / "pkg" / "defs" / "d1" / "components" / "defs.yaml").read_text()
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]["d1"]
+    text = (tmp_path / "pkg" / "defs" / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert rep["output"] == "components" and rep["task_keys"] == {"a": "d1__a", "b": "d1__b"}
     assert text.count("ShellCommandAssetComponent") == 2 and '"deps": ["d1__a"]' not in text and 'deps: ["d1__a"]' in text and "retry_policy_max_retries: 2" in text
 
@@ -871,7 +871,7 @@ def test_a_sensor_that_times_out_fails_the_run_or_is_skipped_with_soft_fail(tmp_
 
 def test_bash_file_time_and_timedelta_sensors(tmp_path):
     dg = pytest.importorskip("dagster")
-    f = tmp_path / "ready.txt"; f.write_text("x")
+    f = tmp_path / "ready.txt"; f.write_text("x", encoding="utf-8")
     t = [_sensor("b", "BashSensor", template_fields={"bash_command": "exit 0", "env": None}, args={"retry_exit_code": None}),
          _sensor("r", "BashSensor", template_fields={"bash_command": "exit 3", "env": None}, args={"retry_exit_code": 3}, timeout=0.05),
          _sensor("f", "FileSensor", template_fields={"filepath": str(f)}, args={"recursive": False, "fs_conn_id": "fs_default"}),
@@ -957,12 +957,12 @@ def test_trigger_dag_run_launches_the_other_converted_dag_and_fails_with_it(tmp_
     child = {**dag([_py("work", "step_a")], kind="once"), "dag_id": "child"}
     parent = dag([_py("first", "step_b"), task("fire", "TriggerDagRunOperator", up=["first"], template_fields={"conf": {"k": 1}},
                                                 args={"trigger_dag_id": "child", "wait_for_completion": True})], kind="once")
-    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": [parent, child]}))
+    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": [parent, child]}), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pkg_trig" / "defs"),
                     "--report", str(tmp_path / "r.json")], check=True, capture_output=True)
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]
     assert rep["d1"]["status"] == "converted" and rep["child"]["status"] == "converted", rep
-    (tmp_path / "pkg_trig" / "__init__.py").write_text("")
+    (tmp_path / "pkg_trig" / "__init__.py").write_text("", encoding="utf-8")
     (tmp_path / "run.py").write_text('''
 import importlib, json, os
 import dagster as dg
@@ -972,8 +972,8 @@ if __name__ == "__main__":                       # the launched run is a spawned
     with dg.DagsterInstance.local_temp("inst") as inst:
         r = dg.materialize([mod.t_first, mod.t_fire], instance=inst, raise_on_error=False)
         print("RESULT", json.dumps({"success": r.success, "runs": [[x.job_name, x.status.value, x.tags.get("airflow/conf")] for x in inst.get_runs()]}))
-''')
-    out = subprocess.run([sys.executable, "run.py"], cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(tmp_path)}, capture_output=True, text=True)
+''', encoding="utf-8")
+    out = subprocess.run([sys.executable, "run.py"], cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(tmp_path)}, capture_output=True, text=True, encoding="utf-8")
     result = json.loads(next(l for l in out.stdout.splitlines() if l.startswith("RESULT")).split(" ", 1)[1])
     assert result["success"] and ["child", "SUCCESS", '{"k": 1}'] in result["runs"]
 
@@ -1027,12 +1027,12 @@ def test_partitioned_producers_and_a_consumer_aligned_by_start_of_hour(tmp_path)
     a, b, c = ("file://in/a.csv", "file://in/b.csv", "file://in/c.csv")
     dags = [_cron_partition_dag("pa", "ta", "0 * * * *", a), _cron_partition_dag("pb", "tb", "15 * * * *", b), _cron_partition_dag("pc", "tc", "30 * * * *", c),
             _partitioned_consumer("cons", [a, b, c], "StartOfHourMapper")]
-    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": dags}))
+    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": dags}), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pkg_part" / "defs"),
                     "--report", str(tmp_path / "r.json"), "--partition-start", "2026-01-01"], check=True, capture_output=True)
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]
     assert {k: v["status"] for k, v in rep.items()} == {"pa": "converted", "pb": "converted", "pc": "converted", "cons": "converted"}, rep
-    (tmp_path / "pkg_part" / "__init__.py").write_text("")
+    (tmp_path / "pkg_part" / "__init__.py").write_text("", encoding="utf-8")
     sys.path.insert(0, str(tmp_path))
     import importlib
     import datetime
@@ -1100,12 +1100,12 @@ def test_rollup_waits_for_the_whole_window_and_fan_out_requests_every_day(tmp_pa
     hourly, weekly = "file://in/h.csv", "file://in/w.bin"
     dags = [_cron_partition_dag("ph", "th", "0 * * * *", hourly), _cron_partition_dag("pw", "tw", "0 0 * * 1", weekly),
             _rollup_consumer("daily_roll", hourly, "DayWindow", ("WaitForAll", {})), _fan_out_consumer("fan", weekly, "forward")]
-    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": dags}))
+    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": dags}), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pkg_win" / "defs"),
                     "--report", str(tmp_path / "r.json"), "--partition-start", "2026-01-05"], check=True, capture_output=True)
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]
     assert {k: v["status"] for k, v in rep.items()} == {"ph": "converted", "pw": "converted", "daily_roll": "converted", "fan": "converted"}, rep
-    (tmp_path / "pkg_win" / "__init__.py").write_text("")
+    (tmp_path / "pkg_win" / "__init__.py").write_text("", encoding="utf-8")
     sys.path.insert(0, str(tmp_path))
     import importlib
     m = {n: importlib.import_module(f"pkg_win.defs.{n}") for n in ("ph", "pw", "daily_roll", "fan")}
@@ -1200,13 +1200,13 @@ def _ext_sensor_dags(sensor_args):
 def test_an_external_task_sensor_becomes_a_dependency_on_the_awaited_tasks_asset(tmp_path):
     dg = pytest.importorskip("dagster")
     parent, child = _ext_sensor_dags({})
-    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": [parent, child]}))
+    (tmp_path / "ir.json").write_text(json.dumps({"airflow_version": "x", "dags": [parent, child]}), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), "--granularity", "task", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pkg_ext" / "defs"),
                     "--report", str(tmp_path / "r.json")], check=True, capture_output=True)
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]
     assert rep["child"]["status"] == "converted" and rep["child"]["schedule"] is None, rep["child"]
     assert any("ExternalTaskSensor became a dependency" in n for n in rep["child"]["notes"])
-    (tmp_path / "pkg_ext" / "__init__.py").write_text("")
+    (tmp_path / "pkg_ext" / "__init__.py").write_text("", encoding="utf-8")
     sys.path.insert(0, str(tmp_path))
     import importlib
     mp, mc = importlib.import_module("pkg_ext.defs.parent"), importlib.import_module("pkg_ext.defs.child")
@@ -1237,7 +1237,7 @@ def test_an_external_task_sensor_with_a_different_wait_is_deferred_with_the_reas
 def cls_info(name):
     import ast
     import textwrap
-    src = Path(MOD).read_text()
+    src = Path(MOD).read_text(encoding="utf-8")
     node = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == name)
     return {"name": name, "module": "mod", "file": MOD, "source": textwrap.dedent(ast.get_source_segment(src, node, padded=False)), "template_fields": []}
 
@@ -1251,7 +1251,7 @@ def test_a_user_defined_operator_runs_its_execute_with_its_arguments_and_templat
     res = dg.materialize([mod.t_g, mod.t_after])
     value = res.asset_value(dg.AssetKey(["d1", "g"]))
     assert res.success and value.startswith("x-20") and value.endswith(":2:" + value.split(":")[2] + ":3") and "-" in value.split(":")[0]
-    assert "airflow" not in (tmp_path / "pkg_custom" / "defs" / "d1.py").read_text().replace("airflow_dag", "").replace("airflow_task", "").replace("airflow_operator", "")
+    assert "airflow" not in (tmp_path / "pkg_custom" / "defs" / "d1.py").read_text(encoding="utf-8").replace("airflow_dag", "").replace("airflow_task", "").replace("airflow_operator", "")
 
 
 def test_an_operator_class_that_uses_the_airflow_api_is_deferred():

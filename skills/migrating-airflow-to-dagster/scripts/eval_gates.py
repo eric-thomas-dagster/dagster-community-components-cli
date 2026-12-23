@@ -56,18 +56,18 @@ def one(a: argparse.Namespace, key: str, v: dict[str, Any]) -> dict[str, Any]:
     priv = work / f"{a.run}-private"
     (priv / "gates").mkdir(parents=True, exist_ok=True)
     rep = d / "WORKER_REPORT.md"
-    (priv / "gates" / f"{v['dir']}.report.json").write_text(json.dumps(parse_report(rep.read_text()) if rep.exists() else {"missing": True}, indent=1) + "\n")
+    (priv / "gates" / f"{v['dir']}.report.json").write_text(json.dumps(parse_report(rep.read_text(encoding="utf-8")) if rep.exists() else {"missing": True}, indent=1) + "\n", encoding="utf-8")
     roots = [p for p in sorted((d / "out").iterdir()) if (p / "src").is_dir()] if (d / "out").exists() else []
     project = roots[0] if roots else d / "out" / v["project"]            # the folder on disk: `uv` may have normalised the name the index computed (`rw_x_S3` -> `rw_x_s3`)
     out = priv / "gates" / f"{v['dir']}.gates.json"
     if not (project / "src").exists():
-        out.write_text(json.dumps({"dag_id": v["dag_id"], "passed": False, "no_project": True, "gates": []}, indent=1) + "\n")
+        out.write_text(json.dumps({"dag_id": v["dag_id"], "passed": False, "no_project": True, "gates": []}, indent=1) + "\n", encoding="utf-8")
         return {"key": key, "passed": False, "no_project": True}
     pkg = RPJ.package_of(project, v["project"])
-    rep_json = json.loads((priv / "gates" / f"{v['dir']}.report.json").read_text())
+    rep_json = json.loads((priv / "gates" / f"{v['dir']}.report.json").read_text(encoding="utf-8"))
     rep_json["components"] = RPJ.component_usage(project, pkg)           # what the project USES (read from its defs.yaml files), whatever the worker reported
     rep_json["style"] = "component" if RPJ.component_dirs(project, pkg) else "module"
-    (priv / "gates" / f"{v['dir']}.report.json").write_text(json.dumps(rep_json, indent=1) + "\n")
+    (priv / "gates" / f"{v['dir']}.report.json").write_text(json.dumps(rep_json, indent=1) + "\n", encoding="utf-8")
     py = project / ".venv" / "bin" / "python"
     spec = d / "spec.json" if (d / "spec.json").exists() else priv / "specs" / f"{v['dir']}.spec.json"     # arm S kits hold no spec: the gates read the harness's private copy
     cmd = [str(py) if py.exists() else a.dagster_python, str(C.HERE / "accept_rewrite.py"), "--spec", str(spec), "--project", str(project), "--out", str(out)]
@@ -83,11 +83,11 @@ def one(a: argparse.Namespace, key: str, v: dict[str, Any]) -> dict[str, Any]:
     try:
         r = C.run_group(cmd, timeout=a.timeout, env=EG.child_env({**{k: x for k, x in os.environ.items() if k != "VIRTUAL_ENV"}, "PYTHONPATH": os.pathsep.join([str(C.HERE), *[p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]]), "EVAL_KIT_TOOLS": str(d / "tools")}), cwd=str(project))
     except subprocess.TimeoutExpired:
-        out.write_text(json.dumps({"dag_id": v["dag_id"], "passed": False, "gates": [{"gate": "harness", "passed": False, "detail": f"timeout after {a.timeout}s"}]}, indent=1) + "\n")
+        out.write_text(json.dumps({"dag_id": v["dag_id"], "passed": False, "gates": [{"gate": "harness", "passed": False, "detail": f"timeout after {a.timeout}s"}]}, indent=1) + "\n", encoding="utf-8")
         return {"key": key, "passed": False}
     if not out.exists():
-        out.write_text(json.dumps({"dag_id": v["dag_id"], "passed": False, "gates": [{"gate": "harness", "passed": False, "detail": (r.stderr or r.stdout)[-300:]}]}, indent=1) + "\n")
-    return {"key": key, "passed": json.loads(out.read_text())["passed"]}
+        out.write_text(json.dumps({"dag_id": v["dag_id"], "passed": False, "gates": [{"gate": "harness", "passed": False, "detail": (r.stderr or r.stdout)[-300:]}]}, indent=1) + "\n", encoding="utf-8")
+    return {"key": key, "passed": json.loads(out.read_text(encoding="utf-8"))["passed"]}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
     rc = EG.activate(a, "eval_gates.py", "runs every rewritten project in the sandbox for the task_states gate")
     if rc is not None:
         return rc
-    index = json.loads((a.work.resolve() / f"{a.run}-private" / "kit_index.json").read_text())
+    index = json.loads((a.work.resolve() / f"{a.run}-private" / "kit_index.json").read_text(encoding="utf-8"))
     todo = [(k, v) for k, v in sorted(index.items()) if not a.only or v["dag_id"] in a.only]
     with ThreadPoolExecutor(a.jobs) as ex:
         res = list(ex.map(lambda kv: one(a, *kv), todo))

@@ -60,5 +60,5 @@ for _ in range(3):
                   "list_prefix": jinja2.Environment().from_string(lst.prefix).render(ds_nodash=ds.replace("-", ""), ds=ds)})
     last = n
 out["cron"] = expr; out["ticks"] = ticks
-json.dump(out, open("af_side4.json", "w"), indent=1, default=str)
+json.dump(out, open("af_side4.json", "w", encoding="utf-8"), indent=1, default=str)
 print("airflow side 4 done:", out["types"]["copy_file_into_snowflake"], "| batches", len(batches))

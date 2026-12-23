@@ -197,7 +197,7 @@ def _soda_project(tmp_path, body):
 
 def test_components_route_writes_the_component_with_strict_outcomes_for_an_attributes_block(tmp_path):
     rep, yml_path = _soda_project(tmp_path, ATTR_CHECKS)
-    yml = yml_path.read_text()
+    yml = yml_path.read_text(encoding="utf-8")
     assert "SodaCheckComponent" in yml and "strict_outcomes: true" in yml and "fail_on_warn" not in yml and "ShellCommandAssetComponent" not in yml
     assert RM.DCC_234 in rep["requirements"]
 
@@ -221,6 +221,6 @@ def test_a_failed_check_with_a_severity_warn_attribute_fails_the_run_like_soda_s
 
     res, evals = run()
     assert not res.success and any(not passed and sev == dg.AssetCheckSeverity.ERROR for _, passed, sev in evals), evals
-    yml_path.write_text(yml_path.read_text().replace("strict_outcomes: true", "strict_outcomes: false"))
+    yml_path.write_text(yml_path.read_text(encoding="utf-8").replace("strict_outcomes: true", "strict_outcomes: false"), encoding="utf-8")
     res, evals = run()
     assert res.success and any(not passed and sev == dg.AssetCheckSeverity.WARN for _, passed, sev in evals), evals

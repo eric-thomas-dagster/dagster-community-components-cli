@@ -79,7 +79,7 @@ ASSET_DAG = '''
 
 def _rows(log):
     import json
-    return [json.loads(x) for x in log.read_text().splitlines()]
+    return [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
 
 
 def test_graph_backed_dag_fires_every_task_callback_with_airflows_context(tmp_path):
@@ -88,7 +88,7 @@ def test_graph_backed_dag_fires_every_task_callback_with_airflows_context(tmp_pa
     assert set(irs["gcb"]["tasks"][2]["callback_fns"]) == {"on_skipped_callback"}               # the extractor records on_skipped_callback
     rep = reps["gcb"]
     assert not [c for c in rep["caveats"] if "callback" in c["reason"] and "not converted" in c["reason"]], rep["caveats"]
-    text = (pkg / "defs" / "gcb.py").read_text()
+    text = (pkg / "defs" / "gcb.py").read_text(encoding="utf-8")
     assert "from_graph" in text and "af_task_callbacks" in text and "@on_hooks(" not in text       # graph-backed, converted through the runtime wrapper
     mod = load_dag(pkg, "gcb")
     res = run_assets(mod)
@@ -126,7 +126,7 @@ def test_a_single_skipping_task_fires_on_skipped_callback_given_as_a_list(tmp_pa
     irs, reps, pkg = extract_and_convert(tmp_path, ASSET_DAG.replace("@LOG@", str(log)), pkg="acb1")
     rep = reps["acb"]
     assert not [c for c in rep["caveats"] if "callback" in c["reason"] and "not converted" in c["reason"]], rep["caveats"]
-    text = (pkg / "defs" / "acb.py").read_text()
+    text = (pkg / "defs" / "acb.py").read_text(encoding="utf-8")
     assert "af_task_callbacks" in text                                                              # a task that raises AirflowSkipException makes the DAG graph-backed; the asset-form wrapper (not reachable by a skip today) shares the function
     run_assets(load_dag(pkg, "acb"))
     rows = _rows(log)

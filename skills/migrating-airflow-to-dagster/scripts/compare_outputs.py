@@ -336,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         for d in r["diffs"]:
             print(f"    {d}")
     if a.out:
-        Path(a.out).write_text(json.dumps({"where": a.where, "where_bound": dict(zip(a.where_col, a.where_value)), "results": results}, indent=2, default=str))
+        Path(a.out).write_text(json.dumps({"where": a.where, "where_bound": dict(zip(a.where_col, a.where_value)), "results": results}, indent=2, default=str), encoding="utf-8")
     return 0 if all(r["match"] for r in results) else 1
 
 

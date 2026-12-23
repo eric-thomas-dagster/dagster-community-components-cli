@@ -49,7 +49,7 @@ VENV = "virtualenv task runs in the project environment (requirements are not in
 
 def test_save_records_a_digest_and_head_of_each_caveat_and_marks_declared_ones(tmp_path):
     snap = snapshot_of(tmp_path, {"a": ("equivalent", False)}, {"a": {"status": "converted", "caveats": [cv("degraded", "t", VENV), cv("degraded", "", "DAG-level callbacks ['on_failure_callback'] were not converted")]}})
-    t = json.loads(snap.read_text())["dags"]["r::a"]["converter"]["texts"]
+    t = json.loads(snap.read_text(encoding="utf-8"))["dags"]["r::a"]["converter"]["texts"]
     assert len(t) == 2 and {x["declared"] for x in t} == {True, False} and sum(x["callbacks"] for x in t) == 1 and all(len(x["h"]) == 10 for x in t)
 
 
@@ -105,11 +105,11 @@ from sandbox import Sandbox  # noqa: E402
 
 def test_a_profile_entry_overrides_the_defaults_and_unknown_options_are_refused(tmp_path):
     f = tmp_path / "p.json"
-    f.write_text(json.dumps({"*": {"retry_cap": True, "seed_dirs": ["include"]}, "r::a": {"seed_dirs": ["data"], "run_conf": {"x": 1}}}))
+    f.write_text(json.dumps({"*": {"retry_cap": True, "seed_dirs": ["include"]}, "r::a": {"seed_dirs": ["data"], "run_conf": {"x": 1}}}), encoding="utf-8")
     assert load_profile(f, "r::a") == {"retry_cap": True, "seed_dirs": ["data"], "run_conf": {"x": 1}}
     assert load_profile(f, "r::other") == {"retry_cap": True, "seed_dirs": ["include"]}
     assert load_profile(None, "r::a") == {} and load_profile(tmp_path / "missing.json", "r::a") == {}
-    f.write_text(json.dumps({"r::a": {"retries": 1}}))
+    f.write_text(json.dumps({"r::a": {"retries": 1}}), encoding="utf-8")
     with pytest.raises(ValueError):
         load_profile(f, "r::a")
 
@@ -137,20 +137,20 @@ def test_the_http_stand_in_answers_a_matching_url_with_the_real_shape_and_others
 def test_a_sandbox_with_a_plugins_folder_sets_airflows_plugins_path(tmp_path):
     code = ("import sys, os; sys.path.insert(0, %r); from sandbox import Sandbox; "
             "Sandbox(%r, plugins=%r, moto=False).install(); print(os.environ.get('AIRFLOW__CORE__PLUGINS_FOLDER'))") % (str(SCRIPTS / "parity"), str(tmp_path / "sb"), str(tmp_path / "plug"))
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)           # the sandbox changes the process (cwd, HOME, patches): its own process
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, encoding="utf-8")           # the sandbox changes the process (cwd, HOME, patches): its own process
     assert out.stdout.strip() == str(tmp_path / "plug"), out.stderr
 
 
 def test_seed_dirs_copy_the_folder_whole_but_not_caches(tmp_path):
     root = tmp_path / "repo"
     (root / "include" / "sub").mkdir(parents=True)
-    (root / "include" / "a.csv").write_text("x")
-    (root / "include" / "sub" / "b.sql").write_text("y")
+    (root / "include" / "a.csv").write_text("x", encoding="utf-8")
+    (root / "include" / "sub" / "b.sql").write_text("y", encoding="utf-8")
     (root / "include" / "__pycache__").mkdir()
-    (root / "include" / "__pycache__" / "z.pyc").write_text("z")
+    (root / "include" / "__pycache__" / "z.pyc").write_text("z", encoding="utf-8")
     (root / "dags").mkdir()
     dag = root / "dags" / "d.py"
-    dag.write_text("from airflow import DAG\n")
+    dag.write_text("from airflow import DAG\n", encoding="utf-8")
     plain = EB.seed_for(dag, root)
     seeded = EB.seed_for(dag, root, {"seed_dirs": ["include", "missing"]})
     assert set(seeded) - set(plain) == {"include/a.csv", "include/sub/b.sql"}
@@ -163,5 +163,5 @@ MOTO_PY = Path(os.environ.get("EVAL_MOTO_PYTHON", Path.home() / "airflow-eval-sc
 def test_a_moto_server_sandbox_serves_buckets_to_boto3_and_snapshots_them(tmp_path):
     code = ("import sys; sys.path.insert(0, %r); from sandbox import Sandbox; sb = Sandbox(%r, moto_server=%r, s3_buckets=['bucket-one']).install(); "
             "import boto3; c = boto3.client('s3'); c.put_object(Bucket='bucket-one', Key='x/y.txt', Body=b'hi'); print(sb.snapshot()['s3']); sb.stop()") % (str(SCRIPTS / "parity"), str(tmp_path / "sb"), str(MOTO_PY))
-    out = subprocess.run([str(MOTO_PY), "-c", code], capture_output=True, text=True, timeout=120)
+    out = subprocess.run([str(MOTO_PY), "-c", code], capture_output=True, text=True, timeout=120, encoding="utf-8")
     assert "bucket-one/x/y.txt" in out.stdout, out.stderr[-500:]

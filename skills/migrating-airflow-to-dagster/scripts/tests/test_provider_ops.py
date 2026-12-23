@@ -60,7 +60,7 @@ def web():
 def test_real_airflow_ir_converts_loads_and_reports_each_operator(tmp_path):
     """tests/fixtures_providers/ir.json was written by airflow_ir.py from providers_dag.py with Airflow 2.10.5 and the real provider packages."""
     pytest.importorskip("dagster_k8s"), pytest.importorskip("dagster_dbt"), pytest.importorskip("dagster_airbyte"), pytest.importorskip("dagster_databricks")
-    ir = json.loads(FIXTURE.read_text())
+    ir = json.loads(FIXTURE.read_text(encoding="utf-8"))
     ir["dags"][0]["dag_id"] = "d1"
     rep, mod = _convert_and_load(tmp_path, ir, "pkg_real_ir")
     caveats = {(c["task"], c["kind"]) for c in rep["caveats"]}
@@ -68,13 +68,13 @@ def test_real_airflow_ir_converts_loads_and_reports_each_operator(tmp_path):
     assert stubs == set()                                             # BigQuery query jobs, SSH and Docker now convert (provider_ops_more.py); anything they cannot carry is a loud stub
     assert {t for t, k in caveats if k == "degraded"} >= {"crunch", "dbt", "airbyte", "dbr_now", "dbr_submit", "bq", "ssh", "dock"}
     assert sorted(rep["requirements"]) == ["croniter", "dagster-airbyte", "dagster-databricks", "dagster-dbt", "dagster-gcp", "dagster-k8s", "dagster-ssh", "docker", "requests", "sqlalchemy"]
-    full = json.loads((tmp_path / "r.json").read_text())
+    full = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
     assert set(full["connections"]) == {"partner_api", "warehouse_pg", "smtp_default", "slack_alerts", "dbt_cloud_default", "airbyte_default", "databricks_default", "google_cloud_default", "edge_host"}
     assert "PARTNER_API_BASE_URL" in full["connections"]["partner_api"]["environment"]
     assert full["operators"]["HttpOperator"]["mapped_by_converter"] and full["operators"]["KubernetesPodOperator"]["mapped_by_converter"]
     assert full["operators"]["SSHOperator"]["mapped_by_converter"] and full["operators"]["DockerOperator"]["mapped_by_converter"]
     res = tmp_path / "pkg_real_ir" / "defs" / "resources.py"
-    text = res.read_text()
+    text = res.read_text(encoding="utf-8")
     assert "DbtCloudClientResource(auth_token=dg.EnvVar('DBT_CLOUD_DEFAULT_API_TOKEN')" in text and "disable_schedule_on_trigger=False" in text
     assert "password=" in text and "EnvVar" in text and "secret" not in text.lower()          # credentials only as environment variable names
     import importlib
@@ -251,7 +251,7 @@ def test_email_operator_sends_one_html_message_with_the_rendered_subject_and_a_h
     monkeypatch.setenv("SMTP_DEFAULT_PORT", str(smtp.port))
     monkeypatch.setenv("SMTP_DEFAULT_FROM", "airflow@example.com")
     attach = tmp_path / "report.csv"
-    attach.write_text("a,b\n1,2\n")
+    attach.write_text("a,b\n1,2\n", encoding="utf-8")
     m = op("mail", "EmailOperator", args={"conn_id": "smtp_default", "mime_subtype": "mixed", "mime_charset": "utf-8"},
            tf={"to": ["a@example.com", "b@example.com"], "subject": "done {{ ds }}", "html_content": "<b>ok</b>", "files": [str(attach)], "cc": "c@example.com", "bcc": ["h@example.com"], "from_email": None})
     rep, mod = _convert_and_load(tmp_path, ir_of(m), "pkg_mail")
@@ -401,7 +401,7 @@ def test_dbt_cloud_job_triggers_with_overrides_and_waits_without_touching_the_sc
     assert dg.materialize([mod.t_dbt], resources={"dbt_cloud_default": fake}).success
     assert client.calls == [("run_job", (1234,), {"cause": "airflow", "steps_override": ["dbt build"], "threads_override": 8}),
                             ("poll_run", (99,), {"poll_interval": 15.0, "poll_timeout": 3600.0})]
-    assert "disable_schedule_on_trigger=False" in (tmp_path / "pkg_dbt" / "defs" / "resources.py").read_text()
+    assert "disable_schedule_on_trigger=False" in (tmp_path / "pkg_dbt" / "defs" / "resources.py").read_text(encoding="utf-8")
     from dagster_dbt.cloud.resources import DbtCloudClient
     for name, a, k in client.calls:
         _binds(getattr(DbtCloudClient, name), *a, **k)
@@ -426,7 +426,7 @@ def test_airbyte_and_fivetran_syncs_wait_unless_asynchronous(tmp_path):
         _binds(getattr(AirbyteResource, name), *a, **k)
     for name, a, k in fv.calls:
         _binds(getattr(FivetranResource, name), *a, **k)
-    text = (tmp_path / "pkg_sync" / "defs" / "resources.py").read_text()
+    text = (tmp_path / "pkg_sync" / "defs" / "resources.py").read_text(encoding="utf-8")
     assert "AirbyteResource(" in text and "FivetranResource(" in text
     bad = op("fv", "FivetranOperator", args={"fivetran_conn_id": "fivetran", "schedule_type": "daily"}, tf={"connector_id": "x"})
     sub = tmp_path / "b"
@@ -468,11 +468,11 @@ def test_databricks_run_now_and_submit_post_the_same_json_and_wait(tmp_path):
 
 def _components_output(tmp_path, ir, pkg):
     import subprocess
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / pkg / "defs"),
                     "--report", str(tmp_path / "r.json"), "--output", "components"], check=True, capture_output=True,
                    env={**os.environ, "AIRFLOW_MIGRATION_SERVICE_CALLS": "registry"})        # the conftest pins `shims` for the older suites; these tests are about the registry route
-    return json.loads((tmp_path / "r.json").read_text())
+    return json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
 
 
 def _component_defs(text):
@@ -513,7 +513,7 @@ def test_sql_and_wait_steps_become_registry_components_that_validate_and_run(tmp
     d = rep["dags"]["d1"]
     assert d["output"] == "components" and d["task_keys"] == {"wait": "d1__wait", "clock": "d1__clock", "ins": "d1__ins"}
     assert d["registry_resources"] == [] and d["component_tasks"] == ["wait", "clock", "ins"] and d["python_tasks"] == {}      # 0.10.227: a plain SQL call is SqlAssetComponent (no resource, no step); the URL is read from the variable
-    text = (tmp_path / "pkg_comp1" / "defs" / "d1" / "components" / "defs.yaml").read_text()
+    text = (tmp_path / "pkg_comp1" / "defs" / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
     for needle in ("WaitUntilAssetComponent", 'condition: "shell_exit_zero"', "retry_exit_code: 3", 'condition: "time_of_day"', 'time_of_day: "00:00"', 'timezone: "America/Chicago"',   # 06:00 UTC is midnight in the DAG's zone
                    "SqlAssetComponent", 'connection_string_env_var: "WAREHOUSE_PG_URL"', "retry_policy_max_retries: 2", 'deps: ["d1__clock"]'):
         assert needle in text, needle
@@ -549,10 +549,10 @@ def test_sql_options_the_old_component_could_not_carry_are_carried_by_the_step(t
     rep = _components_output(tmp_path, ir_of(t), "pkg_comp4")
     assert rep["dags"]["d1"]["output"] == "components", why
     if why == "positional parameters":                    # sql_url_resource binds named parameters only: the shim carries it, and the report says why
-        steps = (tmp_path / "pkg_comp4" / "defs" / "d1" / "d1_steps.py").read_text()
+        steps = (tmp_path / "pkg_comp4" / "defs" / "d1" / "d1_steps.py").read_text(encoding="utf-8")
         assert "sql_run(" in steps and any("registry resource not used for this task: positional parameters" in c["reason"] for c in rep["dags"]["d1"]["caveats"])
     else:                                                 # 0.10.227: sql_asset carries the statements (split by the converter) on one connection, with autocommit when the operator set it
-        yml = (tmp_path / "pkg_comp4" / "defs" / "d1" / "components" / "defs.yaml").read_text()
+        yml = (tmp_path / "pkg_comp4" / "defs" / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
         assert "type: dagster_community_components.SqlAssetComponent" in yml and not (tmp_path / "pkg_comp4" / "defs" / "d1" / "d1_steps.py").exists()
         assert ("autocommit: true" in yml) == (why == "autocommit with several statements")
         assert rep["dags"]["d1"]["component_tasks"] == ["q"]

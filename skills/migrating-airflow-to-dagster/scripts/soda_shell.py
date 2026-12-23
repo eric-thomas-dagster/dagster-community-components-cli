@@ -244,7 +244,7 @@ def _check_items(f: Path, header: str, items: Any, call: SodaCall, scoped: bool 
 def _file_problem(f: Path, call: SodaCall) -> str | None:
     try:
         import yaml
-        data = yaml.safe_load(f.read_text())
+        data = yaml.safe_load(f.read_text(encoding="utf-8"))
     except Exception as e:                                         # noqa: BLE001
         return f"{f.name} does not read as YAML ({str(e).splitlines()[0][:80]})"
     if not isinstance(data, dict) or not data:

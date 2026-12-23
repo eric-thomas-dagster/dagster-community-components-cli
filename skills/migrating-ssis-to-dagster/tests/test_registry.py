@@ -88,9 +88,9 @@ def test_file_system_tasks_run_on_cloud_storage_copy_with_move_and_directory_ope
     landing, scratch, archive, drop = tmp_path / "landing", tmp_path / "scratch", tmp_path / "archive", tmp_path / "drop"
     for d in (scratch, archive, drop):
         d.mkdir()
-    (scratch / "old.tmp").write_text("x")
+    (scratch / "old.tmp").write_text("x", encoding="utf-8")
     (scratch / "sub").mkdir()
-    (scratch / "sub" / "deep.tmp").write_text("y")
+    (scratch / "sub" / "deep.tmp").write_text("y", encoding="utf-8")
     (drop / "orders.csv").write_bytes(b"OrderNo,Customer\r\n1,a\r\n")
     share = _unc(archive)            # \\localhost\C$\... : the MoveFile target as a UNC path, read and written through the OS
     monkeypatch.setenv("SSIS_FILE_LANDING_FOLDER", str(landing))

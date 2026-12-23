@@ -201,7 +201,7 @@ def test_a_failed_member_of_a_mapped_group_fails_only_itself_and_the_run_and_dec
     assert not res.success                                              # the run fails at the end, as Airflow's does
     meta = {ev.asset_key.to_user_string(): getattr(ev.materialization.metadata.get("airflow/state"), "value", None) for ev in res.get_asset_materialization_events()}
     assert meta.get("d/g/add_42") == "failed" and meta.get("d/pull") == "upstream_failed"
-    text = (tmp_path / f"bdpk{_N[0]}" / "defs" / "d.py").read_text()
+    text = (tmp_path / f"bdpk{_N[0]}" / "defs" / "d.py").read_text(encoding="utf-8")
     assert "retry_policy=dg.RetryPolicy(max_retries=2" in text          # declared per op even though a failure guard raises the retry itself
 
 
@@ -224,17 +224,17 @@ def test_templates_dict_file_is_read_and_rendered_and_a_missing_file_fails_like_
     (tmp_path / "ok" / "dags" / "sql").mkdir(parents=True)
     # a present file: its text, rendered, reaches the callable (the extractor reads it from the DAG folder)
     d = tmp_path / "ok"
-    (d / "dags" / "sql" / "q.sql").write_text("select '{{ params.x }}' as v")
+    (d / "dags" / "sql" / "q.sql").write_text("select '{{ params.x }}' as v", encoding="utf-8")
     import textwrap
-    (d / "dags" / "d.py").write_text(textwrap.dedent(TPL).replace('catchup=False)', 'catchup=False, params={"x": "7"})'))
+    (d / "dags" / "d.py").write_text(textwrap.dedent(TPL).replace('catchup=False)', 'catchup=False, params={"x": "7"})'), encoding="utf-8")
     import subprocess
     out = d / "ir.json"
     from test_converter_stage2a_v8 import af_python
     subprocess.run([af_python(2), "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(d / "dags"), "--out", str(out), "--pythonpath", str(d / "dags")], check=True, capture_output=True, timeout=300)
-    ir = json.loads(out.read_text())["dags"][0]
+    ir = json.loads(out.read_text(encoding="utf-8"))["dags"][0]
     assert ir["tasks"][0]["template_files"] == {"templates_dict.query": "select '{{ params.x }}' as v"}
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(out), "--out-dir", str(d / "pkok" / "defs"), "--report", str(d / "r.json"), "--return-all"], check=True, capture_output=True)
-    (d / "pkok" / "__init__.py").write_text("")
+    (d / "pkok" / "__init__.py").write_text("", encoding="utf-8")
     sys.path.insert(0, str(d))
     import importlib
     okmod = importlib.import_module("pkok.defs.d")
@@ -347,7 +347,7 @@ def test_a_relative_file_object_path_resolves_against_the_working_directory_and_
     monkeypatch.chdir(tmp_path)
     irs, rep, mod, res, vals = run(tmp_path, OBJ)
     assert res.success, rep
-    assert (tmp_path / "rel" / "bears" / "bear.txt").read_text() == "x" and not (tmp_path / "bear.txt").exists()
+    assert (tmp_path / "rel" / "bears" / "bear.txt").read_text(encoding="utf-8") == "x" and not (tmp_path / "bear.txt").exists()
     ir_arg = json.dumps(irs["d"]["tasks"][0].get("op_args"))
     assert "file://rel/bears" in ir_arg and str(tmp_path) not in ir_arg            # recorded as written, not as the extractor's absolute path
 

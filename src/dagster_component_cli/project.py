@@ -65,7 +65,7 @@ def detect_canonical_layout(project_root: Path) -> str | None:
             return None
 
     try:
-        data = tomllib.loads(pyproject.read_text())
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
@@ -93,7 +93,7 @@ def installed_components(project_root: Path) -> list[dict]:
         return out
     for marker in project_root.rglob(".dg-community.json"):
         try:
-            data = json.loads(marker.read_text())
+            data = json.loads(marker.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
         data["_path"] = str(marker.parent.relative_to(project_root))

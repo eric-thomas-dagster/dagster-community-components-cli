@@ -47,7 +47,7 @@ def measure(root: Path, load_py: str | None = None) -> dict:
         if load_py:
             dg = Path(load_py).parent / "dg"
             p = subprocess.run([str(dg), "list", "defs", "--json"], cwd=out, capture_output=True, text=True,
-                               env={"PYTHONPATH": str(out / "src"), "DAGSTER_HOME": td, "PATH": "/usr/bin:/bin"}, timeout=900)
+                               env={"PYTHONPATH": str(out / "src"), "DAGSTER_HOME": td, "PATH": "/usr/bin:/bin"}, timeout=900, encoding="utf-8")
             loads = {"ok": p.returncode == 0, "assets": len(json.loads(p.stdout)["assets"]) if p.returncode == 0 else 0}
         return {"entries": dict(sorted(entries.items())), "total": proj.coverage(), "project_loads": loads,
                 "label": "converted and tested against documented behavior only; training-set numbers (the mapper was built from this corpus)"}

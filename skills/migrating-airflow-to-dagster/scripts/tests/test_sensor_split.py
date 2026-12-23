@@ -48,16 +48,16 @@ def conv(tmp_path_factory):
     src, out, inbox, pkg = tmp / "dags", tmp / "out", tmp / "inbox", tmp / "proj" / "spkg"
     for d in (src, out, inbox, pkg):
         d.mkdir(parents=True, exist_ok=True)
-    (pkg / "__init__.py").write_text("")
-    (src / "s.py").write_text(DAGS.replace("OUT", out.as_posix()).replace("INBOX", inbox.as_posix()))
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (src / "s.py").write_text(DAGS.replace("OUT", out.as_posix()).replace("INBOX", inbox.as_posix()), encoding="utf-8")
     ir, rep = tmp / "ir.json", tmp / "report.json"
-    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(src), "--out", str(ir)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(src), "--out", str(ir)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--sensor-triggers", "split", "--out-dir", str(pkg / "defs"), "--report", str(rep)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--sensor-triggers", "split", "--out-dir", str(pkg / "defs"), "--report", str(rep)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     sys.path.insert(0, str(pkg.parent))
     try:
-        yield out, inbox, pkg, json.loads(rep.read_text())
+        yield out, inbox, pkg, json.loads(rep.read_text(encoding="utf-8"))
     finally:
         sys.path.remove(str(pkg.parent))
         for m in [m for m in sys.modules if m == "spkg" or m.startswith("spkg.")]:
@@ -66,8 +66,8 @@ def conv(tmp_path_factory):
 
 def test_only_a_clean_cut_is_split(conv):
     _out, _inbox, pkg, rep = conv
-    assert "airflow_split_sensor(" in (pkg / "defs" / "split_me.py").read_text()
-    assert "airflow_split_sensor(" not in (pkg / "defs" / "side_branch.py").read_text()
+    assert "airflow_split_sensor(" in (pkg / "defs" / "split_me.py").read_text(encoding="utf-8")
+    assert "airflow_split_sensor(" not in (pkg / "defs" / "side_branch.py").read_text(encoding="utf-8")
     assert any(c["reason"].startswith("sensor split: the DAG is two jobs") for c in rep["dags"]["split_me"]["caveats"])
 
 
@@ -89,13 +89,13 @@ def test_the_second_job_starts_when_the_first_run_succeeded_and_the_file_arrived
         assert r1.success and (out / "extract_2024-01-04").exists() and not (out / "load_2024-01-04").exists()
         ev = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, definitions=defs, cursor=cursor))
         assert not ev.run_requests and "waiting for wait" in (ev.skip_message or "")
-        (inbox / "2024-01-04.ok").write_text("")
+        (inbox / "2024-01-04.ok").write_text("", encoding="utf-8")
         ev = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, definitions=defs, cursor=ev.cursor))
         assert len(ev.run_requests) == 1
         req = ev.run_requests[0]
         assert req.run_key == r1.run_id and req.tags["airflow/logical_date"] == tags["airflow/logical_date"] and req.tags["airflow/gates_met"] == "1"
         r2 = defs.get_job_def("split_me_after_sensors").execute_in_process(instance=inst, tags=req.tags)
-        assert r2.success and (out / "load_2024-01-04").read_text() == "2024-01-04"      # the second half has the first run's ds
+        assert r2.success and (out / "load_2024-01-04").read_text(encoding="utf-8") == "2024-01-04"      # the second half has the first run's ds
         again = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, definitions=defs, cursor=ev.cursor))
         assert not again.run_requests                                                     # one continuation per first run
 

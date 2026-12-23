@@ -178,7 +178,7 @@ def _read(name: str, ext: str) -> str:
     for d in PATTERN_DIRS:
         p = d / f"{name}{ext}"
         if p.exists():
-            return p.read_text()
+            return p.read_text(encoding="utf-8")
     raise FileNotFoundError(f"rewrite pattern {name}{ext}")
 
 

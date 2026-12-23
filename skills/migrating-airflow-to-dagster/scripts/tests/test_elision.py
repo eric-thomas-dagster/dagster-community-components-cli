@@ -135,7 +135,7 @@ def test_converter_folds_the_lifecycle_into_the_job_steps_and_runs_it_against_a_
     rep = _convert(tmp_path, ir_of(*lifecycle(job2=True)), "pkgel1")["dags"]["d1"]
     assert rep["output"] == "components" and rep["registry_resources"] == ["gcp_p7__dataproc"]
     assert [k[0] for k in rep["keys"]] == ["d1__j1", "d1__j2"]                      # create and delete are not assets
-    steps = (tmp_path / "pkgel1" / "defs" / "d1" / "d1_steps.py").read_text()
+    steps = (tmp_path / "pkgel1" / "defs" / "d1" / "d1_steps.py").read_text(encoding="utf-8")
     assert steps.count("ensure_cluster") == 1 and steps.count("delete_cluster") == 1 and "finally:" in steps
     assert _reason(rep, "lifecycle collapsed into this step")
     seen = _fakes(monkeypatch)

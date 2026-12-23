@@ -32,7 +32,7 @@ ID_OK = re.compile(r"^[\w.\-: ]{1,200}$")
 def read_names(path: Path) -> list[tuple[str, str | None]]:
     """[(connection id, conn_type or None)] and nothing else. Everything else in the file is dropped at once."""
     try:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
     except OSError:
         raise SystemExit("could not read the input file")
     try:
@@ -140,10 +140,10 @@ def main(argv: list[str] | None = None) -> int:
     data = build(conns)
     rows = data["connections"]
     a.out_dir.mkdir(parents=True, exist_ok=True)
-    (a.out_dir / "resources_connections.py").write_text(render_resources(rows))
-    (a.out_dir / ".env.example").write_text(render_env(rows))
-    (a.out_dir / "connections_summary.json").write_text(json.dumps(data, indent=1) + "\n")
-    (a.out_dir / "connections_summary.md").write_text(render_summary(rows))
+    (a.out_dir / "resources_connections.py").write_text(render_resources(rows), encoding="utf-8")
+    (a.out_dir / ".env.example").write_text(render_env(rows), encoding="utf-8")
+    (a.out_dir / "connections_summary.json").write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    (a.out_dir / "connections_summary.md").write_text(render_summary(rows), encoding="utf-8")
     c = Counter(r["kind"] for r in rows)
     print(f"{len(rows)} connection(s) -> {a.out_dir}: " + ", ".join(f"{k} {n}" for k, n in sorted(c.items())) + ". Variable names only; no value was read.")
     if c.get("unmapped"):

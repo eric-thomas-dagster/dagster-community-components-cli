@@ -30,7 +30,7 @@ DAGSTER_PLUS_CONFIG = Path.home() / ".config/dagster_cloud/config.yaml"
 def _read_token_endpoint() -> tuple[str, str] | None:
     if not DAGSTER_PLUS_CONFIG.exists():
         return None
-    txt = DAGSTER_PLUS_CONFIG.read_text()
+    txt = DAGSTER_PLUS_CONFIG.read_text(encoding="utf-8")
     org = re.search(r"organization:\s*(\S+)", txt)
     dep = re.search(r"deployment:\s*(\S+)", txt)
     tok = re.search(r"api_token:\s*(\S+)", txt)
@@ -41,7 +41,7 @@ def _read_token_endpoint() -> tuple[str, str] | None:
 
 
 def _get_project_dir(setup_script: Path) -> str:
-    txt = setup_script.read_text()
+    txt = setup_script.read_text(encoding="utf-8")
     m = re.search(r'PROJECT_DIR="\$\{1:-([a-z0-9_-]+)\}"', txt)
     return m.group(1) if m else f"{setup_script.stem.replace('setup_', '').replace('_demo', '')}-demo"
 
@@ -60,7 +60,7 @@ def _docker_cleanup(setup_script: Path) -> None:
     (and again on the way out) so successive demos don't collide.
     """
     names: set[str] = set()
-    for line in setup_script.read_text().splitlines():
+    for line in setup_script.read_text(encoding="utf-8").splitlines():
         m = _DG_NAME_VAR.match(line.strip())
         if m:
             names.add(m.group(2))
@@ -79,7 +79,7 @@ def _scaffold(setup_script: Path, project_dir: str, log_file: Path, env_override
     _docker_cleanup(setup_script)
 
     env = {**os.environ, **env_overrides}
-    with open(log_file, "w") as f:
+    with open(log_file, "w", encoding="utf-8") as f:
         result = subprocess.run(
             ["bash", str(setup_script)],
             cwd="/tmp", env=env, stdout=f, stderr=subprocess.STDOUT,
@@ -92,16 +92,16 @@ def _list_defs(project_dir: Path, log_file: Path) -> dict | None:
     try:
         result = subprocess.run(
             ["uv", "run", "dg", "list", "defs", "--json"],
-            cwd=str(project_dir), capture_output=True, text=True, timeout=120,
+            cwd=str(project_dir), capture_output=True, text=True, timeout=120, encoding="utf-8",
         )
         # dg list defs may fail to parse if the project is broken
         if result.returncode != 0:
-            with open(log_file, "a") as f:
+            with open(log_file, "a", encoding="utf-8") as f:
                 f.write(f"\n[smart_validate] dg list defs failed: {result.stderr}\n")
             return None
         return json.loads(result.stdout)
     except Exception as exc:
-        with open(log_file, "a") as f:
+        with open(log_file, "a", encoding="utf-8") as f:
             f.write(f"\n[smart_validate] list defs exception: {exc}\n")
         return None
 
@@ -109,7 +109,7 @@ def _list_defs(project_dir: Path, log_file: Path) -> dict | None:
 def _scan_partition_type(project_dir: Path) -> str | None:
     """Scan the project's defs/*.yaml for partition_type."""
     for yaml_file in (project_dir / "src").rglob("defs.yaml"):
-        txt = yaml_file.read_text()
+        txt = yaml_file.read_text(encoding="utf-8")
         m = re.search(r"partition_type:\s*(\w+)", txt)
         if m:
             return m.group(1)
@@ -121,7 +121,7 @@ def _pick_partition_key(partition_type: str, project_dir: Path) -> str:
     if partition_type == "daily":
         # Use a date inside the configured range. Look up partition_start.
         for yaml_file in (project_dir / "src").rglob("defs.yaml"):
-            m = re.search(r'partition_start:\s*"([0-9-]+)"', yaml_file.read_text())
+            m = re.search(r'partition_start:\s*"([0-9-]+)"', yaml_file.read_text(encoding="utf-8"))
             if m:
                 return m.group(1)
         # Fallback: yesterday
@@ -130,7 +130,7 @@ def _pick_partition_key(partition_type: str, project_dir: Path) -> str:
         # Use first partition value. Support both list-on-one-line ([1, 2]) and
         # multiline (\n  - 1\n  - 2) YAML formats.
         for yaml_file in (project_dir / "src").rglob("defs.yaml"):
-            txt = yaml_file.read_text()
+            txt = yaml_file.read_text(encoding="utf-8")
             # Inline form: partition_values: [1, 2, 3] or ["a", "b"]
             m = re.search(r'partition_values:\s*\[\s*"?([^",\]]+)"?', txt)
             if m:
@@ -154,7 +154,7 @@ def _source_env_demo(project_dir: Path) -> dict[str, str]:
     if not env_file.exists():
         return {}
     extracted = {}
-    for line in env_file.read_text().splitlines():
+    for line in env_file.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         # Match `export KEY=value` or `export KEY='value'` or `export KEY="value"`.
         m = re.match(r"^export\s+([A-Z_][A-Z0-9_]*)=(.*)$", line)
@@ -170,7 +170,7 @@ def _source_env_demo(project_dir: Path) -> dict[str, str]:
 def _launch(project_dir: Path, args: list[str], env_overrides: dict, log_file: Path) -> bool:
     env = {**os.environ, **_source_env_demo(project_dir), **env_overrides}
     cmd = ["uv", "run", "dg", "launch"] + args
-    with open(log_file, "a") as f:
+    with open(log_file, "a", encoding="utf-8") as f:
         f.write(f"\n[smart_validate] cmd: {' '.join(cmd)}\n")
         result = subprocess.run(
             cmd, cwd=str(project_dir), env=env,
@@ -179,11 +179,11 @@ def _launch(project_dir: Path, args: list[str], env_overrides: dict, log_file: P
     if result.returncode != 0:
         return False
     # Confirm RUN_SUCCESS
-    return "RUN_SUCCESS" in log_file.read_text()
+    return "RUN_SUCCESS" in log_file.read_text(encoding="utf-8")
 
 
 def _record(name: str, status: str, reason: str = ""):
-    with open(SUMMARY, "a") as f:
+    with open(SUMMARY, "a", encoding="utf-8") as f:
         f.write(f"{name}\t{status}\t{reason}\n")
 
 
@@ -241,7 +241,7 @@ def validate(setup_script: Path) -> tuple[str, str, str]:
     # (e.g. trino's memory catalog supports CREATE+INSERT but not the
     # partition-aware DELETE that trino_io_manager issues). Honour an explicit
     # sentinel in the setup script so we stop at dg-check rather than fail.
-    if "VALIDATE_MODE: check_defs_only" in setup_script.read_text():
+    if "VALIDATE_MODE: check_defs_only" in setup_script.read_text(encoding="utf-8"):
         return name, "OK", "check_defs_only (intentional)"
 
     asset_count = len(defs.get("assets", []))
@@ -283,7 +283,7 @@ def validate(setup_script: Path) -> tuple[str, str, str]:
     #   "Provided '--partition' option, but none of the assets are partitioned"
     #   "There is no PartitionsDefinition shared by all the provided assets"
     if not ok and "--partition" in launch_args:
-        log_text = log_file.read_text()
+        log_text = log_file.read_text(encoding="utf-8")
         if (
             "none of the assets are partitioned" in log_text
             or "no PartitionsDefinition shared by all" in log_text
@@ -300,7 +300,7 @@ def validate(setup_script: Path) -> tuple[str, str, str]:
                     skip_next = True
                     continue
                 retry_args.append(a)
-            with open(log_file, "a") as f:
+            with open(log_file, "a", encoding="utf-8") as f:
                 f.write("\n[smart_validate] retry without --partition (mixed-partition asset graph)\n")
             ok = _launch(proj_path, retry_args, env_overrides, log_file)
             reason = f"{reason} (retried unpartitioned)"
@@ -342,11 +342,11 @@ def _needs_auth(setup_script: Path) -> bool:
     or prompts the user for secrets. Returns False for fully-local demos
     (incl. Docker-based ones — those need Docker but not auth).
     """
-    return bool(_AUTH_PATTERNS.search(_strip_docs(setup_script.read_text())))
+    return bool(_AUTH_PATTERNS.search(_strip_docs(setup_script.read_text(encoding="utf-8"))))
 
 
 def main():
-    open(SUMMARY, "w").close()
+    open(SUMMARY, "w", encoding="utf-8").close()
     scripts = sorted(EXAMPLES_DIR.glob("setup_*_demo.sh"))
     args = sys.argv[1:]
     no_auth_only = False

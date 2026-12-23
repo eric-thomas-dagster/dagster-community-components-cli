@@ -63,7 +63,7 @@ def test_every_resource_id_in_the_table_is_in_the_registry_reference():
     doc = SKILL / "reference" / "registry-resources-0.10.194.md"
     if not doc.exists():
         pytest.skip("reference/registry-resources-0.10.194.md is not present")
-    text = doc.read_text()
+    text = doc.read_text(encoding="utf-8")
     for fid, f in RR.FAMILIES.items():
         for rid in re.findall(r"[a-z0-9_]{6,}", f["resource"]):
             assert rid in text, (fid, rid)
@@ -91,11 +91,11 @@ def test_the_registry_search_checklist_is_one_line_per_stage_and_keeps_the_decis
 def converter_dir(tmp_path):
     d = tmp_path / "conv"
     (d / "src" / "pkg" / "defs").mkdir(parents=True)
-    (d / "src" / "pkg" / "defs" / "svc.py").write_text("# converter output\n")
-    (d / "src" / "pkg" / "runtime.py").write_text("# runtime\n")
+    (d / "src" / "pkg" / "defs" / "svc.py").write_text("# converter output\n", encoding="utf-8")
+    (d / "src" / "pkg" / "runtime.py").write_text("# runtime\n", encoding="utf-8")
     (d / "report.json").write_text(json.dumps({"dags": {"svc": {"status": "converted", "caveats": [
         {"task": "pay", "kind": "stub", "reason": "FivetranOperator has no translation"}, {"task": "call_api", "kind": "degraded", "reason": "response_check was not mapped"}],
-        "notes": ["the copied code imports the project's own module(s) ['include']"], "shims": ["EmailOperator"], "local_modules": ["include"], "requirements": ["requests"]}}}))
+        "notes": ["the copied code imports the project's own module(s) ['include']"], "shims": ["EmailOperator"], "local_modules": ["include"], "requirements": ["requests"]}}}), encoding="utf-8")
     return d
 
 
@@ -116,12 +116,12 @@ def test_the_converter_starting_point_is_optional_and_lists_the_report_as_the_to
 
 def test_cli_writes_both_variants(tmp_path):
     spec = tmp_path / "svc.spec.json"
-    spec.write_text(json.dumps(SERVICE))
-    (tmp_path / "svc.spec.md").write_text("# Specification\n\n## What the converter did (reference draft, not a requirement)\n\n- no conversion report was given\n\n## Parity baseline\n\n- none\n")
+    spec.write_text(json.dumps(SERVICE), encoding="utf-8")
+    (tmp_path / "svc.spec.md").write_text("# Specification\n\n## What the converter did (reference draft, not a requirement)\n\n- no conversion report was given\n\n## Parity baseline\n\n- none\n", encoding="utf-8")
     out1, out2 = tmp_path / "a", tmp_path / "b"
     assert RP.main([str(spec), "--out-dir", str(out1)]) == 0
     assert RP.main([str(spec), "--out-dir", str(out2), "--converter-project", str(converter_dir(tmp_path)), "--converter-mode", "start", "--spec-ref", "spec.md"]) == 0
-    a, b = (out1 / "svc.prompt.md").read_text(), (out2 / "svc.prompt.md").read_text()
+    a, b = (out1 / "svc.prompt.md").read_text(encoding="utf-8"), (out2 / "svc.prompt.md").read_text(encoding="utf-8")
     assert "no conversion report was given" not in a                                                  # the empty stub is not repeated
     assert "TODO from the converter's report" in b and "the file `spec.md` next to this prompt" in b and "# Specification" not in b and "# Specification" in a
 
@@ -142,10 +142,10 @@ def test_the_long_native_forms_paragraph_and_the_state_table_follow_the_detected
 
 
 def test_pattern_docs_state_the_conditional_asset_decision_assets_and_index_marks_them():
-    b, s = [(SKILL / "reference" / "rewrite-patterns" / n).read_text() for n in ("branching.md", "short_circuit.md")]
+    b, s = [(SKILL / "reference" / "rewrite-patterns" / n).read_text(encoding="utf-8") for n in ("branching.md", "short_circuit.md")]
     assert "<common parent of the branch keys>/decision" in b and "decision_asset_key" in b and "Duplicate asset key" in b and "native forms above stay the choice" in b
     assert "g/gate_decision" in s and "`passed`" in s and "default when the guarded work needs ops" in s
-    idx = json.loads((SKILL / "reference" / "rewrite-patterns" / "index.json").read_text())
+    idx = json.loads((SKILL / "reference" / "rewrite-patterns" / "index.json").read_text(encoding="utf-8"))
     claims = [c["claim"] for p in idx["patterns"] for c in p["claims"] if "conditional_asset" in c["claim"]]
     assert len(claims) == 4 and all(c["status"] == "VERIFIED" for p in idx["patterns"] for c in p["claims"] if "conditional_asset" in c["claim"])
 
@@ -161,7 +161,7 @@ def test_conditional_asset_0_10_194_decision_assets_run_on_dagster():
     if not py:
         pytest.skip("no interpreter with dagster-community-components 0.10.194 (set EVAL_REGISTRY194_PYTHON)")
     r = subprocess.run([py, str(HERE / "registry_conditional_asset_probe.py")], capture_output=True, text=True, cwd=str(HERE.parent), timeout=300,
-                       env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})      # the interpreter's own registry (0.10.194), not one a caller put first on PYTHONPATH
+                       env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"}, encoding="utf-8")      # the interpreter's own registry (0.10.194), not one a caller put first on PYTHONPATH
     assert r.returncode == 0, r.stderr[-1500:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["branch"]["success"] and out["branch"]["materialized"] == ["x/a", "x/decision"] and out["branch"]["metadata"]["x/decision"]["chosen_branch"] == "a"
@@ -177,7 +177,7 @@ def test_conditional_asset_0_10_206_default_decision_key_names_the_branches_and_
     if not Path(cand).exists():
         pytest.skip("no interpreter with dagster-community-components 0.10.207 (set EVAL_REGISTRY207_PYTHON)")
     r = subprocess.run([cand, str(HERE / "registry_conditional_asset_probe.py")], capture_output=True, text=True, cwd=str(HERE.parent), timeout=300,
-                       env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})
+                       env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"}, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-1500:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["branch"]["success"] and out["branch"]["materialized"] == ["x/a", "x/decision_a_b"] and out["branch"]["metadata"]["x/decision_a_b"]["chosen_branch"] == "a"

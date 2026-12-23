@@ -54,7 +54,7 @@ def read_pins(req_file: Path) -> dict[str, str]:
     """{distribution: version} for the `name==version` lines of converted_requirements.txt."""
     pins: dict[str, str] = {}
     if req_file.exists():
-        for ln in req_file.read_text().splitlines():
+        for ln in req_file.read_text(encoding="utf-8").splitlines():
             m = re.match(r"^\s*([A-Za-z0-9_.\-]+)\s*==\s*([^\s;#]+)", ln)
             if m:
                 pins[m.group(1)] = m.group(2)
@@ -66,7 +66,7 @@ def pin_mismatches(pins: dict[str, str], python: str) -> list[str]:
     if not pins:
         return []
     try:
-        r = subprocess.run([python, "-c", PIN_PROBE, *pins], capture_output=True, text=True, timeout=120)
+        r = subprocess.run([python, "-c", PIN_PROBE, *pins], capture_output=True, text=True, timeout=120, encoding="utf-8")
         have = json.loads(r.stdout.strip().splitlines()[-1])
     except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
         return []
@@ -79,11 +79,11 @@ def main() -> int:
     guard_args, rest = gp.parse_known_args(sys.argv[1:])
     args = [a for a in rest if not a.startswith("--")]
     flags = {a for a in rest if a.startswith("--")}
-    cfg = json.loads(Path(args[0]).read_text())
+    cfg = json.loads(Path(args[0]).read_text(encoding="utf-8"))
     state = Path(cfg.get("state_dir", "parity_state")); state.mkdir(parents=True, exist_ok=True)
     pkg = cfg.get("package", "pkg")
     hpath = state / "hashes.json"
-    hashes = json.loads(hpath.read_text()) if hpath.exists() else {}
+    hashes = json.loads(hpath.read_text(encoding="utf-8")) if hpath.exists() else {}
 
     def dag_hash(r: dict, did: str) -> str | None:
         p = Path(r["converted_src"]) / pkg / "defs" / f"{safe(did)}.py"
@@ -91,12 +91,12 @@ def main() -> int:
 
     if "--seed" in flags:
         for r in cfg["repos"]:
-            for did in json.loads(Path(r["ids"]).read_text()):
+            for did in json.loads(Path(r["ids"]).read_text(encoding="utf-8")):
                 hashes[f"{r['name']}/{did}"] = dag_hash(r, did)
-        hpath.write_text(json.dumps(hashes)); print("recorded", len(hashes)); return 0
+        hpath.write_text(json.dumps(hashes), encoding="utf-8"); print("recorded", len(hashes)); return 0
     plan = {}
     for r in cfg["repos"]:
-        ids = json.loads(Path(r["ids"]).read_text())
+        ids = json.loads(Path(r["ids"]).read_text(encoding="utf-8"))
         plan[r["name"]] = [d for d in ids if "--all" in flags or hashes.get(f"{r['name']}/{d}") != dag_hash(r, d)]
     print("to run:", {k: len(v) for k, v in plan.items() if v} or "nothing (every DAG's generated code is unchanged since its last run)")
     if "--select" in flags:
@@ -114,7 +114,7 @@ def main() -> int:
         todo = plan[r["name"]]
         if not todo:
             continue
-        ids_file = new / f"ids_{r['name']}.json"; ids_file.write_text(json.dumps(todo))
+        ids_file = new / f"ids_{r['name']}.json"; ids_file.write_text(json.dumps(todo), encoding="utf-8")
         senv = {}
         if r.get("environment"):                                                       # the same Variables / Connections on both sides, a data folder per side
             sys.path.insert(0, str(HERE / "parity"))
@@ -135,15 +135,15 @@ def main() -> int:
     for side in ("af", "dg"):
         for f in new.glob(f"{side}_*.json"):
             merged = state / f.name
-            data = json.loads(merged.read_text()) if merged.exists() else {}
-            data.update(json.loads(f.read_text())); merged.write_text(json.dumps(data, indent=1))
+            data = json.loads(merged.read_text(encoding="utf-8")) if merged.exists() else {}
+            data.update(json.loads(f.read_text(encoding="utf-8"))); merged.write_text(json.dumps(data, indent=1), encoding="utf-8")
     for r in cfg["repos"]:
         f = new / f"dg_{r['name']}.json"
         if f.exists():
-            for did in json.loads(f.read_text()):
+            for did in json.loads(f.read_text(encoding="utf-8")):
                 hashes[f"{r['name']}/{did}"] = dag_hash(r, did)
-    hpath.write_text(json.dumps(hashes))
-    (state / "reports.json").write_text(json.dumps({r["name"]: str(Path(r["report"]).resolve()) for r in cfg["repos"]}))
+    hpath.write_text(json.dumps(hashes), encoding="utf-8")
+    (state / "reports.json").write_text(json.dumps({r["name"]: str(Path(r["report"]).resolve()) for r in cfg["repos"]}), encoding="utf-8")
     rc = subprocess.run([sys.executable, str(HERE / "parity" / "compare.py"), str(state)]).returncode
     for r in cfg["repos"]:                                                             # with a shared environment the two data folders can be diffed: files, SQLite and DuckDB tables
         a_, d_ = state / f"data_af_{r['name']}", state / f"data_dg_{r['name']}"

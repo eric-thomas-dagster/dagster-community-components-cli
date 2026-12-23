@@ -1449,7 +1449,7 @@ def soda_shell_plan(t: dict[str, Any], asset_key: str, roots: list[Any]) -> tupl
     if cfg is not None and cfg.is_file():
         try:
             import yaml
-            for k, v in (yaml.safe_load(cfg.read_text()) or {}).items():
+            for k, v in (yaml.safe_load(cfg.read_text(encoding="utf-8")) or {}).items():
                 if str(k).split()[:2] == ["data_source", call.data_source] and isinstance(v, dict) and isinstance(v.get("type"), str):
                     reqs.append("soda-core-" + v["type"].replace("_", "-"))
         except Exception:                                          # noqa: BLE001

@@ -223,7 +223,7 @@ def _install_flow_requirements(
             return
 
         try:
-            result = subprocess.run(install_args, capture_output=True, text=True, timeout=300)
+            result = subprocess.run(install_args, capture_output=True, text=True, timeout=300, encoding="utf-8")
             if result.returncode != 0:
                 logger.warning(f"[HybridRunner] pip install failed (rc={result.returncode}):")
                 logger.warning(result.stderr[-2000:] if result.stderr else "(no stderr)")

@@ -57,16 +57,16 @@ def _convert(tmp, flag=None):
     src, inbox, pkg = tmp / "dags", tmp / "inbox", tmp / "proj" / "gpkg"
     for d in (src, inbox, pkg):
         d.mkdir(parents=True, exist_ok=True)
-    (pkg / "__init__.py").write_text("")
-    (src / "gated.py").write_text(DAGS.replace("INBOX", inbox.as_posix()))
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (src / "gated.py").write_text(DAGS.replace("INBOX", inbox.as_posix()), encoding="utf-8")
     ir = tmp / "ir.json"
-    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(src), "--out", str(ir)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(src), "--out", str(ir)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     rep = tmp / "report.json"
     r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--out-dir", str(pkg / "defs"), "--report", str(rep)] + (["--sensor-triggers", flag] if flag else []),
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    return inbox, pkg, json.loads(rep.read_text())
+    return inbox, pkg, json.loads(rep.read_text(encoding="utf-8"))
 
 
 @pytest.fixture(scope="module")
@@ -94,14 +94,14 @@ def _run(dg, mod, sensor, inst, tags):
 
 def test_only_root_sensor_dags_on_a_cron_schedule_get_a_trigger(conv):
     _inbox, pkg, rep = conv
-    gated = {p.stem for p in (pkg / "defs").glob("*.py") if "airflow_gated_schedule(" in p.read_text()}
+    gated = {p.stem for p in (pkg / "defs").glob("*.py") if "airflow_gated_schedule(" in p.read_text(encoding="utf-8")}
     assert gated == {"gated_ok", "gated_late", "gated_soft", "py_gated", "bash_gated"}      # not_gated: the sensor is not a root
-    arrival = {p.stem for p in (pkg / "defs").glob("*.py") if "airflow_arrival_sensor(" in p.read_text()}
+    arrival = {p.stem for p in (pkg / "defs").glob("*.py") if "airflow_arrival_sensor(" in p.read_text(encoding="utf-8")}
     assert arrival == {"manual_gated"}                                 # manual_once: a date-time wait with no schedule is not an arrival
     cav = [c["reason"] for c in rep["dags"]["gated_ok"]["caveats"]]
     assert any(c.startswith("sensor trigger:") for c in cav)
-    assert "af_sensor_gate(context, 'wait'" in (pkg / "defs" / "gated_ok.py").read_text()
-    assert "af_poke(" in (pkg / "defs" / "not_gated.py").read_text() and "af_sensor_gate(" not in (pkg / "defs" / "not_gated.py").read_text()
+    assert "af_sensor_gate(context, 'wait'" in (pkg / "defs" / "gated_ok.py").read_text(encoding="utf-8")
+    assert "af_poke(" in (pkg / "defs" / "not_gated.py").read_text(encoding="utf-8") and "af_sensor_gate(" not in (pkg / "defs" / "not_gated.py").read_text(encoding="utf-8")
 
 
 def test_trigger_waits_then_requests_the_tick_with_its_logical_date(conv):
@@ -115,7 +115,7 @@ def test_trigger_waits_then_requests_the_tick_with_its_logical_date(conv):
         assert not r.run_requests and "waiting for wait" in r.skip_message
         tick = json.loads(r.cursor)["pending"][0]
         logical = (dt.datetime.fromisoformat(tick) - dt.timedelta(days=1)).strftime("%Y-%m-%d")      # Airflow 2 data interval: the run for a tick covers the day before
-        (inbox / f"{logical}_ok.csv").write_text("x")
+        (inbox / f"{logical}_ok.csv").write_text("x", encoding="utf-8")
         r2 = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, cursor=r.cursor))
         assert [q.run_key for q in r2.run_requests] == [tick]
         tags = r2.run_requests[0].tags
@@ -151,17 +151,17 @@ def test_a_manual_run_still_polls_in_the_run(conv):
     dg = pytest.importorskip("dagster")
     inbox, _pkg, _rep = conv
     mod = _mod("gated_ok")
-    (inbox / "manual.csv").write_text("x")
+    (inbox / "manual.csv").write_text("x", encoding="utf-8")
     with dg.instance_for_test() as inst:
         today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-        (inbox / f"{today}_ok.csv").write_text("x")
+        (inbox / f"{today}_ok.csv").write_text("x", encoding="utf-8")
         res, steps = _run(dg, mod, mod.gated_ok_schedule, inst, {})       # no gate tags: af_sensor_gate falls back to af_poke, which finds the file at once
         assert res.success and steps["gated_ok__wait"] == "STEP_SUCCESS"
 
 
 def test_off_keeps_the_schedule_and_the_in_run_poll(tmp_path):
     _inbox, pkg, _rep = _convert(tmp_path, "off")
-    code = (pkg / "defs" / "gated_ok.py").read_text()
+    code = (pkg / "defs" / "gated_ok.py").read_text(encoding="utf-8")
     assert "airflow_gated_schedule(" not in code and "af_sensor_gate(" not in code and "af_poke(" in code
 
 
@@ -169,12 +169,12 @@ def test_registry_sensors_gate_through_their_check(tmp_path):
     """The corpus DAG landing_zone (S3, GCS, file, SQL and date-time sensors before one task): every sensor is a gate, the trigger reads the resources the checks use,
     and the registry SqlSensor plan gives its check alone (not its own poke loop)."""
     ir = tmp_path / "ir.json"
-    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(GENERAL), "--out", str(ir)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(GENERAL), "--out", str(ir)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     env = {**os.environ, "AIRFLOW_MIGRATION_SERVICE_CALLS": "registry"}
-    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--out-dir", str(tmp_path / "defs"), "--report", str(tmp_path / "r.json")], capture_output=True, text=True, env=env)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--out-dir", str(tmp_path / "defs"), "--report", str(tmp_path / "r.json")], capture_output=True, text=True, env=env, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    code = (tmp_path / "defs" / "landing_zone.py").read_text()
+    code = (tmp_path / "defs" / "landing_zone.py").read_text(encoding="utf-8")
     compile(code, "landing_zone.py", "exec")
     line = next(ln for ln in code.splitlines() if "airflow_gated_schedule(" in ln)
     for g in ("wait_s3", "wait_gcs", "wait_file", "wait_upstream_table", "wait_until_7"):
@@ -195,14 +195,14 @@ def test_unscheduled_dag_runs_once_per_arrival_and_is_created_stopped(conv):
     with dg.instance_for_test() as inst:
         r = sensor.evaluate_tick(dg.build_sensor_context(instance=inst))
         assert not r.run_requests and "waiting for wait" in r.skip_message
-        (inbox / "m.csv").write_text("x")
+        (inbox / "m.csv").write_text("x", encoding="utf-8")
         r2 = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, cursor=r.cursor))
         assert len(r2.run_requests) == 1 and r2.run_requests[0].tags["airflow/gates_met"] == "1"
         r3 = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, cursor=r2.cursor))
         assert not r3.run_requests                                     # the file stayed: no second run
         (inbox / "m.csv").unlink()
         r4 = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, cursor=r3.cursor))
-        (inbox / "m.csv").write_text("y")
+        (inbox / "m.csv").write_text("y", encoding="utf-8")
         r5 = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, cursor=r4.cursor))
         assert len(r5.run_requests) == 1                                # it came back: a new arrival
         res, steps = _run(dg, mod, sensor, inst, r5.run_requests[0].tags)
@@ -218,7 +218,7 @@ def test_python_sensor_gates_and_its_xcom_value_reaches_the_next_task(conv):
     with dg.instance_for_test() as inst:
         r = sensor.evaluate_tick(dg.build_sensor_context(instance=inst))
         assert not r.run_requests and "waiting for wait_py" in r.skip_message
-        (inbox / "py.flag").write_text("x")
+        (inbox / "py.flag").write_text("x", encoding="utf-8")
         r2 = sensor.evaluate_tick(dg.build_sensor_context(instance=inst, cursor=r.cursor))
         assert len(r2.run_requests) == 1
         res, steps = _run(dg, mod, sensor, inst, r2.run_requests[0].tags)

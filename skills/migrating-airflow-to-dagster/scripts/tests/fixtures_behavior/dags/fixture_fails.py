@@ -14,12 +14,12 @@ def boom():
 
 
 def after():
-    with open("after.txt", "w") as f:
+    with open("after.txt", "w", encoding="utf-8") as f:
         f.write("should not exist")
 
 
 def side():
-    with open("side.txt", "w") as f:
+    with open("side.txt", "w", encoding="utf-8") as f:
         f.write("independent")
 
 

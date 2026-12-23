@@ -4,7 +4,7 @@ warnings.filterwarnings("ignore")
 import dagster_community_components as dcc
 path = next((pathlib.Path(dcc.__file__).parent / "assets").glob("*/snowflake_copy_into_asset/component.py"))
 spec = importlib.util.spec_from_file_location("sf_copy", path); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-af = json.load(open("sf_af_out.json"))
+af = json.load(open("sf_af_out.json", encoding="utf-8"))
 
 
 def to_component(a):
@@ -28,4 +28,4 @@ out = {}
 for name, rec in af.items():
     c = m.SnowflakeCopyIntoAssetComponent(**to_component(rec["args"]))
     out[name] = {"sql": c._build_copy_sql()}
-json.dump(out, open("sf_dg_out.json", "w"), indent=1); print("component copy statements:", len(out))
+json.dump(out, open("sf_dg_out.json", "w", encoding="utf-8"), indent=1); print("component copy statements:", len(out))

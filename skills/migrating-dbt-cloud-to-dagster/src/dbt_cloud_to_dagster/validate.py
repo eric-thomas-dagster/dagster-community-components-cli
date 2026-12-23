@@ -73,7 +73,7 @@ def placeholder_env(root: Path) -> dict[str, str]:
 
 
 def gate_defs(root: Path) -> tuple[bool, str]:
-    r = subprocess.run([_dg(), "check", "defs"], cwd=str(root), env=placeholder_env(root), capture_output=True, text=True)
+    r = subprocess.run([_dg(), "check", "defs"], cwd=str(root), env=placeholder_env(root), capture_output=True, text=True, encoding="utf-8")
     return r.returncode == 0, (r.stdout + r.stderr)[-4000:]
 
 
@@ -140,7 +140,7 @@ def gate_execute(root: Path, report: dict[str, Any], allow_target: str | None = 
         if all_duckdb:
             # DuckDB allows one writer process: run the steps one after another (freshness checks open the file too)
             cmd += ["--config-json", json.dumps({"execution": {"config": {"in_process": {}}}})]
-        r = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True)
+        r = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True, encoding="utf-8")
         out = r.stdout + r.stderr
         results.append({"job": j["dagster_job"], "id": j["id"], "ok": r.returncode == 0 and "RUN_FAILURE" not in out, "tail": out[-3000:]})
     return results

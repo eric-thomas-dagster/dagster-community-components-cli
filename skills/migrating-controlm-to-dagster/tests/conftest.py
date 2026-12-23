@@ -36,7 +36,7 @@ def dg_check(project, env=None):
     if not dg.exists():
         dg = shutil.which("dg")
     r = subprocess.run([str(dg), "check", "defs", "--use-active-venv"], cwd=project, capture_output=True, text=True,
-                       env=_env(project, env), timeout=600)
+                       env=_env(project, env), timeout=600, encoding="utf-8")
     return r.returncode, r.stdout + r.stderr
 
 
@@ -47,7 +47,7 @@ def run_in_project(project, script, env=None):
            "defs = importlib.import_module('ctm_migrated.definitions').defs\n"
            "job = defs.get_implicit_global_asset_job_def()\n")
     r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True,
-                       env=_env(project, env), timeout=600)
+                       env=_env(project, env), timeout=600, encoding="utf-8")
     if r.returncode != 0:
         raise AssertionError(r.stdout[-4000:] + "\n" + r.stderr[-6000:])
     return r.stdout

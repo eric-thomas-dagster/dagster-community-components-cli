@@ -91,7 +91,7 @@ def copy_scripts(dag: dict[str, Any], source_roots: list[str], package_dir: Path
             shutil.copy2(found, dest)
             rel = dest.relative_to(package_dir).as_posix()
             copied[t["task_id"]] = (copied.get(t["task_id"], "") + ", " if t["task_id"] in copied else "") + rel
-            jinja = " Its text has Jinja that nothing renders (Airflow does not render a script run by path either)." if ("{{" in found.read_text(errors="replace") or "{%" in found.read_text(errors="replace")) else ""
+            jinja = " Its text has Jinja that nothing renders (Airflow does not render a script run by path either)." if ("{{" in found.read_text(encoding="utf-8", errors="replace") or "{%" in found.read_text(encoding="utf-8", errors="replace")) else ""
             caveats.append({"task": t["task_id"], "kind": "degraded", "reason": f"the command runs the script `{ref}`, a file Airflow found at {found}: it was copied unchanged to `{rel}` in the package. The command still names `{ref}`: "
                                                                                  f"run the step from " + ("the package folder" if parts_[0] == "scripts" else "that folder") + f" (the Dagster code location's working directory is not the DAG folder) or change the path.{jinja}"})
     return caveats, copied

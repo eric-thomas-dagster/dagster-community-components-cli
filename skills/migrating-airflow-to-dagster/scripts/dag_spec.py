@@ -551,8 +551,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dag", action="append", default=[])
     ap.add_argument("--out-dir", type=Path, default=Path("rewrite"))
     a = ap.parse_args(argv)
-    ir = json.loads(a.ir.read_text())
-    load = lambda p: json.loads(p.read_text()) if p else None          # noqa: E731
+    ir = json.loads(a.ir.read_text(encoding="utf-8"))
+    load = lambda p: json.loads(p.read_text(encoding="utf-8")) if p else None          # noqa: E731
     report, manifest, parity = load(a.report), load(a.manifest), load(a.parity)
     a.out_dir.mkdir(parents=True, exist_ok=True)
     n = 0
@@ -560,8 +560,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.dag and d["dag_id"] not in a.dag:
             continue
         spec = build(d, report, manifest, parity, ir.get("airflow_version"), {"source_roots": ir.get("source_roots"), "source_files": ir.get("source_files"), "package_versions": ir.get("package_versions")})
-        (a.out_dir / f"{d['dag_id']}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True, default=str) + "\n")
-        (a.out_dir / f"{d['dag_id']}.spec.md").write_text(render_md(spec))
+        (a.out_dir / f"{d['dag_id']}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8")
+        (a.out_dir / f"{d['dag_id']}.spec.md").write_text(render_md(spec), encoding="utf-8")
         n += 1
     sk = 0
     for row in ((report or {}).get("import_failed") or []):             # DAG files Airflow could not import: a skeleton spec from the static scan (convert_ir.py report, `import_failed`)
@@ -569,8 +569,8 @@ def main(argv: list[str] | None = None) -> int:
             if a.dag and dag_id not in a.dag:
                 continue
             spec = IMF.skeleton_spec(row, dag_id)
-            (a.out_dir / f"{dag_id}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True, default=str) + "\n")
-            (a.out_dir / f"{dag_id}.spec.md").write_text(IMF.render_md(spec))
+            (a.out_dir / f"{dag_id}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8")
+            (a.out_dir / f"{dag_id}.spec.md").write_text(IMF.render_md(spec), encoding="utf-8")
             sk += 1
     print(f"wrote {n} spec(s) to {a.out_dir} (facts only; no secret value)" + (f"; {sk} skeleton spec(s) for DAG files that failed to import (static facts only)" if sk else ""))
     return 0

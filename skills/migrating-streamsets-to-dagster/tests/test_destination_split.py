@@ -61,7 +61,7 @@ def test_http_destination_becomes_a_second_asset_that_posts_the_rows(project, mo
     name, conf = HTTP
     est = _pipe(name, {**conf, "conf.resourceUrl": conf["conf.resourceUrl"].format(port=srv.server_port)})
     out = project(est, "ss_split_http")
-    doc = yaml.safe_load(next((out / "src" / "ss_split_http" / "defs").rglob("defs.yaml")).read_text())
+    doc = yaml.safe_load(next((out / "src" / "ss_split_http" / "defs").rglob("defs.yaml")).read_text(encoding="utf-8"))
     assert doc["type"].endswith("DataframeToHttpComponent") and doc["attributes"]["upstream_asset_key"] == "ss_split_demo"
     defs = importlib.import_module("ss_split_http.definitions").defs()
     keys = {k.to_user_string(): set(a.asset_deps[k] and [d.to_user_string() for d in a.asset_deps[k]]) for a in defs.assets for k in a.keys}
@@ -88,7 +88,7 @@ def test_kafka_destination_emits_the_kafka_component_and_dependency(project):
     est = _pipe("com_streamsets_pipeline_stage_destination_kafka_KafkaDTarget",
                 {"conf.topic": "orders", "conf.metadataBrokerList": "b:9092", "conf.dataFormat": "JSON"})
     out = project(est, "ss_split_kafka")
-    doc = yaml.safe_load(next((out / "src" / "ss_split_kafka" / "defs").rglob("defs.yaml")).read_text())
+    doc = yaml.safe_load(next((out / "src" / "ss_split_kafka" / "defs").rglob("defs.yaml")).read_text(encoding="utf-8"))
     assert doc["type"].endswith("DataframeToKafkaComponent") and doc["attributes"]["topic"] == "orders"
-    assert "kafka-python" in (out / "pyproject.toml").read_text()
-    assert json.loads((out / "sink_components.json").read_text()) == ["ss_split_demo_dest_01"]
+    assert "kafka-python" in (out / "pyproject.toml").read_text(encoding="utf-8")
+    assert json.loads((out / "sink_components.json").read_text(encoding="utf-8")) == ["ss_split_demo_dest_01"]

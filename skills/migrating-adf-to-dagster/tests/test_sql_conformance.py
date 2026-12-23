@@ -29,11 +29,11 @@ def db(tmp_path, monkeypatch):
 
 
 def test_the_pages_state_the_rules_we_rely_on():
-    sc = (DATA / "adf-transform-data-using-script.md").read_text()
+    sc = (DATA / "adf-transform-data-using-script.md").read_text(encoding="utf-8")
     assert "resultSetCount" in sc and "recordsAffected" in sc and "explicitly reference each parameter" in sc and "5000 rows" in sc
-    sql = (DATA / "adf-connector-azure-sql-database.md").read_text()
+    sql = (DATA / "adf-connector-azure-sql-database.md").read_text(encoding="utf-8")
     assert "autoCreate" in sql and "useTempDB" in sql and "**Insert** and **Upsert**" in sql
-    assert "(all lower case)" in (DATA / "adf-transform-data-using-stored-procedure.md").read_text()
+    assert "(all lower case)" in (DATA / "adf-transform-data-using-stored-procedure.md").read_text(encoding="utf-8")
 
 
 # ---- Script activity ------------------------------------------------------------------------------------------------------------------------
@@ -63,9 +63,9 @@ def _script_pipeline(tmp_path, scripts):
     fx = tmp_path / "f"
     for d in ("pipeline", "linkedService"):
         (fx / d).mkdir(parents=True, exist_ok=True)
-    (fx / "linkedService" / "Db.json").write_text(json.dumps({"name": "Db", "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}))
+    (fx / "linkedService" / "Db.json").write_text(json.dumps({"name": "Db", "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}), encoding="utf-8")
     (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"parameters": {"v": {"type": "String", "defaultValue": "7"}}, "activities": [
-        {"name": "S", "type": "Script", "linkedServiceName": {"referenceName": "Db", "type": "LinkedServiceReference"}, "typeProperties": {"scripts": scripts, "scriptBlockExecutionTimeout": "00:05:00"}}]}}))
+        {"name": "S", "type": "Script", "linkedServiceName": {"referenceName": "Db", "type": "LinkedServiceReference"}, "typeProperties": {"scripts": scripts, "scriptBlockExecutionTimeout": "00:05:00"}}]}}), encoding="utf-8")
     return convert(load(fx), pkg="p")
 
 
@@ -133,11 +133,11 @@ def _copy_pipeline(tmp_path, source, sink, extra=None):
         (fx / d).mkdir(parents=True, exist_ok=True)
     ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
     for n in ("S", "D"):
-        (fx / "linkedService" / f"{n}.json").write_text(json.dumps({"name": n, "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}))
-        (fx / "dataset" / f"{n}T.json").write_text(json.dumps({"name": f"{n}T", "properties": {"linkedServiceName": ref(n), "type": "AzureSqlTable", "typeProperties": {"tableName": "t"}}}))
+        (fx / "linkedService" / f"{n}.json").write_text(json.dumps({"name": n, "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}), encoding="utf-8")
+        (fx / "dataset" / f"{n}T.json").write_text(json.dumps({"name": f"{n}T", "properties": {"linkedServiceName": ref(n), "type": "AzureSqlTable", "typeProperties": {"tableName": "t"}}}), encoding="utf-8")
     (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": [{"name": "C", "type": "Copy",
         "inputs": [{"referenceName": "ST", "type": "DatasetReference"}], "outputs": [{"referenceName": "DT", "type": "DatasetReference"}],
-        "typeProperties": {"source": {"type": "AzureSqlSource", **source}, "sink": {"type": "AzureSqlSink", **sink}, **(extra or {})}}]}}))
+        "typeProperties": {"source": {"type": "AzureSqlSource", **source}, "sink": {"type": "AzureSqlSink", **sink}, **(extra or {})}}]}}), encoding="utf-8")
     return convert(load(fx), pkg="p")
 
 

@@ -48,7 +48,7 @@ def test_the_async_time_sensor_is_an_alias_of_the_time_sensor():
 def test_file_sensor_reads_its_base_path_from_the_named_connection(tmp_path, monkeypatch):
     import json
     (tmp_path / "in").mkdir()
-    (tmp_path / "in" / "a.csv").write_text("x")
+    (tmp_path / "in" / "a.csv").write_text("x", encoding="utf-8")
     rt = _rt()
     monkeypatch.setenv("AIRFLOW_CONN_MY_FS", json.dumps({"conn_type": "fs", "extra": {"path": str(tmp_path)}}))
     assert rt["file_sensor"]("in/a.csv", False, "my_fs") and not rt["file_sensor"]("in/b.csv", False, "my_fs")

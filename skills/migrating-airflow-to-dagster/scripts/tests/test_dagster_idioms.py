@@ -115,11 +115,11 @@ def converted(tmp_path_factory):
     (root / "dags").mkdir()
     (root / "dags" / "idioms_dag.py").write_text(textwrap.dedent(DAG_SRC), encoding="utf-8")
     ir = root / "ir.json"
-    subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(root / "dags"), "--out", str(ir)], check=True, capture_output=True, text=True)
+    subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(root / "dags"), "--out", str(ir)], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
     pkg = "pkg_idioms"
     out = root / "src" / pkg / "defs"
     r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--output", "python", "--out-dir", str(out), "--report", str(root / "report.json")],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-2000:]
     (root / "src" / pkg / "__init__.py").touch()
     sys.path.insert(0, str(root / "src"))

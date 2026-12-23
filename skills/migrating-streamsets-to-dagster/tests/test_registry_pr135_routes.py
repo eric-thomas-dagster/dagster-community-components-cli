@@ -49,7 +49,7 @@ def project(tmp_path):
 
 
 def _defs_yaml(out, pkg):
-    return yaml.safe_load(next((out / "src" / pkg / "defs").rglob("defs.yaml")).read_text())
+    return yaml.safe_load(next((out / "src" / pkg / "defs").rglob("defs.yaml")).read_text(encoding="utf-8"))
 
 
 # ---- Delta Lake -> dataframe_to_databricks ----------------------------------------------------------------------------------------------------
@@ -74,10 +74,10 @@ def test_delta_lake_with_a_literal_table_and_drift_is_written_by_dataframe_to_da
         "host_env_var": "SDC_DATABRICKS_HOST_DATABRICKSDELTALAKE_01", "token_env_var": "SDC_SECRET_DATABRICKSDELTALAKE_01_TOKEN", "upstream_asset_key": "ss_delta_sink"}
     code = pipeline_code(out / "src" / "ss_p135_dbx" / "defs")
     assert "rt.frame_sink(" in code and "rt.delta_target(" not in code and "rt.frame(run, typed=True)" in code
-    pyproject = (out / "pyproject.toml").read_text()
+    pyproject = (out / "pyproject.toml").read_text(encoding="utf-8")
     assert '"dagster-community-components>=0.10.229"' in pyproject and '"databricks-sql-connector"' in pyproject
     assert pyproject.count("dagster-community-components") == 1                     # one requirement, at the highest pin
-    meta = json.loads((out / "sink_components.json").read_text())
+    meta = json.loads((out / "sink_components.json").read_text(encoding="utf-8"))
     assert meta == ["ss_delta_sink_databricksdeltalake_01"]
 
 
@@ -236,7 +236,7 @@ def _run_mongo(project, monkeypatch, tmp_path, pkg, otype, field, init, docs):
     monkeypatch.setenv("SDC_SECRET_MONGODB_01_CONNECTION_STRING", "mongodb://test")
     out_dir = tmp_path / f"w_{pkg}"
     out = project(_mongo(out_dir, otype, field, init), pkg)
-    assert '"pymongo"' in (out / "pyproject.toml").read_text() and '"dagster-community-components>=0.10.229"' in (out / "pyproject.toml").read_text()
+    assert '"pymongo"' in (out / "pyproject.toml").read_text(encoding="utf-8") and '"dagster-community-components>=0.10.229"' in (out / "pyproject.toml").read_text(encoding="utf-8")
     code = pipeline_code(out / "src" / pkg / "defs")
     assert "rt.frame_origin(" in code and "rt.mongo_origin(" not in code and "drop=[]" in code
     defs = importlib.import_module(f"{pkg}.definitions").defs()
@@ -247,7 +247,7 @@ def _run_mongo(project, monkeypatch, tmp_path, pkg, otype, field, init, docs):
             f.unlink()
         r = dg.materialize(executable(defs), resources=defs.resources, instance=inst, raise_on_error=False)
         assert r.success, [e for e in r.all_events if e.is_failure]
-        return sorted((json.loads(x) for f in out_dir.glob("*") for x in f.read_text().splitlines()), key=lambda d: d["n"])
+        return sorted((json.loads(x) for f in out_dir.glob("*") for x in f.read_text(encoding="utf-8").splitlines()), key=lambda d: d["n"])
     return run, inst
 
 
@@ -328,5 +328,5 @@ def test_s3_project_depends_on_dagster_aws_and_the_next_registry(project, fix):
     from streamsets_to_dagster.loader import load
     est = load(fix / "AWS Marketplace Data - Disbursed.json")
     out = project(est, "ss_p135_s3")
-    text = (out / "pyproject.toml").read_text()
+    text = (out / "pyproject.toml").read_text(encoding="utf-8")
     assert '"dagster-aws"' in text and '"dagster-community-components>=0.10.229"' in text and '"s3fs"' not in text

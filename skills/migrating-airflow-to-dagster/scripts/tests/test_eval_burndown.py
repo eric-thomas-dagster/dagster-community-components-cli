@@ -43,22 +43,22 @@ def test_dedupe_ir_keeps_one_entry_per_id_and_leaves_clean_irs_alone():
 
 def test_ir_dag_and_spec_use_the_row_file(tmp_path):
     (tmp_path / "irs").mkdir()
-    (tmp_path / "irs" / "r.3.json").write_text(json.dumps(dup_ir()))
+    (tmp_path / "irs" / "r.3.json").write_text(json.dumps(dup_ir()), encoding="utf-8")
     d, ver = C.ir_dag(tmp_path, {"key": "r::top", "repo": "r", "airflow": "3", "dag_id": "top", "file": "top.py"})
     assert d["default_args"]["retries"] == 3 and ver == "3.4.0"
 
 
 def test_the_converter_is_given_the_ir_of_the_file_airflow_runs(tmp_path, monkeypatch):
     (tmp_path / "irs").mkdir()
-    (tmp_path / "irs" / "r.3.json").write_text(json.dumps(dup_ir()))
+    (tmp_path / "irs" / "r.3.json").write_text(json.dumps(dup_ir()), encoding="utf-8")
     manifest = {"dags": [{"key": "r::top", "repo": "r", "dag_id": "top", "file": "exercises/top.py"}, {"key": "r::other", "repo": "r", "dag_id": "other", "file": "other.py"}]}
     seen = {}
 
     def fake_run(cmd, **kw):
         irp = Path(cmd[2])
-        seen["ir"] = json.loads(irp.read_text())
+        seen["ir"] = json.loads(irp.read_text(encoding="utf-8"))
         rep = Path(cmd[cmd.index("--report") + 1])
-        rep.write_text(json.dumps({"dags": {"top": {"status": "converted"}}}))
+        rep.write_text(json.dumps({"dags": {"top": {"status": "converted"}}}), encoding="utf-8")
     monkeypatch.setattr(EB.C, "run_group", fake_run)
     row = {"key": "r::top", "repo": "r", "airflow": "3", "dag_id": "top"}
     src, rep = EB.converter_src(tmp_path, row, tmp_path / "conv", manifest)
@@ -71,8 +71,8 @@ def test_local_deps_find_data_files_when_the_repository_root_is_a_symlink(tmp_pa
     real = tmp_path / "real" / "repo"
     (real / "dags").mkdir(parents=True)
     (real / "include").mkdir()
-    (real / "include" / "my_log.csv").write_text("a,b\n")
-    (real / "dags" / "d.py").write_text('FILE_PATH = "include/my_log.csv"\n')
+    (real / "include" / "my_log.csv").write_text("a,b\n", encoding="utf-8")
+    (real / "dags" / "d.py").write_text('FILE_PATH = "include/my_log.csv"\n', encoding="utf-8")
     work = tmp_path / "work"
     work.mkdir()
     (work / "repos").symlink_to(tmp_path / "real")
@@ -195,7 +195,7 @@ def write_behavior(work, run, name, verdict, thin=False, detail=None, mtime=None
     d.mkdir(parents=True, exist_ok=True)
     f = d / "behavior.json"
     ru = {"verdict": verdict, "why": "w", "thin": thin, **({"detail": detail} if detail else {})}
-    f.write_text(json.dumps({"key": f"{repo}::{name}", "dag_id": name, "repo": repo, "routes": {"converter": {"rollup": ru, "dimensions": {"files": {"verdict": "not-compared"}}}}, "baseline": {"class": ["baseline-failed" if verdict == "baseline-failed" else "ok", "x"]}}))
+    f.write_text(json.dumps({"key": f"{repo}::{name}", "dag_id": name, "repo": repo, "routes": {"converter": {"rollup": ru, "dimensions": {"files": {"verdict": "not-compared"}}}}, "baseline": {"class": ["baseline-failed" if verdict == "baseline-failed" else "ok", "x"]}}), encoding="utf-8")
     if mtime:
         os.utime(f, (mtime, mtime))
 
@@ -203,7 +203,7 @@ def write_behavior(work, run, name, verdict, thin=False, detail=None, mtime=None
 def write_conv(conv, repo, dags):
     d = Path(conv) / f"{repo}.3.ra"
     d.mkdir(parents=True, exist_ok=True)
-    (d / "report.json").write_text(json.dumps({"dags": dags}))
+    (d / "report.json").write_text(json.dumps({"dags": dags}), encoding="utf-8")
 
 
 def run_cli(*args):
@@ -219,7 +219,7 @@ def test_save_takes_the_freshest_behavior_per_dag_across_work_dirs(tmp_path, cap
     write_conv(tmp_path / "conv", "r", {"a": {"status": "converted", "caveats": [{"kind": "stub", "task": "t"}, {"kind": "degraded", "task": "u"}]}, "b": {"status": "converted", "caveats": []}})
     out = tmp_path / "snap.json"
     assert run_cli("save", tmp_path / "w1", tmp_path / "w2", "--conv-dir", tmp_path / "conv", "--out", out) == 0
-    s = json.loads(out.read_text())
+    s = json.loads(out.read_text(encoding="utf-8"))
     assert s["counts"]["dags"] == 4 and s["counts"]["by_verdict"]["stub-matches-failure"] == 1 and s["counts"]["strict_thin"] == 1 and s["counts"]["strict_substantive"] == 1
     a = s["dags"]["r::a"]
     assert a["verdict"] == "equivalent" and a["kind"] == "substantive" and {k: v for k, v in a["converter"].items() if k != "texts"} == {"deferred": False, "stubs": ["t"], "degraded": ["u"], "caveats": 2} and len(a["converter"]["texts"]) == 2
@@ -268,7 +268,7 @@ def test_check_is_clean_when_nothing_got_worse(tmp_path, capsys):
 
 
 def test_the_shipped_snapshot_is_well_formed():
-    s = json.loads(V.DEFAULT_SNAPSHOT.read_text())
+    s = json.loads(V.DEFAULT_SNAPSHOT.read_text(encoding="utf-8"))
     assert s["counts"]["dags"] == len(s["dags"]) and sum(s["counts"]["by_verdict"].values()) == len(s["dags"])
     assert all(e["verdict"] in list(V.RANK) + [V.UNRANKED] for e in s["dags"].values())
 

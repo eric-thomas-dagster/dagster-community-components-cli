@@ -22,7 +22,7 @@ class FakeSnowflake(SnowflakeResource):
     def get_object_to_set_on_execution_context(self): return self
     @contextlib.contextmanager
     def get_connection(self, *a, **k): yield _Conn()
-attrs = yaml.safe_load(pathlib.Path("src/ex04_trial/defs/example_04_per_file/defs.yaml").read_text())["attributes"]; attrs["retries"] = 0
+attrs = yaml.safe_load(pathlib.Path("src/ex04_trial/defs/example_04_per_file/defs.yaml").read_text(encoding="utf-8"))["attributes"]; attrs["retries"] = 0
 res = {"aws_default": FakeS3(), "snowflake_default": FakeSnowflake(account="x", user="x", password="x")}
 defs = S3PerFileLoad(**attrs).build_defs(None)
 assets = [a for a in defs.assets if isinstance(a, dg.AssetsDefinition)]

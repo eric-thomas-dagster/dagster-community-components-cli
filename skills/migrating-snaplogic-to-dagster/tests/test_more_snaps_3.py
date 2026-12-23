@@ -78,7 +78,7 @@ def test_jdbc_snaps_run_against_sqlite(tmp_path):
     con.close()
     e = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(tmp_path / "files"), "DAGSTER_HOME": str(home),
          "SL_SQL_DB_ACCT_URL": f"sqlite:///{db}"}
-    p = subprocess.run([str(REG_PY), "-c", _RUN], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600)
+    p = subprocess.run([str(REG_PY), "-c", _RUN], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-3000:]
     r = json.loads(p.stdout.split("RESULT", 1)[1])
     assert r["success"], r["fail"]
@@ -165,7 +165,7 @@ def test_elt_select_and_transform_compose_sql_on_dagster(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     e = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(tmp_path / "files"), "DAGSTER_HOME": str(home)}
-    p = subprocess.run([str(REG_PY), "-c", _RUN], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600)
+    p = subprocess.run([str(REG_PY), "-c", _RUN], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-3000:]
     r = json.loads(p.stdout.split("RESULT", 1)[1])
     assert r["success"], r["fail"]

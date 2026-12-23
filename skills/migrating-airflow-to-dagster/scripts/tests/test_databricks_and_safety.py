@@ -25,7 +25,7 @@ import safe_validate as SV  # noqa: E402
 def sample_ir(tmp_path_factory):
     out = tmp_path_factory.mktemp("ir") / "ir.json"
     subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(SAMPLES), "--out", str(out)], check=True, capture_output=True)
-    return json.loads(out.read_text())
+    return json.loads(out.read_text(encoding="utf-8"))
 
 
 def _task(ir, dag_id, tid):
@@ -108,28 +108,28 @@ def _convert(ir_path, out, mode):
     env = {**os.environ, "AIRFLOW_MIGRATION_SERVICE_CALLS": mode}
     subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir_path), "--out-dir", str(out / "pkg" / "defs"), "--report", str(out / "report.json"), "--no-smoke-import"],
                    check=True, capture_output=True, env=env)
-    return json.loads((out / "report.json").read_text())
+    return json.loads((out / "report.json").read_text(encoding="utf-8"))
 
 
 def test_service_calls_registry_uses_registry_resources(sample_ir, tmp_path):
     ir = tmp_path / "ir.json"
-    ir.write_text(json.dumps(sample_ir))
+    ir.write_text(json.dumps(sample_ir), encoding="utf-8")
     report = _convert(ir, tmp_path / "reg", "registry")
     assert report["dags"]["databricks_lakehouse"]["status"] == "converted"
-    yaml = (tmp_path / "reg" / "pkg" / "defs" / "registry_resources" / "defs.yaml").read_text()
+    yaml = (tmp_path / "reg" / "pkg" / "defs" / "registry_resources" / "defs.yaml").read_text(encoding="utf-8")
     assert "DatabricksJobsResourceComponent" in yaml and "DatabricksSqlResourceComponent" in yaml and "SQLUrlResourceComponent" in yaml
-    mod = (tmp_path / "reg" / "pkg" / "defs" / "databricks_lakehouse.py").read_text()
+    mod = (tmp_path / "reg" / "pkg" / "defs" / "databricks_lakehouse.py").read_text(encoding="utf-8")
     assert "'databricks_dev__jobs'" in mod and "'databricks_dev__sql'" in mod and "databricks_run(" not in mod
     assert report["connections"]["databricks_dev__jobs"]["environment"] == ["DATABRICKS_DEV_HOST", "DATABRICKS_DEV_TOKEN"]
 
 
 def test_service_calls_shims_keeps_the_plain_python_and_one_resource_per_connection(sample_ir, tmp_path):
     ir = tmp_path / "ir.json"
-    ir.write_text(json.dumps(sample_ir))
+    ir.write_text(json.dumps(sample_ir), encoding="utf-8")
     _convert(ir, tmp_path / "shim", "shims")
-    mod = (tmp_path / "shim" / "pkg" / "defs" / "databricks_lakehouse.py").read_text()
+    mod = (tmp_path / "shim" / "pkg" / "defs" / "databricks_lakehouse.py").read_text(encoding="utf-8")
     assert "databricks_run(" in mod and "databricks_sql(" in mod
-    res = (tmp_path / "shim" / "pkg" / "defs" / "resources.py").read_text()
+    res = (tmp_path / "shim" / "pkg" / "defs" / "resources.py").read_text(encoding="utf-8")
     assert "'databricks_dev': DatabricksClientResource" in res          # the jobs resource survives a SQL task on the same connection
 
 
@@ -203,10 +203,10 @@ def test_placeholders_are_inert(name):
 
 
 def test_project_env_names_reads_envvar_yaml_and_report(tmp_path):
-    (tmp_path / "a.py").write_text("import dagster as dg\nx = dg.EnvVar('DBX_HOST')\ny = os.environ.get('SVC_URL')\n")
-    (tmp_path / "defs.yaml").write_text("attributes:\n  host: '{{ env.WH_HOST }}'\n  token_env_var: WH_TOKEN\n")
+    (tmp_path / "a.py").write_text("import dagster as dg\nx = dg.EnvVar('DBX_HOST')\ny = os.environ.get('SVC_URL')\n", encoding="utf-8")
+    (tmp_path / "defs.yaml").write_text("attributes:\n  host: '{{ env.WH_HOST }}'\n  token_env_var: WH_TOKEN\n", encoding="utf-8")
     rep = tmp_path / "report.json"
-    rep.write_text(json.dumps({"connections": {"c": {"environment": ["C_URL (a SQLAlchemy URL)"]}}}))
+    rep.write_text(json.dumps({"connections": {"c": {"environment": ["C_URL (a SQLAlchemy URL)"]}}}), encoding="utf-8")
     assert PG.project_env_names(tmp_path, rep) == {"DBX_HOST", "SVC_URL", "WH_HOST", "WH_TOKEN", "C_URL"}
 
 
@@ -226,12 +226,12 @@ def test_compare_outputs_match_diff_and_read_only(tmp_path):
     _db(tmp_path / "b.db")
     _db(tmp_path / "c.db", bump=1.0)
     env = tmp_path / ".env"
-    env.write_text(f"A_URL=sqlite:///{(tmp_path / 'a.db').as_posix()}\nB_URL=sqlite:///{(tmp_path / 'b.db').as_posix()}\nC_URL=sqlite:///{(tmp_path / 'c.db').as_posix()}\n")
+    env.write_text(f"A_URL=sqlite:///{(tmp_path / 'a.db').as_posix()}\nB_URL=sqlite:///{(tmp_path / 'b.db').as_posix()}\nC_URL=sqlite:///{(tmp_path / 'c.db').as_posix()}\n", encoding="utf-8")
     base = ["--env-file", str(env), "--left", "A_URL", "--table", "t", "--where", "ds = 'd1'", "--key", "id"]
     assert CO.main([*base, "--right", "B_URL"]) == 0
     out = tmp_path / "o.json"
     assert CO.main([*base, "--right", "C_URL", "--out", str(out)]) == 1
-    diffs = json.loads(out.read_text())["results"][0]["diffs"]
+    diffs = json.loads(out.read_text(encoding="utf-8"))["results"][0]["diffs"]
     assert any(d.startswith("amount.sum") for d in diffs) and any("sample row 2" in d for d in diffs)
     assert CO.main(["--env-file", str(env), "--left", "A_URL", "--right", "B_URL", "--table", "t", "--where", "1=1; delete from t"]) == 2
     assert sqlite3.connect(tmp_path / "a.db").execute("select count(*) from t").fetchone()[0] == 8
@@ -241,5 +241,5 @@ def test_compare_outputs_refuses_a_production_database(tmp_path):
     pytest.importorskip("sqlalchemy")
     import compare_outputs as CO
     env = tmp_path / ".env"
-    env.write_text("A_URL=postgresql://u:p@analytics.prod.acme.com/a\nB_URL=postgresql://u:p@analytics.dev.acme.com/a\n")
+    env.write_text("A_URL=postgresql://u:p@analytics.prod.acme.com/a\nB_URL=postgresql://u:p@analytics.dev.acme.com/a\n", encoding="utf-8")
     assert CO.main(["--env-file", str(env), "--left", "A_URL", "--right", "B_URL", "--table", "t"]) == 3

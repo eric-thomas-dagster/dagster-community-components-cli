@@ -94,7 +94,7 @@ def env_for(project: Path, extra: dict | None = None) -> dict:
 def introspect(project: Path, python: str | None = None, pkg: str | None = None) -> tuple[dict | None, str]:
     project = Path(project).resolve()
     pkg = pkg or package_of(project)
-    p = subprocess.run([python or default_python(project), "-c", SCRIPT, pkg], cwd=project, capture_output=True, text=True, env=env_for(project))
+    p = subprocess.run([python or default_python(project), "-c", SCRIPT, pkg], cwd=project, capture_output=True, text=True, env=env_for(project), encoding="utf-8")
     line = next((ln for ln in p.stdout.splitlines() if ln.startswith("SS_INTROSPECT=")), None)
     if p.returncode != 0 or line is None:
         err = [ln for ln in (p.stderr or p.stdout).splitlines() if ln.strip() and "Warning" not in ln and "warnings.warn" not in ln]

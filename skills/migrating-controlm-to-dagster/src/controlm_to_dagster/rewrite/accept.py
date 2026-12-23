@@ -148,7 +148,7 @@ def env_for(project: Path, extra=None) -> dict:
 
 
 def _run_py(python, script, args, project, extra_env=None, timeout=900):
-    return subprocess.run([python, "-c", script, *args], cwd=project, capture_output=True, text=True, env=env_for(project, extra_env), timeout=timeout)
+    return subprocess.run([python, "-c", script, *args], cwd=project, capture_output=True, text=True, env=env_for(project, extra_env), timeout=timeout, encoding="utf-8")
 
 
 def _marker(out: str, tag: str):
@@ -264,7 +264,7 @@ def g_load(ctx):
     cmd = dg_command(ctx.python)
     how = "dg check defs"
     if cmd:
-        r = subprocess.run(cmd, cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project), timeout=900)
+        r = subprocess.run(cmd, cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project), timeout=900, encoding="utf-8")
         if r.returncode != 0:
             return gate("definitions_load", False, "dg check defs: " + _tail(r.stdout + r.stderr))
     else:

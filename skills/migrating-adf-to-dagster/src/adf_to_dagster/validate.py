@@ -27,7 +27,7 @@ class GateResult:
 
 def _load_defs(project: Path) -> tuple[dict | None, str]:
     proc = subprocess.run(["uv", "run", "dg", "list", "defs", "--json"], cwd=project,
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         return None, (proc.stderr or proc.stdout)[-2000:]
     start = proc.stdout.find("{")
@@ -172,7 +172,7 @@ def execute(project: Path) -> ExecResult:
     import yaml
     skip: list[str] = []                       # nothing is skipped: spark_livy_batch_asset has dry_run since 0.10.228 (0.10.227 skipped it), the ADLS component since 0.10.209
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
-                          env={**__import__("os").environ, "ADF_DRY_RUN": "1", "ADF_EXEC_SKIP": json.dumps(skip)})
+                          env={**__import__("os").environ, "ADF_DRY_RUN": "1", "ADF_EXEC_SKIP": json.dumps(skip)}, encoding="utf-8")
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("ADF_EXEC_RESULT=")), None)
     if proc.returncode != 0 or line is None:
         res.problem = f"gate 4 could not run: {(proc.stderr or proc.stdout)[-1500:]}"

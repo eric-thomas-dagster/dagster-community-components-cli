@@ -40,9 +40,9 @@ def test_row21_reference_files_use_os_auto_and_the_project_asks_for_no_pool_os(t
     linux = types.SimpleNamespace(virtual_machine_configuration=types.SimpleNamespace(node_agent_sku_id="batch.node.ubuntu 22.04"),
                                   cloud_service_configuration=None)
     result, out, seen, r = _run(tmp_path, monkeypatch, linux)
-    text = next((out / "src").rglob("adf_batch_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_batch_*/defs.yaml")).read_text(encoding="utf-8")
     assert "os: auto" in text
-    generated = " ".join(p.read_text(errors="ignore") for p in out.rglob("*") if p.is_file())
+    generated = " ".join(p.read_text(encoding="utf-8", errors="ignore") for p in out.rglob("*") if p.is_file())
     assert "POOL_OS" not in generated and "POOL_OS" not in " ".join(result.questions["P"])
     notes = " ".join(next(i for i in result.items if i.source == "P").notes)
     assert "os: auto" in notes and "POOL_OS" not in notes

@@ -50,11 +50,11 @@ flow()
 def _ir(tmp_path, src):
     d = tmp_path / "dags"
     d.mkdir()
-    (d / "d.py").write_text(src)
+    (d / "d.py").write_text(src, encoding="utf-8")
     out = tmp_path / "ir.json"
-    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(d), "--out", str(out)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(d), "--out", str(out)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    return json.loads(out.read_text())
+    return json.loads(out.read_text(encoding="utf-8"))
 
 
 def test_a_with_block_calls_module_level_tasks(tmp_path):

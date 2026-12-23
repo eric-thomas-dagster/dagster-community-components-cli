@@ -40,13 +40,13 @@ with DAG("consumer", start_date=pendulum.datetime(2024, 1, 1), schedule=[AssetAl
 def _run(tmp_path, src):
     d = tmp_path / "dags"
     d.mkdir()
-    (d / "d.py").write_text(src)
+    (d / "d.py").write_text(src, encoding="utf-8")
     ir, rep = tmp_path / "ir.json", tmp_path / "report.json"
     for args in ([str(SCRIPTS / "static_ir.py"), str(d), "--out", str(ir)],
                  [str(SCRIPTS / "convert_ir.py"), str(ir), "--out-dir", str(tmp_path / "p" / "pkg" / "defs"), "--report", str(rep)]):
-        r = subprocess.run([sys.executable, *args], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, *args], capture_output=True, text=True, encoding="utf-8")
         assert r.returncode == 0, r.stderr
-    return json.loads(ir.read_text()), json.loads(rep.read_text()), tmp_path / "p" / "pkg" / "defs"
+    return json.loads(ir.read_text(encoding="utf-8")), json.loads(rep.read_text(encoding="utf-8")), tmp_path / "p" / "pkg" / "defs"
 
 
 def test_the_four_shapes_are_read_statically_and_convert(tmp_path):
@@ -57,8 +57,8 @@ def test_the_four_shapes_are_read_statically_and_convert(tmp_path):
     assert lab["timetable"]["kind"] == "cron_trigger" and lab["timetable"]["cron"] == "15 6 * * *"
     ups = {t["task_id"]: sorted(t.get("upstream", [])) for t in lab["tasks"]}
     assert ups == {"a": [], "x": ["a"], "y": ["a"], "j": ["x", "y"]}                 # a >> Label(o) >> t is a >> t
-    assert "cron_schedule='15 6 * * *'" in (defs / "labels.py").read_text()
-    assert "delay=300" in (defs / "labels.py").read_text()                            # pendulum.duration(minutes=5)
+    assert "cron_schedule='15 6 * * *'" in (defs / "labels.py").read_text(encoding="utf-8")
+    assert "delay=300" in (defs / "labels.py").read_text(encoding="utf-8")                            # pendulum.duration(minutes=5)
     con = dags["consumer"]["timetable"]
     assert con["kind"] == "asset_triggered" and con["assets"] == ["my-alias"] and con["asset_aliases"] == ["my-alias"]
     assert [t["outlets"] for t in dags["producer"]["tasks"]] == [["my-alias"]]
@@ -83,7 +83,7 @@ def test_corpus_counts_prints_counts_only(tmp_path, capsys):
 def make_secret_thing(n):
     return DAG(n)
 make_secret_thing(f"x_{1}")
-''')
+''', encoding="utf-8")
     assert corpus_counts.main([str(d), "--reasons", "5"]) == 0
     out = capsys.readouterr().out
     res = json.loads(out)

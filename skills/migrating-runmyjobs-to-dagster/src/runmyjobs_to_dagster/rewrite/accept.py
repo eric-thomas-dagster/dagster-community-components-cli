@@ -101,7 +101,7 @@ def _closure(parents: dict[str, list[str]], key: str) -> set[str]:
 def g_load(ctx: Ctx) -> dict:
     dg = dg_command(ctx.python)
     if dg:
-        r = subprocess.run(dg + ["check", "defs"], cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project), timeout=600)
+        r = subprocess.run(dg + ["check", "defs"], cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project), timeout=600, encoding="utf-8")
         if r.returncode != 0:
             return gate("definitions_load", False, "dg check defs: " + _tail(r.stdout + r.stderr))
         how = "dg check defs"
@@ -427,7 +427,7 @@ def g_tests(ctx: Ctx) -> dict:
     tdir.mkdir(exist_ok=True)
     f = tdir / f"test_{ctx.uid}_rewrite.py"
     f.write_text(TEST_TEMPLATE.format(unit=ctx.spec["unit"], contract=pprint.pformat(con, width=140, sort_dicts=True)), encoding="utf-8")
-    r = subprocess.run([ctx.python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore", "-rs", str(f)], cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project), timeout=900)
+    r = subprocess.run([ctx.python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore", "-rs", str(f)], cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project), timeout=900, encoding="utf-8")
     out = r.stdout
     summ = [ln for ln in out.strip().splitlines() if re.search(r"\d+ (passed|failed|skipped|error)", ln)][-1:] or [_tail(r.stderr, 200)]
     skipped = re.findall(r"SKIPPED \[\d+\] [^:]+:\d+: (not materialized: .*)", out)
@@ -493,7 +493,7 @@ bad = []
 for f in files:
     if f.suffix == ".py":
         try:
-            tree = ast.parse(f.read_text())
+            tree = ast.parse(f.read_text(encoding="utf-8"))
         except SyntaxError as e:
             bad.append(f"{f.name}: syntax error {e.msg}"); continue
         for node in ast.walk(tree):
@@ -533,7 +533,7 @@ print("RMJ_APIS=" + json.dumps(bad))
 
 
 def g_apis(ctx: Ctx) -> dict:
-    r = subprocess.run([ctx.python, "-c", _API_SCRIPT, *map(str, ctx.files)], cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project))
+    r = subprocess.run([ctx.python, "-c", _API_SCRIPT, *map(str, ctx.files)], cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project), encoding="utf-8")
     line = next((ln for ln in r.stdout.splitlines() if ln.startswith("RMJ_APIS=")), None)
     if line is None:
         return gate("no_invented_apis", False, "could not check: " + _tail(r.stderr, 300))

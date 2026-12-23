@@ -54,7 +54,7 @@ def _run(tmp_path, out, mod, prelude="", env=None, expect_ok=True):
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     e = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(tmp_path / "files"), "DAGSTER_HOME": str(home), **(env or {})}
-    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600)
+    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-3000:]
     assert ("SUCCESS" in p.stdout) == expect_ok, p.stdout[-3000:] + p.stderr[-3000:]
     return p.stdout
@@ -308,7 +308,7 @@ def test_redshift_and_sql_server_selects_run_with_column_names(tmp_path):
     _run(tmp_path, out, "sql_synthetic", prelude, SQL_ENV)
     assert _read(tmp_path, "redshift.json") == [{"id": 1, "name": "ann"}, {"id": 2, "name": "bob"}]       # no input view: no 'original'
     assert _read(tmp_path, "mssql.json") == [{"id": 7, "name": "cy"}]
-    sqls = [c[0] for c in json.loads(calls.read_text())]
+    sqls = [c[0] for c in json.loads(calls.read_text(encoding="utf-8"))]
     assert """SELECT * FROM "snappod"."employee_data" WHERE employee_code = 'E7'""" in sqls          # schema-qualified table used as given; parameter applied
     assert "delete from snappod.staging where loaded = true" in sqls
 
@@ -394,7 +394,7 @@ def test_file_reader_writer_run_through_s3_and_sftp_resources(tmp_path):
     outf = tmp_path / "sftp.json"
     _run(tmp_path, tmp_path / "out", "p1", f"OUTF = {str(outf)!r}\n" + _FAKE_S3_SFTP,
          {"SL_S3_AWS_ACCESS_KEY_ID": "AK", "SL_S3_AWS_SECRET_ACCESS_KEY": "SK", "SL_SFTP_BOX_HOST": "sftp.example", "SL_SFTP_BOX_USER": "u", "SL_SFTP_BOX_PASSWORD": "PW"})
-    written = json.loads(outf.read_text())
+    written = json.loads(outf.read_text(encoding="utf-8"))
     assert json.loads(written["/out/x.json"]) == [{"a": 1}, {"a": 2}] and written["/out"] == "<dir>"
 
 
@@ -449,7 +449,7 @@ def test_pipeline_execute_task_loads_and_fails_loudly_without_its_invoke_url(tmp
     (tmp_path / "home").mkdir()
     env = {**os.environ, "PYTHONPATH": str(out / "src"), "DAGSTER_HOME": str(tmp_path / "home"), "SNAPLOGIC_EMAIL": "e@example.com", "SNAPLOGIC_PASSWORD": "pw"}
     env.pop("SL_TASK_REMOTECHILD_INVOKE_URL", None)
-    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path, timeout=600)
+    p = subprocess.run([str(REG_PY), "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path, timeout=600, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-3000:]
     assert "DEPS ['parent']" in p.stdout
     assert "FAILED" in p.stdout and "SET_SL_TASK_REMOTECHILD_INVOKE_URL" in p.stdout, p.stdout[-2000:]

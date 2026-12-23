@@ -175,7 +175,7 @@ def render() -> str:
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--write":
-        Path(sys.argv[2]).write_text(render())
+        Path(sys.argv[2]).write_text(render(), encoding="utf-8")
         print(f"wrote {sys.argv[2]}")
     else:
         print(render())

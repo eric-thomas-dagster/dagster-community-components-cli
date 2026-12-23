@@ -58,19 +58,19 @@ def run_rewrite(project: Path, spec: dict[str, Any], dag_id: str, source: Path |
     seed = {str(f.relative_to(source)): str(f) for f in sorted(Path(source).rglob("*")) if f.is_file()} if source and Path(source).exists() else {}
     profile = kit_profile(Path(os.environ.get("EVAL_KIT_TOOLS") or HERE))      # a worker's kit: its own tools/; the harness (eval_gates.py) points EVAL_KIT_TOOLS at the kit's tools/ so the gate runs with the DAG's profile too
     cfg = {"kind": "rewrite", "dag_id": dag_id, "repo_root": None, "profile": profile, "sandbox": sandbox_cfg(root, spec, None, seed, profile=profile), "out": str(root / "result.json"), "timeout_s": timeout, "rewrite": {"project": str(project), "module": None}}
-    (root / "config.json").write_text(json.dumps(cfg))
+    (root / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
     venv_py = project / ".venv" / "bin" / "python"
     py = python or (str(venv_py) if venv_py.exists() else sys.executable)
     env = __import__("exec_guard").child_env()                    # its PATH starts with the guard's shim dir (curl, psql, ... refuse to run): the interpreter's folder goes in front of it, nothing replaces it
     env.update({"PYTHONWARNINGS": "ignore", "PATH": str(Path(py).parent) + os.pathsep + env.get("PATH", os.defpath)})
     proc_out = ""
     try:
-        proc_out = subprocess.run([py, "-W", "ignore", str(HERE / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True, timeout=timeout + 60, env=env).stdout
+        proc_out = subprocess.run([py, "-W", "ignore", str(HERE / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True, timeout=timeout + 60, env=env, encoding="utf-8").stdout
     except subprocess.TimeoutExpired:
         pass
     try:
         if (root / "result.json").exists():
-            return {**json.loads((root / "result.json").read_text()), "stdout_lines": B.printed_lines(proc_out)}
+            return {**json.loads((root / "result.json").read_text(encoding="utf-8")), "stdout_lines": B.printed_lines(proc_out)}
         return {"error": "the run left no result", "state": None}
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -148,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     rc = EG.activate(a, "compare_behavior.py", "runs your project's code in the sandbox")
     if rc is not None:
         return rc
-    spec = json.loads(a.spec.read_text())
+    spec = json.loads(a.spec.read_text(encoding="utf-8"))
     if a.dag_id and a.dag_id != spec["dag_id"]:
         print(f"--dag-id {a.dag_id} does not match the spec ({spec['dag_id']})")
         return 2

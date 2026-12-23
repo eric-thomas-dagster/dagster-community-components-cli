@@ -3,7 +3,7 @@ tot = collections.Counter(); problems = []
 for af_path in sorted(glob.glob("parity_out/af_*.json")):
     repo = os.path.basename(af_path)[3:-5]; dg_path = f"parity_out/dg_{repo}.json"
     if not os.path.exists(dg_path): continue
-    A = json.load(open(af_path)); D = json.load(open(dg_path)); rep = json.load(open(f"conv/{repo}/report.json"))["dags"]
+    A = json.load(open(af_path, encoding="utf-8")); D = json.load(open(dg_path, encoding="utf-8")); rep = json.load(open(f"conv/{repo}/report.json", encoding="utf-8"))["dags"]
     c = collections.Counter()
     for did in A:
         a, d = A[did], D.get(did, {"error": "missing in dagster run"})

@@ -51,13 +51,13 @@ def _fx(tmp_path, acts, *, triggers=(), factory=None, linked=(), name="P", param
     fx = tmp_path / "f"
     for sub in ("pipeline", "trigger", "linkedService", "factory"):
         (fx / sub).mkdir(parents=True, exist_ok=True)
-    (fx / "pipeline" / f"{name}.json").write_text(json.dumps({"name": name, "properties": {"activities": acts, "parameters": params or {}, "variables": variables or {}}}))
+    (fx / "pipeline" / f"{name}.json").write_text(json.dumps({"name": name, "properties": {"activities": acts, "parameters": params or {}, "variables": variables or {}}}), encoding="utf-8")
     for t in triggers:
-        (fx / "trigger" / f"{t['name']}.json").write_text(json.dumps(t))
+        (fx / "trigger" / f"{t['name']}.json").write_text(json.dumps(t), encoding="utf-8")
     for ls in linked:
-        (fx / "linkedService" / f"{ls['name']}.json").write_text(json.dumps(ls))
+        (fx / "linkedService" / f"{ls['name']}.json").write_text(json.dumps(ls), encoding="utf-8")
     if factory:
-        (fx / "factory" / "fac.json").write_text(json.dumps(factory))
+        (fx / "factory" / "fac.json").write_text(json.dumps(factory), encoding="utf-8")
     return convert(load(fx), pkg="p")
 
 
@@ -105,7 +105,7 @@ def test_global_parameters_are_read_from_an_arm_template(tmp_path):
     arm = {"parameters": {"envName": {"type": "string", "defaultValue": "test"}}, "resources": [
         {"type": "Microsoft.DataFactory/factories", "name": "[parameters('factoryName')]", "properties": {"globalParameters": {
             "env": {"type": "String", "value": "[parameters('envName')]"}, "missing": {"type": "String", "value": "[parameters('nope')]"}}}}]}
-    (tmp_path / "ARMTemplateForFactory.json").write_text(json.dumps(arm))
+    (tmp_path / "ARMTemplateForFactory.json").write_text(json.dumps(arm), encoding="utf-8")
     f = load(tmp_path)
     assert f.global_parameters == {"env": {"type": "String", "value": "test"}}
     assert any("missing" in w for w in f.warnings)
@@ -123,10 +123,10 @@ def _two_pipelines(tmp_path, t_props, t2_props=None):
     for d in ("pipeline", "trigger"):
         (fx / d).mkdir(parents=True, exist_ok=True)
     for p in ("P", "Q"):
-        (fx / "pipeline" / f"{p}.json").write_text(json.dumps({"name": p, "properties": {"activities": [{"name": "A", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 0}}]}}))
-    (fx / "trigger" / "T.json").write_text(json.dumps(_tw("T", "P", **t_props)))
+        (fx / "pipeline" / f"{p}.json").write_text(json.dumps({"name": p, "properties": {"activities": [{"name": "A", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 0}}]}}), encoding="utf-8")
+    (fx / "trigger" / "T.json").write_text(json.dumps(_tw("T", "P", **t_props)), encoding="utf-8")
     if t2_props is not None:
-        (fx / "trigger" / "T2.json").write_text(json.dumps(_tw("T2", "Q", **t2_props)))
+        (fx / "trigger" / "T2.json").write_text(json.dumps(_tw("T2", "Q", **t2_props)), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     import types as _types
     mod = _types.ModuleType("gen")
@@ -197,7 +197,7 @@ def test_a_data_flow_with_asserts_gets_a_check_that_records_the_rows_checked(tmp
     assert "dg.AssetCheckSpec('dataflow_run_asserts', asset='p'" in result.code
     assert "adf_activity_checks(ctx, 'p', {'dataflow_run_asserts': ('assert', 'Run', ['chk: positive', 'chk: unique'])})" in result.code
     (tmp_path / "in").mkdir()
-    (tmp_path / "in" / "sales.csv").write_text("id,region\n1,east\n2,west\n3,east\n")
+    (tmp_path / "in" / "sales.csv").write_text("id,region\n1,east\n2,west\n3,east\n", encoding="utf-8")
     db = tmp_path / "t.db"
     with create_engine(f"sqlite:///{db}").begin() as c:
         c.execute(text("create table totals (id integer, region text)"))
@@ -208,7 +208,7 @@ def test_a_data_flow_with_asserts_gets_a_check_that_records_the_rows_checked(tmp
     run_activities(ctx, None, [("Run", [], lambda c, i: rt.adf_dataflow(c, "Run", "Flow", ASSERTING, {"sales": spec_in}, {"toTable": {"kind": "sql", "env": "ADF_CONN_DB", "table": "totals"}}), {})])
     [res] = rt.adf_activity_checks(ctx, "p", {"dataflow_run_asserts": ("assert", "Run", ["chk: positive", "chk: unique"])})
     assert res.passed and res.metadata["rows_checked"].value == {"chk": 3} and res.metadata["expectations"].value == ["chk: positive", "chk: unique"]
-    (tmp_path / "in" / "sales.csv").write_text("id,region\n1,east\n1,west\n")
+    (tmp_path / "in" / "sales.csv").write_text("id,region\n1,east\n1,west\n", encoding="utf-8")
     with pytest.raises(Exception, match="unique failed on row 2"):                 # a failing row still fails the run, as in ADF
         run_activities(_ctx(), None, [("Run", [], lambda c, i: rt.adf_dataflow(c, "Run", "Flow", ASSERTING, {"sales": spec_in}, {"toTable": {"kind": "sql", "env": "ADF_CONN_DB", "table": "totals"}}), {})])
 
@@ -312,7 +312,7 @@ def test_a_sql_connection_string_kept_in_key_vault_is_read_from_the_vault(tmp_pa
     fx = tmp_path / "f"
     (fx / "dataset").mkdir(parents=True)
     (fx / "dataset" / "T.json").write_text(json.dumps({"name": "T", "properties": {"linkedServiceName": {"referenceName": "sqldb", "type": "LinkedServiceReference"},
-                                                                                 "type": "AzureSqlTable", "typeProperties": {"schema": "dbo", "table": "t"}}}))
+                                                                                 "type": "AzureSqlTable", "typeProperties": {"schema": "dbo", "table": "t"}}}), encoding="utf-8")
     result = _fx(tmp_path, [look, {**_set_var("@string(activity('Read').output.firstRow.x)"), "dependsOn": [{"activity": "Read", "dependencyConditions": ["Succeeded"]}]}],
                  linked=[kv, db], variables={"v": {"type": "String"}})
     assert "use_key_vault({'ADF_CONN_SQLDB': (context.resources.adf_kv, 'sql-conn', 'sqlserver')})" in result.code
@@ -338,17 +338,17 @@ def _rest_factory(tmp_path, port, ls_props, linked=()):
         (fx / d).mkdir(parents=True, exist_ok=True)
     ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
     E = lambda v: {"value": v, "type": "Expression"}
-    (fx / "linkedService" / "Rest.json").write_text(json.dumps({"name": "Rest", "properties": {"type": "RestService", "typeProperties": {"url": f"http://127.0.0.1:{port}", **ls_props}}}))
+    (fx / "linkedService" / "Rest.json").write_text(json.dumps({"name": "Rest", "properties": {"type": "RestService", "typeProperties": {"url": f"http://127.0.0.1:{port}", **ls_props}}}), encoding="utf-8")
     for ls in linked:
-        (fx / "linkedService" / f"{ls['name']}.json").write_text(json.dumps(ls))
-    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
-    (fx / "dataset" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"linkedServiceName": ref("Rest"), "type": "RestResource", "typeProperties": {"relativeUrl": "/items"}}}))
+        (fx / "linkedService" / f"{ls['name']}.json").write_text(json.dumps(ls), encoding="utf-8")
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}), encoding="utf-8")
+    (fx / "dataset" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"linkedServiceName": ref("Rest"), "type": "RestResource", "typeProperties": {"relativeUrl": "/items"}}}), encoding="utf-8")
     (fx / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": ref("Files"), "type": "Json", "parameters": {"Folder": {"type": "String"}},
-        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": E("@dataset().Folder"), "fileName": "items.json"}}}}))
+        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": E("@dataset().Folder"), "fileName": "items.json"}}}}), encoding="utf-8")
     (fx / "pipeline" / "Pull.json").write_text(json.dumps({"name": "Pull", "properties": {"parameters": {"dst": {"type": "String"}}, "activities": [
         {"name": "Get", "type": "Copy", "inputs": [{"referenceName": "Api", "type": "DatasetReference"}],
          "outputs": [{"referenceName": "Out", "type": "DatasetReference", "parameters": {"Folder": E("@pipeline().parameters.dst")}}],
-         "typeProperties": {"source": {"type": "RestSource", "requestMethod": "GET"}, "sink": {"type": "JsonSink"}}}]}}))
+         "typeProperties": {"source": {"type": "RestSource", "requestMethod": "GET"}, "sink": {"type": "JsonSink"}}}]}}), encoding="utf-8")
     return convert(load(fx), pkg="p")
 
 
@@ -393,7 +393,7 @@ def test_rest_basic_authentication_reads_the_password_from_key_vault(tmp_path, m
                              run_config={"ops": {"pull": {"config": {"dst": str(tmp_path / "got")}}}})
     finally:
         srv.shutdown()
-    assert res.success and (tmp_path / "got" / "items.json").read_text() == '{"a": 1}'
+    assert res.success and (tmp_path / "got" / "items.json").read_text(encoding="utf-8") == '{"a": 1}'
     assert seen == ["Basic " + base64.b64encode(b"etl:s3cret").decode()]
 
 
@@ -467,25 +467,25 @@ def _http_factory(tmp_path, port, ls_props, *, read=None, sink="file", fmt="Deli
         (fx / d).mkdir(parents=True, exist_ok=True)
     ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
     E = lambda v: {"value": v, "type": "Expression"}
-    (fx / "linkedService" / "Web.json").write_text(json.dumps({"name": "Web", "properties": {"type": "HttpServer", "typeProperties": {"url": f"http://127.0.0.1:{port}/", **ls_props}}}))
-    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
-    (fx / "linkedService" / "sqldb.json").write_text(json.dumps({"name": "sqldb", "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}))
+    (fx / "linkedService" / "Web.json").write_text(json.dumps({"name": "Web", "properties": {"type": "HttpServer", "typeProperties": {"url": f"http://127.0.0.1:{port}/", **ls_props}}}), encoding="utf-8")
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}), encoding="utf-8")
+    (fx / "linkedService" / "sqldb.json").write_text(json.dumps({"name": "sqldb", "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}), encoding="utf-8")
     fmt_props = {"columnDelimiter": ",", "firstRowAsHeader": True} if fmt == "DelimitedText" else {}
     (fx / "dataset" / "Remote.json").write_text(json.dumps({"name": "Remote", "properties": {"linkedServiceName": ref("Web"), "type": fmt,
-        "typeProperties": {"location": {"type": "HttpServerLocation", "relativeUrl": "files/people.csv"}, **fmt_props}}}))
+        "typeProperties": {"location": {"type": "HttpServerLocation", "relativeUrl": "files/people.csv"}, **fmt_props}}}), encoding="utf-8")
     if sink == "file":
         (fx / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": ref("Files"), "type": fmt, "parameters": {"Folder": {"type": "String"}},
-            "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": E("@dataset().Folder"), "fileName": "people.csv"}, **fmt_props}}}))
+            "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": E("@dataset().Folder"), "fileName": "people.csv"}, **fmt_props}}}), encoding="utf-8")
         out_ref = {"referenceName": "Out", "type": "DatasetReference", "parameters": {"Folder": E("@pipeline().parameters.dst")}}
         snk = {"type": f"{fmt}Sink", "storeSettings": {"type": "FileServerWriteSettings"}}
     else:
         (fx / "dataset" / "Tbl.json").write_text(json.dumps({"name": "Tbl", "properties": {"linkedServiceName": ref("sqldb"), "type": "AzureSqlTable",
-            "typeProperties": {"schema": "main", "table": "people"}}}))
+            "typeProperties": {"schema": "main", "table": "people"}}}), encoding="utf-8")
         out_ref = {"referenceName": "Tbl", "type": "DatasetReference"}
         snk = {"type": "AzureSqlSink"}
     (fx / "pipeline" / "Pull.json").write_text(json.dumps({"name": "Pull", "properties": {"parameters": {"dst": {"type": "String"}}, "activities": [
         {"name": "Get", "type": "Copy", "inputs": [{"referenceName": "Remote", "type": "DatasetReference"}], "outputs": [out_ref],
-         "typeProperties": {"source": {"type": f"{fmt}Source", "storeSettings": {"type": "HttpReadSettings", **(read or {})}}, "sink": snk}}]}}))
+         "typeProperties": {"source": {"type": f"{fmt}Source", "storeSettings": {"type": "HttpReadSettings", **(read or {})}}, "sink": snk}}]}}), encoding="utf-8")
     return convert(load(fx), pkg="p")
 
 
@@ -599,7 +599,7 @@ def test_an_http_client_certificate_reaches_the_registry_http_resource(tmp_path,
     monkeypatch.setenv("ADF_HTTP_WEB_PFX", "UEZY")
     monkeypatch.setenv("ADF_HTTP_WEB_PFX_PASSWORD", "pw")
     got = []
-    (tmp_path / "c.pem").write_text("cert"); (tmp_path / "k.pem").write_text("key")       # only read for https: the request here is plain http
+    (tmp_path / "c.pem").write_text("cert", encoding="utf-8"); (tmp_path / "k.pem").write_text("key", encoding="utf-8")       # only read for https: the request here is plain http
     monkeypatch.setattr(hr, "_client_cert_pem_files", lambda pfx, password: got.append((pfx, password)) or (str(tmp_path / "c.pem"), str(tmp_path / "k.pem")))
     try:
         result = _http_factory(tmp_path, srv.server_port, {"authenticationType": "ClientCertificate", "embeddedCertData": {"type": "SecureString", "value": "x"},
@@ -740,9 +740,9 @@ def test_replace_and_max_take_a_dry_run_stand_in(monkeypatch):
 def test_the_editor_s_lower_case_supportrfc5988_pagination_key_is_accepted(tmp_path):
     fx = tmp_path / "f"
     _rest_factory(tmp_path, 1, {"authenticationType": "Anonymous"})
-    p = json.loads((fx / "pipeline" / "Pull.json").read_text())
+    p = json.loads((fx / "pipeline" / "Pull.json").read_text(encoding="utf-8"))
     p["properties"]["activities"][0]["typeProperties"]["source"]["paginationRules"] = {"supportRFC5988": "true"}
-    (fx / "pipeline" / "Pull.json").write_text(json.dumps(p))
+    (fx / "pipeline" / "Pull.json").write_text(json.dumps(p), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     assert not result.meta["pipelines"]["Pull"]["stubs"] and "pagination={'SupportRFC5988': 'true'}" in result.code
 
@@ -753,7 +753,7 @@ def _web_sp(tmp_path, auth):
     fx = tmp_path / "w"
     (fx / "pipeline").mkdir(parents=True)
     acts = [{"name": "S", "type": "WebActivity", "typeProperties": {"url": "https://x.invalid/s", "method": "GET", "authentication": auth}}]
-    (fx / "pipeline" / "Calls.json").write_text(json.dumps({"name": "Calls", "properties": {"activities": acts}}))
+    (fx / "pipeline" / "Calls.json").write_text(json.dumps({"name": "Calls", "properties": {"activities": acts}}), encoding="utf-8")
     return convert(load(fx), pkg="p")
 
 
@@ -812,14 +812,14 @@ def test_an_http_linked_service_url_over_its_own_parameters_takes_the_dataset_s_
         _http_factory(tmp_path, srv.server_port, {"authenticationType": "Anonymous"})
         fx = tmp_path / "f"
         (fx / "linkedService" / "Web.json").write_text(json.dumps({"name": "Web", "properties": {"type": "HttpServer", "parameters": {"sourceBaseURL": {"type": "string"}},
-            "typeProperties": {"url": "@{linkedService().sourceBaseURL}", "authenticationType": "Anonymous"}}}))
+            "typeProperties": {"url": "@{linkedService().sourceBaseURL}", "authenticationType": "Anonymous"}}}), encoding="utf-8")
         (fx / "dataset" / "Remote.json").write_text(json.dumps({"name": "Remote", "properties": {
             "linkedServiceName": {"referenceName": "Web", "type": "LinkedServiceReference", "parameters": {"sourceBaseURL": E("@dataset().baseURL")}},
             "parameters": {"relativeURL": {"type": "string"}, "baseURL": {"type": "string"}}, "type": "DelimitedText",
-            "typeProperties": {"location": {"type": "HttpServerLocation", "relativeUrl": E("@dataset().relativeURL")}, "columnDelimiter": ",", "firstRowAsHeader": True}}}))
-        p = json.loads((fx / "pipeline" / "Pull.json").read_text())
+            "typeProperties": {"location": {"type": "HttpServerLocation", "relativeUrl": E("@dataset().relativeURL")}, "columnDelimiter": ",", "firstRowAsHeader": True}}}), encoding="utf-8")
+        p = json.loads((fx / "pipeline" / "Pull.json").read_text(encoding="utf-8"))
         p["properties"]["activities"][0]["inputs"][0]["parameters"] = {"baseURL": f"http://127.0.0.1:{srv.server_port}/", "relativeURL": "files/people.csv"}
-        (fx / "pipeline" / "Pull.json").write_text(json.dumps(p))
+        (fx / "pipeline" / "Pull.json").write_text(json.dumps(p), encoding="utf-8")
         result = convert(load(fx), pkg="p")
         assert result.meta["pipelines"]["Pull"]["stubs"] == [], result.meta["pipelines"]["Pull"]["stubs"]
         res = _materialize(result, tmp_path, monkeypatch)
@@ -842,7 +842,7 @@ def test_get_metadata_column_count_and_structure_of_delimited_text_and_parquet(t
     import adf_to_dagster.runtime as rt
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     monkeypatch.setenv("ADF_FS_X", "{}")
-    (tmp_path / "a.csv").write_text("id;name;amount\n1;ann;2.5\n")
+    (tmp_path / "a.csv").write_text("id;name;amount\n1;ann;2.5\n", encoding="utf-8")
     pd.DataFrame({"id": [1], "amt": [2.5], "ok": [True], "name": ["x"]}).to_parquet(tmp_path / "b.parquet")
     ctx = rt.Ctx("P", {}, {}, {}, log=lambda m: None)
     o = rt.adf_get_metadata(ctx, "M", str(tmp_path / "a.csv"), "", ["columnCount", "structure", "exists"], fmt="DelimitedText", opts={"delimiter": ";", "header": True})
@@ -855,13 +855,13 @@ def test_get_metadata_structure_converts_over_a_file_dataset_and_stays_a_stub_ov
     fx = tmp_path / "g"
     for d in ("pipeline", "dataset", "linkedService"):
         (fx / d).mkdir(parents=True)
-    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}), encoding="utf-8")
     for n, t in (("Csv", "DelimitedText"), ("Js", "Json")):
         (fx / "dataset" / f"{n}.json").write_text(json.dumps({"name": n, "properties": {"linkedServiceName": {"referenceName": "Files", "type": "LinkedServiceReference"},
-            "type": t, "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": "in", "fileName": "f"}, "firstRowAsHeader": True}}}))
+            "type": t, "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": "in", "fileName": "f"}, "firstRowAsHeader": True}}}), encoding="utf-8")
     acts = [{"name": f"M{n}", "type": "GetMetadata", "typeProperties": {"dataset": {"referenceName": n, "type": "DatasetReference"}, "fieldList": ["columnCount", "structure"]}}
             for n in ("Csv", "Js")]
-    (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": acts}}))
+    (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": acts}}), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     stubs = result.meta["pipelines"]["P"]["stubs"]
     assert [s[1] for s in stubs] == ["MJs"] and "fmt='DelimitedText', opts={" in result.code
@@ -872,18 +872,18 @@ def _json_copy_factory(tmp_path, sink, *, coll=None):
     for d in ("pipeline", "dataset", "linkedService"):
         (fx / d).mkdir(parents=True, exist_ok=True)
     ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
-    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
-    (fx / "linkedService" / "sqldb.json").write_text(json.dumps({"name": "sqldb", "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}))
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}), encoding="utf-8")
+    (fx / "linkedService" / "sqldb.json").write_text(json.dumps({"name": "sqldb", "properties": {"type": "AzureSqlDatabase", "typeProperties": {}}}), encoding="utf-8")
     (fx / "dataset" / "In.json").write_text(json.dumps({"name": "In", "properties": {"linkedServiceName": ref("Files"), "type": "Json",
-        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": str(tmp_path / "src").replace("\\", "/"), "fileName": "emp.json"}}}}))
+        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": str(tmp_path / "src").replace("\\", "/"), "fileName": "emp.json"}}}}), encoding="utf-8")
     if sink == "csv":
         (fx / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": ref("Files"), "type": "DelimitedText",
             "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": str(tmp_path / "got").replace("\\", "/"), "fileName": "emp.csv"},
-                               "columnDelimiter": ",", "firstRowAsHeader": True}}}))
+                               "columnDelimiter": ",", "firstRowAsHeader": True}}}), encoding="utf-8")
         snk = {"type": "DelimitedTextSink", "storeSettings": {"type": "FileServerWriteSettings"}, "formatSettings": {"type": "DelimitedTextWriteSettings", "fileExtension": ".csv"}}
     else:
         (fx / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": ref("sqldb"), "type": "AzureSqlTable",
-            "typeProperties": {"schema": "main", "table": "emp"}}}))
+            "typeProperties": {"schema": "main", "table": "emp"}}}), encoding="utf-8")
         snk = {"type": "AzureSqlSink"}
     maps = [{"source": {"path": "$['EmployeeKey']"}, "sink": {"name": "EMPID", "type": "Int32"}},
             {"source": {"path": "$['Contact']['Email']"}, "sink": {"name": "EMPEMAIL", "type": "String"}}]
@@ -892,28 +892,28 @@ def _json_copy_factory(tmp_path, sink, *, coll=None):
     tr = {"type": "TabularTranslator", "mappings": maps, **({"collectionReference": coll} if coll else {})}
     (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": [{"name": "Cp", "type": "Copy",
         "inputs": [{"referenceName": "In", "type": "DatasetReference"}], "outputs": [{"referenceName": "Out", "type": "DatasetReference"}],
-        "typeProperties": {"source": {"type": "JsonSource", "storeSettings": {"type": "FileServerReadSettings", "recursive": True}}, "sink": snk, "translator": tr}}]}}))
+        "typeProperties": {"source": {"type": "JsonSource", "storeSettings": {"type": "FileServerReadSettings", "recursive": True}}, "sink": snk, "translator": tr}}]}}), encoding="utf-8")
     return convert(load(fx), pkg="p")
 
 
 def test_a_json_file_with_path_mappings_copies_to_delimited_text(tmp_path, monkeypatch):
     import types as _types
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "emp.json").write_text(json.dumps([{"EmployeeKey": 1, "Contact": {"Email": "a@x"}}, {"EmployeeKey": 2, "Contact": {"Email": "b@x"}}], indent=2))
+    (tmp_path / "src" / "emp.json").write_text(json.dumps([{"EmployeeKey": 1, "Contact": {"Email": "a@x"}}, {"EmployeeKey": 2, "Contact": {"Email": "b@x"}}], indent=2), encoding="utf-8")
     result = _json_copy_factory(tmp_path, "csv")
     assert result.meta["pipelines"]["P"]["stubs"] == []
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     mod = _types.ModuleType("gen")
     exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
     assert dg.materialize([mod.p], resources=getattr(mod, "ADF_RESOURCES", {})).success
-    assert (tmp_path / "got" / "emp.csv").read_text().splitlines() == ["EMPID,EMPEMAIL", "1,a@x", "2,b@x"]
+    assert (tmp_path / "got" / "emp.csv").read_text(encoding="utf-8").splitlines() == ["EMPID,EMPEMAIL", "1,a@x", "2,b@x"]
 
 
 def test_a_json_document_with_a_collection_reference_inserts_one_row_per_element(tmp_path, monkeypatch):
     import types as _types
     import adf_to_dagster.runtime as rt
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "emp.json").write_text(json.dumps({"EmployeeKey": 7, "Contact": {"Email": "c@x"}, "items": [{"sku": "A"}, {"sku": "B"}]}, indent=2))
+    (tmp_path / "src" / "emp.json").write_text(json.dumps({"EmployeeKey": 7, "Contact": {"Email": "c@x"}, "items": [{"sku": "A"}, {"sku": "B"}]}, indent=2), encoding="utf-8")
     result = _json_copy_factory(tmp_path, "sql", coll="$['items']")
     assert result.meta["pipelines"]["P"]["stubs"] == []
     db = tmp_path / "t.db"

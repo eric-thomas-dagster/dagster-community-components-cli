@@ -24,7 +24,7 @@ def test_no_credential_value_reaches_the_model(tmp_path):
                               "stages": [{"instanceName": "A_01", "stageName": "x_y_FooDSource", "library": "l", "inputLanes": [], "outputLanes": [], "eventLanes": [],
                                           "configuration": [{"name": "conf.password", "value": "hunter2"}, {"name": "conf.user", "value": "bob"},
                                                             {"name": "conf.passwordRef", "value": "${PW}"}]}]}}
-    (tmp_path / "p.json").write_text(json.dumps(cfg))
+    (tmp_path / "p.json").write_text(json.dumps(cfg), encoding="utf-8")
     p = load(tmp_path).pipelines["t"]
     blob = json.dumps([p.constants, [s.conf for s in p.stages]])
     assert "s3cr3t" not in blob and "hunter2" not in blob
@@ -42,7 +42,7 @@ def test_reads_zip_archives_and_bare_configs(fix, tmp_path):
     with zipfile.ZipFile(z, "w") as zf:
         zf.write(fix / "Salesforce Accounts to Databricks Delta Lake.json" if (fix / "Salesforce Accounts to Databricks Delta Lake.json").exists()
                  else next(fix.glob("Salesforce*.json")), "pipelines/sf.json")
-        bare = json.loads(next(fix.glob("Drift*.json")).read_text())["pipelineConfig"]
+        bare = json.loads(next(fix.glob("Drift*.json")).read_text(encoding="utf-8"))["pipelineConfig"]
         zf.writestr("pipelines/bare.json", json.dumps(bare))
     est = load(z)
     assert len(est.pipelines) == 2

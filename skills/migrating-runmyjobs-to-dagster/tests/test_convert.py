@@ -60,7 +60,7 @@ def test_chain_step_order_becomes_deps():
 
 def test_call_to_a_definition_missing_from_the_export_is_a_loud_stub(tmp_path):
     bad = tmp_path / "bad.yaml"
-    bad.write_text("process_definitions: []\nchains:\n  - name: C\n    steps:\n      - name: s\n        calls: [{name: x, process: NOPE}]\n")
+    bad.write_text("process_definitions: []\nchains:\n  - name: C\n    steps:\n      - name: s\n        calls: [{name: x, process: NOPE}]\n", encoding="utf-8")
     r = convert(load_model(bad))
     row = next(i for i in r.items if i.artifact == "c__x")
     assert row.caveat == "stub" and "not in this export" in row.notes[0] and "rmj_caveat(" in r.code
@@ -104,7 +104,7 @@ def test_extracted_model_converts_and_flags_redwoodscript(tmp_path):
 
     model, _ = load_car(CAR)
     f = tmp_path / "m.yaml"
-    f.write_text(_dump_model(model))
+    f.write_text(_dump_model(model), encoding="utf-8")
     items = convert(load_model(f)).items
     unit = next(i for i in items if i.kind == "process_definition")
     assert unit.status == REVIEW
@@ -112,7 +112,7 @@ def test_extracted_model_converts_and_flags_redwoodscript(tmp_path):
 
 def test_python_job_type_runs(tmp_path):
     f = tmp_path / "m.yaml"
-    f.write_text("process_definitions:\n  - name: PY\n    type: python\n    command: \"print('hi')\"\n")
+    f.write_text("process_definitions:\n  - name: PY\n    type: python\n    command: \"print('hi')\"\n", encoding="utf-8")
     result = convert(load_model(f))
     assert result.items[0].status == CONVERTED
     assert "run_python(" in result.code
@@ -214,7 +214,7 @@ def test_components_project_uses_registry_components_directly_with_a_dry_run_swi
     result = convert(load_model(SAMPLE), output="components", pkg="demo")
     write_project(result, tmp_path / "out", "demo")
     assert not (tmp_path / "out/src/demo/components.py").exists()                 # the Rmj* dry-run subclasses are gone (registry dry_run field)
-    toml = (tmp_path / "out/pyproject.toml").read_text()
+    toml = (tmp_path / "out/pyproject.toml").read_text(encoding="utf-8")
     assert "registry_modules" not in toml and f"dagster-community-components>={MIN_REGISTRY}" in toml
     yaml_text = "\n".join(v for k, v in result.files.items() if k.endswith("defs.yaml"))
     assert "type: dagster_community_components.ShellCommandAssetComponent" in yaml_text and "components.Rmj" not in yaml_text
@@ -231,7 +231,7 @@ def test_datamodel_objects_extract_and_convert(tmp_path):
     assert m.schedules[0].elements == [{"kind": "daily", "at": "02:30"}]
     assert any("unverified" in x for x in w)
     f = tmp_path / "m.yaml"
-    f.write_text(_dump_model(m))
+    f.write_text(_dump_model(m), encoding="utf-8")
     assert convert(load_model(f))
 
 
@@ -272,7 +272,7 @@ def test_rest_json_extract_and_convert(tmp_path):
     assert m.queues["Q1"].max_concurrency == 4
     assert any("submit frames" in x for x in w)
     f = tmp_path / "m.yaml"
-    f.write_text(_dump_model(m))
+    f.write_text(_dump_model(m), encoding="utf-8")
     assert convert(load_model(f))
 
 
@@ -381,7 +381,7 @@ def test_return_code_parsing():
 
 def test_bad_run_window_is_rejected(tmp_path):
     p = tmp_path / "m.yaml"
-    p.write_text("process_definitions:\n  - {name: A, type: os, command: x, run_window: 'whenever'}\n")
+    p.write_text("process_definitions:\n  - {name: A, type: os, command: x, run_window: 'whenever'}\n", encoding="utf-8")
     with pytest.raises(ModelError):
         load_model(p)
 
@@ -428,7 +428,7 @@ def test_mirrored_key_matches_the_components_sanitiser_and_job_list_loads(tmp_pa
     from runmyjobs_to_dagster.integrations import load_dbt_jobs, mirrored_asset_key
     assert mirrored_asset_key("Nightly Prod - FI") == "Nightly_Prod_FI" and mirrored_asset_key("12 jobs") == "job_12_jobs" and mirrored_asset_key("") == "job"
     p = tmp_path / "j.json"
-    p.write_text('[{"id": 7, "name": "A b"}, {"id": "8", "name": null}]')
+    p.write_text('[{"id": 7, "name": "A b"}, {"id": "8", "name": null}]', encoding="utf-8")
     assert load_dbt_jobs(p) == {7: "A b", 8: "job_8"}
 
 
@@ -449,7 +449,7 @@ def test_fetch_dbt_jobs_pages(tmp_path):
         return R(json.dumps(pages[len(seen) - 1]).encode())
     out = tmp_path / "d.json"
     assert fetch_dbt_jobs("1", "T", out, opener=opener) == 130 and len(seen) == 2 and "offset=100" in seen[1]
-    assert json.loads(out.read_text())[0] == {"id": 0, "name": "j0"}
+    assert json.loads(out.read_text(encoding="utf-8"))[0] == {"id": 0, "name": "j0"}
 
 
 def test_file_events_become_sensors_with_their_own_jobs():
@@ -476,7 +476,7 @@ def test_file_events_in_python_output_are_sensors_on_the_generated_job():
 
 def test_file_event_validation(tmp_path):
     p = tmp_path / "m.yaml"
-    p.write_text("process_definitions:\n  - {name: A, type: os, command: x}\nfile_events:\n  - {name: E, target: NOPE, directory: ''}\n")
+    p.write_text("process_definitions:\n  - {name: A, type: os, command: x}\nfile_events:\n  - {name: E, target: NOPE, directory: ''}\n", encoding="utf-8")
     with pytest.raises(ModelError) as e:
         load_model(p)
     assert "unknown target" in str(e.value) and "directory is required" in str(e.value)
@@ -502,7 +502,7 @@ def test_dbt_jobs_split_into_two_components_when_only_some_keep_models():
 def test_dbt_model_jobs_read_from_job_list(tmp_path):
     from runmyjobs_to_dagster.integrations import load_dbt_model_jobs
     p = tmp_path / "j.json"
-    p.write_text('[{"id": 7, "name": "A", "models": true}, {"id": 8, "name": "B"}]')
+    p.write_text('[{"id": 7, "name": "A", "models": true}, {"id": 8, "name": "B"}]', encoding="utf-8")
     assert load_dbt_model_jobs(p) == {7}
 
 
@@ -755,7 +755,7 @@ def _run_in_project(project, script, env=None):
            "defs = dg.load_from_defs_folder(path_within_project=pkg)\njob = defs.get_implicit_global_asset_job_def()\n")
     e = {k: v for k, v in os.environ.items() if k != "RMJ_DRY_RUN"}
     e.update(env or {})
-    r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True, env=e)
+    r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True, env=e, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-1500:]
     return "\n".join(ln for ln in r.stdout.splitlines() if ln.startswith("OUT "))
 
@@ -783,7 +783,7 @@ def test_excluded_dates_skip_instead_of_failing_and_other_dates_run(tmp_path):
     m.processes["A"] = ProcessDef(name="A", type="os", command=_touch(ma), run_window="00:00-24:00 UTC", run_window_exclude_dates=[today])
     m.processes["B"] = ProcessDef(name="B", type="os", command=_touch(mb), run_window="00:00-24:00 UTC", run_window_exclude_dates=["2000-01-01"])
     proj = _project(tmp_path, m)
-    assert "run_window_exclude_dates" in "".join(p.read_text() for p in proj.rglob("defs.yaml"))
+    assert "run_window_exclude_dates" in "".join(p.read_text(encoding="utf-8") for p in proj.rglob("defs.yaml"))
     assert _run_in_project(proj, "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n") == "OUT True"
     assert not ma.exists() and mb.exists()
 
@@ -797,12 +797,12 @@ def test_task_chain_takes_the_excluded_dates_and_loader_validates_them(tmp_path)
     m.processes["S"] = ProcessDef(name="S", type="os", command=f"touch {mk}")
     m.chains["CH"] = Chain(name="CH", run_window="00:00-24:00 UTC", run_window_exclude_dates=[today], steps=[Step(name="s", calls=[Call(name="c", process="S")])])
     proj = _project(tmp_path, m)
-    assert "TaskChainAssetComponent" in "".join(p.read_text() for p in proj.rglob("defs.yaml"))
+    assert "TaskChainAssetComponent" in "".join(p.read_text(encoding="utf-8") for p in proj.rglob("defs.yaml"))
     assert _run_in_project(proj, "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n") == "OUT True"
     assert not mk.exists()
     bad = tmp_path / "bad.yaml"
     bad.write_text("process_definitions:\n  - {name: P, type: os, command: x, run_window_exclude_dates: ['25/12/2026']}\n"
-                   "  - {name: Q, type: os, command: x, run_window_exclude_dates: [2026-12-25]}\n")
+                   "  - {name: Q, type: os, command: x, run_window_exclude_dates: [2026-12-25]}\n", encoding="utf-8")
     with pytest.raises(ModelError) as e:
         load_model(bad)
     assert "ISO dates" in str(e.value) and "needs a run_window" in str(e.value)
@@ -820,7 +820,7 @@ def test_named_calendar_rules_in_the_exclude_dates_are_passed_through_and_evalua
     m = Model()
     m.processes["A"] = ProcessDef(name="A", type="os", command=f"touch {mk}", run_window="00:00-24:00 UTC", run_window_exclude_dates=rules)
     proj = _project(tmp_path, m)
-    text = "".join(p.read_text() for p in proj.rglob("defs.yaml"))
+    text = "".join(p.read_text(encoding="utf-8") for p in proj.rglob("defs.yaml"))
     assert all(r in text for r in rules)
     out = _run_in_project(proj, "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n")
     assert out == "OUT True"                                                                          # loads and succeeds (skips on a month-end, weekend... day, runs otherwise)
@@ -831,12 +831,12 @@ def test_named_calendar_rules_in_the_exclude_dates_are_passed_through_and_evalua
         assert {r for r in rules if comp._is_in_run_window(ts, "00:00-24:00 UTC", [r]) is False} == hits, day
     bad = tmp_path / "bad.yaml"
     bad.write_text("process_definitions:\n  - {name: P, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: [Saturdays]}\n"
-                   "  - {name: Q, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: ['holiday:us']}\n")
+                   "  - {name: Q, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: ['holiday:us']}\n", encoding="utf-8")
     with pytest.raises(ModelError) as e:
         load_model(bad)
     assert "'Saturdays'" in str(e.value) and "holiday:us" in str(e.value)        # 'Sat' is a rule since 0.10.227; a calendar by name goes in run_window_holiday_calendar
     ok = tmp_path / "ok.yaml"
-    ok.write_text("process_definitions:\n  - {name: P, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: [month_end, 2026-12-25]}\n")
+    ok.write_text("process_definitions:\n  - {name: P, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_exclude_dates: [month_end, 2026-12-25]}\n", encoding="utf-8")
     assert load_model(ok).processes["P"].run_window_exclude_dates == ["month_end", "2026-12-25"]
 
 
@@ -846,8 +846,8 @@ def test_runtime_mail_recipient_resolves_from_run_config_or_env_and_fails_loudly
     m.chains["CH"] = Chain(name="CH", parameters=[Param("To")], steps=[Step(name="s", calls=[
         Call(name="note", process="System_Mail_Send", param_refs={"To": "To"}, params={"Subject": "done", "Text": "ok"})])])
     proj = _project(tmp_path, m)
-    text = "".join(p.read_text() for p in proj.rglob("defs.yaml"))
-    assert 'to_env_var: "RMJ_MAIL_CH__NOTE_TO"'.replace("CH__NOTE", "CH_NOTE") in text and "run_mail" not in "".join(p.read_text() for p in proj.rglob("*.py") if p.name != "runtime.py")
+    text = "".join(p.read_text(encoding="utf-8") for p in proj.rglob("defs.yaml"))
+    assert 'to_env_var: "RMJ_MAIL_CH__NOTE_TO"'.replace("CH__NOTE", "CH_NOTE") in text and "run_mail" not in "".join(p.read_text(encoding="utf-8") for p in proj.rglob("*.py") if p.name != "runtime.py")
     script = ("k = dg.AssetKey('ch__note')\n"
               "def go(**kw):\n    return job.execute_in_process(asset_selection=[k], raise_on_error=False, **kw).success\n"
               "print('OUT', go(), go(run_config={'ops': {k.to_python_identifier(): {'config': {'to': ['a@x.com']}}}}))\n")
@@ -874,7 +874,7 @@ def test_gate4_refuses_a_registry_component_without_the_dry_run_switch(tmp_path)
     from runmyjobs_to_dagster.validate import execute
     d = tmp_path / "src/p/defs/x"
     d.mkdir(parents=True)
-    (d / "defs.yaml").write_text("type: dagster_community_components.ShellCommandAssetComponent\nattributes:\n  asset_name: a\n  command: echo hi\n")
+    (d / "defs.yaml").write_text("type: dagster_community_components.ShellCommandAssetComponent\nattributes:\n  asset_name: a\n  command: echo hi\n", encoding="utf-8")
     res = execute(tmp_path)
     assert "no dry_run switch" in res.problem and not res.ran
 
@@ -883,7 +883,7 @@ def test_env_names_find_the_mail_env_vars_and_the_dry_run_switch(tmp_path):
     from runmyjobs_to_dagster.cutover import describe, env_names
     proj = _project(tmp_path, Model(processes={"S": ProcessDef(name="S", type="os", command="echo")}))
     (proj / "src/demo/defs/m").mkdir()
-    (proj / "src/demo/defs/m/defs.yaml").write_text('type: dagster_community_components.EmailSendAssetComponent\nattributes:\n  to_env_var: "RMJ_MAIL_X_TO"\n  subject_env_var: "RMJ_MAIL_X_SUBJECT"\n')
+    (proj / "src/demo/defs/m/defs.yaml").write_text('type: dagster_community_components.EmailSendAssetComponent\nattributes:\n  to_env_var: "RMJ_MAIL_X_TO"\n  subject_env_var: "RMJ_MAIL_X_SUBJECT"\n', encoding="utf-8")
     names = env_names(proj)
     assert "RMJ_MAIL_X_TO" in names and "RMJ_MAIL_X_SUBJECT" in names and "RMJ_DRY_RUN" in names
     assert "email_send_asset" in describe("RMJ_MAIL_X_TO")[1]
@@ -893,9 +893,9 @@ def test_unparsed_object_types_become_manifest_units_instead_of_stderr_warnings(
     from runmyjobs_to_dagster import manifest as mf
     src = tmp_path / "car/TimeWindow"
     src.mkdir(parents=True)
-    (src / "GLOBAL.Month_End.xml").write_text("<TimeWindow><Name>Month_End</Name></TimeWindow>")
+    (src / "GLOBAL.Month_End.xml").write_text("<TimeWindow><Name>Month_End</Name></TimeWindow>", encoding="utf-8")
     (tmp_path / "car/Whatever").mkdir()
-    (tmp_path / "car/Whatever/a.xml").write_text("<Whatever><Name>W1</Name></Whatever>")
+    (tmp_path / "car/Whatever/a.xml").write_text("<Whatever><Name>W1</Name></Whatever>", encoding="utf-8")
     from runmyjobs_to_dagster.extract_car import load_car
     model, warns = load_car(tmp_path / "car")
     assert model.unparsed == {"TimeWindow": ["Month_End"], "Whatever": ["W1"]}
@@ -946,7 +946,7 @@ def _dbt_project(tmp_path, timeout=None, queue="", retries=None):
 
 def test_dbt_cloud_step_runs_through_the_trigger_job_asset_with_the_resource_and_the_runmyjobs_semantics(tmp_path):
     proj = _dbt_project(tmp_path, timeout=3600, queue="Batch", retries=2)
-    yml = "\n".join(p.read_text() for p in proj.rglob("defs.yaml"))
+    yml = "\n".join(p.read_text(encoding="utf-8") for p in proj.rglob("defs.yaml"))
     assert "dbt_cloud_job_id: 7" in yml and 'pool: "batch"' in yml and "retry_policy_max_retries: 2" in yml and "step_timeout_seconds: 3600" in yml and "poll_timeout_seconds: 3600" in yml
     env = {"DBT_CLOUD_TOKEN": "tok", "DBT_CLOUD_ACCOUNT_ID": "12"}
     script = (_FAKE_DBT + "k = dg.AssetKey('c__dbt')\n"
@@ -963,7 +963,7 @@ def test_dbt_cloud_step_runs_through_the_trigger_job_asset_with_the_resource_and
 
 def test_dbt_cloud_host_comes_from_dbt_cloud_host_and_the_token_is_not_needed_at_load_since_0_10_209(tmp_path):
     proj = _dbt_project(tmp_path)
-    yml = "\n".join(p.read_text() for p in proj.rglob("defs.yaml"))
+    yml = "\n".join(p.read_text(encoding="utf-8") for p in proj.rglob("defs.yaml"))
     assert "dbt_cloud_host:" in yml and "env.DBT_CLOUD_HOST" in yml
     script = (_FAKE_DBT + "k = dg.AssetKey('c__dbt')\n"
               "r = job.execute_in_process(asset_selection=[k], raise_on_error=False)\n"

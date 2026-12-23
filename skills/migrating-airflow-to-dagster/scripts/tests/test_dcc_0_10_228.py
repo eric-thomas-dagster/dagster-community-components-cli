@@ -155,7 +155,7 @@ def test_a_templated_email_in_a_ds_partitioned_dag_is_a_partitioned_email_send_a
     for k, v in (("SMTP_MAIN_HOST", "127.0.0.1"), ("SMTP_MAIN_PORT", str(smtp.port)), ("SMTP_MAIN_FROM", "etl@example.com")):
         monkeypatch.setenv(k, v)
     res_yaml = tmp_path / "pkgem8" / "defs" / "registry_resources" / "defs.yaml"
-    res_yaml.write_text(res_yaml.read_text() + "  use_tls: false\n")                  # a plain local relay, no login
+    res_yaml.write_text(res_yaml.read_text(encoding="utf-8") + "  use_tls: false\n", encoding="utf-8")                  # a plain local relay, no login
     defs = _load(tmp_path, "pkgem8")
     assert defs.resolve_job_def("d1").partitions_def is not None                          # one partitioned job: every asset, the email included, has the daily partitions
     assert dg.materialize(_assets(defs, "d1__m"), resources=defs.resources, partition_key="2024-03-02").success
@@ -187,7 +187,7 @@ def test_a_bteq_script_with_a_volatile_table_runs_on_one_teradata_session(tmp_pa
     rep = _convert(tmp_path, ir(t), "pkgtd8")["dags"]["d1"]
     assert rep["output"] == "components" and rep["registry_resources"] == ["td_main__teradata"]
     assert _reason(rep, "one Teradata session") and _reason(rep, "volatile tables")
-    assert "S3cretPw" not in "".join(p.read_text() for p in (tmp_path / "pkgtd8").rglob("*") if p.is_file() and p.suffix in (".py", ".yaml")) + json.dumps(rep)
+    assert "S3cretPw" not in "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "pkgtd8").rglob("*") if p.is_file() and p.suffix in (".py", ".yaml")) + json.dumps(rep)
     for k, v in (("TD_MAIN_HOST", "td.local"), ("TD_MAIN_USER", "etl"), ("TD_MAIN_PASSWORD", "pw-from-env")):
         monkeypatch.setenv(k, v)
     seen = _fake_teradatasql(monkeypatch, rows=3)

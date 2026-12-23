@@ -172,7 +172,7 @@ class Status:
     (progress as a `progress: N%` line, which the tool page draws as a bar)."""
     def __init__(self, work: Path):
         self.path = work / "status.json"
-        self.data = json.loads(self.path.read_text()) if self.path.exists() else {"log": []}
+        self.data = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {"log": []}
 
     def set(self, phase: str, message: str = "", **extra) -> None:
         self.data.update(phase=phase, message=message, updated_at=time.time(), **extra)
@@ -186,7 +186,7 @@ class Status:
 
     def _write(self) -> None:
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=1))
+        tmp.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
         tmp.replace(self.path)
 
 
@@ -249,7 +249,7 @@ def detect(input_dir: Path) -> tuple[str, dict]:
         if suf not in (".py", ".json", ".yaml", ".yml", ".xml"):
             continue
         try:
-            head = p.read_text(errors="ignore")[:200_000]
+            head = p.read_text(encoding="utf-8", errors="ignore")[:200_000]
         except OSError:
             continue
         if suf == ".py" and re.search(r"^\s*(from|import)\s+airflow\b", head, re.M):
@@ -273,7 +273,7 @@ def detect(input_dir: Path) -> tuple[str, dict]:
 
 def sh(cmd: list, st: Status, cwd: Path | None = None, env: dict | None = None, timeout: int = 1800) -> subprocess.CompletedProcess:
     st.log("$ " + " ".join(str(c) for c in cmd)[:300])
-    r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, encoding="utf-8")
     for line in (r.stdout + r.stderr).splitlines()[-60:]:
         st.log("  " + line)
     return r
@@ -283,7 +283,7 @@ def skill_commit() -> str:
     if os.environ.get("SKILL_COMMIT"):
         return os.environ["SKILL_COMMIT"]
     try:
-        return subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8").stdout.strip()
     except OSError:
         return ""
 
@@ -294,10 +294,10 @@ def _airflow_scaffold(project: Path, pkg: str) -> None:
     """The layout `create-dagster project` writes (no network needed), so `dg check defs` and `uv sync` work."""
     (project / "src" / pkg / "defs").mkdir(parents=True, exist_ok=True)
     _airflow_pyproject(project, pkg, [])
-    (project / "src" / pkg / "__init__.py").write_text("")
+    (project / "src" / pkg / "__init__.py").write_text("", encoding="utf-8")
     (project / "src" / pkg / "definitions.py").write_text(
         "from pathlib import Path\n\nfrom dagster import definitions, load_from_defs_folder\n\n\n"
-        "@definitions\ndef defs():\n    return load_from_defs_folder(path_within_project=Path(__file__).parent)\n")
+        "@definitions\ndef defs():\n    return load_from_defs_folder(path_within_project=Path(__file__).parent)\n", encoding="utf-8")
 
 
 def _airflow_pyproject(project: Path, pkg: str, extra: list[str]) -> None:
@@ -326,8 +326,8 @@ directory_type = "project"
 [tool.dg.project]
 root_module = "{pkg}"
 registry_modules = ["{pkg}.components.*"]
-""")
-    (project / ".python-version").write_text("3.12\n")
+""", encoding="utf-8")
+    (project / ".python-version").write_text("3.12\n", encoding="utf-8")
 
 
 def pin_installed(project: Path, report: dict) -> list[str]:
@@ -336,7 +336,7 @@ def pin_installed(project: Path, report: dict) -> list[str]:
     the Python it lands on). Requirements that could not be installed stay out and are listed in the report."""
     req = report.get("requirements") or {}
     skip = set(req.get("not_installed") or [])
-    frozen = subprocess.run(["uv", "pip", "freeze", "--python", sys.executable], capture_output=True, text=True).stdout
+    frozen = subprocess.run(["uv", "pip", "freeze", "--python", sys.executable], capture_output=True, text=True, encoding="utf-8").stdout
     norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()  # noqa: E731
     have = {norm(ln.split("==")[0]): ln.split("==")[1].strip() for ln in frozen.splitlines() if "==" in ln}
     out = []
@@ -359,10 +359,10 @@ def write_env(project: Path, env: dict) -> int:
     names = sorted(k for k, v in env.items() if os.environ.get(k) != v and k not in ("DAGSTER_HOME", "PATH", "PYTHONPATH"))
     head = "# Inert placeholders the migration check ran with. Replace each value before running anything.\n"
     dot = project / ".env"
-    if not names or (dot.exists() and not dot.read_text(errors="ignore").startswith(head)):
+    if not names or (dot.exists() and not dot.read_text(encoding="utf-8", errors="ignore").startswith(head)):
         return 0
     dot.write_text(head
-                                  + "".join(f"{k}={env[k]}\n" for k in names))
+                                  + "".join(f"{k}={env[k]}\n" for k in names), encoding="utf-8")
     return len(names)
 
 
@@ -389,8 +389,8 @@ def convert_airflow(inp: Path, project: Path, pkg: str, st: Status, extra: dict 
     if not (work / "conversion_report.json").exists():
         raise RuntimeError("the Airflow converter failed: " + (r.stderr or r.stdout)[-400:])
     shutil.copy(work / "conversion_report.json", project / "conversion_report.json")
-    rep = json.loads((work / "conversion_report.json").read_text())
-    ir = json.loads((work / "ir.json").read_text())
+    rep = json.loads((work / "conversion_report.json").read_text(encoding="utf-8"))
+    ir = json.loads((work / "ir.json").read_text(encoding="utf-8"))
     reqs = project / "src" / pkg / "converted_requirements.txt"
     if reqs.exists():
         shutil.copy(reqs, project / "converted_requirements.txt")
@@ -432,7 +432,7 @@ def _manifest_rows(project: Path) -> list[dict]:
     mf = project / "migration_manifest.json"
     if not mf.exists():
         return []
-    m = json.loads(mf.read_text())
+    m = json.loads(mf.read_text(encoding="utf-8"))
     by: dict[str, dict] = {}
     for u in m.get("units") or []:
         src = str(u.get("source") or u.get("id"))
@@ -495,7 +495,7 @@ def convert_other(tool: str, inp: Path, project: Path, pkg: str, st: Status, ext
     if r.returncode != 0 or not (project / "pyproject.toml").exists():
         raise RuntimeError(f"the {LABELS[tool]} converter failed: " + (r.stderr or r.stdout)[-600:])
     if tool == "snaplogic" and (project / "coverage.json").exists():
-        cov = json.loads((project / "coverage.json").read_text())
+        cov = json.loads((project / "coverage.json").read_text(encoding="utf-8"))
         rows = []
         pipes = cov.get("pipelines") if isinstance(cov, dict) else cov
         for p in (pipes.values() if isinstance(pipes, dict) else pipes) or []:
@@ -525,7 +525,7 @@ def _looks_like_controlm(p: Path) -> bool:
 
 
 def _alteryx_rows(project: Path) -> tuple[list[dict], dict]:
-    cov = json.loads((project / "coverage.json").read_text())
+    cov = json.loads((project / "coverage.json").read_text(encoding="utf-8"))
     rows = []
     for w in cov.get("per_workflow") or []:
         name = w.get("workflow") or Path(str(w.get("source", "?")).split("!")[-1]).stem
@@ -545,7 +545,7 @@ def _alteryx_rows(project: Path) -> tuple[list[dict], dict]:
 
 
 def _controlm_rows(project: Path) -> tuple[list[dict], dict]:
-    m = json.loads((project / "migration_manifest.json").read_text())
+    m = json.loads((project / "migration_manifest.json").read_text(encoding="utf-8"))
     status = {"converted": "converted", "converted with caveats": "converted", "bridged": "bridged", "stub": "stubbed", "removed": "removed"}
     rows = []
     for u in m.get("units") or []:
@@ -563,7 +563,7 @@ def _controlm_rows(project: Path) -> tuple[list[dict], dict]:
 
 
 def _ssis_rows(project: Path) -> tuple[list[dict], dict]:
-    m = json.loads((project / "migration_manifest.json").read_text())
+    m = json.loads((project / "migration_manifest.json").read_text(encoding="utf-8"))
     rows = []
     for u in m.get("units") or []:
         if u.get("kind") != "package":
@@ -584,7 +584,7 @@ def _ssis_rows(project: Path) -> tuple[list[dict], dict]:
 
 
 def _dbt_cloud_rows(project: Path) -> tuple[list[dict], dict]:
-    r = json.loads((project / "migration_report.json").read_text())
+    r = json.loads((project / "migration_report.json").read_text(encoding="utf-8"))
     status = {"convert": "converted", "defer": "deferred", "skip": "skipped"}
     rows = []
     for j in r.get("jobs") or []:
@@ -712,20 +712,20 @@ def prepare(a) -> int:
                   "columns": ["pipeline", "status", *[c for c in ("component", "kind") if any(r.get(c) for r in rows)], "reasons"],
                   "rows": rows, "info": info,
                   "status_tones": {k: v for k, v in STATUS_TONES.items() if k in counts}}
-        (work / "report.json").write_text(json.dumps(report, indent=1))
+        (work / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
         st.set("installing", f"Converted: {counts_phrase(counts)}. Installing the project's requirements", progress=35)
         # Requirements install against a frozen copy of the base environment: a DAG's old pin must never downgrade a
         # package Dagster needs (a six==1.7.3 pin broke dagster's import). A requirement that cannot fit is reported.
         wanted: list[str] = []
         for rq in (project / "converted_requirements.txt", project / "requirements.txt"):
             if rq.exists():
-                wanted += [ln.split("#")[0].strip() for ln in rq.read_text().splitlines() if ln.split("#")[0].strip()]
+                wanted += [ln.split("#")[0].strip() for ln in rq.read_text(encoding="utf-8").splitlines() if ln.split("#")[0].strip()]
         if tool != "airflow":
             wanted += _pyproject_deps(project / "pyproject.toml")
         wanted = list(dict.fromkeys(w for w in wanted if not w.startswith("-")))
         not_installed = install_constrained(wanted, work, st)
         report["requirements"] = {"wanted": wanted, "not_installed": not_installed}
-        (work / "report.json").write_text(json.dumps(report, indent=1))
+        (work / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
         st.set("converted", "Converted; ready to check", progress=70)
         return 0
     except Exception as e:  # noqa: BLE001  the page shows the message
@@ -749,13 +749,13 @@ def counts_phrase(counts: dict[str, int]) -> str:
 def install_constrained(wanted: list[str], work: Path, st: Status) -> list[str]:
     if not wanted:
         return []
-    frozen = subprocess.run(["uv", "pip", "freeze", "--python", sys.executable], capture_output=True, text=True).stdout
+    frozen = subprocess.run(["uv", "pip", "freeze", "--python", sys.executable], capture_output=True, text=True, encoding="utf-8").stdout
     cons = work / "base-constraints.txt"
     # Pin only the dagster family to what is installed: Dagster's own requirements then keep a DAG's old pin from
     # downgrading anything Dagster needs (six==1.7.3 once broke `import dagster`), and the rest resolves freely.
     lines = [ln for ln in frozen.splitlines() if "==" in ln and ln.lower().startswith(("dagster==", "dagster-pipes==", "dagster-shared==",
              "dagster-dg-cli==", "dagster-dg-core==", "dagster-cloud-cli==", "dagster-graphql==", "dagster-webserver=="))]
-    cons.write_text("\n".join(lines) + "\n")
+    cons.write_text("\n".join(lines) + "\n", encoding="utf-8")
     # The pins go in as requirements too: a constraint only binds a package that is being resolved, and dagster must be
     # in every resolve so its own requirements (six>=1.17, ...) hold.
     base = ["uv", "pip", "install", "--python", sys.executable, "-c", cons, *lines]
@@ -774,7 +774,7 @@ def _pyproject_deps(path: Path) -> list[str]:
         return []
     try:
         import tomllib
-        d = tomllib.loads(path.read_text())
+        d = tomllib.loads(path.read_text(encoding="utf-8"))
         return [x for x in d.get("project", {}).get("dependencies", []) if not x.startswith(("dagster-dg", "dagster-webserver"))]
     except Exception:  # noqa: BLE001
         return []
@@ -785,7 +785,7 @@ def _scan_env_names(project: Path) -> set[str]:
     defaulted: set[str] = set()
     for p in files_under(project):
         if p.suffix in (".py", ".yaml", ".yml", ".example") or p.name.startswith(".env"):
-            txt = p.read_text(errors="ignore")
+            txt = p.read_text(encoding="utf-8", errors="ignore")
             names |= set(re.findall(r"env\.([A-Z][A-Z0-9_]+)", txt)) | set(re.findall(r"EnvVar\(\s*['\"]([A-Z][A-Z0-9_]+)", txt))
             names |= set(re.findall(r"environ(?:\.get)?\(\s*['\"]([A-Z][A-Z0-9_]+)", txt)) | set(re.findall(r"^([A-Z][A-Z0-9_]+)=", txt, re.M))
             names |= set(re.findall(r"_env_var:\s*['\"]?([A-Z][A-Z0-9_]+)", txt))
@@ -824,7 +824,7 @@ def check(a) -> int:
     work = Path(a.work).resolve()
     st = Status(work)
     project = work / "project"
-    report = json.loads((work / "report.json").read_text())
+    report = json.loads((work / "report.json").read_text(encoding="utf-8"))
     st.set("checking", "Running dg check defs on the converted project", progress=75)
     for k in [k for k in os.environ if k.startswith("SKILL_SECRET_")]:   # the check imports converted code: no secrets
         os.environ.pop(k)
@@ -851,9 +851,9 @@ def check(a) -> int:
     report["counts"] = count_rows(report["rows"])               # the agent may have changed rows
     report["migration_md"] = (project / "MIGRATION.md").exists()  # the skill's own report (not every skill writes one)
     report["summary"] = summary(report)
-    (work / "report.json").write_text(json.dumps(report, indent=1))
-    (project / "site_report.json").write_text(json.dumps(report, indent=1))
-    (project / "REPORT.md").write_text(report_md(report))
+    (work / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    (project / "site_report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    (project / "REPORT.md").write_text(report_md(report), encoding="utf-8")
     zpath = work / "result.zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
         for p in files_under(project):

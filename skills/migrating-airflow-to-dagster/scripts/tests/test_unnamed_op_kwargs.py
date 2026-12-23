@@ -59,18 +59,18 @@ RUN = textwrap.dedent('''
 def test_op_kwargs_the_callable_does_not_name_are_dropped_as_in_airflow(tmp_path):
     d = tmp_path / "dags"
     d.mkdir()
-    (d / "d.py").write_text(DAG)
+    (d / "d.py").write_text(DAG, encoding="utf-8")
     ir, rep = tmp_path / "ir.json", tmp_path / "report.json"
     for args in ([str(SCRIPTS / "static_ir.py"), str(d), "--out", str(ir)],
                  [str(SCRIPTS / "convert_ir.py"), str(ir), "--out-dir", str(tmp_path / "p" / "pkg" / "defs"), "--report", str(rep)]):
-        r = subprocess.run([sys.executable, *args], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, *args], capture_output=True, text=True, encoding="utf-8")
         assert r.returncode == 0, r.stderr
-    assert json.loads(rep.read_text())["dags"]["d"]["status"] == "converted"
+    assert json.loads(rep.read_text(encoding="utf-8"))["dags"]["d"]["status"] == "converted"
     src = (tmp_path / "p" / "pkg" / "defs" / "d.py").read_text(encoding="utf-8")
     assert "_af_no_params()" in src and "_af_one_param(amount='5')" in src
     assert "_af_positional_then_kw('x', b='y')" in src              # op_args filled `a`, so op_kwargs' `a` is dropped (Airflow's signature filter); `z` too
     assert "call_with_context(_af_takes_kwargs" in src               # a **kwargs callable still gets everything
-    r = subprocess.run([sys.executable, "-c", RUN], cwd=tmp_path / "p", capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-c", RUN], cwd=tmp_path / "p", capture_output=True, text=True, encoding="utf-8")
     line = next((ln for ln in r.stdout.splitlines() if ln.startswith("RESULT=")), None)
     assert line, r.stderr[-2000:]
     got = json.loads(line.split("=", 1)[1])

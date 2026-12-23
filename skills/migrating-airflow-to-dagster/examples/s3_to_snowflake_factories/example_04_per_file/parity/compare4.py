@@ -1,5 +1,5 @@
 import json
-a = json.load(open("af_side4.json")); d = json.load(open("dg_side4.json"))
+a = json.load(open("af_side4.json", encoding="utf-8")); d = json.load(open("dg_side4.json", encoding="utf-8"))
 norm = lambda s: " ".join(s.split())
 rows, bad = [], 0
 def check(name, ok, detail=""):

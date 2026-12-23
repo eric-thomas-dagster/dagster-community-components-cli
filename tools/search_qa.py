@@ -172,7 +172,7 @@ CANONICAL_QUERIES: list[tuple[str, list[str]]] = [
 def run(manifest_path: Path | None, top: int, strict: bool, update: bool) -> int:
     r = Registry()
     if manifest_path:
-        r._manifest = json.loads(manifest_path.read_text())
+        r._manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     # else: Registry loads its cached / live manifest normally
 
     passed = 0

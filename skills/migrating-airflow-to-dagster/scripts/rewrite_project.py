@@ -106,7 +106,7 @@ def doc_of_source(path: str | Path, src: str) -> str:
 
 def sources(project: Path, pkg: str | None = None) -> dict[str, str]:
     """{path: text} of every file that may hold the header: Python modules and defs.yaml files under defs/."""
-    return {str(p): p.read_text() for p in py_files(project, pkg) + yaml_files(project, pkg)}
+    return {str(p): p.read_text(encoding="utf-8") for p in py_files(project, pkg) + yaml_files(project, pkg)}
 
 
 def header_text(project: Path, pkg: str | None = None) -> str:
@@ -118,7 +118,7 @@ def definitions_module(project: Path, pkg: str) -> str:
     """The module `dg` loads: `[tool.dg.project] code_location_target_module` or `[tool.dagster] module_name` of pyproject.toml, else `<pkg>.definitions`."""
     f = Path(project) / "pyproject.toml"
     if f.exists():
-        text = f.read_text()
+        text = f.read_text(encoding="utf-8")
         for key in ("code_location_target_module", "module_name"):
             m = re.search(rf'^\s*{key}\s*=\s*"([\w.]+)"', text, re.M)
             if m:
@@ -138,14 +138,14 @@ def component_usage(project: Path, pkg: str | None = None) -> dict[str, Any]:
     other: list[str] = []
     types: list[str] = []
     for y in yaml_files(project, pkg):
-        for t in re.findall(r"^type:\s*([\w.]+)\s*$", y.read_text(), re.M):
+        for t in re.findall(r"^type:\s*([\w.]+)\s*$", y.read_text(encoding="utf-8"), re.M):
             types.append(t)
             rid = None
             m = re.search(r"\.components\.(\w+)\.", t)
             if m:
                 for marker in Path(project).glob(f"src/*/components/{m.group(1)}/.dg-community.json"):
                     try:
-                        rid = json.loads(marker.read_text()).get("id") or m.group(1)
+                        rid = json.loads(marker.read_text(encoding="utf-8")).get("id") or m.group(1)
                     except ValueError:
                         rid = m.group(1)
             if rid is None and t.startswith("dagster_community_components."):
@@ -259,7 +259,7 @@ def defs_summary(project: Path, pkg: str | None = None, python: str | None = Non
     code = SUMMARY_CODE.format(paths=[str(project / "src"), str(project)], loader=LOAD_DEFS_SOURCE, defs_module=definitions_module(project, pkg), fallback=None)
     env = clean_env(project)
     try:
-        r = subprocess.run([python or sys.executable, "-W", "ignore", "-c", code], cwd=project, capture_output=True, text=True, env=env, timeout=timeout)
+        r = subprocess.run([python or sys.executable, "-W", "ignore", "-c", code], cwd=project, capture_output=True, text=True, env=env, timeout=timeout, encoding="utf-8")
     except subprocess.TimeoutExpired:
         return {"error": f"loading the definitions timed out after {timeout}s"}
     for ln in r.stdout.splitlines():
@@ -335,7 +335,7 @@ def dg_list_defs(project: Path) -> dict[str, Any] | None:
     dg_bin = dg_binary(project)
     if not dg_bin:
         return None
-    r = subprocess.run([dg_bin, "list", "defs", "--json"], cwd=project, capture_output=True, text=True, env=clean_env(project), timeout=180)
+    r = subprocess.run([dg_bin, "list", "defs", "--json"], cwd=project, capture_output=True, text=True, env=clean_env(project), timeout=180, encoding="utf-8")
     if r.returncode != 0:
         return None
     start = r.stdout.find("{")

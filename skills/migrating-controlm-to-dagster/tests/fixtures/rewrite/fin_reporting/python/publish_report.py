@@ -49,7 +49,7 @@ def fin_reporting__publishreport(context: dg.AssetExecutionContext) -> dg.Materi
         return dg.MaterializeResult(metadata={"command": command, "dry_run": True})
     if not bucket:
         raise dg.Failure("CTM_VAR_REPORT_BUCKET is not set (Control-M folder variable REPORT_BUCKET)")
-    proc = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True)
+    proc = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, encoding="utf-8", errors="replace")
     context.log.info(proc.stdout[-4000:])
     if proc.returncode != 0:
         raise dg.Failure(f"publish.sh exited {proc.returncode}: {proc.stderr[-2000:]}")

@@ -1,5 +1,5 @@
 import json
-a, d = json.load(open("af_out.json")), json.load(open("dg_out.json"))
+a, d = json.load(open("af_out.json", encoding="utf-8")), json.load(open("dg_out.json", encoding="utf-8"))
 bad = 0
 for k in a:
     if k.startswith("_"): continue

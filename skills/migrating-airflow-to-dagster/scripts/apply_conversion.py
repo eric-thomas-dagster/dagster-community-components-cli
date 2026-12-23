@@ -114,9 +114,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("report", type=Path)
     ap.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
-    m = json.loads(a.manifest.read_text())
-    stats = apply(m, json.loads(a.ir.read_text()), json.loads(a.report.read_text()))
-    (a.out or a.manifest).write_text(json.dumps(m, indent=2, default=str) + "\n")
+    m = json.loads(a.manifest.read_text(encoding="utf-8"))
+    stats = apply(m, json.loads(a.ir.read_text(encoding="utf-8")), json.loads(a.report.read_text(encoding="utf-8")))
+    (a.out or a.manifest).write_text(json.dumps(m, indent=2, default=str) + "\n", encoding="utf-8")
     print(", ".join(f"{k}={v}" for k, v in stats.items()))
     return 0
 

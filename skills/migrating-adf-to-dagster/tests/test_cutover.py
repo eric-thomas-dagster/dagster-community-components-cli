@@ -69,7 +69,7 @@ def test_verdict_snapshot_matches_and_detects_regressions(monkeypatch):
     monkeypatch.setenv("ADF_DRY_RUN", "1")      # tools/corpus.py sets it on import; monkeypatch restores the original afterwards
     sys.path.insert(0, str(TOOLS))
     import verdict_snapshot as vs
-    snap = __import__("json").loads(vs.DEFAULT_SNAPSHOT.read_text())
+    snap = __import__("json").loads(vs.DEFAULT_SNAPSHOT.read_text(encoding="utf-8"))
     now = vs.measure(vs.DEFAULT_DIR)
     assert vs.compare(snap, now)["regressions"] == []
     worse = {k: dict(v) for k, v in now.items()}

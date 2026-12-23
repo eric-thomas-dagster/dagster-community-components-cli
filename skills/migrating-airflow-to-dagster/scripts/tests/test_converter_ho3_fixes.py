@@ -200,10 +200,10 @@ def test_an_operators_params_are_recorded_as_a_plain_dict(tmp_path):
         from airflow.operators.bash import BashOperator
         with DAG("d", start_date=datetime(2024, 1, 1), schedule=None) as dag:
             BashOperator(task_id="t", bash_command="true", params={"id": 1, "name": "x"})
-    '''))
+    '''), encoding="utf-8")
     out = tmp_path / "ir.json"
-    subprocess.run([af_python(2), "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300)
-    t = json.loads(out.read_text())["dags"][0]["tasks"][0]
+    subprocess.run([af_python(2), "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300, encoding="utf-8", errors="replace")
+    t = json.loads(out.read_text(encoding="utf-8"))["dags"][0]["tasks"][0]
     assert not any(isinstance(x, dict) and "repr" in x for x in C._walk_values(t.get("args") or {})), t.get("args")
 
 

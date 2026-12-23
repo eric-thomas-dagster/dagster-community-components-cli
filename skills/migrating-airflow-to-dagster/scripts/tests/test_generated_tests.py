@@ -16,17 +16,17 @@ dg = pytest.importorskip("dagster")
 
 def convert(tmp_path, tasks, pkg="gpkg", kind="cron_trigger", *extra):
     ir = {"airflow_version": "2.10.5", "dags": [dag(tasks, kind=kind)]}
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / pkg / "defs"), "--report", str(tmp_path / "r.json"), *extra],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    (tmp_path / pkg / "__init__.py").write_text("")
-    return json.loads((tmp_path / "r.json").read_text())
+    (tmp_path / pkg / "__init__.py").write_text("", encoding="utf-8")
+    return json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
 
 
 def pytest_run(tmp_path, *args, env=None):
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore", *args, str(tmp_path / "tests")], cwd=tmp_path, capture_output=True, text=True,
-                          env={**os.environ, "PYTHONPATH": str(tmp_path), **(env or {})})
+                          env={**os.environ, "PYTHONPATH": str(tmp_path), **(env or {})}, encoding="utf-8")
 
 
 def chain():
@@ -48,7 +48,7 @@ def test_python_dag_gets_a_test_file_that_passes_and_checks_that_run(tmp_path):
 def test_the_generated_test_catches_a_hand_edit_that_drifts_from_the_airflow_dag(tmp_path):
     convert(tmp_path, chain())
     p = tmp_path / "gpkg" / "defs" / "d1.py"
-    p.write_text(p.read_text().replace("max_retries=1", "max_retries=7"))
+    p.write_text(p.read_text(encoding="utf-8").replace("max_retries=1", "max_retries=7"), encoding="utf-8")
     r = pytest_run(tmp_path)
     assert r.returncode != 0 and "test_asset_keys_dependencies_pool_and_retries_match_the_airflow_dag" in r.stdout
 
@@ -102,6 +102,6 @@ def test_the_s3_check_passes_when_the_object_exists_and_fails_when_it_does_not(t
 
 def test_checks_are_structural_non_blocking_and_say_so(tmp_path):
     convert(tmp_path, chain())
-    assert "returned_value_check(" in (tmp_path / "gpkg" / "defs" / "d1.py").read_text()          # the one shared builder (runtime.py) carries the definition
-    src = (tmp_path / "gpkg" / "runtime.py").read_text().split("def returned_value_check")[1].split("def af_caveat")[0]
+    assert "returned_value_check(" in (tmp_path / "gpkg" / "defs" / "d1.py").read_text(encoding="utf-8")          # the one shared builder (runtime.py) carries the definition
+    src = (tmp_path / "gpkg" / "runtime.py").read_text(encoding="utf-8").split("def returned_value_check")[1].split("def af_caveat")[0]
     assert "blocking=False" in src and "not a business check" in src and '"kind": "structural"' in src

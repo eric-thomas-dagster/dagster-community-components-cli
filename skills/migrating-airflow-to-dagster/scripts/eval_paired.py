@@ -174,13 +174,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path)
     ap.add_argument("--json", type=Path, dest="json_out")
     a = ap.parse_args(argv)
-    res = build(a.a_work.resolve(), a.a_run, a.b_work.resolve(), a.b_run, json.loads(a.conv_snapshot.read_text()), json.loads(a.p11_snapshot.read_text()) if a.p11_snapshot else None)
+    res = build(a.a_work.resolve(), a.a_run, a.b_work.resolve(), a.b_run, json.loads(a.conv_snapshot.read_text(encoding="utf-8")), json.loads(a.p11_snapshot.read_text(encoding="utf-8")) if a.p11_snapshot else None)
     t, h = tests(res["rows"]), hybrid(res["rows"])
     md = render(res, t, h, a.conv_name)
     if a.out:
-        a.out.write_text(md + "\n")
+        a.out.write_text(md + "\n", encoding="utf-8")
     if a.json_out:
-        a.json_out.write_text(json.dumps({**res, "tests": t, "hybrid": h}, indent=1, sort_keys=True) + "\n")
+        a.json_out.write_text(json.dumps({**res, "tests": t, "hybrid": h}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(md)
     return 0
 

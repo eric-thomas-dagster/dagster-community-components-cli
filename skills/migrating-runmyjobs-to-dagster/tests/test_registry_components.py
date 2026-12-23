@@ -41,7 +41,7 @@ def _run_in_project(project, script, env=None):
            "defs = dg.load_from_defs_folder(path_within_project=pkg)\njob = defs.get_implicit_global_asset_job_def()\n")
     e = {k: v for k, v in os.environ.items() if k != "RMJ_DRY_RUN"}
     e.update(env or {})
-    r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True, env=e)
+    r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True, env=e, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-2500:]
     return [ln[4:] for ln in r.stdout.splitlines() if ln.startswith("OUT ")]
 
@@ -194,7 +194,7 @@ def test_python_output_without_those_constructs_is_unchanged_and_needs_no_regist
     assert not any(k.endswith("defs.yaml") for k in r.files) and "dg.ScheduleDefinition(name='daily'" in r.code
     assert set(r.files) == {"defs/unnamed/unnamed.py", "defs/unnamed/__init__.py"}                 # the application's own folder (no application: unnamed)
     write_project(r, tmp_path / "out", "demo")
-    assert "dagster-community-components" not in (tmp_path / "out/pyproject.toml").read_text()
+    assert "dagster-community-components" not in (tmp_path / "out/pyproject.toml").read_text(encoding="utf-8")
 
 
 def test_python_output_project_loads_and_dry_runs_with_its_registry_components(tmp_path):
@@ -203,7 +203,7 @@ def test_python_output_project_loads_and_dry_runs_with_its_registry_components(t
     m.schedules.append(Schedule(name="fin_month_end", target="FIN_NIGHTLY", elements=[{"kind": "monthly", "day": "last", "at": "23:00"}], time_zone="America/New_York"))
     r = convert(m, output="python", pkg="demo")
     write_project(r, tmp_path / "out", "demo")
-    assert "dagster-community-components>=" in (tmp_path / "out/pyproject.toml").read_text()
+    assert "dagster-community-components>=" in (tmp_path / "out/pyproject.toml").read_text(encoding="utf-8")
     script = ("print('OUT', sorted(s.name for s in defs.schedules))\n"
               "print('OUT', sorted((s.name, s.job_name) for s in defs.sensors))\n"
               "print('OUT', {s.name: (s.job_name, s.cron_schedule) for s in defs.schedules})\n")
@@ -283,7 +283,7 @@ def test_perl_definition_runs_with_its_parameter(tmp_path, output):
     m.schedules.append(Schedule(name="s", target="Perl_Report", elements=[{"kind": "daily", "at": "01:00"}]))
     proj = _project(tmp_path, m, output)
     assert _run_in_project(proj, "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n") == ["True"]
-    assert target.read_text() == "perl ran\n"
+    assert target.read_text(encoding="utf-8") == "perl ran\n"
 
 
 @pytest.mark.parametrize("output", ["components", "python"])

@@ -83,11 +83,11 @@ def run(src: Path, pkg: str, dag_id: str, conns: dict[str, str], seed: dict[str,
     conns = {k: v.replace("{root}", str(root)) for k, v in conns.items()}
     sb = {"root": str(root), "connections": conns, "variables": {}, "seed": seed, "env": env or {}}
     cfg = {"kind": "converter", "dag_id": dag_id, "repo_root": None, "out": str(root / "result.json"), "timeout_s": timeout, "sandbox": sb, "converter": {"src": str(src.resolve()), "pkg": pkg}}
-    (root / "config.json").write_text(json.dumps(cfg))
-    subprocess.run([sys.executable, "-W", "ignore", str(HERE / "parity" / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True, env=EG.child_env(), timeout=timeout + 60)
+    (root / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    subprocess.run([sys.executable, "-W", "ignore", str(HERE / "parity" / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True, env=EG.child_env(), timeout=timeout + 60, encoding="utf-8", errors="replace")
     if not (root / "result.json").exists():
         return root, {"error": "the run left no result", "state": None, "assets": {}}
-    return root, json.loads((root / "result.json").read_text())
+    return root, json.loads((root / "result.json").read_text(encoding="utf-8"))
 
 
 PLACEHOLDER = (("_URL", None), ("_HOST", "eval-host.test"), ("_PORT", "1"), ("_USER", "eval"), ("_LOGIN", "eval"), ("_PASSWORD", "eval-placeholder"), ("_TOKEN", "eval-placeholder"),
@@ -157,9 +157,9 @@ def main(argv: list[str] | None = None) -> int:
     rc = EG.activate(a, "safe_eval.py", "runs the converted project's code (in the stand-in sandbox)")
     if rc is not None:
         return rc
-    ir = json.loads(a.ir.read_text())
+    ir = json.loads(a.ir.read_text(encoding="utf-8"))
     dag = next((d for d in ir["dags"] if d["dag_id"] == a.dag_id), None)
-    rep = json.loads(a.report.read_text())["dags"].get(a.dag_id)
+    rep = json.loads(a.report.read_text(encoding="utf-8"))["dags"].get(a.dag_id)
     if dag is None or rep is None or rep.get("status") != "converted":
         print(f"{a.dag_id}: not in the IR or not converted; nothing to run")
         return 2
@@ -179,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
         print("network attempts blocked by the guard:", ev["network_blocked"])
     print(f"(sandbox kept at {root})")
     if a.out:
-        a.out.write_text(json.dumps(ev, indent=1) + "\n")
+        a.out.write_text(json.dumps(ev, indent=1) + "\n", encoding="utf-8")
     return 0 if ev["run_state"] == "success" else 1
 
 

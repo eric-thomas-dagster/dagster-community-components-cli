@@ -220,19 +220,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=Path("sample.json"))
     a = ap.parse_args(argv)
     if a.subset_of:
-        s = subset(json.loads(a.subset_of.read_text()), a.n or 12, a.seed)
-        a.out.write_text(json.dumps(s, indent=1, sort_keys=True) + "\n")
-        a.out.with_suffix(".md").write_text(render_md({**s, "eligible_corpus": s.get("eligible_corpus", "?")}))
+        s = subset(json.loads(a.subset_of.read_text(encoding="utf-8")), a.n or 12, a.seed)
+        a.out.write_text(json.dumps(s, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        a.out.with_suffix(".md").write_text(render_md({**s, "eligible_corpus": s.get("eligible_corpus", "?")}), encoding="utf-8")
         print(f"wrote {a.out}: {s['n']} DAGs; by stratum {s['counts']['stratum']}")
         return 0
     if not a.manifest or (not a.stage and not a.n):
         ap.error("give --manifest and --stage 1, --stage 2 or --n")
-    excl = {e["key"] for f in a.exclude for e in json.loads(f.read_text())["dags"]}
-    s = build_sample(json.loads(a.manifest.read_text()), a.stage, a.n, a.seed, a.max_repo_share, baselines=json.loads(a.baselines.read_text()) if a.baselines else None, exclude=excl)
+    excl = {e["key"] for f in a.exclude for e in json.loads(f.read_text(encoding="utf-8"))["dags"]}
+    s = build_sample(json.loads(a.manifest.read_text(encoding="utf-8")), a.stage, a.n, a.seed, a.max_repo_share, baselines=json.loads(a.baselines.read_text(encoding="utf-8")) if a.baselines else None, exclude=excl)
     if a.arms_seed is not None:
         assign_arms(s, a.arms_seed, a.group_size)
-    a.out.write_text(json.dumps(s, indent=1, sort_keys=True) + "\n")
-    a.out.with_suffix(".md").write_text(render_md(s))
+    a.out.write_text(json.dumps(s, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    a.out.with_suffix(".md").write_text(render_md(s), encoding="utf-8")
     print(f"wrote {a.out} and {a.out.with_suffix('.md')}: {s['n']} DAGs; by stratum {s['counts']['stratum']}; by pattern {s['counts']['pattern']}")
     return 0
 

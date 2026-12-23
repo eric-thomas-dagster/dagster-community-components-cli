@@ -22,7 +22,7 @@ def load_ledger(path: Path) -> tuple[dict[tuple[str, str], dict[str, float]], li
     """(run, kit dir) -> summed tokens / tool_uses / duration_s, and notes (relaunches, rows missing a field)."""
     out: dict[tuple[str, str], dict[str, float]] = {}
     notes: list[str] = []
-    for r in json.loads(Path(path).read_text()):
+    for r in json.loads(Path(path).read_text(encoding="utf-8")):
         k = (r["run"], Path(r["kit"]).name)
         e = out.setdefault(k, {"tokens": 0.0, "tool_uses": 0.0, "duration_s": 0.0, "rows": 0})
         if r.get("tokens") is None:
@@ -117,12 +117,12 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     ledger, notes = load_ledger(a.ledger)
     if a.cmd == "emit":
-        a.out.write_text(json.dumps(emit(ledger, a.run), indent=1, sort_keys=True) + "\n")
+        a.out.write_text(json.dumps(emit(ledger, a.run), indent=1, sort_keys=True) + "\n", encoding="utf-8")
         print(f"wrote {a.out}: {sum(1 for k in ledger if k[0] == a.run)} kits")
         return 0
-    md = render(json.loads(a.paired.read_text()), ledger, notes)
+    md = render(json.loads(a.paired.read_text(encoding="utf-8")), ledger, notes)
     if a.out:
-        a.out.write_text(md + "\n")
+        a.out.write_text(md + "\n", encoding="utf-8")
     print(md)
     return 0
 

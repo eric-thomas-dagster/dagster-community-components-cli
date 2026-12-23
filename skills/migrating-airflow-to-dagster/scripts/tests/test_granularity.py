@@ -18,12 +18,12 @@ def conv(tmp_path, tasks, name, *extra):
     ir = {"airflow_version": "2.10.5", "dags": [dag(tasks, kind="once")]}
     p = tmp_path / name
     p.mkdir()
-    (p / "ir.json").write_text(json.dumps(ir))
+    (p / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(p / "ir.json"), "--out-dir", str(p / "pk" / "defs"), "--report", str(p / "r.json"), "--return-all", *extra],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    (p / "pk" / "__init__.py").write_text("")
-    return p, json.loads((p / "r.json").read_text())["dags"]["d1"]
+    (p / "pk" / "__init__.py").write_text("", encoding="utf-8")
+    return p, json.loads((p / "r.json").read_text(encoding="utf-8"))["dags"]["d1"]
 
 
 def chain(**first):
@@ -58,7 +58,7 @@ def test_a_step_feeding_one_task_is_folded_and_the_leaf_value_is_unchanged(tmp_p
     vt, _ = run_assets(pt, "d1")
     vp, mod = run_assets(pp, "d1")
     assert vp["d1/double"] == vt["d1/double"]                                            # same outcome for the data product
-    assert "_v_numbers = _af_numbers()" in (pp / "pk" / "defs" / "d1.py").read_text()
+    assert "_v_numbers = _af_numbers()" in (pp / "pk" / "defs" / "d1.py").read_text(encoding="utf-8")
 
 
 def test_a_step_with_retries_keeps_its_own_restart_point(tmp_path):

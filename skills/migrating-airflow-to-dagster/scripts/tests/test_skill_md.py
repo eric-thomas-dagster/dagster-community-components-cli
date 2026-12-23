@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 SKILL = Path(__file__).resolve().parents[2]
-TEXT = (SKILL / "SKILL.md").read_text()
-NOTES = (SKILL / "reference" / "skill-notes.md").read_text()
+TEXT = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+NOTES = (SKILL / "reference" / "skill-notes.md").read_text(encoding="utf-8")
 
 HARD_RULES = ["**Stubs must be loud.**", "A body that just returns success is a failure.", "`AIRFLOW-CAVEAT: <reason>`", "`--caveats skip` returns nothing instead",
               "a DAG with caveats counts as converted only for its shape",

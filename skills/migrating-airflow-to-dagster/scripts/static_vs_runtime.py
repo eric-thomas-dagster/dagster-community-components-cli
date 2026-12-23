@@ -87,11 +87,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--airflow-major", type=int, default=2)
     ap.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
-    rows = measure(S.extract(a.folders, a.airflow_major), json.loads(a.runtime.read_text()))
+    rows = measure(S.extract(a.folders, a.airflow_major), json.loads(a.runtime.read_text(encoding="utf-8")))
     summ = summarize(rows)
     print(json.dumps(summ, indent=1))
     if a.out:
-        a.out.write_text(json.dumps({"summary": summ, "dags": rows}, indent=1) + "\n")
+        a.out.write_text(json.dumps({"summary": summ, "dags": rows}, indent=1) + "\n", encoding="utf-8")
     return 0
 
 

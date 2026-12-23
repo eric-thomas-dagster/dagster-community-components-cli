@@ -1,7 +1,7 @@
 """My af_gate (runtime.py) against the registry's af_guard, over every combination of up to 3 upstream states."""
 import itertools, sys, types
 ns = {}
-exec(open(sys.argv[1]).read(), ns)
+exec(open(sys.argv[1], encoding="utf-8").read(), ns)
 from dagster_community_components.assets.infrastructure.conditional_asset import component as C
 Ctx = types.SimpleNamespace(add_output_metadata=lambda m: None)
 rules = ["all_success", "all_failed", "all_done", "one_success", "one_failed", "none_failed", "none_failed_min_one_success", "none_skipped"]

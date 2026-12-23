@@ -54,7 +54,7 @@ def normalize_reason(r: str) -> str:
 
 
 def _run(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, *args], capture_output=True, text=True, env=env, timeout=3600)
+    return subprocess.run([sys.executable, *args], capture_output=True, text=True, env=env, timeout=3600, encoding="utf-8")
 
 
 def measure(folder: Path, env: dict[str, str], runtime: Path | None = None) -> tuple[dict[str, int], collections.Counter]:
@@ -64,7 +64,7 @@ def measure(folder: Path, env: dict[str, str], runtime: Path | None = None) -> t
         tdp = Path(td)
         ir = tdp / "ir.json"
         _run([str(HERE / "static_ir.py"), str(folder), "--out", str(ir), *(["--merge-runtime", str(runtime)] if runtime else [])], env)
-        data = json.loads(ir.read_text()) if ir.exists() else {"dags": []}
+        data = json.loads(ir.read_text(encoding="utf-8")) if ir.exists() else {"dags": []}
         out["dags_read"] = len(data.get("dags", []))
         out["tasks"] = sum(len(d.get("tasks", [])) for d in data.get("dags", []))
         out["needs_execution"] = len(data.get("needs_execution", []))
@@ -78,7 +78,7 @@ def measure(folder: Path, env: dict[str, str], runtime: Path | None = None) -> t
             _run([str(HERE / "convert_ir.py"), str(ir), "--out-dir", str(tdp / mode / "pkg" / "defs"), "--report", str(rep), *extra], env)
             if not rep.exists():
                 continue
-            dags = json.loads(rep.read_text()).get("dags", {})
+            dags = json.loads(rep.read_text(encoding="utf-8")).get("dags", {})
             if mode == "components":
                 out["as_components"] = sum(1 for d in dags.values() if d.get("output") == "components" or d.get("converted_with_component"))
                 continue
@@ -119,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         result["top_deferral_reasons"] = [{"count": n, "reason": k} for k, n in reasons.most_common(a.reasons)]
     text = json.dumps(result, indent=2)
     if a.out:
-        a.out.write_text(text + "\n")
+        a.out.write_text(text + "\n", encoding="utf-8")
     else:
         print(text)
     t = total

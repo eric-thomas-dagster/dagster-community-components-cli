@@ -22,7 +22,7 @@ import warnings
 from pathlib import Path
 
 warnings.filterwarnings("ignore")
-cfg = json.loads(Path(sys.argv[1]).read_text())
+cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 sys.path.insert(0, str(Path(__file__).parent))
 import exec_guard as _EG  # noqa: E402  the safety guard: non-loopback network blocked in this process (parity/exec_guard.py)
 try:
@@ -406,7 +406,7 @@ try:
         for f in sorted(Path(mod.__file__).parent.glob("*.py")):
             if f.stem == "__init__":
                 continue
-            if f.stem != own_stem and not re.search(r"^\s*@(?:dg\.|dagster\.)?definitions\b|=\s*(?:dg\.|dagster\.)?Definitions\(", f.read_text(errors="replace"), re.M):
+            if f.stem != own_stem and not re.search(r"^\s*@(?:dg\.|dagster\.)?definitions\b|=\s*(?:dg\.|dagster\.)?Definitions\(", f.read_text(encoding="utf-8", errors="replace"), re.M):
                 continue                                                 # a sibling DAG module: not part of this DAG's run (its assets would collide and run)
             try:
                 m = mod if f.stem == own_stem else importlib.import_module(f"{pkgname}.defs.{f.stem}")
@@ -503,7 +503,7 @@ try:
         while time.monotonic() - t0_ < 120:                                         # the Airflow run writes it right after loading the DAG, or its result file (which can carry it) ends the wait
             for f_ in (cfg["airflow_logical_date_file"], cfg["airflow_logical_date_file"].replace(".ld.json", ".json")):
                 try:
-                    d_ = json.loads(Path(f_).read_text())
+                    d_ = json.loads(Path(f_).read_text(encoding="utf-8"))
                     ld_, done_ = d_.get("logical_date"), True
                     break
                 except (OSError, ValueError):
@@ -660,5 +660,5 @@ try:
     res["stand_ins"] = {"fake_run": True, "network": "loopback only (parity/exec_guard.py)", "connections": sb.standins(), "network_blocked": _EG.blocked()}      # what this run talked to: stand-ins, never the real systems
 finally:
     sb.stop()
-Path(cfg["out"]).write_text(json.dumps(res, indent=1, default=str))
+Path(cfg["out"]).write_text(json.dumps(res, indent=1, default=str), encoding="utf-8")
 sb.write_trace(trace_data, Path(cfg["out"]))

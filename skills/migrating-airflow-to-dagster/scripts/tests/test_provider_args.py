@@ -15,7 +15,7 @@ TABLE = HERE.parent.parent / "reference" / "provider-arg-table.md"
 
 
 def test_the_table_file_matches_the_code():
-    assert TABLE.read_text() == PA.render(), "reference/provider-arg-table.md is out of date: run `python3 scripts/provider_args.py --write reference/provider-arg-table.md`"
+    assert TABLE.read_text(encoding="utf-8") == PA.render(), "reference/provider-arg-table.md is out of date: run `python3 scripts/provider_args.py --write reference/provider-arg-table.md`"
 
 
 def test_every_mapped_operator_has_a_row():

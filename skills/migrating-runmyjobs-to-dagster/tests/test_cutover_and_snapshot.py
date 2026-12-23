@@ -67,7 +67,7 @@ def test_snapshot_check_flags_a_worse_result():
 
 
 def test_snapshot_check_command_exits_1_on_regression(tmp_path):
-    snap = json.loads(SNAP.read_text())
+    snap = json.loads(SNAP.read_text(encoding="utf-8"))
     key = next(k for k, v in snap["units"].items() if v["caveat"] == "")
     snap["units"][key]["caveat"] = ""
     snap["units"][key]["classification"] = "MECH"
@@ -80,7 +80,7 @@ def test_snapshot_check_command_exits_1_on_regression(tmp_path):
         snap["units"][key]["classification"] = "MECH"
         snap["units"]["gone/chain/X"] = {"classification": "MECH", "caveat": "", "artifact": "x"}
     p = tmp_path / "s.json"
-    p.write_text(json.dumps(snap))
+    p.write_text(json.dumps(snap), encoding="utf-8")
     res = CliRunner().invoke(main, ["snapshot", "check", "--snapshot", str(p)])
     assert res.exit_code == 1
 

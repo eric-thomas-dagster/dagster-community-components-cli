@@ -77,7 +77,7 @@ def test_pilot_covers_a_plain_a_trigger_and_an_xcom_dag_and_skips_non_rewrites()
 
 def test_output_is_deterministic_and_inputs_are_untouched(tmp_path):
     m = manifest()
-    (tmp_path / "m.json").write_text(json.dumps(m))
+    (tmp_path / "m.json").write_text(json.dumps(m), encoding="utf-8")
     before = hashlib.sha256((tmp_path / "m.json").read_bytes()).hexdigest()
     outs = []
     for k in ("a", "b"):
@@ -87,16 +87,16 @@ def test_output_is_deterministic_and_inputs_are_untouched(tmp_path):
     assert hashlib.sha256((tmp_path / "m.json").read_bytes()).hexdigest() == before
     shuffled = copy.deepcopy(m)
     shuffled["units"].reverse()
-    (tmp_path / "s.json").write_text(json.dumps(shuffled))
+    (tmp_path / "s.json").write_text(json.dumps(shuffled), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "plan.py"), str(tmp_path / "s.json"), "--out-dir", str(tmp_path / "c")], check=True, capture_output=True)
     assert (tmp_path / "c" / "plan.json").read_bytes() == outs[0][1]               # unit order in the manifest does not change the plan
 
 
 def test_plan_md_states_that_it_is_a_heuristic_and_prints_the_formula(tmp_path):
-    (tmp_path / "m.json").write_text(json.dumps(manifest()))
+    (tmp_path / "m.json").write_text(json.dumps(manifest()), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "plan.py"), str(tmp_path / "m.json"), "--out-dir", str(tmp_path)], check=True, capture_output=True)
-    text = (tmp_path / "plan.md").read_text()
-    plan = json.loads((tmp_path / "plan.json").read_text())
+    text = (tmp_path / "plan.md").read_text(encoding="utf-8")
+    plan = json.loads((tmp_path / "plan.json").read_text(encoding="utf-8"))
     assert "heuristic" in text.lower() and plan["heuristic"] is True
     assert "**Effort**" in text and "**Score** =" in text and "reference/mapping.md" in text
     assert "### Wave 4: redesign-heavy" in text and "## Suggested pilot" in text
@@ -105,7 +105,7 @@ def test_plan_md_states_that_it_is_a_heuristic_and_prints_the_formula(tmp_path):
 def test_committed_example_is_current():
     for sub, extra in (("", []), ("with_conversion", ["--ir", "ir.json", "--report", "report.json"])):
         d = EXAMPLE / sub if sub else EXAMPLE
-        got = PL.build(json.loads((d / "manifest.json").read_text()), json.loads((d / "ir.json").read_text()) if extra else None,
-                       json.loads((d / "report.json").read_text()) if extra else None)
-        assert json.loads((d / "plan.json").read_text()) == json.loads(json.dumps(got, sort_keys=True))
-        assert (d / "plan.md").read_text() == PL.render(got)
+        got = PL.build(json.loads((d / "manifest.json").read_text(encoding="utf-8")), json.loads((d / "ir.json").read_text(encoding="utf-8")) if extra else None,
+                       json.loads((d / "report.json").read_text(encoding="utf-8")) if extra else None)
+        assert json.loads((d / "plan.json").read_text(encoding="utf-8")) == json.loads(json.dumps(got, sort_keys=True))
+        assert (d / "plan.md").read_text(encoding="utf-8") == PL.render(got)

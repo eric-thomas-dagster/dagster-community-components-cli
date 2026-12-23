@@ -33,10 +33,10 @@ def _airflow_run(tmp_path, env):
     """Run the original DAG file under real Airflow (`dag.test()`), in its own AIRFLOW_HOME."""
     proj = tmp_path / "proj"
     script = tmp_path / "run_af.py"
-    script.write_text(f"import sys\nsys.path.insert(0, {str(proj / 'dags')!r})\nfrom airflow.utils.db import initdb\ninitdb()\nimport d\nd.dag.test()\n")
+    script.write_text(f"import sys\nsys.path.insert(0, {str(proj / 'dags')!r})\nfrom airflow.utils.db import initdb\ninitdb()\nimport d\nd.dag.test()\n", encoding="utf-8")
     e = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONPATH")}
     e.update({"AIRFLOW_HOME": str(tmp_path / "afhome"), "AIRFLOW__CORE__LOAD_EXAMPLES": "False", "AIRFLOW__CORE__DAGS_FOLDER": str(proj / "dags"), **env})
-    r = subprocess.run([af_python(2), "-W", "ignore", str(script)], env=e, capture_output=True, text=True, timeout=300, cwd=str(tmp_path))
+    r = subprocess.run([af_python(2), "-W", "ignore", str(script)], env=e, capture_output=True, text=True, timeout=300, cwd=str(tmp_path), encoding="utf-8")
     return r
 
 
@@ -96,10 +96,10 @@ def test_task_python_callable_answers_inspect_like_the_original(tmp_path, monkey
     _, res = _dagster_run(pkg, monkeypatch, {"AF_OUT": str(dg_out)})
     assert res.success, _failures(res)
     for kind in ("decorated", "plain"):
-        want = json.loads((tmp_path / f"af_out.{kind}").read_text())
-        got = json.loads((tmp_path / f"dg_out.{kind}").read_text())
+        want = json.loads((tmp_path / f"af_out.{kind}").read_text(encoding="utf-8"))
+        got = json.loads((tmp_path / f"dg_out.{kind}").read_text(encoding="utf-8"))
         assert got == want, kind
-    assert json.loads((tmp_path / "dg_out.decorated").read_text())["src"].startswith("@task\ndef print_source(")     # the decorator line is part of the answer, as in Airflow
+    assert json.loads((tmp_path / "dg_out.decorated").read_text(encoding="utf-8"))["src"].startswith("@task\ndef print_source(")     # the decorator line is part of the answer, as in Airflow
 
 
 def test_python_callable_is_a_function_carrying_the_original_source_and_does_not_disturb_other_callables():
@@ -193,7 +193,7 @@ def test_user_operator_on_the_sql_base_classes_runs_on_the_registry_sql_resource
     assert res.success, _failures(res)
     rows = lambda p: sqlite3.connect(p).execute("select id, name from people order by id").fetchall()
     assert rows(dg_db) == rows(af_db) == [(1, "a"), (2, "b"), (3, "c")]               # the skipped DROP ran on neither side
-    outs = lambda p: {j["task"]: j["out"] for j in map(json.loads, Path(p).read_text().splitlines())}
+    outs = lambda p: {j["task"]: j["out"] for j in map(json.loads, Path(p).read_text(encoding="utf-8").splitlines())}
     assert outs(tmp_path / "dg_out") == outs(tmp_path / "af_out")                       # `sel` returned [[1, 'a'], [2, 'b'], [3, 'c']] (a DDL / DML statement None) on both
     assert outs(tmp_path / "dg_out")["sel"] == [[1, "a"], [2, "b"], [3, "c"]] and outs(tmp_path / "dg_out")["create"] is None
     assert "skip" not in outs(tmp_path / "dg_out")
@@ -306,7 +306,7 @@ def test_secrets_manager_backend_reads_the_same_secrets_as_airflow(tmp_path, mon
     assert (tmp_path / "af_out").exists(), r.stderr[-2000:]
     _, res = _dagster_run(pkg, monkeypatch, {"AF_OUT": str(tmp_path / "dg_out"), **creds, **backend})
     assert res.success, _failures(res)
-    want, got = (json.loads((tmp_path / n).read_text()) for n in ("af_out", "dg_out"))
+    want, got = (json.loads((tmp_path / n).read_text(encoding="utf-8")) for n in ("af_out", "dg_out"))
     assert got == want
     assert got["client"] == "SecretsManager" and got["var"] == "hello" and got["variable_get"] == "hello" and got["lookup"] == ["hello", None]
     assert got["json_conn"]["login"] == "bob" and got["conn"] == ["postgres", "db.example.com", "bob", "sales", 5432] and got["missing"] is None and got["config"] is None
@@ -365,4 +365,4 @@ def test_a_name_from_a_repo_module_that_imports_airflow_is_copied_not_imported(t
     _, res = _dagster_run(pkg, monkeypatch, {})
     assert res.success, _failures(res)
     assert res.asset_value(dg.AssetKey(["d", "go"])) == {"ns": "radiant", "xs": ["a", "b"]}
-    assert not (pkg / "project_modules" / "lib").exists() or "airflow" not in (pkg / "project_modules" / "lib" / "consts.py").read_text()
+    assert not (pkg / "project_modules" / "lib").exists() or "airflow" not in (pkg / "project_modules" / "lib" / "consts.py").read_text(encoding="utf-8")

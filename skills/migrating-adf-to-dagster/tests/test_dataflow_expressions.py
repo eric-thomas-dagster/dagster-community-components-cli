@@ -11,7 +11,7 @@ import pytest
 
 from adf_to_dagster import dflow as df
 
-DOC = (Path(__file__).parent / "data" / "adf-data-flow-expressions-usage.md").read_text()
+DOC = (Path(__file__).parent / "data" / "adf-data-flow-expressions-usage.md").read_text(encoding="utf-8")
 
 IMPLEMENTED = {n[2:] for n in dir(df.D) if n.startswith("f_")} | {"iif", "iifnull", "coalesce", "case", "add", "isnull", "concat", "concatws", "substring"}
 

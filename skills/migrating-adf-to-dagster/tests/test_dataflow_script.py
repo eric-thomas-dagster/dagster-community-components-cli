@@ -158,7 +158,7 @@ def _ctx():
 
 def test_runtime_runs_a_flow_from_files_to_sql_and_files(tmp_path, monkeypatch):
     (tmp_path / "in").mkdir()
-    (tmp_path / "in" / "sales.csv").write_text("id,region,amount\n1,east,10.50\n2,west,3\n3,east,20\n4,north,\n5,west,7.25\n")
+    (tmp_path / "in" / "sales.csv").write_text("id,region,amount\n1,east,10.50\n2,west,3\n3,east,20\n4,north,\n5,west,7.25\n", encoding="utf-8")
     db = tmp_path / "t.db"
     eng = create_engine(f"sqlite:///{db}")
     with eng.begin() as c:
@@ -166,7 +166,7 @@ def test_runtime_runs_a_flow_from_files_to_sql_and_files(tmp_path, monkeypatch):
         c.execute(text("insert into totals values ('stale', 0, 0)"))
     monkeypatch.setenv("ADF_CONN_DB", f"sqlite:///{db}")
     (tmp_path / "out").mkdir()
-    (tmp_path / "out" / "old.csv").write_text("x")
+    (tmp_path / "out" / "old.csv").write_text("x", encoding="utf-8")
     spec_in = {"kind": "file", "url": str(tmp_path / "in"), "env": "", "fmt": "DelimitedText", "opts": {"header": True, "delimiter": ",", "quote": '"', "null_value": ""}, "file": "sales.csv"}
     sinks = {"toTable": {"kind": "sql", "env": "ADF_CONN_DB", "table": "totals", "truncate": True},
              "toFile": {"kind": "file", "url": str(tmp_path / "out"), "env": "", "fmt": "DelimitedText", "opts": {"header": True, "delimiter": ",", "quote": '"', "null_value": ""},
@@ -176,7 +176,7 @@ def test_runtime_runs_a_flow_from_files_to_sql_and_files(tmp_path, monkeypatch):
     with eng.begin() as c:
         assert [tuple(r) for r in c.execute(text("select region, total, orders from totals order by total desc"))] == [("east", 30.5, 2), ("west", 7.25, 1)]
     assert not (tmp_path / "out" / "old.csv").exists()                                                # truncate cleared the folder
-    assert (tmp_path / "out" / "totals.csv").read_text().splitlines()[0] == "region,total,orders"
+    assert (tmp_path / "out" / "totals.csv").read_text(encoding="utf-8").splitlines()[0] == "region,total,orders"
 
 
 def test_runtime_dry_run_reads_and_writes_nothing(monkeypatch):
@@ -190,19 +190,19 @@ def _factory(tmp_path, script, source_ds="Sales", sink_ds="Totals", extra_source
     for d in ("pipeline", "dataset", "linkedService", "dataflow"):
         (fx / d).mkdir(parents=True)
     ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
-    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
-    (fx / "linkedService" / "Db.json").write_text(json.dumps({"name": "Db", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "x"}}}))
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}), encoding="utf-8")
+    (fx / "linkedService" / "Db.json").write_text(json.dumps({"name": "Db", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "x"}}}), encoding="utf-8")
     (fx / "dataset" / "Sales.json").write_text(json.dumps({"name": "Sales", "properties": {"linkedServiceName": ref("Files"), "type": "DelimitedText",
-        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": "/in", "fileName": "sales.csv"}, "firstRowAsHeader": True}}}))
+        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": "/in", "fileName": "sales.csv"}, "firstRowAsHeader": True}}}), encoding="utf-8")
     (fx / "dataset" / "Totals.json").write_text(json.dumps({"name": "Totals", "properties": {"linkedServiceName": ref("Db"), "type": "AzureSqlTable",
-        "typeProperties": {"schema": "dbo", "table": "totals"}}}))
+        "typeProperties": {"schema": "dbo", "table": "totals"}}}), encoding="utf-8")
     (fx / "dataflow" / "Flow.json").write_text(json.dumps({"name": "Flow", "properties": {"type": "MappingDataFlow", "typeProperties": {
         "sources": [{"name": "sales", "dataset": {"referenceName": source_ds, "type": "DatasetReference"}}],
         "sinks": [{"name": "toTable", "dataset": {"referenceName": sink_ds, "type": "DatasetReference"}}],
-        "scriptLines": script.split("\n")}}}))
+        "scriptLines": script.split("\n")}}}), encoding="utf-8")
     (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": [{"name": "Run", "type": "ExecuteDataFlow", "typeProperties": {
         "dataflow": {"referenceName": "Flow", "type": "DataFlowReference", "parameters": {"minimum": {"value": "@pipeline().parameters.min", "type": "Expression"}, "label": {"value": "'x'", "type": "Expression"}}},
-        "compute": {"coreCount": 8, "computeType": "General"}}}], "parameters": {"min": {"type": "int", "defaultValue": 1}}}}))
+        "compute": {"coreCount": 8, "computeType": "General"}}}], "parameters": {"min": {"type": "int", "defaultValue": 1}}}}), encoding="utf-8")
     return convert(load(fx), pkg="p")
 
 

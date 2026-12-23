@@ -10,7 +10,7 @@ def metadata(records, sdc):                       # HiveMetadata_01: pass the da
 
 def to_file(records, sdc):                        # HadoopFS_01
     path = os.environ["SDC_TEST_OUT"]
-    with open(path, "a") as fh:
+    with open(path, "a", encoding="utf-8") as fh:
         for rec in records:
             fh.write(json.dumps(rec.value, default=str) + "\n")
 

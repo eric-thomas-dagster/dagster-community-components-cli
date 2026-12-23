@@ -14,7 +14,7 @@ import pytest
 from adf_to_dagster import runtime as rt
 from adf_to_dagster.expr import Untranslatable, translate
 
-DOC = (Path(__file__).parent / "data" / "adf-expression-functions.md").read_text()
+DOC = (Path(__file__).parent / "data" / "adf-expression-functions.md").read_text(encoding="utf-8")
 
 
 def pairs():

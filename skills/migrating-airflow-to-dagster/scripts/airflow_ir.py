@@ -152,7 +152,7 @@ def _callable_info(fn: Any) -> dict[str, Any] | None:
             import ast
             path = inspect.getsourcefile(fn)
             line = fn.__code__.co_firstlineno
-            found = [n for n in ast.walk(ast.parse(Path(path).read_text())) if isinstance(n, ast.Lambda) and n.lineno == line
+            found = [n for n in ast.walk(ast.parse(Path(path).read_text(encoding="utf-8"))) if isinstance(n, ast.Lambda) and n.lineno == line
                      and len(n.args.args) == fn.__code__.co_argcount]
             if len(found) == 1:
                 lam = found[0]
@@ -430,7 +430,7 @@ def _clock_target_expr(task: Any) -> str | None:
     import re as _re
     try:
         path = getattr(getattr(task, "dag", None), "fileloc", None) or getattr(task, "file_path", None)
-        tree = ast.parse(Path(path).read_text())
+        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
     except (OSError, SyntaxError, TypeError, ValueError):
         return None
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in ("TimeSensor", "TimeSensorAsync")]
@@ -726,7 +726,7 @@ def _task_ir(task: Any) -> dict[str, Any]:
         for r in roots:
             cand = _template_path(r, val)
             if cand is not None:
-                return Path(cand).read_text()
+                return Path(cand).read_text(encoding="utf-8")
         return None
     for f, val in t["template_fields"].items():
         if isinstance(val, str) and exts and val.endswith(exts):
@@ -868,7 +868,7 @@ def _source_files(roots: list[str]) -> dict[str, str]:
             if key in out:
                 continue
             try:
-                t = f.read_text()
+                t = f.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
             out[key] = t
@@ -955,7 +955,7 @@ def main(argv: list[str] | None = None) -> int:
     roots = sorted({str(f.resolve()) for f in a.folders} | {str(r) for r in default_import_roots([f.resolve() for f in a.folders])} | {str(p.resolve()) for p in a.pythonpath})
     text = json.dumps({"airflow_version": airflow.__version__, "dags": dags, "import_errors": dict(sorted(errors.items())),
                        "source_roots": roots, "source_files": _source_files(roots), "package_versions": _package_versions()}, indent=1, default=str) + "\n"
-    a.out.write_text(re.sub(r" at 0x[0-9a-f]{6,}", "", text))                 # the default repr of an object carries its memory address: different in every process
+    a.out.write_text(re.sub(r" at 0x[0-9a-f]{6,}", "", text), encoding="utf-8")                 # the default repr of an object carries its memory address: different in every process
     print(f"IR: {len(dags)} DAGs, {sum(len(d['tasks']) for d in dags)} tasks, {len(errors)} problem(s); Airflow {airflow.__version__}")
     if EG.summary():
         print(EG.summary(), file=sys.stderr)

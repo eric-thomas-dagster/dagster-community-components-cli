@@ -57,7 +57,7 @@ def test_binlog_origin_becomes_the_monitor_sensor_and_the_changes_asset(tmp_path
     unit = next(i for i in res.items if i.kind == "pipeline")
     assert unit.status == "review" and "continuous origin" not in " ".join(unit.notes)
     assert res.meta["pipelines"][CDC]["origin_component"] == asset["attributes"]["asset_name"]
-    assert "dagster-community-components>=0.10.234" in (tmp_path / "r232_yaml" / "pyproject.toml").read_text()
+    assert "dagster-community-components>=0.10.234" in (tmp_path / "r232_yaml" / "pyproject.toml").read_text(encoding="utf-8")
 
 
 def test_include_ignore_tables_and_initial_offset_cross_to_the_sensor(tmp_path, fix):
@@ -118,12 +118,12 @@ def test_hive_drift_with_a_literal_table_runs_on_hive_table_sync_parquet_and_hiv
     assert pq["attributes"]["upstream_asset_key"] == s["asset_name"] and q["attributes"]["deps"] == [pq["attributes"]["asset_name"]]
     assert q["attributes"]["hql"] == "INVALIDATE METADATA default.shipping"
     assert not [i for i in res.items if i.status == "unmapped"]
-    toml = (tmp_path / "r232_hive" / "pyproject.toml").read_text()
+    toml = (tmp_path / "r232_hive" / "pyproject.toml").read_text(encoding="utf-8")
     assert "dagster-community-components>=0.10.234" in toml and "impyla" in toml
 
     # run it: SQLite source, the Hive DDL as a dry run, WebHDFS replaced by a local directory
     full = tmp_path / "r232_hive" / "src" / "r232_hive" / path
-    docs = list(yaml.safe_load_all(full.read_text()))
+    docs = list(yaml.safe_load_all(full.read_text(encoding="utf-8")))
     docs[2]["attributes"]["dry_run"] = True
     ran = []
 
@@ -152,7 +152,7 @@ def test_hive_drift_with_a_literal_table_runs_on_hive_table_sync_parquet_and_hiv
     monkeypatch.setitem(sys.modules, "pyhive", types.ModuleType("pyhive"))
     monkeypatch.setitem(sys.modules, "pyhive.hive", hive_mod)
     monkeypatch.setenv("SDC_HIVE_HOST_HIVEMETADATA_01", "hive.example")
-    full.write_text(yaml.safe_dump_all(docs, sort_keys=False))
+    full.write_text(yaml.safe_dump_all(docs, sort_keys=False), encoding="utf-8")
     src, out = f"sqlite:///{tmp_path / 's.db'}", tmp_path / "hdfs"
     with sa.create_engine(src).begin() as c:
         c.execute(sa.text("CREATE TABLE shipping (id INTEGER, city TEXT, dt TEXT)"))

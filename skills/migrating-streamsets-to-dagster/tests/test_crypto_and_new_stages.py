@@ -80,13 +80,13 @@ def test_field_mask_variants():
 def test_log_parsing_and_file_tail_reads_only_new_lines(tmp_path):
     log = tmp_path / "a.log"
     line = '127.0.0.1 - - [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" 200 2326\n'
-    log.write_text(line + "garbage\n")
+    log.write_text(line + "garbage\n", encoding="utf-8")
     run = Run(None, "t", {})
     rt.file_tail_origin(run, "T_01", [str(log)], "LOG", "COMMON_LOG_FORMAT", 100, outputs=["out"])
     got = collect(run)
     stats = run.execute()
     assert got[0].value["clientip"] == "127.0.0.1" and got[0].value["response"] == "200" and got[0].attrs["offset"] == "0" and stats["error_records"] == {"T_01": 1}
-    with open(log, "a") as fh:
+    with open(log, "a", encoding="utf-8") as fh:
         fh.write(line.replace("200", "404"))
     run2 = Run(None, "t", {}, run.offsets_out)
     rt.file_tail_origin(run2, "T_01", [str(log)], "LOG", "COMMON_LOG_FORMAT", 100, outputs=["out"])
@@ -100,7 +100,7 @@ def test_log_parsing_and_file_tail_reads_only_new_lines(tmp_path):
 def test_spooldir_reads_gzipped_logs(tmp_path):
     d = tmp_path / "d"
     d.mkdir()
-    with gzip.open(d / "a.log.gz", "wt") as fh:
+    with gzip.open(d / "a.log.gz", "wt", encoding="utf-8") as fh:
         fh.write('1.2.3.4 - - [10/Oct/2000:13:55:36 -0700] "GET /x HTTP/1.1" 200 5\n')
     run = Run(None, "t", {})
     rt.spooldir_origin(run, "S_01", str(d), "*.gz", "LOG", header=False, delimiter=",", outputs=["out"], events=[], log_mode="COMMONAPACHELOG")

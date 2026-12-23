@@ -151,11 +151,11 @@ def main(argv: list[str] | None = None) -> int:
             rel = dags.relative_to(root).as_posix() or "."
             af = out / "airflow"
             airflow_pass(AIRFLOW2, root, rel, af, "af2.json", not a.no_stand_ins, 3600)
-            r2 = json.loads((af / "af2.json").read_text()) if (af / "af2.json").exists() else {"dags": [], "import_errors": {}}
+            r2 = json.loads((af / "af2.json").read_text(encoding="utf-8")) if (af / "af2.json").exists() else {"dags": [], "import_errors": {}}
             r3 = {"dags": [], "import_errors": {}}
             if r2.get("import_errors"):
                 airflow_pass(AIRFLOW3, root, rel, af, "af3.json", not a.no_stand_ins, 3600)
-                r3 = json.loads((af / "af3.json").read_text()) if (af / "af3.json").exists() else r3
+                r3 = json.loads((af / "af3.json").read_text(encoding="utf-8")) if (af / "af3.json").exists() else r3
             have = {d["dag_id"] for d in r2["dags"]}
             got3 = {d["file"] for d in r3["dags"]}
             merged = {**r2, "dags": [*r2["dags"], *[d for d in r3["dags"] if d["dag_id"] not in have]],
@@ -184,8 +184,8 @@ def main(argv: list[str] | None = None) -> int:
         img = out / "img"
         img.mkdir(exist_ok=True)
         req = out / "conv" / "src" / "pkg" / "converted_requirements.txt"
-        shutil.copy(req, img / "converted_requirements.txt") if req.exists() else (img / "converted_requirements.txt").write_text("")
-        (img / "Dockerfile").write_text(DAGSTER_DOCKERFILE)
+        shutil.copy(req, img / "converted_requirements.txt") if req.exists() else (img / "converted_requirements.txt").write_text("", encoding="utf-8")
+        (img / "Dockerfile").write_text(DAGSTER_DOCKERFILE, encoding="utf-8")
         b = run(["docker", "build", "-t", "local-eval-dagster", img], capture_output=True, text=True)
         for ln in (b.stdout + b.stderr).splitlines():
             if "not installed:" in ln:
@@ -199,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
              "--execute", "--timeout", str(a.timeout), "--jobs", str(a.jobs), "--budget-minutes", str(a.budget_minutes)])
         rp = out / "conv" / "runs.json"
         if rp.exists():
-            r = json.loads(rp.read_text())
+            r = json.loads(rp.read_text(encoding="utf-8"))
             cat: collections.Counter = collections.Counter()
             own = own_modules(root, out / "conv" / "src")
             for d in r["dags"].values():
@@ -214,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     sh = out / "share"
     sh.mkdir(exist_ok=True)
     summary["minutes"] = round((time.time() - t0) / 60, 1)
-    (sh / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    (sh / "summary.json").write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
     md = ["# Migration skill on private DAGs: counts only", "", f"Skill commit: {summary['skill_commit']}. Took {summary['minutes']} minutes.", "",
           "| Measure | Static only |" + (" With execution |" if "with_execution" in summary else ""), "|---|---|" + ("---|" if "with_execution" in summary else "")]
     for k, v in summary["static_only"].items():
@@ -223,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
         md += ["", "**Running the converted DAGs (a FAKE RUN against stand-ins)**", "", "| Measure | Count |", "|---|---|"]
         md += [f"| {k} | {v} |" for k, v in summary["run"].items() if k != "failure_categories"]
         md += ["", "**Why tasks or runs failed (fixed categories, no names or messages)**", ""] + [f"- {n} × {c}" for c, n in summary["run"]["failure_categories"].items()]
-    (sh / "summary.md").write_text("\n".join(md) + "\n")
+    (sh / "summary.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     print("\n".join(md))
     print(f"\nShareable: {sh / 'summary.md'} and summary.json (counts only; read them before sending). Everything else in {out} names your DAGs: keep it private.")
     return 0
@@ -231,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _commit() -> str:
     try:
-        return subprocess.run(["git", "-C", str(SKILL), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=10).stdout.strip() or "unknown"
+        return subprocess.run(["git", "-C", str(SKILL), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=10, encoding="utf-8").stdout.strip() or "unknown"
     except Exception:  # noqa: BLE001
         return "unknown"
 

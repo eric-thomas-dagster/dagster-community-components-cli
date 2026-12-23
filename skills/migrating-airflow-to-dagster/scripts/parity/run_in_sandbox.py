@@ -34,7 +34,7 @@ def main() -> int:
         return rc
     conns = {}
     if a.spec and a.spec.exists():
-        for c in json.loads(a.spec.read_text()).get("connections", []):
+        for c in json.loads(a.spec.read_text(encoding="utf-8")).get("connections", []):
             cid = c if isinstance(c, str) else c.get("conn_id") or c.get("id")
             if cid:
                 conns[cid] = "sqlite:///{root}/data/app.db" if "sqlite" in cid.lower() else f"generic://eval-host.test/{cid}"
@@ -50,12 +50,12 @@ def main() -> int:
         sb["s3_buckets"] = list(profile["s3_buckets"])
     cfg = {"kind": "rewrite", "dag_id": a.dag_id, "out": str(root / "result.json"), "timeout_s": a.timeout, "profile": profile, "sandbox": sb,
            "rewrite": {"project": str(a.project.resolve()), "module": a.module}}
-    (root / "config.json").write_text(json.dumps(cfg))
-    r = subprocess.run([sys.executable, str(HERE / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True, env=EG.child_env())
+    (root / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    r = subprocess.run([sys.executable, str(HERE / "run_dagster.py"), str(root / "config.json")], capture_output=True, text=True, env=EG.child_env(), encoding="utf-8", errors="replace")
     if not (root / "result.json").exists():
         print(r.stdout[-2000:], r.stderr[-2000:])
         return 1
-    res = json.loads((root / "result.json").read_text())
+    res = json.loads((root / "result.json").read_text(encoding="utf-8"))
     print(f"loaded: {res.get('load')}; run state: {res.get('state')}; error: {res.get('error')}")
     for n in res.get("notes", []):
         print("note:", n)

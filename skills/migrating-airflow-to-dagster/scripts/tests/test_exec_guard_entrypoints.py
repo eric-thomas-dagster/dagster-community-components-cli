@@ -28,7 +28,7 @@ _PROBE = ("import socket, os\ns = socket.socket(); s.settimeout(0.5)\n"
 
 def py(code: str, env: dict | None = None, opt_in: bool = False, cwd: Path | None = None) -> subprocess.CompletedProcess:
     e = {**_CLEAN, **({"AF_MIGRATION_EXECUTE": "1"} if opt_in else {}), **(env or {})}
-    return subprocess.run([sys.executable, "-c", _PRE + code], capture_output=True, text=True, timeout=180, env=e, cwd=cwd)
+    return subprocess.run([sys.executable, "-c", _PRE + code], capture_output=True, text=True, timeout=180, env=e, cwd=cwd, encoding="utf-8")
 
 
 ACTIVATE = ("import types, exec_guard as E\n"
@@ -41,7 +41,7 @@ def _marked_project(tmp_path: Path) -> tuple[Path, Path]:
     shutil.copytree(EX / "project", proj, ignore=shutil.ignore_patterns("__pycache__", "tests"))
     marker = tmp_path / "marker"
     f = proj / "src" / "rw_pkg" / "defs" / "simple_sequential_pipeline.py"
-    f.write_text(f.read_text() + textwrap.dedent(f"""
+    f.write_text(f.read_text(encoding="utf-8") + textwrap.dedent(f"""
         import os as _o, socket as _s
         open({str(marker)!r}, "a").write("EXEC cred=%s home=%s\\n" % (_o.environ.get("AWS_SECRET_ACCESS_KEY"), _o.environ.get("HOME")))
         try:
@@ -49,14 +49,14 @@ def _marked_project(tmp_path: Path) -> tuple[Path, Path]:
             open({str(marker)!r}, "a").write("NET connected\\n")
         except BaseException as _e:
             open({str(marker)!r}, "a").write("NET %s\\n" % type(_e).__name__)
-    """))
+    """), encoding="utf-8")
     return proj, marker
 
 
 def _accept(tmp_path: Path, proj: Path, *extra: str, opt_in: bool = False) -> subprocess.CompletedProcess:
     e = {**_CLEAN, "AWS_SECRET_ACCESS_KEY": "SECRETVALUE", **({"AF_MIGRATION_EXECUTE": "1"} if opt_in else {})}
     return subprocess.run([sys.executable, str(SCRIPTS / "accept_rewrite.py"), "--spec", str(EX / "specs" / "simple_sequential_pipeline.spec.json"), "--module", "rw_pkg.defs.simple_sequential_pipeline",
-                           "--project", str(proj), "--out", str(tmp_path / "o.json"), *extra], capture_output=True, text=True, timeout=600, env=e)
+                           "--project", str(proj), "--out", str(tmp_path / "o.json"), *extra], capture_output=True, text=True, timeout=600, env=e, encoding="utf-8")
 
 
 def test_accept_rewrite_refuses_without_the_opt_in_and_runs_nothing(tmp_path):
@@ -70,9 +70,9 @@ def test_accept_rewrite_with_the_opt_in_runs_scrubbed_with_the_network_blocked(t
     proj, marker = _marked_project(tmp_path)
     r = _accept(tmp_path, proj, "--execute")
     assert r.returncode == 0, r.stdout + r.stderr
-    lines = marker.read_text().splitlines()
+    lines = marker.read_text(encoding="utf-8").splitlines()
     assert lines and all("cred=None" in x or "FOOBARSECRET" in x for x in lines if x.startswith("EXEC")), lines            # the one FOOBARSECRET is the generated test's own sandbox value
-    assert "SECRETVALUE" not in marker.read_text() and "NET connected" not in lines and "NET GuardBlocked" in lines, lines
+    assert "SECRETVALUE" not in marker.read_text(encoding="utf-8") and "NET connected" not in lines and "NET GuardBlocked" in lines, lines
     assert not any(f"home={Path.home()}" in x for x in lines)                                                            # HOME is the guard's empty temp dir
 
 
@@ -85,7 +85,7 @@ def test_run_gates_refuses_in_a_process_that_is_not_under_the_guard(tmp_path):
 
 # ---- 2. children started through the helpers inherit the guard ---------------------------------------------------------------------------------
 def test_rewrite_project_clean_env_keeps_the_guard_and_prepends_pythonpath(tmp_path):
-    (tmp_path / "sitecustomize.py").write_text("open('project_sitecustomize_ran', 'w').write('x')\n")                   # a project file that would shadow the guard's sitecustomize if it came first
+    (tmp_path / "sitecustomize.py").write_text("open('project_sitecustomize_ran', 'w').write('x')\n", encoding="utf-8")                   # a project file that would shadow the guard's sitecustomize if it came first
     r = py(ACTIVATE + "import rewrite_project as RPJ, subprocess, sys, pathlib\n"
            f"env = RPJ.clean_env(pathlib.Path({str(tmp_path)!r}), {{'PYTHONPATH': 'preexisting_dir'}})\n"
            "pp = env['PYTHONPATH'].split(':')\nprint('GUARD_FIRST', 'af_guard_site_' in pp[0], 'KEEPS_PRE', 'preexisting_dir' in pp, 'HAS_SRC', any(p.endswith('src') for p in pp))\n"
@@ -105,7 +105,7 @@ def test_eval_gates_children_are_started_with_the_guard_env(tmp_path, monkeypatc
     work = tmp_path / "w"
     d = work / "run1" / "k1"
     (d / "out" / "p" / "src").mkdir(parents=True)
-    (d / "spec.json").write_text("{}")
+    (d / "spec.json").write_text("{}", encoding="utf-8")
     (work / "run1-private").mkdir(parents=True)
     seen = {}
 
@@ -130,10 +130,10 @@ def test_eval_gates_children_are_started_with_the_guard_env(tmp_path, monkeypatc
 def _ir_dag_project(tmp_path: Path) -> Path:
     pkg = tmp_path / "src" / "pkg" / "defs"
     pkg.mkdir(parents=True)
-    (tmp_path / "src" / "pkg" / "__init__.py").write_text("")
-    (pkg / "__init__.py").write_text("")
+    (tmp_path / "src" / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "evil.py").write_text("import os, socket\nSEEN = os.environ.get('AWS_SECRET_ACCESS_KEY')\n"
-                                 f"s = socket.socket(); s.settimeout(0.5); s.connect(({NON_ROUTABLE!r}, 80))\n")
+                                 f"s = socket.socket(); s.settimeout(0.5); s.connect(({NON_ROUTABLE!r}, 80))\n", encoding="utf-8")
     return pkg
 
 
@@ -148,31 +148,31 @@ def test_smoke_import_runs_the_module_scrubbed_and_with_the_network_blocked(tmp_
 
 
 def test_convert_ir_default_executes_nothing_and_says_so(tmp_path):
-    (tmp_path / "ir.json").write_text((SCRIPTS.parent / "evals" / "clean_python_dag.ir.json").read_text().replace("@@DAGS@@", str(EX / "airflow_src")))
+    (tmp_path / "ir.json").write_text((SCRIPTS.parent / "evals" / "clean_python_dag.ir.json").read_text(encoding="utf-8").replace("@@DAGS@@", str(EX / "airflow_src")), encoding="utf-8")
     marker = tmp_path / "marker"
     r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "src" / "pkg" / "defs"), "--report", str(tmp_path / "rep.json")],
-                       capture_output=True, text=True, timeout=300, env={**_CLEAN, "AIRFLOW_MIGRATION_OUTPUT": "python"})
+                       capture_output=True, text=True, timeout=300, env={**_CLEAN, "AIRFLOW_MIGRATION_OUTPUT": "python"}, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-500:]
-    rep = json.loads((tmp_path / "rep.json").read_text())
+    rep = json.loads((tmp_path / "rep.json").read_text(encoding="utf-8"))
     assert rep["smoke_import"]["ran"] is False and "--smoke-import --execute" in rep["smoke_import"]["reason"]
     assert not any("import_check" in v for v in rep["dags"].values()) and not marker.exists()
 
 
 def test_convert_ir_smoke_import_needs_execute(tmp_path):
-    (tmp_path / "ir.json").write_text((SCRIPTS.parent / "evals" / "clean_python_dag.ir.json").read_text().replace("@@DAGS@@", str(EX / "airflow_src")))
+    (tmp_path / "ir.json").write_text((SCRIPTS.parent / "evals" / "clean_python_dag.ir.json").read_text(encoding="utf-8").replace("@@DAGS@@", str(EX / "airflow_src")), encoding="utf-8")
     r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "src" / "pkg" / "defs"), "--report", str(tmp_path / "rep.json"), "--smoke-import"],
-                       capture_output=True, text=True, timeout=120, env=_CLEAN)
+                       capture_output=True, text=True, timeout=120, env=_CLEAN, encoding="utf-8")
     assert r.returncode == 3 and "execution is opt-in" in r.stderr and not (tmp_path / "rep.json").exists()
 
 
 def test_validate_defs_needs_execute_and_never_syncs(tmp_path):
-    (tmp_path / "m.json").write_text(json.dumps({"units": []}))
-    r = subprocess.run([sys.executable, str(SCRIPTS / "validate_defs.py"), str(tmp_path), "--manifest", str(tmp_path / "m.json")], capture_output=True, text=True, timeout=60, env=_CLEAN)
+    (tmp_path / "m.json").write_text(json.dumps({"units": []}), encoding="utf-8")
+    r = subprocess.run([sys.executable, str(SCRIPTS / "validate_defs.py"), str(tmp_path), "--manifest", str(tmp_path / "m.json")], capture_output=True, text=True, timeout=60, env=_CLEAN, encoding="utf-8")
     assert r.returncode == 3 and "execution is opt-in" in r.stderr
     import validate_defs as VD
     assert VD.dg_command(tmp_path) == ["uv", "run", "--no-sync", "--offline", "dg"]
     (tmp_path / ".venv" / "bin").mkdir(parents=True)
-    (tmp_path / ".venv" / "bin" / "dg").write_text("")
+    (tmp_path / ".venv" / "bin" / "dg").write_text("", encoding="utf-8")
     assert VD.dg_command(tmp_path) == [str(tmp_path / ".venv" / "bin" / "dg")]
 
 
@@ -181,7 +181,7 @@ def test_validate_defs_child_is_guarded(tmp_path):
     fake.mkdir(parents=True)
     (fake / "dg").write_text(f"#!{sys.executable}\nimport os, sys, json, socket\n"
                              f"s = socket.socket(); s.settimeout(0.5)\ntry:\n    s.connect(({NON_ROUTABLE!r}, 80)); seen = 'CONNECTED'\nexcept BaseException as e:\n    seen = type(e).__name__\n"
-                             "print(json.dumps({'assets': [], 'jobs': [], 'schedules': [], 'seen': seen, 'cred': os.environ.get('AWS_SECRET_ACCESS_KEY'), 'uv_no_sync': os.environ.get('UV_NO_SYNC')}))\n")
+                             "print(json.dumps({'assets': [], 'jobs': [], 'schedules': [], 'seen': seen, 'cred': os.environ.get('AWS_SECRET_ACCESS_KEY'), 'uv_no_sync': os.environ.get('UV_NO_SYNC')}))\n", encoding="utf-8")
     (fake / "dg").chmod(0o755)
     r = py(ACTIVATE + f"import validate_defs as VD, pathlib\nprint(VD.load_defs(pathlib.Path({str(tmp_path)!r})))\n", env={"AWS_SECRET_ACCESS_KEY": "SECRETVALUE"})
     assert "'seen': 'GuardBlocked'" in r.stdout and "'cred': None" in r.stdout and "'uv_no_sync': '1'" in r.stdout, r.stdout + r.stderr

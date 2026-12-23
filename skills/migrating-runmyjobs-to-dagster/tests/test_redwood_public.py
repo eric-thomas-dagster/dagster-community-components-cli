@@ -112,7 +112,7 @@ def test_a_run_of_one_partition_runs_the_looped_step_with_that_rows_value(tmp_pa
 
 def test_static_partitions_need_distinct_values(tmp_path):
     (tmp_path / "m.yaml").write_text("process_definitions:\n- {name: P, type: os, command: echo}\n"
-                                     "chains:\n- {name: C, steps: [{name: s, calls: [{name: c, process: P}]}], partitions: {type: static, values: [a, a]}}\n")
+                                     "chains:\n- {name: C, steps: [{name: s, calls: [{name: c, process: P}]}], partitions: {type: static, values: [a, a]}}\n", encoding="utf-8")
     with pytest.raises(ModelError, match="distinct values"):
         load_model(tmp_path / "m.yaml")
 

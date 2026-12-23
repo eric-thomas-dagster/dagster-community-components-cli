@@ -31,7 +31,7 @@ def test_convert_status_cycle(tmp_path, monkeypatch):
 
 
 def test_convert_refuses_non_empty_out_dir(tmp_path):
-    (tmp_path / "x").write_text("x")
+    (tmp_path / "x").write_text("x", encoding="utf-8")
     r = CliRunner().invoke(main, ["convert", str(EXPORT), "--out-dir", str(tmp_path)])
     assert r.exit_code != 0 and "not empty" in r.output
 

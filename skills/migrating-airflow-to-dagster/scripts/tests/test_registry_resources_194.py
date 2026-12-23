@@ -24,7 +24,7 @@ dg = pytest.importorskip("dagster")
 
 
 def _yml(tmp_path, pkg):
-    return (tmp_path / pkg / "defs" / "registry_resources" / "defs.yaml").read_text()
+    return (tmp_path / pkg / "defs" / "registry_resources" / "defs.yaml").read_text(encoding="utf-8")
 
 
 def _reason(rep, needle):
@@ -32,7 +32,7 @@ def _reason(rep, needle):
 
 
 def _steps(tmp_path, pkg, dag="d1"):
-    return (tmp_path / pkg / "defs" / dag / f"{dag}_steps.py").read_text()
+    return (tmp_path / pkg / "defs" / dag / f"{dag}_steps.py").read_text(encoding="utf-8")
 
 
 def _fake_module(mp, name, **attrs):
@@ -112,7 +112,7 @@ def test_http_sensor_with_a_response_check_function_keeps_the_python_route(tmp_p
 # ---- email ---------------------------------------------------------------------------------------------------------------------------------
 def test_email_operator_is_smtp_resource_send_email_run_against_a_local_smtp_server(tmp_path, monkeypatch, smtp, reg207):
     att = tmp_path / "report.csv"
-    att.write_text("a,b\n1,2\n")
+    att.write_text("a,b\n1,2\n", encoding="utf-8")
     t = op("mail", "EmailOperator", args={"conn_id": "smtp_x", "to": ["a@x.io", "b@x.io"], "subject": "Hello", "html_content": "<b>hi</b>", "cc": "c@x.io", "bcc": ["d@x.io"],
                                           "files": [str(att)], "from_email": "etl@x.io"},
            tf={"to": ["a@x.io", "b@x.io"], "subject": "Hello", "html_content": "<b>hi</b>", "cc": "c@x.io", "bcc": ["d@x.io"], "files": [str(att)]})
@@ -124,7 +124,7 @@ def test_email_operator_is_smtp_resource_send_email_run_against_a_local_smtp_ser
     assert RM.DCC_REQUIREMENT in rep["requirements"]
     monkeypatch.setenv("SMTP_X_HOST", "127.0.0.1")
     monkeypatch.setenv("SMTP_X_PORT", str(smtp.port))
-    (tmp_path / "pkg194_mail" / "defs" / "registry_resources" / "defs.yaml").write_text(yml + "  use_tls: false\n")        # the caveat's edit: a plain relay and no login
+    (tmp_path / "pkg194_mail" / "defs" / "registry_resources" / "defs.yaml").write_text(yml + "  use_tls: false\n", encoding="utf-8")        # the caveat's edit: a plain relay and no login
     _run(_load(tmp_path, "pkg194_mail"))
     msg = smtp.got[-1]
     assert sorted(msg["rcpt"]) == ["a@x.io", "b@x.io", "c@x.io", "d@x.io"]
@@ -138,7 +138,7 @@ def test_email_operator_without_a_sender_reads_the_from_variable_and_custom_head
     rep = _convert(tmp_path, ir_of(ok, bad), "pkg194_mailfb")["dags"]["d1"]
     steps = _steps(tmp_path, "pkg194_mailfb")
     assert "send_email(context, 'smtp_h'" in steps and "def py_d1__m1(" not in steps          # the shim carries custom_headers; m1 is email_send_asset (0.10.227)
-    yml = (tmp_path / "pkg194_mailfb" / "defs" / "d1" / "components" / "defs.yaml").read_text()
+    yml = (tmp_path / "pkg194_mailfb" / "defs" / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "EmailSendAssetComponent" in yml and 'from_addr: "{{ env.SMTP_DEFAULT_FROM }}"' in yml
     assert rep["registry_resources"] == ["smtp_default__smtp"]
     assert _reason(rep, "registry resource not used for this task: custom_headers")
@@ -264,7 +264,7 @@ def test_sql_operator_is_sql_url_resource_with_the_statements_split_in_the_conve
     t = op("ddl", "SQLExecuteQueryOperator", args={"conn_id": "sql_x", "sql": sql, "split_statements": True, "parameters": {"i": 2, "n": "z"}}, tf={"sql": sql, "parameters": {"i": 2, "n": "z"}})
     rep = _convert(tmp_path, ir_of(t), "pkg194_sql")["dags"]["d1"]
     assert rep["component_tasks"] == ["ddl"] and "SqlAssetComponent" in rep["component_types"] and "sqlalchemy" in rep["requirements"]     # 0.10.227: sql_asset
-    yml = (tmp_path / "pkg194_sql" / "defs" / "d1" / "components" / "defs.yaml").read_text()
+    yml = (tmp_path / "pkg194_sql" / "defs" / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert 'connection_string_env_var: "SQL_X_URL"' in yml and "named_parameters: true" in yml and "%(i)s" not in yml and ":i" in yml
     assert _reason(rep, "committing once at the end")
     monkeypatch.setenv("SQL_X_URL", f"sqlite:///{db}")
@@ -371,7 +371,7 @@ def test_databricks_arguments_the_resource_cannot_carry_keep_the_shim_and_say_wh
 def test_spark_submit_carries_all_flags_and_keytab_principal_proxy_user_as_extra_args(tmp_path, monkeypatch, reg207):
     out = tmp_path / "argv.txt"
     binary = tmp_path / "fake-spark-submit"
-    binary.write_text(f"#!/bin/sh\necho \"$@\" > {out}\n")
+    binary.write_text(f"#!/bin/sh\necho \"$@\" > {out}\n", encoding="utf-8")
     binary.chmod(0o755)
     a = {"conn_id": "spark_p7", "application": "/jobs/etl.py", "application_args": ["--d", "1"], "conf": {"spark.a": "b"}, "executor_memory": "2g", "num_executors": 3, "name": "etl", "spark_binary": str(binary),
          "packages": "p:q:1,r:s:2", "exclude_packages": "x:y", "repositories": "https://r1,https://r2", "files": "a.txt,b.txt", "archives": "z.zip", "driver_class_path": "/cp", "executor_cores": 4,
@@ -381,7 +381,7 @@ def test_spark_submit_carries_all_flags_and_keytab_principal_proxy_user_as_extra
     assert _reason(rep, "keytab, principal and proxy_user have no field")
     monkeypatch.setenv("SPARK_P7_MASTER", "local[2]")
     _run(_load(tmp_path, "pkg194_spark"))
-    argv = out.read_text()
+    argv = out.read_text(encoding="utf-8")
     for needle in ("--master local[2]", "--conf spark.a=b", "--executor-memory 2g", "--num-executors 3", "--name etl", "--packages p:q:1,r:s:2", "--exclude-packages x:y", "--repositories https://r1,https://r2",
                    "--files a.txt,b.txt", "--archives z.zip", "--driver-class-path /cp", "--executor-cores 4", "--verbose", "--properties-file /etc/spark.conf", "--keytab /k.tab", "--principal me@R",
                    "--proxy-user bob", "/jobs/etl.py --d 1"):

@@ -27,10 +27,10 @@ def test_project_with_tier1_loads_and_declares_one_asset_per_pipeline(tmp_path, 
     res = convert(est, "ss_t1", engine_action="noop")
     write_project(res, out, "ss_t1")
     path = out / "src" / "ss_t1" / "defs" / "streamsets_engine" / "defs.yaml"
-    doc = yaml.safe_load(path.read_text())
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     doc["attributes"]["demo_mode"] = True                  # no engine needed to load and list the assets
-    path.write_text(yaml.safe_dump(doc))
-    assert "dagster-community-components" in (out / "pyproject.toml").read_text()
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    assert "dagster-community-components" in (out / "pyproject.toml").read_text(encoding="utf-8")
     monkeypatch.setenv("STREAMSETS_ENGINE_URL", "http://localhost:18630")
     sys.path.insert(0, str(out / "src"))
     try:

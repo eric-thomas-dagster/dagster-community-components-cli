@@ -58,7 +58,7 @@ def test_synthetic_factory_shape():
 def test_the_kind_of_a_service_principal_credential_is_kept_but_never_the_credential(tmp_path):
     (tmp_path / "linkedService").mkdir()
     (tmp_path / "linkedService" / "Crm.json").write_text(json.dumps({"name": "Crm", "properties": {"type": "Dynamics", "typeProperties": {
-        "servicePrincipalCredentialType": "ServicePrincipalKey", "servicePrincipalCredential": "plain-secret", "otherCredentialType": "not-a-kind"}}}))
+        "servicePrincipalCredentialType": "ServicePrincipalKey", "servicePrincipalCredential": "plain-secret", "otherCredentialType": "not-a-kind"}}}), encoding="utf-8")
     ls = load(tmp_path).linked_services["Crm"]
     assert ls.props["servicePrincipalCredentialType"] == "ServicePrincipalKey"
     assert ls.props["servicePrincipalCredential"] == "<redacted>" and ls.props["otherCredentialType"] == "<redacted>"

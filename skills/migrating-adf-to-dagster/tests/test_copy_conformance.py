@@ -23,16 +23,16 @@ def ctx():
 
 
 def test_the_documented_rules_are_in_the_pages_we_rely_on():
-    fmt = (DATA / "adf-format-delimited-text.md").read_text()
+    fmt = (DATA / "adf-format-delimited-text.md").read_text(encoding="utf-8")
     assert "on write: \"\\r\\n\"" in fmt and "The default value is **empty string**" in fmt and "backslash" in fmt
-    assert "case-sensitive manner" in (DATA / "adf-copy-activity-schema-and-type-mapping.md").read_text()
+    assert "case-sensitive manner" in (DATA / "adf-copy-activity-schema-and-type-mapping.md").read_text(encoding="utf-8")
 
 
 # ---- delimited text defaults ----------------------------------------------------------------------------------------------------------------
 
 def test_copy_writes_crlf_row_delimiters_unless_the_dataset_says_otherwise(tmp_path):
     (tmp_path / "s").mkdir()
-    (tmp_path / "s" / "a.csv").write_text("a,b\n1,2\n")
+    (tmp_path / "s" / "a.csv").write_text("a,b\n1,2\n", encoding="utf-8")
     rt.adf_copy_convert(ctx(), "c", str(tmp_path / "s"), "", "DelimitedText", {"header": True}, str(tmp_path / "o"), "", "DelimitedText", {"header": True})
     assert (tmp_path / "o" / "a.csv").read_bytes() == b"a,b\r\n1,2\r\n"                       # "on write: \r\n"
     rt.adf_copy_convert(ctx(), "c", str(tmp_path / "s"), "", "DelimitedText", {"header": True}, str(tmp_path / "o2"), "", "DelimitedText", {"header": True, "row_delimiter": "\n"})
@@ -41,7 +41,7 @@ def test_copy_writes_crlf_row_delimiters_unless_the_dataset_says_otherwise(tmp_p
 
 def test_an_empty_field_is_null_by_default_and_the_null_value_can_be_changed(tmp_path):
     (tmp_path / "s").mkdir()
-    (tmp_path / "s" / "a.csv").write_text("a,b\n1,\n2,NA\n")
+    (tmp_path / "s" / "a.csv").write_text("a,b\n1,\n2,NA\n", encoding="utf-8")
     rt.adf_copy_convert(ctx(), "c", str(tmp_path / "s"), "", "DelimitedText", {"header": True}, str(tmp_path / "p"), "", "Parquet", {})
     df = pd.read_parquet(tmp_path / "p" / "a.parquet")
     assert df["b"].isna().tolist() == [True, False] and df["b"].iloc[1] == "NA"                  # nullValue defaults to the empty string: an empty field is null
@@ -62,7 +62,7 @@ def test_encodings_resolve_or_the_copy_is_a_stub():
 
 def test_a_header_less_file_names_its_columns_prop_n_and_maps_by_ordinal(tmp_path):
     (tmp_path / "s").mkdir()
-    (tmp_path / "s" / "a.csv").write_text("1,Ann,x\n2,Bob,y\n")
+    (tmp_path / "s" / "a.csv").write_text("1,Ann,x\n2,Bob,y\n", encoding="utf-8")
     db = tmp_path / "t.db"
     eng = create_engine(f"sqlite:///{db}")
     with eng.begin() as c:
@@ -113,7 +113,7 @@ DOC_MAPPINGS = [("$['number']", "orderNumber"), ("$['date']", "orderDate"), ("['
 
 
 def test_the_example_document_is_in_the_page():
-    page = (DATA / "adf-copy-activity-schema-and-type-mapping.md").read_text()
+    page = (DATA / "adf-copy-activity-schema-and-type-mapping.md").read_text(encoding="utf-8")
     assert '"orders": [' in page and "\"collectionReference\": \"$['orders']\"" in page and "$['city'][0]['name']" in page
 
 
@@ -156,14 +156,14 @@ def _rest_pipeline(tmp_path, translator):
     for d in ("pipeline", "dataset", "linkedService"):
         (fx / d).mkdir(parents=True)
     ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
-    (fx / "linkedService" / "Rest.json").write_text(json.dumps({"name": "Rest", "properties": {"type": "RestService", "typeProperties": {"url": "http://x.invalid", "authenticationType": "Anonymous"}}}))
-    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
-    (fx / "dataset" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"linkedServiceName": ref("Rest"), "type": "RestResource", "typeProperties": {"relativeUrl": "/o"}}}))
+    (fx / "linkedService" / "Rest.json").write_text(json.dumps({"name": "Rest", "properties": {"type": "RestService", "typeProperties": {"url": "http://x.invalid", "authenticationType": "Anonymous"}}}), encoding="utf-8")
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}), encoding="utf-8")
+    (fx / "dataset" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"linkedServiceName": ref("Rest"), "type": "RestResource", "typeProperties": {"relativeUrl": "/o"}}}), encoding="utf-8")
     (fx / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": ref("Files"), "type": "DelimitedText",
-        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": "/o", "fileName": "o.csv"}, "firstRowAsHeader": True}}}))
+        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": "/o", "fileName": "o.csv"}, "firstRowAsHeader": True}}}), encoding="utf-8")
     (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": [{"name": "Get", "type": "Copy",
         "inputs": [{"referenceName": "Api", "type": "DatasetReference"}], "outputs": [{"referenceName": "Out", "type": "DatasetReference"}],
-        "typeProperties": {"source": {"type": "RestSource"}, "sink": {"type": "DelimitedTextSink"}, "translator": translator}}]}}))
+        "typeProperties": {"source": {"type": "RestSource"}, "sink": {"type": "DelimitedTextSink"}, "translator": translator}}]}}), encoding="utf-8")
     return convert(load(fx), pkg="p")
 
 
@@ -185,7 +185,7 @@ def _tree(root, files):
     for f in files:
         p = root / f
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(f)
+        p.write_text(f, encoding="utf-8")
 
 
 FILTER_TREE = ["FolderA/File1.csv", "FolderA/File2.json", "FolderA/Subfolder1/File3.csv", "FolderA/Subfolder1/File4.json", "FolderA/Subfolder1/File5.csv", "AnotherFolderB/File6.csv"]
@@ -239,9 +239,9 @@ def test_delete_refuses_wildcard_folder_paths_as_the_documentation_says(tmp_path
     for d in ("pipeline", "dataset"):
         (fx / d).mkdir(parents=True)
     (fx / "dataset" / "D.json").write_text(json.dumps({"name": "D", "properties": {"linkedServiceName": {"referenceName": "L", "type": "LinkedServiceReference"}, "type": "Binary",
-        "typeProperties": {"location": {"type": "AzureBlobStorageLocation", "container": "c"}}}}))
+        "typeProperties": {"location": {"type": "AzureBlobStorageLocation", "container": "c"}}}}), encoding="utf-8")
     (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": [{"name": "Del", "type": "Delete", "typeProperties": {
-        "dataset": {"referenceName": "D", "type": "DatasetReference"}, "storeSettings": {"type": "AzureBlobStorageReadSettings", "recursive": True, "wildcardFolderPath": "a*"}}}]}}))
+        "dataset": {"referenceName": "D", "type": "DatasetReference"}, "storeSettings": {"type": "AzureBlobStorageReadSettings", "recursive": True, "wildcardFolderPath": "a*"}}}]}}), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     assert "does not support wildcard folder paths" in " ".join(next(i for i in result.items if i.source == "P").notes)
 
@@ -265,7 +265,7 @@ def qs(u):
 
 
 def test_page_documents_the_vocabulary_we_implement():
-    page = (DATA / "adf-connector-rest.md").read_text()
+    page = (DATA / "adf-connector-rest.md").read_text(encoding="utf-8")
     for term in ("AbsoluteUrl", "QueryParameters", "EndCondition", "MaxRequestNumber", "SupportRFC5988", "RANGE:0:10000:1000", "RANGE:0::1000", "RANGE:1:100:1", "RANGE:0:100:10", "204"):
         assert term in page, term
 
@@ -355,14 +355,14 @@ def _rest_pipeline_with(tmp_path, source_extra):
     for d in ("pipeline", "dataset", "linkedService"):
         (fx / d).mkdir(parents=True)
     ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
-    (fx / "linkedService" / "Rest.json").write_text(json.dumps({"name": "Rest", "properties": {"type": "RestService", "typeProperties": {"url": "http://x.invalid", "authenticationType": "Anonymous"}}}))
-    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
-    (fx / "dataset" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"linkedServiceName": ref("Rest"), "type": "RestResource", "typeProperties": {"relativeUrl": "/o?offset={offset}"}}}))
+    (fx / "linkedService" / "Rest.json").write_text(json.dumps({"name": "Rest", "properties": {"type": "RestService", "typeProperties": {"url": "http://x.invalid", "authenticationType": "Anonymous"}}}), encoding="utf-8")
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}), encoding="utf-8")
+    (fx / "dataset" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"linkedServiceName": ref("Rest"), "type": "RestResource", "typeProperties": {"relativeUrl": "/o?offset={offset}"}}}), encoding="utf-8")
     (fx / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": ref("Files"), "type": "Json",
-        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": "/o", "fileName": "o.json"}}}}))
+        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": "/o", "fileName": "o.json"}}}}), encoding="utf-8")
     (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": [{"name": "Get", "type": "Copy",
         "inputs": [{"referenceName": "Api", "type": "DatasetReference"}], "outputs": [{"referenceName": "Out", "type": "DatasetReference"}],
-        "typeProperties": {"source": {"type": "RestSource", **source_extra}, "sink": {"type": "JsonSink"}}}]}}))
+        "typeProperties": {"source": {"type": "RestSource", **source_extra}, "sink": {"type": "JsonSink"}}}]}}), encoding="utf-8")
     return convert(load(fx), pkg="p")
 
 
@@ -372,17 +372,17 @@ def _touch(path, text, iso):
     import os
     from datetime import datetime
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     ts = datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
     os.utime(path, (ts, ts))
 
 
 def test_the_connector_pages_define_the_filters_we_implement():
-    blob = (DATA / "adf-connector-azure-blob-storage.md").read_text()
+    blob = (DATA / "adf-connector-azure-blob-storage.md").read_text(encoding="utf-8")
     assert "greater than or equal to `modifiedDatetimeStart` and less than `modifiedDatetimeEnd`" in blob
     assert "one file per line, which is the relative path to the path configured in the dataset" in blob
     assert "only valid in binary files copy scenario" in blob and "The file deletion is per file" in blob
-    assert "Objects whose keys start with this prefix are selected" in (DATA / "adf-connector-amazon-simple-storage-service.md").read_text()
+    assert "Objects whose keys start with this prefix are selected" in (DATA / "adf-connector-amazon-simple-storage-service.md").read_text(encoding="utf-8")
 
 
 def test_modified_time_start_is_inclusive_end_is_exclusive_and_either_may_be_open(tmp_path):
@@ -400,10 +400,10 @@ def test_modified_time_start_is_inclusive_end_is_exclusive_and_either_may_be_ope
 def test_a_file_list_names_the_files_relative_to_the_dataset_path(tmp_path):
     _tree(tmp_path / "container", ["FolderA/File1.csv", "FolderA/File2.json", "FolderA/Subfolder1/File3.csv", "FolderA/Subfolder1/File4.json", "FolderA/Subfolder1/File5.csv"])
     (tmp_path / "container" / "Metadata").mkdir()
-    (tmp_path / "container" / "Metadata" / "FileListToCopy.txt").write_text("File1.csv\nSubfolder1/File3.csv\nSubfolder1/File5.csv\n")
+    (tmp_path / "container" / "Metadata" / "FileListToCopy.txt").write_text("File1.csv\nSubfolder1/File3.csv\nSubfolder1/File5.csv\n", encoding="utf-8")
     rt.adf_copy_files(ctx(), "c", str(tmp_path / "container" / "FolderA"), "", str(tmp_path / "o"), "", filters={"file_list": str(tmp_path / "container" / "Metadata" / "FileListToCopy.txt")})
     assert sorted(p.relative_to(tmp_path / "o").as_posix() for p in (tmp_path / "o").rglob("*") if p.is_file()) == ["File1.csv", "Subfolder1/File3.csv", "Subfolder1/File5.csv"]
-    (tmp_path / "container" / "Metadata" / "bad.txt").write_text("nope.csv\n")
+    (tmp_path / "container" / "Metadata" / "bad.txt").write_text("nope.csv\n", encoding="utf-8")
     with pytest.raises(rt.AdfExprError, match="do not exist"):
         rt.adf_copy_files(ctx(), "c", str(tmp_path / "container" / "FolderA"), "", str(tmp_path / "o2"), "", filters={"file_list": str(tmp_path / "container" / "Metadata" / "bad.txt")})
 
@@ -434,20 +434,20 @@ def test_delete_after_completion_removes_each_file_once_it_was_copied_and_a_fail
 
 def test_merge_files_joins_the_contents_in_name_order(tmp_path):
     (tmp_path / "s").mkdir()
-    (tmp_path / "s" / "b.txt").write_text("B\n")
-    (tmp_path / "s" / "a.txt").write_text("A\n")
+    (tmp_path / "s" / "b.txt").write_text("B\n", encoding="utf-8")
+    (tmp_path / "s" / "a.txt").write_text("A\n", encoding="utf-8")
     rt.adf_copy_files(ctx(), "c", str(tmp_path / "s"), "", str(tmp_path / "o"), "", dst_file="merged.txt", merge=True)
-    assert (tmp_path / "o" / "merged.txt").read_text() == "A\nB\n"
+    assert (tmp_path / "o" / "merged.txt").read_text(encoding="utf-8") == "A\nB\n"
     rt.adf_copy_files(ctx(), "c", str(tmp_path / "s"), "", str(tmp_path / "o2"), "", merge=True)
     (only,) = list((tmp_path / "o2").glob("data_*.txt"))                                       # no sink file name: autogenerated, one file
-    assert only.read_text() == "A\nB\n"
+    assert only.read_text(encoding="utf-8") == "A\nB\n"
 
 
 def test_partition_discovery_turns_key_value_folders_into_columns(tmp_path):
     _tree(tmp_path / "s", [])
     for ym, body in (("year=2025/month=01", "id\n1\n"), ("year=2025/month=02", "id\n2\n")):
         (tmp_path / "s" / ym).mkdir(parents=True)
-        (tmp_path / "s" / ym / "f.csv").write_text(body)
+        (tmp_path / "s" / ym / "f.csv").write_text(body, encoding="utf-8")
     rt.adf_copy_convert(ctx(), "c", str(tmp_path / "s"), "", "DelimitedText", {"header": True}, str(tmp_path / "o"), "", "Parquet", {}, partition_root="")
     df = pd.concat([pd.read_parquet(p) for p in sorted((tmp_path / "o").rglob("*.parquet"))], ignore_index=True)
     assert sorted(zip(df["id"], df["year"], df["month"])) == [("1", "2025", "01"), ("2", "2025", "02")]
@@ -461,14 +461,14 @@ def _store_pipeline(tmp_path, ds_type, loc, source_settings, sink_settings=None,
     for d in ("pipeline", "dataset", "linkedService"):
         (fx / d).mkdir(parents=True)
     ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
-    (fx / "linkedService" / "Lake.json").write_text(json.dumps({"name": "Lake", "properties": {"type": "AzureBlobStorage", "typeProperties": {}}}))
+    (fx / "linkedService" / "Lake.json").write_text(json.dumps({"name": "Lake", "properties": {"type": "AzureBlobStorage", "typeProperties": {}}}), encoding="utf-8")
     for n, t in (("In", ds_type), ("Out", sink_ds_type or ds_type)):
         (fx / "dataset" / f"{n}.json").write_text(json.dumps({"name": n, "properties": {"linkedServiceName": ref("Lake"), "type": t,
-            "typeProperties": {"location": {"type": "AzureBlobStorageLocation", "container": "c" if n == "In" else "o", **loc}, **({"firstRowAsHeader": True} if t == "DelimitedText" else {})}}}))
+            "typeProperties": {"location": {"type": "AzureBlobStorageLocation", "container": "c" if n == "In" else "o", **loc}, **({"firstRowAsHeader": True} if t == "DelimitedText" else {})}}}), encoding="utf-8")
     (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": [{"name": "C", "type": "Copy",
         "inputs": [{"referenceName": "In", "type": "DatasetReference"}], "outputs": [{"referenceName": "Out", "type": "DatasetReference"}],
         "typeProperties": {"source": {"type": src_type, "storeSettings": {"type": "AzureBlobStorageReadSettings", **source_settings}},
-                           "sink": {"type": sink_type, "storeSettings": {"type": "AzureBlobStorageWriteSettings", **(sink_settings or {})}}}}]}}))
+                           "sink": {"type": sink_type, "storeSettings": {"type": "AzureBlobStorageWriteSettings", **(sink_settings or {})}}}}]}}), encoding="utf-8")
     return convert(load(fx), pkg="p")
 
 
@@ -494,21 +494,21 @@ def test_delete_after_completion_is_for_binary_copies_and_merge_for_byte_copies(
 def _dyn_factory(root, *, sink=None, ls_props=None, translator=None, src=None):
     for d in ("pipeline", "dataset", "linkedService"):
         (root / d).mkdir(parents=True, exist_ok=True)
-    (root / "linkedService" / "Sql.json").write_text(json.dumps({"name": "Sql", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "Server=x"}}}))
+    (root / "linkedService" / "Sql.json").write_text(json.dumps({"name": "Sql", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "Server=x"}}}), encoding="utf-8")
     (root / "linkedService" / "Crm.json").write_text(json.dumps({"name": "Crm", "properties": {"type": "Dynamics", "typeProperties": ls_props if ls_props is not None else {
         "deploymentType": "Online", "serviceUri": "https://org.crm.dynamics.com", "authenticationType": "AADServicePrincipal", "servicePrincipalId": "cid",
-        "servicePrincipalCredentialType": "ServicePrincipalKey", "servicePrincipalCredential": {"type": "SecureString", "value": "x"}}}}))
+        "servicePrincipalCredentialType": "ServicePrincipalKey", "servicePrincipalCredential": {"type": "SecureString", "value": "x"}}}}), encoding="utf-8")
     (root / "dataset" / "People.json").write_text(json.dumps({"name": "People", "properties": {"linkedServiceName": {"referenceName": "Sql", "type": "LinkedServiceReference"},
-                                                                                          "type": "AzureSqlTable", "typeProperties": {"tableName": "people"}}}))
+                                                                                          "type": "AzureSqlTable", "typeProperties": {"tableName": "people"}}}), encoding="utf-8")
     (root / "dataset" / "Contacts.json").write_text(json.dumps({"name": "Contacts", "properties": {"linkedServiceName": {"referenceName": "Crm", "type": "LinkedServiceReference"},
-                                                                                              "type": "DynamicsEntity", "typeProperties": {"entityName": "contact"}}}))
+                                                                                              "type": "DynamicsEntity", "typeProperties": {"entityName": "contact"}}}), encoding="utf-8")
     tp = {"source": {"type": "AzureSqlSource", **(src or {})},
           "sink": {"type": "DynamicsSink", "writeBehavior": "Upsert", "alternateKeyName": "contact_extid_key", **(sink or {})}}
     if translator is not None:
         tp["translator"] = translator
     (root / "pipeline" / "Crm.json").write_text(json.dumps({"name": "Crm", "properties": {"activities": [
         {"name": "ToCrm", "type": "Copy", "inputs": [{"referenceName": "People", "type": "DatasetReference"}],
-         "outputs": [{"referenceName": "Contacts", "type": "DatasetReference"}], "typeProperties": tp}]}}))
+         "outputs": [{"referenceName": "Contacts", "type": "DatasetReference"}], "typeProperties": tp}]}}), encoding="utf-8")
 
 
 _DYN_MAP = {"type": "TabularTranslator", "mappings": [{"source": {"name": "ext"}, "sink": {"name": "new_extid"}},
@@ -594,11 +594,11 @@ def test_copy_sql_to_dynamics_runs_on_dynamics_crm_record_upsert_and_sends_what_
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     result, out, defs = _dyn_defs(tmp_path, monkeypatch, "dynpkg1", tmp_path / "f", {"ADF_CONN_SQL": f"sqlite:///{db}", **_DYN_ENV})
     assert "adf_copy_to_dynamics(" not in result.code
-    text = next(t for t in (x.read_text() for x in (out / "src").rglob("adf_dynamics_*/defs.yaml")) if "RecordUpsert" in t)
+    text = next(t for t in (x.read_text(encoding="utf-8") for x in (out / "src").rglob("adf_dynamics_*/defs.yaml")) if "RecordUpsert" in t)
     for want in ("DynamicsCrmRecordUpsertComponent", "entity_logical_name: contact", "alternate_key_name: contact_extid_key", "page_batches: true",
                  "send_nulls: true", "fail_on_row_error: true", "resource_key: adf_dynamics_crm"):
         assert want in text, want
-    res = next((out / "src").rglob("adf_dynamics_crm_resource/defs.yaml")).read_text()
+    res = next((out / "src").rglob("adf_dynamics_crm_resource/defs.yaml")).read_text(encoding="utf-8")
     assert "DynamicsCrmResourceComponent" in res and "org_url: https://org.crm.dynamics.com" in res and "client_secret_env_var: ADF_DYNAMICS_CRM_CLIENT_SECRET" in res
     assert defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=True).success
     tok = [c for c in calls if c[0] == "TOKEN"][0]
@@ -629,7 +629,7 @@ def test_dynamics_ignore_null_values_and_a_failed_row_fails_the_copy(tmp_path, m
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     monkeypatch.setattr("time.sleep", lambda s: None)
     result, out, defs = _dyn_defs(tmp_path, monkeypatch, "dynpkg2", tmp_path / "f", {"ADF_CONN_SQL": f"sqlite:///{db}", **_DYN_ENV})
-    assert "send_nulls: false" in next(t for t in (x.read_text() for x in (out / "src").rglob("adf_dynamics_*/defs.yaml")) if "RecordUpsert" in t)
+    assert "send_nulls: false" in next(t for t in (x.read_text(encoding="utf-8") for x in (out / "src").rglob("adf_dynamics_*/defs.yaml")) if "RecordUpsert" in t)
     run = defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=False)
     assert run.success is False and "1 rows written before it" in str(run.all_events)
     patches = [c for c in calls if c[0] == "PATCH"]
@@ -700,7 +700,7 @@ def test_dynamics_bypass_settings_send_the_bypass_headers_from_a_resource_of_the
     calls = _fake_dataverse(monkeypatch)
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     result, out, defs = _dyn_defs(tmp_path, monkeypatch, "dynpkg5", tmp_path / "f", {"ADF_CONN_SQL": f"sqlite:///{db}", **_DYN_ENV})
-    res = next((out / "src").rglob("adf_dynamics_crm_bypass_*_resource/defs.yaml")).read_text()
+    res = next((out / "src").rglob("adf_dynamics_crm_bypass_*_resource/defs.yaml")).read_text(encoding="utf-8")
     assert "bypass_business_logic: CustomSync,CustomAsync" in res and "bypass_power_automate_flows: true" in res
     assert defs.get_implicit_global_asset_job_def().execute_in_process(raise_on_error=True).success
     patch = [c for c in calls if c[0] == "PATCH"][0]
@@ -749,8 +749,8 @@ def test_dynamics_service_principal_certificate_is_the_resource_s_certificate_au
                                            "servicePrincipalCredential": {"type": "AzureKeyVaultSecret", "secretName": "crm-cert"}})
     result = convert(load(tmp_path / "f"), pkg="dyncert")
     write_project(result, tmp_path / "o", "dyncert")
-    res = next((tmp_path / "o" / "src").rglob("adf_dynamics_crm_resource/defs.yaml")).read_text()
+    res = next((tmp_path / "o" / "src").rglob("adf_dynamics_crm_resource/defs.yaml")).read_text(encoding="utf-8")
     for want in ("auth_type: certificate", "certificate_path_env_var: ADF_DYNAMICS_CRM_CERT_PATH", "certificate_password_env_var: ADF_DYNAMICS_CRM_CERT_PASSWORD",
                  "client_id_env_var: ADF_DYNAMICS_CRM_CLIENT_ID", "tenant_id:"):
         assert want in res, want
-    assert "client_secret_env_var" not in res and '"azure-identity"' in (tmp_path / "o" / "pyproject.toml").read_text()
+    assert "client_secret_env_var" not in res and '"azure-identity"' in (tmp_path / "o" / "pyproject.toml").read_text(encoding="utf-8")

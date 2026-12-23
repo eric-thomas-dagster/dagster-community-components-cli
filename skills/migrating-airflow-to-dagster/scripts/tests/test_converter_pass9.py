@@ -41,7 +41,7 @@ def _run_command(command, env):
     exe = _CONTAINER_EXECUTABLES.get(command[0]) if command else None
     if exe is None:
         return 127, "", f"fake container: executable not allowed: {command[:1]}"
-    p = subprocess.run([exe, *command[1:]], env={**os.environ, **{str(k): str(v) for k, v in env.items()}}, capture_output=True, text=True, timeout=120)
+    p = subprocess.run([exe, *command[1:]], env={**os.environ, **{str(k): str(v) for k, v in env.items()}}, capture_output=True, text=True, timeout=120, encoding="utf-8")
     return p.returncode, p.stdout, p.stderr
 
 
@@ -180,7 +180,7 @@ contexts:
 users:
 - name: u
   user: {{token: t}}
-""")
+""", encoding="utf-8")
     srv.kubeconfig = str(kc)
     yield srv
     srv.shutdown()
@@ -325,8 +325,8 @@ def test_ssh_operator_registry_route_runs_over_a_real_paramiko_connection(tmp_pa
     t = op("rm", "SSHOperator", args={"ssh_conn_id": "ssh_x", "command": "echo $A", "cmd_timeout": 60, "environment": {"A": "it's 1"}}, tf={"command": "echo $A"})
     _convert(tmp_path, ir_of(t), "pkg9_ssh")
     yml_path = tmp_path / "pkg9_ssh" / "defs" / "registry_resources" / "defs.yaml"
-    yml_path.write_text(yml_path.read_text().replace('username_env_var: "SSH_X_USER"', 'username_env_var: "SSH_X_USER"\n  private_key_path_env_var: "SSH_X_KEY"').rstrip() + f"\n  port: {ssh_server.port}\n")
-    assert f"port: {ssh_server.port}" in yml_path.read_text()
+    yml_path.write_text(yml_path.read_text(encoding="utf-8").replace('username_env_var: "SSH_X_USER"', 'username_env_var: "SSH_X_USER"\n  private_key_path_env_var: "SSH_X_KEY"').rstrip() + f"\n  port: {ssh_server.port}\n", encoding="utf-8")
+    assert f"port: {ssh_server.port}" in yml_path.read_text(encoding="utf-8")
     monkeypatch.setenv("SSH_X_HOST", "127.0.0.1")
     monkeypatch.setenv("SSH_X_USER", "etl")
     monkeypatch.setenv("SSH_X_KEY", ssh_server.key_path)
@@ -571,7 +571,7 @@ def test_gcs_operators_run_through_the_real_gcs_resource_and_storage_client(tmp_
     pytest.importorskip("dagster_gcp")
     from test_provider_ops_more import _convert_and_load, dag, task
     src = tmp_path / "up.txt"
-    src.write_text("hello gcs")
+    src.write_text("hello gcs", encoding="utf-8")
     out = tmp_path / "dl.txt"
     mk = lambda i, ty, up, args, tf=None: task(i, ty, up=up, args={**args, "gcp_conn_id": "google_cloud_default"}, template_fields=tf or {}, callable_args={})
     t_up = mk("up", "LocalFilesystemToGCSOperator", [], {"src": str(src), "dst": "d/up.txt", "bucket": "bk", "mime_type": "text/plain"})
@@ -584,7 +584,7 @@ def test_gcs_operators_run_through_the_real_gcs_resource_and_storage_client(tmp_
     assets = [getattr(mod, n) for n in dir(mod) if n.startswith("t_")]
     res = dg.materialize(assets, resources=_generated_resources("p9_gcs").resources, raise_on_error=False)
     assert res.success, [str(e.event_specific_data.error)[:500] for e in res.get_step_failure_events()]
-    assert out.read_text() == "hello gcs" and ("bk", "d/up.txt") not in gcp_rest.objects
+    assert out.read_text(encoding="utf-8") == "hello gcs" and ("bk", "d/up.txt") not in gcp_rest.objects
     verbs = [(m, p.split("/")[-1]) for m, p, q, b in gcp_rest.seen]
     assert ("DELETE", "d%2Fup.txt") in verbs or any(m == "DELETE" for m, *_ in gcp_rest.seen)
 
@@ -878,7 +878,7 @@ def _lit(v):
 
 def _docs(tmp_path, pkg, dag="d1"):
     import yaml
-    docs = list(yaml.safe_load_all((tmp_path / pkg / "defs" / dag / "components" / "defs.yaml").read_text()))
+    docs = list(yaml.safe_load_all((tmp_path / pkg / "defs" / dag / "components" / "defs.yaml").read_text(encoding="utf-8")))
     return [{**d, "attributes": _lit(d["attributes"])} for d in docs]
 
 
@@ -961,7 +961,7 @@ def test_kubernetes_pod_operator_keeps_the_shim_when_the_component_cannot_carry_
     rep = _convert(tmp_path, ir_of(op("crunch", "KubernetesPodOperator", args=_kpo_args(**extra), tf=tf)), "pkg9_kpofb")["dags"]["d1"]
     reason = [c["reason"] for c in rep["caveats"] if "k8s_job_asset not used for this task" in c["reason"]]
     assert reason and why in reason[0], rep["caveats"]
-    assert "k8s_pod_run(" in (tmp_path / "pkg9_kpofb" / "defs" / "d1" / "d1_steps.py").read_text() and rep["output"] == "components"
+    assert "k8s_pod_run(" in (tmp_path / "pkg9_kpofb" / "defs" / "d1" / "d1_steps.py").read_text(encoding="utf-8") and rep["output"] == "components"
 
 
 # ---- DockerOperator -> docker_container_asset: entrypoint, container_kwargs and KEY=value env, run by the real execute_docker_container against the fake daemon ---------------------------
@@ -1031,7 +1031,7 @@ def test_pipes_in_cluster_and_kubeconfig_are_not_combined(tmp_path):
     d()
 '''
     ir, rep, pkg = convert(tmp_path, src)
-    text = (pkg / "defs" / "d.py").read_text()
+    text = (pkg / "defs" / "d.py").read_text(encoding="utf-8")
     assert "'load_incluster_config': True" in text and "kubeconfig_file" not in text.split("_AF_PIPES_in_pod")[1].split("\n")[0]
 
 

@@ -67,8 +67,8 @@ def test_every_source_object_gets_a_unit(syn):
 def test_no_secret_or_connection_value_in_generated_code(syn):
     _, result, out = syn
     for secret in ("hunter2", "dapi-secret", "filepw", "blobkey"):
-        assert secret not in result.code and secret not in (out / "MIGRATION.md").read_text()
-    assert "ADF_CONN_SQLLS" in (out / "MIGRATION.md").read_text()
+        assert secret not in result.code and secret not in (out / "MIGRATION.md").read_text(encoding="utf-8")
+    assert "ADF_CONN_SQLLS" in (out / "MIGRATION.md").read_text(encoding="utf-8")
 
 
 def test_unsupported_trigger_is_unmapped_and_loud(syn):
@@ -252,7 +252,7 @@ def test_databricks_notebook_is_translated_with_cluster_and_parameters(syn, monk
     assert calls[1][3]["libraries"] == [{"pypi": {"package": "scikit-learn"}}]               # carried to the run (was a note before)
     item = next(i for i in result.items if i.source == "Notebook")
     assert not any("libraries" in n for n in item.notes)
-    py = (out / "pyproject.toml").read_text()
+    py = (out / "pyproject.toml").read_text(encoding="utf-8")
     assert "databricks-sdk" in py and "dagster-community-components>=0.10.266" in py
     ls = next(i for i in result.items if i.source == "DbxLS")
     assert "DATABRICKS_TOKEN" in ls.artifact and "adb-123" in " ".join(ls.notes)
@@ -340,26 +340,26 @@ def test_copy_files_same_format(syn, tmp_path, quiet):
     mod, _, _ = syn
     src, dst = tmp_path / "src", tmp_path / "dst"
     (src / "sub").mkdir(parents=True)
-    (src / "a.txt").write_text("A")
-    (src / "sub" / "b.txt").write_text("B")
-    (src / "c.csv").write_text("skip")
+    (src / "a.txt").write_text("A", encoding="utf-8")
+    (src / "sub" / "b.txt").write_text("B", encoding="utf-8")
+    (src / "c.csv").write_text("skip", encoding="utf-8")
     ctx = mod.run_copyfiles({"src": str(src), "dst": str(dst)}, log=quiet)
-    assert (dst / "a.txt").read_text() == "A" and (dst / "sub" / "b.txt").read_text() == "B" and not (dst / "c.csv").exists()
+    assert (dst / "a.txt").read_text(encoding="utf-8") == "A" and (dst / "sub" / "b.txt").read_text(encoding="utf-8") == "B" and not (dst / "c.csv").exists()
     assert ctx.outputs["CopyTxt"]["filesWritten"] == 2 and ctx.outputs["CopyTxt"]["dataWritten"] == 2
 
 
 def test_flatten_and_non_recursive_copy(tmp_path):
     from adf_to_dagster import runtime as rt
     (tmp_path / "s" / "sub").mkdir(parents=True)
-    (tmp_path / "s" / "a.txt").write_text("A")
-    (tmp_path / "s" / "sub" / "b.txt").write_text("B")
+    (tmp_path / "s" / "a.txt").write_text("A", encoding="utf-8")
+    (tmp_path / "s" / "sub" / "b.txt").write_text("B", encoding="utf-8")
     ctx = rt.Ctx("P", {}, {}, {}, log=lambda m: None)
     rt.adf_copy_files(ctx, "c", str(tmp_path / "s"), "", str(tmp_path / "flat"), "", flatten=True)
     assert sorted(p.name for p in (tmp_path / "flat").iterdir()) == ["a.txt", "b.txt"]
     rt.adf_copy_files(ctx, "c", str(tmp_path / "s"), "", str(tmp_path / "top"), "", recursive=False)
     assert [p.name for p in (tmp_path / "top").iterdir()] == ["a.txt"]
     rt.adf_copy_files(ctx, "c", str(tmp_path / "s" / "a.txt"), "", str(tmp_path / "one"), "", dst_file="renamed.txt")
-    assert (tmp_path / "one" / "renamed.txt").read_text() == "A"
+    assert (tmp_path / "one" / "renamed.txt").read_text(encoding="utf-8") == "A"
 
 
 def test_csv_into_sql_then_sql_back_to_csv(syn, tmp_path, monkeypatch, quiet):
@@ -373,8 +373,8 @@ def test_csv_into_sql_then_sql_back_to_csv(syn, tmp_path, monkeypatch, quiet):
     monkeypatch.setenv("ADF_CONN_SQLLS", f"sqlite:///{db}")
     src = tmp_path / "in"
     src.mkdir()
-    (src / "p.csv").write_text("id,name\n1,Ann\n2,\n")
-    (src / "ignore.txt").write_text("nope")
+    (src / "p.csv").write_text("id,name\n1,Ann\n2,\n", encoding="utf-8")
+    (src / "ignore.txt").write_text("nope", encoding="utf-8")
     ctx = mod.run_csvtosql({"src": str(src)}, log=quiet)
     with eng.connect() as c:
         rows = c.execute(text("select id, name from people order by id")).fetchall()
@@ -382,7 +382,7 @@ def test_csv_into_sql_then_sql_back_to_csv(syn, tmp_path, monkeypatch, quiet):
     assert ctx.outputs["Load"]["rowsCopied"] == 2
     out = tmp_path / "out"
     mod.run_sqltocsv({"dst": str(out)}, log=quiet)
-    assert (out / "out.csv").read_text() == "id,name\n1,Ann\n2,\n"
+    assert (out / "out.csv").read_text(encoding="utf-8") == "id,name\n1,Ann\n2,\n"
 
 
 def test_rest_to_json_file(tmp_path, quiet):
@@ -403,15 +403,15 @@ def test_rest_to_json_file(tmp_path, quiet):
         (fx / d).mkdir(parents=True)
     ref = lambda n: {"referenceName": n, "type": "LinkedServiceReference"}
     E = lambda v: {"value": v, "type": "Expression"}
-    (fx / "linkedService" / "Rest.json").write_text(json.dumps({"name": "Rest", "properties": {"type": "RestService", "typeProperties": {"url": f"http://127.0.0.1:{srv.server_port}", "authenticationType": "Anonymous"}}}))
-    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}))
-    (fx / "dataset" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"linkedServiceName": ref("Rest"), "type": "RestResource", "typeProperties": {"relativeUrl": "/items"}}}))
+    (fx / "linkedService" / "Rest.json").write_text(json.dumps({"name": "Rest", "properties": {"type": "RestService", "typeProperties": {"url": f"http://127.0.0.1:{srv.server_port}", "authenticationType": "Anonymous"}}}), encoding="utf-8")
+    (fx / "linkedService" / "Files.json").write_text(json.dumps({"name": "Files", "properties": {"type": "FileServer", "typeProperties": {"host": "/x"}}}), encoding="utf-8")
+    (fx / "dataset" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"linkedServiceName": ref("Rest"), "type": "RestResource", "typeProperties": {"relativeUrl": "/items"}}}), encoding="utf-8")
     (fx / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": ref("Files"), "type": "Json", "parameters": {"Folder": {"type": "String"}},
-        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": E("@dataset().Folder"), "fileName": "items.json"}}}}))
+        "typeProperties": {"location": {"type": "FileServerLocation", "folderPath": E("@dataset().Folder"), "fileName": "items.json"}}}}), encoding="utf-8")
     (fx / "pipeline" / "Pull.json").write_text(json.dumps({"name": "Pull", "properties": {"parameters": {"dst": {"type": "String"}}, "activities": [
         {"name": "Get", "type": "Copy", "inputs": [{"referenceName": "Api", "type": "DatasetReference"}],
          "outputs": [{"referenceName": "Out", "type": "DatasetReference", "parameters": {"Folder": E("@pipeline().parameters.dst")}}],
-         "typeProperties": {"source": {"type": "RestSource", "requestMethod": "GET"}, "sink": {"type": "JsonSink"}}}]}}))
+         "typeProperties": {"source": {"type": "RestSource", "requestMethod": "GET"}, "sink": {"type": "JsonSink"}}}]}}), encoding="utf-8")
     _n[0] += 1
     pkg = f"restpkg{_n[0]}"
     result = convert(load(fx), pkg=pkg)
@@ -423,7 +423,7 @@ def test_rest_to_json_file(tmp_path, quiet):
     finally:
         sys.path.remove(str(tmp_path / "proj" / "src"))
         srv.shutdown()
-    assert (tmp_path / "got" / "items.json").read_text() == '{"a": 1}'
+    assert (tmp_path / "got" / "items.json").read_text(encoding="utf-8") == '{"a": 1}'
     assert next(i for i in result.items if i.source == "Pull").status == "review"      # translated, with the re-serialisation caveat
 
 
@@ -439,7 +439,7 @@ def test_cloud_copy_is_translated_with_env_credentials_and_dependencies(syn):
     mod, result, out = syn
     code = result.code
     assert "abfs://" in code and "ADF_FS_BLOBLS" in code and "blobkey" not in code
-    deps = (out / "pyproject.toml").read_text()
+    deps = (out / "pyproject.toml").read_text(encoding="utf-8")
     assert "fsspec" in deps and "adlfs" in deps
     ls = next(i for i in result.items if i.source == "BlobLS")
     assert "ADF_FS_BLOBLS" in ls.artifact
@@ -512,13 +512,13 @@ def test_split_components_dry_run_without_any_connection(split_defs, monkeypatch
 
 def test_ssis_parameters_and_declared_package(split_defs):
     _, _, out = split_defs
-    text = next((out / "src").rglob("adf_ssis/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_ssis/defs.yaml")).read_text(encoding="utf-8")
     assert "Region: us" in text and "ADF_CONN_SSISDB" in text and "key: ssis/Sales/Loads/LoadSales" in text
 
 
 def test_synapse_notebook_parameters_are_declared_on_the_registry_component(split_defs):
     _, _, out = split_defs
-    text = "".join(f.read_text() for f in (out / "src").rglob("adf_synapse_*/defs.yaml"))
+    text = "".join(f.read_text(encoding="utf-8") for f in (out / "src").rglob("adf_synapse_*/defs.yaml"))
     assert "type: dagster_community_components.AzureSynapseComponent" in text and "dry_run:" in text and "parameters:" in text
 
 
@@ -539,8 +539,8 @@ def test_synapse_and_sql_copy_linked_services_are_reported_without_secrets(split
     _, result, out = split_defs
     syn = next(i for i in result.items if i.source == "SynLS")
     assert "AZURE_CLIENT_SECRET" in syn.artifact and "myws" in " ".join(syn.notes)
-    assert "pw2" not in (out / "MIGRATION.md").read_text()
-    deps = (out / "pyproject.toml").read_text()
+    assert "pw2" not in (out / "MIGRATION.md").read_text(encoding="utf-8")
+    deps = (out / "pyproject.toml").read_text(encoding="utf-8")
     assert "dagster-community-components" in deps and "azure-synapse-artifacts" in deps and "pandas" in deps
     assert "registry_modules" not in deps          # no project components module any more: warehouse_pipeline has dry_run, so nothing is subclassed
 
@@ -548,7 +548,7 @@ def test_synapse_and_sql_copy_linked_services_are_reported_without_secrets(split
 def test_gate4_refuses_a_project_that_uses_a_plain_registry_component(tmp_path):
     from adf_to_dagster.validate import execute
     (tmp_path / "src" / "p").mkdir(parents=True)
-    (tmp_path / "src" / "p" / "defs.yaml").write_text("type: dagster_community_components.SsisWorkspaceComponent\\nattributes: {}\\n")
+    (tmp_path / "src" / "p" / "defs.yaml").write_text("type: dagster_community_components.SsisWorkspaceComponent\\nattributes: {}\\n", encoding="utf-8")
     res = execute(tmp_path)
     assert "gate 4 refused" in res.problem
 
@@ -559,10 +559,10 @@ def test_storage_activities_and_file_lookups_do_real_io(syn, tmp_path, quiet):
     mod, _, _ = syn
     d = tmp_path / "d"
     (d / "tmp").mkdir(parents=True)
-    (d / "a.csv").write_text("id,name\n1,Ann\n2,Bob\n")
-    (d / "n.json").write_text('[{"id": 7}, {"id": 8}]')
-    (d / "tmp" / "x.tmp").write_text("t")
-    (d / "tmp" / "keep.txt").write_text("k")
+    (d / "a.csv").write_text("id,name\n1,Ann\n2,Bob\n", encoding="utf-8")
+    (d / "n.json").write_text('[{"id": 7}, {"id": 8}]', encoding="utf-8")
+    (d / "tmp" / "x.tmp").write_text("t", encoding="utf-8")
+    (d / "tmp" / "keep.txt").write_text("k", encoding="utf-8")
     ctx = mod.run_storage({"dir": str(d)}, log=quiet)
     assert ctx.outputs["Meta"]["exists"] is True and ctx.outputs["Meta"]["itemType"] == "Folder"
     assert {c["name"] for c in ctx.outputs["Meta"]["childItems"]} == {"a.csv", "n.json", "tmp"}
@@ -577,7 +577,7 @@ def test_validation_waits_for_the_path_then_fails_at_the_timeout(tmp_path):
     ctx = rt.Ctx("P", {}, {}, {}, log=lambda m: None)
     f = tmp_path / "later"
     import threading
-    threading.Timer(0.3, lambda: f.write_text("x")).start()
+    threading.Timer(0.3, lambda: f.write_text("x", encoding="utf-8")).start()
     rt.adf_validate(ctx, "v", str(f), "", 5, 0.1)
     with pytest.raises(rt.AdfFail, match="not available within 1 seconds"):
         rt.adf_validate(ctx, "v", str(tmp_path / "never"), "", 1, 0.2)
@@ -599,7 +599,7 @@ def test_wildcard_folder_path_selects_folders(tmp_path):
     from adf_to_dagster import runtime as rt
     for d in ("2025/01", "2025/02", "2024/12"):
         (tmp_path / "s" / d).mkdir(parents=True)
-        (tmp_path / "s" / d / "f.txt").write_text(d)
+        (tmp_path / "s" / d / "f.txt").write_text(d, encoding="utf-8")
     ctx = rt.Ctx("P", {}, {}, {}, log=lambda m: None)
     rt.adf_copy_files(ctx, "c", str(tmp_path / "s"), "", str(tmp_path / "o"), "", recursive=True, wildcard="*.txt", wildcard_folder="2025/*")
     assert sorted(p.relative_to(tmp_path / "o").as_posix() for p in (tmp_path / "o").rglob("*.txt")) == ["2025/01/f.txt", "2025/02/f.txt"]
@@ -628,7 +628,7 @@ def test_rest_pagination_follows_the_absolute_url_rule(tmp_path):
                                pagination={"AbsoluteUrl": "$.nextPage"}, collection="$.items")
     finally:
         srv.shutdown()
-    assert (tmp_path / "o.json").read_text() == '{"n": 1}\n{"n": 2}' and out["rowsCopied"] == 2
+    assert (tmp_path / "o.json").read_text(encoding="utf-8") == '{"n": 1}\n{"n": 2}' and out["rowsCopied"] == 2
     assert rt._jpath({"a": {"b": [5]}}, "$.a.b[0]") == 5 and rt._jpath({"@odata.nextLink": "u"}, "$.['@odata.nextLink']") == "u" and rt._jpath({}, "$.x") is None
 
 
@@ -658,14 +658,14 @@ def test_managed_identity_web_call_gets_a_bearer_token_without_any_secret(syn, m
     assert asked == ["https://dev.azuresynapse.net/.default"] and [c["headers"]["Authorization"] for c in calls] == ["Bearer tok123"] and ctx.outputs["CallAzure"]["ok"] is True
     item = next(i for i in result.items if i.source == "Msi")
     assert item.status == "review" and "DefaultAzureCredential" in " ".join(item.notes)
-    assert "azure-identity" in (out / "pyproject.toml").read_text()
+    assert "azure-identity" in (out / "pyproject.toml").read_text(encoding="utf-8")
 
 
 def test_sql_activity_with_a_deploy_time_linked_service_names_the_connection_after_the_parameter(tmp_path):
     fx = tmp_path / "t.json"
     fx.write_text(json.dumps({"resources": [{"type": "Microsoft.DataFactory/factories/pipelines", "name": "[concat(parameters('factoryName'), '/P')]", "properties": {"activities": [
         {"name": "S", "type": "Script", "linkedServiceName": {"referenceName": "[parameters('Sql_Conn')]", "type": "LinkedServiceReference"},
-         "typeProperties": {"scripts": [{"type": "NonQuery", "text": "select 1"}]}}]}}], "parameters": {"factoryName": {"type": "string"}}}))
+         "typeProperties": {"scripts": [{"type": "NonQuery", "text": "select 1"}]}}]}}], "parameters": {"factoryName": {"type": "string"}}}), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     assert "ADF_CONN_SQL_CONN" in result.code and "ADF-CAVEAT" not in result.code
     assert "ADF_CONN_SQL_CONN" in " ".join(result.questions["P"])
@@ -731,7 +731,7 @@ def test_sql_to_json_file_and_expression_table_names(syn, tmp_path, monkeypatch,
     from adf_to_dagster import runtime as rt
     out = tmp_path / "o"
     r = rt.adf_copy_sql_to_json(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "x", "ADF_CONN_SQLLS", "select * from people order by id", str(out), "", "p.json")
-    assert (out / "p.json").read_text() == '{"id": 1, "name": "Ann"}\n{"id": 2, "name": "Bob"}' and r["rowsCopied"] == 2
+    assert (out / "p.json").read_text(encoding="utf-8") == '{"id": 1, "name": "Ann"}\n{"id": 2, "name": "Bob"}' and r["rowsCopied"] == 2
     item = next(i for i in result.items if i.source == "01-Numbered")
     assert "data_<guid>.json" in " ".join(item.notes)                      # no sink file name: generated, and said so
 
@@ -756,7 +756,7 @@ def test_literal_fabric_notebook_becomes_a_fabric_workspace_asset_with_lineage(s
     deps = _deps(defs)
     assert deps["fabric_notebook_fabricflow_nb"] == {"fabricflow__part1"}
     assert deps["fabricflow__part2"] == {"fabric_notebook_fabricflow_nb"}
-    text = next((out / "src").rglob("adf_fabric_1/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_fabric_1/defs.yaml")).read_text(encoding="utf-8")
     assert "dagster_community_components.FabricWorkspaceComponent" in text and "FABRIC_WORKSPACE_ID" in text and "9e1e4bfb-8b70-4a68-9212-97fa7a183a8e" in text
     assert "day: '2025-01-01'" in text and "n: 3" in text                      # literal parameters, coerced by their declared type
     item = next(i for i in result.items if i.source == "FabricFlow")
@@ -791,7 +791,7 @@ def test_fabric_notebook_with_expression_parameters_runs_through_the_registry_cl
     assert mails and mails[0][0] == "ops@example.invalid" and mails[0][1] == "Notebook failed" and mails[0][2].startswith("<b>")
     item = next(i for i in result.items if i.source == "FabricPbi")
     assert item.status == "review" and "does not give the workspace or the semantic model as a deployed id" in " ".join(item.notes)
-    text = "".join(f.read_text() for f in (out / "src").rglob("adf_pbi_*/defs.yaml"))
+    text = "".join(f.read_text(encoding="utf-8") for f in (out / "src").rglob("adf_pbi_*/defs.yaml"))
     assert "type: dagster_community_components.SemanticModelRefreshAssetComponent" in text and "workspace_id_env_var: PBI_WORKSPACE_ID" in text and "dataset_id_env_var: PBI_DATASET_ID_FABRICPBI_REFRESH" in text and "dry_run:" in text and "{{ env.PBI" not in text
 
 
@@ -824,8 +824,8 @@ def test_mail_goes_over_smtp(monkeypatch):
 def _csv_dir(tmp_path, name="in"):
     d = tmp_path / name
     d.mkdir()
-    (d / "a.csv").write_text("id,name\n1,Ann\n2,\n")
-    (d / "n.json").write_text('[{"id": 7, "who": {"first": "Zed"}}, {"id": 8, "who": {"first": "Yan"}}]')
+    (d / "a.csv").write_text("id,name\n1,Ann\n2,\n", encoding="utf-8")
+    (d / "n.json").write_text('[{"id": 7, "who": {"first": "Zed"}}, {"id": 8, "who": {"first": "Yan"}}]', encoding="utf-8")
     return d
 
 
@@ -837,8 +837,8 @@ def test_reformat_chain_csv_to_parquet_to_pipe_delimited_and_json_to_csv(syn, tm
     assert ctx.outputs["CsvToPq"]["rowsCopied"] == 2
     df = pd.read_parquet(dst / "pq" / "a.parquet")
     assert list(df.columns) == ["id", "name"] and df["id"].tolist() == ["1", "2"]                  # delimited text is read as text
-    assert (dst / "pipe" / "a.csv").read_text() == "id|name\n1|Ann\n2|\n"                         # the sink dataset's delimiter
-    js = (dst / "fromjson" / "n.csv").read_text().splitlines()
+    assert (dst / "pipe" / "a.csv").read_text(encoding="utf-8") == "id|name\n1|Ann\n2|\n"                         # the sink dataset's delimiter
+    js = (dst / "fromjson" / "n.csv").read_text(encoding="utf-8").splitlines()
     assert js[0] == "id,who.first" and js[1] == "7,Zed"                                            # nested JSON is flattened
 
 
@@ -847,21 +847,21 @@ def test_json_array_and_lines_inputs_and_excel_source(tmp_path):
     import openpyxl
     ctx = rt.Ctx("P", {}, {}, {}, log=lambda m: None)
     (tmp_path / "s").mkdir()
-    (tmp_path / "s" / "l.json").write_text('{"a": 1}\n{"a": 2}\n')
+    (tmp_path / "s" / "l.json").write_text('{"a": 1}\n{"a": 2}\n', encoding="utf-8")
     rt.adf_copy_convert(ctx, "c", str(tmp_path / "s"), "", "Json", {}, str(tmp_path / "o"), "", "Parquet", {})
     import pandas as pd
     assert pd.read_parquet(tmp_path / "o" / "l.parquet")["a"].tolist() == [1, 2]
     wb = openpyxl.Workbook(); ws = wb.active; ws.title = "Data"; ws.append(["k", "v"]); ws.append(["x", "1"]); wb.save(tmp_path / "s" / "b.xlsx")
     rt.adf_copy_convert(ctx, "c", str(tmp_path / "s" / "b.xlsx"), "", "Excel", {"sheet": "Data", "header": True}, str(tmp_path / "x"), "", "DelimitedText", {"header": True})
-    assert (tmp_path / "x" / "b.csv").read_text() == "k,v\nx,1\n"
+    assert (tmp_path / "x" / "b.csv").read_text(encoding="utf-8") == "k,v\nx,1\n"
 
 
 def test_several_inputs_merge_into_the_sink_file_name(tmp_path):
     import pandas as pd
     from adf_to_dagster import runtime as rt
     (tmp_path / "s").mkdir()
-    (tmp_path / "s" / "1.csv").write_text("a\n1\n")
-    (tmp_path / "s" / "2.csv").write_text("a\n2\n")
+    (tmp_path / "s" / "1.csv").write_text("a\n1\n", encoding="utf-8")
+    (tmp_path / "s" / "2.csv").write_text("a\n2\n", encoding="utf-8")
     rt.adf_copy_convert(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "c", str(tmp_path / "s"), "", "DelimitedText", {"header": True}, str(tmp_path / "o"), "", "Parquet", {}, "all.parquet")
     assert pd.read_parquet(tmp_path / "o" / "all.parquet")["a"].tolist() == ["1", "2"]
 
@@ -933,7 +933,7 @@ def test_rest_to_delimited_text_flattens_the_rows(tmp_path):
                          collection="$.value", dst_fmt="DelimitedText", dst_opts={"header": True})
     finally:
         srv.shutdown()
-    assert (tmp_path / "o.csv").read_text() == "id,o.n\n1,a\n2,b\n"
+    assert (tmp_path / "o.csv").read_text(encoding="utf-8") == "id,o.n\n1,a\n2,b\n"
 
 
 def test_sql_copy_components_and_inline_copy_share_the_planner(split_defs):
@@ -946,12 +946,12 @@ def test_a_store_missing_from_the_export_is_inferred_from_the_dataset_and_report
     for d in ("pipeline", "dataset"):
         (fx / d).mkdir(parents=True)
     (fx / "dataset" / "Raw.json").write_text(json.dumps({"name": "Raw", "properties": {"linkedServiceName": {"referenceName": "LakeLS", "type": "LinkedServiceReference"}, "type": "Binary",
-        "typeProperties": {"location": {"type": "AzureBlobFSLocation", "fileSystem": "raw", "folderPath": "in"}}}}))
-    (fx / "dataset" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"linkedServiceName": {"referenceName": "[parameters('ApiLS')]", "type": "LinkedServiceReference"}, "type": "RestResource", "typeProperties": {"relativeUrl": "/x"}}}))
+        "typeProperties": {"location": {"type": "AzureBlobFSLocation", "fileSystem": "raw", "folderPath": "in"}}}}), encoding="utf-8")
+    (fx / "dataset" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"linkedServiceName": {"referenceName": "[parameters('ApiLS')]", "type": "LinkedServiceReference"}, "type": "RestResource", "typeProperties": {"relativeUrl": "/x"}}}), encoding="utf-8")
     (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": [
         {"name": "Del", "type": "Delete", "typeProperties": {"dataset": {"referenceName": "Raw", "type": "DatasetReference"}, "storeSettings": {"recursive": True}}},
         {"name": "Get", "type": "Copy", "dependsOn": [{"activity": "Del", "dependencyConditions": ["Succeeded"]}], "inputs": [{"referenceName": "Api", "type": "DatasetReference"}],
-         "outputs": [{"referenceName": "Raw", "type": "DatasetReference"}], "typeProperties": {"source": {"type": "RestSource"}, "sink": {"type": "JsonSink"}}}]}}))
+         "outputs": [{"referenceName": "Raw", "type": "DatasetReference"}], "typeProperties": {"source": {"type": "RestSource"}, "sink": {"type": "JsonSink"}}}]}}), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     assert "ADF-CAVEAT" not in result.code and "ADF_FS_LAKELS" in result.code and "ADF_REST_URL_APILS" in result.code
     notes = " ".join(next(i for i in result.items if i.source == "P").notes)
@@ -967,7 +967,7 @@ def test_execute_pipeline_waits_by_default(tmp_path):
              "value": [{"key": "k", "value": {"type": "String", "content": "v"}}]}}]}}
     parent = {"name": "Dad", "properties": {"activities": [{"name": "Call", "type": "ExecutePipeline", "typeProperties": {"pipeline": {"referenceName": "Kid", "type": "PipelineReference"}}}]}}
     for n, d in (("Kid", child), ("Dad", parent)):
-        (fx / "pipeline" / f"{n}.json").write_text(json.dumps(d))
+        (fx / "pipeline" / f"{n}.json").write_text(json.dumps(d), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     assert "pipelineReturnValue" in result.code and "ignores its failure" not in " ".join(next(i for i in result.items if i.source == "Dad").notes)
 
@@ -994,13 +994,13 @@ def test_delete_defaults_to_non_recursive_like_the_docs_table(tmp_path):
     ctx = rt.Ctx("P", {}, {}, {}, log=lambda m: None)
     for d in ("a", "a/sub"):
         (tmp_path / d).mkdir(exist_ok=True)
-    (tmp_path / "a" / "1.txt").write_text("x"); (tmp_path / "a" / "sub" / "2.txt").write_text("y")
+    (tmp_path / "a" / "1.txt").write_text("x", encoding="utf-8"); (tmp_path / "a" / "sub" / "2.txt").write_text("y", encoding="utf-8")
     rt.adf_delete(ctx, "d", str(tmp_path / "a"), "")                              # folder, no file name, recursive false: the files directly in it go, subfolders stay
     assert not (tmp_path / "a" / "1.txt").exists() and (tmp_path / "a" / "sub" / "2.txt").exists()
     rt.adf_delete(ctx, "d", str(tmp_path / "a"), "", recursive=True)             # recursive true: the folder and everything below
     assert not (tmp_path / "a").exists()
     (tmp_path / "b" / "s").mkdir(parents=True)
-    (tmp_path / "b" / "1.txt").write_text("x"); (tmp_path / "b" / "2.csv").write_text("x"); (tmp_path / "b" / "s" / "3.txt").write_text("x")
+    (tmp_path / "b" / "1.txt").write_text("x", encoding="utf-8"); (tmp_path / "b" / "2.csv").write_text("x", encoding="utf-8"); (tmp_path / "b" / "s" / "3.txt").write_text("x", encoding="utf-8")
     rt.adf_delete(ctx, "d", str(tmp_path / "b"), "", recursive=False, wildcard="*.txt")
     assert not (tmp_path / "b" / "1.txt").exists() and (tmp_path / "b" / "2.csv").exists() and (tmp_path / "b" / "s" / "3.txt").exists()
     rt.adf_delete(ctx, "d", str(tmp_path / "b"), "", recursive=True, wildcard="*.txt")
@@ -1025,7 +1025,7 @@ def test_validation_child_items_true_false_and_unset(tmp_path):
     rt.adf_validate(ctx, "v", str(d), "", 2, 0.1, None, False)                     # false: waits until the folder is empty (it is)
     with pytest.raises(rt.AdfFail):
         rt.adf_validate(ctx, "v", str(d), "", 1, 0.2, None, True)                  # true: waits for an item, none arrives
-    threading.Timer(0.3, lambda: (d / "x").write_text("1")).start()
+    threading.Timer(0.3, lambda: (d / "x").write_text("1", encoding="utf-8")).start()
     rt.adf_validate(ctx, "v", str(d), "", 5, 0.1, None, True)
 
 
@@ -1109,7 +1109,7 @@ def test_web_activity_basic_service_principal_and_client_certificate_convert(tmp
                 "resource": "https://management.azure.com/"}}},
             {"name": "C", "type": "WebActivity", "typeProperties": {"url": "https://x.invalid/c", "method": "GET",
                                                                     "authentication": {"type": "ClientCertificate", "pfx": "x", "password": "y"}}}]
-    (fx / "pipeline" / "Calls.json").write_text(json.dumps({"name": "Calls", "properties": {"activities": acts}}))
+    (fx / "pipeline" / "Calls.json").write_text(json.dumps({"name": "Calls", "properties": {"activities": acts}}), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     assert "'type': 'Basic', 'user_env': 'ADF_WEB_CALLS_B_USERNAME', 'password_env': 'ADF_WEB_CALLS_B_PASSWORD'" in result.code
     assert "'type': 'ServicePrincipal', 'tenant': 'tid', 'resource': 'https://management.azure.com/'" in result.code
@@ -1142,7 +1142,7 @@ def test_activity_types_are_matched_ignoring_case_as_in_the_filter_page_sample(t
          "typeProperties": {"items": {"value": "@activity('MyFilterActivity').output.value", "type": "Expression"}, "isSequential": "false", "batchCount": 1,
                             "activities": [{"name": "Set Variable1", "type": "SetVariable", "typeProperties": {"variableName": "test",
                                                                                                                "value": {"value": "@string(item())", "type": "Expression"}}}]}}],
-        "parameters": {"inputs": {"type": "Array", "defaultValue": [1, 2, 3, 4, 5, 6]}}, "variables": {"test": {"type": "String"}}}}))
+        "parameters": {"inputs": {"type": "Array", "defaultValue": [1, 2, 3, 4, 5, 6]}}, "variables": {"test": {"type": "String"}}}}), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     assert "unknown activity type" not in result.code and "adf_filter(" in result.code
     from adf_to_dagster import runtime as rt
@@ -1159,7 +1159,7 @@ def _run_generated(tmp_path, activities, *, concurrency=None, variables=None):
     props = {"activities": activities, "variables": variables or {"log": {"type": "String"}}}
     if concurrency:
         props["concurrency"] = concurrency
-    (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": props}))
+    (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": props}), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     mod = types.ModuleType("gen")
     exec(result.code.replace("from ..runtime import", "from adf_to_dagster.runtime import"), mod.__dict__)
@@ -1227,11 +1227,11 @@ def test_the_azure_function_activity_supports_get_post_and_put_only(tmp_path):
     shutil.rmtree(fx, ignore_errors=True)
     for d in ("pipeline", "linkedService"):
         (fx / d).mkdir(parents=True)
-    (fx / "linkedService" / "F.json").write_text(json.dumps({"name": "F", "properties": {"type": "AzureFunction", "typeProperties": {"functionAppUrl": "https://f.invalid"}}}))
+    (fx / "linkedService" / "F.json").write_text(json.dumps({"name": "F", "properties": {"type": "AzureFunction", "typeProperties": {"functionAppUrl": "https://f.invalid"}}}), encoding="utf-8")
     def build(method, body=True):
         tp = {"functionName": "Do", "method": method, **({"body": "{}"} if body else {})}
         (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"activities": [{"name": "A", "type": "AzureFunctionActivity",
-            "linkedServiceName": {"referenceName": "F", "type": "LinkedServiceReference"}, "typeProperties": tp}]}}))
+            "linkedServiceName": {"referenceName": "F", "type": "LinkedServiceReference"}, "typeProperties": tp}]}}), encoding="utf-8")
         return convert(load(fx), pkg="p")
     assert "ADF-CAVEAT" not in build("PUT").code
     assert "supports GET, POST and PUT" in " ".join(next(i for i in build("DELETE").items if i.source == "P").notes)
@@ -1243,15 +1243,15 @@ def test_sql_copy_upsert_becomes_if_exists_upsert_on_the_registry_component(tmp_
     src = tmp_path / "f"
     shutil.copytree(FIX / "synthetic", src)
     p = src / "pipeline" / "Etl.json"
-    text = p.read_text()
+    text = p.read_text(encoding="utf-8")
     old = '"type": "AzureSqlSink",\n            "writeBehavior": "insert"'
     assert old in text
-    p.write_text(text.replace(old, '"type": "AzureSqlSink", "writeBehavior": "upsert", "upsertSettings": {"useTempDB": true, "keys": ["id"]}'))
+    p.write_text(text.replace(old, '"type": "AzureSqlSink", "writeBehavior": "upsert", "upsertSettings": {"useTempDB": true, "keys": ["id"]}'), encoding="utf-8")
     _n[0] += 1
     out = tmp_path / "o"
     result = convert(load(src), pkg=f"upsertpkg{_n[0]}")
     write_project(result, out, f"upsertpkg{_n[0]}")
-    text = "".join(f.read_text() for f in (out / "src").rglob("adf_sqlcopy_*/defs.yaml"))
+    text = "".join(f.read_text(encoding="utf-8") for f in (out / "src").rglob("adf_sqlcopy_*/defs.yaml"))
     assert "type: dagster_community_components.SQLToDatabaseAssetComponent" in text and "if_exists: upsert" in text and "- id" in text
 
 

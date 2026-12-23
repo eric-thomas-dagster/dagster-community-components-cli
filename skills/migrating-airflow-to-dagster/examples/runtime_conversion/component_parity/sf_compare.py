@@ -1,5 +1,5 @@
 import json, re
-a, d = json.load(open("sf_af_out.json")), json.load(open("sf_dg_out.json"))
+a, d = json.load(open("sf_af_out.json", encoding="utf-8")), json.load(open("sf_dg_out.json", encoding="utf-8"))
 
 
 def norm(sql):
