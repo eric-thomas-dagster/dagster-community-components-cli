@@ -20,7 +20,7 @@ Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's con
 | Task producing data | Asset | MECH | The unit of migration |
 | Task with no data output (notify, cleanup, wait) | Sensor, hook, run-status sensor, or folded into an asset | JUDG | |
 | `EmptyOperator` / `DummyOperator` | Nothing: ordering is kept through asset deps. With `outlets` it is an asset carrying that key | MECH | |
-| TaskGroup | `group_name` (and `key_prefix` when tasks persist distinct outputs) | MECH | A consumer of a prefixed asset names the key: `ins={"x": dg.AssetIn(key=["group", "task"])}` |
+| TaskGroup | Assets: `group_name` (and `key_prefix` when tasks persist distinct outputs). A job of ops: a nested `@dg.graph` per group, so step keys equal task ids (`task_graph_job` dotted ids) | MECH | A consumer of a prefixed asset names the key: `ins={"x": dg.AssetIn(key=["group", "task"])}` |
 | Dependencies (`>>`, `<<`, `chain`, TaskFlow arguments) | Asset `deps` or inputs | MECH | Edges between non-data tasks collapse |
 | Dataset / Asset outlets and inlets | Asset keys and deps | MECH | URIs become key paths |
 | Several DAGs writing the same table | One producing asset; the others depend on it | JUDG | Only one definition may produce an asset key |
@@ -53,7 +53,7 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 |---|---|---|---|
 | `PythonOperator`, `@task` | Asset (or op) running the same function | MECH | JUDG if it reads XCom, the context or `ti` |
 | `BashOperator`, `@task.bash` | Asset running the command (`subprocess`, `PipesSubprocessClient`, or a shell-command component) | MECH | Run under `bash -c` so `set -e`, pipes, heredocs behave. Airflow ran it in a temporary directory: watch relative paths. Exit code 99 means skip (`skip_on_exit_code`), any other non-zero fails |
-| `BashOperator(bash_command=fn)` | Call `fn` in the asset to build the command, then run it | MECH | |
+| `BashOperator(bash_command=fn)`, `@task.bash` | Call `fn` unchanged to build the command, render its Jinja at run time (`jinja2`, Airflow-like context), then run it | MECH | Keep the template as Jinja; `literal(...)` text is printed as written |
 | SQL operators (`SQLExecuteQueryOperator`, `PostgresOperator`, `SnowflakeOperator`, `BigQueryInsertJobOperator`, ...) | A resource (official `dagster-<vendor>` or a registry SQL resource) used inside the asset, or a SQL component | MECH | Render templated SQL with the partition's date before running |
 | SQL check operators (`SQLCheckOperator`, `SQLValueCheckOperator`, `SQLThresholdCheckOperator`, ...) | A blocking asset check on the table it guards | MECH | |
 | Transfer operators (`S3ToSnowflakeOperator`, `GCSToBigQueryOperator`, ...) | An asset using both resources, or an ingestion component | JUDG | Search the registry first |
@@ -72,7 +72,7 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 | `@task.run_if(cond)` / `@task.skip_if(cond)` | The condition evaluated first in the step; skip as a short circuit | MECH | |
 | Dynamic mapping (`.expand`, `.expand_kwargs`, `.partial().expand`) | `DynamicOut` + `.map()` + `.collect()` in a `graph_asset`; static partitions when the list is a literal set of independent keys; dynamic partitions when items are tracked units | REDESIGN | One partitioned or mapped asset, not N assets |
 | Mapped task group (`@task_group` + `.expand`) | A `@dg.graph` mapped over the items | REDESIGN | Do not unroll into one asset per item |
-| `trigger_rule` other than `all_success` | See control-flow.md | JUDG | Between separate assets Dagster only does `all_success` |
+| `trigger_rule` other than `all_success` | In a job of bash / Python tasks: `task_graph_job` `trigger_rule`; otherwise see control-flow.md | JUDG | Between separate assets Dagster only does `all_success` |
 | Setup / teardown tasks | Ops in a job whose executor sets `require_upstream_step_success: false`, workers yielding a `done` signal first (control-flow.md); else teardown op plus `failure_hook`; a resource with `teardown_after_execution` when the pair only opens and closes a connection or client (per step, no step state); `try/finally` when all share one step | JUDG | Airflow runs the teardown after a failed worker; Dagster does not run steps below a failure |
 | `LatestOnlyOperator` | Drop it, with a note | JUDG | A schedule does not catch up, but a backfill you launch still runs everything |
 | `ExternalTaskMarker` | Drop it, with a note | MECH | |
