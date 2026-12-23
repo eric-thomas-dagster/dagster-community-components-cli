@@ -154,6 +154,7 @@ def code_path_subs(run: dict[str, Any] | None, traced_files: set[str] | None = N
         stem = re.split(r"[/\\]", str(f))[-1].rsplit(".", 1)[0]
         if traced_files is None or stem in traced_files:
             out.append((str(f), "<dag_file>"))
+    out += [(str(f), "<dag_file>") for f in cp.get("dag_copies") or []]      # an unchanged copy of the source DAG file: the same file
     out += [(str(r), "<project_root>") for r in cp.get("roots") or [] if r and len(str(r)) > 1]
     return sorted(out, key=lambda x: -len(x[0]))
 

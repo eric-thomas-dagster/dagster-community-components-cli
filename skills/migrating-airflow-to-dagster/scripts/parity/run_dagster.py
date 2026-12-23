@@ -493,6 +493,10 @@ try:
         os.chdir(sb.cwd)
         res["code_paths"] = {"module_files": sorted(str(f) for f in (project / "src").rglob("*.py") if "defs" in f.relative_to(project / "src").parts[:-1] and ".venv" not in f.parts),
                              "roots": [str(project)]}                    # the calls comparison reads the project's own paths (a function returning `__file__`) as placeholders
+        if cfg.get("dag_file") and Path(cfg["dag_file"]).is_file():          # an unchanged copy of the source DAG file in the project (a task that stats or reads its own DAG file) is that file
+            src_bytes = Path(cfg["dag_file"]).read_bytes()
+            res["code_paths"]["dag_copies"] = sorted(str(f) for f in project.rglob(Path(cfg["dag_file"]).name)
+                                                     if ".venv" not in f.parts and f.is_file() and f.read_bytes() == src_bytes)
         if defs is not None:
             assets = [a for a in (defs.assets or []) if isinstance(a, dg.AssetsDefinition) and not isinstance(a, dg.AssetChecksDefinition)]
             checks = [a for a in (defs.asset_checks or []) if isinstance(a, dg.AssetChecksDefinition)]

@@ -360,7 +360,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
         else:
             r = fresh(sb / "rewrite")
             py = project / ".venv" / "bin" / "python"
-            cfg = {"kind": "rewrite", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([project / "src", root], [project / ".venv"]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / "rewrite.json"), "timeout_s": timeout, "rewrite": {"project": str(project), "module": None}}
+            cfg = {"kind": "rewrite", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([project / "src", root], [project / ".venv"]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / "rewrite.json"), "timeout_s": timeout, "rewrite": {"project": str(project), "module": None}, "dag_file": str(dag_path)}
             (r / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
             (out_dir / "rewrite.json").unlink(missing_ok=True)
             (out_dir / "rewrite.trace.json").unlink(missing_ok=True)
