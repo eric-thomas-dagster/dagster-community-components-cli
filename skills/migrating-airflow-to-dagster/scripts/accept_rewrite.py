@@ -226,6 +226,98 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
     return ids
 
 
+def _names_in(node: ast.AST | None) -> set[str]:
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} if node is not None else set()
+
+
+def _flows_into(seed: set[str], scope: ast.AST) -> set[str]:
+    """Every name whose value flows into one of `seed` within `scope` (by name, scope-insensitive): `x = f(y)` with x in the set adds y; `for k, v in d.items()` (also in a comprehension) with
+    k or v in the set adds d. An approximation: enough to follow a template from where it is written to where it is rendered."""
+    out = set(seed)
+    pairs: list[tuple[ast.AST, ast.AST | None]] = []
+    for n in ast.walk(scope):
+        if isinstance(n, ast.Assign):
+            pairs += [(t, n.value) for t in n.targets]
+        elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            pairs.append((n.target, n.value))
+        elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+            pairs.append((n.target, n.iter))
+        elif isinstance(n, (ast.With, ast.AsyncWith)):
+            pairs += [(w.optional_vars, w.context_expr) for w in n.items if w.optional_vars is not None]
+    changed = True
+    while changed:
+        changed = False
+        for target, value in pairs:
+            if _names_in(target) & out:
+                new = _names_in(value) - out
+                if new:
+                    out |= new
+                    changed = True
+    return out
+
+
+def jinja_rendered_constants(tree: ast.AST) -> set[int]:
+    """The ids of the string constants of a module that the module itself renders with jinja2 (an Airflow template kept as written and rendered at run time, as the skill's "Templated bash
+    commands" says). Needs an import of jinja2 (any form) and a render path for the string: an argument of `Template(...)` / `jinja2.Template(...)` / `<env>.from_string(...)`, or of a function
+    of the module that passes that parameter down one of those paths (followed through further such functions), or bound to a name (module- or function-level, a dict value, a keyword argument)
+    that is later passed down one. A module that imports jinja2 but never renders the string gets nothing here, and the string stays flagged."""
+    tmpl_names = {"Template"}
+    has_jinja = False
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import) and any(a.name == "jinja2" or a.name.startswith("jinja2.") for a in n.names):
+            has_jinja = True
+        elif isinstance(n, ast.ImportFrom) and not n.level and (n.module == "jinja2" or (n.module or "").startswith("jinja2.")):
+            has_jinja = True
+            tmpl_names |= {a.asname or a.name for a in n.names if a.name == "Template"}
+    if not has_jinja:
+        return set()
+    funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    renderers: dict[str, set[str]] = {}          # function name -> the parameters it renders
+    positional: dict[str, list[str]] = {f.name: [a.arg for a in f.args.posonlyargs + f.args.args] for f in funcs}
+
+    def rendered_args(call: ast.Call) -> list[ast.AST]:
+        f = call.func
+        fname = f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else "")
+        if (isinstance(f, ast.Name) and fname in tmpl_names) or (isinstance(f, ast.Attribute) and fname in ("Template", "from_string")):
+            return list(call.args) + [k.value for k in call.keywords]
+        # a call of a module function by name, or of a method on self / cls (`subprocess.run(...)` or `tmpl.render(...)` is not a call of a module function `run` / `render`)
+        method = isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "cls")
+        if fname not in renderers or not (isinstance(f, ast.Name) or method):
+            return []
+        params, rend = positional.get(fname, []), renderers[fname]
+        if method and params and params[0] in ("self", "cls"):
+            params = params[1:]
+        out: list[ast.AST] = []
+        for i, a in enumerate(call.args):
+            if isinstance(a, ast.Starred) or (i < len(params) and params[i] in rend):
+                out.append(a)
+        out += [k.value for k in call.keywords if k.arg in rend]
+        return out
+
+    changed = True
+    while changed:
+        changed = False
+        for fn in funcs:
+            params = {a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs}
+            seed: set[str] = set()
+            for c in ast.walk(fn):
+                if isinstance(c, ast.Call):
+                    for a in rendered_args(c):
+                        seed |= _names_in(a)
+            hit = _flows_into(seed, fn) & params
+            if hit - renderers.get(fn.name, set()):
+                renderers.setdefault(fn.name, set()).update(hit)
+                changed = True
+    roots: list[ast.AST] = [a for c in ast.walk(tree) if isinstance(c, ast.Call) for a in rendered_args(c)]
+    names = _flows_into(set().union(*(_names_in(a) for a in roots)) if roots else set(), tree)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and any(_names_in(t) & names for t in n.targets):
+            roots.append(n.value)
+        elif isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and n.value is not None and _names_in(n.target) & names:
+            roots.append(n.value)
+    return {id(c) for r in roots for c in ast.walk(r) if isinstance(c, ast.Constant) and isinstance(c.value, str)}
+
+
 LITERAL_MODULES = ("airflow.sdk", "airflow.utils.template", "airflow.sdk.definitions.template")
 
 
@@ -314,7 +406,7 @@ def lint_worker_output(texts: dict[str, str], literals: set[str] | frozenset[str
     in a string literal of a Python module (docstrings and comments are the header, which may quote the original) or anywhere in a defs.yaml outside comments; and, in a defs.yaml, a 0.10.227
     `template_vars` token (`{ds}`, `{ts_nodash}`, ...) in a component that does not set `template_vars: true` (it would stay literal text). Dagster's own `{{ env.X }}` / `{{ context... }}`
     template syntax in a defs.yaml is not Airflow Jinja and passes. `literals`: the strings the source DAG wraps in `literal(...)` (`literal_strings`): a Python string constant EQUAL to one of them is the text the DAG
-    asked to print, braces included, and is not flagged. The idea (a lint on the worker's returned code) is from Databricks flowx's gap-resolution contract (Apache-2.0); this implementation is our own."""
+    asked to print, braces included, and is not flagged. A string the same module renders with jinja2 at run time (`jinja_rendered_constants`) is not flagged either. The idea (a lint on the worker's returned code) is from Databricks flowx's gap-resolution contract (Apache-2.0); this implementation is our own."""
     hits: list[str] = []
     for name, text in texts.items():
         fn = Path(name).name
@@ -339,7 +431,7 @@ def lint_worker_output(texts: dict[str, str], literals: set[str] | frozenset[str
                 hits.append(f"{fn} line {n.lineno}: `import {n.names[0].name}` (a rewrite must not depend on Airflow)")
             elif isinstance(n, ast.ImportFrom) and not n.level and (n.module == "airflow" or (n.module or "").startswith("airflow.")):
                 hits.append(f"{fn} line {n.lineno}: `from {n.module} import ...` (a rewrite must not depend on Airflow)")
-        docs = _docstring_nodes(tree)
+        docs = _docstring_nodes(tree) | jinja_rendered_constants(tree)
         for n in ast.walk(tree):
             if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and n.value not in literals:
                 m = AIRFLOW_JINJA.search(n.value)
