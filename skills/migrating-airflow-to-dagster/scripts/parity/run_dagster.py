@@ -297,19 +297,29 @@ def op_structure(assets_, jobs_):
 
 
 MAPPED = re.compile(r"\[[^\]]*\]$")
+STATE_MARKER = re.compile(r"airflow/state\s*[:=]\s*['\"]?(success|failed|skipped|upstream_failed)\b")
+
+
+def _meta_state(md):
+    """the `airflow/state` value of an event's metadata (a MetadataValue or a plain value), or None."""
+    v = (md or {}).get("airflow/state")
+    v = getattr(v, "value", v)
+    return v if isinstance(v, str) else None
 
 
 def step_record(r_, inst_):
     """{node handle: {state, errors, outputs, upstream, mapped}} from the run's step events: success (the step ran and succeeded), failed, skipped (STEP_SKIPPED: an optional input was not yielded), not_run (never started:
     the comparison resolves it to upstream_failed behind a failed step, else skipped). A mapped op's instances (`op[0]`, `op[1]`) are one node: failed when any instance failed. `outputs` holds each yielded output's value (JSON):
-    a mapped op's or a dynamic output's values are a list in mapping-key order (Airflow's map_index order). `upstream` is the node handles each step reads from, from the run's execution plan (across graph-backed assets too)."""
+    a mapped op's or a dynamic output's values are a list in mapping-key order (Airflow's map_index order). `upstream` is the node handles each step reads from, from the run's execution plan (across graph-backed assets too).
+    `state_markers` is what the step itself says about its Airflow state: `metadata` (output name -> the `airflow/state` metadata of that yielded output) and `log` (each `airflow/state: X` / `airflow/state=X` its own
+    log messages carry); the comparison (`behavior_compare.declared_state`) decides whether they declare a state."""
     out = {}
     fails_ = {}
     for e in r_.all_events:
         if not e.step_key:
             continue
         h = MAPPED.sub("", e.step_key)
-        s = out.setdefault(h, {"started": 0, "succeeded": 0, "failed": 0, "skipped": 0, "mapped": 0, "outputs": {}, "dynamic": set(), "errors": []})
+        s = out.setdefault(h, {"started": 0, "succeeded": 0, "failed": 0, "skipped": 0, "mapped": 0, "outputs": {}, "dynamic": set(), "errors": [], "meta": {}})
         t = e.event_type_value
         if t == "STEP_START":
             s["started"] += 1
@@ -327,8 +337,19 @@ def step_record(r_, inst_):
         elif t == "STEP_OUTPUT":
             soh = e.event_specific_data.step_output_handle
             s["outputs"].setdefault(soh.output_name, None)
+            ms_ = _meta_state(getattr(e.event_specific_data, "metadata", None))
+            if ms_ is not None:
+                s["meta"][soh.output_name] = ms_
             if soh.mapping_key is not None:
                 s["dynamic"].add(soh.output_name)
+    logs_ = {}
+    try:
+        for le in inst_.all_logs(r_.run_id):
+            if le.step_key and le.dagster_event is None:                 # a message the step's own code logged (context.log), not a framework event
+                for m_ in STATE_MARKER.finditer(le.user_message or ""):
+                    logs_.setdefault(MAPPED.sub("", le.step_key), set()).add(m_.group(1))
+    except Exception as e_:  # noqa: BLE001
+        res["notes"].append(f"the step log messages could not be read: {type(e_).__name__}")
     ups = {}
     try:
         snap = inst_.get_execution_plan_snapshot(r_.dagster_run.execution_plan_snapshot_id)
@@ -344,7 +365,7 @@ def step_record(r_, inst_):
         return [d[k] for k in ks]
     rec = {}
     for h in sorted(set(out) | set(ups)):
-        s = out.get(h) or {"started": 0, "succeeded": 0, "failed": 0, "skipped": 0, "mapped": 0, "outputs": {}, "dynamic": set(), "errors": []}
+        s = out.get(h) or {"started": 0, "succeeded": 0, "failed": 0, "skipped": 0, "mapped": 0, "outputs": {}, "dynamic": set(), "errors": [], "meta": {}}
         state = "failed" if s["failed"] else "success" if s["succeeded"] else "skipped" if s["skipped"] and not s["started"] else "not_run"
         vals = {}
         for name in s["outputs"]:
@@ -356,6 +377,8 @@ def step_record(r_, inst_):
             except Exception:
                 vals[name] = None
         rec[h] = {"state": state, "errors": s["errors"], "outputs": vals, "upstream": sorted(ups.get(h, set()) - {h}), "mapped": s["mapped"]}
+        if s["meta"] or logs_.get(h):
+            rec[h]["state_markers"] = {"metadata": dict(s["meta"]), "log": sorted(logs_.get(h, set()))}
     return rec
 
 
@@ -373,6 +396,7 @@ try:
         schedules = [v for v in vals if isinstance(v, dg.ScheduleDefinition)]
         sensors = [v for v in vals if isinstance(v, dg.SensorDefinition)]
         res["load"] = "module " + mod.__name__
+        res["code_paths"] = {"module_files": [str(Path(mod.__file__).resolve())], "roots": [str(Path(cfg["converter"]["src"]).resolve())]}
         # `dg` loads EVERY module under defs/: the converter emits `defs/resources.py` (the connections as resources) and `defs/sources.py` as `@dg.definitions` modules beside the DAG modules.
         # The DAG's own module supplies the assets under test; the definitions modules supply the resources, exactly as the merged project would. A definitions module that fails to import
         # fails the load, as it would for `dg`.
@@ -440,6 +464,8 @@ try:
             sensors = [v for v in vals if isinstance(v, dg.SensorDefinition)]
             res["load"] = "modules " + ", ".join(mods)
         os.chdir(sb.cwd)
+        res["code_paths"] = {"module_files": sorted(str(f) for f in (project / "src").rglob("*.py") if "defs" in f.relative_to(project / "src").parts[:-1] and ".venv" not in f.parts),
+                             "roots": [str(project)]}                    # the calls comparison reads the project's own paths (a function returning `__file__`) as placeholders
         if defs is not None:
             assets = [a for a in (defs.assets or []) if isinstance(a, dg.AssetsDefinition) and not isinstance(a, dg.AssetChecksDefinition)]
             checks = [a for a in (defs.asset_checks or []) if isinstance(a, dg.AssetChecksDefinition)]

@@ -30,9 +30,25 @@ import behavior_compare as B  # noqa: E402
 from harness_cfg import kit_profile, sandbox_cfg  # noqa: E402
 
 
+PROCESS_OUTPUT_CAP = 400_000
+
+
+def with_process_output(a: dict[str, Any] | None, log: Path) -> dict[str, Any] | None:
+    """A failed run's process output (`airflow1.log` next to `airflow1.json`, when the baseline folder holds it) joins its `errors`, as the measurement (`eval_behavior.assess`) does: Airflow prints a failing task's
+    traceback there, not into the result, and the baseline's class (an Airflow framework failure, an environmental one) is read from it."""
+    if a is None or not log.exists() or "success" in str(a.get("state", "")).lower():
+        return a
+    text = log.read_text(encoding="utf-8", errors="replace")
+    if len(text) > PROCESS_OUTPUT_CAP:
+        text = text[:PROCESS_OUTPUT_CAP // 2] + "\n[... log cut ...]\n" + text[-PROCESS_OUTPUT_CAP // 2:]
+    return {**a, "errors": [*(a.get("errors") or []), "[process output] " + text]}
+
+
 def load_baseline(d: Path) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     f1, f2 = Path(d) / "airflow1.json", Path(d) / "airflow2.json"
-    return (json.loads(f1.read_text()) if f1.exists() else None), (json.loads(f2.read_text()) if f2.exists() else None)
+    a1 = json.loads(f1.read_text(encoding="utf-8")) if f1.exists() else None
+    a2 = json.loads(f2.read_text(encoding="utf-8")) if f2.exists() else None
+    return with_process_output(a1, Path(d) / "airflow1.log"), with_process_output(a2, Path(d) / "airflow2.log")
 
 
 def run_rewrite(project: Path, spec: dict[str, Any], dag_id: str, source: Path | None, python: str | None = None, timeout: int = 300) -> dict[str, Any]:

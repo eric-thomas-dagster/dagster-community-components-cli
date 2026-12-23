@@ -5,6 +5,8 @@ Dimension `calls`
      uuids, addresses, sandbox and temporary paths. A fixed business date far from the run time stays compared. The route's partition key is read as `None` (`dag.test()` has no partition key).
      Airflow's context keys passed as `**kwargs` entries are dropped (`CONTEXT_KEYS`): each route rebuilds its own context; a context key that is a NAMED parameter (`def f(ds, ti)`) stays compared.
      A value recorded as `<obj>` / `<airflow-context>` (no stable text) matches any plain value except `None`.
+     The code's own paths are read as placeholders (`code_path_subs`): the original DAG file's absolute path and the route's module file that defines a traced function both become `<dag_file>`, the DAG's
+     repository root and the route's project root `<project_root>` (a function that returns `stat {__file__}` names a different file on each side by construction). Only those exact paths; nothing else.
   2. Nondeterminism. A function whose events differ between the baseline's two runs is nondeterministic: when it was called as often in both runs only its CALL COUNT is compared; when the count differs
      it is excluded. Both are listed in the evidence.
   3. Pairing a route function with an Airflow function (a route-only function is never a difference; it is listed):
@@ -141,11 +143,34 @@ def tuples_as_lists(text: str) -> str:
     return "".join(out)
 
 
-def norm_event(e: dict[str, Any], run_epoch: float | None, partition_key: str | None = None) -> tuple[str, str | None, str | None]:
-    args = {k: mask(read_partition_key(norm_value(v), partition_key), run_epoch) for k, v in (e.get("args") or {}).items() if not (k.startswith("**") and k[2:] in CONTEXT_KEYS)}
+def code_path_subs(run: dict[str, Any] | None, traced_files: set[str] | None = None) -> list[tuple[str, str]]:
+    """(absolute path, placeholder) pairs from a run's `code_paths` (`run_airflow.py`: `dag_file` and the repository root; `run_dagster.py`: the project's module files and its root), longest path first. A route
+    module file counts only when a traced function was defined in it (its stem is a call's `file`), so a helper module's path is never read as the DAG file."""
+    cp = (run or {}).get("code_paths") or {}
+    out = []
+    if cp.get("dag_file"):
+        out.append((str(cp["dag_file"]), "<dag_file>"))
+    for f in cp.get("module_files") or []:
+        stem = re.split(r"[/\\]", str(f))[-1].rsplit(".", 1)[0]
+        if traced_files is None or stem in traced_files:
+            out.append((str(f), "<dag_file>"))
+    out += [(str(r), "<project_root>") for r in cp.get("roots") or [] if r and len(str(r)) > 1]
+    return sorted(out, key=lambda x: -len(x[0]))
+
+
+def sub_paths(text: str | None, subs: list[tuple[str, str]] | None) -> str | None:
+    if not text or not subs:
+        return text
+    for path, ph in subs:
+        text = text.replace(path, ph)
+    return text
+
+
+def norm_event(e: dict[str, Any], run_epoch: float | None, partition_key: str | None = None, subs: list[tuple[str, str]] | None = None) -> tuple[str, str | None, str | None]:
+    args = {k: mask(read_partition_key(norm_value(sub_paths(v, subs)), partition_key), run_epoch) for k, v in (e.get("args") or {}).items() if not (k.startswith("**") and k[2:] in CONTEXT_KEYS)}
     if args.get("test_mode") in ("None", "False"):
         args["test_mode"] = "False"                                          # `dag.test()` hands out test_mode=None, a real run False: neither is test mode
-    return json.dumps(args), mask(read_partition_key(norm_value(e.get("ret")), partition_key), run_epoch), e.get("exc")      # the parameters' order is kept: the positional comparison reads it
+    return json.dumps(args), mask(read_partition_key(norm_value(sub_paths(e.get("ret"), subs)), partition_key), run_epoch), e.get("exc")      # the parameters' order is kept: the positional comparison reads it
 
 
 def _wild_match(a: str | None, b: str | None) -> bool:
@@ -349,12 +374,12 @@ def is_jinja_template_code(c: dict[str, Any]) -> bool:
     return c["fn"] == "root" and set(c.get("args") or {}) == {"context", "environment", "missing"}
 
 
-def _by_fn(calls: list[dict[str, Any]], run_epoch: float | None, partition_key: str | None = None) -> dict[str, list[tuple]]:
+def _by_fn(calls: list[dict[str, Any]], run_epoch: float | None, partition_key: str | None = None, subs: list[tuple[str, str]] | None = None) -> dict[str, list[tuple]]:
     out: dict[str, list[tuple]] = {}
     for c in calls:
         if is_jinja_template_code(c):
             continue
-        out.setdefault(c["fn"], []).append(norm_event(c, run_epoch, partition_key))
+        out.setdefault(c["fn"], []).append(norm_event(c, run_epoch, partition_key, subs))
     return out
 
 
@@ -390,11 +415,13 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
         return _dim(NOT, why)
     run_epoch = a1.get("run_epoch")
     pk = route.get("partition_key")
-    b1 = _by_fn(t1["calls"], run_epoch)
-    b2 = _by_fn(t2["calls"], run_epoch) if t2 and not _incomplete(t2, "x") else None
+    s1, s2 = code_path_subs(a1), code_path_subs(a2)
+    sr = sorted({*code_path_subs(route, {str(c.get("file")) for c in tr["calls"] if c.get("file")}), *s1}, key=lambda x: -len(x[0]))    # the original's own paths too: a route that reproduces the DAG file's path (the converter keeps `__file__`) reads the same
+    b1 = _by_fn(t1["calls"], run_epoch, None, s1)
+    b2 = _by_fn(t2["calls"], run_epoch, None, s2) if t2 and not _incomplete(t2, "x") else None
     if not b1:
         return _dim(NOT, "the original called no user function (its tasks are stock operators)")
-    rt = _by_fn(tr["calls"], run_epoch, pk)
+    rt = _by_fn(tr["calls"], run_epoch, pk, sr)
     # nondeterministic functions: the baseline's two runs disagree
     nd: dict[str, str] = {}
     if b2 is not None:
@@ -434,7 +461,7 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
     for c in tr["calls"]:
         if is_jinja_template_code(c):
             continue
-        n, ev = c["fn"], norm_event(c, run_epoch, pk)
+        n, ev = c["fn"], norm_event(c, run_epoch, pk, sr)
         target, via = None, None
         if n in b1:
             target, via = n, "name"
