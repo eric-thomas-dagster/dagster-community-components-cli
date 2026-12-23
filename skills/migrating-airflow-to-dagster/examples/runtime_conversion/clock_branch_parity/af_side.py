@@ -15,4 +15,4 @@ with DAG("d", start_date=pendulum.datetime(2020, 1, 1, tz=C.TZ), schedule=None, 
     for name, wd in C.WEEKDAY_CASES.items():
         op = BranchDayOfWeekOperator(task_id="w" + str(len(out)), follow_task_ids_if_true="Y", follow_task_ids_if_false="N", week_day=({WeekDay(i) for i in wd} if wd and isinstance(wd[0], int) else wd), use_task_logical_date=True)
         out[name] = {n.isoformat(): op.choose_branch({"logical_date": pendulum.instance(n)}) for n in C.NOWS}
-json.dump(out, open("af_out.json", "w"), indent=1); print("airflow cases:", len(out))
+json.dump(out, open("af_out.json", "w", encoding="utf-8"), indent=1); print("airflow cases:", len(out))

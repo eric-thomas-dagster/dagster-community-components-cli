@@ -28,8 +28,8 @@ def test_split_only_where_the_package_allows_it(cookbook, wwi):
 
 def test_registry_components_carry_dry_run_and_env_vars_only(cookbook):
     out = cookbook["out"] / "src" / "cookbook_demo" / "defs" / "stgcustomers"
-    sql = yaml.safe_load((out / "stgcustomers__merge_dimcustomer" / "defs.yaml").read_text())
-    copy = yaml.safe_load((out / "stgcustomers__copy_customers_to_staging" / "defs.yaml").read_text())
+    sql = yaml.safe_load((out / "stgcustomers__merge_dimcustomer" / "defs.yaml").read_text(encoding="utf-8"))
+    copy = yaml.safe_load((out / "stgcustomers__copy_customers_to_staging" / "defs.yaml").read_text(encoding="utf-8"))
     assert sql["type"] == "dagster_community_components.SqlAssetComponent"
     assert sql["attributes"]["connection_string_env_var"] == "SSIS_CONN_CMGR_DW" and len(sql["attributes"]["sql_statements"]) == 2
     assert copy["type"] == "dagster_community_components.SQLToDatabaseAssetComponent"
@@ -51,9 +51,9 @@ def test_report_names_every_task_and_every_stub(cookbook):
 
 
 def test_env_files_hold_names_and_non_sensitive_values_only(cookbook):
-    env = (cookbook["out"] / ".env.example").read_text()
+    env = (cookbook["out"] / ".env.example").read_text(encoding="utf-8")
     assert "SSIS_CONN_CMGR_DW=\n" in env and "SSIS_FTP_VENDOR_FTP_PASSWORD=\n" in env and "SSIS_PARAM_SMTPPASSWORD=\n" in env
-    dev = (cookbook["out"] / "environments" / "dev.env").read_text()
+    dev = (cookbook["out"] / "environments" / "dev.env").read_text(encoding="utf-8")
     assert "SSIS_PARAM_INBOUNDFOLDER=C:\\Data\\Dev\\Inbound" in dev and "SSIS_PARAM_SMTPPASSWORD=\n" in dev
     assert "not-a-real-secret" not in dev
 
@@ -68,7 +68,7 @@ def test_unsupported_components_and_expressions_become_stubs_not_guesses(cookboo
 
 def test_generated_projects_pass_dg_check_and_all_gates(cookbook, wwi, registry):
     for p, n_assets, n_stubs, n_together in ((cookbook, 18, 1, 4), (wwi, 1, 0, 0), (registry, 31, 0, 16)):
-        chk = subprocess.run(["uv", "run", "--quiet", "dg", "check", "defs"], cwd=p["out"], capture_output=True, text=True)
+        chk = subprocess.run(["uv", "run", "--quiet", "dg", "check", "defs"], cwd=p["out"], capture_output=True, text=True, encoding="utf-8")
         assert chk.returncode == 0 and "All definitions loaded successfully" in chk.stdout + chk.stderr, chk.stderr[-2000:]
         g = validate(p["out"], p["manifest"])
         assert g.ok, (g.errors, g.failed_units)

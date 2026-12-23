@@ -222,7 +222,7 @@ def g_behavior(ctx: Ctx) -> dict:
     src = t.read_text(encoding="utf-8-sig")
     if ctx.spec["expected"]["asset"] not in src:
         return gate("behavior_test", False, f"{t.name} does not name the output asset `{ctx.spec['expected']['asset']}`: it must materialize it")
-    r = subprocess.run([ctx.python, "-m", "pytest", str(t), "-q", "-p", "no:cacheprovider"], cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project))
+    r = subprocess.run([ctx.python, "-m", "pytest", str(t), "-q", "-p", "no:cacheprovider"], cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project), encoding="utf-8")
     last = (r.stdout.strip().splitlines() or [""])[-1]
     if r.returncode != 0:
         return gate("behavior_test", False, f"{t.name} failed: {_tail(r.stdout + r.stderr, 1200)}")
@@ -306,7 +306,7 @@ print("SS_APIS=" + json.dumps(bad))
 
 
 def g_apis(ctx: Ctx) -> dict:
-    r = subprocess.run([ctx.python, "-c", _API_SCRIPT, *map(str, ctx.files)], cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project))
+    r = subprocess.run([ctx.python, "-c", _API_SCRIPT, *map(str, ctx.files)], cwd=ctx.project, capture_output=True, text=True, env=env_for(ctx.project), encoding="utf-8")
     line = next((ln for ln in r.stdout.splitlines() if ln.startswith("SS_APIS=")), None)
     if line is None:
         return gate("no_invented_apis", False, "could not check: " + _tail(r.stderr, 300))

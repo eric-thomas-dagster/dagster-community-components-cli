@@ -22,10 +22,10 @@ def test_script_refs_find_relative_scripts_only():
 def test_safe_resolve_rules(tmp_path):
     root = tmp_path / "dags"
     (root / "sub").mkdir(parents=True)
-    (root / "a.sh").write_text("echo a\n")
-    (root / "sub" / "b.sh").write_text("echo b\n")
+    (root / "a.sh").write_text("echo a\n", encoding="utf-8")
+    (root / "sub" / "b.sh").write_text("echo b\n", encoding="utf-8")
     outside = tmp_path / "secret.sh"
-    outside.write_text("echo secret\n")
+    outside.write_text("echo secret\n", encoding="utf-8")
     os.symlink(outside, root / "link.sh")
     os.symlink(root / "a.sh", root / "inside.sh")
     assert SF.safe_resolve(root, "a.sh")[0] == (root / "a.sh").resolve()
@@ -37,7 +37,7 @@ def test_safe_resolve_rules(tmp_path):
     assert SF.safe_resolve(root, "link.sh") == (None, "a symbolic link that leaves the folder")
     assert SF.safe_resolve(root, "sub")[1] == "not a regular file"
     assert SF.safe_resolve(root, "nope.sh")[1] == "not found"
-    (root / "big.sh").write_text("x" * (SF.MAX_BYTES + 1))
+    (root / "big.sh").write_text("x" * (SF.MAX_BYTES + 1), encoding="utf-8")
     assert "larger" in SF.safe_resolve(root, "big.sh")[1]
 
 
@@ -46,8 +46,8 @@ def test_copy_scripts_copies_found_and_refused_scripts_are_named(tmp_path):
     (dags).mkdir()
     (tpl / "bin").mkdir(parents=True)
     pkg.mkdir()
-    (tpl / "bin" / "load.sh").write_text("echo {{ ds }}\n")
-    (tmp_path / "evil.sh").write_text("echo evil\n")
+    (tpl / "bin" / "load.sh").write_text("echo {{ ds }}\n", encoding="utf-8")
+    (tmp_path / "evil.sh").write_text("echo evil\n", encoding="utf-8")
     os.symlink(tmp_path / "evil.sh", dags / "evil.sh")
     dag = {"dag_id": "d", "file": "d.py", "template_searchpath": [str(tpl)], "tasks": [
         {"task_id": "a", "type": "BashOperator", "template_fields": {"bash_command": "bin/load.sh now"}},
@@ -55,7 +55,7 @@ def test_copy_scripts_copies_found_and_refused_scripts_are_named(tmp_path):
         {"task_id": "c", "type": "BashOperator", "template_fields": {"bash_command": "bash ../escape.sh"}},
         {"task_id": "s", "type": "SSHOperator", "args": {"command": "./remote.sh"}}]}
     cav, copied = SF.copy_scripts(dag, [str(dags)], pkg)
-    assert copied == {"a": "scripts/bin/load.sh"} and (pkg / "scripts" / "bin" / "load.sh").read_text() == "echo {{ ds }}\n"
+    assert copied == {"a": "scripts/bin/load.sh"} and (pkg / "scripts" / "bin" / "load.sh").read_text(encoding="utf-8") == "echo {{ ds }}\n"
     by = {c["task"]: c["reason"] for c in cav}
     assert "copied unchanged" in by["a"] and "Jinja that nothing renders" in by["a"]
     assert "not copied into the project (a symbolic link that leaves the folder)" in by["b"] and "`..` segment" in by["c"]
@@ -74,12 +74,12 @@ def test_airflow_ir_template_path_refuses_dotdot_and_escaping_links(tmp_path):
         pytest.skip("EVAL_AIRFLOW_PYTHON (an environment with Airflow) is not set")
     root = tmp_path / "root"
     root.mkdir()
-    (root / "q.sql").write_text("select 1")
-    (tmp_path / "out.sql").write_text("select secret")
+    (root / "q.sql").write_text("select 1", encoding="utf-8")
+    (tmp_path / "out.sql").write_text("select secret", encoding="utf-8")
     os.symlink(tmp_path / "out.sql", root / "l.sql")
     code = ("import sys, json; sys.path.insert(0, sys.argv[1]); import airflow_ir as AI; r = sys.argv[2]; "
             "print(json.dumps([AI._template_path(r, n) for n in ('q.sql', '../out.sql', 'l.sql', '/etc/passwd', 'missing.sql')]))")
-    out = subprocess.run([py, "-I", "-c", code, str(HERE.parent), str(root)], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([py, "-I", "-c", code, str(HERE.parent), str(root)], capture_output=True, text=True, check=True, encoding="utf-8").stdout
     assert json.loads(out) == [str(root / "q.sql"), None, None, None, None]
 
 
@@ -87,20 +87,20 @@ def test_convert_ir_cli_copies_scripts_reports_import_failures_and_honours_provi
     from test_convert_ir import dag, task
     dags = tmp_path / "dags"
     dags.mkdir()
-    (dags / "run.sh").write_text("echo run\n")
-    (dags / "broken.py").write_text("from airflow import DAG\nfrom airflow.operators.bash import BashOperator\nimport nothere\nwith DAG('bd') as d:\n    BashOperator(task_id='x', bash_command='echo')\n")
+    (dags / "run.sh").write_text("echo run\n", encoding="utf-8")
+    (dags / "broken.py").write_text("from airflow import DAG\nfrom airflow.operators.bash import BashOperator\nimport nothere\nwith DAG('bd') as d:\n    BashOperator(task_id='x', bash_command='echo')\n", encoding="utf-8")
     d = dag([task("a", "BashOperator", template_fields={"bash_command": "bash run.sh && aws s3 ls"})], kind="once")
     d["file"] = "d1.py"
     ir = {"airflow_version": "2.10.5", "dags": [d], "source_roots": [str(dags)], "import_errors": {"broken.py": "ModuleNotFoundError: nothere"}}
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     defs = tmp_path / "proj" / "src" / "pkg" / "defs"
     defs.mkdir(parents=True)
 
     def run(*extra):
         r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(defs), "--report", str(tmp_path / "r.json"), "--no-smoke-import", *extra],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8")
         assert r.returncode == 0, r.stderr[-800:]
-        return json.loads((tmp_path / "r.json").read_text()), r.stderr
+        return json.loads((tmp_path / "r.json").read_text(encoding="utf-8")), r.stderr
     rep, err = run()
     e = rep["dags"]["d1"]
     assert e["scripts_copied"] == {"a": "scripts/run.sh"} and (defs.parent / "scripts" / "run.sh").exists()

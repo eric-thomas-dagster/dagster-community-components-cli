@@ -74,7 +74,7 @@ FILES = {
 @pytest.fixture(scope="module")
 def spec(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("specproj")
-    ir = json.loads(extract(tmp, FILES).read_text())
+    ir = json.loads(extract(tmp, FILES).read_text(encoding="utf-8"))
     d = next(x for x in ir["dags"] if x["dag_id"] == "audit")
     return DS.build(d, None, None, None, ir.get("airflow_version"), {"source_roots": ir.get("source_roots"), "source_files": ir.get("source_files")}), DS.render_md(DS.build(
         d, None, None, None, ir.get("airflow_version"), {"source_roots": ir.get("source_roots"), "source_files": ir.get("source_files")}))

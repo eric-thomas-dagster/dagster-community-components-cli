@@ -98,7 +98,7 @@ def env_for(project: Path, extra: dict | None = None) -> dict:
 def introspect(project: Path, python: str = sys.executable, pkg: str | None = None) -> tuple[dict | None, str]:
     project = Path(project).resolve()
     pkg = pkg or package_of(project)
-    p = subprocess.run([python, "-c", SCRIPT, pkg], cwd=project, capture_output=True, text=True, env=env_for(project))
+    p = subprocess.run([python, "-c", SCRIPT, pkg], cwd=project, capture_output=True, text=True, env=env_for(project), encoding="utf-8")
     line = next((ln for ln in p.stdout.splitlines() if ln.startswith("RMJ_INTROSPECT=")), None)
     if p.returncode != 0 or line is None:
         err = [ln for ln in (p.stderr or p.stdout).splitlines() if ln.strip() and "Warning" not in ln and "warnings.warn" not in ln and "class " not in ln[:7]]

@@ -16,4 +16,4 @@ for name, kw in CASES.items():
     with mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook") as H:
         op.execute({})
         out[name] = {"sql": H.return_value.run.call_args.kwargs["sql"], "args": kw}
-json.dump(out, open("sf_af_out.json", "w"), indent=1); print("airflow copy statements:", len(out))
+json.dump(out, open("sf_af_out.json", "w", encoding="utf-8"), indent=1); print("airflow copy statements:", len(out))

@@ -55,7 +55,7 @@ def test_slack_api_post_calls_chat_post_message_with_real_parameter_names(tmp_pa
     rep, res, _ = run(tmp_path, "SlackAPIPostOperator", {"slack_conn_id": "slack_api_default", "channel": "#data", "text": "loaded", "username": "airflow"}, "p_slack", {"slack_api_default": Res()})
     assert res.success and rec.calls == [{"channel": "#data", "text": "loaded", "username": "airflow"}]
     assert set(rec.calls[0]) <= set(inspect.signature(slack_sdk.WebClient.chat_postMessage).parameters)       # the keyword names are the SDK's own
-    assert deg(rep, "UNVERIFIED") and "SlackResource" in (tmp_path / "p_slack" / "defs" / "resources.py").read_text()
+    assert deg(rep, "UNVERIFIED") and "SlackResource" in (tmp_path / "p_slack" / "defs" / "resources.py").read_text(encoding="utf-8")
 
 
 def test_unsupported_slack_and_other_arguments_are_loud_stubs(tmp_path):
@@ -63,10 +63,10 @@ def test_unsupported_slack_and_other_arguments_are_loud_stubs(tmp_path):
                            ("SSHOperator", {"command": "ls", "environment": {"A": "1"}}, "environment"), ("SparkSubmitOperator", {"application": "a.py", "keytab": "k"}, "keytab"),
                            ("BigQueryInsertJobOperator", {"configuration": {"load": {"x": 1}}}, "plain query job")):
         ir = {"airflow_version": "2.10.5", "dags": [dag([task("t", ty, args=args, template_fields={}, callable_args={})], kind="once")]}
-        (tmp_path / f"{ty}.json").write_text(json.dumps(ir))
+        (tmp_path / f"{ty}.json").write_text(json.dumps(ir), encoding="utf-8")
         import subprocess
         subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / f"{ty}.json"), "--out-dir", str(tmp_path / ty / "defs"), "--report", str(tmp_path / f"{ty}.rep.json")], check=True, capture_output=True)
-        rep = json.loads((tmp_path / f"{ty}.rep.json").read_text())["dags"]["d1"]
+        rep = json.loads((tmp_path / f"{ty}.rep.json").read_text(encoding="utf-8"))["dags"]["d1"]
         stubs = [c for c in rep["caveats"] if c["kind"] == "stub"]
         assert len(stubs) == 1 and word in stubs[0]["reason"], (ty, rep["caveats"])
 
@@ -88,7 +88,7 @@ def test_s3_key_sensor_and_list_prefixes(tmp_path):
             return types.SimpleNamespace(paginate=lambda **kw: [{"Contents": [{"Key": k} for k in sorted(keys)], "CommonPrefixes": [{"Prefix": "in/"}, {"Prefix": "out/"}]}])
     rep, res, mod = run(tmp_path, "S3KeySensor", {"bucket_key": "in/a.csv", "bucket_name": "b", "aws_conn_id": "aws_default", "wildcard_match": False}, "p_s3k", {"aws_default": Client()},
                         tf={"bucket_key": "in/a.csv", "bucket_name": "b"})
-    assert res.success and deg(rep, "UNVERIFIED") and "S3Resource" in (tmp_path / "p_s3k" / "defs" / "resources.py").read_text()
+    assert res.success and deg(rep, "UNVERIFIED") and "S3Resource" in (tmp_path / "p_s3k" / "defs" / "resources.py").read_text(encoding="utf-8")
     c = Client()
     assert mod.s3_key_exists(c, "in/a.csv", "b", False) and not mod.s3_key_exists(c, "in/zzz.csv", "b", False)
     assert mod.s3_key_exists(c, "in/*.csv", "b", True) and not mod.s3_key_exists(c, "out/*.csv", "b", True)
@@ -129,7 +129,7 @@ def test_gcs_upload_download_list_delete_and_exists(tmp_path):
         def get_client(self):
             return Client()
     f = tmp_path / "up.txt"
-    f.write_text("hi")
+    f.write_text("hi", encoding="utf-8")
     for ty, args in (("LocalFilesystemToGCSOperator", {"src": str(f), "dst": "d/up.txt", "bucket": "bk", "mime_type": "text/plain"}), ("GCSToLocalFilesystemOperator", {"bucket": "bk", "object_name": "o", "filename": str(tmp_path / "dl.txt")}),
                      ("GCSListObjectsOperator", {"bucket": "bk", "prefix": "x/"}), ("GCSDeleteObjectsOperator", {"bucket_name": "bk", "objects": ["a", "b"]})):
         rep, res, _ = run(tmp_path, ty, {**args, "gcp_conn_id": "google_cloud_default"}, "p_" + ty[:6], {"google_cloud_default": Res()})
@@ -139,7 +139,7 @@ def test_gcs_upload_download_list_delete_and_exists(tmp_path):
     assert ("list", "bk", {"prefix": "x/"}) in rec.calls and [c for c in rec.calls if c[0] == "delete"] == [("delete", "a"), ("delete", "b")]
     rep, res, mod = run(tmp_path, "GCSObjectExistenceSensor", {"bucket": "bk", "object": "present", "gcp_conn_id": "google_cloud_default"}, "p_gcsx", {"google_cloud_default": Res()})
     assert res.success and mod.gcs_exists(Res(), "bk", "present") and not mod.gcs_exists(Res(), "bk", "absent")
-    assert "GCSResource" in (tmp_path / "p_gcsx" / "defs" / "resources.py").read_text()
+    assert "GCSResource" in (tmp_path / "p_gcsx" / "defs" / "resources.py").read_text(encoding="utf-8")
 
 
 def test_ssh_command_value_and_failure(tmp_path):
@@ -181,7 +181,7 @@ def test_ssh_command_value_and_failure(tmp_path):
     assert res.success and mod.ssh_run(Res(), "echo hello", 5) == "hello\n" and deg(rep, "base64")
     with pytest.raises(dg.Failure, match="status 3"):
         mod.ssh_run(Res(3), "false")
-    assert "SSHResource" in (tmp_path / "p_ssh" / "defs" / "resources.py").read_text()
+    assert "SSHResource" in (tmp_path / "p_ssh" / "defs" / "resources.py").read_text(encoding="utf-8")
 
 
 def test_docker_run_streams_logs_and_fails_on_a_non_zero_exit(tmp_path, monkeypatch):
@@ -268,7 +268,7 @@ def test_bigquery_query_job_uses_a_real_query_job_config(tmp_path):
     rep, res, _ = run(tmp_path, "BigQueryInsertJobOperator", {"configuration": conf, "location": "EU", "project_id": "proj", "gcp_conn_id": "google_cloud_default"}, "p_bq", {"google_cloud_default": Res()},
                       tf={"configuration": conf})
     assert res.success and rec.calls == [("select 1", False, "EU", "proj"), "result"] and deg(rep, "job id")
-    assert "BigQueryResource" in (tmp_path / "p_bq" / "defs" / "resources.py").read_text()
+    assert "BigQueryResource" in (tmp_path / "p_bq" / "defs" / "resources.py").read_text(encoding="utf-8")
 
 
 def test_spark_submit_builds_the_command_line_and_runs_it(tmp_path, monkeypatch):
@@ -278,11 +278,11 @@ def test_spark_submit_builds_the_command_line_and_runs_it(tmp_path, monkeypatch)
     recorder = ("import os, sys\n"           # the stand-in spark-submit: one argument per line, then MYVAR from its environment
                 f"with open({str(out)!r}, 'w') as f:\n    f.write('\\n'.join(sys.argv[1:] + ['MYVAR=' + os.environ.get('MYVAR', '')]) + '\\n')\n")
     if os.name == "nt":                           # CreateProcess cannot run a shebang script; Spark on Windows ships spark-submit.cmd, found through PATHEXT
-        (bindir / "recorder.py").write_text(recorder)
-        (bindir / "spark-submit.cmd").write_text(f'@"{sys.executable}" "{bindir / "recorder.py"}" %*\r\n')
+        (bindir / "recorder.py").write_text(recorder, encoding="utf-8")
+        (bindir / "spark-submit.cmd").write_text(f'@"{sys.executable}" "{bindir / "recorder.py"}" %*\r\n', encoding="utf-8")
     else:
         script = bindir / "spark-submit"
-        script.write_text(f"#!{sys.executable}\n" + recorder)
+        script.write_text(f"#!{sys.executable}\n" + recorder, encoding="utf-8")
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("SPARK_DEFAULT_MASTER", "spark://m:7077")
@@ -290,7 +290,7 @@ def test_spark_submit_builds_the_command_line_and_runs_it(tmp_path, monkeypatch)
                                                         "application_args": ["--day", "2024-01-01"], "env_vars": {"MYVAR": "v"}, "jars": "a.jar,b.jar"}, "p_spark",
                       tf={"application": "/jobs/etl.py", "application_args": ["--day", "2024-01-01"]})
     assert res.success, [str(e.event_specific_data.error)[:300] for e in res.get_step_failure_events()]
-    argv = out.read_text().split("\n")
+    argv = out.read_text(encoding="utf-8").split("\n")
     assert argv[:4] == ["--master", "spark://m:7077", "--conf", "spark.x=1"] and "--executor-memory" in argv and "2g" in argv and "--num-executors" in argv and "--jars" in argv
     assert argv[argv.index("/jobs/etl.py"):argv.index("/jobs/etl.py") + 3] == ["/jobs/etl.py", "--day", "2024-01-01"] and "MYVAR=v" in argv
     assert deg(rep, "stand-in") and deg(rep, "_MASTER")
@@ -298,10 +298,10 @@ def test_spark_submit_builds_the_command_line_and_runs_it(tmp_path, monkeypatch)
 
 def test_report_lists_the_new_operators_as_mapped(tmp_path):
     ir = {"airflow_version": "2.10.5", "dags": [dag([task("t", "SlackAPIPostOperator", args={"channel": "c", "text": "x"}, template_fields={}, callable_args={})], kind="once")]}
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     import subprocess
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pk" / "defs"), "--report", str(tmp_path / "r.json")], check=True, capture_output=True)
-    ops = json.loads((tmp_path / "r.json").read_text())["operators"]
+    ops = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["operators"]
     assert ops["SlackAPIPostOperator"]["mapped_by_converter"] is True
 
 

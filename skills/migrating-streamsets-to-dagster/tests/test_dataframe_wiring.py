@@ -26,7 +26,7 @@ def _apply():
         from dagster_community_components.assets.transforms.polars_pipeline import component as pc
     except Exception:  # noqa: BLE001
         pytest.skip("polars_pipeline component not importable")
-    src = open(pc.__file__).read()
+    src = open(pc.__file__, encoding="utf-8").read()
     if "python_expressions" not in src or 'kind == "route"' not in src:
         pytest.skip("installed polars_pipeline has no python_expressions / route")
     return pc._apply_op
@@ -253,4 +253,4 @@ def test_dataframe_route_runs_an_expression_evaluator_with_a_header_attribute_an
         sys.path.remove(str(proj / "src"))
         for m in [m for m in sys.modules if m.startswith("ss_wire_e2e")]:
             del sys.modules[m]
-    assert [json.loads(x) for x in (out / "out.jsonl").read_text().splitlines()] == [{"id": 1, "up": "A"}, {"id": 2, "up": "B"}, {"id": 2, "up": "B"}]
+    assert [json.loads(x) for x in (out / "out.jsonl").read_text(encoding="utf-8").splitlines()] == [{"id": 1, "up": "A"}, {"id": 2, "up": "B"}, {"id": 2, "up": "B"}]

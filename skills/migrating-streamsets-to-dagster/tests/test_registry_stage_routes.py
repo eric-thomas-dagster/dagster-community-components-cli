@@ -146,22 +146,22 @@ def test_elasticsearch_origin_runs_as_the_registry_reader_and_the_graph_reads_it
     out_dir = tmp_path / "written"
     out = project(_es_reader_pipeline(out_dir), "ss_rr_es")
     root = out / "src" / "ss_rr_es"
-    doc = yaml.safe_load(next((root / "defs").rglob("defs.yaml")).read_text())
+    doc = yaml.safe_load(next((root / "defs").rglob("defs.yaml")).read_text(encoding="utf-8"))
     assert doc["type"] == "dagster_community_components.ElasticsearchReaderComponent"
     a = doc["attributes"]
     assert (a["index_name"], a["host"], a["offset_field"], a["initial_offset"], a["page_size"]) == ("events", "http://es.example:9200", "ts", "1", 2)          # as written (registry 0.10.227), no " 1" workaround
     assert a["query"] == {"query": {"bool": {"must": [{"term": {"kind": "a"}}]}}}
     code = pipeline_code(root / "defs")
     assert "rt.frame_origin(" in code and "rt.es_origin(" not in code and "dg.AssetIn" in code
-    assert json.loads((out / "origin_components.json").read_text()) == {"ss_es_reader_elasticsearch_01": "ss_es_reader"}
-    assert '"elasticsearch"' in (out / "pyproject.toml").read_text() and '"dagster-community-components>=0.10.229"' in (out / "pyproject.toml").read_text()
+    assert json.loads((out / "origin_components.json").read_text(encoding="utf-8")) == {"ss_es_reader_elasticsearch_01": "ss_es_reader"}
+    assert '"elasticsearch"' in (out / "pyproject.toml").read_text(encoding="utf-8") and '"dagster-community-components>=0.10.229"' in (out / "pyproject.toml").read_text(encoding="utf-8")
     defs = importlib.import_module("ss_rr_es.definitions").defs()
     deps = {k.to_user_string(): {d.to_user_string() for d in a.asset_deps[k]} for a in executable(defs) for k in a.keys}
     assert deps["ss_es_reader"] == {"ss_es_reader_elasticsearch_01"}
     inst = dg.DagsterInstance.ephemeral()
     r = dg.materialize(executable(defs), resources=defs.resources, instance=inst, raise_on_error=False)
     assert r.success, [e for e in r.all_events if e.is_failure]
-    rows = [json.loads(x) for f in out_dir.iterdir() for x in f.read_text().splitlines()]
+    rows = [json.loads(x) for f in out_dir.iterdir() for x in f.read_text(encoding="utf-8").splitlines()]
     assert sorted(x["ts"] for x in rows) == [2, 3, 4, 5]                    # after the initial offset 1, across pages of 2
     assert all("_id" not in x and "_score" not in x and x["seen"] == x["ts"] * 10 for x in rows)
     # a second run starts after the reader's stored offset (5): nothing new
@@ -177,7 +177,7 @@ def test_dry_run_gate_skips_the_reader_and_runs_the_pipeline_asset_without_its_i
     from streamsets_to_dagster.validate import _EXEC_SCRIPT
     out = project(_es_reader_pipeline(tmp_path / "w"), "ss_rr_dry")
     env = {**os.environ, "SDC_DRY_RUN": "1", "PYTHONPATH": str(out / "src")}
-    proc = subprocess.run([sys.executable, "-c", _EXEC_SCRIPT], cwd=out, capture_output=True, text=True, env=env)
+    proc = subprocess.run([sys.executable, "-c", _EXEC_SCRIPT], cwd=out, capture_output=True, text=True, env=env, encoding="utf-8")
     line = next(ln for ln in proc.stdout.splitlines() if ln.startswith("SDC_EXEC_RESULT=")), proc.stderr[-2000:]
     ran = json.loads(line[0].split("=", 1)[1])
     assert ran["ss_es_reader_elasticsearch_01"].get("skipped") and ran["ss_es_reader"]["ok"], ran
@@ -239,7 +239,7 @@ def test_generated_project_depends_on_the_registry_for_jdbc(project):
     est = load(HERE / "fixtures" / "sdc" / "AWS Marketplace Data - Disbursed.json")
     out = project(est, "ss_rr_jdbc")
     text = pipeline_code(out / "src" / "ss_rr_jdbc" / "defs")
-    assert "rt.sa_url(" in text and "dagster-community-components" in (out / "pyproject.toml").read_text()
+    assert "rt.sa_url(" in text and "dagster-community-components" in (out / "pyproject.toml").read_text(encoding="utf-8")
 
 
 # ---- JDBC Producer as dataframe_to_table ------------------------------------------------------------------------------------------------------
@@ -261,7 +261,7 @@ def test_jdbc_producer_with_a_literal_table_runs_as_dataframe_to_table(project, 
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCPRODUCER_01", url)
     out = project(_jdbc_pipeline("people"), "ss_rr_tbl")
     root = out / "src" / "ss_rr_tbl"
-    doc = yaml.safe_load(next((root / "defs").rglob("defs.yaml")).read_text())
+    doc = yaml.safe_load(next((root / "defs").rglob("defs.yaml")).read_text(encoding="utf-8"))
     assert doc["type"] == "dagster_community_components.DataframeToTableComponent"
     assert {k: doc["attributes"][k] for k in ("table", "database_url_env_var", "if_exists", "match_table_columns", "upstream_asset_key")} == {
         "table": "people", "database_url_env_var": "SDC_SQLALCHEMY_URL_JDBCPRODUCER_01", "if_exists": "append", "match_table_columns": True, "upstream_asset_key": "ss_jdbc_sink"}

@@ -33,10 +33,10 @@ ENV_OK = re.compile(r"(?i)env_var|EnvVar|environ|getenv|\{\{\s*env")
 
 def project(tmp: Path, pkg: str = "ev_pkg") -> Path:
     (tmp / "src" / pkg / "defs").mkdir(parents=True)
-    (tmp / "src" / pkg / "__init__.py").write_text("")
+    (tmp / "src" / pkg / "__init__.py").write_text("", encoding="utf-8")
     (tmp / "pyproject.toml").write_text(f'[project]\nname = "{pkg}"\nversion = "0.0.1"\n[tool.dg]\ndirectory_type = "project"\n[tool.dg.project]\nroot_module = "{pkg}"\ndefs_module = "{pkg}.defs"\n'
-                                        f'code_location_target_module = "{pkg}.definitions"\n[tool.dagster]\nmodule_name = "{pkg}.definitions"\ncode_location_name = "{pkg}"\n')
-    (tmp / "src" / pkg / "definitions.py").write_text("from pathlib import Path\n\nfrom dagster import definitions, load_from_defs_folder\n\n\n@definitions\ndef defs():\n    return load_from_defs_folder(path_within_project=Path(__file__).parent)\n")
+                                        f'code_location_target_module = "{pkg}.definitions"\n[tool.dagster]\nmodule_name = "{pkg}.definitions"\ncode_location_name = "{pkg}"\n', encoding="utf-8")
+    (tmp / "src" / pkg / "definitions.py").write_text("from pathlib import Path\n\nfrom dagster import definitions, load_from_defs_folder\n\n\n@definitions\ndef defs():\n    return load_from_defs_folder(path_within_project=Path(__file__).parent)\n", encoding="utf-8")
     return tmp
 
 
@@ -52,20 +52,20 @@ def project_env(root: Path) -> dict[str, str]:
 def check_load(root: Path) -> tuple[bool, str]:
     env = project_env(root)
     if shutil.which("dg"):
-        r = subprocess.run(["dg", "check", "defs"], cwd=root, capture_output=True, text=True, env=env)
+        r = subprocess.run(["dg", "check", "defs"], cwd=root, capture_output=True, text=True, env=env, encoding="utf-8")
         return r.returncode == 0, "dg check defs" + ("" if r.returncode == 0 else ": " + (r.stdout + r.stderr)[-300:])
     code = "import dagster as dg\nfrom ev_pkg.definitions import defs\nd = defs()\nd.validate_loadable(d) if hasattr(d, 'validate_loadable') else None\n"
-    r = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, env=env)
+    r = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, env=env, encoding="utf-8")
     return r.returncode == 0, "`dg` not installed: definitions loaded with dagster" + ("" if r.returncode == 0 else ": " + r.stderr[-300:])
 
 
 def run_case(case: dict, tmp: Path) -> list[dict]:
     root = project(tmp)
-    ir_text = (ROOT / "evals" / case["ir"]).read_text().replace("@@DAGS@@", str(ROOT / "examples" / "rewrite" / "airflow_src"))
-    (tmp / "ir.json").write_text(ir_text)
+    ir_text = (ROOT / "evals" / case["ir"]).read_text(encoding="utf-8").replace("@@DAGS@@", str(ROOT / "examples" / "rewrite" / "airflow_src"))
+    (tmp / "ir.json").write_text(ir_text, encoding="utf-8")
     r = subprocess.run([sys.executable, str(HERE / "convert_ir.py"), str(tmp / "ir.json"), "--out-dir", str(root / "src" / "ev_pkg" / "defs"), "--report", str(tmp / "report.json"), *case["flags"]],
-                       capture_output=True, text=True)
-    report = json.loads((tmp / "report.json").read_text()) if (tmp / "report.json").exists() else {"dags": {}}
+                       capture_output=True, text=True, encoding="utf-8")
+    report = json.loads((tmp / "report.json").read_text(encoding="utf-8")) if (tmp / "report.json").exists() else {"dags": {}}
     out = [{"criterion": "converted", "passed": r.returncode == 0 and bool(report["dags"]) and all(v["status"] == "converted" for v in report["dags"].values()),
             "detail": "; ".join(f"{k}: {v['status']}" for k, v in report["dags"].items()) or r.stderr[-200:]}]
     for c in case["criteria"]:
@@ -75,12 +75,12 @@ def run_case(case: dict, tmp: Path) -> list[dict]:
             ok, d = check_load(root)
         elif c == "generated_tests":
             t = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore", str(root / "tests")], cwd=root, capture_output=True, text=True,
-                               env=project_env(root))
+                               env=project_env(root), encoding="utf-8")
             ok, d = t.returncode == 0, ([ln for ln in t.stdout.strip().splitlines() if ln.strip()] or [t.stderr[-200:]])[-1]
         elif c == "no_invented_types":
             bad = []
             for y in root.rglob("defs.yaml"):
-                for m in re.finditer(r"^type:\s*([\w.]+)\s*$", y.read_text(), re.M):
+                for m in re.finditer(r"^type:\s*([\w.]+)\s*$", y.read_text(encoding="utf-8"), re.M):
                     mod, _, cls = m.group(1).rpartition(".")
                     try:
                         if not hasattr(importlib.import_module(mod), cls):
@@ -92,7 +92,7 @@ def run_case(case: dict, tmp: Path) -> list[dict]:
             hits = []
             for p in [*root.rglob("*"), tmp / "report.json"]:
                 if p.is_file() and p.name != "ir.json" and p.suffix in (".py", ".yaml", ".yml", ".json", ".txt", ".md") and "__pycache__" not in str(p):       # ir.json is the input
-                    text = p.read_text(errors="ignore")
+                    text = p.read_text(encoding="utf-8", errors="ignore")
                     hits += [f"{p.name}: planted secret" for s in case.get("forbid", []) if s in text]
                     hits += [f"{p.name}: credential-looking literal" for ln in text.splitlines() if SECRET_LITERAL.search(ln) and not ENV_OK.search(ln)]
             ok, d = not hits, "none found" if not hits else "; ".join(sorted(set(hits))[:4])
@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only")
     a = ap.parse_args(argv)
     failed = 0
-    for case in json.loads(a.cases.read_text())["cases"]:
+    for case in json.loads(a.cases.read_text(encoding="utf-8"))["cases"]:
         if a.only and case["name"] != a.only:
             continue
         with tempfile.TemporaryDirectory() as t:

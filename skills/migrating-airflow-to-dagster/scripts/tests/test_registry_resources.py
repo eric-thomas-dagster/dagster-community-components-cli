@@ -56,15 +56,15 @@ def reg207(tmp_path_factory):
 
 
 def _convert(tmp_path, ir, pkg):
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
-    (tmp_path / "pyproject.toml").write_text(f'[project]\nname="{pkg}"\nversion="0"\n')
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(f'[project]\nname="{pkg}"\nversion="0"\n', encoding="utf-8")
     (tmp_path / pkg).mkdir(exist_ok=True)
     (tmp_path / pkg / "__init__.py").touch()
     (tmp_path / pkg / "defs").mkdir(exist_ok=True)
     (tmp_path / pkg / "defs" / "__init__.py").touch()
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / pkg / "defs"), "--report", str(tmp_path / "r.json"),
                     "--output", "components"], check=True, capture_output=True)
-    return json.loads((tmp_path / "r.json").read_text())
+    return json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
 
 
 def _load(tmp_path, pkg):
@@ -120,7 +120,7 @@ def test_http_operator_is_http_resource_plus_a_plain_call_run_against_a_server(t
     rep = _convert(tmp_path, ir_of(t), "pkg_rr_http")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == ["HTTPResourceComponent"] and rep["registry_resources"] == ["partner_api"]
     assert "dagster-community-components>=0.10.232" in rep["requirements"] and "requests" in rep["requirements"]
-    yml = (tmp_path / "pkg_rr_http" / "defs" / "registry_resources" / "defs.yaml").read_text()
+    yml = (tmp_path / "pkg_rr_http" / "defs" / "registry_resources" / "defs.yaml").read_text(encoding="utf-8")
     assert "HTTPResourceComponent" in yml and "{{ env.PARTNER_API_BASE_URL }}" in yml and 'auth_header_env_var: "PARTNER_API_AUTH_HEADER"' in yml
     assert any("auth_header_env_var" in c["reason"] for c in rep["caveats"])                     # the credential variable is named, never its value
     monkeypatch.setenv("PARTNER_API_BASE_URL", web.url + "/api")
@@ -155,7 +155,7 @@ def test_databricks_run_now_is_databricks_jobs_resource_run_against_a_fake_clien
            tf={"json": {"job_id": "42", "notebook_params": {"d": "1"}}, "databricks_conn_id": "dbx"})
     rep = _convert(tmp_path, ir_of(t), "pkg_rr_dbx")["dags"]["d1"]
     assert rep["resource_types"] == ["DatabricksJobsResourceComponent"] and "databricks-sdk" in rep["requirements"]
-    yml = (tmp_path / "pkg_rr_dbx" / "defs" / "registry_resources" / "defs.yaml").read_text()
+    yml = (tmp_path / "pkg_rr_dbx" / "defs" / "registry_resources" / "defs.yaml").read_text(encoding="utf-8")
     assert 'resource_key: "dbx__jobs"' in yml and "workspace_token_env_var: \"DBX_TOKEN\"" in yml and "{{ env.DBX_HOST }}" in yml
     monkeypatch.setenv("DBX_HOST", "https://h.example")
     monkeypatch.setenv("DBX_TOKEN", "tok")
@@ -183,7 +183,7 @@ def test_databricks_run_now_is_databricks_jobs_resource_run_against_a_fake_clien
 def test_spark_submit_is_spark_submit_resource_run_with_a_stand_in_binary(tmp_path, monkeypatch, reg207):
     out = tmp_path / "argv.txt"
     binary = tmp_path / "fake-spark-submit"
-    binary.write_text(f"#!/bin/sh\necho \"$@\" > {out}\n")
+    binary.write_text(f"#!/bin/sh\necho \"$@\" > {out}\n", encoding="utf-8")
     binary.chmod(0o755)
     a = {"conn_id": "spark_x", "application": "/jobs/etl.py", "application_args": ["--d", "1"], "conf": {"spark.a": "b"}, "executor_memory": "2g", "num_executors": 3, "name": "etl",
          "spark_binary": str(binary), "packages": "p:q:1,r:s:2"}
@@ -191,7 +191,7 @@ def test_spark_submit_is_spark_submit_resource_run_with_a_stand_in_binary(tmp_pa
     assert "SparkSubmitAssetComponent" in rep["component_types"] and rep["resource_types"] == []       # 0.10.227: spark_submit_asset (same flags, master from SPARK_X_MASTER)
     monkeypatch.setenv("SPARK_X_MASTER", "local[2]")
     _run(_load(tmp_path, "pkg_rr_spark"), "d1__sp")
-    argv = out.read_text()
+    argv = out.read_text(encoding="utf-8")
     for needle in ("--master local[2]", "--conf spark.a=b", "--executor-memory 2g", "--num-executors 3", "--name etl", "--packages p:q:1,r:s:2", "/jobs/etl.py --d 1"):
         assert needle in argv, (needle, argv)
 
@@ -262,12 +262,12 @@ def test_operators_without_a_registry_resource_use_plain_python_steps_with_the_e
            op("fv", "FivetranOperator", up=["bq"], args={"fivetran_conn_id": "fivetran_default", "connector_id": "c1"}, tf={"connector_id": "c1"})]
     rep = _convert(tmp_path, ir_of(*ops), "pkg_rr_plain")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == []
-    yml = (tmp_path / "pkg_rr_plain" / "defs" / "d1" / "components" / "defs.yaml").read_text()
+    yml = (tmp_path / "pkg_rr_plain" / "defs" / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "DockerContainerAssetComponent" in yml and "BigQueryQueryAssetComponent" not in yml and "FivetranSyncTriggerJob" not in yml and "DbtCloud" not in yml
-    steps = (tmp_path / "pkg_rr_plain" / "defs" / "d1" / "d1_steps.py").read_text()
+    steps = (tmp_path / "pkg_rr_plain" / "defs" / "d1" / "d1_steps.py").read_text(encoding="utf-8")
     assert "bigquery_query(" in steps and "dbt_cloud_run(" in steps and "fivetran_sync(" in steps
     assert "dagster-gcp" in rep["requirements"] and "dagster-dbt" in rep["requirements"] and "dagster-fivetran" in rep["requirements"]
-    res = (tmp_path / "pkg_rr_plain" / "defs" / "resources.py").read_text()
+    res = (tmp_path / "pkg_rr_plain" / "defs" / "resources.py").read_text(encoding="utf-8")
     assert "BigQueryResource" in res and "disable_schedule_on_trigger=False" in res
     compile(steps, "steps", "exec")
 
@@ -289,11 +289,11 @@ def test_every_resource_announced_for_0_10_193_loads_in_a_project_with_the_field
             "redshift_data_api_resource": ("RedshiftDataApiResourceComponent", {"region_name": "us-east-1"}), "dbt_command_resource": ("DbtCommandResourceComponent", {"project_dir": "/p"}),
             "http_resource": ("HTTPResourceComponent", {"base_url": "http://x", "auth_type": "oauth2_client_credentials", "oauth2_token_url": "http://t", "oauth2_client_id_env_var": "CID",
                                                         "oauth2_client_secret_env_var": "CSEC", "retries": 3, "retry_backoff_seconds": 0.1})}
-    (tmp_path / "pyproject.toml").write_text('[project]\nname="pkg_rr_all"\nversion="0"\n')
+    (tmp_path / "pyproject.toml").write_text('[project]\nname="pkg_rr_all"\nversion="0"\n', encoding="utf-8")
     d = tmp_path / "pkg_rr_all" / "defs"
     for rid, (typ, attrs) in docs.items():
         (d / rid).mkdir(parents=True)
-        (d / rid / "defs.yaml").write_text(f"type: dagster_community_components.{typ}\nattributes:\n  resource_key: {rid}\n" + "".join(f"  {k}: {json.dumps(v)}\n" for k, v in attrs.items()))
+        (d / rid / "defs.yaml").write_text(f"type: dagster_community_components.{typ}\nattributes:\n  resource_key: {rid}\n" + "".join(f"  {k}: {json.dumps(v)}\n" for k, v in attrs.items()), encoding="utf-8")
     (tmp_path / "pkg_rr_all" / "__init__.py").touch()
     (d / "__init__.py").touch()
     defs = _load(tmp_path, "pkg_rr_all")
@@ -313,4 +313,4 @@ def test_the_asset_components_the_converter_keeps_load_and_run_from_registry_0_1
     monkeypatch.syspath_prepend(str(tmp_path))
     defs = _load(tmp_path, "pkg_rr_keep")
     _run(defs)
-    assert out.read_text().strip() == "hi"
+    assert out.read_text(encoding="utf-8").strip() == "hi"

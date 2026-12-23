@@ -1,6 +1,6 @@
 import json, subprocess, sys
 sys.path.insert(0, sys.argv[1]); import status, validate_defs
-m = json.load(open("m_reusable_rec.json"))
+m = json.load(open("m_reusable_rec.json", encoding="utf-8"))
 D = lambda s: f"example_{s}"
 DAG = {"01": "example_01_s3_to_snowflake_python_factory", "cust": "example_02_s3_to_snowflake_generated_customers",
        "prod": "example_02_s3_to_snowflake_generated_products"}
@@ -39,7 +39,7 @@ for u in m["units"]:
                 u["target"] = {"none": f"step folded into the {t} asset (list/manifest/log produce no data product; the manifest is recorded as metadata)"}
         else:  # dag
             u["target"] = {"jobs": [dag], "schedules": [{"name": f"{dag}_schedule", "cron": "0 0 * * *"}]}
-defs = json.loads(subprocess.run(["uv", "run", "dg", "list", "defs", "--json"], cwd="trial/reusable_trial", capture_output=True, text=True).stdout.split("\n", 0)[0][subprocess.run(["uv", "run", "dg", "list", "defs", "--json"], cwd="trial/reusable_trial", capture_output=True, text=True).stdout.find("{"):])
+defs = json.loads(subprocess.run(["uv", "run", "dg", "list", "defs", "--json"], cwd="trial/reusable_trial", capture_output=True, text=True, encoding="utf-8").stdout.split("\n", 0)[0][subprocess.run(["uv", "run", "dg", "list", "defs", "--json"], cwd="trial/reusable_trial", capture_output=True, text=True, encoding="utf-8").stdout.find("{"):])
 passed, unplanned, problems = validate_defs.check(m, defs)
 print("gate:", len(passed), "match,", len(problems), "problems,", len(unplanned), "unplanned"); [print("  PROBLEM", p) for p in problems]
 EVID = "dg check defs loads; validate_defs target matches; parity: 19/19 checks (COPY SQL, S3 prefix, session overrides, manifest, cron, ds at ticks) against the real Airflow DAG objects"
@@ -50,5 +50,5 @@ for uid in unplanned:
     u = by_id[uid]; why = DEFER.get(u.get("dag_id") or "", None)
     if why is None and u["kind"] == "factory_call": why = DEFER.get(u.get("dag_id"), None)
     status.defer(m, uid, why or "no plan recorded")
-json.dump(m, open("m_reusable_final.json", "w"), indent=1, default=str)
+json.dump(m, open("m_reusable_final.json", "w", encoding="utf-8"), indent=1, default=str)
 print(status.summary(m)[0].splitlines()[0]); print("complete gate exit:", 0 if status.summary(m)[1] else 1)

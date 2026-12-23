@@ -72,9 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("truth", type=Path)
     ap.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
-    m = json.loads(a.manifest.read_text())
-    stats = reconcile(m, json.loads(a.truth.read_text()))
-    (a.out or a.manifest).write_text(json.dumps(m, indent=2, default=str) + "\n")
+    m = json.loads(a.manifest.read_text(encoding="utf-8"))
+    stats = reconcile(m, json.loads(a.truth.read_text(encoding="utf-8")))
+    (a.out or a.manifest).write_text(json.dumps(m, indent=2, default=str) + "\n", encoding="utf-8")
     print(f"tasks: {stats['tasks_exact']} exact, {stats['tasks_covered']} covered by flagged dynamic/loop units, "
           f"{stats['tasks_added']} added from the runtime view; DAGs added: {stats['dags_added']}")
     if stats["static_dags_unconfirmed"]:

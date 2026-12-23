@@ -81,7 +81,7 @@ def test_gate_4_runs_every_converted_job_on_duckdb(env):
     import subprocess
     every = sorted({a for j in rep["jobs"] if j["status"] == "convert" for a in j["assets"]})   # "*" is glob-expanded by dg.exe on Windows
     r = subprocess.run([validate._dg(), "launch", "--assets", ",".join(every), "--config-json", _json.dumps({"execution": {"config": {"in_process": {}}}})],
-                       cwd=str(env), env=validate._env(), capture_output=True, text=True)
+                       cwd=str(env), env=validate._env(), capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
     results = validate.gate_execute(env, rep)            # in job id order
     failed = [r for r in results if not r["ok"]]
@@ -135,7 +135,7 @@ def test_enriched_fallback_for_a_project_with_an_exposure(tmp_path, monkeypatch)
     monkeypatch.setenv("PYTHONPATH", str(out / "src") + os.pathsep + os.environ.get("PYTHONPATH", ""))
     monkeypatch.setenv("DBT_TARGET", "local_duckdb")
     monkeypatch.setenv("DBT_DUCKDB_PATH", str(db))
-    r = subprocess.run([validate._dg(), "list", "defs", "--json"], cwd=str(out), env=validate._env(), capture_output=True, text=True)
+    r = subprocess.run([validate._dg(), "list", "defs", "--json"], cwd=str(out), env=validate._env(), capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
     assets = {a["asset_key"]: a for a in json.loads(r.stdout[r.stdout.index("{"):])["assets"]}
     assert set(assets["customer_dashboard"]["dependency_keys"]) == {"customers", "orders"}

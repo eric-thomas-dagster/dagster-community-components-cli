@@ -50,7 +50,7 @@ def _runs(mod, flag):
     from dagster import DagsterInstance
     out = {}
     with DagsterInstance.ephemeral() as inst:
-        flag.write_text("x")
+        flag.write_text("x", encoding="utf-8")
         r1 = dg.materialize(graph_assets(mod), raise_on_error=False, instance=inst)
         flag.unlink()
         r2 = dg.materialize(graph_assets(mod), raise_on_error=False, instance=inst)
@@ -63,7 +63,7 @@ def test_asset_form_blocks_a_run_after_a_failed_run_and_the_first_run_goes_ahead
     flag = tmp_path / "fail.flag"
     src = DAG.replace("@FLAG@", str(flag)).replace("@RULE@", "").replace(', trigger_rule="all_done"', "")
     irs, reps, pkg = extract_and_convert(tmp_path, src, pkg="dpa", flags=("--granularity", "task"))
-    text = (pkg / "defs" / "dp.py").read_text()
+    text = (pkg / "defs" / "dp.py").read_text(encoding="utf-8")
     assert "af_depends_on_past(context)" in text and "graph=True" not in text
     out = _runs(load_dag(pkg, "dp"), flag)
     assert not out["r1"].success                                         # run 1: a fails by itself
@@ -75,7 +75,7 @@ def test_graph_form_enforces_depends_on_past_with_the_steps_own_history(tmp_path
     src = DAG.replace("@FLAG@", str(flag)).replace("@RULE@", "")
     irs, reps, pkg = extract_and_convert(tmp_path, src, pkg="dpg")
     rep = reps["dp"]
-    text = (pkg / "defs" / "dp.py").read_text()
+    text = (pkg / "defs" / "dp.py").read_text(encoding="utf-8")
     assert "from_graph" in text and "af_depends_on_past(context, graph=True)" in text
     reasons = " ".join(c["reason"] for c in rep["caveats"])
     assert "depends_on_past is checked by failing the step" in reasons and "NOT enforced" not in reasons, rep["caveats"]
@@ -126,7 +126,7 @@ def test_wait_for_downstream_blocks_when_the_previous_runs_downstream_task_faile
     mod = load_dag(pkg, "wf")
     from dagster import DagsterInstance
     with DagsterInstance.ephemeral() as inst:
-        flag.write_text("x")
+        flag.write_text("x", encoding="utf-8")
         assert not dg.materialize(graph_assets(mod), raise_on_error=False, instance=inst).success      # b fails; a succeeded
         flag.unlink()
         r2 = dg.materialize(graph_assets(mod), raise_on_error=False, instance=inst)

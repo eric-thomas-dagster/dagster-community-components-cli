@@ -739,7 +739,7 @@ def exec_process(ctx, task, executable, arguments="", working_dir="", success_va
     if dry_run():
         ctx.log(f"[dry run] {task}: {cmd} in {working_dir or '.'}")
         return 0
-    p = subprocess.run(cmd, cwd=working_dir or None, capture_output=True, text=True, timeout=timeout or None)
+    p = subprocess.run(cmd, cwd=working_dir or None, capture_output=True, text=True, timeout=timeout or None, encoding="utf-8", errors="replace")
     ctx.log(p.stdout[-2000:])
     if fail_on_code and p.returncode != success_value:
         raise SsisError(f"{task}: process exited with {p.returncode}, expected {success_value}: {p.stderr[-500:]}")

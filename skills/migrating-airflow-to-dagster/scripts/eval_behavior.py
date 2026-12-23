@@ -52,7 +52,7 @@ def requirement_lines(src: Path, rep: dict[str, Any] | None = None) -> list[str]
     """The converted project's requirements: its `converted_requirements.txt` (in `pkg/` beside `defs/`, or next to `src/`), narrowed to this DAG's own `requirements` when the report lists them."""
     for f in (Path(src) / "pkg" / "converted_requirements.txt", Path(src) / "converted_requirements.txt"):
         if f.exists():
-            lines = sorted({x.strip() for x in f.read_text().splitlines() if x.strip() and not x.strip().startswith("#")})
+            lines = sorted({x.strip() for x in f.read_text(encoding="utf-8").splitlines() if x.strip() and not x.strip().startswith("#")})
             own = {req_name(r) for r in (rep or {}).get("requirements") or []}
             return [x for x in lines if req_name(x) in own] or lines if own else lines
     return []
@@ -153,7 +153,7 @@ def install_requirements(dagster_python: str, reqs: list[str], timeout: float = 
         return {**out, "status": "not-allowed", "detail": "requirements are not installed unless --allow-install is given (installing runs third-party code); install them into the Dagster environment yourself or pass --allow-install"}
     ov.mkdir(parents=True, exist_ok=True)
     rf = ov / "requirements.txt"
-    rf.write_text("\n".join(reqs) + "\n")
+    rf.write_text("\n".join(reqs) + "\n", encoding="utf-8")
     uv = shutil.which("uv")
     wheels = "--only-binary=:all:"
     cmd = [uv, "pip", "install", wheels, "--python", str(dagster_python), "--target", str(ov / "site"), "-r", str(rf)] if uv else [str(dagster_python), "-m", "pip", "install", wheels, "--target", str(ov / "site"), "-r", str(rf)]
@@ -166,7 +166,7 @@ def install_requirements(dagster_python: str, reqs: list[str], timeout: float = 
     if r.returncode != 0:
         shutil.rmtree(ov / "site", ignore_errors=True)
         return {**out, "status": "failed", "detail": (r.stderr or r.stdout).strip()[-600:]}
-    (ov / ".ok").write_text("\n".join(reqs) + "\n")
+    (ov / ".ok").write_text("\n".join(reqs) + "\n", encoding="utf-8")
     return {**out, "status": "installed", "overlay": str(ov)}
 
 
@@ -197,7 +197,7 @@ def converter_src(work: Path, row: dict[str, Any], conv_dir: Path | None = None,
     """The converter's output with --return-all (every Python task's value is returned, as the parity runs need), converted once per (repository, Airflow) and cached.
     When two files of the repository define the same dag id, the IR handed to the converter keeps, for each such id, the file the manifest row names (the one Airflow runs): the output then lives in `<repo>.<airflow>.rad`."""
     irp = work / "irs" / f"{row['repo']}.{row['airflow']}.json"
-    ir = json.loads(irp.read_text()) if irp.exists() else {"dags": []}
+    ir = json.loads(irp.read_text(encoding="utf-8")) if irp.exists() else {"dags": []}
     files = {r["dag_id"]: r["file"] for r in (manifest or {}).get("dags", []) if r["repo"] == row["repo"] and r.get("file")}
     deduped, dups = C.dedupe_ir(ir, files)
     out = (Path(conv_dir) if conv_dir else work / "conv") / f"{row['repo']}.{row['airflow']}.{'rad' if dups else 'ra'}"
@@ -206,21 +206,21 @@ def converter_src(work: Path, row: dict[str, Any], conv_dir: Path | None = None,
         (out / "src" / "pkg" / "defs").mkdir(parents=True, exist_ok=True)
         if dups:
             irp = out / "ir.deduped.json"
-            irp.write_text(json.dumps(deduped))
+            irp.write_text(json.dumps(deduped), encoding="utf-8")
         try:
             C.run_group([sys.executable, str(C.HERE / "convert_ir.py"), str(irp), "--out-dir", str(out / "src" / "pkg" / "defs"), "--report", str(rep), "--return-all", "--smoke-import", "--execute"], timeout=1800)      # this tool is opted in; the import check keeps a module that raises on import from counting as converted
         except subprocess.TimeoutExpired:
             pass                                                              # no report: the DAG's converter route is recorded as no-output
     if not rep.exists():
         return out / "src", None
-    return out / "src", json.loads(rep.read_text()).get("dags", {}).get(row["dag_id"])
+    return out / "src", json.loads(rep.read_text(encoding="utf-8")).get("dags", {}).get(row["dag_id"])
 
 
 GRACE_S = 30                                                                  # the worker's own SIGALRM fires at `timeout`; the harness kills the tree this much later at the latest
 
 
 def launch(cmd: list[str], env: dict[str, str], timeout: int, log: Path) -> subprocess.Popen:
-    with open(log, "w") as f:
+    with open(log, "w", encoding="utf-8") as f:
         return subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=EG.child_env({**os.environ, **env}), start_new_session=True)
 
 
@@ -231,7 +231,7 @@ def writes_shared_paths(dag_path: Path) -> bool:
     """Whether the DAG's source names an absolute path outside its sandbox (`/tmp/report.txt`): every execution of it would then read and write the SAME file, so the executions must not overlap
     (two concurrent baseline runs of a read-modify-write DAG corrupted each other's file and the route, run later alone, was compared with the race)."""
     try:
-        return bool(ABS_SHARED_PATH.search(Path(dag_path).read_text(errors="replace")))
+        return bool(ABS_SHARED_PATH.search(Path(dag_path).read_text(encoding="utf-8", errors="replace")))
     except OSError:
         return False
 
@@ -273,7 +273,7 @@ def run_one(a: argparse.Namespace, entry: dict[str, Any], key: str) -> dict[str,
     row = C.row_for(manifest, key)
     priv = work / f"{a.run}-private"
     name = entry["dir"]
-    spec = json.loads((priv / "specs" / f"{name}.spec.json").read_text())
+    spec = json.loads((priv / "specs" / f"{name}.spec.json").read_text(encoding="utf-8"))
     routes = [x for x in a.routes.split(",") if x]
     conv = None
     stratum = row["converter"]                                              # the manifest's stratum is from when the corpus was built; the converter changes, so it is recomputed from this run's report
@@ -289,7 +289,7 @@ def run_one(a: argparse.Namespace, entry: dict[str, Any], key: str) -> dict[str,
                   deferred=stratum == "deferred", seed=seed_for(C.dag_file(work, manifest, row), work / "repos" / row["repo"], profile), extra_runs=earlier_baseline_runs(work, a.run, name), trace=not getattr(a, "no_trace", False), profile=profile, allow_install=getattr(a, "allow_install", False),
                   reuse_baseline=getattr(a, "reuse_baseline", False))
     res.update({"key": key, "stratum": stratum, "manifest_stratum": row["converter"], "pattern": row["pattern"], "repo": row["repo"]})
-    (priv / "behavior" / name / "behavior.json").write_text(json.dumps(res, indent=1, sort_keys=True, default=str) + "\n")
+    (priv / "behavior" / name / "behavior.json").write_text(json.dumps(res, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8")
     return res
 
 
@@ -300,7 +300,7 @@ def earlier_baseline_runs(work: Path, run: str, name: str) -> list[dict[str, Any
     for d in (work / run / name / "tools" / "baseline", work / f"{run}-private" / "baseline" / name):
         for f in ("airflow1.json", "airflow2.json"):
             if (d / f).exists():
-                out.append(json.loads((d / f).read_text()))
+                out.append(json.loads((d / f).read_text(encoding="utf-8")))
         if out:
             break
     return out
@@ -327,7 +327,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
     for label in () if reuse else ("airflow1", "airflow2"):
         r = fresh(sb / label)
         cfg = {"dag_file": str(dag_path), "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([root, dag_path.parent]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / f"{label}.json"), "timeout_s": timeout}
-        (r / "config.json").write_text(json.dumps(cfg))
+        (r / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
         (out_dir / f"{label}.json").unlink(missing_ok=True)
         (out_dir / f"{label}.ld.json").unlink(missing_ok=True)
         (out_dir / f"{label}.trace.json").unlink(missing_ok=True)
@@ -348,7 +348,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
             r = fresh(sb / "converter")
             cfg = {"kind": "converter", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([conv["src"] / "pkg" / "defs" / f"{safe_module(dag_id)}.py", conv["src"] / "pkg" / "defs" / safe_module(dag_id), conv["src"] / "pkg" / "callables", conv["src"] / "pkg" / "project_modules", root]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / "converter.json"), "timeout_s": timeout, "converter": {"src": str(conv["src"]), "pkg": "pkg"}}
             cfg["airflow_logical_date_file"] = str(out_dir / "airflow1.ld.json")     # the Airflow run's logical date (see run_airflow.py): the route runs at the same one
-            (r / "config.json").write_text(json.dumps(cfg))
+            (r / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
             (out_dir / "converter.json").unlink(missing_ok=True)
             (out_dir / "converter.trace.json").unlink(missing_ok=True)
             procs["converter"] = (launch([dagster_python, str(PARITY / "run_dagster.py"), str(r / "config.json")], {**base_env, **path_with(dagster_python), "PYTHONPATH": os.pathsep.join([str(conv["src"]), str(root)] + ([str(Path(env_req["overlay"]) / "site")] if env_req["overlay"] else []))}, timeout, out_dir / "converter.log"), r)
@@ -361,7 +361,7 @@ def execute(out_dir: Path, sb: Path, spec: dict[str, Any], dag_id: str, dag_path
             r = fresh(sb / "rewrite")
             py = project / ".venv" / "bin" / "python"
             cfg = {"kind": "rewrite", "dag_id": dag_id, "repo_root": str(root), "sandbox": sandbox_cfg(r, spec, cap, seed, trace_cfg([project / "src", root], [project / ".venv"]) if trace else None, profile, root), "profile": profile or {}, "out": str(out_dir / "rewrite.json"), "timeout_s": timeout, "rewrite": {"project": str(project), "module": None}}
-            (r / "config.json").write_text(json.dumps(cfg))
+            (r / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
             (out_dir / "rewrite.json").unlink(missing_ok=True)
             (out_dir / "rewrite.trace.json").unlink(missing_ok=True)
             procs["rewrite"] = (launch([str(py) if py.exists() else dagster_python, str(PARITY / "run_dagster.py"), str(r / "config.json")], {**base_env, **path_with(str(py) if py.exists() else dagster_python)}, timeout, out_dir / "rewrite.log"), r)
@@ -396,28 +396,28 @@ def assess(out_dir: Path, spec: dict[str, Any], dag_id: str, rep: dict[str, Any]
     def load(label: str) -> dict[str, Any]:
         f = out_dir / f"{label}.json"
         if f.exists():
-            d = json.loads(f.read_text())
+            d = json.loads(f.read_text(encoding="utf-8"))
             tf = out_dir / f"{label}.trace.json"
             if tf.exists():                                                   # the observation layer's record (calls, commands), next to the raw result
-                d["calltrace"] = json.loads(tf.read_text())
+                d["calltrace"] = json.loads(tf.read_text(encoding="utf-8"))
                 trace_stats[label] = {"calls": len(d["calltrace"].get("calls", [])), "commands": len(d["calltrace"].get("commands", [])), "bytes": tf.stat().st_size, "run_seconds": d["calltrace"].get("seconds"), "dropped": d["calltrace"].get("dropped")}
             return d
         log = out_dir / f"{label}.log"
-        tail = log.read_text()[-600:] if log.exists() else ""
+        tail = log.read_text(encoding="utf-8")[-600:] if log.exists() else ""
         return {"error": f"the run left no result ({killed.get(label) or 'process exited'}): {tail.strip().splitlines()[-1] if tail.strip() else ''}"[:400], "state": None, "errors": [tail]}
     a1, a2 = load("airflow1"), load("airflow2")
     for a_, label in ((a1, "airflow1"), (a2, "airflow2")):                    # the process output holds what Airflow printed about a failed task
         lg = out_dir / f"{label}.log"
         if lg.exists() and "success" not in str(a_.get("state", "")).lower():
-            a_.setdefault("errors", []).append(process_output_error(lg.read_text(errors="replace")))
+            a_.setdefault("errors", []).append(process_output_error(lg.read_text(encoding="utf-8", errors="replace")))
     for a_, label in ((a1, "airflow1"), (a2, "airflow2")):                    # what the original printed, from the process output (the printed-output comparison; also baked into kits made from this run)
         lg = out_dir / f"{label}.log"
         if lg.exists() and a_.get("state") is not None:
-            a_["stdout_lines"] = B.printed_lines(lg.read_text(errors="replace"))
+            a_["stdout_lines"] = B.printed_lines(lg.read_text(encoding="utf-8", errors="replace"))
             a_["run_epoch"] = lg.stat().st_mtime                                  # when the Airflow run finished: the value comparison tells a wall-clock string of that run from a real difference
-            raw = json.loads((out_dir / f"{label}.json").read_text()) if (out_dir / f"{label}.json").exists() else {}
+            raw = json.loads((out_dir / f"{label}.json").read_text(encoding="utf-8")) if (out_dir / f"{label}.json").exists() else {}
             if raw:
-                (out_dir / f"{label}.json").write_text(json.dumps({**raw, "stdout_lines": a_["stdout_lines"]}, indent=1, default=str))
+                (out_dir / f"{label}.json").write_text(json.dumps({**raw, "stdout_lines": a_["stdout_lines"]}, indent=1, default=str), encoding="utf-8")
     result: dict[str, Any] = {"dag_id": dag_id, "airflow": a1.get("airflow_version"), "seconds": elapsed, "routes": {}, "trace_stats": trace_stats}
     if environment:
         result["environment"] = {"converter_requirements": environment}          # what was installed (or why not) for the converted project: a missing package is an environment note, not a converter failure
@@ -430,7 +430,7 @@ def assess(out_dir: Path, spec: dict[str, Any], dag_id: str, rep: dict[str, Any]
         r = load(route)
         rl = out_dir / f"{route}.log"
         if rl.exists() and r.get("state") is not None:
-            r["stdout_lines"] = B.printed_lines(rl.read_text(errors="replace"), r.get("partition_key"))
+            r["stdout_lines"] = B.printed_lines(rl.read_text(encoding="utf-8", errors="replace"), r.get("partition_key"))
         if route == "converter":
             tm = converter_taskmap(rep or {})
             r["stub_assets"] = sorted({tm[t]["asset"] for t in EC.converter_stratum(rep)[1] if t in tm and tm[t].get("asset")})       # a failing step that is a converter stub is never the DAG's own failure
@@ -452,14 +452,14 @@ def assess(out_dir: Path, spec: dict[str, Any], dag_id: str, rep: dict[str, Any]
         cmp_["route_error"] = r.get("error")
         result["routes"][route] = cmp_
     result["baseline"] = {"airflow1": {"state": a1.get("state"), "error": a1.get("error")}, "airflow2": {"state": a2.get("state"), "error": a2.get("error")}, "class": B.baseline_class(a1, a2, spec)}
-    (out_dir / "behavior.json").write_text(json.dumps(result, indent=1, sort_keys=True, default=str) + "\n")
+    (out_dir / "behavior.json").write_text(json.dumps(result, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8")
     return result
 
 
 def batch(a: argparse.Namespace) -> int:
     work = a.work.resolve()
     priv = work / f"{a.run}-private"
-    index = json.loads((priv / "kit_index.json").read_text())
+    index = json.loads((priv / "kit_index.json").read_text(encoding="utf-8"))
     manifest = C.load_manifest(a.manifest)
     todo = [(k, v) for k, v in sorted(index.items()) if not a.only or v["dag_id"] in a.only]
     if "converter" in a.routes:                                               # convert once per repository, before the parallel runs
@@ -485,7 +485,7 @@ def recompare(a: argparse.Namespace) -> int:
     """Re-apply the CURRENT comparison rules to the runs already recorded in `<work>/<run>-private/behavior/<dag>/` (nothing is executed): rewrites each `behavior.json`. For a change to how traces or values are read."""
     work = a.work.resolve()
     priv = work / f"{a.run}-private"
-    index = json.loads((priv / "kit_index.json").read_text())
+    index = json.loads((priv / "kit_index.json").read_text(encoding="utf-8"))
     manifest = C.load_manifest(a.manifest)
     n = 0
     for key, entry in sorted(index.items()):
@@ -494,15 +494,15 @@ def recompare(a: argparse.Namespace) -> int:
         old = out_dir / "behavior.json"
         if not (out_dir / "airflow1.json").exists() or not old.exists():
             continue
-        prev = json.loads(old.read_text())
+        prev = json.loads(old.read_text(encoding="utf-8"))
         if "converter" not in prev.get("routes", {}) or not (out_dir / "converter.json").exists():
             continue
         row = C.row_for(manifest, key)
-        spec = json.loads((priv / "specs" / f"{name}.spec.json").read_text())
+        spec = json.loads((priv / "specs" / f"{name}.spec.json").read_text(encoding="utf-8"))
         _, rep = converter_src(work, row, CONV_DIR, manifest)
         res = assess(out_dir, spec, row["dag_id"], rep, work / a.run / name / "out" / entry["project"], ["converter"], {}, {}, prev.get("seconds"), earlier_baseline_runs(work, a.run, name))
         res.update({k: prev[k] for k in ("key", "stratum", "manifest_stratum", "pattern", "repo") if k in prev})
-        old.write_text(json.dumps(res, indent=1, sort_keys=True, default=str) + "\n")
+        old.write_text(json.dumps(res, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8")
         n += 1
     print(f"recompared {n} DAG(s)")
     return 0
@@ -547,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
         return batch(a)
     if a.cmd == "recompare":
         return recompare(a)
-    index = json.loads((a.work.resolve() / f"{a.run}-private" / "kit_index.json").read_text())
+    index = json.loads((a.work.resolve() / f"{a.run}-private" / "kit_index.json").read_text(encoding="utf-8"))
     res = run_one(a, index[a.key], a.key)
     for r, x in res["routes"].items():
         print(f"{r}: {x['rollup']['verdict']}: {x['rollup'].get('why')}")

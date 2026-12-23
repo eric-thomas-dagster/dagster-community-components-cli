@@ -33,7 +33,7 @@ schedules:
 @pytest.fixture()
 def tiny(tmp_path):
     f = tmp_path / "tiny.yaml"
-    f.write_text(TINY)
+    f.write_text(TINY, encoding="utf-8")
     return load_model(f)
 
 
@@ -128,11 +128,11 @@ needs_dg = pytest.mark.skipif(not shutil.which("dg", path=str(Path(sys.executabl
 def _project(tmp_path: Path, body: str) -> Path:
     root = tmp_path / "proj"
     (root / "src/pk/defs").mkdir(parents=True)
-    (root / "pyproject.toml").write_text('[project]\nname="pk"\nversion="0.1"\nrequires-python=">=3.10"\n[tool.dg]\ndirectory_type="project"\n[tool.dg.project]\nroot_module="pk"\n')
-    (root / "src/pk/__init__.py").write_text("")
-    (root / "src/pk/defs/__init__.py").write_text("")
-    (root / "src/pk/definitions.py").write_text("from pathlib import Path\nfrom dagster import definitions, load_from_defs_folder\n\n\n@definitions\ndef defs():\n    return load_from_defs_folder(path_within_project=Path(__file__).parent)\n")
-    (root / "src/pk/defs/echo.py").write_text(body)
+    (root / "pyproject.toml").write_text('[project]\nname="pk"\nversion="0.1"\nrequires-python=">=3.10"\n[tool.dg]\ndirectory_type="project"\n[tool.dg.project]\nroot_module="pk"\n', encoding="utf-8")
+    (root / "src/pk/__init__.py").write_text("", encoding="utf-8")
+    (root / "src/pk/defs/__init__.py").write_text("", encoding="utf-8")
+    (root / "src/pk/definitions.py").write_text("from pathlib import Path\nfrom dagster import definitions, load_from_defs_folder\n\n\n@definitions\ndef defs():\n    return load_from_defs_folder(path_within_project=Path(__file__).parent)\n", encoding="utf-8")
+    (root / "src/pk/defs/echo.py").write_text(body, encoding="utf-8")
     return root
 
 
@@ -192,14 +192,14 @@ def test_every_registered_command_is_unique_and_inventory_writes_a_manifest(tmp_
     from click.testing import CliRunner
 
     from runmyjobs_to_dagster import cli
-    src = (HERE.parent / "src/runmyjobs_to_dagster/cli.py").read_text()
+    src = (HERE.parent / "src/runmyjobs_to_dagster/cli.py").read_text(encoding="utf-8")
     names = re.findall(r'@(?:main|status_grp)\.(?:command|group)\("([^"]+)"', src)
     assert len(names) == len(set(names)), sorted(n for n in names if names.count(n) > 1)
     assert {"inventory", "inventory-html", "convert", "analyze", "prompt", "accept", "equivalence"} <= set(cli.main.commands)
     out = tmp_path / "m.json"
     r = CliRunner().invoke(cli.main, ["inventory", str(SAMPLE), "--out", str(out)])
     assert r.exit_code == 0, r.output
-    assert len(json.loads(out.read_text())["units"]) > 5
+    assert len(json.loads(out.read_text(encoding="utf-8"))["units"]) > 5
     html = tmp_path / "l.html"
-    html.write_text("<table><tr><th>JobDefinition</th></tr></table>")
+    html.write_text("<table><tr><th>JobDefinition</th></tr></table>", encoding="utf-8")
     assert "inventory-html" in CliRunner().invoke(cli.main, ["inventory", str(html)]).output

@@ -22,14 +22,14 @@ _NO_OPT_IN = {k: v for k, v in os.environ.items() if k != "AF_MIGRATION_EXECUTE"
 
 def _py(code: str, env: dict | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
     base = {k: v for k, v in os.environ.items() if not k.startswith(("AF_GUARD", "AIRFLOW_CONN_", "AF_MIGRATION"))}
-    return subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(SCRIPTS / 'parity')!r})\n" + code], capture_output=True, text=True, timeout=120, env={**base, **(env or {})}, cwd=cwd)
+    return subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(SCRIPTS / 'parity')!r})\n" + code], capture_output=True, text=True, timeout=120, env={**base, **(env or {})}, cwd=cwd, encoding="utf-8")
 
 
 # ---- abbreviated flags ----------------------------------------------------------------------------------------------------------------------
 def test_all_is_not_read_as_an_abbreviation_of_allow_network(tmp_path):
     cfg = tmp_path / "cfg.json"
-    cfg.write_text(json.dumps({"repos": [], "state_dir": str(tmp_path / "state")}))
-    r = subprocess.run([sys.executable, str(SCRIPTS / "parity_incremental.py"), str(cfg), "--all", "--select"], capture_output=True, text=True, timeout=60)
+    cfg.write_text(json.dumps({"repos": [], "state_dir": str(tmp_path / "state")}), encoding="utf-8")
+    r = subprocess.run([sys.executable, str(SCRIPTS / "parity_incremental.py"), str(cfg), "--all", "--select"], capture_output=True, text=True, timeout=60, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     assert "to run:" in r.stdout
 
@@ -83,13 +83,13 @@ def test_the_block_log_is_private_unique_and_removed_by_summary(tmp_path):
 
 def test_a_stale_log_named_by_pid_is_not_reported_and_a_link_is_not_followed(tmp_path):
     target = tmp_path / "victim.txt"
-    target.write_text("keep")
+    target.write_text("keep", encoding="utf-8")
     link = tmp_path / "link.log"
     link.symlink_to(target)
     r = _py(f"import os, exec_guard as E\nE.install_socket_guard()\nos.environ[E.LOG_ENV] = {str(link)!r}\n"
             "try:\n    E._refuse('10.1.1.1', 'connect')\nexcept E.GuardBlocked:\n    pass\nprint('done')", env={"TMPDIR": str(tmp_path)})
     assert r.returncode == 0, r.stderr
-    assert target.read_text() == "keep"
+    assert target.read_text(encoding="utf-8") == "keep"
     stale = tmp_path / "x"
     stale.mkdir()
     r = _py("import os, exec_guard as E\nopen(os.path.join(os.environ['TMPDIR'], f'af_guard_{os.getpid()}.log'), 'w').write('connect 1.2.3.4\\n')\nE.child_env()\nprint(E.summary())", env={"TMPDIR": str(stale)})
@@ -100,17 +100,17 @@ def test_a_stale_log_named_by_pid_is_not_reported_and_a_link_is_not_followed(tmp
 def test_accept_rewrite_with_a_baseline_needs_the_execute_opt_in(tmp_path):
     base = tmp_path / "baseline"
     base.mkdir()
-    (base / "airflow1.json").write_text("{}")
+    (base / "airflow1.json").write_text("{}", encoding="utf-8")
     spec = tmp_path / "d.spec.json"
-    spec.write_text(json.dumps({"dag_id": "d"}))
+    spec.write_text(json.dumps({"dag_id": "d"}), encoding="utf-8")
     r = subprocess.run([sys.executable, str(SCRIPTS / "accept_rewrite.py"), "--spec", str(spec), "--project", str(tmp_path), "--baseline", str(base), "--out", str(tmp_path / "o.json")],
-                       capture_output=True, text=True, timeout=120, env={**_NO_OPT_IN, "AIRFLOW_CONN_X": "postgres://u:p@10.0.0.1/db"})
+                       capture_output=True, text=True, timeout=120, env={**_NO_OPT_IN, "AIRFLOW_CONN_X": "postgres://u:p@10.0.0.1/db"}, encoding="utf-8")
     assert r.returncode == 3 and "--execute" in r.stderr, r.stderr
     assert not (tmp_path / "o.json").exists()
 
 
 def test_eval_gates_needs_the_execute_opt_in(tmp_path):
-    r = subprocess.run([sys.executable, str(SCRIPTS / "eval_gates.py"), "--work", str(tmp_path), "--run", "r"], capture_output=True, text=True, timeout=120, env=_NO_OPT_IN)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "eval_gates.py"), "--work", str(tmp_path), "--run", "r"], capture_output=True, text=True, timeout=120, env=_NO_OPT_IN, encoding="utf-8")
     assert r.returncode == 3 and "--execute" in r.stderr
 
 
@@ -143,11 +143,11 @@ def _harness(tmp_path: Path, skip: tuple[str, ...] = ()) -> Path:
 
 def _run_dg(tmp_path: Path, harness: Path, env: dict | None = None) -> tuple[subprocess.CompletedProcess, dict]:
     ids, report, out = tmp_path / "ids.json", tmp_path / "report.json", tmp_path / "out.json"
-    ids.write_text(json.dumps(["d1", "d2"]))
-    report.write_text(json.dumps({"dags": {}}))
+    ids.write_text(json.dumps(["d1", "d2"]), encoding="utf-8")
+    report.write_text(json.dumps({"dags": {}}), encoding="utf-8")
     clean = {k: v for k, v in os.environ.items() if not k.startswith(("PARITY_", "AF_GUARD", "AIRFLOW_CONN_"))} | (env or {})
-    r = subprocess.run([sys.executable, str(harness / "parity_dg.py"), str(tmp_path / "src"), str(ids), str(report), str(out)], capture_output=True, text=True, timeout=300, env=clean)
-    return r, (json.loads(out.read_text()) if out.exists() else {})
+    r = subprocess.run([sys.executable, str(harness / "parity_dg.py"), str(tmp_path / "src"), str(ids), str(report), str(out)], capture_output=True, text=True, timeout=300, env=clean, encoding="utf-8")
+    return r, (json.loads(out.read_text(encoding="utf-8")) if out.exists() else {})
 
 
 def test_parity_dg_without_the_guard_file_writes_an_error_for_every_dag(tmp_path):

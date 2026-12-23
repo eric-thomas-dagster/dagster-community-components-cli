@@ -73,7 +73,7 @@ def source_of(module: str, project: Path) -> tuple[str, Path | None]:
     for root in (project / "src", project):
         p = root.joinpath(*module.split(".")).with_suffix(".py")
         if p.exists():
-            return p.read_text(), p
+            return p.read_text(encoding="utf-8"), p
     return "", None
 
 
@@ -96,19 +96,19 @@ def g_load(project: Path, pkg: str, module: str | None = None) -> dict[str, Any]
     """`dg check defs` in the project (its own `dg` first; VIRTUAL_ENV is unset for the run, so an outer virtualenv does not make `dg` warn about a mismatch). Without `dg` the project's own loader is run instead."""
     dg_bin = RPJ.dg_binary(project)
     if dg_bin:
-        r = subprocess.run([dg_bin, "check", "defs"], cwd=project, capture_output=True, text=True, env=RPJ.clean_env(project))
+        r = subprocess.run([dg_bin, "check", "defs"], cwd=project, capture_output=True, text=True, env=RPJ.clean_env(project), encoding="utf-8")
         noise = ("Warning", "class ", "return meta", "real = ", "active virtual environment", "project virtual environment", "To suppress this warning", "root directory. This may lead")
         tail = "\n".join(ln for ln in (r.stdout + r.stderr).splitlines() if ln.strip() and not any(w in ln for w in noise))[-600:]
         stale = stale_snapshot_fields(r.stdout + r.stderr) if r.returncode else None
         if stale:                                          # only the fields 0.10.227's stale library_snapshot.json lacks: the classes themselves still validate them when the definitions load
-            r2 = subprocess.run([dg_bin, "check", "defs", "--no-check-yaml"], cwd=project, capture_output=True, text=True, env=RPJ.clean_env(project))
+            r2 = subprocess.run([dg_bin, "check", "defs", "--no-check-yaml"], cwd=project, capture_output=True, text=True, env=RPJ.clean_env(project), encoding="utf-8")
             tail2 = "\n".join(ln for ln in (r2.stdout + r2.stderr).splitlines() if ln.strip() and not any(w in ln for w in noise))[-600:]
             return gate("definitions_load", r2.returncode == 0, f"dg check defs --no-check-yaml (the YAML schema step rejected only {', '.join(sorted(stale))}, fields the stale library_snapshot.json "
                         "of dagster-community-components 0.10.227 lacks; fixed in the release after it)" + ("" if r2.returncode == 0 else ": " + tail2))
         return gate("definitions_load", r.returncode == 0, "dg check defs" + ("" if r.returncode == 0 else ": " + tail))
     code = ("import sys, dagster as dg\n" f"sys.path[:0] = [{str(project / 'src')!r}, {str(project)!r}]\n" + RPJ.LOAD_DEFS_SOURCE +
             f"dg.Definitions.validate_loadable(load_defs({RPJ.definitions_module(project, pkg)!r}, {module!r}))\n")
-    r = subprocess.run([RPJ.project_python(project), "-c", code], capture_output=True, text=True, cwd=project, env=RPJ.clean_env(project))
+    r = subprocess.run([RPJ.project_python(project), "-c", code], capture_output=True, text=True, cwd=project, env=RPJ.clean_env(project), encoding="utf-8")
     return gate("definitions_load", r.returncode == 0, "`dg` is not installed: the project's definitions were loaded with its own loader instead (Definitions.validate_loadable)" + ("" if r.returncode == 0 else ": " + r.stderr[-600:]))
 
 
@@ -153,8 +153,8 @@ def g_tests(spec: dict[str, Any], module: str | None, project: Path, baseline: P
     tdir = project / "tests"
     tdir.mkdir(exist_ok=True)
     f = tdir / f"test_{spec['dag_id']}_rewrite.py"
-    f.write_text(G.render_rewrite(info))
-    r = subprocess.run([RPJ.project_python(project, ("dagster", "pytest")), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore", "-rs", str(f)], cwd=project, capture_output=True, text=True, env=RPJ.clean_env(project))
+    f.write_text(G.render_rewrite(info), encoding="utf-8")
+    r = subprocess.run([RPJ.project_python(project, ("dagster", "pytest")), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore", "-rs", str(f)], cwd=project, capture_output=True, text=True, env=RPJ.clean_env(project), encoding="utf-8")
     tail = [ln for ln in r.stdout.strip().splitlines() if ln.strip()][-1:] or [r.stderr[-200:]]
     ef = info["expect_failure"]
     return gate("generated_tests", r.returncode == 0, f"{f.name}: {tail[0]}" + ("; materialize skipped: " + skip if skip else "") + (f"; EXPECTED FAILURE asserted instead of success: Airflow's own run fails ({ef['why']})" if ef else ""))
@@ -183,7 +183,7 @@ def g_parity(spec: dict[str, Any], project: Path, pkg: str, parity: dict[str, An
             "r = job.execute_in_process(raise_on_error=False)\nvals = {}\n"
             "for d in a:\n    for k in d.keys:\n        try:\n            vals[k.to_user_string()] = repr(r.asset_value(k))[:300]\n        except Exception:\n            pass\n"
             "print(json.dumps({'ok': r.success, 'values': vals}))\n")
-    r = subprocess.run([RPJ.project_python(project), "-c", code], capture_output=True, text=True, cwd=project, env=RPJ.clean_env(project))
+    r = subprocess.run([RPJ.project_python(project), "-c", code], capture_output=True, text=True, cwd=project, env=RPJ.clean_env(project), encoding="utf-8")
     try:
         out = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -602,12 +602,12 @@ def g_envelope(spec_path: Path, spec: dict[str, Any], source_root: Path | None =
     if not f.exists():
         return None
     import rewrite_envelope as RWP
-    env = json.loads(f.read_text())
+    env = json.loads(f.read_text(encoding="utf-8"))
     md = spec_path.with_name(spec_path.name.replace(".spec.json", ".spec.md"))
     bad: list[str] = []
     if RWP.sha256_text(RWP.canonical(spec)) != env.get("spec_sha256"):
         bad.append("the spec changed after the prompt was written")
-    if md.exists() and RWP.sha256_text(md.read_text()) != env.get("spec_md_sha256"):
+    if md.exists() and RWP.sha256_text(md.read_text(encoding="utf-8")) != env.get("spec_md_sha256"):
         bad.append("the spec text changed after the prompt was written")
     if source_root is not None:
         now = RWP.source_hashes(spec, [source_root])
@@ -679,22 +679,22 @@ def main(argv: list[str] | None = None) -> int:
     rc = EG.activate(a, "accept_rewrite.py", "runs your project's code (dg check defs, the generated pytest, the parity run, the task_states gate)")          # always: every gate but the static ones imports the project
     if rc is not None:
         return rc
-    spec = json.loads(a.spec.read_text())
-    parity = json.loads(a.parity.read_text()) if a.parity else None
+    spec = json.loads(a.spec.read_text(encoding="utf-8"))
+    parity = json.loads(a.parity.read_text(encoding="utf-8")) if a.parity else None
     results = run_gates(spec, a.module, a.project.resolve(), a.defs_dir.resolve() if a.defs_dir else None, parity, a.baseline.resolve() if a.baseline else None, a.source.resolve() if a.source else None)
     env_gate = g_envelope(a.spec, spec, a.source.resolve() if a.source else None)
     if env_gate is not None:
         results = [env_gate, *results]
     out = a.out or a.spec.with_name(f"{spec['dag_id']}.gates.json")
-    out.write_text(json.dumps({"dag_id": spec["dag_id"], "module": a.module, "passed": all(r["passed"] for r in results), "gates": results}, indent=1) + "\n")
+    out.write_text(json.dumps({"dag_id": spec["dag_id"], "module": a.module, "passed": all(r["passed"] for r in results), "gates": results}, indent=1) + "\n", encoding="utf-8")
     for r in results:
         print(f"{'PASS' if r['passed'] else 'FAIL'}  {r['gate']}: {r['detail']}")
         for adv in r.get("advice") or []:
             print(f"advice  {r['gate']}: {adv}")          # never a failure: it does not change a gate's result or the exit code
     if a.manifest:
-        m = json.loads(a.manifest.read_text())
+        m = json.loads(a.manifest.read_text(encoding="utf-8"))
         st = record(m, spec["dag_id"], results)
-        a.manifest.write_text(json.dumps(m, indent=2, default=str) + "\n")
+        a.manifest.write_text(json.dumps(m, indent=2, default=str) + "\n", encoding="utf-8")
         print("manifest:", ", ".join(f"{k}={v}" for k, v in st.items()))
     return 0 if all(r["passed"] for r in results) else 1
 

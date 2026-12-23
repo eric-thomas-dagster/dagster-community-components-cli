@@ -26,12 +26,12 @@ def convert(tmp: Path, dags: dict[str, str], *extra: str, output: str = "compone
     for name, src in dags.items():
         (tmp / "dags" / name).write_text(textwrap.dedent(src), encoding="utf-8")
     ir = tmp / "ir.json"
-    subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(tmp / "dags"), "--out", str(ir)], check=True, capture_output=True, text=True)
+    subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(tmp / "dags"), "--out", str(ir)], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
     out = tmp / "pkg" / "defs"
     r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--output", output, "--out-dir", str(out), "--report", str(tmp / "report.json"),
-                        "--no-smoke-import", *extra], capture_output=True, text=True, env={**__import__("os").environ, "MIGRATION_STATUS": "off"})
+                        "--no-smoke-import", *extra], capture_output=True, text=True, env={**__import__("os").environ, "MIGRATION_STATUS": "off"}, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-3000:]
-    return json.loads((tmp / "report.json").read_text()), out
+    return json.loads((tmp / "report.json").read_text(encoding="utf-8")), out
 
 
 HOURLY = '''
@@ -50,7 +50,7 @@ def test_an_hourly_dag_reading_the_run_dates_is_hourly_partitions(tmp_path):
     d = rep["dags"]["hourly_dag"]
     assert d["ds_partition"]["partition_cron_schedule"] == "0 * * * *" and d["ds_partition"]["partition_cron_fmt"] == "%Y-%m-%d-%H:%M", d.get("ds_partition_reason")
     assert set(d["component_tasks"]) == {"load", "hour"}, d["python_tasks"]
-    y = (out / "hourly_dag" / "components" / "defs.yaml").read_text()
+    y = (out / "hourly_dag" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "'{ts}'" in y and "{logical_date:%H}" in y and 'partition_type: "cron"' in y
 
 
@@ -68,7 +68,7 @@ def test_an_unpartitioned_template_component_reads_airflow_2s_interval_from_the_
     rep, out = convert(tmp_path, {"n.py": WEEKDAYS})
     d = rep["dags"]["ny_dag"]
     assert not d.get("ds_partition") and "load" in d["component_tasks"], d["python_tasks"]
-    y = (out / "ny_dag" / "components" / "defs.yaml").read_text()
+    y = (out / "ny_dag" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert 'tags: {"template_vars/interval_cron": "30 4 * * 1-5", "template_vars/interval_timezone": "UTC"}' in y      # 0.10.232: ds = the previous tick
     assert any("interval_cron" in c["reason"] and "Airflow 2's data interval" in c["reason"] for c in d["caveats"])
 
@@ -86,7 +86,7 @@ def test_depends_on_past_on_a_partitioned_component_is_its_depends_on_past_field
     rep, out = convert(tmp_path, {"d.py": DOP_SQL})
     d = rep["dags"]["dop_sql"]
     assert d["component_tasks"] == ["load"], d["python_tasks"]
-    y = (out / "dop_sql" / "components" / "defs.yaml").read_text()
+    y = (out / "dop_sql" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "depends_on_past: true" in y and 'partition_type: "daily"' in y
     assert any("Report materialization" in c["reason"] for c in d["caveats"])
 
@@ -108,7 +108,7 @@ def test_depends_on_past_reaches_the_components_registry_0_10_233_added(tmp_path
     rep, out = convert(tmp_path, {"d.py": DOP_MORE})
     d = rep["dags"]["dop_more"]
     assert set(d["component_tasks"]) == {"load", "mail"}, d["python_tasks"]
-    y = (out / "dop_more" / "components" / "defs.yaml").read_text()
+    y = (out / "dop_more" / "components" / "defs.yaml").read_text(encoding="utf-8")
     mail_doc = next(doc for doc in y.split("---") if "EmailSendAssetComponent" in doc)
     assert "depends_on_past: true" in mail_doc
 
@@ -137,9 +137,9 @@ def test_virtualenv_tasks_are_uv_script_asset_components_passing_whole_values(tm
     rep, out = convert(tmp_path, {"u.py": UV_COMP})
     d = rep["dags"]["uv_dag"]
     assert set(d["component_tasks"]) == {"make", "size"}, d.get("output_reason")
-    y = (out / "uv_dag" / "components" / "defs.yaml").read_text()
+    y = (out / "uv_dag" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "UvScriptAssetComponent" in y and 'upstream_asset_keys: ["uv_dag__make"]' in y and '{"input": "uv_dag__make"}' in y and '"scale": {"literal": 2}' in y
-    script = (out.parent / "uv_scripts" / "uv_dag__size.py").read_text()
+    script = (out.parent / "uv_scripts" / "uv_dag__size.py").read_text(encoding="utf-8")
     assert "pipes.report_custom_message(result)" in script and "def size(" in script
     compile(script, "s.py", "exec")
 
@@ -166,7 +166,7 @@ def test_a_trigger_target_keeps_daily_partitions_when_its_trigger_is_partitioned
     rep, out = convert(tmp_path, TRIGGER, "--scaffold")
     assert rep["dags"]["tgt_dag"]["ds_partition"] is not None, rep["dags"]["tgt_dag"].get("ds_partition_reason")
     assert rep["dags"]["src_dag"]["ds_partition"] is not None
-    y = (out / "src_dag" / "components" / "defs.yaml").read_text()
+    y = (out / "src_dag" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "TriggerJobAssetComponent" in y and 'partition_key: "{ds}"' in y
 
 
@@ -186,10 +186,10 @@ with DAG("dbt_dag", start_date=datetime(2024, 1, 1), schedule="0 2 * * *", catch
 def _fake_dbt_project(root: Path) -> Path:
     p = root / "acme"
     (p / "target").mkdir(parents=True)
-    (p / "dbt_project.yml").write_text("name: acme\nversion: '1.0'\nprofile: acme\n")
+    (p / "dbt_project.yml").write_text("name: acme\nversion: '1.0'\nprofile: acme\n", encoding="utf-8")
     node = lambda n, tags, deps: {"resource_type": "model", "name": n, "tags": tags, "original_file_path": f"models/{n}.sql", "depends_on": {"nodes": deps}}
     (p / "target" / "manifest.json").write_text(json.dumps({"nodes": {
-        "model.acme.stg": node("stg", ["nightly"], []), "model.acme.fct": node("fct", ["nightly"], ["model.acme.stg"]), "model.acme.other": node("other", [], [])}}))
+        "model.acme.stg": node("stg", ["nightly"], []), "model.acme.fct": node("fct", ["nightly"], ["model.acme.stg"]), "model.acme.other": node("other", [], [])}}), encoding="utf-8")
     return p
 
 
@@ -198,9 +198,9 @@ def test_dbt_shell_tasks_fold_into_one_dbt_project_component(tmp_path):
     rep, out = convert(tmp_path, {"d.py": DBT}, "--dbt-project", f"/opt/dbt/acme={proj}")
     d = rep["dags"]["dbt_dag"]
     assert d["dbt_fold"]["members"] == ["deps", "run", "test"] and d["dbt_fold"]["cli"] == ["build"], d.get("dbt_fold_reason")
-    y = (out / "dbt_dag_dbt" / "defs.yaml").read_text()
+    y = (out / "dbt_dag_dbt" / "defs.yaml").read_text(encoding="utf-8")
     assert "type: dagster_dbt.DbtProjectComponent" in y and 'select: "tag:nightly"' in y and 'target: "prod"' in y
-    comp = (out / "dbt_dag" / "components" / "defs.yaml").read_text()
+    comp = (out / "dbt_dag" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert 'deps: ["fct"]' in comp                                  # the task after the dbt chain depends on the leaf model
     assert set(d["folded"]) == {"deps", "run", "test"}
 
@@ -228,7 +228,7 @@ def test_depends_on_past_on_catchup_partitions_is_a_dependency_on_the_previous_p
     dg = pytest.importorskip("dagster")
     pytest.importorskip("croniter")
     rep, out = convert(tmp_path, {"i.py": DOP}, "--catchup", "partitions", output="python")
-    text = (out / "inc_dag.py").read_text()
+    text = (out / "inc_dag.py").read_text(encoding="utf-8")
     assert "TimeWindowPartitionMapping(start_offset=-1, end_offset=-1)" in text and "af_depends_on_past_partition(context)" in text
     (tmp_path / "pkg" / "__init__.py").touch()
     sys.path.insert(0, str(tmp_path))
@@ -265,10 +265,10 @@ venv_dag()
 
 def test_a_virtualenv_task_runs_in_its_own_uv_environment(tmp_path):
     rep, out = convert(tmp_path, {"v.py": VENV}, output="python")
-    text = (out / "venv_dag.py").read_text()
+    text = (out / "venv_dag.py").read_text(encoding="utf-8")
     assert "'kind': 'uv'" in text and "'six==1.16.0'" in text and "af_pipes_run(" in text
     reqs = (out.parent.parent / "converted_requirements.txt")
-    assert not reqs.exists() or "six" not in reqs.read_text()
+    assert not reqs.exists() or "six" not in reqs.read_text(encoding="utf-8")
     assert not any("NO DYNAMIC PER-STEP VIRTUALENV" in c["reason"] for c in rep["dags"]["venv_dag"]["caveats"])
 
 

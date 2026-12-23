@@ -66,7 +66,7 @@ def test_the_header_naming_an_asset_that_is_not_loaded_fails_the_accounting_gate
     monkeypatch.setenv("CONVERTED_TESTS_RUN_SHELL", "1")
     p = comp_project(tmp_path)
     y = p / "src" / "rw_comp_demo" / "defs" / "shell_command_asset" / "defs.yaml"
-    y.write_text(y.read_text().replace("replaced by asset `raw_data_export`", "replaced by asset `no_such_asset`"))
+    y.write_text(y.read_text(encoding="utf-8").replace("replaced by asset `raw_data_export`", "replaced by asset `no_such_asset`"), encoding="utf-8")
     g = {x["gate"]: x for x in A.run_gates(COMP_SPEC, None, p, None, None, allow_unguarded=True)}["tasks_accounted_for"]
     assert not g["passed"] and "asset not found among the loaded asset keys" in g["detail"] and "export_raw" in g["detail"]
 
@@ -74,7 +74,7 @@ def test_the_header_naming_an_asset_that_is_not_loaded_fails_the_accounting_gate
 def test_a_broken_component_type_and_a_missing_header_are_caught(tmp_path):
     p = comp_project(tmp_path)
     y = p / "src" / "rw_comp_demo" / "defs" / "shell_command_asset" / "defs.yaml"
-    y.write_text(y.read_text().replace("ShellCommandAssetComponent", "NoSuchComponent").replace("# notify: dropped", "# (gone): dropped"))
+    y.write_text(y.read_text(encoding="utf-8").replace("ShellCommandAssetComponent", "NoSuchComponent").replace("# notify: dropped", "# (gone): dropped"), encoding="utf-8")
     by = {x["gate"]: x for x in A.run_gates(COMP_SPEC, None, p, None, None, allow_unguarded=True)}
     assert not by["no_invented_apis"]["passed"] and "NoSuchComponent" in by["no_invented_apis"]["detail"]
     assert not by["definitions_load"]["passed"] and not by["tasks_accounted_for"]["passed"] and "notify" in by["tasks_accounted_for"]["detail"]
@@ -86,7 +86,7 @@ def test_module_style_projects_still_pass_whatever_the_file_is_called(tmp_path):
     shutil.copytree(EX / "project", proj, ignore=shutil.ignore_patterns("__pycache__", "tests"))
     d = proj / "src" / "rw_pkg" / "defs"
     (d / "partner_ingest.py").rename(d / "_partner_ingest.py")
-    spec = json.loads((EX / "specs" / "partner_ingest.spec.json").read_text())
+    spec = json.loads((EX / "specs" / "partner_ingest.spec.json").read_text(encoding="utf-8"))
     res = A.run_gates(spec, "rw_pkg.defs.partner_ingest", proj, None, None, allow_unguarded=True)
     assert all(g["passed"] for g in res), [(g["gate"], g["detail"]) for g in res if not g["passed"]]
 
@@ -116,11 +116,11 @@ def module_project(tmp_path, body, pkg="rw_vars", name="vars"):
     p = tmp_path / "mp"
     d = p / "src" / pkg / "defs"
     d.mkdir(parents=True)
-    (p / "src" / pkg / "__init__.py").write_text("")
-    (d / "__init__.py").write_text("")
-    (d / f"{name}.py").write_text(body)
-    (p / "pyproject.toml").write_text(f'[project]\nname = "{pkg}"\nversion = "0.0.1"\n\n[tool.dg]\ndirectory_type = "project"\n\n[tool.dg.project]\nroot_module = "{pkg}"\ndefs_module = "{pkg}.defs"\n')
-    (p / "src" / pkg / "definitions.py").write_text("from pathlib import Path\n\nfrom dagster import definitions, load_from_defs_folder\n\n\n@definitions\ndef defs():\n    return load_from_defs_folder(path_within_project=Path(__file__).parent)\n")
+    (p / "src" / pkg / "__init__.py").write_text("", encoding="utf-8")
+    (d / "__init__.py").write_text("", encoding="utf-8")
+    (d / f"{name}.py").write_text(body, encoding="utf-8")
+    (p / "pyproject.toml").write_text(f'[project]\nname = "{pkg}"\nversion = "0.0.1"\n\n[tool.dg]\ndirectory_type = "project"\n\n[tool.dg.project]\nroot_module = "{pkg}"\ndefs_module = "{pkg}.defs"\n', encoding="utf-8")
+    (p / "src" / pkg / "definitions.py").write_text("from pathlib import Path\n\nfrom dagster import definitions, load_from_defs_folder\n\n\n@definitions\ndef defs():\n    return load_from_defs_folder(path_within_project=Path(__file__).parent)\n", encoding="utf-8")
     return p
 
 
@@ -239,9 +239,9 @@ def fake_arm_run(tmp_path, run, rows):
         index[key] = {"dir": d, "dag_id": d, "stratum": "clean" if i % 2 else "degraded", "pattern": "python", "repo": "r", "project": f"rw_{d}", "arm": arm, "group": f"{arm}1"}
         (priv / "behavior" / d).mkdir()
         rw = {"rollup": {"verdict": verdict, "why": "x", "thin": thin}, "dimensions": {}}
-        (priv / "behavior" / d / "behavior.json").write_text(json.dumps({"routes": {"rewrite": rw, "converter": {"rollup": {"verdict": "different", "why": "x", "thin": True}, "dimensions": {}}}, "baseline": {"class": ["ok", ""]}}))
-        (priv / "gates" / f"{d}.report.json").write_text(json.dumps({"attempts": 3, "registry_components": comps, "searches_reported": searched, "components": {"registry": comps, "other": []}, "style": "component" if comps else "module"}))
-    (priv / "kit_index.json").write_text(json.dumps(index))
+        (priv / "behavior" / d / "behavior.json").write_text(json.dumps({"routes": {"rewrite": rw, "converter": {"rollup": {"verdict": "different", "why": "x", "thin": True}, "dimensions": {}}}, "baseline": {"class": ["ok", ""]}}), encoding="utf-8")
+        (priv / "gates" / f"{d}.report.json").write_text(json.dumps({"attempts": 3, "registry_components": comps, "searches_reported": searched, "components": {"registry": comps, "other": []}, "style": "component" if comps else "module"}), encoding="utf-8")
+    (priv / "kit_index.json").write_text(json.dumps(index), encoding="utf-8")
 
 
 def render(tmp_path, runs):
@@ -307,22 +307,22 @@ def two_arm_work(tmp_path):
     repo = w / "repos" / "fixrepo"
     (repo / "dags").mkdir(parents=True)
     for f in (T.FX / "dags").glob("*.py"):
-        (repo / "dags" / f.name).write_text(f.read_text())
+        (repo / "dags" / f.name).write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
     (w / "irs").mkdir()
-    (w / "irs" / "fixrepo.2.json").write_text((T.FX / "ir.json").read_text())
+    (w / "irs" / "fixrepo.2.json").write_text((T.FX / "ir.json").read_text(encoding="utf-8"), encoding="utf-8")
     rows = [{"key": f"fixrepo::{d['dag_id']}", "repo": "fixrepo", "dag_id": d["dag_id"], "file": d["file"].replace("dags/", "", 1), "airflow": "2", "eligible": True, "converter": "clean", "pattern": "python", "patterns": ["python"]} for d in T.IR["dags"]]
-    (w / "manifest.json").write_text(json.dumps({"repos": {"fixrepo": {"dag_folders": ["dags"]}}, "dags": rows}))
+    (w / "manifest.json").write_text(json.dumps({"repos": {"fixrepo": {"dag_folders": ["dags"]}}, "dags": rows}), encoding="utf-8")
     sample = {"seed": 1, "label": "test", "dags": [{"key": r["key"], "dag_id": r["dag_id"], "repo": "fixrepo", "stratum": "clean", "pattern": "python"} for r in rows]}
     S.assign_arms({**sample, "counts": {}}, 3, 4)
     for i, e in enumerate(sample["dags"]):
         e["arm"] = "A" if i % 2 == 0 else "B"
-    (w / "sample.json").write_text(json.dumps(sample))
+    (w / "sample.json").write_text(json.dumps(sample), encoding="utf-8")
     base = w / "baselines"
     for r in rows:
         out = base / r["key"].replace("::", "__") / "out"
         out.mkdir(parents=True)
         for n in (1, 2):
-            (out / f"airflow{n}.json").write_text(json.dumps({"dag_id": r["dag_id"], "state": "success", "tasks": {}, "observed": {}, "errors": [], "error": None}))
+            (out / f"airflow{n}.json").write_text(json.dumps({"dag_id": r["dag_id"], "state": "success", "tasks": {}, "observed": {}, "errors": [], "error": None}), encoding="utf-8")
     return w
 
 
@@ -330,25 +330,25 @@ def test_two_arm_kits_differ_only_in_the_feedback_tool(two_arm_work):
     w = two_arm_work
     a = argparse.Namespace(work=w, manifest=w / "manifest.json", sample=w / "sample.json", run="kit", dcc_skill="/example/skills/dagster-community-components", baseline_dir=w / "baselines")
     assert K.make(a) == 0
-    index = json.loads((w / "kit-private" / "kit_index.json").read_text())
+    index = json.loads((w / "kit-private" / "kit_index.json").read_text(encoding="utf-8"))
     arms = {v["dir"]: v["arm"] for v in index.values()}
     assert set(arms.values()) == {"A", "B"}
     for name, arm in arms.items():
         d = w / "kit" / name
-        task = (d / "TASK.md").read_text()
+        task = (d / "TASK.md").read_text(encoding="utf-8")
         assert (w / "kit-private" / "baseline" / name / "airflow1.json").exists()                              # the harness keeps the baseline for both arms
         if arm == "A":
             assert (d / "tools" / "compare_behavior.py").exists() and (d / "tools" / "baseline" / "airflow1.json").exists() and "Iterate until every DIFFERENT dimension" in task and "--baseline ../../tools/baseline" in task
         else:
             assert not (d / "tools" / "compare_behavior.py").exists() and not (d / "tools" / "baseline").exists()
             assert "compare_behavior" not in task and "baseline" not in task.lower().replace("the harness runs it against the original dag's airflow results", "") and "Iterate until" not in task
-            assert "compare_behavior" not in (d / "WORKER_REPORT.md").read_text() and "compare_behavior" not in (d / "prompt.md").read_text()
+            assert "compare_behavior" not in (d / "WORKER_REPORT.md").read_text(encoding="utf-8") and "compare_behavior" not in (d / "prompt.md").read_text(encoding="utf-8")
         assert "Decision record:" in task and "registry first" in task and "component style" in task          # identical instructions otherwise
         assert (d / "tools" / "accept_rewrite.py").exists() and (d / "tools" / "rewrite_project.py").exists() and (d / "tools" / "behavior_compare.py").exists()
     assert K.check_all(w, "kit", index, "/example/skills/dagster-community-components") == []
     b = next(n for n, x in arms.items() if x == "B")
     (w / "kit" / b / "tools" / "baseline").mkdir()
-    (w / "kit" / b / "tools" / "baseline" / "airflow1.json").write_text("{}")
+    (w / "kit" / b / "tools" / "baseline" / "airflow1.json").write_text("{}", encoding="utf-8")
     assert any("arm B kit holds tools/baseline" in p for p in K.check_all(w, "kit", index, "/example/skills/dagster-community-components"))
     shutil.rmtree(w / "kit" / b / "tools" / "baseline")
     shutil.copy2(K.HERE / "parity" / "compare_behavior.py", w / "kit" / b / "tools" / "compare_behavior.py")

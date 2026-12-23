@@ -68,7 +68,7 @@ def test_soft_fail_sensor_times_out_as_a_skip_not_a_failure(tmp_path):
 
 def test_the_registry_http_sensor_plan_carries_soft_fail():
     import registry_map as R
-    src = Path(R.__file__).read_text()
+    src = Path(R.__file__).read_text(encoding="utf-8")
     assert "bool(sn.get('soft_fail'))" in src.split("def _http")[1].split("# Email")[0]
 
 
@@ -78,7 +78,7 @@ def test_a_callback_shared_by_several_tasks_is_written_once_and_still_runs_for_e
     pytest.importorskip("dagster_community_components")
     ts = [_py(n, "boom", callbacks=["on_failure_callback"], callback_fns={"on_failure_callback": [fn("note_failure")]}) for n in ("a", "b", "c")]
     rep, mod = _convert_and_load(tmp_path, {"airflow_version": "x", "dags": [dag(ts, kind="once")]}, "pkg_p13d")
-    src = (tmp_path / "pkg_p13d" / "defs" / "d1.py").read_text()
+    src = (tmp_path / "pkg_p13d" / "defs" / "d1.py").read_text(encoding="utf-8")
     assert src.count("def _af_cb_note_failure(") == 1 and "_af_cb_a_failure_0" not in src          # was one `_af_cb_<task>_failure_0` per task
     mod.CALLBACKS.clear()
     assert not dg.materialize([mod.t_a, mod.t_b, mod.t_c], raise_on_error=False).success
@@ -148,7 +148,7 @@ def test_returned_value_present_checks_share_one_helper_and_check_the_same_thing
     ts = [_py("n", "numbers"), _py("d1", "double", up=["n"]) | {"op_args": [{"xcom_from": "n", "key": "return_value"}]},
           _py("m", "numbers"), _py("d2", "double", up=["m"]) | {"op_args": [{"xcom_from": "m", "key": "return_value"}]}]
     rep, mod = _convert_and_load(tmp_path, {"airflow_version": "x", "dags": [dag(ts, kind="once")]}, "pkg_p13e")
-    src = (tmp_path / "pkg_p13e" / "defs" / "d1.py").read_text()
+    src = (tmp_path / "pkg_p13e" / "defs" / "d1.py").read_text(encoding="utf-8")
     assert "def chk_" not in src and src.count("returned_value_check(") == 2 and "structural_size" not in src      # the body lives once, in runtime.py
     checks = [mod.chk_n_value, mod.chk_m_value]
     assert [next(iter(c.check_specs)).key.name for c in checks] == ["returned_value_present"] * 2
@@ -233,8 +233,8 @@ def test_operator_hint_follows_the_connection_not_the_operator_class():
 
 def test_the_report_row_of_a_sqlite_sql_operator_names_sql_asset(tmp_path):
     t = task("q", "SQLExecuteQueryOperator", args={"conn_id": "reporting_sqlite"}, template_fields={"sql": "select 1", "parameters": None})
-    (tmp_path / "ir.json").write_text(__import__("json").dumps({"airflow_version": "x", "dags": [dag([t], kind="once")]}))
+    (tmp_path / "ir.json").write_text(__import__("json").dumps({"airflow_version": "x", "dags": [dag([t], kind="once")]}), encoding="utf-8")
     import subprocess
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pk" / "defs"), "--report", str(tmp_path / "r.json")], check=True, capture_output=True)
-    row = __import__("json").loads((tmp_path / "r.json").read_text())["operators"]["SQLExecuteQueryOperator"]
+    row = __import__("json").loads((tmp_path / "r.json").read_text(encoding="utf-8"))["operators"]["SQLExecuteQueryOperator"]
     assert row["registry"] == ["sql_asset", "sql_url_resource"] and "Snowflake" not in row.get("official", "")

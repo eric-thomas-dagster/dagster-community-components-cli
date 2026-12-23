@@ -82,7 +82,7 @@ def test_a_later_command_carries_the_counts_on_and_off_silences_only_the_lines(t
 def test_the_cli_sets_and_shows(tmp_path):
     f = tmp_path / "status.json"
     r = subprocess.run([sys.executable, str(SCRIPTS / "migration_status.py"), "set", "--skill", "snaplogic", "--path", str(f), "--phase", "convert",
-                        "--done", "3", "--total", "6"], capture_output=True, text=True)
+                        "--done", "3", "--total", "6"], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0 and "MIGRATION_STATUS " in r.stderr
     d = json.loads(f.read_text(encoding="utf-8"))
     assert d["percent"] == 50.0 and d["state"] == "running"

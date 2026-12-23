@@ -84,7 +84,7 @@ def parse_setup_script_components(script: Path) -> list[str]:
     """Extract component ids from `dagster-component add <id>` calls."""
     if not script.exists():
         return []
-    text = script.read_text()
+    text = script.read_text(encoding="utf-8")
     ids = set()
     # Explicit CLI adds: `dagster-component add <id>` or `$CLI add <id>`
     for m in re.finditer(r"\b(?:dagster-component|CLI)\s+add\s+([a-z0-9_@]+)", text):
@@ -231,7 +231,7 @@ def fill_gaps(text: str, walkthrough_stem: str, notes: list[str]) -> str:
 
 
 def process_file(path: Path, warnings: list[str]) -> tuple[str, list[tuple[str, str]], list[str]]:
-    original = path.read_text()
+    original = path.read_text(encoding="utf-8")
     notes: list[str] = []
     rename_log: list[tuple[str, str]] = []
     text, _ = rename_aliases(original, warnings, path.name, rename_log)
@@ -261,7 +261,7 @@ def main():
     warnings: list[str] = []
 
     for path in files:
-        original = path.read_text()
+        original = path.read_text(encoding="utf-8")
         text, rename_log, notes = process_file(path, warnings)
         if text == original:
             continue
@@ -275,7 +275,7 @@ def main():
         for n in notes:
             print(n)
         if not args.dry_run:
-            path.write_text(text)
+            path.write_text(text, encoding="utf-8")
 
     print()
     print(f"files touched:     {changed_files}")

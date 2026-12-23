@@ -68,7 +68,7 @@ HOOK_DAG = '''
 
 
 def _rows(log):
-    return [json.loads(x) for x in log.read_text().splitlines()]
+    return [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
 
 
 def test_graph_form_pre_and_post_execute_run_in_airflows_order_with_context_and_result(tmp_path):
@@ -76,7 +76,7 @@ def test_graph_form_pre_and_post_execute_run_in_airflows_order_with_context_and_
     irs, reps, pkg = extract_and_convert(tmp_path, HOOK_DAG.replace("@LOG@", str(log)), pkg="hk1")
     rep = reps["hk"]
     assert not [c for c in rep["caveats"] if "not converted" in c["reason"]], rep["caveats"]
-    text = (pkg / "defs" / "hk.py").read_text()
+    text = (pkg / "defs" / "hk.py").read_text(encoding="utf-8")
     assert "from_graph" in text and "af_task_callbacks" in text
     run_assets(load_dag(pkg, "hk"))
     rows = _rows(log)
@@ -112,11 +112,11 @@ def _airflow_sequence(tmp_path, source, dag_id, task_id):
     if not py:
         pytest.skip("EVAL_AIRFLOW_PYTHON not set")
     f = tmp_path / "af_dag.py"
-    f.write_text(textwrap.dedent(source))
+    f.write_text(textwrap.dedent(source), encoding="utf-8")
     runner = tmp_path / "run_af.py"
     runner.write_text(f"import os, sys, tempfile\nos.environ['AIRFLOW_HOME']=tempfile.mkdtemp()\nos.environ['AIRFLOW__CORE__LOAD_EXAMPLES']='False'\n"
-                      f"sys.path.insert(0, {str(tmp_path)!r})\nfrom airflow.utils.db import initdb\ninitdb()\nimport af_dag\naf_dag.dag.test()\n")
-    subprocess.run([py, str(runner)], capture_output=True, text=True, timeout=300, env={**os.environ, "AIRFLOW__CORE__EXECUTE_TASKS_NEW_PYTHON_INTERPRETER": "False"})
+                      f"sys.path.insert(0, {str(tmp_path)!r})\nfrom airflow.utils.db import initdb\ninitdb()\nimport af_dag\naf_dag.dag.test()\n", encoding="utf-8")
+    subprocess.run([py, str(runner)], capture_output=True, text=True, timeout=300, env={**os.environ, "AIRFLOW__CORE__EXECUTE_TASKS_NEW_PYTHON_INTERPRETER": "False"}, encoding="utf-8", errors="replace")
 
 
 def test_the_order_matches_real_airflow_for_an_ordinary_task_and_a_graph_task(tmp_path):

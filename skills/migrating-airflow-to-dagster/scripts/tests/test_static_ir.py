@@ -41,7 +41,7 @@ def write(tmp, files):
     d = tmp / "dags"
     d.mkdir(exist_ok=True)
     for n, t in files.items():
-        (d / n).write_text(textwrap.dedent(t))
+        (d / n).write_text(textwrap.dedent(t), encoding="utf-8")
     return d
 
 
@@ -57,7 +57,7 @@ def test_literal_dag_is_read_without_importing_airflow_or_running_the_file(tmp_p
             "assert not any(m == 'airflow' or m.startswith('airflow.') for m in sys.modules), 'airflow was imported'\n"
             "print(json.dumps(ir))")
     d = write(tmp_path, {"d.py": src})
-    r = subprocess.run([sys.executable, "-c", code, str(SCRIPTS), str(d)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-c", code, str(SCRIPTS), str(d)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     assert not marker.exists()                                          # the DAG file's top-level code never ran
     ir = json.loads(r.stdout)
@@ -148,7 +148,7 @@ def test_dag_factory_yaml_is_parsed_not_imported(tmp_path):
           tasks:
             one: {operator: airflow.operators.bash.BashOperator, bash_command: "echo 1"}
             two: {operator: airflow.operators.bash.BashOperator, bash_command: "echo 2", dependencies: [one]}
-    '''))
+    '''), encoding="utf-8")
     ir = S.extract([d], 2)
     assert ir["needs_execution"] == [] and [x["dag_id"] for x in ir["dags"]] == ["yaml_dag"]
     t = {x["task_id"]: x for x in ir["dags"][0]["tasks"]}
@@ -174,11 +174,11 @@ def test_convert_ir_reports_needs_execution_items_and_converts_the_rest(tmp_path
     pytest.importorskip("dagster")
     d = write(tmp_path, {"ok.py": LIT, "bad.py": "from airflow import DAG\nfrom airflow.sensors.filesystem import FileSensor\nwith DAG('sens', schedule=None) as dag:\n    FileSensor(task_id='w', filepath='/x', poke_interval=get_interval())\n"})
     ir = S.extract([d], 2)
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     out = tmp_path / "out" / "src" / "pkg" / "defs"
     out.mkdir(parents=True)
-    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(out), "--report", str(tmp_path / "rep.json")], capture_output=True, text=True)
-    rep = json.loads((tmp_path / "rep.json").read_text())
+    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(out), "--report", str(tmp_path / "rep.json")], capture_output=True, text=True, encoding="utf-8")
+    rep = json.loads((tmp_path / "rep.json").read_text(encoding="utf-8"))
     assert rep["dags"]["lit"]["status"] == "converted", r.stderr[-500:]
     assert rep["dags"]["sens"]["status"] == "deferred" and "needs_execution" in rep["dags"]["sens"]["reason"] and rep["needs_execution"][0]["dag_id"] == "sens"
 
@@ -188,9 +188,9 @@ def test_static_reading_agrees_with_real_airflow(tmp_path):
     d = write(tmp_path, {"d.py": LIT})
     os.environ.setdefault("AF_MIGRATION_EXECUTE", "1")
     out = tmp_path / "rt.json"
-    r = subprocess.run([af_python(2), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([af_python(2), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert out.exists(), r.stderr[-500:]
-    rows = M.measure(S.extract([d], 2), json.loads(out.read_text()))
+    rows = M.measure(S.extract([d], 2), json.loads(out.read_text(encoding="utf-8")))
     assert rows["lit"]["status"] == "complete" and all(rows["lit"]["agree"].values()), rows
     assert M.summarize(rows)["all_fields_agree"] == [1, 1]
 
@@ -222,17 +222,17 @@ def test_safe_eval_end_to_end_blocks_network_tools(tmp_path):
             a >> b
     '''})
     ir = S.extract([d], 2)
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     out = tmp_path / "o" / "src" / "pkg" / "defs"
     out.mkdir(parents=True)
-    subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(out), "--report", str(tmp_path / "rep.json"), "--return-all"], capture_output=True, text=True)
+    subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(out), "--report", str(tmp_path / "rep.json"), "--return-all"], capture_output=True, text=True, encoding="utf-8", errors="replace")
     env = {k: v for k, v in os.environ.items() if k != "AF_MIGRATION_EXECUTE"}
-    r = subprocess.run([sys.executable, str(SCRIPTS / "safe_eval.py"), "--ir", str(tmp_path / "ir.json"), "--report", str(tmp_path / "rep.json"), "--src", str(tmp_path / "o" / "src"), "--dag-id", "two"], capture_output=True, text=True, env=env)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "safe_eval.py"), "--ir", str(tmp_path / "ir.json"), "--report", str(tmp_path / "rep.json"), "--src", str(tmp_path / "o" / "src"), "--dag-id", "two"], capture_output=True, text=True, env=env, encoding="utf-8")
     assert r.returncode == 3 and "--execute" in r.stderr                          # opt-in
     r = subprocess.run([sys.executable, str(SCRIPTS / "safe_eval.py"), "--ir", str(tmp_path / "ir.json"), "--report", str(tmp_path / "rep.json"), "--src", str(tmp_path / "o" / "src"), "--dag-id", "two", "--execute", "--out", str(tmp_path / "ev.json")],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert "FAKE RUN" in r.stdout and r.returncode == 1                           # the curl task was stopped by the guard's shim, not run
-    ev = json.loads((tmp_path / "ev.json").read_text())
+    ev = json.loads((tmp_path / "ev.json").read_text(encoding="utf-8"))
     assert ev["fake_run"] and ev["run_state"] == "failed" and any(t["verdict"] == "failed" for t in ev["tasks"])
 
 
@@ -431,9 +431,9 @@ def test_mapped_and_setup_teardown_match_real_airflow(tmp_path, major):
     d = write(tmp_path, {"m.py": MAPPED, "s.py": SETUP_TEARDOWN})
     os.environ.setdefault("AF_MIGRATION_EXECUTE", "1")
     out = tmp_path / "rt.json"
-    r = subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert out.exists(), r.stderr[-500:]
-    rt = json.loads(out.read_text())
+    rt = json.loads(out.read_text(encoding="utf-8"))
     st = S.extract([d], major)
     rows = M.measure(st, rt)
     assert {k: v["status"] for k, v in rows.items()} == {"mapped": "complete", "st": "complete"} and all(all(v["agree"].values()) for v in rows.values()), rows
@@ -453,16 +453,16 @@ def same_conversion(tmp_path, files, major=2):
     from test_converter_stage2a_v8 import af_python
     d = write(tmp_path, files)
     os.environ.setdefault("AF_MIGRATION_EXECUTE", "1")
-    subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(tmp_path / "rt.json"), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300)
-    (tmp_path / "static.json").write_text(json.dumps(S.extract([d], major), default=str))
+    subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(tmp_path / "rt.json"), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300, encoding="utf-8", errors="replace")
+    (tmp_path / "static.json").write_text(json.dumps(S.extract([d], major), default=str), encoding="utf-8")
     reps = {}
     for nm in ("static", "rt"):
         out = tmp_path / f"out_{nm}" / "src" / "pkg" / "defs"
         out.mkdir(parents=True)
-        subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / f"{nm}.json"), "--out-dir", str(out), "--report", str(tmp_path / f"rep_{nm}.json")], capture_output=True, text=True)
-        reps[nm] = json.loads((tmp_path / f"rep_{nm}.json").read_text())["dags"]
+        subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / f"{nm}.json"), "--out-dir", str(out), "--report", str(tmp_path / f"rep_{nm}.json")], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        reps[nm] = json.loads((tmp_path / f"rep_{nm}.json").read_text(encoding="utf-8"))["dags"]
     assert {k: v["status"] for k, v in reps["static"].items()} == {k: v["status"] for k, v in reps["rt"].items()}
-    cmp = subprocess.run(["diff", "-r", str(tmp_path / "out_static"), str(tmp_path / "out_rt")], capture_output=True, text=True)
+    cmp = subprocess.run(["diff", "-r", str(tmp_path / "out_static"), str(tmp_path / "out_rt")], capture_output=True, text=True, encoding="utf-8")
     assert cmp.returncode == 0, cmp.stdout[:2000]
     return reps["static"]
 
@@ -535,8 +535,8 @@ def test_asset_outlets_inlets_and_schedules_match_real_airflow(tmp_path, major, 
     d = write(tmp_path, {"a.py": src})
     os.environ.setdefault("AF_MIGRATION_EXECUTE", "1")
     out = tmp_path / "rt.json"
-    subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300)
-    rt = {x["dag_id"]: x for x in json.loads(out.read_text())["dags"]}
+    subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300, encoding="utf-8", errors="replace")
+    rt = {x["dag_id"]: x for x in json.loads(out.read_text(encoding="utf-8"))["dags"]}
     st = S.extract([d], major)
     assert st["needs_execution"] == [], st["needs_execution"]
     assert {x["dag_id"] for x in st["dags"]} == set(rt)
@@ -547,7 +547,7 @@ def test_asset_outlets_inlets_and_schedules_match_real_airflow(tmp_path, major, 
         for t, rtk in zip(sd["tasks"], r["tasks"]):
             for f in ("outlets", "outlet_assets", "inlets"):
                 assert t[f] == rtk[f], (sd["dag_id"], f, t[f], rtk[f])
-    assert M.summarize(M.measure(st, json.loads(out.read_text())))["all_fields_agree"] == [len(rt), len(rt)]
+    assert M.summarize(M.measure(st, json.loads(out.read_text(encoding="utf-8"))))["all_fields_agree"] == [len(rt), len(rt)]
 
 
 def test_asset_dags_convert_the_same_from_static_and_runtime_ir(tmp_path):
@@ -668,7 +668,7 @@ def write_pkg(tmp, files):
     d.mkdir(exist_ok=True)
     for n, t in files.items():
         (d / n).parent.mkdir(parents=True, exist_ok=True)
-        (d / n).write_text(textwrap.dedent(t))
+        (d / n).write_text(textwrap.dedent(t), encoding="utf-8")
     return d
 
 
@@ -676,8 +676,8 @@ def runtime_ir(tmp, d, major):
     from test_converter_stage2a_v8 import af_python
     os.environ.setdefault("AF_MIGRATION_EXECUTE", "1")
     out = tmp / "rt.json"
-    subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300)
-    return json.loads(out.read_text())
+    subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(d), "--out", str(out), "--pythonpath", str(d), "--execute"], capture_output=True, text=True, timeout=300, encoding="utf-8", errors="replace")
+    return json.loads(out.read_text(encoding="utf-8"))
 
 
 def assert_matches_runtime(st, rt, fields=("group", "retries", "upstream", "type", "trigger_rule")):
@@ -747,10 +747,10 @@ def test_gusty_directory_is_read_as_data_without_importing_gusty(tmp_path):
     '''})
     g = d / "gdag"
     g.mkdir()
-    (g / "METADATA.yml").write_text("description: from gusty\nschedule_interval: '@daily'\ncatchup: false\ndefault_args:\n  owner: me\n  start_date: 2024-01-01\n  retries: 2\ntags: [m]\n")
-    (g / "first.yml").write_text("operator: airflow.operators.bash.BashOperator\nbash_command: echo 1\n")
-    (g / "second.yml").write_text("operator: airflow.operators.bash.BashOperator\nbash_command: echo 2\ndependencies: [first]\nretries: 5\n")
-    (g / "wait.yml").write_text("operator: airflow.sensors.filesystem.FileSensor\nfilepath: /x\npoke_interval: 30\nmode: reschedule\n")
+    (g / "METADATA.yml").write_text("description: from gusty\nschedule_interval: '@daily'\ncatchup: false\ndefault_args:\n  owner: me\n  start_date: 2024-01-01\n  retries: 2\ntags: [m]\n", encoding="utf-8")
+    (g / "first.yml").write_text("operator: airflow.operators.bash.BashOperator\nbash_command: echo 1\n", encoding="utf-8")
+    (g / "second.yml").write_text("operator: airflow.operators.bash.BashOperator\nbash_command: echo 2\ndependencies: [first]\nretries: 5\n", encoding="utf-8")
+    (g / "wait.yml").write_text("operator: airflow.sensors.filesystem.FileSensor\nfilepath: /x\npoke_interval: 30\nmode: reschedule\n", encoding="utf-8")
     ir = S.extract([d], 2)
     assert not marker.exists() and ir["needs_execution"] == [], ir["needs_execution"]
     dag = ir["dags"][0]
@@ -777,9 +777,9 @@ def test_gusty_layouts_the_reader_does_not_recognise_are_needs_execution(tmp_pat
         gusty.create_dag(os.path.join(os.path.dirname(__file__), "withsql"), latest_only=False)
     '''})
     (d / "withgroup" / "sub").mkdir(parents=True)
-    (d / "withgroup" / "t.yml").write_text("operator: airflow.operators.bash.BashOperator\nbash_command: x\n")
+    (d / "withgroup" / "t.yml").write_text("operator: airflow.operators.bash.BashOperator\nbash_command: x\n", encoding="utf-8")
     (d / "withsql").mkdir()
-    (d / "withsql" / "q.sql").write_text("select 1")
+    (d / "withsql" / "q.sql").write_text("select 1", encoding="utf-8")
     ir = S.extract([d], 2)
     reasons = " | ".join(r for n in ir["needs_execution"] for r in n["reasons"])
     assert ir["dags"] == [] and "environment variable" in reasons and "inside a loop" in reasons and "task group folder sub/" in reasons and "task file q.sql" in reasons

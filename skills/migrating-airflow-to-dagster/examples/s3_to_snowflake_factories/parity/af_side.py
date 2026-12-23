@@ -61,5 +61,5 @@ for dag_id in sorted(WANT):
         ticks = [f"error: {type(e).__name__}: {e}"]
     rec["ticks"] = ticks
     out[dag_id] = rec
-json.dump(out, open("af_side.json", "w"), indent=1, default=str)
+json.dump(out, open("af_side.json", "w", encoding="utf-8"), indent=1, default=str)
 print("airflow side:", len(out), "DAGs:", ", ".join(sorted(out)))

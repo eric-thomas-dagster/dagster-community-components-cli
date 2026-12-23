@@ -187,7 +187,7 @@ class S3ToSnowflakeLoad(dg.Component, dg.Model, dg.Resolvable):
                       required_resource_keys={self.snowflake_conn_id})
             def post_load_transform(context: dg.AssetExecutionContext) -> None:
                 """post_load_transform: the SQL file the Airflow DAG ran after the load."""
-                me._run_sql(context, sql_path.read_text())
+                me._run_sql(context, sql_path.read_text(encoding="utf-8"))
 
             assets.append(post_load_transform)
 

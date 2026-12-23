@@ -30,16 +30,16 @@ def test_env_example_has_names_only(manifest):
 def test_checklist_per_pipeline_names_resources_and_requires_approval(manifest, tmp_path):
     paths = cutover.write_all(manifest, tmp_path / "cutover", tmp_path / ".env.example")
     assert len([p for p in paths if p.name.startswith("cutover-") and p.name != "cutover-index.md"]) == 6
-    md = (tmp_path / "cutover" / "cutover-aws_marketplace_data.md").read_text()
+    md = (tmp_path / "cutover" / "cutover-aws_marketplace_data.md").read_text(encoding="utf-8")
     assert "`aws_s3_resource`" in md and "`sql_url_resource`" in md and "explicit approval" in md
-    cdc = (tmp_path / "cutover" / "cutover-mysql_cdc_to_delta_lake.md").read_text()
+    cdc = (tmp_path / "cutover" / "cutover-mysql_cdc_to_delta_lake.md").read_text(encoding="utf-8")
     assert "BLOCKERS" in cdc and "mysql_cdc_monitor) was generated STOPPED" in cdc and "initial_offset" in cdc          # a micro-batch on the monitor sensor (0.10.232)
     assert "keep it on StreamSets" not in cdc
 
 
 def test_no_hosted_only_wording_in_generated_files(manifest, tmp_path):
     cutover.write_all(manifest, tmp_path / "c", tmp_path / ".env.example")
-    blob = "".join(p.read_text() for p in (tmp_path / "c").iterdir())
+    blob = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "c").iterdir())
     assert not re.search(r"dagster\+|dg plus|dagster cloud", blob, re.I)
 
 
@@ -52,7 +52,7 @@ def test_resource_names_exist_in_registry_200():
 
 def test_cli_cutover_command(manifest, tmp_path):
     m = tmp_path / "m.json"
-    m.write_text(json.dumps(manifest))
+    m.write_text(json.dumps(manifest), encoding="utf-8")
     r = CliRunner().invoke(main, ["cutover", str(m), "--out-dir", str(tmp_path / "o"), "--env-file", str(tmp_path / "e")])
     assert r.exit_code == 0 and (tmp_path / "o" / "cutover-index.md").exists()
 
@@ -63,8 +63,8 @@ def test_snapshot_matches_committed_fixtures(fix):
 
 
 def test_snapshot_flags_a_worse_result():
-    old = json.loads(SNAP.read_text())
-    new = json.loads(SNAP.read_text())
+    old = json.loads(SNAP.read_text(encoding="utf-8"))
+    new = json.loads(SNAP.read_text(encoding="utf-8"))
     k = next(k for k, v in new["units"].items() if v["class"] == "JUDG")
     new["units"][k]["class"] = "NONE"
     new["pipelines"]["AWS Marketplace Data"]["stubs"].append("X_01")

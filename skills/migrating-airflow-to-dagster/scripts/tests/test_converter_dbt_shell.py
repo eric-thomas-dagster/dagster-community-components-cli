@@ -242,11 +242,11 @@ def test_do_xcom_push_false_and_the_timeout_are_kept():
 def _dbt_project(root: Path) -> Path:
     proj = root / "shop_dbt"
     (proj / "models").mkdir(parents=True)
-    (proj / "dbt_project.yml").write_text("name: shop\nversion: '1.0'\nprofile: shop\nmodel-paths: ['models']\n")
-    (proj / "profiles.yml").write_text(f"shop:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: {root / 'dev.duckdb'}\n    other:\n      type: duckdb\n      path: {root / 'other.duckdb'}\n")
-    (proj / "models" / "m1.sql").write_text("{{ config(tags=['x'], materialized='table') }}\nselect {{ var('a', 0) }} as a\n")
-    (proj / "models" / "m2.sql").write_text("{{ config(tags=['y'], materialized='table') }}\nselect 2 as b\n")
-    (proj / "models" / "bad.sql").write_text("{{ config(tags=['z']) }}\nselect from from\n")
+    (proj / "dbt_project.yml").write_text("name: shop\nversion: '1.0'\nprofile: shop\nmodel-paths: ['models']\n", encoding="utf-8")
+    (proj / "profiles.yml").write_text(f"shop:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: {root / 'dev.duckdb'}\n    other:\n      type: duckdb\n      path: {root / 'other.duckdb'}\n", encoding="utf-8")
+    (proj / "models" / "m1.sql").write_text("{{ config(tags=['x'], materialized='table') }}\nselect {{ var('a', 0) }} as a\n", encoding="utf-8")
+    (proj / "models" / "m2.sql").write_text("{{ config(tags=['y'], materialized='table') }}\nselect 2 as b\n", encoding="utf-8")
+    (proj / "models" / "bad.sql").write_text("{{ config(tags=['z']) }}\nselect from from\n", encoding="utf-8")
     return proj
 
 
@@ -273,19 +273,19 @@ def _rows(path, sql):
 
 
 def _py_project(tmp_path, ir, pkg="pkg_dbt_py"):
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
-    (tmp_path / "pyproject.toml").write_text(f'[project]\nname = "{pkg}"\nversion = "0.0.1"\n[tool.dg]\ndirectory_type = "project"\n[tool.dg.project]\nroot_module = "{pkg}"\ndefs_module = "{pkg}.defs"\n')
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(f'[project]\nname = "{pkg}"\nversion = "0.0.1"\n[tool.dg]\ndirectory_type = "project"\n[tool.dg.project]\nroot_module = "{pkg}"\ndefs_module = "{pkg}.defs"\n', encoding="utf-8")
     (tmp_path / pkg).mkdir(exist_ok=True)
-    (tmp_path / pkg / "__init__.py").write_text("")
+    (tmp_path / pkg / "__init__.py").write_text("", encoding="utf-8")
     r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / pkg / "defs"), "--report", str(tmp_path / "r.json")],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     from dagster.components import load_defs
     sys.path.insert(0, str(tmp_path))
     try:
         for m in [m for m in sys.modules if m == pkg or m.startswith(pkg + ".")]:
             del sys.modules[m]
-        return load_defs(importlib.import_module(f"{pkg}.defs"), project_root=tmp_path), json.loads((tmp_path / "r.json").read_text())
+        return load_defs(importlib.import_module(f"{pkg}.defs"), project_root=tmp_path), json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
     finally:
         sys.path.remove(str(tmp_path))
 
@@ -296,7 +296,7 @@ def test_python_route_runs_dbt_build_and_run_for_real_and_a_failing_command_fail
     ir = ir_of(bash("build", f"cd {P} && dbt build --select tag:x --target dev --vars '{{a: 7}}'"),
                bash("other", f"dbt run --project-dir {P} --profiles-dir {P} -s tag:y --target other --full-refresh --threads 2", up=["build"]), kind="once")
     defs, rep = _py_project(tmp_path, ir)
-    assert "af_dbt_command" in (tmp_path / "pkg_dbt_py" / "defs" / "d1.py").read_text()
+    assert "af_dbt_command" in (tmp_path / "pkg_dbt_py" / "defs" / "d1.py").read_text(encoding="utf-8")
     res = defs.get_job_def("d1").execute_in_process(raise_on_error=False)
     assert res.success, [str(e.event_specific_data.error)[:500] for e in res.get_step_failure_events()]
     assert _rows(tmp_path / "dev.duckdb", "select a from main.m1") == [(7,)]                  # --select, --target and --vars reached dbt
@@ -319,11 +319,11 @@ def test_components_route_runs_dbt_through_the_registered_resource_for_real(dbt_
     rep = _convert(tmp_path, ir, "pkg_dbt_comp")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == ["DbtCommandResourceComponent"] and len(rep["registry_resources"]) == 1       # one project directory, one resource
     assert "dagster-community-components>=0.10.232" in rep["requirements"]
-    yml = (tmp_path / "pkg_dbt_comp" / "defs" / "registry_resources" / "defs.yaml").read_text()
+    yml = (tmp_path / "pkg_dbt_comp" / "defs" / "registry_resources" / "defs.yaml").read_text(encoding="utf-8")
     assert f'project_dir: "{P}"' in yml and "DbtCommandResourceComponent" in yml
-    steps = (tmp_path / "pkg_dbt_comp" / "defs" / "d1" / "d1_steps.py").read_text()
+    steps = (tmp_path / "pkg_dbt_comp" / "defs" / "d1" / "d1_steps.py").read_text(encoding="utf-8")
     assert ".run(command='build', select='tag:x', vars={'a': 3})" in steps and ".run(command='run', select='tag:y')" in steps
-    assert "ShellCommandAssetComponent" in (tmp_path / "pkg_dbt_comp" / "defs" / "d1" / "components" / "defs.yaml").read_text()          # the piped line stays the shell component
+    assert "ShellCommandAssetComponent" in (tmp_path / "pkg_dbt_comp" / "defs" / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")          # the piped line stays the shell component
     assert any("DbtProjectComponent" in c["reason"] for c in rep["caveats"])
     defs = _load(tmp_path, "pkg_dbt_comp")
     _run(defs)
@@ -343,7 +343,7 @@ def test_components_route_runs_dbt_deps_ls_and_parse_through_the_resource_for_re
                bash("build", f"cd {P} && dbt run --select tag:y", up=["ls"]), kind="once")
     rep = _convert(tmp_path, ir, "pkg_dbt_206")["dags"]["d1"]
     assert rep["output"] == "components" and rep["resource_types"] == ["DbtCommandResourceComponent"] and len(rep["registry_resources"]) == 1
-    steps = (tmp_path / "pkg_dbt_206" / "defs" / "d1" / "d1_steps.py").read_text()
+    steps = (tmp_path / "pkg_dbt_206" / "defs" / "d1" / "d1_steps.py").read_text(encoding="utf-8")
     assert ".run(command='deps')" in steps and ".run(command='parse')" in steps and ".run(command='ls', select='tag:x', extra_args=['--output', 'name'])" in steps and "run_shell(" not in steps
     _run(_load(tmp_path, "pkg_dbt_206"))
     assert _rows(tmp_path / "dev.duckdb", "select b from main.m2") == [(2,)]                  # the run after them ran

@@ -360,7 +360,7 @@ class PackageGen:
         elif mst == "Variable":
             body = f"ctx.v({pr.get('MessageSource', '')!r})"
         elif mst == "FileConnection":
-            body = f"open(ctx.path({self.cm(pr.get('MessageSource', '')).name!r})).read()"
+            body = f"open(ctx.path({self.cm(pr.get('MessageSource', '')).name!r}), encoding='utf-8').read()"
         else:
             body = repr(pr.get("MessageSource", ""))
         att = pr.get("Attachments") or []

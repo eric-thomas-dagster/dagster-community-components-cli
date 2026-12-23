@@ -91,7 +91,7 @@ def report_index(conv_dirs: list[Path]) -> dict[tuple[str, str], dict[str, Any]]
         for rp in sorted(Path(d).glob("*/report.json")):
             repo = rp.parent.name.rsplit(".", 2)[0]
             try:
-                dags = json.loads(rp.read_text()).get("dags", {})
+                dags = json.loads(rp.read_text(encoding="utf-8")).get("dags", {})
             except (OSError, ValueError):
                 continue
             for dag_id, rep in dags.items():
@@ -106,7 +106,7 @@ def collect(work_dirs: list[Path], conv_dirs: list[Path] | None = None, route: s
     for w in work_dirs:
         for f in behavior_files(w):
             try:
-                d = json.loads(f.read_text())
+                d = json.loads(f.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
             if not d.get("key") or route not in (d.get("routes") or {}):
@@ -137,7 +137,7 @@ def save(a: argparse.Namespace) -> int:
             "counts": {"dags": len(cur), "by_verdict": dict(sorted(counts.items())), "strict_thin": sum(1 for e in cur.values() if e["verdict"] == "equivalent" and e["thin"]),
                        "strict_substantive": sum(1 for e in cur.values() if e["verdict"] == "equivalent" and e["thin"] is False), "with_digest": sum(1 for e in cur.values() if e["converter"])},
             "dags": cur}
-    Path(a.out).write_text(json.dumps(snap, indent=1, sort_keys=True) + "\n")
+    Path(a.out).write_text(json.dumps(snap, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     c = snap["counts"]
     print(f"wrote {a.out}: {len(cur)} DAG(s); {c['by_verdict']}; strict {c['strict_substantive']} substantive + {c['strict_thin']} thin; converter digest for {c['with_digest']}")
     return 0
@@ -206,7 +206,7 @@ def compare(snap: dict[str, dict[str, Any]], cur: dict[str, dict[str, Any]]) -> 
 
 
 def check(a: argparse.Namespace) -> int:
-    snap = json.loads(Path(a.snapshot).read_text())
+    snap = json.loads(Path(a.snapshot).read_text(encoding="utf-8"))
     cur = collect(a.workdirs, a.conv_dir, a.route)
     r = compare(snap["dags"], cur)
     print(f"snapshot {a.snapshot} ({len(snap['dags'])} DAGs) against {len(cur)} measured DAG(s)")

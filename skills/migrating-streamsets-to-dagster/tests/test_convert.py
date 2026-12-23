@@ -36,7 +36,7 @@ def test_scripts_that_are_stubs_carry_the_script_text(tmp_path):
         {"instanceName": "Src_01", "stageName": "x_origin_GroovyDSource", "library": "groovy-lib", "inputLanes": [], "outputLanes": ["l1"], "eventLanes": [],
          "configuration": [{"name": "script", "value": "sdc.output.write(sdc.createRecord('x'))"}]},
         {"instanceName": "N_01", "stageName": "x_dest_NullDTarget", "library": "basic", "inputLanes": ["l1"], "outputLanes": [], "eventLanes": [], "configuration": []}]}}
-    (tmp_path / "p.json").write_text(json.dumps(cfg))
+    (tmp_path / "p.json").write_text(json.dumps(cfg), encoding="utf-8")
     stub = next(i for i in convert(load(tmp_path)).items if i.kind == "stage")
     assert stub.status == UNMAPPED and "script:" in " ".join(stub.notes) and "sdc.output.write" in " ".join(stub.notes)
 

@@ -6,12 +6,12 @@ warnings.filterwarnings("ignore")
 srcdir, ids_file, report_file, out = sys.argv[1:5]
 ids_file, report_file, out = os.path.abspath(ids_file), os.path.abspath(report_file), os.path.abspath(out)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-ids = json.load(open(ids_file))
+ids = json.load(open(ids_file, encoding="utf-8"))
 
 
 def _refuse(message, code):
     """Every DAG gets the refusal as its result (compare.py shows it per DAG), and the run stops before any converted code is imported."""
-    json.dump({did: {"error": message} for did in ids}, open(out, "w"), indent=1)
+    json.dump({did: {"error": message} for did in ids}, open(out, "w", encoding="utf-8"), indent=1)
     print(message, file=sys.stderr)
     raise SystemExit(code)
 
@@ -37,7 +37,7 @@ if os.environ.get("PARITY_ENVIRONMENT"):
         _refuse(f"refused by the safety guard: {_e}", 4)
     _penv.apply_dagster(_env)
 import dagster as dg
-report = json.load(open(report_file))["dags"]
+report = json.load(open(report_file, encoding="utf-8"))["dags"]
 
 
 def _project_resources(pkg):
@@ -48,7 +48,7 @@ def _project_resources(pkg):
     defs_pkg = importlib.import_module(f"{pkg}.defs")
     found = {}
     for f in sorted(pathlib.Path(next(iter(defs_pkg.__path__))).glob("*.py")):
-        if f.stem == "__init__" or not _re.search(r"^\s*@(?:dg\.|dagster\.)?definitions\b|=\s*(?:dg\.|dagster\.)?Definitions\(", f.read_text(errors="replace"), _re.M):
+        if f.stem == "__init__" or not _re.search(r"^\s*@(?:dg\.|dagster\.)?definitions\b|=\s*(?:dg\.|dagster\.)?Definitions\(", f.read_text(encoding="utf-8", errors="replace"), _re.M):
             continue
         m = importlib.import_module(f"{pkg}.defs.{f.stem}")
         for v in list(vars(m).values()):
@@ -95,5 +95,5 @@ for did in ids:
     except TO: res[did] = {"error": "timeout 300s"}
     except BaseException as e: res[did] = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
     finally: signal.alarm(0)
-json.dump(res, open(out, "w"), indent=1)
+json.dump(res, open(out, "w", encoding="utf-8"), indent=1)
 print("dagster ran", len(res), "DAGs;", sum(1 for v in res.values() if v.get("state") == "success"), "succeeded;", sum(1 for v in res.values() if "error" in v), "errors")

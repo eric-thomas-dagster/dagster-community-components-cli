@@ -37,17 +37,17 @@ with DAG("cu_odd", start_date=datetime(2024, 1, 1), schedule="*/20 * * * *", cat
 def conv(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("cu")
     (tmp / "dags").mkdir()
-    (tmp / "dags" / "cu.py").write_text(DAGS)
+    (tmp / "dags" / "cu.py").write_text(DAGS, encoding="utf-8")
     pkg = tmp / "proj" / "cupkg"
     pkg.mkdir(parents=True)
-    (pkg / "__init__.py").write_text("")
-    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(tmp / "dags"), "--out", str(tmp / "ir.json")], capture_output=True, text=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(tmp / "dags"), "--out", str(tmp / "ir.json")], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp / "ir.json"), "--catchup", "partitions", "--return-all", "--out-dir", str(pkg / "defs"),
-                        "--report", str(tmp / "r.json")], capture_output=True, text=True)
+                        "--report", str(tmp / "r.json")], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     sys.path.insert(0, str(pkg.parent))
-    yield pkg, json.loads((tmp / "r.json").read_text())
+    yield pkg, json.loads((tmp / "r.json").read_text(encoding="utf-8"))
     sys.path.remove(str(pkg.parent))
     for m in [m for m in sys.modules if m == "cupkg" or m.startswith("cupkg.")]:
         del sys.modules[m]
@@ -74,9 +74,9 @@ def test_each_tick_runs_the_partition_airflow_covers(conv, name, tick, key, want
 
 def test_partitions_start_at_start_date_aligned_to_the_cron_and_report_a_backfill(conv):
     pkg, rep = conv
-    d6 = (pkg / "defs" / "cu_daily6.py").read_text()
+    d6 = (pkg / "defs" / "cu_daily6.py").read_text(encoding="utf-8")
     assert "dg.DailyPartitionsDefinition(start_date='2024-01-01', timezone='UTC', hour_offset=6, end_offset=0)" in d6
-    assert "minute_offset=15" in (pkg / "defs" / "cu_hourly.py").read_text()
+    assert "minute_offset=15" in (pkg / "defs" / "cu_hourly.py").read_text(encoding="utf-8")
     bf = rep["dags"]["cu_daily6"]["backfill"]
     assert bf["job"] == "cu_daily6" and "daily from 2024-01-01" in bf["partitions"] and "Launch backfill" in bf["how"]
     assert not any(c["reason"].startswith("catchup=True") for c in rep["dags"]["cu_daily6"].get("caveats", []))
@@ -86,7 +86,7 @@ def test_any_other_cron_windows_with_a_cron_partitions_definition(conv):
     """Every 20 minutes is no hourly/daily grain: TimeWindowPartitionsDefinition(cron_schedule=...) windows it (was: a caveat, history not replayed)."""
     dg = pytest.importorskip("dagster")
     pkg, rep = conv
-    assert "dg.TimeWindowPartitionsDefinition(cron_schedule='*/20 * * * *', start='2024-01-01-00:00'" in (pkg / "defs" / "cu_odd.py").read_text()
+    assert "dg.TimeWindowPartitionsDefinition(cron_schedule='*/20 * * * *', start='2024-01-01-00:00'" in (pkg / "defs" / "cu_odd.py").read_text(encoding="utf-8")
     assert rep["dags"]["cu_odd"]["backfill"]
     mod = importlib.import_module("cupkg.defs.cu_odd")
     sched = mod.cu_odd_schedule

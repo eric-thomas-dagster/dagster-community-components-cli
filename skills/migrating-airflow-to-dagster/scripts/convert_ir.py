@@ -459,7 +459,7 @@ def _plain_local(value: ast.AST) -> bool:
 class ModuleIndex:
     def __init__(self, path: str) -> None:
         self.path = Path(path)
-        self.src = Path(path).read_text()
+        self.src = Path(path).read_text(encoding="utf-8")
         self.tree = ast.parse(self.src)
         self.defs: dict[str, tuple[str, ast.AST]] = {}
         for node in self.tree.body:
@@ -1221,7 +1221,7 @@ def vendorable_local_modules(paths: dict[str, Path]) -> dict[str, Path]:
         texts = []
         for q in pyfiles:
             try:
-                texts.append(q.read_text())
+                texts.append(q.read_text(encoding="utf-8"))
             except OSError:
                 return {}
         for i_, (q, t) in enumerate(zip(pyfiles, texts)):           # a file that only imports runtime-provided names from Airflow is copied with those imports rewritten
@@ -2315,7 +2315,7 @@ def scaffold_project(out_dir: Path) -> list[str]:
     def put(path: Path, text: str) -> None:
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
+            path.write_text(text, encoding="utf-8")
             made.append(path.relative_to(project).as_posix())
     put(project / "pyproject.toml", SCAFFOLD_PYPROJECT.format(project=project.name, package=pkg_dir.name))
     put(pkg_dir / "__init__.py", "")
@@ -5777,7 +5777,7 @@ def run_shell(context: dg.AssetExecutionContext, command: str, env: Optional[dic
     full_env = {**os.environ, **{k: str(v) for k, v in (env or {}).items()}}
     context.log.info(f"$ {command}")
     try:
-        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, env=full_env, cwd=cwd, timeout=timeout)
+        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, encoding="utf-8", env=full_env, cwd=cwd, timeout=timeout)
     except subprocess.TimeoutExpired as e:           # Airflow raises AirflowTaskTimeout: the task fails
         raise dg.Failure(description=f"execution_timeout of {timeout} s exceeded", metadata={"command": command}) from e
     if proc.stdout:
@@ -6015,14 +6015,14 @@ class _TaskStateStore:
 
     def _load(self):
         try:
-            with open(self._path) as f:
+            with open(self._path, encoding="utf-8") as f:
                 return json.load(f)
         except FileNotFoundError:
             return {}
 
     def _save(self, data):
         os.makedirs(os.path.dirname(self._path), exist_ok=True)
-        with open(self._path, "w") as f:
+        with open(self._path, "w", encoding="utf-8") as f:
             json.dump(data, f)
 
     def get(self, key, default=None):
@@ -8252,7 +8252,7 @@ def bash_sensor(command, env, retry_exit_code):
     import subprocess
     import tempfile
     with tempfile.TemporaryDirectory(prefix="airflowtmp") as tmp:
-        proc = subprocess.run(["bash", "-c", command], cwd=tmp, env=env, capture_output=True, text=True)
+        proc = subprocess.run(["bash", "-c", command], cwd=tmp, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode == 0:
         return True
     if retry_exit_code is not None:
@@ -8730,11 +8730,11 @@ class PostgresHook(_SqlHook):
 
     def copy_expert(self, sql, filename):
         if not os.path.isfile(filename):
-            with open(filename, "w"):
+            with open(filename, "w", encoding="utf-8"):
                 pass
         conn = self.get_conn()
         try:
-            with open(filename, "r+") as f:
+            with open(filename, "r+", encoding="utf-8") as f:
                 cur = conn.cursor()
                 cur.copy_expert(sql, f)
                 f.truncate(f.tell())
@@ -9093,7 +9093,7 @@ def materialize_embedded_sources(ir: dict[str, Any]) -> tuple[int, list[tuple[st
         if not dest.is_relative_to(base_r):
             raise SystemExit(f"convert_ir: source_files key {f!r} resolves outside {base}; refusing.")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(t)
+        dest.write_text(t, encoding="utf-8")
     roots = [r for r in (ir.get("source_roots") or []) if any(f == r or f.startswith(r.rstrip("/") + "/") for f in gone)]
     pairs = [(r, str(base / r.lstrip("/"))) for r in roots]
     return len(gone), pairs, str(base)
@@ -9182,7 +9182,7 @@ def smoke_import(out_dir: Path, report: dict[str, Any]) -> list[str]:
     EG.scrub_env(env)                                                    # importing a generated module runs its top-level code and the DAG's own modules: no credentials, and (child_env) no non-loopback network
     env = EG.child_env(env)
     try:
-        r = subprocess.run([_sys.executable, "-c", SMOKE_IMPORT, *mods.values()], capture_output=True, text=True, cwd=str(pkg_dir.parent), env={**env, "PYTHONPATH": os.pathsep.join([str(pkg_dir.parent), env.get("PYTHONPATH", "")])}, timeout=600)
+        r = subprocess.run([_sys.executable, "-c", SMOKE_IMPORT, *mods.values()], capture_output=True, text=True, cwd=str(pkg_dir.parent), env={**env, "PYTHONPATH": os.pathsep.join([str(pkg_dir.parent), env.get("PYTHONPATH", "")])}, timeout=600, encoding="utf-8")
         line = next((ln for ln in r.stdout.splitlines() if ln.startswith("SMOKE_JSON")), None)
         results = json.loads(line[len("SMOKE_JSON"):]) if line else {}
     except (subprocess.TimeoutExpired, OSError, ValueError) as e:
@@ -9285,7 +9285,7 @@ def main(argv: list[str] | None = None) -> int:
     MAP_MODE = a.mapping
     DATASET_KEYS = a.dataset_keys
     CATCHUP = a.catchup
-    ir = json.loads(a.ir.read_text())
+    ir = json.loads(a.ir.read_text(encoding="utf-8"))
     remap = source_remap(ir, a.source_root)
     if remap:
         ir = remap_paths(ir, remap)
@@ -9338,7 +9338,7 @@ def main(argv: list[str] | None = None) -> int:
     (a.out_dir / "__init__.py").touch()
     _v = re.match(r"(\d+)\.(\d+)", str(ir.get("airflow_version") or ""))
     iso = bool(_v) and (int(_v.group(1)), int(_v.group(2))) < (2, 8)
-    (a.out_dir.parent / "runtime.py").write_text(RUNTIME.replace("AF_ISO_DT = False", f"AF_ISO_DT = {iso}", 1).replace("AF_RT_MAJOR = 2", f"AF_RT_MAJOR = {AF_MAJOR}", 1).replace('DATASET_KEYS_MODE = "path"', f'DATASET_KEYS_MODE = "{DATASET_KEYS}"', 1).replace('DBT_DIR = "dbt"', f'DBT_DIR = {DBT_DIR!r}', 1))
+    (a.out_dir.parent / "runtime.py").write_text(RUNTIME.replace("AF_ISO_DT = False", f"AF_ISO_DT = {iso}", 1).replace("AF_RT_MAJOR = 2", f"AF_RT_MAJOR = {AF_MAJOR}", 1).replace('DATASET_KEYS_MODE = "path"', f'DATASET_KEYS_MODE = "{DATASET_KEYS}"', 1).replace('DBT_DIR = "dbt"', f'DBT_DIR = {DBT_DIR!r}', 1), encoding="utf-8")
     note = ("Schedule semantics: tasks converted here use no date values, so a plain cron schedule is exact for Airflow 3 "
             "(trigger timetable) and Airflow 2 (data-interval timetable).")
     report: dict[str, Any] = {"airflow_version": ir.get("airflow_version"), "dataset_keys": DATASET_KEYS, "dags": {}}
@@ -9372,7 +9372,7 @@ def main(argv: list[str] | None = None) -> int:
             for rel, text in (summary.get("cosmos_files") or {}).items():       # dbt components (defs/<dag>_dbt*/defs.yaml) and generated profiles
                 dest = under(a.out_dir, rel[len("defs/"):]) if rel.startswith("defs/") else under(a.out_dir.parent, rel)
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(text)
+                dest.write_text(text, encoding="utf-8")
             summary = {**summary, "cosmos_files": sorted((summary.get("cosmos_files") or {}))}
             for mod_, src_ in (summary.get("local_module_files") or {}).items():        # the project's own helper modules the copied code imports: vendored so the conversion runs on its own
                 vend = a.out_dir.parent / "project_modules"
@@ -9381,17 +9381,17 @@ def main(argv: list[str] | None = None) -> int:
                     shutil.copytree(src_, vend / mod_, dirs_exist_ok=True, ignore=lambda d, names: [n for n in names if n in ("__pycache__",) or n.endswith(".pyc") or str(Path(d) / n) in LOCAL_EXCLUDED])
                     for f_, t_ in LOCAL_REWRITTEN.items():
                         if Path(f_).is_relative_to(Path(src_)):
-                            (vend / mod_ / Path(f_).relative_to(Path(src_))).write_text(t_)
+                            (vend / mod_ / Path(f_).relative_to(Path(src_))).write_text(t_, encoding="utf-8")
                 else:
                     shutil.copy2(src_, vend / f"{mod_}.py")
                     if str(src_) in LOCAL_REWRITTEN:
-                        (vend / f"{mod_}.py").write_text(LOCAL_REWRITTEN[str(src_)])
+                        (vend / f"{mod_}.py").write_text(LOCAL_REWRITTEN[str(src_)], encoding="utf-8")
                 VENDORED[0] = True
             for rel, text in (summary.get("external_files") or {}).items():          # wrapper scripts of tasks run through Pipes (external_python/<dag>__<task>.py), next to runtime.py
                 compile(text, rel, "exec")
                 dest = under(a.out_dir.parent, rel)
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(text)
+                dest.write_text(text, encoding="utf-8")
             summary = {**summary, "external_files": sorted((summary.get("external_files") or {}))}
             comp = component_files(dag, summary, a.out_dir.parent.name, code) if OUTPUT == "components" and not summary.get("cosmos") and not summary.get("cosmos_steps") else None
             if comp:
@@ -9404,7 +9404,7 @@ def main(argv: list[str] | None = None) -> int:
                         check_yaml_templates(rel, text)
                     dest = under(a.out_dir.parent, rel)
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_text(text)
+                    dest.write_text(text, encoding="utf-8")
                     if rel.startswith("callables/"):
                         (dest.parent / "__init__.py").touch()
                 ctypes_ = sorted({ln.split('dagster_community_components.')[1] for t_ in files.values() for ln in t_.splitlines() if ln.startswith('type: dagster_community_components.')})
@@ -9419,9 +9419,9 @@ def main(argv: list[str] | None = None) -> int:
                 if OUTPUT == "components":                   # the whole DAG is Python, in its own folder like every other DAG: defs/<dag>/<dag>.py
                     (a.out_dir / name).mkdir(parents=True, exist_ok=True)
                     (a.out_dir / name / "__init__.py").touch()
-                    (a.out_dir / name / f"{name}.py").write_text(nest_relative_imports(code))
+                    (a.out_dir / name / f"{name}.py").write_text(nest_relative_imports(code), encoding="utf-8")
                 else:
-                    (a.out_dir / f"{name}.py").write_text(code)
+                    (a.out_dir / f"{name}.py").write_text(code, encoding="utf-8")
                 summary = {**summary, "output": "python", "converted_with_component": False}
                 if OUTPUT == "components":
                     summary["output_reason"] = (COMPONENT_REFUSALS.get(dag["dag_id"]) or ("dbt / Cosmos DAG: converted to dbt components and Python" if summary.get("cosmos") or summary.get("cosmos_steps") else "no component form"))
@@ -9437,7 +9437,7 @@ def main(argv: list[str] | None = None) -> int:
                     tests_root = root_ if root_ != pkg_dir else pkg_dir.parent
                     (tests_root / "tests").mkdir(exist_ok=True)
                     tfile = tests_root / "tests" / f"test_{name}.py"
-                    tfile.write_text(G.render({**ti, "module": f"{pkg_dir.name}.{a.out_dir.name}.{name}" + (f".{name}" if OUTPUT == "components" else "")}))
+                    tfile.write_text(G.render({**ti, "module": f"{pkg_dir.name}.{a.out_dir.name}.{name}" + (f".{name}" if OUTPUT == "components" else "")}), encoding="utf-8")
                     summary = {**summary, "generated_tests": {"file": f"tests/{tfile.name}", "functions": 5 if ti["materialize_skip"] is None else 5, "materializes": ti["materialize_skip"] is None,
                                                              "materialize_skip_reason": ti["materialize_skip"], "needs_shell": ti["needs_shell"]}}
             summary.pop("test_info", None)
@@ -9469,7 +9469,7 @@ def main(argv: list[str] | None = None) -> int:
         reg_text_ = ("\n---\n".join(f"type: dagster_community_components.{typ_}\nattributes:\n  resource_key: {json.dumps(k_)}\n" + "".join(f"  {ak}: {json.dumps(av)}\n" for ak, av in at_.items())
                                                       for k_, (typ_, at_) in sorted(REG_RESOURCES.items())))
         check_yaml_templates("defs/registry_resources/defs.yaml", reg_text_)
-        (d_ / "defs.yaml").write_text(reg_text_)
+        (d_ / "defs.yaml").write_text(reg_text_, encoding="utf-8")
     owned = {"/".join(k) for v in report["dags"].values() if v["status"] == "converted" for k in [*v["keys"], *v.get("catalog_keys", [])]}
     ext = sorted(e for e in external if e not in owned)
     lib_res = {c: k for c, k in prov_conns.items() if k in P.RESOURCE_KINDS}
@@ -9484,7 +9484,7 @@ def main(argv: list[str] | None = None) -> int:
         by_conn = {**{c: CN.resource_entry("aws", c) for c in resources}, **{c: CN.resource_entry("snowflake", c, len(sf_resources) > 1) for c in sf_resources},
                    **{c: P.RESOURCE_KINDS[k]["ctor"](c) for c, k in lib_res.items()}}
         entries = [f"{c!r}: {ctor}" for c, ctor in sorted(by_conn.items())]
-        (a.out_dir / "resources.py").write_text("\n".join(lines) + "\n\n\n@dg.definitions\ndef resources() -> dg.Definitions:\n    return dg.Definitions(resources={" + ", ".join(entries) + "})\n")
+        (a.out_dir / "resources.py").write_text("\n".join(lines) + "\n\n\n@dg.definitions\ndef resources() -> dg.Definitions:\n    return dg.Definitions(resources={" + ", ".join(entries) + "})\n", encoding="utf-8")
     if resources or sf_resources:                   # the S3 and Snowflake connections' variable names, from the same table connections_to_resources.py uses
         report.setdefault("connections", {})
         for kind_, ids_ in (("aws", resources), ("snowflake", sf_resources)):
@@ -9507,7 +9507,7 @@ def main(argv: list[str] | None = None) -> int:
         (a.out_dir / "sources.py").write_text(
             '"""Assets that converted DAGs read, write or are triggered by but that no converted DAG produces."""\n'
             "import dagster as dg\n\n\n@dg.definitions\ndef sources() -> dg.Definitions:\n    return dg.Definitions(assets=[\n" +
-            "".join(_spec(e) for e in sorted(set(ext) | set(w_ext))) + "    ])\n")
+            "".join(_spec(e) for e in sorted(set(ext) | set(w_ext))) + "    ])\n", encoding="utf-8")
     conv = {k: v for k, v in report["dags"].items() if v["status"] == "converted"}
     report["generated"] = {"test_files": sum(1 for v in conv.values() if v.get("generated_tests")), "test_functions": sum(v["generated_tests"]["functions"] for v in conv.values() if v.get("generated_tests")),
                            "materialize_tests": sum(1 for v in conv.values() if (v.get("generated_tests") or {}).get("materializes")),
@@ -9543,7 +9543,7 @@ def main(argv: list[str] | None = None) -> int:
                 "#      dagster instance concurrency set <pool> <limit>      (or in your deployment's settings)\n"
                 "pools:\n" + "".join(f"  {k}: {n if n is not None else 'null  # set to the slot count of this Airflow pool (it lives in the Airflow metadata database)'}\n"
                                        for k, n in sorted(pools.items())))
-        (a.out_dir.parent / "concurrency_limits.yaml").write_text(text)
+        (a.out_dir.parent / "concurrency_limits.yaml").write_text(text, encoding="utf-8")
     iso_by_task = {f"{k}.{tk}": v["isolated"][tk]["requirements"] for k, v in report["dags"].items() if v["status"] == "converted" for tk in v.get("isolated") or {} if v["isolated"][tk]["requirements"]}
     dags_of = {lbl: lbl.split(".")[0] for lbl in iso_by_task}
     cross = [m for m in IS.req_conflicts([(lbl, r) for lbl, rs in iso_by_task.items() for r in rs], IS.dagster_requirements())]
@@ -9562,7 +9562,7 @@ def main(argv: list[str] | None = None) -> int:
     vend_ = a.out_dir.parent / "project_modules"
     if vend_.is_dir():                                # the copied helper modules' own third-party imports (`import cbpro` in a helper the DAG calls)
         own_ = {q.stem if q.is_file() else q.name for q in vend_.iterdir()} | {a.out_dir.parent.name, "dagster"} | {m for v in report["dags"].values() for m in v.get("local_modules") or []}
-        reqs |= third_party({q.read_text(errors="replace"): 0 for q in vend_.rglob("*.py")}) - own_
+        reqs |= third_party({q.read_text(encoding="utf-8", errors="replace"): 0 for q in vend_.rglob("*.py")}) - own_
     reqs = sorted(reqs)
     req_file = None
     if reqs:
@@ -9576,17 +9576,17 @@ def main(argv: list[str] | None = None) -> int:
             head = ["# NOT pinned: this IR records no package versions (it was read statically, or extracted with an older airflow_ir.py); pin by hand.",
                     "# Check each name before installing: a name the DAGs import may be the project's own module, and a PyPI package of the same name may be unrelated."]
         req_file = a.out_dir.parent / "converted_requirements.txt"
-        req_file.write_text("\n".join([*head, *lines]) + "\n")
+        req_file.write_text("\n".join([*head, *lines]) + "\n", encoding="utf-8")
         report["requirements_file"] = {"path": req_file.name, "pinned": pinned, "unpinned": loose, "pins_recorded": bool(ir.get("package_versions"))}
     supported = ELIDED | PY_TASKS | BASH | BASH_DEC | S3_OPS | SNOWFLAKE_OPS | PROV | P.SQL_OPS | set(P.ALIASES)
     ops = Counter(t["type"] for d in ir["dags"] for t in d["tasks"])
     report["operators"] = {ty: {"tasks": n, "mapped_by_converter": ty in supported, **operator_hint(ty, [t for d in ir["dags"] for t in d["tasks"] if t["type"] == ty])} for ty, n in ops.most_common()}
     if VENDORED[0]:
         rt_ = a.out_dir.parent / "runtime.py"
-        rt_.write_text(rt_.read_text() + "\n\n# the project's own helper modules (copied unchanged from the Airflow project's dags folder, which Airflow keeps on sys.path)\nimport sys as _sys\nfrom pathlib import Path as _Path\n_PM = str(_Path(__file__).resolve().parent / \"project_modules\")\nif _PM not in _sys.path:\n    _sys.path.insert(0, _PM)\n")
+        rt_.write_text(rt_.read_text(encoding="utf-8") + "\n\n# the project's own helper modules (copied unchanged from the Airflow project's dags folder, which Airflow keeps on sys.path)\nimport sys as _sys\nfrom pathlib import Path as _Path\n_PM = str(_Path(__file__).resolve().parent / \"project_modules\")\nif _PM not in _sys.path:\n    _sys.path.insert(0, _PM)\n", encoding="utf-8")
     if USES_KEYMAP[0]:                              # a DAG used a partition mapper over producer-chosen keys (known only after the DAGs are converted)
         rt_ = a.out_dir.parent / "runtime.py"
-        rt_.write_text(rt_.read_text() + PK.RUNTIME)
+        rt_.write_text(rt_.read_text(encoding="utf-8") + PK.RUNTIME, encoding="utf-8")
     if ir.get("needs_execution"):                         # static_ir.py: DAGs a literal reading could not decide are not in `dags`; each is named here with its reason, never guessed
         report["needs_execution"] = ir["needs_execution"]
         for n_ in ir["needs_execution"]:
@@ -9603,7 +9603,7 @@ def main(argv: list[str] | None = None) -> int:
     broken = smoke_import(a.out_dir, report) if a.smoke_import else []
     if not a.smoke_import:
         report["smoke_import"] = {"ran": False, "reason": "off by default: importing the generated modules runs their top-level code; pass --smoke-import --execute to check that every module imports"}
-    a.report.write_text(json.dumps(report, indent=1) + "\n")
+    a.report.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     _st.update(done=len(ir["dags"]), current=None, stubbed=sum(1 for r in report["dags"].values() if any(c.get("kind") == "stub" for c in r.get("caveats", []))),
                deferred=sum(1 for r in report["dags"].values() if r.get("status") != "converted"))
     c = Counter(v["status"] for v in report["dags"].values())
@@ -9617,7 +9617,7 @@ def main(argv: list[str] | None = None) -> int:
         report["components_summary"] = {"dags_with_components": n_comp, "dags_all_python": len(conv_) - n_comp, "tasks_as_components": n_ct, "tasks_as_python": n_pt,
                                         "tasks_elided": sum(len(v_.get("elided_tasks") or []) for v_ in conv_.values()),
                                         "schedules_as_components": sum(1 for v_ in conv_.values() if "CronScheduleComponent" in (v_.get("component_types") or []))}
-        a.report.write_text(json.dumps(report, indent=1) + "\n")
+        a.report.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
         print(f"components: {n_comp} DAG(s) with registry components, {len(conv_) - n_comp} all Python; tasks: {n_ct} as components, {n_pt} as Python, "
               f"{report['components_summary']['tasks_elided']} elided (EmptyOperator and the like) "
               f"(report.json `component_tasks` / `python_tasks` say which and why):")
@@ -9635,11 +9635,11 @@ def main(argv: list[str] | None = None) -> int:
               (f"; COPY these into the Dagster project (they are not pip packages): {todo}" if todo else ""))
     if LOCAL_REWRITTEN:
         report["local_modules_rewritten"] = sorted(LOCAL_REWRITTEN)
-        a.report.write_text(json.dumps(report, indent=1) + "\n")
+        a.report.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
         print(f"next: {len(LOCAL_REWRITTEN)} copied helper file(s) imported Airflow only for names the generated runtime provides (Variable, BaseHook, ...): they now import them from {RUNTIME_MODULE[0]}: {sorted(Path(x).name for x in LOCAL_REWRITTEN)}")
     if LOCAL_EXCLUDED:
         report["local_modules_left_out"] = sorted(LOCAL_EXCLUDED)
-        a.report.write_text(json.dumps(report, indent=1) + "\n")
+        a.report.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
         print(f"next: --copy-local-modules left out {len(LOCAL_EXCLUDED)} file(s) of those packages that import Airflow (the converted code does not use them, or a callable that does was inlined): {sorted(Path(x).name for x in LOCAL_EXCLUDED)}")
     if broken:
         return 3

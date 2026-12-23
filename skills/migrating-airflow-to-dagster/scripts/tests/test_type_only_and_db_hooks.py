@@ -36,7 +36,7 @@ class UsesOp(BaseOperator):
 
 def _op(tmp_path, name):
     f = tmp_path / "ops.py"
-    f.write_text(OPS)
+    f.write_text(OPS, encoding="utf-8")
     src = OPS[OPS.index(f"class {name}"):]
     src = src[:src.index("\n\n\nclass ")] if "\n\n\nclass " in src else src
     return {"name": name, "module": "ops", "file": str(f), "source": textwrap.dedent(src), "template_fields": []}
@@ -63,9 +63,9 @@ def test_a_repo_helper_that_checks_isinstance_task_instance_converts(tmp_path):
     """osm-bjk's pg_cursor.py: a helper in another project file imports TaskInstance and tests isinstance(name, TaskInstance)."""
     (tmp_path / "pg_cursor_ty.py").write_text("from airflow.models import TaskInstance\n\n\n"
                                              "def label(name: str | TaskInstance | None = None):\n"
-                                             "    return f'{name.dag_id} / {name.task_id}' if isinstance(name, TaskInstance) else name\n")
+                                             "    return f'{name.dag_id} / {name.task_id}' if isinstance(name, TaskInstance) else name\n", encoding="utf-8")
     src = "from airflow.models import BaseOperator\nfrom pg_cursor_ty import label\n\n\nclass HelperOp(BaseOperator):\n    def execute(self, context):\n        return [label(context['ti']), label('x')]\n"
-    (tmp_path / "ops_h.py").write_text(src)
+    (tmp_path / "ops_h.py").write_text(src, encoding="utf-8")
     cls = {"name": "HelperOp", "module": "ops_h", "file": str(tmp_path / "ops_h.py"), "source": src[src.index("class "):], "template_fields": []}
     rep, pkg = build(tmp_path, [task("o", "HelperOp", operator_class=cls)], "ty3")
     assert not [c for c in rep["caveats"] if c["kind"] == "stub"], rep["caveats"]

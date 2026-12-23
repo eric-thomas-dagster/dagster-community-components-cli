@@ -366,7 +366,7 @@ class FileReader:
         bad = unreadable(path, home)
         if bad:
             raise ValueError(bad)
-        self.text = path.read_text(errors="replace")
+        self.text = path.read_text(encoding="utf-8", errors="replace")
         self.tree = ast.parse(self.text)
         self.rel = os.path.relpath(path, folder)
         self.imports: dict[str, str] = {}
@@ -665,7 +665,7 @@ class FileReader:
             return
         for f in files:
             try:
-                cfg = yaml.safe_load(f.read_text())
+                cfg = yaml.safe_load(f.read_text(encoding="utf-8"))
             except Exception as e:                           # noqa: BLE001
                 self.file_reasons.append(f"{f.name}: YAML did not parse ({type(e).__name__})")
                 continue
@@ -785,7 +785,7 @@ class FileReader:
                 d.reasons.append(ESCAPED[str(f)])
                 continue
             try:
-                cfg = yaml.safe_load(f.read_text())
+                cfg = yaml.safe_load(f.read_text(encoding="utf-8"))
             except Exception as e:                                           # noqa: BLE001
                 d.reasons.append(f"{f.name}: YAML did not parse ({type(e).__name__})")
                 continue
@@ -2214,7 +2214,7 @@ def build_dag_ir(d: DagBuild, rd: FileReader, major: int) -> dict[str, Any]:
             if isinstance(val, str) and val.endswith(TEMPLATE_EXTS):
                 found = next((c for r in roots_search for c in [_template_path(r, val)] if c), None)
                 if found:
-                    files[f] = Path(found).read_text()
+                    files[f] = Path(found).read_text(encoding="utf-8")
                 else:
                     missing[f] = val
         tir: dict[str, Any] = {
@@ -2323,7 +2323,7 @@ def source_files(roots: list[Path], cap: tuple[int, int] = (3000, 8_000_000)) ->
             if key in out:
                 continue
             try:
-                t = f.read_text()
+                t = f.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
             out[key] = t
@@ -2500,8 +2500,8 @@ def main(argv: list[str] | None = None) -> int:
     MS.current().phase("inventory", done=0, units_total=None, stubbed=0, deferred=0, current="reading DAG files without executing them")
     ir = extract(a.folders, a.airflow_major, a.pythonpath)
     if a.merge_runtime:
-        ir = merge_runtime(ir, json.loads(a.merge_runtime.read_text()))
-    a.out.write_text(json.dumps(ir, indent=1, default=str) + "\n")
+        ir = merge_runtime(ir, json.loads(a.merge_runtime.read_text(encoding="utf-8")))
+    a.out.write_text(json.dumps(ir, indent=1, default=str) + "\n", encoding="utf-8")
     n_tasks = sum(len(d["tasks"]) for d in ir["dags"])
     MS.current().update(total=len(ir["dags"]), done=len(ir["dags"]), deferred=len(ir["needs_execution"]), current=None)
     print(f"static IR: {len(ir['dags'])} DAGs, {n_tasks} tasks read without executing anything; {len(ir['needs_execution'])} item(s) need execution; {len(ir['import_errors'])} file(s) did not parse")

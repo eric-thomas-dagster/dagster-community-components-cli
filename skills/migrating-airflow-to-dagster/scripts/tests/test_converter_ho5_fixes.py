@@ -38,20 +38,20 @@ def _extract_and_convert(tmp_path, files: dict[str, str], pythonpath: str = "", 
     for rel, text in files.items():
         f = proj / rel
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(textwrap.dedent(text))
+        f.write_text(textwrap.dedent(text), encoding="utf-8")
     out = tmp_path / "ir.json"
     r = subprocess.run([af_python(major), "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(proj / "dags"), "--out", str(out), "--pythonpath", str(proj / "dags"), "--pythonpath", str(proj)],
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert out.exists(), r.stderr[-1500:]
     pkg = f"ho5pk{_N[0]}"
     (tmp_path / pkg).mkdir()
-    (tmp_path / pkg / "__init__.py").write_text("")
+    (tmp_path / pkg / "__init__.py").write_text("", encoding="utf-8")
     r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(out), "--out-dir", str(tmp_path / pkg / "defs"), "--report", str(tmp_path / "r.json"), "--return-all"],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-1500:]
     sys.path.insert(0, str(tmp_path))
     sys.path.insert(0, str(tmp_path / pkg / "project_modules"))
-    return json.loads((tmp_path / "r.json").read_text())["dags"], tmp_path / pkg
+    return json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"], tmp_path / pkg
 
 
 HEAD = '''
@@ -94,7 +94,7 @@ def test_a_helper_package_with_relative_imports_is_copied_and_imported_by_its_pa
     })
     assert res.success, [str(e.event_specific_data.error)[:400] for e in res.get_step_failure_events()]
     assert _value(res, "go") == "hi!"
-    src = (Path(mod.__file__)).read_text()
+    src = (Path(mod.__file__)).read_text(encoding="utf-8")
     assert "from utils.helper import greet" in src and "from utils import constants" in src and "from .helper" not in src and "from . import" not in src
     assert (Path(mod.__file__).parent.parent / "project_modules" / "utils" / "helper.py").exists()
     assert rep["local_modules"] == ["utils"]
@@ -103,14 +103,14 @@ def test_a_helper_package_with_relative_imports_is_copied_and_imported_by_its_pa
 def test_a_relative_import_is_written_absolute_only_inside_a_package(tmp_path):
     pkg = tmp_path / "lib"
     pkg.mkdir()
-    (pkg / "__init__.py").write_text("")
-    (pkg / "m.py").write_text("from .x import a\nfrom ..up import b\nfrom . import c\n")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "m.py").write_text("from .x import a\nfrom ..up import b\nfrom . import c\n", encoding="utf-8")
     idx = C.ModuleIndex(str(pkg / "m.py"))
     segs = [idx.seg(n) for n in idx.tree.body]
     assert segs[0] == "from lib.x import a" and segs[2] == "from lib import c"
     assert segs[1].startswith("from ..up")                          # one level above the package root: not resolvable, left as written
     loose = tmp_path / "loose.py"                                   # a module that is not inside a package keeps its text
-    loose.write_text("from .x import a\n")
+    loose.write_text("from .x import a\n", encoding="utf-8")
     idx2 = C.ModuleIndex(str(loose))
     assert idx2.seg(idx2.tree.body[0]) == "from .x import a"
 
@@ -246,10 +246,10 @@ def test_the_dagrun_reprs_externally_triggered_flag_is_not_a_difference():
 def test_the_airflow_package_of_a_repository_that_is_airflow_is_not_dag_code(tmp_path):
     airflow_repo = tmp_path / "airflow_fork"
     (airflow_repo / "airflow" / "models").mkdir(parents=True)
-    (airflow_repo / "airflow" / "__init__.py").write_text("")
-    (airflow_repo / "airflow" / "models" / "dag.py").write_text("def test():\n    return 1\n")
+    (airflow_repo / "airflow" / "__init__.py").write_text("", encoding="utf-8")
+    (airflow_repo / "airflow" / "models" / "dag.py").write_text("def test():\n    return 1\n", encoding="utf-8")
     (airflow_repo / "dags").mkdir()
-    (airflow_repo / "dags" / "d.py").write_text("def mine():\n    return 1\n")
+    (airflow_repo / "dags" / "d.py").write_text("def mine():\n    return 1\n", encoding="utf-8")
     own = tmp_path / "project"                                          # a project folder that is merely called `airflow` is DAG code
     (own / "airflow" / "dags").mkdir(parents=True)
     assert CT.framework_source_dirs([str(airflow_repo)]) == [str(airflow_repo / "airflow")]

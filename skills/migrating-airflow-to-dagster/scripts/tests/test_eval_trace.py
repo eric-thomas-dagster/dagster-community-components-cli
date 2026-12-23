@@ -95,7 +95,7 @@ class K:
 
 @pytest.fixture
 def user_module(tmp_path):
-    (tmp_path / "usermod.py").write_text(MOD)
+    (tmp_path / "usermod.py").write_text(MOD, encoding="utf-8")
     sys.path.insert(0, str(tmp_path))
     import importlib
     sys.modules.pop("usermod", None)
@@ -399,18 +399,18 @@ def converted(tmp_path, source):
     import dag_spec
     dags = tmp_path / "dags"
     dags.mkdir()
-    (dags / "d.py").write_text(textwrap.dedent(source))
+    (dags / "d.py").write_text(textwrap.dedent(source), encoding="utf-8")
     ir_path = tmp_path / "ir.json"
-    r = subprocess.run([AF_PY, "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(dags), "--out", str(ir_path), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([AF_PY, "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(dags), "--out", str(ir_path), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert ir_path.exists(), r.stderr[-1500:]
-    ir = json.loads(ir_path.read_text())
+    ir = json.loads(ir_path.read_text(encoding="utf-8"))
     out = tmp_path / "conv"
     (out / "src" / "pkg" / "defs").mkdir(parents=True)
-    (out / "src" / "pkg" / "__init__.py").write_text("")
-    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir_path), "--out-dir", str(out / "src" / "pkg" / "defs"), "--report", str(out / "report.json"), "--return-all"], capture_output=True, text=True)
+    (out / "src" / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir_path), "--out-dir", str(out / "src" / "pkg" / "defs"), "--report", str(out / "report.json"), "--return-all"], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-1500:]
     spec = json.loads(json.dumps(dag_spec.build(ir["dags"][0], None, None, None, ir["airflow_version"]), default=str))
-    return spec, out / "src", json.loads((out / "report.json").read_text())["dags"]["d"], dags / "d.py"
+    return spec, out / "src", json.loads((out / "report.json").read_text(encoding="utf-8"))["dags"]["d"], dags / "d.py"
 
 
 def execute(tmp_path, tag, spec, src, entry, dag_file):
@@ -443,9 +443,9 @@ def test_a_thin_dag_becomes_substantive_and_a_changed_argument_in_the_converted_
 
     # the same conversion with one literal argument changed in the generated module
     gen = src / "pkg" / "defs" / "d.py"
-    text = gen.read_text()
+    text = gen.read_text(encoding="utf-8")
     assert "'scale': 7" in text or "scale=7" in text, text[-1500:]
-    gen.write_text(text.replace("'scale': 7", "'scale': 8").replace("scale=7", "scale=8"))
+    gen.write_text(text.replace("'scale': 7", "'scale': 8").replace("scale=7", "scale=8"), encoding="utf-8")
     bad = execute(tmp_path, "bad", spec, src, entry, dag_file)["routes"]["converter"]
     assert bad["dimensions"]["calls"]["verdict"] == "differ", bad["dimensions"]["calls"]
     row = bad["dimensions"]["calls"]["evidence"]["differences"][0]
@@ -474,9 +474,9 @@ def test_a_bash_dag_is_compared_by_what_it_ran_and_a_changed_command_is_caught(t
     assert x["dimensions"]["commands"]["verdict"] == "match", x["dimensions"]["commands"]
     assert x["dimensions"]["commands"]["commands"] == 2 and x["rollup"]["thin"] is False
     gen = src / "pkg" / "defs" / "d.py"
-    text = gen.read_text()
+    text = gen.read_text(encoding="utf-8")
     assert "echo hello-from-bash" in text
-    gen.write_text(text.replace("echo hello-from-bash", "echo hello-from-elsewhere"))
+    gen.write_text(text.replace("echo hello-from-bash", "echo hello-from-elsewhere"), encoding="utf-8")
     bad = execute(tmp_path, "bad", spec, src, entry, dag_file)["routes"]["converter"]
     c = bad["dimensions"]["commands"]
     assert c["verdict"] == "differ" and c["evidence"]["missing_in_route"] == ["echo hello-from-bash (x1)"] and c["evidence"]["extra_in_route"] == ["echo hello-from-elsewhere (x1)"]
@@ -487,18 +487,18 @@ def test_the_dagster_run_has_the_seeded_project_files_in_its_working_directory_a
     """found by the trace: `run_dagster.py` never passed the seed to the sandbox, so a route reading `include/...` failed where Airflow (which had it) did not."""
     src = tmp_path / "src"
     (src / "pkg" / "defs").mkdir(parents=True)
-    (src / "pkg" / "__init__.py").write_text("")
-    (src / "pkg" / "defs" / "__init__.py").write_text("")
-    (src / "pkg" / "defs" / "d.py").write_text("import dagster as dg\n\n\ndef read_it(name):\n    return open(name).read()\n\n\n@dg.asset\ndef a():\n    return read_it('include/x.txt')\n")
+    (src / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (src / "pkg" / "defs" / "__init__.py").write_text("", encoding="utf-8")
+    (src / "pkg" / "defs" / "d.py").write_text("import dagster as dg\n\n\ndef read_it(name):\n    return open(name).read()\n\n\n@dg.asset\ndef a():\n    return read_it('include/x.txt')\n", encoding="utf-8")
     data = tmp_path / "x.txt"
-    data.write_text("hello")
+    data.write_text("hello", encoding="utf-8")
     cfg = {"kind": "converter", "dag_id": "d", "repo_root": str(tmp_path), "out": str(tmp_path / "out.json"), "timeout_s": 60, "converter": {"src": str(src), "pkg": "pkg"},
            "sandbox": {"root": str(tmp_path / "sb"), "connections": {}, "variables": {}, "sleep_cap": None, "seed": {"include/x.txt": str(data)}, "trace": {"roots": [str(src / "pkg" / "defs" / "d.py")], "exclude": [], "cap": 100}}}
-    (tmp_path / "cfg.json").write_text(json.dumps(cfg))
+    (tmp_path / "cfg.json").write_text(json.dumps(cfg), encoding="utf-8")
     subprocess.run([sys.executable, str(SCRIPTS / "parity" / "run_dagster.py"), str(tmp_path / "cfg.json")], check=True, capture_output=True, cwd=tmp_path)
-    res = json.loads((tmp_path / "out.json").read_text())
+    res = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
     assert res["state"] == "success" and res["assets"]["a"]["value"] == '"hello"'
-    tr = json.loads((tmp_path / "out.trace.json").read_text())
+    tr = json.loads((tmp_path / "out.trace.json").read_text(encoding="utf-8"))
     assert [(c["fn"], c["args"], c["ret"]) for c in tr["calls"] if c["fn"] == "read_it"] == [("read_it", {"name": "'include/x.txt'"}, "'hello'")]
 
 
@@ -514,11 +514,11 @@ def test_a_long_string_re_indented_by_the_converter_is_compared_by_its_common_pr
 
 # ---- library plugins are not user code ---------------------------------------------------------------------------------------------------------------------
 def test_an_airflow_plugin_package_shipped_by_a_library_is_not_user_code(tmp_path):
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "some-lib"\n\n[project.entry-points."airflow.plugins"]\nsomelib = "somelib.plugin:SomePlugin"\n\n[tool.other]\nx = 1\n')
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "some-lib"\n\n[project.entry-points."airflow.plugins"]\nsomelib = "somelib.plugin:SomePlugin"\n\n[tool.other]\nx = 1\n', encoding="utf-8")
     (tmp_path / "somelib").mkdir()
-    (tmp_path / "somelib" / "__init__.py").write_text("")
+    (tmp_path / "somelib" / "__init__.py").write_text("", encoding="utf-8")
     (tmp_path / "dags").mkdir()
     assert CT.library_plugin_dirs([str(tmp_path)]) == [str(tmp_path / "somelib")]
     assert CT.library_plugin_dirs([str(tmp_path / "dags")]) == [str(tmp_path / "somelib")]
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "plain"\n')
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "plain"\n', encoding="utf-8")
     assert CT.library_plugin_dirs([str(tmp_path)]) == []                      # a project without the entry point loses nothing

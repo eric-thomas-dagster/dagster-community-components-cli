@@ -91,7 +91,7 @@ def check_spec(spec: dict[str, Any]) -> None:
 
 
 def load_repo_list(path: Path) -> list[dict[str, Any]]:
-    repos = json.loads(path.read_text())["repos"]
+    repos = json.loads(path.read_text(encoding="utf-8"))["repos"]
     for r in repos:
         check_spec(r)
     return repos
@@ -127,7 +127,7 @@ def clone(spec: dict[str, Any], work: Path) -> Path:
 def extract_ir(py: str, root: Path, folders: list[Path], out: Path) -> dict[str, Any]:
     """Run airflow_ir.py in the given interpreter. Returns the IR (or an empty one with the error)."""
     if out.exists():
-        return json.loads(out.read_text())
+        return json.loads(out.read_text(encoding="utf-8"))
     env = {**os.environ, "PYTHONWARNINGS": "ignore", "AIRFLOW__CORE__LOAD_EXAMPLES": "False"}
     cmd = [py, "-W", "ignore", str(HERE / "airflow_ir.py"), *map(str, folders), "--out", str(out), "--pythonpath", str(root), "--execute", *[x for h in GUARD_ALLOW for x in ("--allow-network", h)]]
     try:
@@ -137,7 +137,7 @@ def extract_ir(py: str, root: Path, folders: list[Path], out: Path) -> dict[str,
     if not out.exists():
         tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no output"]
         return {"dags": [], "import_errors": {"*": f"IR extraction failed: {tail[0][:200]}"}, "airflow_version": None}
-    return json.loads(out.read_text())
+    return json.loads(out.read_text(encoding="utf-8"))
 
 
 def convert(ir_path: Path, out_dir: Path) -> dict[str, Any]:
@@ -145,12 +145,12 @@ def convert(ir_path: Path, out_dir: Path) -> dict[str, Any]:
     rep = out_dir / "report.json"
     if not rep.exists():
         (out_dir / "src" / "pkg" / "defs").mkdir(parents=True, exist_ok=True)
-        deduped, dups = C.dedupe_ir(json.loads(ir_path.read_text()))                   # two files with one dag id: convert the first, which is the one the manifest row names
+        deduped, dups = C.dedupe_ir(json.loads(ir_path.read_text(encoding="utf-8")))                   # two files with one dag id: convert the first, which is the one the manifest row names
         if dups:
             ir_path = out_dir / "ir.deduped.json"
-            ir_path.write_text(json.dumps(deduped))
+            ir_path.write_text(json.dumps(deduped), encoding="utf-8")
         sh([sys.executable, str(HERE / "convert_ir.py"), str(ir_path), "--out-dir", str(out_dir / "src" / "pkg" / "defs"), "--report", str(rep), "--smoke-import", "--execute"], timeout=1800)       # `build` is opted in (--execute); the import check is what classifies a module that raises on import as broken
-    return json.loads(rep.read_text()) if rep.exists() else {"dags": {}}
+    return json.loads(rep.read_text(encoding="utf-8")) if rep.exists() else {"dags": {}}
 
 
 def static_inventory(root: Path, folders: list[Path], out: Path) -> dict[str, dict[str, Any]]:
@@ -162,7 +162,7 @@ def static_inventory(root: Path, folders: list[Path], out: Path) -> dict[str, di
             sh([sys.executable, str(HERE / "inventory.py"), str(folder), "--out", str(o)], timeout=900)
         if not o.exists():
             continue
-        for u in json.loads(o.read_text())["units"]:
+        for u in json.loads(o.read_text(encoding="utf-8"))["units"]:
             if u.get("kind") == "dag" and u.get("dag_id"):
                 res[u["dag_id"]] = {"file": os.path.relpath(folder / u["file"].split("/", 1)[-1], root), "task_ids": u.get("task_ids", [])}
     return res
@@ -352,13 +352,13 @@ def build(a: argparse.Namespace) -> int:
                 "repos": {s["name"]: {"github": s["github"], "commit": repo_commit(roots[s["name"]]), "dag_folders": [str(p.relative_to(roots[s["name"]])) for p in s.get("_folders", [])]} for s in specs if roots[s["name"]].exists()},
                 "dags": rows}
     out = work / "corpus" / "manifest.json"
-    out.write_text(C.scrub(json.dumps(manifest, indent=1, sort_keys=True), work) + "\n")                      # error text names this machine's paths: not a fact about the corpus
+    out.write_text(C.scrub(json.dumps(manifest, indent=1, sort_keys=True), work) + "\n", encoding="utf-8")                      # error text names this machine's paths: not a fact about the corpus
     print(f"wrote {out}")
     return summary(out)
 
 
 def summary(path: Path) -> int:
-    m = json.loads(Path(path).read_text())
+    m = json.loads(Path(path).read_text(encoding="utf-8"))
     rows = m["dags"]
     ext = [r for r in rows if r["extracted"]]
     elig = [r for r in rows if r.get("eligible")]

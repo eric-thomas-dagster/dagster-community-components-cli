@@ -110,7 +110,7 @@ def test_project_loads_with_lineage_kinds_checks_and_schedules_and_reports_rows_
     home = tmp_path / "home"
     home.mkdir()
     e = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(tmp_path / "files"), "DAGSTER_HOME": str(home)}
-    p = subprocess.run([str(REG_PY), "-c", _LOAD], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600)
+    p = subprocess.run([str(REG_PY), "-c", _LOAD], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600, encoding="utf-8")
     assert p.returncode == 0, p.stderr[-3000:]
     r = json.loads(p.stdout.split("RESULT", 1)[1])
     # pipeline -> pipeline: the locations between them are not assets; terminal targets and external sources are
@@ -184,7 +184,7 @@ def test_downstream_pipeline_runs_when_its_upstream_pipeline_updates_even_with_a
     home = tmp_path / "home"
     home.mkdir()
     e = {**os.environ, "PYTHONPATH": str(out / "src"), "SNAPLOGIC_FILE_ROOT": str(tmp_path / "files"), "DAGSTER_HOME": str(home)}
-    r = subprocess.run([str(REG_PY), "-c", _AUTO], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600)
+    r = subprocess.run([str(REG_PY), "-c", _AUTO], capture_output=True, text=True, env=e, cwd=tmp_path, timeout=600, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-3000:]
     res = json.loads(r.stdout.split("RESULT", 1)[1])
     assert res == {"before": 0, "after": ["q"]}

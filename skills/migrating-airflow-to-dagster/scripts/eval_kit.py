@@ -263,17 +263,17 @@ def converter_reference(conv_dir: Path, repo: str, spec: dict[str, Any], dest: P
     Looks for `<conv_dir>/<repo>.*/report.json` (or `<conv_dir>/report.json`). Returns how it was obtained; raises when no project has this DAG."""
     cands = sorted(Path(conv_dir).glob(f"{repo}.*/report.json")) + sorted(Path(conv_dir).glob("report.json"))
     for rp in cands:
-        dags = json.loads(rp.read_text()).get("dags") or {}
+        dags = json.loads(rp.read_text(encoding="utf-8")).get("dags") or {}
         if spec["dag_id"] not in dags:
             continue
         src = rp.parent
         shutil.rmtree(dest, ignore_errors=True)
         dest.mkdir(parents=True)
-        rep = json.loads(rp.read_text())
+        rep = json.loads(rp.read_text(encoding="utf-8"))
         rep["dags"] = {spec["dag_id"]: dags[spec["dag_id"]]}
         for k in [k for k in rep if k not in ("dags", "schema", "version")]:
             rep.pop(k)
-        (dest / "report.json").write_text(clean_baseline(C.scrub(json.dumps(rep, indent=1, sort_keys=True), work)) + "\n")
+        (dest / "report.json").write_text(clean_baseline(C.scrub(json.dumps(rep, indent=1, sort_keys=True), work)) + "\n", encoding="utf-8")
         names = {rewrite_prompt.safe_id(spec["dag_id"]), C.safe(spec["dag_id"])}           # the converter names the module with `safe` (a leading digit gets `_`); the prompt's id may not
         mods = sorted({m for n in names for m in [*src.glob(f"src/*/defs/{n}.py"), *(f for f in src.glob(f"src/*/defs/{n}/**/*") if f.is_file() and f.suffix in (".py", ".yaml") and "__pycache__" not in f.parts)]})   # a module per DAG, or (current converter) a folder per DAG
         if not mods and (dags[spec["dag_id"]].get("status") or "converted") != "deferred":
@@ -282,7 +282,7 @@ def converter_reference(conv_dir: Path, repo: str, spec: dict[str, Any], dest: P
         for f in files:
             t = dest / f.relative_to(src)
             t.parent.mkdir(parents=True, exist_ok=True)
-            t.write_text(clean_baseline(C.scrub(f.read_text(), work)))
+            t.write_text(clean_baseline(C.scrub(f.read_text(encoding="utf-8"), work)), encoding="utf-8")
         for f in [*dest.rglob("*")]:
             if f.is_file():
                 f.chmod(0o444)
@@ -341,7 +341,7 @@ def fix_module_name(text: str, dag_id: str, module: str) -> str:
 def make(a: argparse.Namespace) -> int:
     work = a.work.resolve()
     manifest = C.load_manifest(a.manifest)
-    sample = json.loads(a.sample.read_text())
+    sample = json.loads(a.sample.read_text(encoding="utf-8"))
     names = C.dir_names(sample["dags"])
     priv = private_dir(work, a.run)
     priv.mkdir(parents=True, exist_ok=True)
@@ -361,8 +361,8 @@ def make(a: argparse.Namespace) -> int:
         project = f"rw_{project.lstrip('_')}"[:60]
         arm = e.get("arm", "A")                                              # kits without an arm (earlier runs) are arm A: they always had the feedback tool
         if arm != "S":                                                       # ARM S gets no spec: writing one is the worker's job under the slim skill
-            (d / "spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n")
-            (d / "spec.md").write_text(md)
+            (d / "spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+            (d / "spec.md").write_text(md, encoding="utf-8")
         conv_note = None
         if arm == "S":
             if not getattr(a, "slim_skill", None):
@@ -379,7 +379,7 @@ def make(a: argparse.Namespace) -> int:
         else:
             prompt = rewrite_prompt.render(spec, md, None, project, project)
         if prompt is not None:
-            (d / "prompt.md").write_text(fix_module_name(prompt, row["dag_id"], module))
+            (d / "prompt.md").write_text(fix_module_name(prompt, row["dag_id"], module), encoding="utf-8")
         root = work / "repos" / row["repo"]
         src = C.dag_file(work, manifest, row)
         C.copy_tree_file(root, src, d / "source")
@@ -394,7 +394,7 @@ def make(a: argparse.Namespace) -> int:
             shutil.copy2(HERE / "parity" / f, d / "tools" / f)
         kit_profile = {k: v for k, v in profile.items() if k in KIT_PROFILE_KEYS}                  # what the worker's own sandbox runs can reproduce: the same retry cap, buckets, HTTP shapes and run conf the measurement uses
         if kit_profile:
-            (d / "tools" / "profile.json").write_text(json.dumps(kit_profile, indent=1, sort_keys=True) + "\n")
+            (d / "tools" / "profile.json").write_text(json.dumps(kit_profile, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         # the baseline is always obtained (the harness uses it after the worker finishes); only arm A's kit holds it
         base_note = bake_baseline(a, work, manifest, row, name, spec, priv / "baseline" / name, profile)
         if arm in ("A", "C"):
@@ -406,18 +406,18 @@ def make(a: argparse.Namespace) -> int:
             (d / "tools" / "compare_behavior.py").unlink(missing_ok=True)
             shutil.rmtree(d / "tools" / "baseline", ignore_errors=True)
         fmt = dict(dag_id=row["dag_id"], project=project, module=module, dcc_skill=dcc, profile_note=profile_note(profile))
-        (d / "TASK.md").write_text(TASK_SLIM_MD.format(**fmt) if arm == "S" else TASK_MD.format(**fmt, **arm_text(arm, fmt)))
-        (d / "WORKER_REPORT.md").write_text(REPORT_MD.format(dag_id=row["dag_id"], project=project, report_behaviour=(REPORT_BEHAVIOUR_A if arm in ("A", "C") else REPORT_BEHAVIOUR_B)).replace("this folder's prompt", "the slim skill in `skill/`" if arm == "S" else "this folder's prompt"))
+        (d / "TASK.md").write_text(TASK_SLIM_MD.format(**fmt) if arm == "S" else TASK_MD.format(**fmt, **arm_text(arm, fmt)), encoding="utf-8")
+        (d / "WORKER_REPORT.md").write_text(REPORT_MD.format(dag_id=row["dag_id"], project=project, report_behaviour=(REPORT_BEHAVIOUR_A if arm in ("A", "C") else REPORT_BEHAVIOUR_B)).replace("this folder's prompt", "the slim skill in `skill/`" if arm == "S" else "this folder's prompt"), encoding="utf-8")
         (priv / "specs").mkdir(exist_ok=True)
-        (priv / "specs" / f"{name}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n")
+        (priv / "specs" / f"{name}.spec.json").write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         index[e["key"]] = {"arm": arm, "group": e.get("group"), "baseline": base_note, "converter_reference": conv_note, "dir": name, "dag_id": row["dag_id"], "project": project, "module": module, "stratum": e["stratum"], "pattern": e["pattern"], "repo": row["repo"],
                            "source_file": str(src.relative_to(root)), "local_deps": [str(f.relative_to(root)) for f in deps], "seeded": seeded, "profile": {k: v for k, v in profile.items() if k != "moto_server"}}
-    (priv / "kit_index.json").write_text(json.dumps(index, indent=1, sort_keys=True) + "\n")
-    (priv / "kit_meta.json").write_text(json.dumps({"dcc_skill": dcc, "sample_seed": sample.get("seed"), "sample_label": sample.get("label")}, indent=1) + "\n")
-    (work / a.run / "README.md").write_text(f"# Rewrite kit `{a.run}`\n\nOne folder per DAG. Open only your own folder and read its `TASK.md` first. {len(index)} DAGs.\n")
+    (priv / "kit_index.json").write_text(json.dumps(index, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    (priv / "kit_meta.json").write_text(json.dumps({"dcc_skill": dcc, "sample_seed": sample.get("seed"), "sample_label": sample.get("label")}, indent=1) + "\n", encoding="utf-8")
+    (work / a.run / "README.md").write_text(f"# Rewrite kit `{a.run}`\n\nOne folder per DAG. Open only your own folder and read its `TASK.md` first. {len(index)} DAGs.\n", encoding="utf-8")
     if sample.get("groups"):
         import eval_sample
-        (work / a.run / "GROUPS.md").write_text(eval_sample.render_groups(sample, names))
+        (work / a.run / "GROUPS.md").write_text(eval_sample.render_groups(sample, names), encoding="utf-8")
     print(f"wrote {len(index)} worker folders under {work / a.run} and the private index in {priv}")
     problems = check_all(work, a.run, index, dcc)
     for p in problems:
@@ -444,7 +444,7 @@ def check_dir(d: Path, own_id: str, others: list[str], banned_paths: list[str], 
             out.append(f"{d.name}: arm C kit has no reference/converter/report.json")
         else:
             try:
-                dags = json.loads((rd / "report.json").read_text()).get("dags") or {}
+                dags = json.loads((rd / "report.json").read_text(encoding="utf-8")).get("dags") or {}
             except ValueError:
                 dags = {}
             if list(dags) != [own_id]:
@@ -453,7 +453,7 @@ def check_dir(d: Path, own_id: str, others: list[str], banned_paths: list[str], 
             out.append(f"{d.name}: reference/converter/ is not read-only")
     # another sampled DAG's id may legitimately appear because the worker's OWN source names it (its own file name, or a comment or `dag_id=` argument that points at another DAG): that is the worker's own
     # data, not a leak. An id that is NOT in the worker's own source files is still flagged.
-    own_src = "\n".join(f.read_text(errors="ignore") + "\n" + f.name for f in (d / "source").rglob("*") if f.is_file()) if (d / "source").exists() else ""
+    own_src = "\n".join(f.read_text(encoding="utf-8", errors="ignore") + "\n" + f.name for f in (d / "source").rglob("*") if f.is_file()) if (d / "source").exists() else ""
     for f in sorted(p for p in d.rglob("*") if p.is_file()):
         rel = f.relative_to(d)
         in_ref = arm == "C" and rel.parts[:2] == ("reference", "converter")      # arm C's declared converter reference
@@ -462,7 +462,7 @@ def check_dir(d: Path, own_id: str, others: list[str], banned_paths: list[str], 
         if rel.parts[0] == "out":
             continue
         try:
-            text = f.read_text()
+            text = f.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
         if allow:
@@ -526,13 +526,13 @@ def tools_problems(d: Path, own_id: str, arm: str = "A", baseline_expected: bool
             if "out" not in f.relative_to(d).parts[:1]:
                 out.append(f"{d.name}: arm B kit holds an Airflow result file ({f.relative_to(d)})")
         for f in ("TASK.md", "prompt.md", "WORKER_REPORT.md"):
-            if (d / f).exists() and "compare_behavior" in (d / f).read_text():
+            if (d / f).exists() and "compare_behavior" in (d / f).read_text(encoding="utf-8"):
                 out.append(f"{d.name}: arm B {f} mentions compare_behavior")
     elif baseline_expected and not (tools / "baseline" / "airflow1.json").exists():
         out.append(f"{d.name}: arm A kit should hold tools/baseline/ (the index says one was obtained) but does not")
     for p in sorted(tools.glob("*.py")):
         try:
-            tree = ast.parse(p.read_text())
+            tree = ast.parse(p.read_text(encoding="utf-8"))
         except SyntaxError:
             out.append(f"{d.name}: tools/{p.name} does not parse")
             continue
@@ -549,7 +549,7 @@ def tools_problems(d: Path, own_id: str, arm: str = "A", baseline_expected: bool
     if base.exists():
         for f in base.glob("*.json"):
             try:
-                j = json.loads(f.read_text())
+                j = json.loads(f.read_text(encoding="utf-8"))
             except ValueError:
                 out.append(f"{d.name}: tools/baseline/{f.name} is not JSON")
                 continue
@@ -560,8 +560,8 @@ def tools_problems(d: Path, own_id: str, arm: str = "A", baseline_expected: bool
 
 def check(a: argparse.Namespace) -> int:
     work = a.work.resolve()
-    index = json.loads((private_dir(work, a.run) / "kit_index.json").read_text())
-    meta = json.loads((private_dir(work, a.run) / "kit_meta.json").read_text())
+    index = json.loads((private_dir(work, a.run) / "kit_index.json").read_text(encoding="utf-8"))
+    meta = json.loads((private_dir(work, a.run) / "kit_meta.json").read_text(encoding="utf-8"))
     problems = check_all(work, a.run, index, meta["dcc_skill"])
     for p in problems:
         print("PROBLEM:", p)

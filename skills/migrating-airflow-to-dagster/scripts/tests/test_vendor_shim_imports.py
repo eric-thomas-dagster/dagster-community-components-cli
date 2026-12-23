@@ -36,20 +36,20 @@ def make(task_id):
 def test_shim_only_helper_is_copied_with_runtime_imports(tmp_path):
     dags = tmp_path / "dags"
     (dags / "helpers").mkdir(parents=True)
-    (dags / "uses_helper.py").write_text(DAG)
-    (dags / "helpers" / "__init__.py").write_text("")
-    (dags / "helpers" / "cfg.py").write_text(CFG)
-    (dags / "helpers" / "ops.py").write_text(OPS)
+    (dags / "uses_helper.py").write_text(DAG, encoding="utf-8")
+    (dags / "helpers" / "__init__.py").write_text("", encoding="utf-8")
+    (dags / "helpers" / "cfg.py").write_text(CFG, encoding="utf-8")
+    (dags / "helpers" / "ops.py").write_text(OPS, encoding="utf-8")
     subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(dags), "--out", str(tmp_path / "ir.json")], check=True, capture_output=True)
     subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "src/pkg/defs"),
                     "--report", str(tmp_path / "report.json"), "--copy-local-modules", "--no-smoke-import"], check=True, capture_output=True)
     vend = tmp_path / "src/pkg/project_modules/helpers"
-    code = (tmp_path / "src/pkg/defs/uses_helper.py").read_text()
+    code = (tmp_path / "src/pkg/defs/uses_helper.py").read_text(encoding="utf-8")
     if "from helpers" not in code and "import helpers" not in code:
         raise AssertionError("helper inlined, not imported")  # the converter inlined the helper instead of importing it: nothing to copy
-    cfg = (vend / "cfg.py").read_text()
+    cfg = (vend / "cfg.py").read_text(encoding="utf-8")
     assert "from pkg.runtime import Variable" in cfg and "airflow.models" not in cfg.replace("# was: from airflow.models", "")
     assert not (vend / "ops.py").exists()                         # uses an operator: still left out
     env = {**os.environ, "PYTHONPATH": str(tmp_path / "src")}
-    r = subprocess.run([sys.executable, "-c", "import pkg.defs.uses_helper"], env=env, capture_output=True, text=True, cwd=tmp_path)
+    r = subprocess.run([sys.executable, "-c", "import pkg.defs.uses_helper"], env=env, capture_output=True, text=True, cwd=tmp_path, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-2000:]

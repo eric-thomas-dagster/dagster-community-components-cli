@@ -185,7 +185,7 @@ def test_check_condition_called_once_for_three_stays_a_difference():
 
 # ---- recorded traces -------------------------------------------------------------------------------------------------------------------------------------
 def recorded(name, kind="rewrite"):
-    d = json.loads((HERE / "fixtures_trace" / f"{name}.json").read_text())
+    d = json.loads((HERE / "fixtures_trace" / f"{name}.json").read_text(encoding="utf-8"))
     a1 = {"calltrace": d["airflow1"], "run_epoch": None}
     return TC.compare_calls(d["spec"], a1, {"calltrace": d["airflow2"]}, {"calltrace": d["rewrite"]}, {}, kind, None)
 

@@ -96,7 +96,7 @@ def test_for_loop_and_foreach():
 
 def test_enum_files(tmp_path):
     for n in ("b.csv", "a.csv", "c.txt"):
-        (tmp_path / n).write_text("x")
+        (tmp_path / n).write_text("x", encoding="utf-8")
     assert enum_files(None, str(tmp_path), "*.csv", 1) == ["a.csv", "b.csv"]
     assert enum_files(None, str(tmp_path), "*.csv", 2) == ["a", "b"]
 

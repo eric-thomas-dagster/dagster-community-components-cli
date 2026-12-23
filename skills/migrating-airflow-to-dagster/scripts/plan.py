@@ -49,7 +49,7 @@ DAG_KINDS = {"dag", "cosmos", "dag_factory", "blueprint_dag"}
 
 
 def load(p: Path | None) -> Any:
-    return json.loads(p.read_text()) if p else None
+    return json.loads(p.read_text(encoding="utf-8")) if p else None
 
 
 def operators_of(dag_id: str, tasks: list[dict[str, Any]], ir_dag: dict[str, Any] | None) -> list[str]:
@@ -260,8 +260,8 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     plan = build(load(a.manifest), load(a.ir), load(a.report))
     a.out_dir.mkdir(parents=True, exist_ok=True)
-    (a.out_dir / "plan.json").write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")
-    (a.out_dir / "plan.md").write_text(render(plan))
+    (a.out_dir / "plan.json").write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (a.out_dir / "plan.md").write_text(render(plan), encoding="utf-8")
     print(f"plan: {len(plan['dags'])} DAGs in {len(plan['waves'])} waves, ~{plan['total_effort_days']:g} person-days (heuristic); pilot: {', '.join(c['dag_id'] for c in plan['pilot']) or 'none'}")
     return 0
 

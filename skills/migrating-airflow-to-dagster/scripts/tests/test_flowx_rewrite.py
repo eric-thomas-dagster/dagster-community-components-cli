@@ -37,34 +37,34 @@ def _spec():
 
 def test_envelope_binds_spec_text_and_source_and_a_changed_input_fails(tmp_path):
     spec = _spec()
-    (tmp_path / "d1.spec.json").write_text(json.dumps(spec))
-    (tmp_path / "d1.spec.md").write_text("# spec\n")
+    (tmp_path / "d1.spec.json").write_text(json.dumps(spec), encoding="utf-8")
+    (tmp_path / "d1.spec.md").write_text("# spec\n", encoding="utf-8")
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "d1.py").write_text("print(1)\n")
+    (tmp_path / "src" / "d1.py").write_text("print(1)\n", encoding="utf-8")
     env = RP.envelope(spec, "# spec\n", None, RP.source_hashes(spec, [tmp_path / "src"]))
     assert env["source_sha256"]["d1.py"] and env["converter_report_sha256"] is None
-    (tmp_path / "d1.envelope.json").write_text(json.dumps(env))
+    (tmp_path / "d1.envelope.json").write_text(json.dumps(env), encoding="utf-8")
     g = A.g_envelope(tmp_path / "d1.spec.json", spec, tmp_path / "src")
     assert g["passed"] is True
-    (tmp_path / "src" / "d1.py").write_text("print(2)\n")
+    (tmp_path / "src" / "d1.py").write_text("print(2)\n", encoding="utf-8")
     assert A.g_envelope(tmp_path / "d1.spec.json", spec, tmp_path / "src")["passed"] is False
-    (tmp_path / "d1.spec.md").write_text("# spec edited\n")
+    (tmp_path / "d1.spec.md").write_text("# spec edited\n", encoding="utf-8")
     g = A.g_envelope(tmp_path / "d1.spec.json", spec, None)
     assert g["passed"] is False and "spec text changed" in g["detail"]
     spec2 = {**spec, "tasks": []}
-    (tmp_path / "d1.spec.json").write_text(json.dumps(spec2))
+    (tmp_path / "d1.spec.json").write_text(json.dumps(spec2), encoding="utf-8")
     assert "spec changed" in A.g_envelope(tmp_path / "d1.spec.json", spec2, None)["detail"]
     (tmp_path / "d1.envelope.json").unlink()
     assert A.g_envelope(tmp_path / "d1.spec.json", spec2, None) is None          # no envelope: nothing to check
 
 
 def test_the_prompt_command_writes_an_envelope_next_to_the_prompt(tmp_path):
-    (tmp_path / "d1.spec.json").write_text(json.dumps(_spec()))
-    (tmp_path / "d1.spec.md").write_text("# spec\n")
+    (tmp_path / "d1.spec.json").write_text(json.dumps(_spec()), encoding="utf-8")
+    (tmp_path / "d1.spec.md").write_text("# spec\n", encoding="utf-8")
     assert RP.main([str(tmp_path / "d1.spec.json"), "--out-dir", str(tmp_path / "out")]) == 0
-    env = json.loads((tmp_path / "out" / "d1.envelope.json").read_text())
+    env = json.loads((tmp_path / "out" / "d1.envelope.json").read_text(encoding="utf-8"))
     assert env["spec_sha256"] == RP.sha256_text(RP.canonical(_spec())) and len(env["envelope_sha256"]) == 64
-    assert "lint" in (tmp_path / "out" / "d1.prompt.md").read_text()
+    assert "lint" in (tmp_path / "out" / "d1.prompt.md").read_text(encoding="utf-8")
 
 
 BROKEN = '''from airflow import DAG
@@ -80,7 +80,7 @@ with DAG("broken_dag", schedule="@daily") as dag:
 
 def test_an_import_failure_gets_a_skeleton_row_with_static_operators_and_routes_to_the_spec_rewrite(tmp_path):
     (tmp_path / "dags").mkdir()
-    (tmp_path / "dags" / "broken.py").write_text(BROKEN)
+    (tmp_path / "dags" / "broken.py").write_text(BROKEN, encoding="utf-8")
     ir = {"airflow_version": "2.10.5", "dags": [], "source_roots": [str(tmp_path / "dags")],
           "import_errors": {"broken.py": "ModuleNotFoundError: No module named 'missing_helper'", "gone.py": "SyntaxError: x", "other (IR extraction)": "ValueError: boom"}}
     rows = {(r["file"] or r["dag_ids"][0]): r for r in IMF.rows(ir)}
@@ -93,16 +93,16 @@ def test_an_import_failure_gets_a_skeleton_row_with_static_operators_and_routes_
 
 def test_skeleton_spec_reaches_dag_spec_and_the_prompt(tmp_path):
     (tmp_path / "dags").mkdir()
-    (tmp_path / "dags" / "broken.py").write_text(BROKEN)
+    (tmp_path / "dags" / "broken.py").write_text(BROKEN, encoding="utf-8")
     ir = {"airflow_version": "2.10.5", "dags": [], "source_roots": [str(tmp_path / "dags")], "import_errors": {"broken.py": "ModuleNotFoundError: No module named 'missing_helper'"}}
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
-    (tmp_path / "report.json").write_text(json.dumps({"dags": {}, "import_failed": IMF.rows(ir)}))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
+    (tmp_path / "report.json").write_text(json.dumps({"dags": {}, "import_failed": IMF.rows(ir)}), encoding="utf-8")
     assert DS.main([str(tmp_path / "ir.json"), "--report", str(tmp_path / "report.json"), "--out-dir", str(tmp_path / "rw")]) == 0
-    spec = json.loads((tmp_path / "rw" / "broken_dag.spec.json").read_text())
+    spec = json.loads((tmp_path / "rw" / "broken_dag.spec.json").read_text(encoding="utf-8"))
     assert spec["skeleton"] is True and [t["task_id"] for t in spec["tasks"]] == ["a", "b"] and spec["operators_static"]["MsSqlOperator"] == 1
-    assert "No Airflow IR exists" in (tmp_path / "rw" / "broken_dag.spec.md").read_text()
+    assert "No Airflow IR exists" in (tmp_path / "rw" / "broken_dag.spec.md").read_text(encoding="utf-8")
     assert RP.main([str(tmp_path / "rw"), "--out-dir", str(tmp_path / "rw")]) == 0
-    prompt = (tmp_path / "rw" / "broken_dag.prompt.md").read_text()
+    prompt = (tmp_path / "rw" / "broken_dag.prompt.md").read_text(encoding="utf-8")
     assert prompt.startswith("> **This DAG did not import in Airflow") and "ModuleNotFoundError" in prompt
 
 

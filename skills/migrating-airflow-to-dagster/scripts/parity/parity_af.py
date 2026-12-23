@@ -30,7 +30,7 @@ else:
         from airflow.dag_processing.dagbag import DagBag           # Airflow 3.2 and later
     except ImportError:
         from airflow.models.dagbag import DagBag                   # Airflow 3.0 and 3.1
-ids = json.load(open(ids_file))
+ids = json.load(open(ids_file, encoding="utf-8"))
 _bags = []
 class _Merged:                                   # several DAG folders (e.g. apache/airflow's two example folders)
     dags = {}
@@ -90,5 +90,5 @@ for did in ids:
     except TO: res[did] = {"error": "timeout 300s"}
     except BaseException as e: res[did] = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
     finally: signal.alarm(0)
-json.dump(res, open(out, "w"), indent=1)
+json.dump(res, open(out, "w", encoding="utf-8"), indent=1)
 print("airflow ran", len(res), "DAGs;", sum(1 for v in res.values() if v.get("state") == "success"), "succeeded;", sum(1 for v in res.values() if "error" in v), "errors")

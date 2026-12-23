@@ -17,15 +17,15 @@ import rewrite_project as RPJ  # noqa: E402
 
 def _results(tmp_path: Path, af: dict, dg: dict) -> Path:
     report = tmp_path / "report.json"
-    report.write_text(json.dumps({"dags": {"d1": {"status": "converted", "task_keys": {"t1": "d1/t1"}}}}))
-    (tmp_path / "reports.json").write_text(json.dumps({"repo": str(report)}))
-    (tmp_path / "af_repo.json").write_text(json.dumps(af))
-    (tmp_path / "dg_repo.json").write_text(json.dumps(dg))
+    report.write_text(json.dumps({"dags": {"d1": {"status": "converted", "task_keys": {"t1": "d1/t1"}}}}), encoding="utf-8")
+    (tmp_path / "reports.json").write_text(json.dumps({"repo": str(report)}), encoding="utf-8")
+    (tmp_path / "af_repo.json").write_text(json.dumps(af), encoding="utf-8")
+    (tmp_path / "dg_repo.json").write_text(json.dumps(dg), encoding="utf-8")
     return tmp_path
 
 
 def _compare(results: Path) -> int:
-    return subprocess.run([sys.executable, str(SCRIPTS / "parity" / "compare.py"), str(results)], capture_output=True, text=True).returncode
+    return subprocess.run([sys.executable, str(SCRIPTS / "parity" / "compare.py"), str(results)], capture_output=True, text=True, encoding="utf-8").returncode
 
 
 def _ok(state: str = "success", value: str = "1") -> dict:
@@ -89,22 +89,22 @@ def test_project_python_skips_a_venv_missing_a_needed_module(tmp_path):
 def test_parity_dg_supplies_project_resources(tmp_path):
     defs = tmp_path / "src" / "pkg" / "defs"
     defs.mkdir(parents=True)
-    (tmp_path / "src" / "pkg" / "__init__.py").write_text("")
-    (defs / "__init__.py").write_text("")
+    (tmp_path / "src" / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (defs / "__init__.py").write_text("", encoding="utf-8")
     (defs / "resources.py").write_text(
         "import dagster as dg\n\n\nclass Conn(dg.ConfigurableResource):\n    name: str\n\n\n"
-        "@dg.definitions\ndef resources() -> dg.Definitions:\n    return dg.Definitions(resources={'warehouse': Conn(name='wh')})\n")
+        "@dg.definitions\ndef resources() -> dg.Definitions:\n    return dg.Definitions(resources={'warehouse': Conn(name='wh')})\n", encoding="utf-8")
     (defs / "needs_conn.py").write_text(
         "import dagster as dg\n\n\n@dg.asset(key=['needs_conn', 't1'], required_resource_keys={'warehouse'})\n"
-        "def t1(context):\n    return context.resources.warehouse.name\n")
+        "def t1(context):\n    return context.resources.warehouse.name\n", encoding="utf-8")
     ids = tmp_path / "ids.json"
-    ids.write_text(json.dumps(["needs_conn"]))
+    ids.write_text(json.dumps(["needs_conn"]), encoding="utf-8")
     report = tmp_path / "report.json"
-    report.write_text(json.dumps({"dags": {"needs_conn": {"status": "converted", "task_keys": {"t1": "needs_conn/t1"}}}}))
+    report.write_text(json.dumps({"dags": {"needs_conn": {"status": "converted", "task_keys": {"t1": "needs_conn/t1"}}}}), encoding="utf-8")
     out = tmp_path / "out.json"
     r = subprocess.run([sys.executable, str(SCRIPTS / "parity" / "parity_dg.py"), str(tmp_path / "src"), str(ids), str(report), str(out)],
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-2000:]
-    res = json.loads(out.read_text())["needs_conn"]
+    res = json.loads(out.read_text(encoding="utf-8"))["needs_conn"]
     assert res.get("state") == "success", res
     assert res["tasks"]["t1"] == {"state": "success", "value": "'wh'"}

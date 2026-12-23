@@ -30,7 +30,7 @@ def load():
 
 
 def stamp():
-    with open("stamp.txt", "w") as f:
+    with open("stamp.txt", "w", encoding="utf-8") as f:
         f.write(datetime.datetime.now().isoformat())
 
 

@@ -27,7 +27,7 @@ class GateResult:
 
 def _load_defs(project: Path) -> tuple[dict | None, str]:
     proc = subprocess.run(["uv", "run", "dg", "list", "defs", "--json"], cwd=project,
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         return None, (proc.stderr or proc.stdout)[-2000:]
     start = proc.stdout.find("{")
@@ -97,8 +97,8 @@ pkg_dir = next(p for p in Path("src").iterdir() if (p / "defs").is_dir())
 defs = dg.load_from_defs_folder(path_within_project=pkg_dir)
 job = defs.get_implicit_global_asset_job_def()
 out = {}
-skip = set(json.loads(Path("sink_components.json").read_text())) if Path("sink_components.json").exists() else set()
-readers = json.loads(Path("origin_components.json").read_text()) if Path("origin_components.json").exists() else {}
+skip = set(json.loads(Path("sink_components.json").read_text(encoding="utf-8"))) if Path("sink_components.json").exists() else set()
+readers = json.loads(Path("origin_components.json").read_text(encoding="utf-8")) if Path("origin_components.json").exists() else {}
 
 
 class _DryIO(dg.IOManager):
@@ -176,7 +176,7 @@ def execute(project: Path) -> ExecResult:
     """Gate 4: run every asset once in dry-run mode."""
     res = ExecResult()
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
-                          env={**__import__("os").environ, "SDC_DRY_RUN": "1"})
+                          env={**__import__("os").environ, "SDC_DRY_RUN": "1"}, encoding="utf-8")
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("SDC_EXEC_RESULT=")), None)
     if proc.returncode != 0 or line is None:
         res.problem = f"gate 4 could not run: {(proc.stderr or proc.stdout)[-1500:]}"

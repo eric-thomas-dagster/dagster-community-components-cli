@@ -407,6 +407,7 @@ comment so the user can override.
    anywhere — Dagster code, scripts, tests, or code you generate. Dagster resolves
    type hints at runtime and the future import turns them into strings, breaking
    context-type validation.
+   Likewise, pass `encoding="utf-8"` to every text-mode file read/write and text-mode subprocess call, generated code included (Windows defaults to cp1252).
 5. **Sinks return `Output(value=None)`.** Components like `dataframe_to_csv`,
    `mongodb_writer`, `dataframe_to_avro` are sinks — they write to their own
    destination and return `None`. When combined with a project-level IO

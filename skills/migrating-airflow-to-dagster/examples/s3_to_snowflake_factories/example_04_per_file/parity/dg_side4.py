@@ -29,12 +29,12 @@ class FakeSnowflake(SnowflakeResource):
     @contextlib.contextmanager
     def get_connection(self, *a, **k): yield _Conn()
 
-attrs = yaml.safe_load(pathlib.Path("src/ex04_trial/defs/example_04_per_file/defs.yaml").read_text())["attributes"]
+attrs = yaml.safe_load(pathlib.Path("src/ex04_trial/defs/example_04_per_file/defs.yaml").read_text(encoding="utf-8"))["attributes"]
 attrs["retries"] = 0
 res = {"aws_default": FakeS3(), "snowflake_default": FakeSnowflake(account="x", user="x", password="x")}
 comp = S3PerFileLoad(**attrs)
 defs = dg.Definitions.merge(comp.build_defs(None), dg.Definitions(resources=res))
-af = json.load(open("../../af_side4.json"))
+af = json.load(open("../../af_side4.json", encoding="utf-8"))
 import tempfile
 inst = dg.DagsterInstance.local_temp(tempfile.mkdtemp())   # a persistent instance has a ref, which resource initialisation in schedule contexts needs
 sched = defs.schedules[0]
@@ -58,5 +58,5 @@ before = len(inst.get_dynamic_partitions(comp.partitions_name))
 sched.evaluate_tick(dg.build_schedule_context(scheduled_execution_time=datetime.fromisoformat(af["ticks"][0]["run_after_utc"]), instance=inst, resources=res, repository_def=defs.get_repository_def()))
 out["partitions_after_reevaluating_tick1"] = len(inst.get_dynamic_partitions(comp.partitions_name)); out["partitions_before"] = before
 out["cron"] = sched.cron_schedule; out["tz"] = sched.execution_timezone
-json.dump(out, open("../../dg_side4.json", "w"), indent=1, default=str)
+json.dump(out, open("../../dg_side4.json", "w", encoding="utf-8"), indent=1, default=str)
 print("dagster side 4 done; partitions:", out["partitions_after_reevaluating_tick1"])

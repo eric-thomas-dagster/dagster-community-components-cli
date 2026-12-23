@@ -416,7 +416,7 @@ def spark_submit(conn_env, application, args, opts, env_vars, binary="spark-subm
         cmd.append("--verbose")
     cmd.append(application)
     cmd += [str(x) for x in (args or [])]
-    proc = subprocess.run(cmd, env={**os.environ, **{str(k): str(v) for k, v in (env_vars or {}).items()}}, capture_output=True, text=True)
+    proc = subprocess.run(cmd, env={**os.environ, **{str(k): str(v) for k, v in (env_vars or {}).items()}}, capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         raise dg.Failure(description=f"spark-submit exited {proc.returncode}", metadata={"stderr": proc.stderr[-4000:], "command": " ".join(cmd)})
     return proc.stdout[-2000:]

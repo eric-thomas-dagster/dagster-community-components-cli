@@ -281,7 +281,7 @@ def test_never_expire_and_the_task_state_store_survive_a_retry_in_sync_and_async
 
 def test_task_render_template_renders_strings_and_containers_with_the_context_and_a_templates_exts_file_is_read(tmp_path):
     (tmp_path / "dags").mkdir()
-    (tmp_path / "dags" / "q.sql").write_text("select * from t where run = '{{ run_id }}' and p = '{{ params.p }}'\n")
+    (tmp_path / "dags" / "q.sql").write_text("select * from t where run = '{{ run_id }}' and p = '{{ params.p }}'\n", encoding="utf-8")
     src = '''
         from datetime import datetime
         from airflow.sdk import dag, get_current_context, task
@@ -301,18 +301,18 @@ def test_task_render_template_renders_strings_and_containers_with_the_context_an
     dags = tmp_path / "dags"
     # the template file sits next to the DAG file, as Airflow's default search path expects
     import textwrap as tw
-    (dags / "d.py").write_text(tw.dedent(src))
+    (dags / "d.py").write_text(tw.dedent(src), encoding="utf-8")
     out = tmp_path / "ir.json"
     from test_converter_stage2a_v8 import af_python
-    r = subprocess.run([af_python(3), "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([af_python(3), "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert out.exists(), r.stderr[-800:]
-    ir = json.loads(out.read_text())["dags"][0]
+    ir = json.loads(out.read_text(encoding="utf-8"))["dags"][0]
     assert ir["tasks"][0]["template_files"] == {"op_args.0": "select * from t where run = '{{ run_id }}' and p = '{{ params.p }}'\n"}
     (tmp_path / "v9_pk").mkdir()
-    (tmp_path / "v9_pk" / "__init__.py").write_text("")
-    r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(out), "--out-dir", str(tmp_path / "v9_pk" / "defs"), "--report", str(tmp_path / "r.json"), "--return-all"], capture_output=True, text=True)
+    (tmp_path / "v9_pk" / "__init__.py").write_text("", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(out), "--out-dir", str(tmp_path / "v9_pk" / "defs"), "--report", str(tmp_path / "r.json"), "--return-all"], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-800:]
-    rep = json.loads((tmp_path / "r.json").read_text())["dags"]["rt"]
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]["rt"]
     assert rep["status"] == "converted" and not [c for c in rep["caveats"] if c["kind"] == "stub"], rep["caveats"]
     sys.path.insert(0, str(tmp_path))
     res = run_assets(load_dag(tmp_path / "v9_pk", "rt"))
@@ -362,7 +362,7 @@ def test_a_module_level_object_storage_path_is_built_on_first_use_and_a_bucket_n
     mod = load_dag(pkg, "osp")                                                                   # importing does NOT need the connection (it would raise if `base` were built at import)
     res = run_assets(mod)
     assert not res.success                                                                       # `remote` needs aws_default: loud, and naming it
-    assert value(res, ["osp", "write"]) == str(local / "x.txt") and (local / "x.txt").read_text() == "hello"
+    assert value(res, ["osp", "write"]) == str(local / "x.txt") and (local / "x.txt").read_text(encoding="utf-8") == "hello"
     msgs = " ".join(e.event_specific_data.error.cause.message if e.event_specific_data.error.cause else e.event_specific_data.error.message for e in step_failures(res))
     assert "aws_default" in msgs.lower() or "AWS_DEFAULT" in msgs
 

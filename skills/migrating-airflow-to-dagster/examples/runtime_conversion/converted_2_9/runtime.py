@@ -13,7 +13,7 @@ def run_shell(context: dg.AssetExecutionContext, command: str, env: Optional[dic
     full_env = {**os.environ, **{k: str(v) for k, v in (env or {}).items()}}
     context.log.info(f"$ {command}")
     try:
-        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, env=full_env, cwd=cwd, timeout=timeout)
+        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, env=full_env, cwd=cwd, timeout=timeout, encoding="utf-8")
     except subprocess.TimeoutExpired as e:           # Airflow raises AirflowTaskTimeout: the task fails
         raise dg.Failure(description=f"execution_timeout of {timeout} s exceeded", metadata={"command": command}) from e
     if proc.stdout:

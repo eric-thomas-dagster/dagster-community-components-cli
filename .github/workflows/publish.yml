@@ -10,6 +10,9 @@ on:
       - "v*"
   workflow_dispatch: {}  # allow manual run for verifying Trusted Publishing setup
 
+env:
+  PYTHONUTF8: "1"  # UTF-8 text I/O everywhere (Windows runners default to cp1252)
+
 jobs:
   publish:
     runs-on: ubuntu-latest

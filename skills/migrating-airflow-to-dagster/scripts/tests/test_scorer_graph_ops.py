@@ -162,12 +162,12 @@ def project(tmp, name, body):
     p = tmp / name
     d = p / "src" / name / "defs"
     d.mkdir(parents=True)
-    (p / "src" / name / "__init__.py").write_text("")
-    (d / "__init__.py").write_text("")
-    (d / "m.py").write_text(body)
+    (p / "src" / name / "__init__.py").write_text("", encoding="utf-8")
+    (d / "__init__.py").write_text("", encoding="utf-8")
+    (d / "m.py").write_text(body, encoding="utf-8")
     (p / "src" / name / "definitions.py").write_text("from pathlib import Path\n\nfrom dagster import definitions, load_from_defs_folder\n\n\n@definitions\n"
-                                                    "def defs():\n    return load_from_defs_folder(path_within_project=Path(__file__).parent)\n")      # as create-dagster writes it
-    (p / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nversion = "0.1.0"\n\n[tool.dg]\ndirectory_type = "project"\n\n[tool.dg.project]\nroot_module = "{name}"\n')
+                                                    "def defs():\n    return load_from_defs_folder(path_within_project=Path(__file__).parent)\n", encoding="utf-8")      # as create-dagster writes it
+    (p / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nversion = "0.1.0"\n\n[tool.dg]\ndirectory_type = "project"\n\n[tool.dg.project]\nroot_module = "{name}"\n', encoding="utf-8")
     return p
 
 

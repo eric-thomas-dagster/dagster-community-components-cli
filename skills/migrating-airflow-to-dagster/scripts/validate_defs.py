@@ -42,7 +42,7 @@ def load_defs(project: Path) -> dict:
     env["UV_NO_SYNC"] = "1"
     env["UV_OFFLINE"] = "1"
     project = Path(project).resolve()
-    proc = subprocess.run([*dg_command(project), "list", "defs", "--json"], cwd=project, capture_output=True, text=True, env=env)
+    proc = subprocess.run([*dg_command(project), "list", "defs", "--json"], cwd=project, capture_output=True, text=True, env=env, encoding="utf-8")
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout)[-2000:])
     return json.loads(proc.stdout[proc.stdout.find("{"):])
@@ -116,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     rc = EG.activate(a, "validate_defs.py", "loads the project's definitions (`dg list defs` imports the project's code)")
     if rc is not None:
         return rc
-    manifest = json.loads(a.manifest.read_text())
+    manifest = json.loads(a.manifest.read_text(encoding="utf-8"))
     try:
         defs = load_defs(a.project)
     except RuntimeError as e:
@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"gate 1 pass; gate 2: {len(passed)} units match, {len(problems)} problem(s), {len(unplanned)} unplanned")
     if a.advance and not problems:
         n = advance_passed(manifest, passed)
-        a.manifest.write_text(json.dumps(manifest, indent=2) + "\n")
+        a.manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         print(f"advanced {n} MECH unit(s)")
     return 0 if not problems else 1
 

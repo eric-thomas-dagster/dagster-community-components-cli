@@ -20,7 +20,7 @@ import cosmos_ops as K  # noqa: E402
 
 FIX = HERE / "fixtures_cosmos"
 # the committed IR names the DAG file as /opt/airflow/dags/...; the converter reads the callable's module from that path, so point it at the real file
-IR = json.loads((FIX / "ir.json").read_text().replace("/opt/airflow/dags/", f"{FIX.as_posix()}/dags/").replace("shop_dbt_dag", "shop_zdbt_dag"))
+IR = json.loads((FIX / "ir.json").read_text(encoding="utf-8").replace("/opt/airflow/dags/", f"{FIX.as_posix()}/dags/").replace("shop_dbt_dag", "shop_zdbt_dag"))
 IR["dags"].sort(key=lambda d: ["shop_mixed", "shop_operators", "shop_zdbt_dag"].index(d["dag_id"]))       # the converter orders DAGs by id, and the first DAG to use a dbt project keeps the plain asset keys: shop_mixed sorts first (shop_dbt_dag was renamed shop_zdbt_dag for that)
 
 
@@ -29,15 +29,15 @@ def ir_with(**changes):
 
 
 def convert(tmp_path, ir, *extra, pkg="pkg"):
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     (tmp_path / "pyproject.toml").write_text(f'[project]\nname = "{pkg}"\nversion = "0.0.1"\n[tool.dg]\ndirectory_type = "project"\n'
-                                             f'[tool.dg.project]\nroot_module = "{pkg}"\ndefs_module = "{pkg}.defs"\n')
+                                             f'[tool.dg.project]\nroot_module = "{pkg}"\ndefs_module = "{pkg}.defs"\n', encoding="utf-8")
     (tmp_path / pkg).mkdir(exist_ok=True)
-    (tmp_path / pkg / "__init__.py").write_text("")
+    (tmp_path / pkg / "__init__.py").write_text("", encoding="utf-8")
     r = subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / pkg / "defs"),
-                        "--report", str(tmp_path / "r.json"), *extra], capture_output=True, text=True)
+                        "--report", str(tmp_path / "r.json"), *extra], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    return json.loads((tmp_path / "r.json").read_text())
+    return json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
 
 
 def dag_of(name, ir=IR):
@@ -47,7 +47,7 @@ def dag_of(name, ir=IR):
 # ---- the IR -------------------------------------------------------------------------------------------------------------------------
 
 def test_fixture_ir_holds_cosmos_settings_and_no_paths_or_secrets():
-    text = (FIX / "ir.json").read_text()
+    text = (FIX / "ir.json").read_text(encoding="utf-8")
     assert "/Users/" not in text and "/private/" not in text and "password" not in text.lower()
     mixed = dag_of("shop_mixed")
     g = mixed["cosmos_groups"][0]
@@ -175,7 +175,7 @@ def test_conversion_report_and_component_yaml(tmp_path):
     assert mixed["keys"] == [["shop_mixed", "extract"], ["shop_mixed", "publish"], ["customer_totals"], ["stg_orders"]]
     assert mixed["cosmos"][0]["keys"] == ["customer_totals", "stg_orders"] and mixed["cosmos"][0]["upstream_keys"] == ["shop_mixed/extract"]
     assert set(mixed["cosmos_tasks"]) == {"transform.customer_totals_run", "transform.stg_orders_run", "transform.dbt_shop_test"}
-    text = (tmp_path / "pkg" / "defs" / "shop_mixed_dbt_transform" / "defs.yaml").read_text()
+    text = (tmp_path / "pkg" / "defs" / "shop_mixed_dbt_transform" / "defs.yaml").read_text(encoding="utf-8")
     assert "type: dagster_dbt.DbtProjectComponent" in text
     assert 'select: "tag:staging customer_totals"' in text and 'exclude: "stg_customers"' in text
     assert 'cli_args: ["build", {"--vars": {"min_amount": 5}}]' in text
@@ -183,22 +183,22 @@ def test_conversion_report_and_component_yaml(tmp_path):
     assert 'project_dir: "../../dbt/dbt_shop"' in text
     # a second Cosmos group over the same project would collide on asset keys: it is keyed under by_<dag>/
     assert dags["shop_zdbt_dag"]["cosmos"][0]["prefix"] == "by_shop_zdbt_dag"
-    assert 'key_prefix: "by_shop_zdbt_dag"' in (tmp_path / "pkg" / "defs" / "shop_zdbt_dag_dbt" / "defs.yaml").read_text()
-    mixed_src = (tmp_path / "pkg" / "defs" / "shop_mixed.py").read_text()
+    assert 'key_prefix: "by_shop_zdbt_dag"' in (tmp_path / "pkg" / "defs" / "shop_zdbt_dag_dbt" / "defs.yaml").read_text(encoding="utf-8")
+    mixed_src = (tmp_path / "pkg" / "defs" / "shop_mixed.py").read_text(encoding="utf-8")
     reasons = " ".join(c["reason"] for c in mixed["caveats"])
     assert "AFTER_ALL" in reasons                                          # the behaviour difference is stated
     assert "retries" not in " ".join(c["reason"] for c in dags["shop_zdbt_dag"]["caveats"])        # retries are a behaviour change stated in a note, not a degraded unit
-    dag_src = (tmp_path / "pkg" / "defs" / "shop_zdbt_dag.py").read_text()
+    dag_src = (tmp_path / "pkg" / "defs" / "shop_zdbt_dag.py").read_text(encoding="utf-8")
     assert "'dagster/max_retries': '2'" in dag_src and "dbt retry" in dag_src and "run_retries.enabled" in dag_src       # the DAG's retries became run retries on the job
     assert dags["shop_zdbt_dag"]["cosmos"][0]["retries"] == 2
     assert "model-level lineage" in " ".join(c["reason"] for c in dags["shop_operators"]["caveats"])
     assert "dagster-dbt" in mixed["requirements"]
-    assert (tmp_path / "pkg" / "converted_requirements.txt").read_text().splitlines()[-1:] == ["dagster-dbt"]
+    assert (tmp_path / "pkg" / "converted_requirements.txt").read_text(encoding="utf-8").splitlines()[-1:] == ["dagster-dbt"]
     proj = rep["dbt"]["projects"]["dbt_shop"]
     assert proj["used_unchanged"] is True and proj["converter_changes"] == ["asset keys are prefixed `by_shop_zdbt_dag/` (the component's key_prefix; no model file changes)"]       # only what the converter changes
     assert "used unchanged" in mixed_src
     assert rep["dbt"]["projects"]["dbt_shop"]["environment"] == ["SHOP_DUCKDB_PATH"] and rep["dbt"]["projects"]["dbt_shop"]["expected_path"] == "pkg/dbt/dbt_shop"
-    assert "dbt_shop" in (tmp_path / "pkg" / "defs" / "shop_operators.py").read_text()
+    assert "dbt_shop" in (tmp_path / "pkg" / "defs" / "shop_operators.py").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("behavior,expect_cli,expect_exclude,degraded", [
@@ -240,9 +240,9 @@ def test_container_mode_dag_converts_in_every_caveats_mode_with_a_note_and_no_re
         rep = convert(tmp_path, container_ir("kubernetes", only={"shop_mixed"}) | {"dags": [d for d in container_ir("kubernetes", only={"shop_mixed"})["dags"] if d["dag_id"] == "shop_mixed"]}, *flag)["dags"]["shop_mixed"]
         assert rep["status"] == "converted" and rep["cosmos"] and not [c for c in rep["caveats"] if c["kind"] == "stub"]
         assert not any("kubernetes" in c["reason"] or "container" in c["reason"] for c in rep["caveats"])          # not a caveat: nothing to review
-    src = (tmp_path / "pkg" / "defs" / "shop_mixed.py").read_text()
+    src = (tmp_path / "pkg" / "defs" / "shop_mixed.py").read_text(encoding="utf-8")
     assert "was kubernetes in Cosmos; in Dagster dbt runs in the code location's environment" in src and "image, namespace" in src and "registry.example" not in src
-    assert 'select: "tag:staging customer_totals"' in (tmp_path / "pkg" / "defs" / "shop_mixed_dbt_transform" / "defs.yaml").read_text()
+    assert 'select: "tag:staging customer_totals"' in (tmp_path / "pkg" / "defs" / "shop_mixed_dbt_transform" / "defs.yaml").read_text(encoding="utf-8")
 
 
 def test_apply_conversion_plans_cosmos_units(tmp_path):
@@ -331,6 +331,6 @@ def test_converted_cosmos_dags_run_dbt_against_duckdb(project, tmp_path):
 
 def test_generated_tests_for_cosmos_dags_pass_and_skip_the_dbt_run_visibly(project, tmp_path):
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore", "-rs", str(tmp_path / "tests")], cwd=tmp_path, capture_output=True, text=True,
-                       env={**os.environ, "PYTHONPATH": str(tmp_path)})
+                       env={**os.environ, "PYTHONPATH": str(tmp_path)}, encoding="utf-8")
     assert r.returncode == 0 and "12 passed, 3 skipped" in r.stdout, r.stdout[-1500:]
     assert "runs dbt (Cosmos) against a warehouse" in r.stdout or "calls external systems" in r.stdout

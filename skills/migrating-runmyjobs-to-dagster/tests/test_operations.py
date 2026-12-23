@@ -84,10 +84,10 @@ def test_the_code_version_changes_with_the_command():
 
 def test_owners_must_be_a_team_or_an_email(tmp_path):
     from pathlib import Path
-    d = yaml.safe_load((Path(__file__).parent / "fixtures" / "linear_chain.yaml").read_text())
+    d = yaml.safe_load((Path(__file__).parent / "fixtures" / "linear_chain.yaml").read_text(encoding="utf-8"))
     d["chains"][0]["owners"] = ["finance"]
     bad = tmp_path / "m.yaml"
-    bad.write_text(yaml.safe_dump(d))
+    bad.write_text(yaml.safe_dump(d), encoding="utf-8")
     with pytest.raises(ModelError, match="owners entries"):
         load_model(bad)
 

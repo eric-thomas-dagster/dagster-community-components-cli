@@ -104,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
             dags[dag_id] = {"file": os.path.relpath(dag.fileloc, folder), "tasks": sorted(dag.task_dict), "schedule": str(sched)[:200]}
     for i, msg in enumerate(logged):          # dag-factory logs a failure and skips the file: no DAG, no import error
         errors[f"(logged failure {i + 1})"] = msg
-    a.out.write_text(json.dumps({"dags": dags, "import_errors": errors}, indent=1) + "\n")
+    a.out.write_text(json.dumps({"dags": dags, "import_errors": errors}, indent=1) + "\n", encoding="utf-8")
     print(f"airflow parsed {len(dags)} DAGs, {sum(len(d['tasks']) for d in dags.values())} tasks; {len(errors)} file(s) failed to import")
     for f, e in list(errors.items())[:10]:
         print(f"  import error: {f}: {e}")

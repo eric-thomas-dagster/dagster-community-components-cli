@@ -47,7 +47,7 @@ def reg227(monkeypatch):
 
 
 def _yaml(tmp_path, pkg, dag="d1"):
-    return (tmp_path / pkg / "defs" / dag / "components" / "defs.yaml").read_text()
+    return (tmp_path / pkg / "defs" / dag / "components" / "defs.yaml").read_text(encoding="utf-8")
 
 
 def _comp(mod_path):
@@ -111,11 +111,11 @@ def test_a_templated_shell_command_is_a_template_vars_component_and_a_leak_keeps
     monkeypatch.setattr(C, "TV", TV)
     out = tmp_path / "leak"
     (out / "pkgtv2" / "defs").mkdir(parents=True)
-    (out / "ir.json").write_text(json.dumps(ir_of(_ds_shell(), kind="cron_data_interval")))
+    (out / "ir.json").write_text(json.dumps(ir_of(_ds_shell(), kind="cron_data_interval")), encoding="utf-8")
     assert C.main([str(out / "ir.json"), "--output", "components", "--out-dir", str(out / "pkgtv2" / "defs"), "--report", str(out / "r.json")]) == 0
-    r2 = json.loads((out / "r.json").read_text())["dags"]["d1"]
+    r2 = json.loads((out / "r.json").read_text(encoding="utf-8"))["dags"]["d1"]
     assert r2["output"] == "python" and "Dagster would render" in r2["output_reason"]
-    assert not list((out / "pkgtv2" / "defs").rglob("*.yaml")) or all(not TV.yaml_jinja_leaks(p.read_text()) for p in (out / "pkgtv2" / "defs").rglob("*.yaml"))
+    assert not list((out / "pkgtv2" / "defs").rglob("*.yaml")) or all(not TV.yaml_jinja_leaks(p.read_text(encoding="utf-8")) for p in (out / "pkgtv2" / "defs").rglob("*.yaml"))
 
 
 def test_a_template_with_no_token_keeps_the_task_a_python_step_with_the_reason(tmp_path):
@@ -146,7 +146,7 @@ def test_a_templated_trigger_conf_is_written_as_template_vars_tags(tmp_path):
     t = op("go", "TriggerDagRunOperator", args={"trigger_dag_id": "d1", "conf": {"day": "{{ ds }}"}, "wait_for_completion": False})
     ir = ir_of(t, kind="cron_data_interval")
     (tmp_path / "pkgtv5").mkdir()
-    (tmp_path / "pkgtv5" / "definitions.py").write_text("")
+    (tmp_path / "pkgtv5" / "definitions.py").write_text("", encoding="utf-8")
     _convert(tmp_path, ir, "pkgtv5")
     y = _yaml(tmp_path, "pkgtv5")
     assert "TriggerJobAssetComponent" in y and "template_vars: true" in y and '\\"day\\": \\"{ds}\\"' in y and "{{" not in y
@@ -366,9 +366,9 @@ def test_a_bteq_script_with_errorcode_branches_runs_on_teradata_resource_with_a_
     t = op("bt", "BteqOperator", args={"bteq": PROGRAM, "ttu_conn_id": "td_main"}, tf={"bteq": PROGRAM})
     rep = _convert(tmp_path, ir_of(t), "pkgtd")["dags"]["d1"]
     assert rep["output"] == "components" and rep["registry_resources"] == ["td_main__teradata"] and "teradatasql" in rep["requirements"]
-    blob = "".join(p.read_text() for p in (tmp_path / "pkgtd").rglob("*") if p.is_file() and p.suffix in (".py", ".yaml", ".txt")) + json.dumps(rep)
+    blob = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "pkgtd").rglob("*") if p.is_file() and p.suffix in (".py", ".yaml", ".txt")) + json.dumps(rep)
     assert "S3cretPw" not in blob
-    res_yaml = (tmp_path / "pkgtd" / "defs" / "registry_resources" / "defs.yaml").read_text()
+    res_yaml = (tmp_path / "pkgtd" / "defs" / "registry_resources" / "defs.yaml").read_text(encoding="utf-8")
     assert "TeradataResourceComponent" in res_yaml and 'password_env_var: "TD_MAIN_PASSWORD"' in res_yaml and 'host: "{{ env.TD_MAIN_HOST }}"' in res_yaml
     assert _reason(rep, "teradata_resource (0.10.227)") and _reason(rep, "one Teradata session")
     for k, v in (("TD_MAIN_HOST", "td.local"), ("TD_MAIN_USER", "etl"), ("TD_MAIN_PASSWORD", "pw-from-env")):

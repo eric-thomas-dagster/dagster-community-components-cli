@@ -70,10 +70,10 @@ def _manifest(tmp: Path) -> Path:
     for cid, cat, attrs in (("foobar_resource", "resource", ["resource_key", "job_name", "region"]), ("zzz_resource", "resource", ["resource_key"]), ("http_resource", "resource", ["base_url"])):
         d = reg / "resources" / cid
         d.mkdir(parents=True)
-        (d / "schema.json").write_text(json.dumps({"attributes": {a: {"type": "string", "required": a == "resource_key"} for a in attrs}}))
+        (d / "schema.json").write_text(json.dumps({"attributes": {a: {"type": "string", "required": a == "resource_key"} for a in attrs}}), encoding="utf-8")
         comps.append({"id": cid, "name": "".join(w.title() for w in cid.split("_")), "category": cat, "description": f"{cid} for tests", "path": f"resources/{cid}", "tags": [cid.split("_")[0]],
                       "keywords": [], "validation": {"level": "code"}})
-    (reg / "manifest.json").write_text(json.dumps({"version": "1.0.0", "components": comps}))
+    (reg / "manifest.json").write_text(json.dumps({"version": "1.0.0", "components": comps}), encoding="utf-8")
     return reg
 
 
@@ -88,11 +88,11 @@ def fixture(tmp_path):
         z.writestr("airflow/providers/fake/hooks/foobar.py", HOOKS)
         z.writestr("airflow/providers/fake/tests/test_x.py", "class NotMeOperator: pass\n")          # tests are skipped
         z.writestr("airflow/providers/fake/__init__.py", "")
-    (prov / "lock.json").write_text(json.dumps({"apache-airflow-providers-fake": {"version": "1.0.0", "filename": "x.whl", "sha256": "0"}}))
-    (prov / "dagster_libs.json").write_text(json.dumps({"dagster-aws": {"exists": True}}))
+    (prov / "lock.json").write_text(json.dumps({"apache-airflow-providers-fake": {"version": "1.0.0", "filename": "x.whl", "sha256": "0"}}), encoding="utf-8")
+    (prov / "dagster_libs.json").write_text(json.dumps({"dagster-aws": {"exists": True}}), encoding="utf-8")
     corpus = tmp_path / "repos"
     (corpus / "somerepo" / "dags").mkdir(parents=True)
-    (corpus / "somerepo" / "dags" / "d.py").write_text(DAG)
+    (corpus / "somerepo" / "dags" / "d.py").write_text(DAG, encoding="utf-8")
     return prov, _manifest(tmp_path), corpus
 
 

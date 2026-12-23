@@ -140,7 +140,7 @@ def library_plugin_dirs(roots: list[str]) -> list[str]:
             if not pp.is_file():
                 continue
             try:
-                text = pp.read_text()
+                text = pp.read_text(encoding="utf-8")
             except OSError:
                 continue
             m = re.search(r"^\[project\.entry-points\.[\"']airflow\.plugins[\"']\]\s*\n((?:[^\[\n][^\n]*\n?)*)", text, re.M)

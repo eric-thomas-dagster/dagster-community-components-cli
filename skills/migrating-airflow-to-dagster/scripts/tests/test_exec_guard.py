@@ -75,7 +75,7 @@ def test_connection_uri_check():
 
 def test_sandbox_env_file_is_parsed_and_checked(tmp_path):
     f = tmp_path / "sb.env"
-    f.write_text("# fakes\nAIRFLOW_CONN_DB=postgres://u:p@127.0.0.1/d\nexport AIRFLOW_VAR_REGION='eu'\n")
+    f.write_text("# fakes\nAIRFLOW_CONN_DB=postgres://u:p@127.0.0.1/d\nexport AIRFLOW_VAR_REGION='eu'\n", encoding="utf-8")
     assert EG.parse_env_file(f) == {"AIRFLOW_CONN_DB": "postgres://u:p@127.0.0.1/d", "AIRFLOW_VAR_REGION": "eu"}
 
 
@@ -87,7 +87,7 @@ def run(cmd, env=None, **kw):
 @pytest.mark.parametrize("tool", ["airflow_ir.py", "airflow_truth.py"])
 def test_execution_is_opt_in(tmp_path, tool):
     (tmp_path / "dags").mkdir()
-    (tmp_path / "dags" / "d.py").write_text("raise SystemExit('the DAG file was executed')\n")
+    (tmp_path / "dags" / "d.py").write_text("raise SystemExit('the DAG file was executed')\n", encoding="utf-8")
     r = run([sys.executable, str(SCRIPTS / tool), str(tmp_path / "dags"), "--out", str(tmp_path / "o.json")], env=NO_OPT_IN)
     assert r.returncode == 3, r.stderr
     assert "--execute" in r.stderr and "static_ir.py" in r.stderr and "production" in r.stderr
@@ -125,14 +125,14 @@ def test_extraction_blocks_non_loopback_socket_and_allows_loopback(tmp_path):
     ls = Listener()
     marker = tmp_path / "blocked.txt"
     (tmp_path / "dags").mkdir()
-    (tmp_path / "dags" / "d.py").write_text(textwrap.dedent(DAG_TOUCHES_NETWORK.format(port=ls.port, marker=str(marker))))
+    (tmp_path / "dags" / "d.py").write_text(textwrap.dedent(DAG_TOUCHES_NETWORK.format(port=ls.port, marker=str(marker))), encoding="utf-8")
     env = {**os.environ, "AWS_ACCESS_KEY_ID": "AKIAREALLOOKING", "AIRFLOW_CONN_PROD": "postgres://u:p@db.prod.example.com/x"}
     r = run([af_python(2), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(tmp_path / "dags"), "--out", str(tmp_path / "ir.json"), "--execute"], env=env)
     ls.close()
     assert r.returncode == 0, r.stderr[-800:]
     assert ls.hits >= 1                                                         # loopback still works
-    assert marker.exists() and "203.0.113.9" in marker.read_text() and "--allow-network HOST" in marker.read_text()
-    assert [d["dag_id"] for d in json.loads((tmp_path / "ir.json").read_text())["dags"]] == ["net_dag"]
+    assert marker.exists() and "203.0.113.9" in marker.read_text(encoding="utf-8") and "--allow-network HOST" in marker.read_text(encoding="utf-8")
+    assert [d["dag_id"] for d in json.loads((tmp_path / "ir.json").read_text(encoding="utf-8"))["dags"]] == ["net_dag"]
     assert "[safety guard]" in r.stderr and "AWS_ACCESS_KEY_ID" in r.stderr and "AKIAREALLOOKING" not in r.stderr + r.stdout      # banner names the variable, never the value
     assert "blocked 1 network attempt" in r.stderr and "203.0.113.9" in r.stderr
 
@@ -146,20 +146,20 @@ def test_extraction_cannot_read_parent_credentials(tmp_path):
         from airflow.operators.empty import EmptyOperator
         with DAG("leak_dag", start_date=datetime(2024, 1, 1), schedule=None, description=repr([os.environ.get("AWS_SECRET_ACCESS_KEY"), os.environ.get("AIRFLOW_CONN_PROD")])):
             EmptyOperator(task_id="t")
-    """))
+    """), encoding="utf-8")
     env = {**os.environ, "AWS_SECRET_ACCESS_KEY": "shh-secret", "AIRFLOW_CONN_PROD": "postgres://u:p@db.prod.example.com/x"}
     r = run([af_python(2), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(tmp_path / "dags"), "--out", str(tmp_path / "ir.json"), "--execute"], env=env)
     assert r.returncode == 0, r.stderr[-500:]
-    assert json.loads((tmp_path / "ir.json").read_text())["dags"][0]["description"] == "[None, None]"
+    assert json.loads((tmp_path / "ir.json").read_text(encoding="utf-8"))["dags"][0]["description"] == "[None, None]"
 
 
 def test_sandbox_env_with_non_loopback_connection_is_refused(tmp_path):
     (tmp_path / "dags").mkdir()
     f = tmp_path / "sb.env"
-    f.write_text("AIRFLOW_CONN_DB=postgres://u:p@db.prod.example.com/x\n")
+    f.write_text("AIRFLOW_CONN_DB=postgres://u:p@db.prod.example.com/x\n", encoding="utf-8")
     r = run([sys.executable, str(SCRIPTS / "airflow_ir.py"), str(tmp_path / "dags"), "--out", str(tmp_path / "o.json"), "--execute", "--sandbox-env", str(f)])
     assert r.returncode == 4 and "db.prod.example.com" in r.stderr and "--allow-network HOST" in r.stderr
-    f.write_text("AIRFLOW_CONN_DB=postgres://u:p@127.0.0.1/x\n")
+    f.write_text("AIRFLOW_CONN_DB=postgres://u:p@127.0.0.1/x\n", encoding="utf-8")
     r = run([af_python(2), str(SCRIPTS / "airflow_ir.py"), str(tmp_path / "dags"), "--out", str(tmp_path / "o.json"), "--execute", "--sandbox-env", str(f)])
     assert r.returncode == 0 and "sandbox env file loaded" in r.stderr
 
@@ -181,13 +181,13 @@ def test_allow_network_lets_the_named_host_through(tmp_path):
             ok = "blocked: " + str(e)[:40]
         with DAG("allow_dag", start_date=datetime(2024, 1, 1), schedule=None, description=ok):
             EmptyOperator(task_id="t")
-    """))
+    """), encoding="utf-8")
     out = tmp_path / "ir.json"
     r = run([af_python(2), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(tmp_path / "dags"), "--out", str(out), "--execute", "--allow-network", "fake-allowed-host.example.org"])
     ls.close()
-    assert json.loads(out.read_text())["dags"][0]["description"] == "resolve-attempted", r.stderr[-400:]
+    assert json.loads(out.read_text(encoding="utf-8"))["dags"][0]["description"] == "resolve-attempted", r.stderr[-400:]
     r = run([af_python(2), "-W", "ignore", str(SCRIPTS / "airflow_ir.py"), str(tmp_path / "dags"), "--out", str(out), "--execute"])
-    assert json.loads(out.read_text())["dags"][0]["description"].startswith("blocked"), r.stderr[-400:]
+    assert json.loads(out.read_text(encoding="utf-8"))["dags"][0]["description"].startswith("blocked"), r.stderr[-400:]
 
 
 # ---- a parity task run ---------------------------------------------------------------------------------------------------------------------------------
@@ -214,27 +214,27 @@ PARITY_DAG = """
 def test_parity_task_run_blocks_non_loopback_and_allows_loopback(tmp_path):
     ls = Listener()
     dag = tmp_path / "d.py"
-    dag.write_text(textwrap.dedent(PARITY_DAG.format(port=ls.port)))
+    dag.write_text(textwrap.dedent(PARITY_DAG.format(port=ls.port)), encoding="utf-8")
     root = tmp_path / "sb"
     cfg = {"kind": "airflow", "dag_file": str(dag), "dag_id": "parity_net", "repo_root": str(tmp_path), "out": str(tmp_path / "res.json"), "timeout_s": 120, "sandbox": {"root": str(root), "connections": {}, "variables": {}}}
-    (tmp_path / "cfg.json").write_text(json.dumps(cfg))
+    (tmp_path / "cfg.json").write_text(json.dumps(cfg), encoding="utf-8")
     log = tmp_path / "guard.log"
     env = {**os.environ, "AF_GUARD_LOG": str(log)}
     r = run([af_python(2), "-W", "ignore", str(SCRIPTS / "parity" / "run_airflow.py"), str(tmp_path / "cfg.json")], env=env)
     ls.close()
-    res = json.loads((tmp_path / "res.json").read_text())
+    res = json.loads((tmp_path / "res.json").read_text(encoding="utf-8"))
     assert ls.hits >= 1, r.stderr[-500:]                                      # the loopback task reached the listener
     assert res["tasks"]["loopback_task"]["state"] == "success", res
     assert res["tasks"]["outbound_task"]["state"] == "failed", res            # the non-loopback task could not connect
-    assert "203.0.113.9" in log.read_text()
+    assert "203.0.113.9" in log.read_text(encoding="utf-8")
     assert "LEAKED" not in json.dumps(res)
 
 
 def test_parity_connection_to_a_real_looking_host_is_refused(tmp_path):
     dag = tmp_path / "d.py"
-    dag.write_text("x = 1\n")
+    dag.write_text("x = 1\n", encoding="utf-8")
     cfg = {"kind": "airflow", "dag_file": str(dag), "dag_id": "x", "repo_root": str(tmp_path), "out": str(tmp_path / "res.json"), "timeout_s": 60,
            "sandbox": {"root": str(tmp_path / "sb"), "connections": {"prod_db": "postgres://u:p@db.prod.example.com/x"}, "variables": {}}}
-    (tmp_path / "cfg.json").write_text(json.dumps(cfg))
+    (tmp_path / "cfg.json").write_text(json.dumps(cfg), encoding="utf-8")
     r = run([sys.executable, str(SCRIPTS / "parity" / "run_dagster.py"), str(tmp_path / "cfg.json")])
     assert r.returncode != 0 and "db.prod.example.com" in r.stderr + r.stdout and "--allow-network HOST" in r.stderr + r.stdout

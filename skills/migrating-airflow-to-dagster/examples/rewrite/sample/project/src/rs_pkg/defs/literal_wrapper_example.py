@@ -17,7 +17,7 @@ class EchoConfig(dg.Config):
 
 
 def _echo(text: str) -> str:
-    proc = subprocess.run(["bash", "-c", f"echo {text}"], capture_output=True, text=True)
+    proc = subprocess.run(["bash", "-c", f"echo {text}"], capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         raise dg.Failure(description=f"the command exited {proc.returncode}", metadata={"stderr": proc.stderr[-2000:]})
     return proc.stdout.strip()

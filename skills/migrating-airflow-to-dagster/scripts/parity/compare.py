@@ -58,13 +58,13 @@ def dropped_callbacks(rep):
 
 
 def main(results):
-    reports = json.load(open(f"{results}/reports.json"))
+    reports = json.load(open(f"{results}/reports.json", encoding="utf-8"))
     tot = collections.Counter(); problems = []; callbacks = []
     for af_path in sorted(glob.glob(f"{results}/af_*.json")):
         repo = os.path.basename(af_path)[3:-5]; dg_path = f"{results}/dg_{repo}.json"
         if not os.path.exists(dg_path):
             continue
-        A = json.load(open(af_path)); D = json.load(open(dg_path)); rep = json.load(open(reports[repo]))["dags"]
+        A = json.load(open(af_path, encoding="utf-8")); D = json.load(open(dg_path, encoding="utf-8")); rep = json.load(open(reports[repo], encoding="utf-8"))["dags"]
         c = collections.Counter()
         for did in A:
             if rep.get(did, {}).get("status") != "converted":      # a result for a DAG that is no longer converted

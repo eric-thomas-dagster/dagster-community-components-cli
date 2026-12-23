@@ -30,7 +30,7 @@ def fake_run_group(monkeypatch, probe_rc=1, install_rc=0, timeout=False):
 
 def test_requirement_lines_read_the_file_and_narrow_to_the_dag(tmp_path):
     (tmp_path / "pkg").mkdir()
-    (tmp_path / "pkg" / "converted_requirements.txt").write_text("pymongo>=4\npsycopg2-binary\nother==1\n")
+    (tmp_path / "pkg" / "converted_requirements.txt").write_text("pymongo>=4\npsycopg2-binary\nother==1\n", encoding="utf-8")
     assert EB.requirement_lines(tmp_path) == ["other==1", "psycopg2-binary", "pymongo>=4"]
     assert EB.requirement_lines(tmp_path, {"requirements": ["PyMongo>=4"]}) == ["pymongo>=4"]
     assert EB.requirement_lines(tmp_path / "nope") == []
@@ -68,11 +68,11 @@ def test_missing_module_maps_to_requirement():
 
 
 def test_assess_records_environment_and_reports_missing_package_as_environment_note(tmp_path):
-    (tmp_path / "converter.log").write_text("Traceback\nModuleNotFoundError: No module named 'pymongo'\n")
+    (tmp_path / "converter.log").write_text("Traceback\nModuleNotFoundError: No module named 'pymongo'\n", encoding="utf-8")
     env = {"status": "failed", "requirements": REQS, "overlay": None, "detail": "no matching distribution"}
     res = EB.assess(tmp_path, {"tasks": []}, "d", {"status": "converted"}, tmp_path, ["converter"], {}, {}, 1.0, environment=env)
     route = res["routes"]["converter"]
     assert route["rollup"]["verdict"] == "not-comparable" and route["rollup"]["why"].startswith("environment:")
     assert "pymongo" in route["environment_note"]
-    saved = json.loads((tmp_path / "behavior.json").read_text())
+    saved = json.loads((tmp_path / "behavior.json").read_text(encoding="utf-8"))
     assert saved["environment"]["converter_requirements"]["status"] == "failed"

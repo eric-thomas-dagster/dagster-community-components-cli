@@ -28,7 +28,7 @@ def leaves(x):
 
 def secrets():
     """Every string value in the fixture except the connection types: the passwords, tokens, hosts, logins, URIs and every piece of every `extra` JSON (parsed as well)."""
-    data = json.loads(FIXTURE.read_text())
+    data = json.loads(FIXTURE.read_text(encoding="utf-8"))
     out = set()
     for rec in data.values():
         for k, v in rec.items():
@@ -47,7 +47,7 @@ def secrets():
 
 
 def run(tmp_path, src=FIXTURE):
-    r = subprocess.run([sys.executable, str(HERE.parent / "connections_to_resources.py"), str(src), "--out-dir", str(tmp_path / "out")], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(HERE.parent / "connections_to_resources.py"), str(src), "--out-dir", str(tmp_path / "out")], capture_output=True, text=True, encoding="utf-8")
     return r
 
 
@@ -55,7 +55,7 @@ def everything(tmp_path, r):
     text = r.stdout + r.stderr
     for p in sorted((tmp_path / "out").rglob("*")):
         if p.is_file():
-            text += p.name + p.read_text()
+            text += p.name + p.read_text(encoding="utf-8")
     return text
 
 
@@ -70,47 +70,47 @@ def test_no_secret_value_appears_anywhere_in_the_output(tmp_path):
 
 def test_a_malformed_export_does_not_echo_its_content(tmp_path):
     bad = tmp_path / "bad.json"
-    bad.write_text('{"aws_default": {"conn_type": "aws", "password": "FAKE-ECHO-ME-pw-123", ')          # truncated
+    bad.write_text('{"aws_default": {"conn_type": "aws", "password": "FAKE-ECHO-ME-pw-123", ', encoding="utf-8")          # truncated
     r = run(tmp_path, bad)
     assert "FAKE-ECHO-ME" not in everything(tmp_path, r)
-    missing = subprocess.run([sys.executable, str(HERE.parent / "connections_to_resources.py"), str(tmp_path / "nope.json"), "--out-dir", str(tmp_path / "o2")], capture_output=True, text=True)
+    missing = subprocess.run([sys.executable, str(HERE.parent / "connections_to_resources.py"), str(tmp_path / "nope.json"), "--out-dir", str(tmp_path / "o2")], capture_output=True, text=True, encoding="utf-8")
     assert missing.returncode != 0 and "could not read the input file" in missing.stderr
 
 
 def test_types_map_to_the_documented_kinds_and_unknown_types_become_placeholders(tmp_path):
     run(tmp_path)
-    rows = {r["conn_id"]: r for r in json.loads((tmp_path / "out" / "connections_summary.json").read_text())["connections"]}
+    rows = {r["conn_id"]: r for r in json.loads((tmp_path / "out" / "connections_summary.json").read_text(encoding="utf-8"))["connections"]}
     assert {k: v["kind"] for k, v in rows.items()} == {
         "aws_default": "aws", "snowflake_default": "snowflake", "warehouse_pg": "sql", "partner_api": "http", "slack_alerts": "slack_webhook", "slack_bot": "slack", "sftp_drop": "ssh",
         "gcp_main": "gcp", "bq_reporting": "bigquery", "dbx": "databricks", "dbt_cloud_default": "dbt_cloud", "airbyte_default": "airbyte", "fivetran_default": "fivetran",
         "k8s_default": "kubernetes", "smtp_default": "smtp", "wasb_default": "unmapped", "weird_legacy": "unmapped"}
     assert rows["warehouse_pg"]["env"] == ["WAREHOUSE_PG_URL"] and rows["warehouse_pg"]["in_step"] is True
     assert "ADLS2Resource" in rows["wasb_default"]["note"]
-    summary = (tmp_path / "out" / "connections_summary.md").read_text()
+    summary = (tmp_path / "out" / "connections_summary.md").read_text(encoding="utf-8")
     assert "Unmapped" in summary and "`weird_legacy`" in summary and "postgres_resource" in summary
-    res = (tmp_path / "out" / "resources_connections.py").read_text()
+    res = (tmp_path / "out" / "resources_connections.py").read_text(encoding="utf-8")
     assert "UnmappedConnection(conn_id='weird_legacy', conn_type='mongo')" in res and "TODO" in res
 
 
 def test_env_example_has_names_only(tmp_path):
     run(tmp_path)
-    lines = [ln for ln in (tmp_path / "out" / ".env.example").read_text().splitlines() if ln and not ln.startswith("#")]
+    lines = [ln for ln in (tmp_path / "out" / ".env.example").read_text(encoding="utf-8").splitlines() if ln and not ln.startswith("#")]
     assert lines and all(re.fullmatch(r"[A-Z][A-Z0-9_]*=", ln) for ln in lines)             # NAME= and nothing after the equals sign
     assert "WAREHOUSE_PG_URL=" in lines and "SNOWFLAKE_PASSWORD=" in lines and len(lines) == len(set(lines))
 
 
 def test_names_only_lists_work(tmp_path):
     names = tmp_path / "names.txt"
-    names.write_text("aws_default\nwarehouse_pg\n# a comment\n")
+    names.write_text("aws_default\nwarehouse_pg\n# a comment\n", encoding="utf-8")
     r = run(tmp_path, names)
     assert r.returncode == 0
-    rows = json.loads((tmp_path / "out" / "connections_summary.json").read_text())["connections"]
+    rows = json.loads((tmp_path / "out" / "connections_summary.json").read_text(encoding="utf-8"))["connections"]
     assert [x["conn_id"] for x in rows] == ["aws_default", "warehouse_pg"] and {x["kind"] for x in rows} == {"unmapped"}
     assert "no connection type was given" in rows[0]["note"]
     rest = tmp_path / "rest.json"
-    rest.write_text(json.dumps({"connections": [{"connection_id": "dbx", "conn_type": "databricks", "password": "FAKE-REST-pw-1234", "host": "h"}], "total_entries": 1}))
+    rest.write_text(json.dumps({"connections": [{"connection_id": "dbx", "conn_type": "databricks", "password": "FAKE-REST-pw-1234", "host": "h"}], "total_entries": 1}), encoding="utf-8")
     r2 = run(tmp_path, rest)
-    assert "FAKE-REST" not in everything(tmp_path, r2) and json.loads((tmp_path / "out" / "connections_summary.json").read_text())["connections"][0]["kind"] == "databricks"
+    assert "FAKE-REST" not in everything(tmp_path, r2) and json.loads((tmp_path / "out" / "connections_summary.json").read_text(encoding="utf-8"))["connections"][0]["kind"] == "databricks"
 
 
 def test_the_generated_resources_load():
@@ -132,13 +132,13 @@ def test_the_export_and_the_converter_write_the_same_resources_and_variable_name
     copy = task("cp", "CopyFromExternalStageToSnowflakeOperator", args={"snowflake_conn_id": "snowflake_default", "stage": "ST", "table": "T", "schema": "RAW", "file_format": "F", "database": "DB",
                                                                         "warehouse": "WH", "prefix": "a/", "files": None, "pattern": None, "copy_options": None, "validation_mode": None})
     ir = {"airflow_version": "2.10.5", "dags": [dag([task("put", "S3CreateObjectOperator", template_fields=tf, args={}), copy], kind="manual")]}
-    (tmp_path / "ir.json").write_text(json.dumps(ir))
+    (tmp_path / "ir.json").write_text(json.dumps(ir), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "pk" / "defs"), "--report", str(tmp_path / "r.json")], check=True, capture_output=True)
-    conv = (tmp_path / "pk" / "defs" / "resources.py").read_text()
+    conv = (tmp_path / "pk" / "defs" / "resources.py").read_text(encoding="utf-8")
     exp = CR.render_resources(CR.build([("aws_default", "aws"), ("snowflake_default", "snowflake")])["connections"])
     for kind, cid in (("aws", "aws_default"), ("snowflake", "snowflake_default")):
         ctor = f"{cid!r}: {CN.resource_entry(kind, cid)}"
         assert ctor in conv and ctor in exp                                       # the same constructor, field for field, in both files
-    rep = json.loads((tmp_path / "r.json").read_text())
+    rep = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
     assert rep["connections"]["snowflake_default"]["environment"] == CN.env_names("snowflake", "snowflake_default")
     assert rep["connections"]["aws_default"]["environment"] == CN.env_names("aws", "aws_default")

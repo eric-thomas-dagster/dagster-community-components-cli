@@ -34,9 +34,9 @@ def _project(tmp: Path, edit=None) -> Path:
     pkg = proj / "src" / "rwfix"
     (pkg / "defs").mkdir(parents=True)
     (proj / "tests").mkdir()
-    (proj / "pyproject.toml").write_text('[project]\nname = "rwfix"\nversion = "0.1.0"\n\n[tool.dg]\ndirectory_type = "project"\n\n[tool.dg.project]\nroot_module = "rwfix"\n')
-    (pkg / "__init__.py").write_text("")
-    (pkg / "defs" / "__init__.py").write_text("")
+    (proj / "pyproject.toml").write_text('[project]\nname = "rwfix"\nversion = "0.1.0"\n\n[tool.dg]\ndirectory_type = "project"\n\n[tool.dg.project]\nroot_module = "rwfix"\n', encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "defs" / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "definitions.py").write_text(textwrap.dedent("""\
         from pathlib import Path
 
@@ -46,7 +46,7 @@ def _project(tmp: Path, edit=None) -> Path:
         @definitions
         def defs():
             return load_from_defs_folder(path_within_project=Path(__file__).parent)
-        """))
+        """), encoding="utf-8")
     mod = (REW / f"{UNIT}.py").read_text(encoding="utf-8")
     test = (REW / f"test_{UNIT}_behavior.py").read_text(encoding="utf-8")
     if edit:

@@ -101,8 +101,8 @@ def test_a_control_m_xml_zip_is_unpacked(tmp_path):
 
 
 def test_only_control_m_exports_go_to_the_control_m_converter(tmp_path):
-    (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {}}')
-    (tmp_path / "pom.xml").write_text("<project/>")
-    (tmp_path / "flow.json").write_text('{"FIN": {"Type": "Folder", "J1": {"Type": "Job:Command"}}}')
-    (tmp_path / "deftable.xml").write_text("<DEFTABLE><FOLDER/></DEFTABLE>")
+    (tmp_path / "package.json").write_text('{"name": "x", "dependencies": {}}', encoding="utf-8")
+    (tmp_path / "pom.xml").write_text("<project/>", encoding="utf-8")
+    (tmp_path / "flow.json").write_text('{"FIN": {"Type": "Folder", "J1": {"Type": "Job:Command"}}}', encoding="utf-8")
+    (tmp_path / "deftable.xml").write_text("<DEFTABLE><FOLDER/></DEFTABLE>", encoding="utf-8")
     assert sorted(p.name for p in tmp_path.iterdir() if runner._looks_like_controlm(p)) == ["deftable.xml", "flow.json"]

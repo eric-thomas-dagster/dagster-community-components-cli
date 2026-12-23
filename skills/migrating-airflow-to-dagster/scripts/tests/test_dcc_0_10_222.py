@@ -42,16 +42,16 @@ def conv(tmp_path_factory):
     src, pkg = tmp / "dags", tmp / "proj" / "d222"
     for d in (src, pkg):
         d.mkdir(parents=True, exist_ok=True)
-    (pkg / "__init__.py").write_text("")
-    (src / "d.py").write_text(DAGS)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (src / "d.py").write_text(DAGS, encoding="utf-8")
     ir, rep = tmp / "ir.json", tmp / "report.json"
-    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(src), "--out", str(ir)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(src), "--out", str(ir)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--service-calls", "registry", "--out-dir", str(pkg / "defs"), "--report", str(rep)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--service-calls", "registry", "--out-dir", str(pkg / "defs"), "--report", str(rep)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     sys.path.insert(0, str(pkg.parent))
     try:
-        yield pkg, json.loads(rep.read_text())
+        yield pkg, json.loads(rep.read_text(encoding="utf-8"))
     finally:
         sys.path.remove(str(pkg.parent))
         for m in [m for m in sys.modules if m == "d222" or m.startswith("d222.")]:
@@ -60,7 +60,7 @@ def conv(tmp_path_factory):
 
 def test_the_generated_calls(conv):
     pkg, rep = conv
-    code = (pkg / "defs" / "dbx222.py").read_text()
+    code = (pkg / "defs" / "dbx222.py").read_text(encoding="utf-8")
     assert "'dbx_dev__sql').execute(['CREATE TABLE IF NOT EXISTS t (x INT)', 'SELECT 1, 2'], return_last=True)" in code and "get_connection()" not in code
     assert "python_named_params={'run_date': '2024-01-01'}" in code and "dbt_commands=['dbt run']" in code
     assert "dagster-community-components>=0.10.232" in rep["dags"]["dbx222"]["requirements"]
@@ -122,5 +122,5 @@ def test_every_run_now_field_is_an_argument_of_the_released_resource(conv):
     params = set(inspect.signature(jobs.DatabricksJobsResource.run_now_and_wait).parameters)
     assert set(RM.RUN_NOW_KEYS) <= params                                                       # the plan never writes an argument the resource lacks
     pkg, _rep = conv
-    calls = [n for n in ast.walk(ast.parse((pkg / "defs" / "dbx222.py").read_text())) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "run_now_and_wait"]
+    calls = [n for n in ast.walk(ast.parse((pkg / "defs" / "dbx222.py").read_text(encoding="utf-8"))) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "run_now_and_wait"]
     assert calls and {k.arg for k in calls[0].keywords} <= params

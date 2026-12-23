@@ -82,7 +82,7 @@ def run_shell(context: dg.AssetExecutionContext, command: str, params: dict[str,
     if _dry():
         context.log.info("DRY RUN: command not executed")
         return dg.MaterializeResult(metadata=_run_metadata(context, rendered, started, dry_run=True))
-    proc = subprocess.run(rendered, shell=True, capture_output=True, text=True, env=env, timeout=timeout)
+    proc = subprocess.run(rendered, shell=True, capture_output=True, text=True, encoding="utf-8", env=env, timeout=timeout)
     if proc.stdout:
         context.log.info(proc.stdout)
     if proc.returncode != 0 and proc.returncode not in ok_codes and ignore_failure:
@@ -111,13 +111,13 @@ def run_python(context: dg.AssetExecutionContext, source: str, params: dict[str,
     if _dry():
         context.log.info("DRY RUN: script compiled, not executed")
         return dg.MaterializeResult(metadata=_run_metadata(context, "<python script>", started, dry_run=True))
-    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
         f.write(source)
         path = f.name
     try:
         with dg.open_pipes_session(context=context, context_injector=dg.PipesEnvContextInjector(),
                                    message_reader=dg.PipesTempFileMessageReader()) as session:
-            proc = subprocess.run([sys.executable, path], capture_output=True, text=True,
+            proc = subprocess.run([sys.executable, path], capture_output=True, text=True, encoding="utf-8",
                                   env={**env, **session.get_bootstrap_env_vars()}, timeout=timeout)
     finally:
         os.unlink(path)

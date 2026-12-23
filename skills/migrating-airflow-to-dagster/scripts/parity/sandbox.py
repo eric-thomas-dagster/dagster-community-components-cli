@@ -190,7 +190,7 @@ class Sandbox:
     def write_trace(data: dict[str, Any] | None, out: Path) -> None:
         """the trace next to the raw result: `<out stem>.trace.json`."""
         if data is not None:
-            Path(out).with_suffix(".trace.json").write_text(json.dumps(data, default=str))
+            Path(out).with_suffix(".trace.json").write_text(json.dumps(data, default=str), encoding="utf-8")
 
     def _patch_tmpdirs(self) -> None:
         """Airflow's BashOperator runs the command in a temporary directory (`airflowtmp*`) that is deleted afterwards, so a file it writes with a relative path is gone when the task ends.
@@ -331,7 +331,7 @@ class Sandbox:
     def _via_moto_python(self, code: str) -> str:
         """run `code` under the moto server's interpreter (it has boto3, which moto needs) against the local moto server. The route under test may run in a project interpreter without boto3 (a rewrite's own virtualenv); the harness's own S3 seeding and snapshot must not depend on it."""
         import subprocess
-        r = subprocess.run([self.moto_server, "-c", code], capture_output=True, text=True, timeout=60, env=dict(os.environ))
+        r = subprocess.run([self.moto_server, "-c", code], capture_output=True, text=True, timeout=60, env=dict(os.environ), encoding="utf-8")
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "exit " + str(r.returncode))
         return r.stdout

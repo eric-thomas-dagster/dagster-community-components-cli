@@ -61,7 +61,7 @@ def fetch(out: Path, packages: list[str] | None = None) -> dict[str, Any]:
     out.mkdir(parents=True, exist_ok=True)
     (out / "wheels").mkdir(exist_ok=True)
     lock_path = out / "lock.json"
-    lock: dict[str, Any] = json.loads(lock_path.read_text()) if lock_path.exists() else {}
+    lock: dict[str, Any] = json.loads(lock_path.read_text(encoding="utf-8")) if lock_path.exists() else {}
     names = packages or [OFFICIAL_PREFIX + n for n in OFFICIAL] + THIRD_PARTY
     for name in names:
         have = lock.get(name)
@@ -84,7 +84,7 @@ def fetch(out: Path, packages: list[str] | None = None) -> dict[str, Any]:
             continue
         (out / "wheels" / u["filename"]).write_bytes(data)
         lock[name] = {"version": meta["info"]["version"], "filename": u["filename"], "sha256": sha, "requires_python": meta["info"].get("requires_python")}
-    lock_path.write_text(json.dumps(dict(sorted(lock.items())), indent=1, sort_keys=True) + "\n")
+    lock_path.write_text(json.dumps(dict(sorted(lock.items())), indent=1, sort_keys=True) + "\n", encoding="utf-8")
     libs = {}
     for lib in sorted(INTEGRATION_LIB_NAMES):                 # does the dagster-* package exist on PyPI (existence only; maintainer and coverage are not read)
         try:
@@ -92,7 +92,7 @@ def fetch(out: Path, packages: list[str] | None = None) -> dict[str, Any]:
             libs[lib] = {"exists": True, "version": meta["info"]["version"]}
         except Exception:
             libs[lib] = {"exists": False}
-    (out / "dagster_libs.json").write_text(json.dumps(libs, indent=1, sort_keys=True) + "\n")
+    (out / "dagster_libs.json").write_text(json.dumps(libs, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     return lock
 
 
@@ -270,7 +270,7 @@ def converter_hints() -> dict[str, str]:
 # registry (read from the package's manifest.json and schema.json files)
 # ---------------------------------------------------------------------------------------------------------------------------------------------
 def load_registry(pkg: Path) -> dict[str, Any]:
-    m = json.loads((pkg / "manifest.json").read_text())
+    m = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
     comps = {}
     for c in m["components"]:
         sp = pkg / c["path"] / "schema.json"
@@ -278,7 +278,7 @@ def load_registry(pkg: Path) -> dict[str, Any]:
         required: list[str] = []
         if sp.exists():
             try:
-                s = json.loads(sp.read_text())
+                s = json.loads(sp.read_text(encoding="utf-8"))
                 a = s.get("attributes") or s.get("properties") or {}
                 attrs = sorted(a)
                 required = sorted(k for k, v in a.items() if isinstance(v, dict) and v.get("required") is True) + sorted(s.get("required") or [])
@@ -490,7 +490,7 @@ def corpus_usage(files: list[tuple[str, str, Path, str]]) -> dict[str, Any]:
     dq_re = {k: re.compile(v) for k, v in DQ_TEXT.items()}
     for repo, rel, full, cat in files:
         try:
-            src = full.read_text(errors="replace")
+            src = full.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         if "airflow" not in src and "cosmos" not in src:
@@ -964,11 +964,11 @@ def render_team(res: dict[str, Any], dq: list[dict[str, Any]], reg: dict[str, An
 def run_build(providers: Path, registry: Path, corpus: list[Path], manifest: Path | None) -> tuple[dict[str, Any], str, str]:
     inv = inventory(providers)
     reg = load_registry(registry)
-    man = json.loads(manifest.read_text()) if manifest and manifest.exists() else None
+    man = json.loads(manifest.read_text(encoding="utf-8")) if manifest and manifest.exists() else None
     usage = corpus_usage(collect_files(corpus, man)) if corpus else {"rows": {}, "dq": {k: {"files": 0, "repos": 0, "example_files": 0} for k in DQ_TEXT}, "files_scanned": 0, "files_by_category": {"eval": 0, "other": 0, "examples": 0}}
     lp = providers / "dagster_libs.json"
-    libs = json.loads(lp.read_text()) if lp.exists() else None
-    lock = json.loads((providers / "lock.json").read_text()) if (providers / "lock.json").exists() else {}
+    libs = json.loads(lp.read_text(encoding="utf-8")) if lp.exists() else None
+    lock = json.loads((providers / "lock.json").read_text(encoding="utf-8")) if (providers / "lock.json").exists() else {}
     res = build(inv, reg, usage, libs)
     res["summary"] = summarize(res["rows"], inv)
     dq = dq_section(reg, usage, res["rows"])
@@ -997,11 +997,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     res, md, team = run_build(a.providers, a.registry, a.corpus, a.manifest)
     if a.out_json:
-        a.out_json.write_text(json.dumps(res, indent=1, sort_keys=True) + "\n")
+        a.out_json.write_text(json.dumps(res, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     if a.out_md:
-        a.out_md.write_text(md)
+        a.out_md.write_text(md, encoding="utf-8")
     if a.out_team_md:
-        a.out_team_md.write_text(team)
+        a.out_team_md.write_text(team, encoding="utf-8")
     t = res["summary"]["totals"]
     print(f"A {t['A']}  B {t['B']} (schema read {t['B_curated']})  C {t['C']}  D {t['D']}  ({t['operator']} operators, {t['sensor']} sensors, {t['hook']} hooks, {t['legacy']} legacy)")
     return 0

@@ -35,7 +35,7 @@ def safe(name: str) -> str:
 
 
 def load(p: Path | None) -> Any:
-    return json.loads(p.read_text()) if p else None
+    return json.loads(p.read_text(encoding="utf-8")) if p else None
 
 
 def strings(x: Any):
@@ -95,9 +95,9 @@ def parity_for(state_dir: Path | None, dag_id: str, rep_dag: dict[str, Any]) -> 
     af = {}
     dg = {}
     for p in sorted(state_dir.glob("af_*.json")):
-        af.update(json.loads(p.read_text()))
+        af.update(json.loads(p.read_text(encoding="utf-8")))
     for p in sorted(state_dir.glob("dg_*.json")):
-        dg.update(json.loads(p.read_text()))
+        dg.update(json.loads(p.read_text(encoding="utf-8")))
     if dag_id not in af and dag_id not in dg:
         return "not in a parity run", ["the DAG was not part of a parity run (parity runs cover DAGs without external systems or long waits): a side-by-side run on the same logical window is the evidence to collect"]
     a, d = af.get(dag_id, {"error": "no Airflow result"}), dg.get(dag_id, {"error": "no Dagster result"})
@@ -331,11 +331,11 @@ def main(argv: list[str] | None = None) -> int:
             continue
         text, cmds = build_checklist(dag_id, manifest, rep, report, ir_dags.get(dag_id), a.parity_state, a.airflow_cmd, a.dagster_cmd)
         name = f"cutover-{dag_id}.md"
-        (a.out_dir / name).write_text(text + "\n")
+        (a.out_dir / name).write_text(text + "\n", encoding="utf-8")
         nblock = text.count("\n- [ ] ", text.find("## BLOCKERS"), text.find("## 1. Pause plan")) if "## BLOCKERS" in text else 0
         index.append(f"| `{dag_id}` | [{name}]({name}) | {nblock if nblock else 'none'} |")
         printed.append(f"# {dag_id}\n" + "\n".join(cmds))
-    (a.out_dir / "cutover-index.md").write_text("\n".join(index) + "\n")
+    (a.out_dir / "cutover-index.md").write_text("\n".join(index) + "\n", encoding="utf-8")
     print(f"wrote {len(printed)} checklist(s) to {a.out_dir}. NOTHING was paused, started, stopped or deleted. Commands for a person to run, per DAG:\n")
     print("\n\n".join(printed))
     return 0

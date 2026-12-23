@@ -2,7 +2,7 @@ import importlib, json, os, re, sys, warnings
 warnings.filterwarnings("ignore")
 src = sys.argv[1]; sys.path.insert(0, src)
 import dagster as dg
-rep = json.load(open(os.path.join(os.path.dirname(src), "report.json")))["dags"]
+rep = json.load(open(os.path.join(os.path.dirname(src), "report.json"), encoding="utf-8"))["dags"]
 safe = lambda n: re.sub(r"\W", "_", n) if not re.sub(r"\W", "_", n)[:1].isdigit() else "_" + re.sub(r"\W", "_", n)
 bad = {}
 for did, v in rep.items():

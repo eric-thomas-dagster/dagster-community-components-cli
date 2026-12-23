@@ -46,18 +46,18 @@ def ir_dag(dag="orders", **over):
 def run(tmp_path, man, rep, ir=None, *extra):
     for name, obj in (("m.json", man), ("r.json", rep), ("ir.json", ir)):
         if obj is not None:
-            (tmp_path / name).write_text(json.dumps(obj))
+            (tmp_path / name).write_text(json.dumps(obj), encoding="utf-8")
     args = [sys.executable, str(HERE.parent / "cutover.py"), str(tmp_path / "m.json"), str(tmp_path / "r.json"), "--out-dir", str(tmp_path / "out")]
     if ir is not None:
         args += ["--ir", str(tmp_path / "ir.json")]
-    r = subprocess.run([*args, *extra], capture_output=True, text=True)
+    r = subprocess.run([*args, *extra], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     return r.stdout
 
 
 def test_checklist_has_every_section_in_order_and_names_only(tmp_path):
     out = run(tmp_path, manifest(), report(), ir_dag())
-    text = (tmp_path / "out" / "cutover-orders.md").read_text()
+    text = (tmp_path / "out" / "cutover-orders.md").read_text(encoding="utf-8")
     heads = [ln for ln in text.splitlines() if ln.startswith("## ")]
     assert [h.split(". ", 1)[1].split(" (")[0] for h in heads if h[3].isdigit()] == [
         "Pause plan", "Catchup and backfill decision", "Secrets and connections moved", "Schedule and timezone check", "Retries, pools and concurrency to apply",
@@ -70,7 +70,7 @@ def test_checklist_has_every_section_in_order_and_names_only(tmp_path):
 
 def test_catchup_true_and_timezone_and_callbacks_are_called_out(tmp_path):
     run(tmp_path, manifest(), report(notes=["catchup=True: Airflow runs every interval missed since the start date (2023-05-01); the converted schedule runs from now on."]), ir_dag())
-    text = (tmp_path / "out" / "cutover-orders.md").read_text()
+    text = (tmp_path / "out" / "cutover-orders.md").read_text(encoding="utf-8")
     assert "replayed every interval" in text and "does not replay history" in text and "2023-05-01" in text
     assert "Europe/Paris" in text and "| timezone | Europe/Paris | Europe/Paris |" in text
     assert "DAG-level callbacks" in text and "SLA 3600 s" in text and "alerts nobody" in text and "email_on_failure" in text
@@ -81,17 +81,17 @@ def test_deferred_units_and_stubs_are_blockers_and_deferred_dags_get_no_checklis
     rep = report(caveats=[{"task": "extract", "kind": "stub", "reason": "operator X has no conversion yet"}])
     rep["dags"]["gone"] = {"status": "deferred", "reason": "custom timetable"}
     run(tmp_path, manifest(task_status="deferred"), rep, ir_dag())
-    text = (tmp_path / "out" / "cutover-orders.md").read_text()
+    text = (tmp_path / "out" / "cutover-orders.md").read_text(encoding="utf-8")
     assert text.index("## BLOCKERS") < text.index("## 1. Pause plan")
     assert "needs a custom operator" in text and "loud stub" in text and "operator X has no conversion yet" in text
     assert not (tmp_path / "out" / "cutover-gone.md").exists()
-    index = (tmp_path / "out" / "cutover-index.md").read_text()
+    index = (tmp_path / "out" / "cutover-index.md").read_text(encoding="utf-8")
     assert "custom timetable" in index and "cutover-orders.md" in index
 
 
 def test_pools_become_commands_to_print_not_to_run(tmp_path):
     out = run(tmp_path, manifest(), report(pools={"warehouse": 4, "shared": None}, max_active_runs=2), ir_dag())
-    text = (tmp_path / "out" / "cutover-orders.md").read_text()
+    text = (tmp_path / "out" / "cutover-orders.md").read_text(encoding="utf-8")
     assert "dagster instance concurrency set warehouse 4" in out and "dagster instance concurrency set shared <slot count of the Airflow pool>" in text
     assert "`airflow/dag_id` = `orders`" in text
 
@@ -100,20 +100,20 @@ def test_parity_evidence_from_a_parity_state(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
     t = lambda s, v="None": {"state": s, "value": v}          # noqa: E731
-    (state / "af_x.json").write_text(json.dumps({"orders": {"state": "success", "tasks": {"extract": t("success", "1")}}, "other": {"state": "success", "tasks": {"extract": t("success", "1")}}}))
-    (state / "dg_x.json").write_text(json.dumps({"orders": {"state": "success", "tasks": {"extract": t("success", "1")}}, "other": {"state": "failure", "tasks": {"extract": t("failed")}}}))
+    (state / "af_x.json").write_text(json.dumps({"orders": {"state": "success", "tasks": {"extract": t("success", "1")}}, "other": {"state": "success", "tasks": {"extract": t("success", "1")}}}), encoding="utf-8")
+    (state / "dg_x.json").write_text(json.dumps({"orders": {"state": "success", "tasks": {"extract": t("success", "1")}}, "other": {"state": "failure", "tasks": {"extract": t("failed")}}}), encoding="utf-8")
     rep = report()
     rep["dags"]["orders"]["task_keys"] = {"extract": "orders/extract"}
     rep["dags"]["other"] = {**rep["dags"]["orders"], "task_keys": {"extract": "other/extract"}}
-    (state / "reports.json").write_text(json.dumps({"x": str(tmp_path / "r.json")}))
+    (state / "reports.json").write_text(json.dumps({"x": str(tmp_path / "r.json")}), encoding="utf-8")
     man = manifest()
     man["units"] += [unit(9, "dag", "other")]
     run(tmp_path, man, rep, None, "--parity-state", str(state))
-    assert "**identical outcome**" in (tmp_path / "out" / "cutover-orders.md").read_text()
-    other = (tmp_path / "out" / "cutover-other.md").read_text()
+    assert "**identical outcome**" in (tmp_path / "out" / "cutover-orders.md").read_text(encoding="utf-8")
+    other = (tmp_path / "out" / "cutover-other.md").read_text(encoding="utf-8")
     assert "**differs**" in other and "airflow success vs dagster failure" in other
     none = run(tmp_path, man, rep)
-    assert "**not given**" in (tmp_path / "out" / "cutover-orders.md").read_text() and none
+    assert "**not given**" in (tmp_path / "out" / "cutover-orders.md").read_text(encoding="utf-8") and none
 
 
 def test_hosted_airflow_command_prefix(tmp_path):
@@ -124,7 +124,7 @@ def test_hosted_airflow_command_prefix(tmp_path):
 def test_the_script_acts_on_nothing(tmp_path, monkeypatch):
     man, rep, ir = manifest(), report(), ir_dag()
     for name, obj in (("m.json", man), ("r.json", rep), ("ir.json", ir)):
-        (tmp_path / name).write_text(json.dumps(obj))
+        (tmp_path / name).write_text(json.dumps(obj), encoding="utf-8")
     before = {n: hashlib.sha256((tmp_path / n).read_bytes()).hexdigest() for n in ("m.json", "r.json", "ir.json")}
 
     def boom(*a, **k):
@@ -135,7 +135,7 @@ def test_the_script_acts_on_nothing(tmp_path, monkeypatch):
     assert CU.main([str(tmp_path / "m.json"), str(tmp_path / "r.json"), "--ir", str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "out")]) == 0
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["cutover-index.md", "cutover-orders.md"]
     assert {n: hashlib.sha256((tmp_path / n).read_bytes()).hexdigest() for n in before} == before
-    src = (HERE.parent / "cutover.py").read_text()
+    src = (HERE.parent / "cutover.py").read_text(encoding="utf-8")
     assert "subprocess" not in src and "os.system" not in src and "shutil" not in src and ".unlink(" not in src and ".rmdir(" not in src        # nothing in the module can act
 
 
@@ -145,4 +145,4 @@ def test_committed_example_is_current(tmp_path):
     committed = EXAMPLE / "cutover"
     assert sorted(p.name for p in committed.iterdir()) == sorted(p.name for p in out.iterdir())
     for p in out.iterdir():
-        assert (committed / p.name).read_text() == p.read_text()
+        assert (committed / p.name).read_text(encoding="utf-8") == p.read_text(encoding="utf-8")

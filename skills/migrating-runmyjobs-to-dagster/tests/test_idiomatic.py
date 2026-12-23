@@ -29,7 +29,7 @@ def _run(project: Path, script: str, env: dict | None = None) -> list[str]:
            "defs = d() if callable(d) else d\njob = defs.get_implicit_global_asset_job_def()\n")
     e = {k: v for k, v in os.environ.items() if k != "RMJ_DRY_RUN"}
     e.update(env or {})
-    r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True, env=e)
+    r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True, env=e, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-2500:]
     return [ln[4:] for ln in r.stdout.splitlines() if ln.startswith("OUT ")]
 
@@ -117,7 +117,7 @@ def test_an_event_wait_is_an_external_asset_with_an_automation_rule(output):
 @pytest.mark.parametrize("output", ["components", "python"])
 def test_the_generated_project_applies_the_automation_and_the_schedule_stops_before_the_wait(tmp_path, output):
     proj = _project(tmp_path, _event_model(), output, chains="assets")
-    assert "defs_with_automation_rules" in (proj / "src/demo/definitions.py").read_text()
+    assert "defs_with_automation_rules" in (proj / "src/demo/definitions.py").read_text(encoding="utf-8")
     out = _run(proj, "s = {'/'.join(x.key.path): x for x in defs.resolve_all_asset_specs()}\n"
                      "print('OUT', s['c__b'].automation_condition is not None, s['c__a'].automation_condition is None)\n"
                      "print('OUT', sorted('/'.join(k.path) for k in s['c__b'].deps and [d.asset_key for d in s['c__b'].deps]))\n"
@@ -201,9 +201,9 @@ def _partitioned(output_cmd: str = "echo pull ${run_date} env=$RMJ_PARAM_RUN_DAT
 
 def test_partitions_need_a_type_and_a_start(tmp_path):
     bad = tmp_path / "m.yaml"
-    d = yaml.safe_load((FIX / "linear_chain.yaml").read_text())
+    d = yaml.safe_load((FIX / "linear_chain.yaml").read_text(encoding="utf-8"))
     d["chains"][0]["partitions"] = {"type": "yearly"}
-    bad.write_text(yaml.safe_dump(d))
+    bad.write_text(yaml.safe_dump(d), encoding="utf-8")
     with pytest.raises(ModelError, match="partitions needs type"):
         load_model(bad)
 
@@ -239,7 +239,7 @@ def test_the_env_var_carries_the_partition_key_too(tmp_path):
     out = _run(proj, "r = job.execute_in_process(partition_key='2025-03-04', raise_on_error=False,\n"
                      "    asset_selection=[dg.AssetKey('fin_mixed_retry__pull')])\n"
                      "print('OUT', r.success)\n")
-    assert out == ["True"] and seen.read_text().strip() == "env=2025-03-04"
+    assert out == ["True"] and seen.read_text(encoding="utf-8").strip() == "env=2025-03-04"
 
 
 # ---- 7. Key paths (opt-in) and the full source in metadata -----------------------------------------------------------------------------------------------

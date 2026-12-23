@@ -80,7 +80,7 @@ BUNDLED_FIXTURE_PATTERNS = [
 def scan(script: Path) -> dict:
     if not script.exists():
         return {"status": "no_setup_script", "signals": [], "why": None}
-    text = script.read_text()
+    text = script.read_text(encoding="utf-8")
 
     hits_local: list[str] = []
     for pat in LOCAL_ONLY_PATTERNS:
@@ -118,7 +118,7 @@ BADGES = {
 def already_badged(md_path: Path) -> bool:
     if not md_path.exists():
         return False
-    for line in md_path.read_text().splitlines()[:6]:
+    for line in md_path.read_text(encoding="utf-8").splitlines()[:6]:
         if "Dagster+ Serverless:" in line:
             return True
     return False
@@ -131,7 +131,7 @@ def apply_badge(md_path: Path, status: str, why: str | None, overwrite: bool = F
         return False
     if already_badged(md_path) and not overwrite:
         return False
-    text = md_path.read_text()
+    text = md_path.read_text(encoding="utf-8")
     lines = text.splitlines(keepends=True)
     # If overwriting, drop any existing badge block (line matching '> ... Dagster+ Serverless: ...' plus one following blank).
     if already_badged(md_path):
@@ -154,7 +154,7 @@ def apply_badge(md_path: Path, status: str, why: str | None, overwrite: bool = F
     # If the line right after H1 was already blank, collapse doubles
     if h1_i + 1 < len(lines) and lines[h1_i + 1].strip() == "":
         new = lines[: h1_i + 1] + [badge, "\n"] + lines[h1_i + 2 :]
-    md_path.write_text("".join(new))
+    md_path.write_text("".join(new), encoding="utf-8")
     return True
 
 

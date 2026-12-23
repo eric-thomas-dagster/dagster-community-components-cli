@@ -39,14 +39,14 @@ with DAG("http_dag", start_date=datetime(2024, 1, 1), schedule=None, default_arg
 def _convert(tmp_path):
     d = tmp_path / "dags"
     d.mkdir()
-    (d / "x.py").write_text(DAGS)
+    (d / "x.py").write_text(DAGS, encoding="utf-8")
     ir, rep = tmp_path / "ir.json", tmp_path / "report.json"
     pkg = tmp_path / "p" / "pkg"
     for args in ([str(SCRIPTS / "static_ir.py"), str(d), "--out", str(ir)],
                  [str(SCRIPTS / "convert_ir.py"), str(ir), "--out-dir", str(pkg / "defs"), "--report", str(rep)]):
-        r = subprocess.run([sys.executable, *args], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, *args], capture_output=True, text=True, encoding="utf-8")
         assert r.returncode == 0, r.stderr
-    return json.loads(ir.read_text()), json.loads(rep.read_text()), pkg
+    return json.loads(ir.read_text(encoding="utf-8")), json.loads(rep.read_text(encoding="utf-8")), pkg
 
 
 def test_now_timezone_and_http_callables_read_and_convert(tmp_path):
@@ -60,7 +60,7 @@ def test_now_timezone_and_http_callables_read_and_convert(tmp_path):
     assert t["get"]["callable_args"]["response_filter"].startswith("_lambda_")
     assert all(v["status"] == "converted" for v in rep["dags"].values())
     assert not [c for c in rep["dags"]["http_dag"].get("caveats", []) if c["kind"] == "stub"]
-    src = (pkg / "defs" / "http_dag.py").read_text()
+    src = (pkg / "defs" / "http_dag.py").read_text(encoding="utf-8")
     assert "response_check_name='ready'" in src and "response_filter_name='_lambda_get_response_filter'" in src
     assert ".poke('GET'" not in src                                  # not the registry poke, which would drop the check
 

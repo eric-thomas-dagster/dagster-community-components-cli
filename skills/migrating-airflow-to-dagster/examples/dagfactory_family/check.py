@@ -3,7 +3,7 @@ sys.path.insert(0, "../family")
 import dagster as dg
 import country_assets as C
 from datetime import datetime, timezone
-af = json.load(open("../../family_af.json"))
+af = json.load(open("../../family_af.json", encoding="utf-8"))
 countries_af = sorted(v["op_args"][0] for v in af.values())
 dg.materialize_to_memory = None
 for c in C.COUNTRIES: dg.materialize([C.processed_country_data], partition_key=c)

@@ -13,5 +13,5 @@ for wk in ("2026-06-08T00:00:00", "2026-12-28T00:00:00"):
     out[f"fanout forward {wk[:10]}"] = sorted(f.to_downstream(wk))
     fb = FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=WeekWindow(direction=Window.Direction.BACKWARD))
     out[f"fanout backward {wk[:10]}"] = sorted(fb.to_downstream(wk))
-json.dump(out, open("af_out.json", "w"), indent=1)
+json.dump(out, open("af_out.json", "w", encoding="utf-8"), indent=1)
 print(len(out), "Airflow window cases")

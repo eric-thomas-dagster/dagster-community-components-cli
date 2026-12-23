@@ -57,15 +57,15 @@ def test_linear_pipeline_runs_as_a_polars_pipeline(build, tmp_path):
     dest = tmp_path / "o"
     dest.mkdir()
     out = build(_est(dest), "ss_frame_on", dataframe_route=True)
-    doc = yaml.safe_load(sorted((out / "src").rglob("defs.yaml"))[0].read_text())
+    doc = yaml.safe_load(sorted((out / "src").rglob("defs.yaml"))[0].read_text(encoding="utf-8"))
     assert doc["type"].endswith("PolarsPipelineComponent")
     assert [o["op"] for o in doc["attributes"]["steps"][0]["operations"]] == ["drop", "unique"]
     defs = importlib.import_module("ss_frame_on.definitions").defs()
     r = dg.materialize(executable(defs), resources=defs.resources, raise_on_error=False)
     assert r.success, [e for e in r.all_events if e.is_failure]
-    rows = [json.loads(x) for x in (dest / "out.jsonl").read_text().splitlines()]
+    rows = [json.loads(x) for x in (dest / "out.jsonl").read_text(encoding="utf-8").splitlines()]
     assert rows == [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}]
-    assert "polars" in (out / "pyproject.toml").read_text()
+    assert "polars" in (out / "pyproject.toml").read_text(encoding="utf-8")
 
 
 def test_unsupported_stage_falls_back_to_the_record_graph(build, tmp_path):
@@ -94,7 +94,7 @@ def test_jdbc_producer_becomes_dataframe_to_table_with_match_table_columns_and_r
     est.pipelines["Frame Demo"].stages[1:-1] = []                                 # raw origin straight to the destination: `tmp` stays in the frame
     est.pipelines["Frame Demo"].stages[-1].inputs = ["l0"]
     out = build(est, "ss_frame_jdbc", dataframe_route=True)
-    docs = [yaml.safe_load(f.read_text()) for f in sorted((out / "src").rglob("defs.yaml"))]
+    docs = [yaml.safe_load(f.read_text(encoding="utf-8")) for f in sorted((out / "src").rglob("defs.yaml"))]
     tbl = next(d for d in docs if d["type"].endswith("DataframeToTableComponent"))["attributes"]
     assert tbl["match_table_columns"] is True and tbl["table"] == "people_out" and tbl["database_url_env_var"] == "SDC_JDBC_URL_OUT_01"
     monkeypatch.setenv("SDC_JDBC_URL_OUT_01", f"sqlite:///{db}")

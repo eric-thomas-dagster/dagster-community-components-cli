@@ -5,7 +5,7 @@ sys.path.insert(0, ".")
 import dagster as dg
 import fake_s3 as S
 
-af = json.load(open("af_out.json"))
+af = json.load(open("af_out.json", encoding="utf-8"))
 local = af["_local_file"]
 import dagster_community_components as dcc
 root = pathlib.Path(dcc.__file__).parent / "assets"
@@ -53,4 +53,4 @@ step("list prefix", lst.S3ListKeysAssetComponent(asset_name="x", bucket="b", pre
 step("upload replace", up.S3UploadFileAssetComponent(asset_name="x", local_path=local, bucket="b", key="k/f.txt", replace=True, resource_key="aws"))
 step("upload no replace, key exists", up.S3UploadFileAssetComponent(asset_name="x", local_path=local, bucket="b", key="exists.txt", replace=False, resource_key="aws"))
 step("upload no replace, key absent", up.S3UploadFileAssetComponent(asset_name="x", local_path=local, bucket="b", key="k/new.txt", replace=False, resource_key="aws"))
-json.dump(out, open("dg_out.json", "w"), indent=1, default=str); print("component scenarios:", len(out))
+json.dump(out, open("dg_out.json", "w", encoding="utf-8"), indent=1, default=str); print("component scenarios:", len(out))

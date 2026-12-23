@@ -47,11 +47,11 @@ class Renames(PythonOperator):
 def _task(tmp_path, cls):
     (tmp_path / "dags").mkdir(parents=True, exist_ok=True)
     (tmp_path / "include").mkdir(exist_ok=True)
-    (tmp_path / "include" / "__init__.py").write_text("")
-    (tmp_path / "include" / "ops.py").write_text(OPS)
-    (tmp_path / "dags" / "d.py").write_text(DAG.format(cls=cls))
+    (tmp_path / "include" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "include" / "ops.py").write_text(OPS, encoding="utf-8")
+    (tmp_path / "dags" / "d.py").write_text(DAG.format(cls=cls), encoding="utf-8")
     subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(tmp_path / "dags"), "--out", str(tmp_path / "ir.json")], check=True, capture_output=True)
-    ir = json.loads((tmp_path / "ir.json").read_text())
+    ir = json.loads((tmp_path / "ir.json").read_text(encoding="utf-8"))
     return ir["dags"][0]["tasks"][0] if ir["dags"] else None
 
 
@@ -61,7 +61,7 @@ def test_passthrough_subclass_is_the_stock_operator(tmp_path):
         assert t["type"] == "PythonOperator" and t["orig_type"] == cls and t["module"] == "airflow.operators.python", (cls, t)
     subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(tmp_path / "src/pkg/defs"), "--report", str(tmp_path / "r.json"), "--no-smoke-import"],
                    check=True, capture_output=True)
-    code = (tmp_path / "src/pkg/defs/d.py").read_text()
+    code = (tmp_path / "src/pkg/defs/d.py").read_text(encoding="utf-8")
     assert "AIRFLOW-CAVEAT" not in code and "x='hi'" in code
 
 

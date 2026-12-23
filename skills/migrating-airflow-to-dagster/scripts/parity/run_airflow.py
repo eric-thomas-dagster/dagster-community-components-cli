@@ -15,7 +15,7 @@ import warnings
 from pathlib import Path
 
 warnings.filterwarnings("ignore")
-cfg = json.loads(Path(sys.argv[1]).read_text())
+cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 sys.path.insert(0, str(Path(__file__).parent))
 import exec_guard as _EG  # noqa: E402  the safety guard: non-loopback network blocked in this process (parity/exec_guard.py)
 try:
@@ -194,7 +194,7 @@ if dag is not None:
     signal.alarm(int(cfg.get("timeout_s", 300)))
     try:                                                                             # the logical date, written before anything runs: the route (launched meanwhile) reads it and runs at the same date
         _tk = test_kw(dag)
-        Path(cfg["out"]).with_suffix(".ld.json").write_text(json.dumps({"logical_date": next(iter(_tk.values())).isoformat() if _tk else None}))
+        Path(cfg["out"]).with_suffix(".ld.json").write_text(json.dumps({"logical_date": next(iter(_tk.values())).isoformat() if _tk else None}), encoding="utf-8")
     except BaseException:  # noqa: BLE001
         pass
     trace_data = None
@@ -259,7 +259,7 @@ res["errors"] += errs.items[:20]
 sb.write_trace(locals().get("trace_data"), Path(cfg["out"]))
 try:                                                                                 # task logs: Airflow writes a failing task's traceback there, not to the root logger
     for lf in sorted(Path(os.environ["AIRFLOW_HOME"], "logs").rglob("*.log"))[:60]:
-        txt = lf.read_text(errors="replace")
+        txt = lf.read_text(encoding="utf-8", errors="replace")
         if "Traceback" in txt or " ERROR " in txt or "ERROR -" in txt:
             res["errors"].append(f"[{lf.parent.name}/{lf.name}] " + txt[-1500:])
 except Exception:  # noqa: BLE001
@@ -269,4 +269,4 @@ try:
     res["stand_ins"] = {"fake_run": True, "network": "loopback only (parity/exec_guard.py)", "connections": sb.standins(), "network_blocked": _EG.blocked()}      # what this run talked to: stand-ins, never the real systems
 finally:
     sb.stop()
-Path(cfg["out"]).write_text(json.dumps(res, indent=1, default=str))
+Path(cfg["out"]).write_text(json.dumps(res, indent=1, default=str), encoding="utf-8")

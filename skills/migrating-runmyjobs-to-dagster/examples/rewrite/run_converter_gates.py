@@ -42,7 +42,7 @@ def main(work: Path, python: str) -> list[dict]:
         write_project(result, proj, "rmj_conv")
         manifest = build_manifest(result)
         dg = dg_command(python)
-        r = subprocess.run(dg + ["check", "defs"], cwd=proj, capture_output=True, text=True, env=env_for(proj))
+        r = subprocess.run(dg + ["check", "defs"], cwd=proj, capture_output=True, text=True, env=env_for(proj), encoding="utf-8", errors="replace")
         snap, err = introspect(proj, python, "rmj_conv")
         g2 = r.returncode == 0 and snap is not None
         assets = {a["key"]: set(a["parents"]) for a in (snap or {}).get("assets", [])}

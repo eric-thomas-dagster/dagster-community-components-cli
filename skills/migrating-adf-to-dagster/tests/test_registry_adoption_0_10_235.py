@@ -28,7 +28,7 @@ def test_row18_a_salesforce_v2_copy_logs_in_with_client_credentials_on_the_my_do
     acts[0]["typeProperties"]["source"]["includeDeletedObjects"] = False
     result, out, pkg = _project(tmp_path, acts, linked_services=ls, datasets=ds)
     assert result.meta["pipelines"]["P"]["stubs"] == []
-    res = (out / "src" / pkg / "defs" / "salesforce_sf_resource" / "defs.yaml").read_text()
+    res = (out / "src" / pkg / "defs" / "salesforce_sf_resource" / "defs.yaml").read_text(encoding="utf-8")
     assert "auth_mode: client_credentials" in res and "consumer_key_env_var: ADF_SALESFORCE_SF_CLIENT_ID" in res and "domain: contoso.my" in res
     assert "username" not in res and "3MVG9cid" not in res and "consumer_secret_env_var: ADF_SALESFORCE_SF_CLIENT_SECRET" in res
     assert "ADF_SALESFORCE_SF_CLIENT_SECRET" in " ".join(result.questions["P"])
@@ -54,7 +54,7 @@ def test_row18_a_salesforce_v2_copy_logs_in_with_client_credentials_on_the_my_do
     _materialize(_defs(monkeypatch, out, pkg), "p_copy_contacts")
     srv.shutdown()
     assert logins == [("https://contoso.my.salesforce.com/services/oauth2/token", {"grant_type": "client_credentials", "client_id": "3MVG9cid", "client_secret": "cs"})]
-    text = open(f"{root}/raw/sf/contacts.csv", newline="").read()
+    text = open(f"{root}/raw/sf/contacts.csv", newline="", encoding="utf-8").read()
     assert text.splitlines()[0] == "Id,Name,Account.Name" and "003A,Ann,Acme" in text
 
 
@@ -76,9 +76,9 @@ def test_row19_a_basic_auth_webhook_sends_through_its_http_resource(tmp_path, mo
     base, calls, srv = _webhook_callee({"Output": {"ok": 1}})
     result, out, pkg = _project(tmp_path, _hook(f"{base}/hooks/load", {"type": "Basic", "username": "svc", "password": {"type": "SecureString", "value": "x"}}))
     assert result.meta["pipelines"]["P"]["stubs"] == []
-    res = (out / "src" / pkg / "defs" / "webhook_p_start_load_resource" / "defs.yaml").read_text()
+    res = (out / "src" / pkg / "defs" / "webhook_p_start_load_resource" / "defs.yaml").read_text(encoding="utf-8")
     assert "HTTPResourceComponent" in res and "auth_type: basic" in res and "ADF_WEBHOOK_P_START_LOAD_PASSWORD" in res and "dry_run" not in res
-    assert "resource_key: webhook_p_start_load" in next((out / "src").rglob("adf_webhook_*/defs.yaml")).read_text()
+    assert "resource_key: webhook_p_start_load" in next((out / "src").rglob("adf_webhook_*/defs.yaml")).read_text(encoding="utf-8")
     monkeypatch.setenv("ADF_WEBHOOK_P_START_LOAD_USERNAME", "svc")
     monkeypatch.setenv("ADF_WEBHOOK_P_START_LOAD_PASSWORD", "pw")
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
@@ -105,7 +105,7 @@ def test_row19_a_service_principal_webhook_takes_its_token_from_a_faked_token_en
     base, calls, srv = _serve(answer)
     auth = {"type": "ServicePrincipal", "userTenant": "tid-7", "username": "app-7", "password": {"type": "SecureString", "value": "x"}, "resource": "api://jobs"}
     result, out, pkg = _project(tmp_path, _hook(f"{base}/hooks/load", auth))
-    res = (out / "src" / pkg / "defs" / "webhook_p_start_load_resource" / "defs.yaml").read_text()
+    res = (out / "src" / pkg / "defs" / "webhook_p_start_load_resource" / "defs.yaml").read_text(encoding="utf-8")
     assert "oauth2_client_id: app-7" in res and "oauth2_scope: api://jobs/.default" in res and "ADF_WEBHOOK_P_START_LOAD_CLIENT_SECRET" in res
     monkeypatch.setenv("AZURE_AUTHORITY_HOST", base)
     monkeypatch.setenv("ADF_WEBHOOK_P_START_LOAD_CLIENT_SECRET", "s3cret")
@@ -143,7 +143,7 @@ def test_row20_a_custom_activity_s_reference_objects_become_reference_files_with
     ds = {"Orders": {"linkedServiceName": _ref("Sql", "LinkedServiceReference"), "type": "AzureSqlTable", "typeProperties": {"schema": "dbo", "table": "orders"}}}
     result, out, pkg = _project(tmp_path, acts, linked_services=ls, datasets=ds)
     assert result.meta["pipelines"]["P"]["stubs"] == []
-    text = next((out / "src").rglob("adf_batch_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_batch_*/defs.yaml")).read_text(encoding="utf-8")
     assert "reference_files:" in text and "os: auto" in text and "POOL_OS" not in text and "DefaultEndpointsProtocol" not in text
     notes = " ".join(next(i for i in result.items if i.source == "P").notes)
     assert "Blob.connectionString" in notes                    # the dropped secret is reported, not written

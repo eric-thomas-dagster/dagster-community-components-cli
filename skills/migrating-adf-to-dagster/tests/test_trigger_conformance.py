@@ -78,7 +78,7 @@ import dagster as dg                                                            
 
 
 def test_the_page_says_what_we_rely_on():
-    page = open("tests/data/adf-how-to-create-tumbling-window-trigger.md").read() if False else (__import__("pathlib").Path(__file__).parent / "data" / "adf-how-to-create-tumbling-window-trigger.md").read_text()
+    page = open("tests/data/adf-how-to-create-tumbling-window-trigger.md", encoding="utf-8").read() if False else (__import__("pathlib").Path(__file__).parent / "data" / "adf-how-to-create-tumbling-window-trigger.md").read_text(encoding="utf-8")
     assert "`Minute`, `Hour`, `Month`" in page and "the first window is (2017-09-01T10:10:10Z, 2017-09-01T11:10:10Z)" in page and "oldest to newest" in page
 
 
@@ -125,10 +125,10 @@ def test_a_tumbling_trigger_retry_policy_becomes_the_assets_retry_policy_and_the
     fx = tmp_path / "f"
     for d in ("pipeline", "trigger"):
         (fx / d).mkdir(parents=True)
-    (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"parameters": {"w": {"type": "String"}}, "activities": [{"name": "A", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 0}}]}}))
+    (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"parameters": {"w": {"type": "String"}}, "activities": [{"name": "A", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 0}}]}}), encoding="utf-8")
     (fx / "trigger" / "T.json").write_text(json.dumps({"name": "T", "properties": {"type": "TumblingWindowTrigger", "typeProperties": {
         "frequency": "Hour", "interval": 1, "startTime": "2025-01-01T00:10:00Z", "maxConcurrency": 5, "retryPolicy": {"count": 2, "intervalInSeconds": 45}},
-        "pipeline": {"pipelineReference": {"referenceName": "P", "type": "PipelineReference"}, "parameters": {"w": "@trigger().outputs.windowStartTime"}}}}))
+        "pipeline": {"pipelineReference": {"referenceName": "P", "type": "PipelineReference"}, "parameters": {"w": "@trigger().outputs.windowStartTime"}}}}), encoding="utf-8")
     result = convert(load(fx), pkg="p")
     assert "retry_policy=dg.RetryPolicy(max_retries=2, delay=45)" in result.code
     notes = " ".join(next(i for i in result.items if i.source == "T").notes) + " ".join(next(i for i in result.items if i.source == "P").notes)
@@ -167,10 +167,10 @@ def test_a_parameterized_schedule_trigger_puts_its_parameters_in_the_run_request
     for d in ("pipeline", "trigger"):
         (fx / d).mkdir(parents=True)
     (fx / "pipeline" / "P.json").write_text(json.dumps({"name": "P", "properties": {"parameters": {"region": {"type": "String", "defaultValue": "us"}, "n": {"type": "Int"}},
-                                                                                    "activities": [{"name": "A", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 0}}]}}))
+                                                                                    "activities": [{"name": "A", "type": "Wait", "typeProperties": {"waitTimeInSeconds": 0}}]}}), encoding="utf-8")
     (fx / "trigger" / "Daily.json").write_text(json.dumps({"name": "Daily", "properties": {"type": "ScheduleTrigger", "typeProperties": {
         "recurrence": {"frequency": "Day", "interval": 1, "startTime": "2025-01-01T06:00:00Z", "timeZone": "UTC"}},
-        "pipelines": [{"pipelineReference": {"referenceName": "P", "type": "PipelineReference"}, "parameters": {"region": "eu", "n": 3}}]}}))
+        "pipelines": [{"pipelineReference": {"referenceName": "P", "type": "PipelineReference"}, "parameters": {"region": "eu", "n": 3}}]}}), encoding="utf-8")
     result = convert(load(fx), pkg="schedpkg")
     write_project(result, tmp_path / "o", "schedpkg")
     monkeypatch.syspath_prepend(str(tmp_path / "o" / "src"))

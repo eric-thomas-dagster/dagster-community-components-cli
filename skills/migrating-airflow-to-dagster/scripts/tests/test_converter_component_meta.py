@@ -26,7 +26,7 @@ COMPONENT_DIRS = {"ShellCommandAssetComponent": "shell_command_asset", "PythonCa
 def _schema_attrs(comp):
     root = _reg207_pkg()
     f = next(root.rglob(f"{COMPONENT_DIRS[comp]}/schema.json"))
-    return set(json.loads(f.read_text())["attributes"])
+    return set(json.loads(f.read_text(encoding="utf-8"))["attributes"])
 
 
 # `freshness_max_lag_minutes` is declared by more components in the installed registry (0.10.247) than the converter writes it on: the pin is >=0.10.237 and the field is not known to exist
@@ -96,7 +96,7 @@ def test_the_generated_components_project_loads_with_dg_list_defs(tmp_path):
     shutil.rmtree(pkg_dir / "defs")
     (pkg_dir / "defs").mkdir()
     (pkg_dir / "defs" / "__init__.py").touch()
-    (tmp_path / "ir.json").write_text(json.dumps(_ir()))
+    (tmp_path / "ir.json").write_text(json.dumps(_ir()), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / "ir.json"), "--out-dir", str(pkg_dir / "defs"), "--report", str(tmp_path / "r.json"), "--output", "components"],
                    check=True, capture_output=True)
     lst = RPJ.dg_list_defs(proj)

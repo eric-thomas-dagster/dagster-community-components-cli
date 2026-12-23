@@ -45,7 +45,7 @@ def test_each_defect_dags_spec_injects_its_patterns(dag):
     p = KIT / dag / "spec.json"
     if not p.exists():
         pytest.skip("stage-2a kit not present")
-    spec = json.loads(p.read_text())
+    spec = json.loads(p.read_text(encoding="utf-8"))
     names = set(rp.detect(spec))
     assert EXPECT[dag] <= names, (dag, names)
     text = rp.render(rp.detect(spec))
@@ -133,5 +133,5 @@ r = dg.materialize(list(defs.assets), raise_on_error=False)
 import p
 print(json.dumps([r.success, sorted(p.CALLS, key=str)]))
 '''
-    out = subprocess.run([py, "-c", code], capture_output=True, text=True, timeout=300, env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})      # the interpreter's own registry (0.10.194), not one a caller put first on PYTHONPATH
+    out = subprocess.run([py, "-c", code], capture_output=True, text=True, timeout=300, env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"}, encoding="utf-8")      # the interpreter's own registry (0.10.194), not one a caller put first on PYTHONPATH
     assert json.loads(out.stdout.strip().splitlines()[-1]) == [True, [False, False, True]], out.stderr[-500:]

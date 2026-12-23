@@ -146,7 +146,7 @@ def test_a_templated_or_relative_operator_cwd_is_a_reason_not_a_guess():
 def put(root, name, text):
     f = root / name
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(textwrap.dedent(text))
+    f.write_text(textwrap.dedent(text), encoding="utf-8")
     return f
 
 
@@ -312,11 +312,11 @@ def test_components_route_writes_the_component_a_gate_asset_the_requirements_the
     put(tmp_path, "c.yml", GOOD)
     put(tmp_path, "configuration.yml", "data_source wh:\n  type: duckdb\n  path: wh.duckdb\n")
     rep, defs = _components_files(tmp_path, [bash("pre", "echo pre"), scan_task(tmp_path, up=["pre"]), bash("post", "echo post", up=["scan"])])
-    yml = (defs / "d1" / "components" / "defs.yaml").read_text()
+    yml = (defs / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "type: dagster_community_components.SodaCheckComponent" in yml and 'asset_key: "d1__scan"' in yml and "blocking: true" in yml and 'data_source_name: "wh"' in yml
     assert f'working_directory: "{tmp_path}"' in yml and "MIN_ROWS" in yml
     assert 'deps: ["d1__scan"]' in yml                                                                    # the task after the scan depends on the gate asset
-    steps = (defs / "d1" / "d1_steps.py").read_text()
+    steps = (defs / "d1" / "d1_steps.py").read_text(encoding="utf-8")
     assert "key=dg.AssetKey('d1__scan')" in steps and "deps=[dg.AssetKey('d1__pre')]" in steps and "kinds={'soda'}" in steps and "run_shell" not in steps
     assert {"dagster-community-components>=0.10.232", "soda-core", "soda-core-duckdb"} <= set(rep["requirements"])
     notes = [n for n in rep["notes"] if n.startswith("scan:")]
@@ -328,29 +328,29 @@ def test_components_route_writes_the_component_a_gate_asset_the_requirements_the
 def test_components_route_writes_the_component_with_the_error_override_for_a_scan_with_a_warn_threshold(tmp_path):
     put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0:\n      warn: when < 5\n")
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_warn")
-    yml = (defs / "d1" / "components" / "defs.yaml").read_text()
+    yml = (defs / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "SodaCheckComponent" in yml and "fail_on_warn: true" in yml and "severity_override" not in yml and "ShellCommandAssetComponent" not in yml
 
 
 def test_components_route_writes_the_component_for_a_filter_block_since_0_10_210_and_writes_it_for_one_without_its_filter_and_for_warn_beside_scoped_or_wildcard_since_0_10_216(tmp_path):
     put(tmp_path, "c.yml", "filter orders [x]:\n  where: a = 1\nchecks for orders:\n  - row_count > 0\nchecks for orders [x]:\n  - row_count > 0\n")
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_filter")
-    yml = (defs / "d1" / "components" / "defs.yaml").read_text()
+    yml = (defs / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "SodaCheckComponent" in yml and "ShellCommandAssetComponent" not in yml
     assert "_unenumerated_soda_results" in next(n for n in rep["notes"] if n.startswith("scan:"))
     put(tmp_path, "c.yml", "checks for orders:\n  - row_count > 0\nchecks for orders [x]:\n  - row_count > 0\n")           # no filter defined: 0.10.216 fails the run through the catch-all, so it is a component too
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_nofilter")
-    yml = (defs / "d1" / "components" / "defs.yaml").read_text()
+    yml = (defs / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "SodaCheckComponent" in yml and "ShellCommandAssetComponent" not in yml
     put(tmp_path, "c.yml", "filter orders [x]:\n  where: a = 1\nchecks for orders [x]:\n  - row_count:\n      warn: when < 5\nfor each dataset T:\n  datasets:\n    - include c%\n  checks:\n    - row_count > 1\n")
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_scopedwildwarn")      # warn in a scoped block beside a wildcard block: component with the ERROR override (0.10.216)
-    yml = (defs / "d1" / "components" / "defs.yaml").read_text()
+    yml = (defs / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "SodaCheckComponent" in yml and "fail_on_warn: true" in yml and "severity_override" not in yml and "ShellCommandAssetComponent" not in yml
 
 
 def test_components_route_keeps_the_shell_component_when_the_checks_file_cannot_be_found(tmp_path):
     rep, defs = _components_files(tmp_path, [scan_task(tmp_path)], pkg="pkg_soda_nofile")
-    assert "ShellCommandAssetComponent" in (defs / "d1" / "components" / "defs.yaml").read_text()
+    assert "ShellCommandAssetComponent" in (defs / "d1" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "was not found on this machine" in next(n for n in rep["notes"] if n.startswith("scan:"))
 
 
@@ -421,7 +421,7 @@ def soda_env(tmp_path_factory):
     src = _reg207_pkg()
     if src is None:
         pytest.skip("registry 0.10.207 is not installed (set EVAL_REGISTRY_207)")
-    probe = subprocess.run([str(SODA_PY), "-c", "import soda.scan, duckdb, dagster; from soda.cli.cli import main"], capture_output=True, text=True)
+    probe = subprocess.run([str(SODA_PY), "-c", "import soda.scan, duckdb, dagster; from soda.cli.cli import main"], capture_output=True, text=True, encoding="utf-8")
     if probe.returncode:
         pytest.skip("the soda interpreter lacks soda-core / duckdb / dagster: " + probe.stderr[-200:])
     root = tmp_path_factory.mktemp("sodaenv")
@@ -429,10 +429,10 @@ def soda_env(tmp_path_factory):
     _link(root / "reg" / "dagster_community_components", src)
     wh = root / "soda"
     wh.mkdir()
-    (wh / "configuration.yml").write_text("data_source wh:\n  type: duckdb\n  path: wh.duckdb\n")
+    (wh / "configuration.yml").write_text("data_source wh:\n  type: duckdb\n  path: wh.duckdb\n", encoding="utf-8")
     for name, text in CHECKS.items():
         put(wh, name, text)
-    r = subprocess.run([str(SODA_PY), "-c", MAKE_DB, str(wh / "wh.duckdb")], capture_output=True, text=True)
+    r = subprocess.run([str(SODA_PY), "-c", MAKE_DB, str(wh / "wh.duckdb")], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONPATH")}
     env.update({"PYTHONPATH": str(root / "reg"), "PATH": str(SODA_PY.parent) + os.pathsep + env["PATH"], "PYTHONDONTWRITEBYTECODE": "1"})
@@ -440,7 +440,7 @@ def soda_env(tmp_path_factory):
 
 
 def run_runner(soda_env, tmp_path, **args):
-    r = subprocess.run([str(SODA_PY), "-W", "ignore", "-c", RUNNER, json.dumps({"home": str(tmp_path / "dh"), **args})], env=soda_env["env"], capture_output=True, text=True, timeout=300, cwd=str(tmp_path))
+    r = subprocess.run([str(SODA_PY), "-W", "ignore", "-c", RUNNER, json.dumps({"home": str(tmp_path / "dh"), **args})], env=soda_env["env"], capture_output=True, text=True, timeout=300, cwd=str(tmp_path), encoding="utf-8")
     line = [x for x in r.stdout.splitlines() if x.startswith("RESULT ")]
     assert line, r.stderr[-1500:] + r.stdout[-500:]
     return json.loads(line[0][7:])
@@ -464,14 +464,14 @@ def airflow_run(tmp_path, soda_env, case, text):
     """The DAG file under real Airflow 2.10 (`dag.test()`), with the same `soda` binary on PATH: {task id: state}."""
     d = tmp_path / "afdags"
     d.mkdir()
-    (d / f"soda_{case}.py").write_text(text)
+    (d / f"soda_{case}.py").write_text(text, encoding="utf-8")
     script = tmp_path / "run_af.py"
     script.write_text(f"import sys, json\nsys.path.insert(0, {str(d)!r})\nfrom airflow.utils.db import initdb\ninitdb()\nimport soda_{case} as m\ndr = m.dag.test()\n"
-                      "print('STATES ' + json.dumps({ti.task_id: str(ti.state) for ti in dr.get_task_instances()}))\n")
+                      "print('STATES ' + json.dumps({ti.task_id: str(ti.state) for ti in dr.get_task_instances()}))\n", encoding="utf-8")
     e = dict(soda_env["env"])
     e.pop("PYTHONPATH", None)
     e.update({"AIRFLOW_HOME": str(tmp_path / "afhome"), "AIRFLOW__CORE__LOAD_EXAMPLES": "False", "AIRFLOW__CORE__DAGS_FOLDER": str(d)})
-    r = subprocess.run([af_python(2), "-W", "ignore", str(script)], env=e, capture_output=True, text=True, timeout=300, cwd=str(tmp_path))
+    r = subprocess.run([af_python(2), "-W", "ignore", str(script)], env=e, capture_output=True, text=True, timeout=300, cwd=str(tmp_path), encoding="utf-8")
     line = [x for x in r.stdout.splitlines() if x.startswith("STATES ")]
     assert line, r.stderr[-1500:]
     return json.loads(line[0][7:]), d
@@ -480,7 +480,7 @@ def airflow_run(tmp_path, soda_env, case, text):
 def convert_real_dag(tmp_path, dags_dir, case, soda_env):
     """The IR from real Airflow, converted with `--output components` into a project the Dagster side loads."""
     ir = tmp_path / "ir.json"
-    r = subprocess.run([af_python(2), str(HERE.parent / "airflow_ir.py"), str(dags_dir), "--out", str(ir)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([af_python(2), str(HERE.parent / "airflow_ir.py"), str(dags_dir), "--out", str(ir)], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-800:]
     pkg = f"pkg_soda_{case}"
     rep = _convert_ir_file(tmp_path, ir, pkg)
@@ -488,12 +488,12 @@ def convert_real_dag(tmp_path, dags_dir, case, soda_env):
 
 
 def _convert_ir_file(tmp_path, ir, pkg):
-    (tmp_path / "pyproject.toml").write_text(f'[project]\nname="{pkg}"\nversion="0"\n')
+    (tmp_path / "pyproject.toml").write_text(f'[project]\nname="{pkg}"\nversion="0"\n', encoding="utf-8")
     (tmp_path / pkg / "defs").mkdir(parents=True)
     (tmp_path / pkg / "__init__.py").touch()
     (tmp_path / pkg / "defs" / "__init__.py").touch()
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(ir), "--out-dir", str(tmp_path / pkg / "defs"), "--report", str(tmp_path / "r.json"), "--output", "components"], check=True, capture_output=True)
-    return json.loads((tmp_path / "r.json").read_text())
+    return json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
 
 
 # case -> (soda command, the operator cwd or None, expected Airflow task states, expected Dagster: run success, checks that failed)
@@ -517,7 +517,7 @@ def test_converted_soda_scan_on_dagster_and_the_same_dag_on_real_airflow_end_the
     states, dags_dir = airflow_run(tmp_path, soda_env, case, dag_text(case, wh, cmd, cwd))
     assert states == af_expected, states                                                                    # real Airflow: a failed or errored scan fails the task, and `post` never runs
     pkg, rep = convert_real_dag(tmp_path, dags_dir, case, soda_env)
-    assert "SodaCheckComponent" in (tmp_path / pkg / "defs" / f"soda_{case}" / "components" / "defs.yaml").read_text(), rep["notes"]
+    assert "SodaCheckComponent" in (tmp_path / pkg / "defs" / f"soda_{case}" / "components" / "defs.yaml").read_text(encoding="utf-8"), rep["notes"]
     out = run_runner(soda_env, tmp_path, mode="project", proj=str(tmp_path), pkg=pkg, job=f"soda_{case}")
     assert out["success"] is dg_success, out
     bad = sorted(k for k, (passed, _) in out["checks"].items() if not passed)
@@ -545,7 +545,7 @@ def hand(soda_env, tmp_path, checks, **extra):
 
 
 def cli_exit(soda_env, *paths):
-    r = subprocess.run([str(SODA_PY.parent / "soda"), "scan", "-d", "wh", "-c", "configuration.yml", *paths], cwd=str(soda_env["soda"]), env=soda_env["env"], capture_output=True, text=True)
+    r = subprocess.run([str(SODA_PY.parent / "soda"), "scan", "-d", "wh", "-c", "configuration.yml", *paths], cwd=str(soda_env["soda"]), env=soda_env["env"], capture_output=True, text=True, encoding="utf-8", errors="replace")
     return r.returncode
 
 
@@ -656,9 +656,9 @@ def _dbt_project_with_outside_profiles(root: Path):
     (proj / "models").mkdir(parents=True)
     prof = root / "w" / "prof"
     prof.mkdir()
-    (proj / "dbt_project.yml").write_text("name: shop\nversion: '1.0'\nprofile: shop\nmodel-paths: ['models']\n")
-    (proj / "models" / "m1.sql").write_text("{{ config(materialized='table') }}\nselect 1 as a\n")
-    (prof / "profiles.yml").write_text(f"shop:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: {root / 'dev.duckdb'}\n")
+    (proj / "dbt_project.yml").write_text("name: shop\nversion: '1.0'\nprofile: shop\nmodel-paths: ['models']\n", encoding="utf-8")
+    (proj / "models" / "m1.sql").write_text("{{ config(materialized='table') }}\nselect 1 as a\n", encoding="utf-8")
+    (prof / "profiles.yml").write_text(f"shop:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: {root / 'dev.duckdb'}\n", encoding="utf-8")
     return proj, prof
 
 
@@ -696,7 +696,7 @@ def test_deps_ls_and_parse_return_no_counts_after_a_run_so_nothing_has_to_discou
         out = r.run(command=command)
         assert out["exit_code"] == 0 and not [k for k in out if k.startswith("dbt_")], (command, out.keys())
     assert r.run(command="run", select="tag:y")["dbt_node_count"] == 1                                       # a later run has its own fresh count
-    src = "\n".join((HERE.parent / f).read_text() for f in ("dbt_shell.py", "registry_map.py", "convert_ir.py"))
+    src = "\n".join((HERE.parent / f).read_text(encoding="utf-8") for f in ("dbt_shell.py", "registry_map.py", "convert_ir.py"))
     assert "node_count" not in src and "status_counts" not in src                                              # no converter code carries a rule about these counts
 
 

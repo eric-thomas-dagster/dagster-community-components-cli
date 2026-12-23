@@ -91,9 +91,9 @@ def test_a_plain_bteq_script_runs_on_the_sql_resource_with_the_connection_by_nam
     t = op("bt", "BteqOperator", args={"bteq": PLAIN, "ttu_conn_id": "td_main", "remote_password": "RemotePw1"}, tf={"bteq": PLAIN})
     rep = _convert(tmp_path, ir_of(t), "pkgbq1")["dags"]["d1"]
     assert rep["output"] == "components" and rep["registry_resources"] == ["td_main__sql"] and "teradatasqlalchemy" in rep["requirements"]
-    blob = "".join(p.read_text() for p in (tmp_path / "pkgbq1").rglob("*") if p.is_file() and p.suffix in (".py", ".yaml", ".txt")) + json.dumps(rep)
+    blob = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "pkgbq1").rglob("*") if p.is_file() and p.suffix in (".py", ".yaml", ".txt")) + json.dumps(rep)
     assert "S3cretPw" not in blob and "RemotePw1" not in blob                      # no credential from the script or the operator anywhere in the output
-    assert 'connection_url_env_var: "TD_MAIN_URL"' in (tmp_path / "pkgbq1" / "defs" / "registry_resources" / "defs.yaml").read_text()
+    assert 'connection_url_env_var: "TD_MAIN_URL"' in (tmp_path / "pkgbq1" / "defs" / "registry_resources" / "defs.yaml").read_text(encoding="utf-8")
     assert _reason(rep, "NOT copied") and _reason(rep, "no `.IF ERRORCODE` check") and _reason(rep, "formatting `.SET`") and _reason(rep, "remote host")
     monkeypatch.setenv("TD_MAIN_URL", f"sqlite:///{db}")
     _run(_load(tmp_path, "pkgbq1"))

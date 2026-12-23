@@ -87,7 +87,7 @@ def execute(project: Path) -> ExecResult:
     except FileNotFoundError:
         res.together = {}
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC], cwd=project, capture_output=True, text=True,
-                          env={**os.environ, "SSIS_DRY_RUN": "1", "SSIS_GATE4_WITH": json.dumps(res.together)})
+                          env={**os.environ, "SSIS_DRY_RUN": "1", "SSIS_GATE4_WITH": json.dumps(res.together)}, encoding="utf-8")
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("SSIS_EXEC_RESULT=")), None)
     if proc.returncode != 0 or line is None:
         res.problem = f"gate 4 could not run: {(proc.stderr or proc.stdout)[-1500:]}"

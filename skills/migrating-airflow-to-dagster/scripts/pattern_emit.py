@@ -27,7 +27,7 @@ def library_dir() -> Path:
 
 @lru_cache(maxsize=1)
 def index() -> dict[str, Any]:
-    return json.loads((library_dir() / "index.json").read_text())
+    return json.loads((library_dir() / "index.json").read_text(encoding="utf-8"))
 
 
 def entry(pattern_id: str) -> dict[str, Any]:
@@ -54,7 +54,7 @@ def pull(pattern_id: str, names: list[str]) -> str:
     """Source of the named top-level defs / assignments from the pattern's code files, in the order asked."""
     found: dict[str, str] = {}
     for fname in entry(pattern_id)["code"]:
-        src = (library_dir() / fname).read_text()
+        src = (library_dir() / fname).read_text(encoding="utf-8")
         for node in ast.parse(src).body:
             targets = [node.name] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else [t.id for t in getattr(node, "targets", []) if isinstance(t, ast.Name)]
             for n in targets:

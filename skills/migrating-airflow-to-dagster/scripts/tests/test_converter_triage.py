@@ -26,13 +26,13 @@ def _meta_states(res):
 
 
 def _convert_cli(tmp_path, ir, pkg):
-    (tmp_path / f"{pkg}.json").write_text(json.dumps(ir))
+    (tmp_path / f"{pkg}.json").write_text(json.dumps(ir), encoding="utf-8")
     subprocess.run([sys.executable, str(HERE.parent / "convert_ir.py"), str(tmp_path / f"{pkg}.json"), "--out-dir", str(tmp_path / pkg / "defs"),
                     "--report", str(tmp_path / f"{pkg}-r.json"), "--return-all"], check=True, capture_output=True)
-    (tmp_path / pkg / "__init__.py").write_text("")
+    (tmp_path / pkg / "__init__.py").write_text("", encoding="utf-8")
     if str(tmp_path) not in sys.path:
         sys.path.insert(0, str(tmp_path))
-    return json.loads((tmp_path / f"{pkg}-r.json").read_text())
+    return json.loads((tmp_path / f"{pkg}-r.json").read_text(encoding="utf-8"))
 
 
 def _asset_graph_of(mod):
@@ -111,13 +111,13 @@ def test_every_converted_stage1_dag_keeps_every_edge_as_an_asset_dependency(tmp_
     root = SCRATCH / "conv_v3" / "stage1-private" / "behavior"
     if not root.is_dir() or not (SCRATCH / "irs").is_dir():
         pytest.skip("the stage-1 scratch (irs and per-DAG rows) is not present")
-    rows = [json.loads((p / "behavior.json").read_text()) for p in sorted(root.iterdir()) if (p / "behavior.json").exists()]
+    rows = [json.loads((p / "behavior.json").read_text(encoding="utf-8")) for p in sorted(root.iterdir()) if (p / "behavior.json").exists()]
     checked, bad = 0, {}
     for n, row in enumerate(rows):
         irf = SCRATCH / "irs" / f"{row['repo']}.{str(row['airflow']).split('.')[0]}.json"
         if not irf.exists():
             continue
-        ir = json.loads(irf.read_text())
+        ir = json.loads(irf.read_text(encoding="utf-8"))
         mine = [x for x in ir["dags"] if x["dag_id"] == row["dag_id"]]
         if not mine:
             continue
@@ -153,14 +153,14 @@ def test_bash_exit_99_skips_the_task_and_its_downstream_and_the_run_succeeds(tmp
 
 def test_bash_exit_99_in_a_task_bash_decorator_and_a_custom_skip_code(tmp_path):
     src = "@task.bash\ndef this_will_skip() -> str:\n    return 'echo hello world; exit 99;'\n"
-    (tmp_path / "skipsrc.py").write_text(src)
+    (tmp_path / "skipsrc.py").write_text(src, encoding="utf-8")
     s = task("s", "_BashDecoratedOperator", callable={"name": "this_will_skip", "module": "m", "file": str(tmp_path / "skipsrc.py"), "params": [], "source": src}, op_args=[], op_kwargs={},
              template_fields={}, args={"skip_on_exit_code": [99]})
     c = task("c", "BashOperator", template_fields={"bash_command": "exit 7"}, args={"skip_on_exit_code": [7]})
     rep, mod, _ = convert_and_load(tmp_path, [s, c], "cp_exit99b")
     res = dg.materialize([mod.d1_graph], raise_on_error=False)
     assert res.success and _meta_states(res).get("d1/s") == "skipped" and _meta_states(res).get("d1/c") == "skipped"
-    assert "skip_on_exit_code=[7]" in (tmp_path / "cp_exit99b" / "defs" / "d1.py").read_text()
+    assert "skip_on_exit_code=[7]" in (tmp_path / "cp_exit99b" / "defs" / "d1.py").read_text(encoding="utf-8")
 
 
 def test_a_non_skip_exit_code_still_fails_the_task(tmp_path):
@@ -203,7 +203,7 @@ def test_task_level_params_reach_the_template_and_the_callable_executed(tmp_path
 # ---- 4. a stub fails once, loudly, without retries ----------------------------------------------------------------------------------------------
 
 def test_a_caveat_stub_is_not_retried(tmp_path):
-    (tmp_path / "uses.py").write_text("def uses_ti():\n    return airflow.nothing()\n")
+    (tmp_path / "uses.py").write_text("def uses_ti():\n    return airflow.nothing()\n", encoding="utf-8")
     t = task("t", "PythonOperator", retries=3, retry_delay_s=300, callable={"name": "uses_ti", "module": "m", "file": str(tmp_path / "uses.py"), "params": [], "source": "def uses_ti():\n    return airflow.nothing()\n"},
              op_args=[], op_kwargs={})
     rep, mod, _ = convert_and_load(tmp_path, [t], "cp_stub", "once")
@@ -288,11 +288,11 @@ def test_ir_records_mapped_classic_callable_task_params_and_mapped_groups(tmp_pa
                 inner(n)
             grp.expand(n=[1, 2])
         ir_probe()
-        '''))
+        '''), encoding="utf-8")
     out = tmp_path / "ir.json"
-    r = subprocess.run([py, "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([py, "-W", "ignore", str(HERE.parent / "airflow_ir.py"), str(dags), "--out", str(out), "--pythonpath", str(dags)], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert out.exists(), r.stderr[-800:]
-    d = next(x for x in json.loads(out.read_text())["dags"] if x["dag_id"] == "ir_probe")
+    d = next(x for x in json.loads(out.read_text(encoding="utf-8"))["dags"] if x["dag_id"] == "ir_probe")
     ts = {t["task_id"]: t for t in d["tasks"]}
     assert ts["mapped_classic"]["callable"]["name"] == "plus"
     assert ts["with_params"]["params"].get("p") == "v"
@@ -303,7 +303,7 @@ def test_ir_records_mapped_classic_callable_task_params_and_mapped_groups(tmp_pa
 
 def test_task_bash_command_template_is_rendered(tmp_path):
     src = "@task.bash\ndef k() -> str:\n    return 'echo \"key={{ task_instance_key_str }}\"'\n"
-    (tmp_path / "ksrc.py").write_text(src)
+    (tmp_path / "ksrc.py").write_text(src, encoding="utf-8")
     t = task("k", "_BashDecoratedOperator", callable={"name": "k", "module": "m", "file": str(tmp_path / "ksrc.py"), "params": [], "source": src},
              op_args=[], op_kwargs={}, template_fields={}, args={})
     rep, mod, _ = convert_and_load(tmp_path, [t], "cp_bashrender", "once", "--return-all")
@@ -316,7 +316,7 @@ def test_task_bash_command_template_is_rendered(tmp_path):
 def test_run_if_and_skip_if_conditions_skip_the_task_executed(tmp_path):
     def mk(tid, deco):
         src = f"@task.{deco}(lambda context: context[\"task_instance\"].task_id.endswith(\"_do_run\"))\n@task\ndef say():\n    return \"hello!\"\n"
-        (tmp_path / f"{tid}.py").write_text(src)
+        (tmp_path / f"{tid}.py").write_text(src, encoding="utf-8")
         return task(tid, "_PythonDecoratedOperator", callable={"name": "say", "module": "m", "file": str(tmp_path / f"{tid}.py"), "params": [], "source": src}, op_args=[], op_kwargs={})
     ts = [mk("a_do_run", "run_if"), mk("b_skip_me", "run_if"), mk("c_do_run", "skip_if"), mk("d_other", "skip_if")]
     rep, mod, _ = convert_and_load(tmp_path, ts, "cp_runif", "once")
@@ -343,7 +343,7 @@ def test_dag_user_defined_macros_reach_the_templates_executed(tmp_path):
 def test_skip_if_with_a_named_condition_function_is_copied_and_applied_executed(tmp_path):
     src = "@task.skip_if(skip_decision)\n@task\ndef say():\n    return 'hello!'\n"
     f = tmp_path / "named.py"
-    f.write_text("def skip_decision(context):\n    return context[\"task_instance\"].task_id.startswith(\"skipme\")\n\n\n" + src)
+    f.write_text("def skip_decision(context):\n    return context[\"task_instance\"].task_id.startswith(\"skipme\")\n\n\n" + src, encoding="utf-8")
     ts = [task(tid, "_PythonDecoratedOperator", callable={"name": "say", "module": "m", "file": str(f), "params": [], "source": src}, op_args=[], op_kwargs={}) for tid in ("skipme_1", "keep_1")]
     rep, mod, _ = convert_and_load(tmp_path, ts, "cp_named_cond", "once")
     res = dg.materialize([mod.d1_graph], raise_on_error=False)
@@ -354,13 +354,13 @@ def test_skip_if_with_a_named_condition_function_is_copied_and_applied_executed(
 def test_ds_format_locale_adds_babel_to_the_converted_requirements(tmp_path):
     t = task("t", "BashOperator", template_fields={"bash_command": "echo {{ macros.ds_format_locale(ds, '%Y-%m-%d', 'd MMM', 'de') }}"})
     rep, mod, pkg = convert_and_load(tmp_path, [t], "cp_babel", "once")
-    assert "babel" in (pkg / "converted_requirements.txt").read_text()
+    assert "babel" in (pkg / "converted_requirements.txt").read_text(encoding="utf-8")
 
 
 def test_airflow_task_logger_name_is_not_an_airflow_dependency(tmp_path):
     f = tmp_path / "lg.py"
     src = "def work():\n    t_log.info('hi')\n    return 1\n"
-    f.write_text("import logging\n\nt_log = logging.getLogger(\"airflow.task\")\n\n\n" + src)
+    f.write_text("import logging\n\nt_log = logging.getLogger(\"airflow.task\")\n\n\n" + src, encoding="utf-8")
     t = task("t", "PythonOperator", callable={"name": "work", "module": "m", "file": str(f), "params": [], "source": src}, op_args=[], op_kwargs={})
     rep, mod, _ = convert_and_load(tmp_path, [t], "cp_tlog", "once", "--return-all")
     assert not rep.get("caveats")
@@ -372,7 +372,7 @@ def test_a_plain_helper_defined_inside_the_dag_function_is_copied_executed(tmp_p
     f = tmp_path / "nested.py"
     src = "@task.skip_if(skip_decision)\n@task\ndef say():\n    return 'hello!'\n"
     f.write_text("def my_dag():\n    def skip_decision(context):\n        return context[\"task_instance\"].task_id.endswith(\"_skip_me\")\n\n" +
-                 "".join("    " + ln + "\n" for ln in src.splitlines()))
+                 "".join("    " + ln + "\n" for ln in src.splitlines()), encoding="utf-8")
     ts = [task(tid, "_PythonDecoratedOperator", callable={"name": "say", "module": "m", "file": str(f), "params": [], "source": src}, op_args=[], op_kwargs=[]) for tid in ("a_skip_me", "b_keep")]
     ts = [{**t, "op_kwargs": {}} for t in ts]
     rep, mod, _ = convert_and_load(tmp_path, ts, "cp_nested", "once")

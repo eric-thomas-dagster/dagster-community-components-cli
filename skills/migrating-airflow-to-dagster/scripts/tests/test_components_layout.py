@@ -22,16 +22,16 @@ import convert_ir as C  # noqa: E402
 def _convert(tmp, src, pkg="acme", extra=(), env_over=None):
     """static_ir.py then convert_ir.py with the DEFAULT output (the conftest's AIRFLOW_MIGRATION_OUTPUT pin is removed) into <tmp>/proj/src/<pkg>/defs."""
     ir, rep = tmp / "ir.json", tmp / "report.json"
-    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(src), "--out", str(ir)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(src), "--out", str(ir)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     env = {k: v for k, v in os.environ.items() if k != "AIRFLOW_MIGRATION_OUTPUT"}
     env.update({"AIRFLOW_MIGRATION_SERVICE_CALLS": "registry", **(env_over or {})})
     proj = tmp / "proj"
     (proj / "src" / pkg).mkdir(parents=True, exist_ok=True)
     r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--scaffold", "--out-dir", str(proj / "src" / pkg / "defs"), "--report", str(rep), *extra],
-                       capture_output=True, text=True, env=env)
+                       capture_output=True, text=True, env=env, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    return proj, json.loads(rep.read_text()), r.stdout
+    return proj, json.loads(rep.read_text(encoding="utf-8")), r.stdout
 
 
 @pytest.fixture(scope="module")
@@ -59,30 +59,30 @@ def test_the_default_output_is_a_folder_per_dag_with_components_beside_small_pyt
         assert (defs / d / "components" / "defs.yaml").exists(), d
     assert (defs / "dataproc_etl" / "dataproc_etl_steps.py").exists() and not (defs / "dbt_nightly" / "dbt_nightly_steps.py").exists()      # 0.10.228: dbt_nightly is all components
     for d in ("crm_sync", "ingest_zendesk", "landing_zone", "ml_features"):                                           # no component form at all: the whole DAG, in its folder
-        assert (defs / d / f"{d}.py").read_text().count("from ...runtime import *") == 1, d
+        assert (defs / d / f"{d}.py").read_text(encoding="utf-8").count("from ...runtime import *") == 1, d
     for d in ("ingest_hubspot", "ingest_stripe"):             # 0.10.232: one Python step and a Python schedule (the step reads Airflow's dates): `<dag>_steps.py` holds both, and no components/ folder exists
-        assert (defs / d / f"{d}_steps.py").read_text().count("from ...runtime import *") == 1 and not (defs / d / "components").exists(), d
-        assert "components/defs.yaml beside this file" not in (defs / d / f"{d}_steps.py").read_text(), d
+        assert (defs / d / f"{d}_steps.py").read_text(encoding="utf-8").count("from ...runtime import *") == 1 and not (defs / d / "components").exists(), d
+        assert "components/defs.yaml beside this file" not in (defs / d / f"{d}_steps.py").read_text(encoding="utf-8"), d
     assert (proj / "src" / "acme" / "scripts" / "export.sh").exists() and not (proj / "src" / "acme" / "scripts" / "scripts").exists()      # was scripts/scripts/export.sh
     assert dags["warehouse_daily"]["scripts_copied"] == {"export": "scripts/export.sh"}
 
 
 def test_the_scaffold_has_the_shape_create_dagster_writes(sample):
     proj, _, _ = sample
-    py = (proj / "pyproject.toml").read_text()
+    py = (proj / "pyproject.toml").read_text(encoding="utf-8")
     for needle in ('[tool.dg]\ndirectory_type = "project"', 'root_module = "acme"', '"dagster-community-components>=0.10.237"', '"dagster-dg-cli"', 'requires = ["hatchling"]'):
         assert needle in py, needle
-    assert "load_from_defs_folder(path_within_project=Path(__file__).parent)" in (proj / "src" / "acme" / "definitions.py").read_text()
+    assert "load_from_defs_folder(path_within_project=Path(__file__).parent)" in (proj / "src" / "acme" / "definitions.py").read_text(encoding="utf-8")
     assert (proj / "tests" / "__init__.py").exists() and (proj / "tests" / "test_crm_sync.py").exists()        # the generated tests import defs/<dag>/<dag>.py
-    assert "acme.defs.crm_sync.crm_sync" in (proj / "tests" / "test_crm_sync.py").read_text()
+    assert "acme.defs.crm_sync.crm_sync" in (proj / "tests" / "test_crm_sync.py").read_text(encoding="utf-8")
 
 
 def test_the_scaffold_never_overwrites(tmp_path):
     out = tmp_path / "p" / "src" / "k" / "defs"
     out.mkdir(parents=True)
-    (tmp_path / "p" / "pyproject.toml").write_text("mine\n")
+    (tmp_path / "p" / "pyproject.toml").write_text("mine\n", encoding="utf-8")
     made = C.scaffold_project(out)
-    assert (tmp_path / "p" / "pyproject.toml").read_text() == "mine\n" and "pyproject.toml" not in made and "src/k/definitions.py" in made
+    assert (tmp_path / "p" / "pyproject.toml").read_text(encoding="utf-8") == "mine\n" and "pyproject.toml" not in made and "src/k/definitions.py" in made
     assert C.scaffold_project(out) == []
 
 
@@ -104,7 +104,7 @@ def test_the_report_says_per_task_what_is_a_component_and_why_the_rest_is_python
     assert dags["clickstream_hourly"]["component_tasks"] == ["add_partition", "sessionize", "publish_counts"] and dags["clickstream_hourly"]["python_tasks"] == {}     # 0.10.228 template_vars on hive / spark
     for d, v in dags.items():
         assert all(isinstance(r, str) and len(r) > 20 for r in v["python_tasks"].values()), d          # every Python task carries its reason
-    assert "{logical_date:%H}" in (rep_yaml := (proj_of(sample) / "src" / "acme" / "defs" / "clickstream_hourly" / "components" / "defs.yaml").read_text()) and "{{ logical_date" not in rep_yaml
+    assert "{logical_date:%H}" in (rep_yaml := (proj_of(sample) / "src" / "acme" / "defs" / "clickstream_hourly" / "components" / "defs.yaml").read_text(encoding="utf-8")) and "{{ logical_date" not in rep_yaml
     assert "a Dataproc call on dataproc_resource, as a step" in dags["dataproc_etl"]["python_tasks"]["pyspark_transform"] and "folded into" in dags["dataproc_etl"]["python_tasks"]["create_cluster"]
     assert dags["dbt_nightly"]["ds_partition"]["partition_type"] == "daily" and dags["warehouse_daily"]["ds_partition"]["partition_type"] == "daily"       # a daily UTC DAG whose only templates are ds / ds_nodash is one daily partition (conversion.md, "Time partitions without catchup")
     assert "12 as components, 23 as Python, 4 elided" in stdout and "dbt_nightly: 5 component(s)" in stdout
@@ -117,24 +117,24 @@ def test_no_generated_yaml_holds_a_template_dagster_would_render(sample):
     import template_vars as TV
     proj, _, _ = sample
     files = list((proj / "src" / "acme" / "defs").rglob("*.yaml"))
-    assert len(files) >= 5 and all(not TV.yaml_jinja_leaks(f.read_text()) for f in files)
-    assert sum(f.read_text().count("template_vars: true") for f in files) == 7          # load_daily_orders, export, notify, publish_counts; 0.10.228: add_partition, sessionize, mail
+    assert len(files) >= 5 and all(not TV.yaml_jinja_leaks(f.read_text(encoding="utf-8")) for f in files)
+    assert sum(f.read_text(encoding="utf-8").count("template_vars: true") for f in files) == 7          # load_daily_orders, export, notify, publish_counts; 0.10.228: add_partition, sessionize, mail
 
 
 def test_python_output_is_still_the_opt_out(tmp_path):
     ir = tmp_path / "ir.json"
-    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(GENERAL), "--out", str(ir)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(GENERAL), "--out", str(ir)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     env = {k: v for k, v in os.environ.items() if k != "AIRFLOW_MIGRATION_OUTPUT"}
     r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--output", "python", "--out-dir", str(tmp_path / "p" / "defs"), "--report", str(tmp_path / "r.json")],
-                       capture_output=True, text=True, env=env)
+                       capture_output=True, text=True, env=env, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    assert sorted(p.stem for p in (tmp_path / "p" / "defs").glob("*.py") if p.stem not in ("__init__", "resources")) == sorted(json.loads((tmp_path / "r.json").read_text())["dags"])
+    assert sorted(p.stem for p in (tmp_path / "p" / "defs").glob("*.py") if p.stem not in ("__init__", "resources")) == sorted(json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"])
 
 
 def test_dbt_nightly_is_dbt_trigger_and_email_components_on_one_daily_partition_with_a_partitioned_schedule_component(sample):
     proj, _, _ = sample
-    text = (proj / "src" / "acme" / "defs" / "dbt_nightly" / "components" / "defs.yaml").read_text()
+    text = (proj / "src" / "acme" / "defs" / "dbt_nightly" / "components" / "defs.yaml").read_text(encoding="utf-8")
     for needle in ("type: dagster_community_components.TriggerJobAssetComponent", 'definitions_module: "acme.definitions:defs"', 'job_name: "warehouse_daily"', "wait: false",
                    "type: dagster_community_components.CronScheduleComponent", 'cron_expression: "0 2 * * *"', 'partition_type: "daily"', "partition_end_offset: 0",
                    "type: dagster_community_components.DbtCommandAssetComponent", 'command: "run"', 'select: "tag:nightly"', 'target: "prod"', 'project_dir: "/opt/dbt/acme"',
@@ -161,21 +161,21 @@ def test_dg_check_defs_and_list_defs_pass(sample, tmp_path):
         pytest.skip("dagster-dg-cli is not installed")
     for lib in ("dagster_aws", "dagster_gcp", "dagster_k8s"):
         pytest.importorskip(lib)
-    (tmp_path / "r.json").write_text(json.dumps(rep))
+    (tmp_path / "r.json").write_text(json.dumps(rep), encoding="utf-8")
     env = {**_placeholder_env(proj, tmp_path / "r.json"), "VIRTUAL_ENV": sys.prefix}          # this interpreter's registry release, not whatever dg resolves for the project
-    r = subprocess.run([_dg(), "check", "defs", "--use-active-venv", "--no-check-yaml"], cwd=proj, env=env, capture_output=True, text=True, timeout=900)
+    r = subprocess.run([_dg(), "check", "defs", "--use-active-venv", "--no-check-yaml"], cwd=proj, env=env, capture_output=True, text=True, timeout=900, encoding="utf-8")
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
     # gap (0.10.227): dg's YAML schema step reads the wheel's stale library_snapshot.json, which lacks the fields 0.10.227 added; every error it reports is one of those (the report says so)
     import re
     import registry_map as RM
-    r = subprocess.run([_dg(), "check", "yaml"], cwd=proj, env=env, capture_output=True, text=True, timeout=900)
+    r = subprocess.run([_dg(), "check", "yaml"], cwd=proj, env=env, capture_output=True, text=True, timeout=900, encoding="utf-8")
     if r.returncode != 0:                                                                                              # the 0.10.227 wheel; the release after it passes
         found = set(re.findall(r"Additional properties are not allowed \('(\w+)' was unexpected\)", r.stdout + r.stderr))
         assert found and found <= set().union(*RM.SNAPSHOT_STALE_227.values()), (r.stdout + r.stderr)[-3000:]
         marks = [ln for ln in (r.stdout + r.stderr).splitlines() if ln.lstrip(" |").startswith("^ ")]
         assert marks and all("Additional properties are not allowed" in ln for ln in marks), marks                   # no other kind of error
     assert any("stale library_snapshot.json" in c["reason"] for c in rep["dags"]["warehouse_daily"]["caveats"])
-    r = subprocess.run([_dg(), "list", "defs", "--json"], cwd=proj, env=env, capture_output=True, text=True, timeout=900)
+    r = subprocess.run([_dg(), "list", "defs", "--json"], cwd=proj, env=env, capture_output=True, text=True, timeout=900, encoding="utf-8")
     assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
     d = json.loads(r.stdout[r.stdout.find("{"):])
     assert {j["name"] for j in d["jobs"]} == set(rep["dags"])
@@ -243,7 +243,7 @@ def _sqlite_warehouse(tmp_path, monkeypatch):
 
 
 def _code_location(proj, rep, tmp_path, monkeypatch):
-    (tmp_path / "r.json").write_text(json.dumps(rep))
+    (tmp_path / "r.json").write_text(json.dumps(rep), encoding="utf-8")
     import safe_validate as SV
     for k in SV.validation_env(proj, tmp_path / "r.json")[2]:
         if k not in os.environ:
@@ -259,7 +259,7 @@ def test_warehouse_daily_is_sql_and_shell_components_that_run_with_the_partition
     dg = pytest.importorskip("dagster")
     import subprocess as sp
     proj, rep, _ = sample
-    text = (proj / "src" / "acme" / "defs" / "warehouse_daily" / "components" / "defs.yaml").read_text()
+    text = (proj / "src" / "acme" / "defs" / "warehouse_daily" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert "WHERE order_date = '{ds}'" in text and 'command: "scripts/export.sh {ds_nodash}"' in text and "autocommit: true" in text and text.count("template_vars: true") == 2 and "done {partition_key}" in text and 'partition_type: "daily"' in text
     seen = _sqlite_warehouse(tmp_path, monkeypatch)
     defs = _code_location(proj, rep, tmp_path, monkeypatch)
@@ -376,7 +376,7 @@ def ds_proj(tmp_path_factory):
     (tmp / "dags").mkdir()
     out = tmp / "out"
     out.mkdir()
-    (tmp / "dags" / "d.py").write_text(DS_DAGS.replace("OUT", out.as_posix()))
+    (tmp / "dags" / "d.py").write_text(DS_DAGS.replace("OUT", out.as_posix()), encoding="utf-8")
     proj, rep, _ = _convert(tmp, tmp / "dags", pkg="dspkg")
     sys.path.insert(0, str(proj / "src"))
     try:
@@ -389,7 +389,7 @@ def ds_proj(tmp_path_factory):
 
 def test_a_ds_shell_command_is_a_partitioned_shell_component(ds_proj):
     proj, rep, _ = ds_proj
-    text = (proj / "src" / "dspkg" / "defs" / "daily_export" / "components" / "defs.yaml").read_text()
+    text = (proj / "src" / "dspkg" / "defs" / "daily_export" / "components" / "defs.yaml").read_text(encoding="utf-8")
     assert text.count("ShellCommandAssetComponent") == 2 and "echo {partition_key} >>" in text and text.count('partition_type: "daily"') == 3       # both assets (the plain one shares the partitions) and the schedule
     assert rep["dags"]["daily_export"]["component_tasks"] == ["dump", "mark"] and rep["dags"]["daily_export"]["python_tasks"] == {}
     assert not (proj / "src" / "dspkg" / "defs" / "daily_export" / "daily_export_steps.py").exists()
@@ -407,7 +407,7 @@ def test_the_partitioned_components_load_and_their_schedule_picks_airflows_ds(ds
     if os.name == "nt" or not Path("/bin/bash").exists():
         pytest.skip("ShellCommandAssetComponent runs /bin/bash")
     res = defs.resolve_job_def("daily_export").execute_in_process(partition_key="2024-03-01", instance=dg.DagsterInstance.ephemeral())
-    assert res.success and (out / "dump.txt").read_text().strip() == "2024-03-01"
+    assert res.success and (out / "dump.txt").read_text(encoding="utf-8").strip() == "2024-03-01"
 
 
 def test_trigger_dag_run_is_a_trigger_job_component_that_runs_the_target(ds_proj):
@@ -420,19 +420,19 @@ def test_trigger_dag_run_is_a_trigger_job_component_that_runs_the_target(ds_proj
     defs = importlib.import_module("dspkg.definitions").defs()
     with dg.instance_for_test() as inst:                     # the component runs the target job on the run's instance; a registry release that uses the multiprocess executor needs a non-ephemeral one
         res = defs.resolve_job_def("kick").execute_in_process(instance=inst)
-    assert res.success and (out / "target.txt").read_text().strip() == "target"
+    assert res.success and (out / "target.txt").read_text(encoding="utf-8").strip() == "target"
 
 
 def test_a_trigger_without_a_definitions_module_stays_a_python_step(tmp_path):
     pytest.importorskip("dagster_community_components")
     (tmp_path / "dags").mkdir()
-    (tmp_path / "dags" / "d.py").write_text(DS_DAGS.replace("OUT", tmp_path.as_posix()))
+    (tmp_path / "dags" / "d.py").write_text(DS_DAGS.replace("OUT", tmp_path.as_posix()), encoding="utf-8")
     ir = tmp_path / "ir.json"
-    assert subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(tmp_path / "dags"), "--out", str(ir)], capture_output=True, text=True).returncode == 0
+    assert subprocess.run([sys.executable, str(SCRIPTS / "static_ir.py"), str(tmp_path / "dags"), "--out", str(ir)], capture_output=True, text=True, encoding="utf-8").returncode == 0
     out = tmp_path / "p" / "k" / "defs"
-    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--output", "components", "--out-dir", str(out), "--report", str(tmp_path / "r.json")], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--output", "components", "--out-dir", str(out), "--report", str(tmp_path / "r.json")], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
-    kick = json.loads((tmp_path / "r.json").read_text())["dags"]["kick"]
+    kick = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["dags"]["kick"]
     assert kick["output"] == "python" and "definitions.py does not exist" in kick["output_reason"]
     assert (out / "kick" / "kick.py").exists()
 

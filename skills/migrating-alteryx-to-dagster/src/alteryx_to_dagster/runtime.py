@@ -2346,7 +2346,7 @@ def run_command(program, arguments="", working_dir=None, write_df=None, write_pa
     if write_df is not None and write_path:
         write_df.to_csv(os.path.join(wd, write_path), index=False)
     cmd = [program] + (shlex.split(arguments, posix=os.name != "nt") if arguments else [])
-    p = subprocess.run(cmd, cwd=wd, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run(cmd, cwd=wd, capture_output=True, text=True, timeout=timeout, encoding="utf-8")
     if p.returncode != 0:
         raise AlteryxCaveat(f"Run Command {program} exited {p.returncode}: {p.stderr[-2000:]}")
     if read_path:

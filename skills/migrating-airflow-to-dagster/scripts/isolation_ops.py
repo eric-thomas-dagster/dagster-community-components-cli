@@ -451,7 +451,7 @@ def af_pipes_run(context, spec, args, kwargs, keep=True, op=False):
         cmd += [x for i, u in enumerate(spec.get("index_urls") or []) for x in (("--index-url" if i == 0 else "--extra-index-url"), u)]
         res = dg.PipesSubprocessClient().run(command=cmd + ["python", path], context=context, extras=extras, env=spec.get("env") or None)
     else:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             command = [spec["python"], "-c", f.read()]
         if spec["kind"] == "docker":
             from dagster_docker import PipesDockerClient

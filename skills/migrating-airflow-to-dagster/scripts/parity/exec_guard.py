@@ -116,7 +116,7 @@ def scrub_env(env: dict[str, str] | None = None, keep_conn: bool = False) -> lis
 
 def parse_env_file(path: Path) -> dict[str, str]:
     out: dict[str, str] = {}
-    for n, line in enumerate(Path(path).read_text().splitlines(), 1):
+    for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
         s = line.strip()
         if not s or s.startswith("#"):
             continue
@@ -179,7 +179,7 @@ def _refuse(host: str, what: str) -> None:
     if log:
         try:
             fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)         # never follows a link; the default log is already a private mkstemp file
-            with os.fdopen(fd, "a") as f:
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(f"{what} {host}\n")
         except OSError:
             pass
@@ -335,7 +335,7 @@ def _shim_dir() -> Path:
         d = Path(tempfile.mkdtemp(prefix="af_guard_bin_"))
         for t in NETWORK_TOOLS:
             f = d / t
-            f.write_text(f"#!/bin/sh\necho 'the migration safety guard blocked `{t}`: network tools do not run while DAG code is executed (see exec_guard.py)' >&2\necho {t} >> \"${{AF_GUARD_LOG:-/dev/null}}\"\nexit 126\n")
+            f.write_text(f"#!/bin/sh\necho 'the migration safety guard blocked `{t}`: network tools do not run while DAG code is executed (see exec_guard.py)' >&2\necho {t} >> \"${{AF_GUARD_LOG:-/dev/null}}\"\nexit 126\n", encoding="utf-8")
             f.chmod(0o755)
         _SHIM_DIR = d
     return _SHIM_DIR
@@ -353,7 +353,7 @@ def _site_dir() -> Path:
             "except BaseException as _e:                       # fail closed: a child the guard could not cover must not run\n"
             "    sys.stderr.write('the migration safety guard could not start in this Python child (%s: %s); refusing to run it unguarded\\n' % (type(_e).__name__, _e))\n"
             "    os._exit(4)\n"
-            "finally:\n    sys.path.pop(0)\n")
+            "finally:\n    sys.path.pop(0)\n", encoding="utf-8")
         _SITE_DIR = d
     return _SITE_DIR
 
@@ -516,7 +516,7 @@ def summary() -> str | None:
     seen = blocked()
     log = os.environ.get(LOG_ENV)
     if log and Path(log).exists():
-        seen += [x for x in Path(log).read_text().splitlines() if x]
+        seen += [x for x in Path(log).read_text(encoding="utf-8").splitlines() if x]
     seen = sorted(set(seen) | _state.get("summary_seen", set()))
     _state["summary_seen"] = set(seen)                           # a caller may ask twice (`if summary(): print(summary())`): the second answer is the first's, though the log is gone
     if _state.get("log_made"):

@@ -230,7 +230,7 @@ def test_parse_requirements(tmp_path: Path):
         "\n"
         "pandas>=1.5.0\n"
         "  # leading whitespace comment\n"
-        "  pyarrow  \n"
+        "  pyarrow  \n", encoding="utf-8"
     )
     assert parse_requirements(tmp_path) == ["dagster", "pandas>=1.5.0", "pyarrow"]
 
@@ -243,7 +243,7 @@ def test_parse_requirements_missing_file(tmp_path: Path):
 
 
 def test_find_project_root_via_pyproject(tmp_path: Path):
-    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
     sub = tmp_path / "a" / "b"
     sub.mkdir(parents=True)
     assert find_project_root(sub) == tmp_path
@@ -335,25 +335,25 @@ def test_cli_init_writes_three_files(tmp_path: Path):
     assert (tmp_path / "CLAUDE.md").exists()
     assert (tmp_path / ".cursorrules").exists()
     assert (tmp_path / ".github" / "copilot-instructions.md").exists()
-    assert "dagster-component" in (tmp_path / "CLAUDE.md").read_text()
+    assert "dagster-component" in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
 
 
 def test_cli_init_skips_existing_without_force(tmp_path: Path):
-    (tmp_path / "CLAUDE.md").write_text("existing content")
+    (tmp_path / "CLAUDE.md").write_text("existing content", encoding="utf-8")
     runner = CliRunner()
     result = runner.invoke(main, ["init", "--target-dir", str(tmp_path)])
     assert result.exit_code == 0
-    assert (tmp_path / "CLAUDE.md").read_text() == "existing content"
+    assert (tmp_path / "CLAUDE.md").read_text(encoding="utf-8") == "existing content"
     assert "exists" in result.output
 
 
 def test_cli_init_overwrites_with_force(tmp_path: Path):
-    (tmp_path / "CLAUDE.md").write_text("existing content")
+    (tmp_path / "CLAUDE.md").write_text("existing content", encoding="utf-8")
     runner = CliRunner()
     result = runner.invoke(main, ["init", "--target-dir", str(tmp_path), "--force"])
     assert result.exit_code == 0
-    assert "existing content" not in (tmp_path / "CLAUDE.md").read_text()
-    assert "Dagster" in (tmp_path / "CLAUDE.md").read_text()
+    assert "existing content" not in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "Dagster" in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
 
 
 def test_cli_init_skip_flags(tmp_path: Path):
@@ -490,13 +490,13 @@ def test_cli_schema_not_found():
 def test_inject_schema_comment_prepends(tmp_path: Path):
     from dagster_component_cli.cli import _inject_schema_comment
     yaml = tmp_path / "example.yaml"
-    yaml.write_text("type: foo.Bar\nattributes:\n  x: 1\n")
+    yaml.write_text("type: foo.Bar\nattributes:\n  x: 1\n", encoding="utf-8")
     component = {
         "id": "x",
         "schema_url": "https://raw.githubusercontent.com/eric/repo/main/path/schema.json",
     }
     _inject_schema_comment(yaml, component)
-    text = yaml.read_text()
+    text = yaml.read_text(encoding="utf-8")
     assert text.startswith("# yaml-language-server: $schema=")
     assert "main/path/schema.json" in text
     assert "type: foo.Bar" in text  # original preserved
@@ -505,27 +505,27 @@ def test_inject_schema_comment_prepends(tmp_path: Path):
 def test_inject_schema_comment_with_ref(tmp_path: Path):
     from dagster_component_cli.cli import _inject_schema_comment
     yaml = tmp_path / "example.yaml"
-    yaml.write_text("type: foo.Bar\n")
+    yaml.write_text("type: foo.Bar\n", encoding="utf-8")
     component = {
         "id": "x",
         "schema_url": "https://raw.githubusercontent.com/eric/repo/main/path/schema.json",
     }
     _inject_schema_comment(yaml, component, ref="v1.2.0")
-    assert "v1.2.0/path/schema.json" in yaml.read_text()
+    assert "v1.2.0/path/schema.json" in yaml.read_text(encoding="utf-8")
 
 
 def test_inject_schema_comment_idempotent(tmp_path: Path):
     from dagster_component_cli.cli import _inject_schema_comment
     yaml = tmp_path / "example.yaml"
-    yaml.write_text("type: foo.Bar\n")
+    yaml.write_text("type: foo.Bar\n", encoding="utf-8")
     component = {
         "id": "x",
         "schema_url": "https://example.com/schema.json",
     }
     _inject_schema_comment(yaml, component)
-    first = yaml.read_text()
+    first = yaml.read_text(encoding="utf-8")
     _inject_schema_comment(yaml, component)
-    assert yaml.read_text() == first  # not double-injected
+    assert yaml.read_text(encoding="utf-8") == first  # not double-injected
 
 
 # ── --as-package flag ─────────────────────────────────────────────────────────
@@ -612,7 +612,7 @@ def test_cli_add_as_package_writes_stub(tmp_path: Path):
     assert result.exit_code == 0, result.output
     stub = tmp_path / "components" / "resource" / "postgres_resource" / "defs.yaml"
     assert stub.exists()
-    text = stub.read_text()
+    text = stub.read_text(encoding="utf-8")
     # Type is rewritten to the published-package namespace
     assert "dagster_community_components.PostgresResourceComponent" in text
     # Schema header for autocomplete
@@ -642,7 +642,7 @@ def test_cli_add_as_package_marker_records_mode(tmp_path: Path):
         )
     assert result.exit_code == 0
     marker = tmp_path / "components" / "resource" / "postgres_resource" / ".dg-community.json"
-    data = json.loads(marker.read_text())
+    data = json.loads(marker.read_text(encoding="utf-8"))
     assert data["mode"] == "as_package"
     assert data["component_type"].startswith("dagster_community_components.")
 
@@ -687,7 +687,7 @@ def test_cli_add_as_package_omits_placeholder_when_not_required(tmp_path: Path):
         )
     assert result.exit_code == 0, result.output
     stub = tmp_path / "components" / "infrastructure" / "data_contract" / "defs.yaml"
-    text = stub.read_text()
+    text = stub.read_text(encoding="utf-8")
     assert "asset_name" not in text
     # `contract` IS required per the mocked schema — called out instead of guessed.
     assert "contract" in text
@@ -713,7 +713,7 @@ def test_cli_add_as_package_no_required_fields_omits_attributes_block(tmp_path: 
         )
     assert result.exit_code == 0, result.output
     stub = tmp_path / "components" / "resource" / "postgres_resource" / "defs.yaml"
-    text = stub.read_text()
+    text = stub.read_text(encoding="utf-8")
     assert "attributes:" not in text
     assert "asset_name" not in text
 
@@ -740,7 +740,7 @@ def test_cli_add_as_package_no_stub_attributes_flag(tmp_path: Path):
         )
     assert result.exit_code == 0, result.output
     stub = tmp_path / "components" / "resource" / "postgres_resource" / "defs.yaml"
-    text = stub.read_text()
+    text = stub.read_text(encoding="utf-8")
     assert "attributes:" not in text
     assert "asset_name" not in text
     assert "type: dagster_community_components.PostgresResourceComponent" in text
@@ -851,7 +851,7 @@ def test_write_files_concurrent_same_target_one_wins_one_errors(tmp_path: Path):
     errors = [r for r in results if isinstance(r, InstallError)]
     assert len(oks) == 1, f"expected exactly one winner, got {oks!r} / {results!r}"
     assert len(errors) == len(results) - 1
-    assert (target / "component.py").read_text() == "# a\n"
+    assert (target / "component.py").read_text(encoding="utf-8") == "# a\n"
 
 
 def test_write_files_force_allows_repeated_writes(tmp_path: Path):
@@ -861,7 +861,7 @@ def test_write_files_force_allows_repeated_writes(tmp_path: Path):
     target = tmp_path / "components" / "data_contract"
     write_files(target, {"component.py": b"# v1\n"})
     write_files(target, {"component.py": b"# v2\n"}, force=True)
-    assert (target / "component.py").read_text() == "# v2\n"
+    assert (target / "component.py").read_text(encoding="utf-8") == "# v2\n"
 
 
 def test_locked_serializes_concurrent_critical_sections(tmp_path: Path):
@@ -909,7 +909,7 @@ def test_sync_components_init_locked_wraps_the_scan_and_rewrite(tmp_path: Path):
     sub = components_dir / "comp_a"
     sub.mkdir()
     (sub / "component.py").write_text(
-        "import dagster as dg\n\n\nclass CompAComponent(dg.Component):\n    pass\n"
+        "import dagster as dg\n\n\nclass CompAComponent(dg.Component):\n    pass\n", encoding="utf-8"
     )
 
     calls: list[Path] = []
@@ -924,7 +924,7 @@ def test_sync_components_init_locked_wraps_the_scan_and_rewrite(tmp_path: Path):
 
     assert n == 1
     assert calls == [components_dir / ".dg-community-init.lock"]
-    assert "CompAComponent" in (components_dir / "__init__.py").read_text()
+    assert "CompAComponent" in (components_dir / "__init__.py").read_text(encoding="utf-8")
 
 
 # ── --as-package checks the PROJECT's environment ─────────────────────────────
@@ -940,7 +940,7 @@ def _make_project_with_venv(root: Path, *, with_package: bool) -> Path:
     import subprocess
     import sys
 
-    (root / "pyproject.toml").write_text('[project]\nname = "myproj"\n')
+    (root / "pyproject.toml").write_text('[project]\nname = "myproj"\n', encoding="utf-8")
     venv = root / ".venv"
     subprocess.run(
         [sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True
@@ -952,11 +952,11 @@ def _make_project_with_venv(root: Path, *, with_package: bool) -> Path:
         )
         purelib = subprocess.run(
             [str(py), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
-            check=True, capture_output=True, text=True,
+            check=True, capture_output=True, text=True, encoding="utf-8",
         ).stdout.strip()
         pkg = Path(purelib) / "dagster_community_components"
         pkg.mkdir(parents=True)
-        (pkg / "__init__.py").write_text("")
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
     return venv
 
 
@@ -1027,7 +1027,7 @@ def test_stdin_is_interactive_false_for_null_device():
         "import sys; from dagster_component_cli.cli import _stdin_is_interactive; "
         "sys.exit(1 if _stdin_is_interactive() else 0)"
     )
-    with open(os.devnull) as devnull:
+    with open(os.devnull, encoding="utf-8") as devnull:
         proc = subprocess.run([sys.executable, "-c", code], stdin=devnull, check=False)
     assert proc.returncode == 0
 
@@ -1080,7 +1080,7 @@ _PLAN_MANIFEST = {
 
 def _write_plan(tmp_path: Path, components: list[dict]) -> Path:
     plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({"components": components}))
+    plan.write_text(json.dumps({"components": components}), encoding="utf-8")
     return plan
 
 
@@ -1088,7 +1088,7 @@ def _run_plan(tmp_path: Path, args: list[str], *, missing=None, installed=True):
     """Invoke `add --from-plan` with the registry, project and env stubbed out.
 
     Returns (result, install_calls)."""
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "proj"\n')
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "proj"\n', encoding="utf-8")
     runner = CliRunner()
     calls: list = []
 
@@ -1145,7 +1145,7 @@ def test_add_from_plan_writes_final_defs_and_installs_once(tmp_path: Path):
     rev = tmp_path / "src/proj/defs/revenue_by_region/defs.yaml"
     sched = tmp_path / "src/proj/defs/morning_schedule/defs.yaml"
     assert rev.exists() and sched.exists()
-    text = rev.read_text()
+    text = rev.read_text(encoding="utf-8")
     assert "type: dagster_community_components.PolarsPipelineComponent" in text
     assert "TODO" not in text  # final config, no stub placeholder
     assert (tmp_path / "src/proj/defs/revenue_by_region/.dg-community.json").exists()
@@ -1161,7 +1161,7 @@ def test_add_from_plan_writes_final_defs_and_installs_once(tmp_path: Path):
         "write_csv": True,
         "note": "Revenue: by region",
     }
-    assert yaml.safe_load(sched.read_text())["attributes"]["cron_schedule"] == "0 7 * * *"
+    assert yaml.safe_load(sched.read_text(encoding="utf-8"))["attributes"]["cron_schedule"] == "0 7 * * *"
 
     # ONE install call for the union of requirements, recorded with `uv add`.
     assert len(calls) == 1
@@ -1181,7 +1181,7 @@ def test_add_from_plan_skips_install_when_satisfied(tmp_path: Path):
     result, calls = _run_plan(tmp_path, ["add", "--from-plan", str(plan), "--auto-install"], missing=[])
     assert result.exit_code == 0, result.output
     assert calls == []
-    text = (tmp_path / "d/s/defs.yaml").read_text()
+    text = (tmp_path / "d/s/defs.yaml").read_text(encoding="utf-8")
     assert "attributes" not in text
 
 
@@ -1208,14 +1208,14 @@ def test_add_from_plan_unknown_id_writes_nothing(tmp_path: Path):
 
 def test_add_from_plan_refuses_existing_without_force(tmp_path: Path):
     (tmp_path / "d/s").mkdir(parents=True)
-    (tmp_path / "d/s/defs.yaml").write_text("type: x\n")
+    (tmp_path / "d/s/defs.yaml").write_text("type: x\n", encoding="utf-8")
     plan = _write_plan(tmp_path, [{"id": "cron_schedule", "target_dir": "d/s"}])
     result, _ = _run_plan(tmp_path, ["add", "--from-plan", str(plan), "--auto-install"])
     assert result.exit_code == 1
-    assert (tmp_path / "d/s/defs.yaml").read_text() == "type: x\n"
+    assert (tmp_path / "d/s/defs.yaml").read_text(encoding="utf-8") == "type: x\n"
     result, _ = _run_plan(tmp_path, ["add", "--from-plan", str(plan), "--auto-install", "--force"])
     assert result.exit_code == 0, result.output
-    assert "CronScheduleComponent" in (tmp_path / "d/s/defs.yaml").read_text()
+    assert "CronScheduleComponent" in (tmp_path / "d/s/defs.yaml").read_text(encoding="utf-8")
 
 
 def test_add_from_plan_same_component_twice(tmp_path: Path):
@@ -1225,7 +1225,7 @@ def test_add_from_plan_same_component_twice(tmp_path: Path):
     ])
     result, _ = _run_plan(tmp_path, ["add", "--from-plan", str(plan), "--auto-install", "--no-install"])
     assert result.exit_code == 0, result.output
-    assert '"0 8 * * *"' in (tmp_path / "d/b/defs.yaml").read_text()
+    assert '"0 8 * * *"' in (tmp_path / "d/b/defs.yaml").read_text(encoding="utf-8")
 
 
 def test_add_from_plan_type_override(tmp_path: Path):
@@ -1234,7 +1234,7 @@ def test_add_from_plan_type_override(tmp_path: Path):
     ])
     result, _ = _run_plan(tmp_path, ["add", "--from-plan", str(plan), "--auto-install"])
     assert result.exit_code == 0, result.output
-    assert "type: dagster_community_components.RealName" in (tmp_path / "d/s/defs.yaml").read_text()
+    assert "type: dagster_community_components.RealName" in (tmp_path / "d/s/defs.yaml").read_text(encoding="utf-8")
 
 
 def test_add_requires_id_or_plan(tmp_path: Path):

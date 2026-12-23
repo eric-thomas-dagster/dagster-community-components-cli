@@ -31,7 +31,7 @@ class GateResult:
 
 def _load_defs(project: Path) -> tuple[dict | None, str]:
     proc = subprocess.run(["uv", "run", "dg", "list", "defs", "--json"], cwd=project,
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         return None, (proc.stderr or proc.stdout)[-2000:]
     start = proc.stdout.find("{")
@@ -173,7 +173,7 @@ def execute(project: Path) -> ExecResult:
     # A generated SQL step's database is a resource whose URL is a dg.EnvVar, resolved when the run starts: give it a placeholder (a dry run never connects).
     conn_env = {m: "sqlite://" for f in (project / "src").rglob("rmj_connections.py") for m in re.findall(r"EnvVar\('(RMJ_CONN_\w+)'\)", f.read_text(encoding="utf-8"))}
     proc = subprocess.run(["uv", "run", "python", "-c", _EXEC_SCRIPT], cwd=project, capture_output=True, text=True,
-                          env={**mail_env, **dbt_env, **conn_env, **__import__("os").environ, "RMJ_DRY_RUN": "1", "RMJ_EXEC_BODIES": json.dumps(bodies)})
+                          env={**mail_env, **dbt_env, **conn_env, **__import__("os").environ, "RMJ_DRY_RUN": "1", "RMJ_EXEC_BODIES": json.dumps(bodies)}, encoding="utf-8")
     line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("RMJ_EXEC_RESULT=")), None)
     if proc.returncode != 0 or line is None:
         res.problem = f"gate 4 could not run: {(proc.stderr or proc.stdout)[-1500:]}"

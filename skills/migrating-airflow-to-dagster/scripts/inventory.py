@@ -542,7 +542,7 @@ def legacy_imports(tree: ast.AST) -> list[str]:
 
 
 def scan_python(path: Path, rel: str) -> list[dict[str, Any]]:
-    source = path.read_text(errors="replace")
+    source = path.read_text(encoding="utf-8", errors="replace")
     if "airflow" not in source.lower() and "DbtDag" not in source:
         return []
     try:
@@ -694,7 +694,7 @@ MISSING_PYYAML: list[str] = []      # yml / yaml files met while pyyaml was not 
 def _looks_like_dag_yaml(path: Path) -> bool:
     """Cheap text check, without a YAML parser: does this file look like dag-factory or Blueprint configuration (an `operator:` / `decorator:` / `blueprint:` key beside `tasks:`, `steps:` or `default_args:`)?"""
     try:
-        text = path.read_text(errors="replace")
+        text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
     return bool(re.search(r"^\s*(tasks|steps|default_args)\s*:", text, re.M) and re.search(r"^\s*-?\s*(operator|decorator|blueprint)\s*:", text, re.M))
@@ -708,7 +708,7 @@ def scan_dag_factory(path: Path, rel: str) -> list[dict[str, Any]]:
         MISSING_PYYAML.append(rel)               # a dag-factory file cannot be read without pyyaml: say so (the manifest gets an unparsed unit and main() exits 2) instead of writing no unit for it
         return [{"kind": "unparsed", "file": rel, "line": 0, "reason": "dag-factory / Blueprint YAML not read: pyyaml is not installed (pip install pyyaml, then run inventory.py again)"}] if _looks_like_dag_yaml(path) else []
     try:
-        data = yaml.safe_load(path.read_text())
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except Exception as e:
         return [{"kind": "unparsed", "file": rel, "line": 0, "reason": f"YAML does not parse: {str(e).splitlines()[0][:120]}"}] if _looks_like_dag_yaml(path) else []
     if not isinstance(data, dict):
@@ -886,14 +886,14 @@ def build_manifest(root: Path, exclude: set[str]) -> dict[str, Any]:
             if any(part in SKIP_DIRS or part in exclude for part in p.relative_to(root).parts):
                 continue
             try:
-                tree = ast.parse(p.read_text(errors="replace"))
+                tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
             except SyntaxError:
                 continue
             raw.extend(find_factory_calls(tree, names, str(p.relative_to(root))))
     for p in sorted(root.rglob("*.py")):
         if any(part in SKIP_DIRS or part in exclude for part in p.relative_to(root).parts):
             continue
-        src = p.read_text(errors="replace")
+        src = p.read_text(encoding="utf-8", errors="replace")
         if "dagfactory" in src or "dag_factory" in src:
             try:
                 raw.extend(find_loader_calls(ast.parse(src), str(p.relative_to(root))))
@@ -933,7 +933,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     MISSING_PYYAML.clear()
     m = build_manifest(args.repo, set(args.exclude))
-    args.out.write_text(json.dumps(m, indent=2, default=str) + "\n")
+    args.out.write_text(json.dumps(m, indent=2, default=str) + "\n", encoding="utf-8")
     counts: dict[str, int] = {}
     for u in m["units"]:
         counts[u["classification"]] = counts.get(u["classification"], 0) + 1

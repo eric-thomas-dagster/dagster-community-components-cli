@@ -258,7 +258,7 @@ def test_sensor_asset_fails_on_timeout_and_a_soft_fail_variant_records_skipped(m
     finally:
         m.READY["ok"] = False
     # soft_fail: the timeout is a skip, recorded in metadata
-    src = (PAT / "sensors.py").read_text().replace("soft_fail = False", "soft_fail = True")
+    src = (PAT / "sensors.py").read_text(encoding="utf-8").replace("soft_fail = False", "soft_fail = True")
     ns = {"__name__": "sensors_soft"}
     exec(compile(src, "sensors_soft", "exec"), ns)
     r, mat, _ = run([ns["wait_then_work"]])

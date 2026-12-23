@@ -269,7 +269,7 @@ class Registry:
     def _load(self) -> dict:
         if not self._force_refresh and self._cache_fresh():
             try:
-                return json.loads(CACHE_FILE.read_text())
+                return json.loads(CACHE_FILE.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 pass  # cache corrupt, fall through to fetch
 
@@ -287,7 +287,7 @@ class Registry:
         manifest = resp.json()
         try:
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            CACHE_FILE.write_text(json.dumps(manifest))
+            CACHE_FILE.write_text(json.dumps(manifest), encoding="utf-8")
         except OSError:
             pass  # cache is best-effort
         return manifest

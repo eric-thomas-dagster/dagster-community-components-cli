@@ -57,7 +57,7 @@ def _run_in_project(project, script, env=None, now=None):
             "defs = dg.load_from_defs_folder(path_within_project=pkg)\njob = defs.get_implicit_global_asset_job_def()\n")
     e = {k: v for k, v in os.environ.items() if k != "RMJ_DRY_RUN"}
     e.update(env or {})
-    r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True, env=e)
+    r = subprocess.run([sys.executable, "-c", pre + script], cwd=project, capture_output=True, text=True, env=e, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-2500:]
     return [ln[4:] for ln in r.stdout.splitlines() if ln.startswith("OUT ")]
 
@@ -180,7 +180,7 @@ def test_a_named_holiday_calendar_is_written_and_an_unknown_one_fails_at_load(tm
     r = convert(m, output="components")
     assert _docs(r, "ShellCommandAssetComponent")[0]["attributes"]["run_window_holiday_calendar"] == "DE-BY"
     write_project(r, tmp_path / "out", "demo")
-    assert '"holidays"' in (tmp_path / "out/pyproject.toml").read_text()             # the optional package the component loads the calendar with
+    assert '"holidays"' in (tmp_path / "out/pyproject.toml").read_text(encoding="utf-8")             # the optional package the component loads the calendar with
     bad = tmp_path / "bad.yaml"
     bad.write_text("process_definitions:\n  - {name: P, type: os, command: x, run_window: '00:00-24:00 UTC', run_window_holiday_calendar: ZZ}\n"
                    "schedules:\n  - {name: s, target: P, holiday_calendar: Atlantis, elements: [{kind: monthly, day: last_business_day, at: '18:00'}]}\n", encoding="utf-8")
@@ -231,9 +231,9 @@ def test_a_ksh_definition_runs_through_the_component_with_its_parameter(tmp_path
     proj = _project(tmp_path, m, output)
     if not shutil.which("ksh"):
         for p in proj.rglob("defs.yaml"):
-            p.write_text(p.read_text().replace('interpreter: "ksh"', 'interpreter: "sh"'))
+            p.write_text(p.read_text(encoding="utf-8").replace('interpreter: "ksh"', 'interpreter: "sh"'), encoding="utf-8")
     assert _run_in_project(proj, "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n") == ["True"]
-    assert target.read_text() == "ksh ran\n"
+    assert target.read_text(encoding="utf-8") == "ksh ran\n"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe")
@@ -245,7 +245,7 @@ def test_a_cmd_definition_runs_through_the_component_on_windows(tmp_path, output
     m.schedules.append(Schedule(name="s", target="Cmd_Job", elements=[{"kind": "daily", "at": "01:00"}]))
     proj = _project(tmp_path, m, output)
     assert _run_in_project(proj, "r = job.execute_in_process(raise_on_error=False)\nprint('OUT', r.success)\n") == ["True"]
-    assert target.read_text().strip() == "cmd ran"
+    assert target.read_text(encoding="utf-8").strip() == "cmd ran"
 
 
 # ---- row 4: mixed task chains with per-step settings --------------------------------------------------------------------------------------------------

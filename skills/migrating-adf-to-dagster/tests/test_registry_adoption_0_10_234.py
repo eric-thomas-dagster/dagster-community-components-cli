@@ -52,10 +52,10 @@ def _factory(root, activities, linked_services=None, datasets=None, name="P"):
     for d in ("pipeline", "dataset", "linkedService"):
         (root / d).mkdir(parents=True, exist_ok=True)
     for n, props in (linked_services or {}).items():
-        (root / "linkedService" / f"{n}.json").write_text(json.dumps({"name": n, "properties": props}))
+        (root / "linkedService" / f"{n}.json").write_text(json.dumps({"name": n, "properties": props}), encoding="utf-8")
     for n, props in (datasets or {}).items():
-        (root / "dataset" / f"{n}.json").write_text(json.dumps({"name": n, "properties": props}))
-    (root / "pipeline" / f"{name}.json").write_text(json.dumps({"name": name, "properties": {"activities": activities}}))
+        (root / "dataset" / f"{n}.json").write_text(json.dumps({"name": n, "properties": props}), encoding="utf-8")
+    (root / "pipeline" / f"{name}.json").write_text(json.dumps({"name": name, "properties": {"activities": activities}}), encoding="utf-8")
     return root
 
 
@@ -160,9 +160,9 @@ def test_row13_a_copy_job_and_a_spark_job_definition_with_overrides_run_through_
              "typeProperties": {"copyJobId": "326f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "workspaceId": "84912f9a-8d9a-43d0-a945-99e74142a0f2"}}]
     _n[0] += 1
     root = _factory(tmp_path / "f", acts)
-    p = json.loads((root / "pipeline" / "P.json").read_text())
+    p = json.loads((root / "pipeline" / "P.json").read_text(encoding="utf-8"))
     p["properties"]["parameters"] = {"day": {"type": "String", "defaultValue": "2026-12-01"}}
-    (root / "pipeline" / "P.json").write_text(json.dumps(p))
+    (root / "pipeline" / "P.json").write_text(json.dumps(p), encoding="utf-8")
     result = convert(load(root), pkg=f"adopt234pkg{_n[0]}")
     row = next(i for i in result.items if i.source == "P")
     assert result.meta["pipelines"]["P"]["stubs"] == [], row.notes
@@ -198,7 +198,7 @@ def test_row14_literal_workspace_and_model_ids_are_written_and_the_refresh_reach
     acts = [{"name": "Refresh", "type": "PBISemanticModelRefresh", "typeProperties": {"method": "post", "operationType": "SemanticModelRefresh",
              "groupId": "11111111-2222-3333-4444-555555555555", "datasetId": "5a7c3e1f-9b2d-4e6a-8c40-1d3f5b7a9e66", "waitOnCompletion": True}}]
     result, out, pkg = _project(tmp_path, acts)
-    text = next((out / "src").rglob("adf_pbi_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_pbi_*/defs.yaml")).read_text(encoding="utf-8")
     assert "workspace_id: 11111111-2222-3333-4444-555555555555" in text and "dataset_id: 5a7c3e1f-9b2d-4e6a-8c40-1d3f5b7a9e66" in text and "_env_var: PBI" not in text
     monkeypatch.setattr(azure.identity, "ClientSecretCredential", lambda **kw: types.SimpleNamespace(get_token=lambda s: types.SimpleNamespace(token="pbi-tok")))
     seen = []
@@ -227,7 +227,7 @@ def test_row15_ids_the_export_lacks_are_env_var_fields_read_at_run_time(tmp_path
     acts = [{"name": "Refresh", "type": "PBISemanticModelRefresh", "typeProperties": {"method": "post", "operationType": "SemanticModelRefresh",
              "groupId": "00000000-0000-0000-0000-000000000000"}}]
     result, out, pkg = _project(tmp_path, acts)
-    text = next((out / "src").rglob("adf_pbi_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_pbi_*/defs.yaml")).read_text(encoding="utf-8")
     assert "workspace_id_env_var: PBI_WORKSPACE_ID" in text and "dataset_id_env_var: PBI_DATASET_ID_P_REFRESH" in text and "{{ env.PBI" not in text
     monkeypatch.delenv("PBI_WORKSPACE_ID", raising=False)
     monkeypatch.delenv("PBI_DATASET_ID_P_REFRESH", raising=False)
@@ -254,7 +254,7 @@ def test_row16_a_spark_job_with_literal_overrides_runs_on_azure_synapse_componen
     ls = {"Syn": {"type": "AzureSynapseArtifacts", "typeProperties": {"endpoint": "https://contosows.dev.azuresynapse.net"}}}
     result, out, pkg = _project(tmp_path, acts, linked_services=ls)
     assert result.meta["pipelines"]["P"]["stubs"] == []
-    y = next((out / "src").rglob("adf_synapse_1/defs.yaml")).read_text()
+    y = next((out / "src").rglob("adf_synapse_1/defs.yaml")).read_text(encoding="utf-8")
     assert "args:\n    - --input\n    - orders.parquet\n    - --top\n    - '10'" in y and "target_big_data_pool: sparkpool02" in y and "executor_size: Medium" in y
     assert "driver_size: Small" in y and "num_executors: 3" in y and "class_name: com.acme.Score" in y
     seen = []
@@ -321,7 +321,7 @@ def test_row6_a_webhook_runs_as_webhook_callback_asset_and_waits_for_the_callbac
              "headers": {"Content-Type": "application/json", "x-api-key": "abc"}, "timeout": "00:01:00", "reportStatusOnCallBack": True}}]
     result, out, pkg = _project(tmp_path, acts)
     assert result.meta["pipelines"]["P"]["stubs"] == []
-    text = next((out / "src").rglob("adf_webhook_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_webhook_*/defs.yaml")).read_text(encoding="utf-8")
     assert "WebhookCallbackAssetComponent" in text and "abc" not in text and "ADF_WEBHOOK_P_START_LOAD_X_API_KEY" in text
     assert "ADF_WEBHOOK_P_START_LOAD_CALLBACK_BASE_URL" in text and "report_status_on_callback: true" in text
     assert any("ADF_WEBHOOK_P_START_LOAD_CALLBACK_BASE_URL" in q and "call back" in q for q in result.questions["P"])
@@ -349,7 +349,7 @@ def test_row7_an_azure_ml_pipeline_runs_on_the_derived_endpoint_and_is_polled_wi
                                                                 "servicePrincipalId": "app", "servicePrincipalKey": {"type": "SecureString", "value": "x"}, "tenant": "t"}}}
     result, out, pkg = _project(tmp_path, acts, linked_services=ls)
     assert result.meta["pipelines"]["P"]["stubs"] == []
-    text = next((out / "src").rglob("adf_azureml_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_azureml_*/defs.yaml")).read_text(encoding="utf-8")
     assert "published_pipeline_id: 5e1f0c2a-0000-4000-8000-000000000001" in text and "ADF_AZUREML_AML_REGION" in text and "ADF_AZUREML_AML_CLIENT_SECRET" in text
     assert "studio" in " ".join(result.questions["P"])
     posted, polled = [], []
@@ -394,7 +394,7 @@ def test_row7_a_custom_activity_runs_as_a_batch_task_on_a_faked_batch_client(tmp
     acts, ls = _batch_factory(extendedProperties={"day": "2026-12-01"}, retentionTimeInDays=2)
     result, out, pkg = _project(tmp_path, acts, linked_services=ls)
     assert result.meta["pipelines"]["P"]["stubs"] == []
-    text = next((out / "src").rglob("adf_batch_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_batch_*/defs.yaml")).read_text(encoding="utf-8")
     assert "AzureBatchTaskAssetComponent" in text and "ADF_BATCH_BATCH_ACCESS_KEY" in text and "blob_prefix: etl/v2/" in text
     assert "POOL_OS" not in " ".join(result.questions["P"]) and "os: auto" in text          # 0.10.236: the pool's OS is read from Batch
     seen = []
@@ -448,9 +448,9 @@ def test_row8_a_salesforce_copy_runs_on_salesforce_resource_s_soap_login_and_wri
     acts, ls, ds = _sf_factory()
     result, out, pkg = _project(tmp_path, acts, linked_services=ls, datasets=ds)
     assert result.meta["pipelines"]["P"]["stubs"] == []
-    res = (out / "src" / pkg / "defs" / "salesforce_sf_resource" / "defs.yaml").read_text()
+    res = (out / "src" / pkg / "defs" / "salesforce_sf_resource" / "defs.yaml").read_text(encoding="utf-8")
     assert "auth_mode: soap" in res and "ADF_SALESFORCE_SF_PASSWORD" in res and "ADF_SALESFORCE_SF_SECURITY_TOKEN" in res and "domain: contoso.my" in res
-    comp = next((out / "src").rglob("adf_salesforce_*/defs.yaml")).read_text()
+    comp = next((out / "src").rglob("adf_salesforce_*/defs.yaml")).read_text(encoding="utf-8")
     assert "include_deleted: true" in comp and "sink_path: abfs://raw/sf/contacts.csv" in comp and "resource_key: salesforce_sf" in comp
 
     def answer(method, path, headers, body):
@@ -470,7 +470,7 @@ def test_row8_a_salesforce_copy_runs_on_salesforce_resource_s_soap_login_and_wri
     _materialize(_defs(monkeypatch, out, pkg), "p_copy_contacts")
     srv.shutdown()
     assert logins == [("etl@contoso.com", "pw", "tok", "contoso.my")] and len(calls) == 1
-    text = open(f"{root}/raw/sf/contacts.csv", newline="").read()
+    text = open(f"{root}/raw/sf/contacts.csv", newline="", encoding="utf-8").read()
     assert text.splitlines()[0] == "Id,Name,Account.Name" and "003A,Ann,Acme" in text
 
 
@@ -489,10 +489,10 @@ def test_row10_a_lakehouse_to_warehouse_copy_runs_through_deltalake_and_sqlalche
     pdir = src / "Copy Products.DataPipeline"
     pdir.mkdir()
     shutil.copy(FIX / "fabric" / "Load Sales.DataPipeline" / ".platform", pdir / ".platform")
-    plat = json.loads((pdir / ".platform").read_text())
+    plat = json.loads((pdir / ".platform").read_text(encoding="utf-8"))
     plat["metadata"]["displayName"] = "Copy Products"
     plat["config"]["logicalId"] = "9a9a9a9a-1111-4222-8333-444455556666"
-    (pdir / ".platform").write_text(json.dumps(plat))
+    (pdir / ".platform").write_text(json.dumps(plat), encoding="utf-8")
     lh = {"name": "SalesLH", "properties": {"type": "Lakehouse", "typeProperties": {"workspaceId": "00000000-0000-0000-0000-000000000000",
                                                                                     "artifactId": "4b1f6a0e-2c1d-4a7e-9a52-1f0c6d3e8a10", "rootFolder": "Tables"}}}
     wh = {"name": "SalesWH", "properties": {"type": "DataWarehouse", "typeProperties": {"endpoint": "x.datawarehouse.fabric.microsoft.com",
@@ -500,14 +500,14 @@ def test_row10_a_lakehouse_to_warehouse_copy_runs_through_deltalake_and_sqlalche
     (pdir / "pipeline-content.json").write_text(json.dumps({"properties": {"activities": [{"name": "Copy to warehouse", "type": "Copy", "typeProperties": {
         "source": {"type": "LakehouseTableSource", "datasetSettings": {"linkedService": lh, "type": "LakehouseTable", "typeProperties": {"table": "product_clean"}}},
         "sink": {"type": "DataWarehouseSink", "tableOption": "autoCreate", "preCopyScript": "CREATE TABLE copy_log (n INTEGER)",
-                 "datasetSettings": {"linkedService": wh, "type": "DataWarehouseTable", "typeProperties": {"table": "product"}}}}}]}}))
+                 "datasetSettings": {"linkedService": wh, "type": "DataWarehouseTable", "typeProperties": {"table": "product"}}}}}]}}), encoding="utf-8")
     _n[0] += 1
     pkg = f"adopt234pkg{_n[0]}"
     result = convert(load(src), pkg=pkg)
     assert result.meta["pipelines"]["Copy Products"]["stubs"] == [], [i.notes for i in result.items if i.source == "Copy Products"]
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_lakehouse_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_lakehouse_*/defs.yaml")).read_text(encoding="utf-8")
     assert "FabricLakehouseWarehouseCopyComponent" in text and "lakehouse: SalesLH" in text and "lakehouse_table: product_clean" in text
     assert "FABRIC_WORKSPACE_ID" in text and "table_option: auto_create" in text and "database_url_env_var: ADF_CONN_SALESWH" in text
     table = tmp_path / "delta" / "product_clean"
@@ -535,7 +535,7 @@ def test_row11_a_kusto_control_command_runs_through_a_faked_kusto_client(tmp_pat
                                                                    "servicePrincipalId": "app", "servicePrincipalKey": {"type": "SecureString", "value": "x"}, "tenant": "t"}}}
     result, out, pkg = _project(tmp_path, acts, linked_services=ls)
     assert result.meta["pipelines"]["P"]["stubs"] == []
-    text = next((out / "src").rglob("adf_kusto_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_kusto_*/defs.yaml")).read_text(encoding="utf-8")
     assert "KustoCommandAssetComponent" in text and "ADF_KUSTO_ADX_CLIENT_SECRET" in text and "command_timeout: 00:20:00" in text
     seen = []
     kd = types.ModuleType("azure.kusto.data")

@@ -155,10 +155,10 @@ def test_read_spatial_file_shapefile(rt, tmp_path, monkeypatch):
 def test_directory_blob_sdprint(rt, tmp_path):
     bson = pytest.importorskip("bson")
     (tmp_path / "sub").mkdir()
-    (tmp_path / "a.csv").write_text("x")
-    (tmp_path / "B.CSV").write_text("yy")
-    (tmp_path / "c.txt").write_text("z")
-    (tmp_path / "sub" / "d.csv").write_text("w")
+    (tmp_path / "a.csv").write_text("x", encoding="utf-8")
+    (tmp_path / "B.CSV").write_text("yy", encoding="utf-8")
+    (tmp_path / "c.txt").write_text("z", encoding="utf-8")
+    (tmp_path / "sub" / "d.csv").write_text("w", encoding="utf-8")
     d = rt.directory_list(str(tmp_path), "*.csv")
     assert list(d.columns)[:8] == ["FullPath", "Directory", "FileName", "ShortFileName", "CreationTime", "LastAccessTime",
                                    "LastWriteTime", "Size"]

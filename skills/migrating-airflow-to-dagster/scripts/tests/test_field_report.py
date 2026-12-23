@@ -30,9 +30,9 @@ def extract(tmp, files, major=2, tool="airflow_ir.py", extra=()):
     for rel, src in files.items():
         f = proj / rel
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(textwrap.dedent(src))
+        f.write_text(textwrap.dedent(src), encoding="utf-8")
     out = tmp / ("ir.json" if tool == "airflow_ir.py" else "truth.json")
-    r = subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / tool), str(proj / "dags"), "--out", str(out), *extra], capture_output=True, text=True, timeout=300)
+    r = subprocess.run([af_python(major), "-W", "ignore", str(SCRIPTS / tool), str(proj / "dags"), "--out", str(out), *extra], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert out.exists(), r.stderr[-1500:]
     return out
 
@@ -47,10 +47,10 @@ def PK(tmp):
 
 def convert(tmp, ir, pkg=None, flags=(), check=True):
     pkg = pkg or PK(tmp)
-    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--out-dir", str(tmp / pkg / "defs"), "--report", str(tmp / "r.json"), *flags], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(ir), "--out-dir", str(tmp / pkg / "defs"), "--report", str(tmp / "r.json"), *flags], capture_output=True, text=True, encoding="utf-8")
     if check:
         assert r.returncode == 0, r.stderr[-1500:]
-    rep = json.loads((tmp / "r.json").read_text()) if (tmp / "r.json").exists() else {}
+    rep = json.loads((tmp / "r.json").read_text(encoding="utf-8")) if (tmp / "r.json").exists() else {}
     return r, rep
 
 
@@ -125,7 +125,7 @@ def test_s01_residual_orm_is_a_caveat_that_plan_does_not_treat_as_clean(tmp_path
     d = rep["dags"]["audit_dag"]
     orm = [c for c in d["caveats"] if c.get("residual") == "orm"]
     assert orm and "session.execute" in orm[0]["reason"] and orm[0]["kind"] == "stub"
-    irj = json.loads(ir.read_text())["dags"][0]
+    irj = json.loads(ir.read_text(encoding="utf-8"))["dags"][0]
     unit = {"id": "A1", "kind": "dag", "dag_id": "audit_dag", "classification": "MECH", "file": "audit_dag.py", "signals": {}, "schedule": {"kind": "manual"}, "status": "pending"}
     row = PL.plan_dag(unit, [], irj, d)
     assert row["stubs"] == 1
@@ -153,12 +153,12 @@ def test_s01_orm_residue_detector():
 def test_s01_smoke_import_reports_a_module_that_raises_on_import(tmp_path):
     pkg = tmp_path / "pk"
     (pkg / "defs").mkdir(parents=True)
-    (pkg / "__init__.py").write_text("")
-    (pkg / "defs" / "__init__.py").write_text("")
-    (pkg / "runtime.py").write_text("")
-    (pkg / "defs" / "bad.py").write_text("from ..runtime import *\n\nclass A:\n    @provide_session\n    def f(self): pass\n")
-    (pkg / "defs" / "needs_lib.py").write_text("import some_library_that_is_not_installed_zz\n")
-    (pkg / "defs" / "ok.py").write_text("X = 1\n")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "defs" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "runtime.py").write_text("", encoding="utf-8")
+    (pkg / "defs" / "bad.py").write_text("from ..runtime import *\n\nclass A:\n    @provide_session\n    def f(self): pass\n", encoding="utf-8")
+    (pkg / "defs" / "needs_lib.py").write_text("import some_library_that_is_not_installed_zz\n", encoding="utf-8")
+    (pkg / "defs" / "ok.py").write_text("X = 1\n", encoding="utf-8")
     report = {"dags": {n: {"status": "converted", "caveats": []} for n in ("bad", "needs_lib", "ok")}}
     broken = C.smoke_import(pkg / "defs", report)
     assert broken == ["pk.defs.bad"]
@@ -173,11 +173,11 @@ def test_s01_smoke_import_reports_a_module_that_raises_on_import(tmp_path):
 def test_s02_truth_and_ir_find_plugin_and_include_imports(tmp_path):
     files = {"plugins/audit_op.py": SESSION_OP, "dags/audit_dag.py": AUDIT_DAG.replace("from audit_op", "from include.helper import NAME  # noqa\nfrom audit_op"), "include/helper.py": "NAME = 'n'\n", "include/__init__.py": ""}
     t = extract(tmp_path, files, tool="airflow_truth.py", extra=["--pythonpath", str(tmp_path / "proj")])
-    assert json.loads(t.read_text())["dags"].keys() == {"audit_dag"} and not json.loads(t.read_text())["import_errors"]
+    assert json.loads(t.read_text(encoding="utf-8"))["dags"].keys() == {"audit_dag"} and not json.loads(t.read_text(encoding="utf-8"))["import_errors"]
     # without the project root the include/ import fails, and says so (explicit root is needed; dags/ and plugins/ are automatic)
     t2 = tmp_path / "t2.json"
-    subprocess.run([af_python(2), "-W", "ignore", str(SCRIPTS / "airflow_truth.py"), str(tmp_path / "proj" / "dags"), "--out", str(t2)], capture_output=True, text=True, timeout=300)
-    assert "include" in json.dumps(json.loads(t2.read_text())["import_errors"])
+    subprocess.run([af_python(2), "-W", "ignore", str(SCRIPTS / "airflow_truth.py"), str(tmp_path / "proj" / "dags"), "--out", str(t2)], capture_output=True, text=True, timeout=300, encoding="utf-8", errors="replace")
+    assert "include" in json.dumps(json.loads(t2.read_text(encoding="utf-8"))["import_errors"])
 
 
 def test_s02_parity_profile_takes_several_roots(tmp_path):
@@ -194,17 +194,17 @@ def test_s02_parity_profile_takes_several_roots(tmp_path):
 def test_s03_inventory_without_pyyaml_fails_loudly(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "dags.yml").write_text((HERE / "fixtures" / "factory.yml").read_text())
-    (repo / "docker-compose.yml").write_text("services:\n  a:\n    image: x\n")
+    (repo / "dags.yml").write_text((HERE / "fixtures" / "factory.yml").read_text(encoding="utf-8"), encoding="utf-8")
+    (repo / "docker-compose.yml").write_text("services:\n  a:\n    image: x\n", encoding="utf-8")
     code = "import sys; sys.modules['yaml'] = None; sys.path.insert(0, %r); import inventory; raise SystemExit(inventory.main([%r, '--out', %r]))" % (str(SCRIPTS), str(repo), str(tmp_path / "m.json"))
-    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 2 and "pyyaml is not installed" in r.stderr
-    units = json.loads((tmp_path / "m.json").read_text())["units"]
+    units = json.loads((tmp_path / "m.json").read_text(encoding="utf-8"))["units"]
     assert [u["file"] for u in units if u["kind"] == "unparsed"] == ["dags.yml"]          # the compose file is not DAG-like: no noise
 
 
 def test_s03_readme_quick_start_has_the_install_line():
-    text = (SCRIPTS.parent / "README.md").read_text()
+    text = (SCRIPTS.parent / "README.md").read_text(encoding="utf-8")
     quick = text[text.index("## Quick start"):]
     assert "pip install" in quick[:600] and all(p in quick[:600] for p in ("pyyaml", "jinja2", "croniter"))
 
@@ -244,16 +244,16 @@ def test_s04_split_statements_adds_sqlparse_and_the_file_pins_or_says_it_cannot(
         with DAG("d", schedule=None, start_date=datetime(2024, 1, 1), catchup=False):
             SQLExecuteQueryOperator(task_id="q", conn_id="warehouse_db", sql="select 1; select 2", split_statements=True)
     '''})
-    irj = json.loads(ir.read_text())
+    irj = json.loads(ir.read_text(encoding="utf-8"))
     assert irj["package_versions"]["packages"] and irj["source_roots"]
     r, rep = convert(tmp_path, ir, flags=["--no-smoke-import"])
     assert rep["dags"]["d"]["status"] == "converted"
-    text = (tmp_path / PK(tmp_path) / "converted_requirements.txt").read_text()
+    text = (tmp_path / PK(tmp_path) / "converted_requirements.txt").read_text(encoding="utf-8")
     assert "sqlparse==" in text and text.startswith("# pinned")
     irj.pop("package_versions")
-    (tmp_path / "old.json").write_text(json.dumps(irj))
+    (tmp_path / "old.json").write_text(json.dumps(irj), encoding="utf-8")
     convert(tmp_path, tmp_path / "old.json", pkg="y", flags=["--no-smoke-import"])
-    t2 = (tmp_path / "y" / "converted_requirements.txt").read_text()
+    t2 = (tmp_path / "y" / "converted_requirements.txt").read_text(encoding="utf-8")
     assert "sqlparse" in t2 and "NOT pinned" in t2.splitlines()[0] and "==" not in t2
 
 
@@ -292,11 +292,11 @@ def test_s06_both_failed_is_not_identical_and_non_coverage_is_printed(tmp_path, 
     st.mkdir()
     af = {"ok": {"state": "success", "tasks": {"t": {"state": "success", "value": "1"}}}, "bad": {"state": "failed", "tasks": {"t": {"state": "failed", "value": "None"}}}}
     dgr = {"ok": {"state": "success", "tasks": {"t": {"state": "success", "value": "1"}}}, "bad": {"state": "failure", "tasks": {"t": {"state": "failure", "value": "None"}}}}
-    (st / "af_r.json").write_text(json.dumps(af))
-    (st / "dg_r.json").write_text(json.dumps(dgr))
+    (st / "af_r.json").write_text(json.dumps(af), encoding="utf-8")
+    (st / "dg_r.json").write_text(json.dumps(dgr), encoding="utf-8")
     rep = {"dags": {n: {"status": "converted", "task_keys": {"t": "k"}, "caveats": ([{"task": "", "kind": "degraded", "reason": "DAG-level callbacks ['on_failure_callback'] were not converted"}] if n == "ok" else [])} for n in af}}
-    (tmp_path / "rep.json").write_text(json.dumps(rep))
-    (st / "reports.json").write_text(json.dumps({"r": str(tmp_path / "rep.json")}))
+    (tmp_path / "rep.json").write_text(json.dumps(rep), encoding="utf-8")
+    (st / "reports.json").write_text(json.dumps({"r": str(tmp_path / "rep.json")}), encoding="utf-8")
     compare.main(str(st))
     out = capsys.readouterr().out
     assert "'identical outcome': 1" in out and "both failed (not a parity result)': 1" in out
@@ -341,7 +341,7 @@ def _defs_json(mod_names):
 def test_s07_validate_gate_passes_on_the_converters_own_output_for_graph_backed_assets(tmp_path):
     ir = extract(tmp_path, {"dags/d.py": GRAPH_DAGS})
     r, rep = convert(tmp_path, ir, flags=["--no-smoke-import"])
-    irj = json.loads(ir.read_text())
+    irj = json.loads(ir.read_text(encoding="utf-8"))
     man = {"units": []}
     n = 0
     for d in irj["dags"]:
@@ -368,13 +368,13 @@ def test_s07_validate_gate_passes_on_the_converters_own_output_for_graph_backed_
 def test_s07_no_syntax_warning_in_the_scripts_or_the_generated_runtime(tmp_path):
     import warnings
     ir = tmp_path / "ir.json"
-    ir.write_text(json.dumps({"airflow_version": "2.10.0", "dags": []}))
+    ir.write_text(json.dumps({"airflow_version": "2.10.0", "dags": []}), encoding="utf-8")
     convert(tmp_path, ir)
     files = [*SCRIPTS.glob("*.py"), *(SCRIPTS / "parity").glob("*.py"), tmp_path / PK(tmp_path) / "runtime.py"]
     for f in files:
         with warnings.catch_warnings():
             warnings.simplefilter("error", SyntaxWarning)
-            compile(f.read_text(), str(f), "exec")
+            compile(f.read_text(encoding="utf-8"), str(f), "exec")
 
 
 # ---- S-08: generated tests -------------------------------------------------------------------------------------------------------------------------------
@@ -389,13 +389,13 @@ def test_s08_generated_tests_pass_on_graph_backed_assets_and_set_variables(tmp_p
         needs()
     '''})
     r, rep = convert(tmp_path, ir, flags=["--no-smoke-import"])
-    assert "report_mode" in (tmp_path / "tests" / "test_reads_var.py").read_text()
+    assert "report_mode" in (tmp_path / "tests" / "test_reads_var.py").read_text(encoding="utf-8")
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")]), "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("AIRFLOW_VAR_REPORT_MODE", None)
-    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", str(tmp_path / "tests")], capture_output=True, text=True, cwd=str(tmp_path), env=env)
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", str(tmp_path / "tests")], capture_output=True, text=True, cwd=str(tmp_path), env=env, encoding="utf-8")
     assert p.returncode == 0, p.stdout[-2500:]
     assert "reads assets that no converted DAG produces" not in p.stdout
-    gen = (tmp_path / "tests" / "test_announce_load.py").read_text()
+    gen = (tmp_path / "tests" / "test_announce_load.py").read_text(encoding="utf-8")
     assert "node_def" in gen
 
 
@@ -418,8 +418,8 @@ def test_s09_header_matches_the_generated_schedule(tmp_path):
             b()
     '''})
     convert(tmp_path, ir, flags=["--no-smoke-import"])
-    ds = (tmp_path / PK(tmp_path) / "defs" / "uses_ds.py").read_text()
-    plain = (tmp_path / PK(tmp_path) / "defs" / "plain.py").read_text()
+    ds = (tmp_path / PK(tmp_path) / "defs" / "uses_ds.py").read_text(encoding="utf-8")
+    plain = (tmp_path / PK(tmp_path) / "defs" / "plain.py").read_text(encoding="utf-8")
     assert "airflow_schedule(" in ds and "use no date values" not in ds and "read the run context" in ds.split('"""')[1]
     assert "use no date values" in plain.split('"""')[1]
 
@@ -454,9 +454,9 @@ def test_s11_source_root_remaps_an_ir_extracted_elsewhere(tmp_path):
     '''})
     real = str((tmp_path / "proj" / "dags").resolve())
     moved = tmp_path / "moved.json"
-    mj = json.loads(ir.read_text().replace(real, "/opt/airflow/dags"))
+    mj = json.loads(ir.read_text(encoding="utf-8").replace(real, "/opt/airflow/dags"))
     mj.pop("source_files")                                                         # an IR without the embedded text (older, or over the cap): the loud error and the remap are what is left (the embedded route is in test_field_report_round2.py)
-    moved.write_text(json.dumps(mj))
+    moved.write_text(json.dumps(mj), encoding="utf-8")
     r, rep = convert(tmp_path, moved, check=False)
     assert r.returncode == 2 and "--source-root" in r.stderr and not rep.get("dags")
     r, rep = convert(tmp_path, moved, pkg="z", flags=["--source-root", f"/opt/airflow/dags={real}"])
@@ -464,10 +464,10 @@ def test_s11_source_root_remaps_an_ir_extracted_elsewhere(tmp_path):
     r, rep = convert(tmp_path, moved, pkg="w", flags=["--source-root", real])                 # bare NEW: the IR records one root
     assert rep["dags"]["d"]["status"] == "converted"
     two = tmp_path / "two.json"
-    j = json.loads(moved.read_text())
+    j = json.loads(moved.read_text(encoding="utf-8"))
     j["source_roots"] = ["/opt/airflow/dags", "/opt/airflow/plugins"]
-    two.write_text(json.dumps(j))
-    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(two), "--out-dir", str(tmp_path / "v" / "defs"), "--report", str(tmp_path / "r2.json"), "--source-root", real], capture_output=True, text=True)
+    two.write_text(json.dumps(j), encoding="utf-8")
+    r = subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(two), "--out-dir", str(tmp_path / "v" / "defs"), "--report", str(tmp_path / "r2.json"), "--source-root", real], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode != 0 and "no OLD= part" in (r.stderr + r.stdout)        # a bare NEW is ambiguous when the IR records several roots
 
 
@@ -490,7 +490,7 @@ def test_s07_task_that_pulls_an_xcom_from_a_grandparent_is_planned_with_that_dep
             a >> b >> c
     '''})
     r, rep = convert(tmp_path, ir, flags=["--granularity", "task", "--no-smoke-import"])
-    irj = json.loads(ir.read_text())
+    irj = json.loads(ir.read_text(encoding="utf-8"))
     man = {"units": [{"id": "D", "kind": "dag", "dag_id": "chain", "classification": "MECH", "status": "pending", "target": {}}] +
                     [{"id": "T" + t["task_id"], "kind": "task", "dag_id": "chain", "task_id": t["task_id"], "classification": "MECH", "status": "pending", "target": {}} for t in irj["dags"][0]["tasks"]]}
     AC.apply(man, irj, rep)
@@ -504,7 +504,7 @@ def test_s07_task_that_pulls_an_xcom_from_a_grandparent_is_planned_with_that_dep
 def test_s01_settings_shim_answers_introspection_as_a_plain_miss(tmp_path):
     """`inspect.getmembers` over a module (the component loader scan) asks every star-imported object for dunder attributes: the shim must not raise NotImplementedError for them"""
     ir = tmp_path / "ir.json"
-    ir.write_text(json.dumps({"airflow_version": "2.10.0", "dags": []}))
+    ir.write_text(json.dumps({"airflow_version": "2.10.0", "dags": []}), encoding="utf-8")
     convert(tmp_path, ir)
     sys.path.insert(0, str(tmp_path))
     rt = importlib.import_module(PK(tmp_path) + ".runtime")

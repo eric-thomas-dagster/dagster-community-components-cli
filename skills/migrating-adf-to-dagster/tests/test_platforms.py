@@ -65,7 +65,7 @@ def test_synapse_publish_template_is_read_and_names_the_workspace(tmp_path):
                 "dependsOn": ["[concat(variables('workspaceId'), '/notebooks/nightly_clean')]"]},
                {"name": "[concat(parameters('workspaceName'), '/nightly_clean')]", "type": "Microsoft.Synapse/workspaces/notebooks", "apiVersion": "2019-06-01-preview",
                 "properties": {"nbformat": 4, "metadata": {"language_info": {"name": "python"}}, "cells": []}}]}
-    (tmp_path / "TemplateForWorkspace.json").write_text(json.dumps(tpl))
+    (tmp_path / "TemplateForWorkspace.json").write_text(json.dumps(tpl), encoding="utf-8")
     f = load(tmp_path)
     assert f.platforms == ["synapse"] and f.workspace == "contosows" and "notebook/nightly_clean" in f.artifacts
     assert [a.type for a in f.pipelines["Nightly"].activities] == ["SynapseNotebook", "SqlServerStoredProcedure"]
@@ -78,19 +78,19 @@ def test_synapse_conversion_report_and_components(tmp_path):
     assert "## Source platform" in report and "Azure Synapse workspace `contosows`" in report
     assert "| notebook/Transform Sales | language python, pool sparkpool01, cells 2 | Ingest Sales / Transform sales |" in report
     assert "| sqlscript/Fact Sales Row Count |" in report and "no pipeline in the export" in report
-    code = (out / "src" / pkg / "defs" / "ingest_sales" / "pipeline.py").read_text()
+    code = (out / "src" / pkg / "defs" / "ingest_sales" / "pipeline.py").read_text(encoding="utf-8")
     # a notebook name with a space runs on AzureSynapseComponent with an asset_key the converter writes (registry 0.10.232, templates #195); the
     # pipeline is split around it
     assert "adf_synapse_notebook(ctx, 'Transform sales'" not in code
     assert "deps=[dg.AssetKey(['synapse_notebook_Transform_Sales'])]" in code
-    y = next((out / "src").rglob("adf_synapse_1/defs.yaml")).read_text()
+    y = next((out / "src").rglob("adf_synapse_1/defs.yaml")).read_text(encoding="utf-8")
     assert "- name: Transform Sales\n    asset_key: synapse_notebook_Transform_Sales\n    parameters:\n      region: emea" in y
     assert "- name: Score Sales\n    asset_key: synapse_spark_job_Score_Sales" in y
     assert "EXEC [dbo].[usp_load_fact_sales] @batch_id = :batch_id, @source = :source" in code and "ADF_CONN_SQLPOOL_SALESDW" in code
     # the report survives a regeneration from the manifest
     assert "## Source platform" in mf.render_report(mf.load(out / "migration_manifest.json"))
     # the storage event trigger's Synapse spelling (@trigger().outputs.body.fileName) becomes the sensor's {file_name}
-    sensor = next((out / "src").rglob("adf_blobtrigger_new_scoring_file/defs.yaml")).read_text()
+    sensor = next((out / "src").rglob("adf_blobtrigger_new_scoring_file/defs.yaml")).read_text(encoding="utf-8")
     assert "{file_name}" in sensor
 
 
@@ -100,7 +100,7 @@ def test_a_synapse_notebook_with_a_valid_name_and_literal_parameters_runs_on_azu
         if a.type == "SynapseNotebook":
             a.props["notebook"]["referenceName"] = "transform_sales"
     _, result, out, pkg = _project(tmp_path, None, factory=f)
-    y = next((out / "src").rglob("adf_synapse_1/defs.yaml")).read_text()
+    y = next((out / "src").rglob("adf_synapse_1/defs.yaml")).read_text(encoding="utf-8")
     assert "type: dagster_community_components.AzureSynapseComponent" in y and "workspace_name: contosows" in y and "name: transform_sales" in y
 
 
@@ -244,12 +244,12 @@ def test_fabric_conversion_report(tmp_path):
     f, result, out, pkg = _project(tmp_path, FIX / "fabric")
     report = render_report(result)
     assert "Microsoft Fabric workspace" in report and "| Notebook/Clean Sales |" in report and "Load Sales / Clean sales" in report
-    code = (out / "src" / pkg / "defs" / "load_sales" / "pipeline.py").read_text()
+    code = (out / "src" / pkg / "defs" / "load_sales" / "pipeline.py").read_text(encoding="utf-8")
     assert "adf_fabric_run(ctx, 'Clean sales', 'Notebook'" in code and "item_name='Clean Sales', lookup_type='Notebook'" in code
     assert "adf_fabric_run(ctx, 'Refresh sales prep', 'Dataflow'" in code and "item_name='Sales Prep'" in code
     assert "run_notify_team(" in code                                                    # InvokePipeline in the same workspace runs the converted pipeline
     assert "adf_env('ADF_HTTP_CONNECTION_E18DA205_URL')" in code
-    other = (out / "src" / pkg / "defs" / "score_events" / "pipeline.py").read_text()
+    other = (out / "src" / pkg / "defs" / "score_events" / "pipeline.py").read_text(encoding="utf-8")
     assert "adf_fabric_run(ctx, 'Score', 'SparkJobDefinition', 'aa11bb22-cc33-4d44-8e55-ff6677889900', '84912f9a-8d9a-43d0-a945-99e74142a0f2'" in other
     rows = {i.source: i for i in result.items}
     # the Lakehouse -> Warehouse copy would run as fabric_lakehouse_warehouse_copy (0.10.232), but a Failed dependency keeps the pipeline whole: a stub that says so

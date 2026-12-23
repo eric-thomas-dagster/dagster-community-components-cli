@@ -2355,7 +2355,7 @@ def groovy_processor(run: Run, inst: str, script: str, init: str, mode: str, *, 
             open(f"{d}/runner.groovy", "w", encoding="utf-8").write(_GROOVY_RUNNER)
             open(f"{d}/in.json", "w", encoding="utf-8").write(json.dumps({"records": payload, "state": state, "script": f"{d}/s.groovy", "init": f"{d}/init.groovy" if run_init.strip() else None,
                                                          "perRecord": mode == "RECORD", "userParams": user_params or {}}, default=str))
-            p = subprocess.run([exe, f"{d}/runner.groovy", f"{d}/in.json", f"{d}/out.json"], capture_output=True, text=True)
+            p = subprocess.run([exe, f"{d}/runner.groovy", f"{d}/in.json", f"{d}/out.json"], capture_output=True, text=True, encoding="utf-8", errors="replace")
             if p.returncode != 0 or not os.path.exists(f"{d}/out.json"):
                 raise RuntimeError(f"Groovy script failed: {(p.stderr or p.stdout)[-600:]}")
             return json.load(open(f"{d}/out.json", encoding="utf-8-sig"))
@@ -2452,7 +2452,7 @@ def spooldir_origin(run: Run, inst: str, directory: str, pattern: str, fmt: str,
                 continue
             n, meta = 0, {"file": p, "filename": os.path.basename(p), "Name": os.path.basename(p)}
             import gzip
-            with (gzip.open(p, "rt", newline="") if p.endswith(".gz") else open(p, newline="", encoding="utf-8-sig")) as fh:
+            with (gzip.open(p, "rt", newline="", encoding="utf-8") if p.endswith(".gz") else open(p, newline="", encoding="utf-8-sig")) as fh:
                 buf = []
                 for row in _parse(fh, fmt, header, delimiter, log_mode):
                     buf.append(Record(row, dict(meta)))

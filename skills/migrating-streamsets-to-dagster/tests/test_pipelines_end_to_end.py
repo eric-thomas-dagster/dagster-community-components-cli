@@ -22,7 +22,7 @@ def build(tmp_path, fix, title, pkg, overrides=None, mutate=None):
     est.pipelines = {k: v for k, v in est.pipelines.items() if k == title}
     if mutate:
         mutate(est.pipelines[title])
-    ov = {(title, inst): ((OV / f).read_text() if f.endswith(".py") and "\n" not in f else f) for inst, f in (overrides or {}).items()}
+    ov = {(title, inst): ((OV / f).read_text(encoding="utf-8") if f.endswith(".py") and "\n" not in f else f) for inst, f in (overrides or {}).items()}
     res = convert(est, pkg, overrides=ov)
     write_project(res, tmp_path / pkg, pkg)
     sys.path.insert(0, str(tmp_path / pkg / "src"))
@@ -163,7 +163,7 @@ def test_hive_drift_pipeline_runs_once_hadoop_is_retired_by_hand(tmp_path, fix, 
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCMULTITABLECONSUMER_01", src)
     monkeypatch.setenv("SDC_TEST_OUT", str(out))
     assert dg.materialize([asset_of(mod)], resources=mod.resources, instance=dg.DagsterInstance.ephemeral()).success
-    assert [json.loads(x) for x in out.read_text().splitlines()] == [{"id": 1, "city": "Oslo"}, {"id": 2, "city": "Lima"}]
+    assert [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()] == [{"id": 1, "city": "Oslo"}, {"id": 2, "city": "Lima"}]
 
 
 def _synthetic(tmp_path, script, mode="BATCH"):
@@ -178,7 +178,7 @@ def _synthetic(tmp_path, script, mode="BATCH"):
         stage("Out_01", "x_destination_localfilesystem_LocalFileSystemDTarget", "basic-lib", ["l2"], [], {
             "configs.dirPathTemplate": str(tmp_path / "out"), "configs.uniquePrefix": "o", "configs.dataFormat": "JSON"})]}}
     (tmp_path / "in").mkdir()
-    (tmp_path / "in" / "p.json").write_text(json.dumps(cfg))
+    (tmp_path / "in" / "p.json").write_text(json.dumps(cfg), encoding="utf-8")
     return tmp_path / "in"
 
 
@@ -200,7 +200,7 @@ def test_jython_scripts_run_with_the_scripting_objects(tmp_path, monkeypatch, mo
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_SRC_01", src)
     assert dg.materialize([asset_of(mod)], resources=mod.resources, instance=dg.DagsterInstance.ephemeral()).success
     out = next((tmp_path / "out").iterdir())
-    assert [json.loads(x) for x in out.read_text().splitlines()] == [{"a": 1, "total": 2}, {"a": 5, "total": 10}]
+    assert [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()] == [{"a": 1, "total": 2}, {"a": 5, "total": 10}]
 
 
 def test_js_then_vendor_http_destination_through_a_generated_project(tmp_path, monkeypatch):
@@ -234,7 +234,7 @@ def test_js_then_vendor_http_destination_through_a_generated_project(tmp_path, m
             "conf.resourceUrl": "${BASE}/api/v1/metrics?protocol=anodot20", "conf.httpMethod": "POST", "conf.dataFormat": "JSON", "conf.singleRequestPerBatch": True,
             "conf.dataGeneratorFormatConfig.jsonMode": "ARRAY_OBJECTS", "conf.client.authType": "NONE"})]}}
     (tmp_path / "in").mkdir()
-    (tmp_path / "in" / "p.json").write_text(json.dumps(cfg))
+    (tmp_path / "in" / "p.json").write_text(json.dumps(cfg), encoding="utf-8")
     res = convert(load(tmp_path / "in"), "e2e_vendor")
     assert not [i for i in res.items if i.kind == "stage"]
     write_project(res, tmp_path / "e2e_vendor", "e2e_vendor")

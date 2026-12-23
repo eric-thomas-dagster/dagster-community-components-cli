@@ -26,7 +26,7 @@ import eval_report as R  # noqa: E402
 import eval_sample as S  # noqa: E402
 
 FX = HERE / "fixtures_behavior"
-IR = json.loads((FX / "ir.json").read_text())
+IR = json.loads((FX / "ir.json").read_text(encoding="utf-8"))
 
 
 # ---- statistics -----------------------------------------------------------------------------------------------------------------------------------------
@@ -124,16 +124,16 @@ def work(tmp_path):
     repo = w / "repos" / "fixrepo"
     (repo / "dags").mkdir(parents=True)
     for f in (FX / "dags").glob("*.py"):
-        (repo / "dags" / f.name).write_text(f.read_text())
+        (repo / "dags" / f.name).write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
     (w / "irs").mkdir()
-    (w / "irs" / "fixrepo.2.json").write_text((FX / "ir.json").read_text())
+    (w / "irs" / "fixrepo.2.json").write_text((FX / "ir.json").read_text(encoding="utf-8"), encoding="utf-8")
     rows = []
     for d in IR["dags"]:
         rows.append({"key": f"fixrepo::{d['dag_id']}", "repo": "fixrepo", "dag_id": d["dag_id"], "file": d["file"].replace("dags/", "", 1), "airflow": "2", "eligible": True, "converter": "clean", "pattern": "python", "patterns": ["python"]})
     manifest = {"repos": {"fixrepo": {"dag_folders": ["dags"]}}, "dags": rows}
-    (w / "manifest.json").write_text(json.dumps(manifest))
+    (w / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     sample = {"seed": 1, "label": "test", "dags": [{"key": r["key"], "dag_id": r["dag_id"], "repo": "fixrepo", "stratum": "clean", "pattern": "python"} for r in rows]}
-    (w / "sample.json").write_text(json.dumps(sample))
+    (w / "sample.json").write_text(json.dumps(sample), encoding="utf-8")
     return w
 
 
@@ -148,38 +148,38 @@ def test_kit_has_what_a_worker_needs_and_nothing_else(work):
     d = work / "kit" / "fixture_pipeline"
     names = {p.name for p in d.iterdir()}
     assert {"TASK.md", "WORKER_REPORT.md", "spec.md", "spec.json", "prompt.md", "source", "tools", "out"} <= names
-    task = (d / "TASK.md").read_text()
+    task = (d / "TASK.md").read_text(encoding="utf-8")
     for must in ("dagster-expert", "dagster-community-components", "Do NOT read", "Count your attempts", "AIRFLOW_CONN_", "out/rw_fixture_pipeline"):
         assert must in task
     assert "compare_behavior.py" in task and "Iterate until every DIFFERENT dimension is fixed or explicitly justified" in task and "Decision record:" in task
     assert (d / "source" / "dags" / "fixture_pipeline.py").exists()
     assert not (d / "source" / "dags" / "fixture_fails.py").exists()                           # no other DAG's source
-    spec = json.loads((d / "spec.json").read_text())
+    spec = json.loads((d / "spec.json").read_text(encoding="utf-8"))
     assert spec["converter"] is None and spec["parity_baseline"] is None                         # no converter data, no baseline
     assert (d / "tools" / "accept_rewrite.py").exists() and (d / "tools" / "run_in_sandbox.py").exists()
-    rep = (d / "WORKER_REPORT.md").read_text()
+    rep = (d / "WORKER_REPORT.md").read_text(encoding="utf-8")
     for must in ("Route", "Number of attempts", "Registry components used", "Assumptions", "could not preserve"):
         assert must in rep
     assert (work / "kit-private" / "kit_index.json").exists() and not (d / "kit_index.json").exists()
-    assert K.check_all(work, "kit", json.loads((work / "kit-private" / "kit_index.json").read_text()), "/example/skills/dagster-community-components") == []
+    assert K.check_all(work, "kit", json.loads((work / "kit-private" / "kit_index.json").read_text(encoding="utf-8")), "/example/skills/dagster-community-components") == []
 
 
 def test_kit_guard_catches_converter_output_other_dags_and_local_paths(work):
     make_kit(work)
-    index = json.loads((work / "kit-private" / "kit_index.json").read_text())
+    index = json.loads((work / "kit-private" / "kit_index.json").read_text(encoding="utf-8"))
     dcc = "/example/skills/dagster-community-components"
     d = work / "kit" / "fixture_pipeline"
-    (d / "runtime.py").write_text("# the converter's shared runtime\n")
+    (d / "runtime.py").write_text("# the converter's shared runtime\n", encoding="utf-8")
     assert any("converter output" in p for p in K.check_all(work, "kit", index, dcc))
     (d / "runtime.py").unlink()
-    (d / "notes.md").write_text('def f():\n    raise RuntimeError("AIRFLOW-CAVEAT: unsupported")\n')
+    (d / "notes.md").write_text('def f():\n    raise RuntimeError("AIRFLOW-CAVEAT: unsupported")\n', encoding="utf-8")
     assert any("converter marker" in p for p in K.check_all(work, "kit", index, dcc))
-    (d / "notes.md").write_text("see also fixture_fails for the failing case\n")
+    (d / "notes.md").write_text("see also fixture_fails for the failing case\n", encoding="utf-8")
     assert any("another sampled DAG" in p for p in K.check_all(work, "kit", index, dcc))
-    (d / "notes.md").write_text(f"data is in {work}/somewhere\n")
+    (d / "notes.md").write_text(f"data is in {work}/somewhere\n", encoding="utf-8")
     assert any("local path" in p for p in K.check_all(work, "kit", index, dcc))
     (d / "notes.md").unlink()
-    (d / "source" / "dags" / "fixture_fails.py").write_text((FX / "dags" / "fixture_fails.py").read_text())
+    (d / "source" / "dags" / "fixture_fails.py").write_text((FX / "dags" / "fixture_fails.py").read_text(encoding="utf-8"), encoding="utf-8")
     assert any("file of another sampled DAG" in p for p in K.check_all(work, "kit", index, dcc))
 
 
@@ -187,9 +187,9 @@ def test_prompt_is_unchanged_generator_output_without_converter_text(work):
     import rewrite_prompt
     make_kit(work)
     d = work / "kit" / "fixture_pipeline"
-    spec = json.loads((d / "spec.json").read_text())
-    want = rewrite_prompt.render(spec, (d / "spec.md").read_text(), None, "rw_fixture_pipeline", "rw_fixture_pipeline")
-    assert (d / "prompt.md").read_text() == want
+    spec = json.loads((d / "spec.json").read_text(encoding="utf-8"))
+    want = rewrite_prompt.render(spec, (d / "spec.md").read_text(encoding="utf-8"), None, "rw_fixture_pipeline", "rw_fixture_pipeline")
+    assert (d / "prompt.md").read_text(encoding="utf-8") == want
     assert "AIRFLOW-CAVEAT" not in want and "No converter output is given" in want
 
 
@@ -312,18 +312,18 @@ def spec_of(dag_id):
 
 
 def write_project(root, name, template, **vals):
-    text = (FX / template).read_text()
+    text = (FX / template).read_text(encoding="utf-8")
     for k, v in vals.items():
         text = text.replace(f"@{k}@", v)
     pkg = root / "src" / name
     (pkg / "defs").mkdir(parents=True)
-    (pkg / "__init__.py").write_text("")
-    (pkg / "defs" / "__init__.py").write_text("")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "defs" / "__init__.py").write_text("", encoding="utf-8")
     mod = "fixture_fails" if "fails" in template else "fixture_pipeline"
-    (pkg / "defs" / f"{mod}.py").write_text(text)
+    (pkg / "defs" / f"{mod}.py").write_text(text, encoding="utf-8")
     jobs = "[m.fixture_fails]" if mod == "fixture_fails" else "[m.fixture_pipeline]"
     scheds = "[]" if mod == "fixture_fails" else "[m.fixture_pipeline_schedule]"
-    (pkg / "definitions.py").write_text(f"import dagster as dg\nfrom {name}.defs import {mod} as m\ndefs = dg.Definitions(assets=m.ASSETS, jobs={jobs}, schedules={scheds})\n")
+    (pkg / "definitions.py").write_text(f"import dagster as dg\nfrom {name}.defs import {mod} as m\ndefs = dg.Definitions(assets=m.ASSETS, jobs={jobs}, schedules={scheds})\n", encoding="utf-8")
     return root
 
 
@@ -357,7 +357,7 @@ def test_the_converter_route_runs_through_the_same_harness(tmp_path):
     (out / "src" / "pkg" / "defs").mkdir(parents=True)
     rep = out / "report.json"
     subprocess.run([sys.executable, str(SCRIPTS / "convert_ir.py"), str(FX / "ir.json"), "--out-dir", str(out / "src" / "pkg" / "defs"), "--report", str(rep), "--return-all"], check=True, capture_output=True, cwd=FX)      # the IR names the DAG file relative to the fixtures folder
-    entry = json.loads(rep.read_text())["dags"]["fixture_pipeline"]
+    entry = json.loads(rep.read_text(encoding="utf-8"))["dags"]["fixture_pipeline"]
     res = run_fixture(tmp_path, "conv", routes=("converter",), conv={"src": out / "src", "report": entry})
     x = res["routes"]["converter"]
     assert x["rollup"]["verdict"] in ("equivalent", "equivalent-with-differences"), x["rollup"]
@@ -386,7 +386,7 @@ def test_a_task_the_header_does_not_account_for_is_flagged(tmp_path):
     import eval_behavior as E
     project = write_project(tmp_path / "rw_hdr", "rw_fixture", "rewrite_template.py", **GOOD)
     f = project / "src" / "rw_fixture" / "defs" / "fixture_pipeline.py"
-    f.write_text(f.read_text().replace("t_load: replaced by asset `fixture_pipeline/loaded`.\n", ""))
+    f.write_text(f.read_text(encoding="utf-8").replace("t_load: replaced by asset `fixture_pipeline/loaded`.\n", ""), encoding="utf-8")
     res = E.execute(tmp_path / "o", tmp_path / "sandboxes" / "hdr", spec_of("fixture_pipeline"), "fixture_pipeline", FX / "dags" / "fixture_pipeline.py", FX, AF_PY, sys.executable, None, project, ["rewrite"], 120)
     t = res["routes"]["rewrite"]["dimensions"]["tasks"]
     assert t["verdict"] == "differ" and any(d["task"] == "t_load" for d in t["evidence"]["differences"])
@@ -430,10 +430,10 @@ def fake_run(work, run, verdicts, writers_dirs=None):
             dims = {"files": {"verdict": "differ", "evidence": {"extra_in_route": ["cwd/x"]}}} if v == "different" else {"files": {"verdict": "match"}}
             routes[rt] = {"rollup": {"verdict": v, "why": "w", "thin": False}, "dimensions": dims}
         (priv / "behavior" / name).mkdir(exist_ok=True)
-        (priv / "behavior" / name / "behavior.json").write_text(json.dumps({"routes": routes, "baseline": {"class": base}}))
-        (priv / "gates" / f"{name}.gates.json").write_text(json.dumps({"passed": rew_v != "different", "gates": [{"gate": "definitions_load", "passed": True}, {"gate": "generated_tests", "passed": rew_v != "different"}]}))
-        (priv / "gates" / f"{name}.report.json").write_text(json.dumps({"attempts": 1 + i % 3, "registry_components": ["x"] if i % 2 else []}))
-    (priv / "kit_index.json").write_text(json.dumps(index))
+        (priv / "behavior" / name / "behavior.json").write_text(json.dumps({"routes": routes, "baseline": {"class": base}}), encoding="utf-8")
+        (priv / "gates" / f"{name}.gates.json").write_text(json.dumps({"passed": rew_v != "different", "gates": [{"gate": "definitions_load", "passed": True}, {"gate": "generated_tests", "passed": rew_v != "different"}]}), encoding="utf-8")
+        (priv / "gates" / f"{name}.report.json").write_text(json.dumps({"attempts": 1 + i % 3, "registry_components": ["x"] if i % 2 else []}), encoding="utf-8")
+    (priv / "kit_index.json").write_text(json.dumps(index), encoding="utf-8")
 
 
 def test_report_counts_intervals_pairs_and_provenance(tmp_path):
@@ -441,7 +441,7 @@ def test_report_counts_intervals_pairs_and_provenance(tmp_path):
     v = ([("equivalent", "equivalent", "clean")] * 5 + [("different", "equivalent", "stubbed")] * 4 + [("no-output", "equivalent-with-differences", "deferred")] * 2
          + [("equivalent", "different", "clean")] * 2 + [("baseline-failed", "baseline-failed", "clean")] * 2 + [("different", "different", "degraded")] * 1)
     fake_run(tmp_path, "r1", v)
-    (tmp_path / "costs.json").write_text(json.dumps({"d0": {"tokens": 1000, "tool_uses": 10}, "d1": {"tokens": 3000, "tool_uses": 30}}))
+    (tmp_path / "costs.json").write_text(json.dumps({"d0": {"tokens": 1000, "tool_uses": 10}, "d1": {"tokens": 3000, "tool_uses": 30}}), encoding="utf-8")
     out = {}
     for writers in ("cold", "designer"):
         a = argparse.Namespace(work=tmp_path, runs=["r1"], writers=writers, costs=tmp_path / "costs.json", variance_run=None, manifest=None, baselines=None, out=None)
@@ -483,16 +483,16 @@ def test_converter_route_loads_the_projects_definitions_modules_for_resources(tm
     src = tmp_path / "src"
     defs = src / "pkg" / "defs"
     defs.mkdir(parents=True)
-    (src / "pkg" / "__init__.py").write_text("")
-    (defs / "__init__.py").write_text("")
-    (defs / "resources.py").write_text("import dagster as dg\n\n\nclass Conn(dg.ConfigurableResource):\n    tag: str = 'ok'\n\n\n@dg.definitions\ndef resources() -> dg.Definitions:\n    return dg.Definitions(resources={'my_conn': Conn()})\n")
-    (defs / "sibling.py").write_text("import dagster as dg\n\n\n@dg.asset\ndef sibling_asset():\n    raise RuntimeError('a sibling DAG module must not run')\n")
-    (defs / "needs_conn.py").write_text("import dagster as dg\n\n\n@dg.asset(required_resource_keys={'my_conn'})\ndef needs_conn(context):\n    return context.resources.my_conn.tag\n")
+    (src / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (defs / "__init__.py").write_text("", encoding="utf-8")
+    (defs / "resources.py").write_text("import dagster as dg\n\n\nclass Conn(dg.ConfigurableResource):\n    tag: str = 'ok'\n\n\n@dg.definitions\ndef resources() -> dg.Definitions:\n    return dg.Definitions(resources={'my_conn': Conn()})\n", encoding="utf-8")
+    (defs / "sibling.py").write_text("import dagster as dg\n\n\n@dg.asset\ndef sibling_asset():\n    raise RuntimeError('a sibling DAG module must not run')\n", encoding="utf-8")
+    (defs / "needs_conn.py").write_text("import dagster as dg\n\n\n@dg.asset(required_resource_keys={'my_conn'})\ndef needs_conn(context):\n    return context.resources.my_conn.tag\n", encoding="utf-8")
     cfg = {"kind": "converter", "dag_id": "needs_conn", "repo_root": str(tmp_path), "out": str(tmp_path / "out.json"), "timeout_s": 60, "converter": {"src": str(src), "pkg": "pkg"},
            "sandbox": {"root": str(tmp_path / "sb"), "connections": {}, "variables": {}, "sleep_cap": None, "seed": {}}}
-    (tmp_path / "cfg.json").write_text(json.dumps(cfg))
+    (tmp_path / "cfg.json").write_text(json.dumps(cfg), encoding="utf-8")
     subprocess.run([sys.executable, str(SCRIPTS / "parity" / "run_dagster.py"), str(tmp_path / "cfg.json")], check=True, capture_output=True, cwd=tmp_path)
-    r = json.loads((tmp_path / "out.json").read_text())
+    r = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
     assert r["error"] is None, r
     assert r["state"] == "success" and r["assets"]["needs_conn"]["state"] == "success" and r["assets"]["needs_conn"]["value"] == '"ok"'
     assert set(r["assets"]) == {"needs_conn"} and "resources" in r["load"] and "sibling" not in r["load"]
@@ -503,14 +503,14 @@ def _run_converter_module(tmp_path, body, dag_id="d"):
     src = tmp_path / "src"
     defs = src / "pkg" / "defs"
     defs.mkdir(parents=True)
-    (src / "pkg" / "__init__.py").write_text("")
-    (defs / "__init__.py").write_text("")
-    (defs / f"{dag_id}.py").write_text(body)
+    (src / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (defs / "__init__.py").write_text("", encoding="utf-8")
+    (defs / f"{dag_id}.py").write_text(body, encoding="utf-8")
     cfg = {"kind": "converter", "dag_id": dag_id, "repo_root": str(tmp_path), "out": str(tmp_path / "out.json"), "timeout_s": 60, "converter": {"src": str(src), "pkg": "pkg"},
            "sandbox": {"root": str(tmp_path / "sb"), "connections": {}, "variables": {}, "sleep_cap": None, "seed": {}}}
-    (tmp_path / "cfg.json").write_text(json.dumps(cfg))
+    (tmp_path / "cfg.json").write_text(json.dumps(cfg), encoding="utf-8")
     subprocess.run([sys.executable, str(SCRIPTS / "parity" / "run_dagster.py"), str(tmp_path / "cfg.json")], check=True, capture_output=True, cwd=tmp_path)
-    return json.loads((tmp_path / "out.json").read_text())
+    return json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
 
 
 GRAPH_FAIL = '''
@@ -590,15 +590,15 @@ def test_retry_cap_profile_caps_the_converter_routes_wait_but_records_the_declar
     src = tmp_path / "src"
     defs = src / "pkg" / "defs"
     defs.mkdir(parents=True)
-    (src / "pkg" / "__init__.py").write_text("")
-    (defs / "__init__.py").write_text("")
-    (defs / "d.py").write_text(RETRY_BODY)
+    (src / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (defs / "__init__.py").write_text("", encoding="utf-8")
+    (defs / "d.py").write_text(RETRY_BODY, encoding="utf-8")
     cfg = {"kind": "converter", "dag_id": "d", "repo_root": str(tmp_path), "out": str(tmp_path / "out.json"), "timeout_s": 60, "converter": {"src": str(src), "pkg": "pkg"}, "profile": {"retry_cap": True},
            "sandbox": {"root": str(tmp_path / "sb"), "connections": {}, "variables": {}, "sleep_cap": None, "seed": {}}}
-    (tmp_path / "cfg.json").write_text(json.dumps(cfg))
+    (tmp_path / "cfg.json").write_text(json.dumps(cfg), encoding="utf-8")
     t0 = time.time()
     subprocess.run([sys.executable, str(SCRIPTS / "parity" / "run_dagster.py"), str(tmp_path / "cfg.json")], check=True, capture_output=True, cwd=tmp_path)
-    r = json.loads((tmp_path / "out.json").read_text())
+    r = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
     assert time.time() - t0 < 120
     assert r["state"] == "success" and r["assets"]["flaky"]["state"] == "success", r
     pol = r["structure"]["assets"]["flaky"]["retry"]
@@ -624,15 +624,15 @@ def _alive(pid: int) -> bool:
     except ProcessLookupError:
         return False
     try:                                                                      # a killed-but-unreaped zombie counts as dead
-        return "Z" not in subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+        return "Z" not in subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, encoding="utf-8").stdout
     except OSError:
         return True
 
 
 def _wait_pids(pidfile: Path) -> list[int]:
     for _ in range(100):
-        if pidfile.exists() and len(pidfile.read_text().split()) == 2:
-            return [int(x) for x in pidfile.read_text().split()]
+        if pidfile.exists() and len(pidfile.read_text(encoding="utf-8").split()) == 2:
+            return [int(x) for x in pidfile.read_text(encoding="utf-8").split()]
         time.sleep(0.05)
     raise AssertionError("worker did not start its grandchildren")
 
@@ -648,7 +648,7 @@ def _gone(pids: list[int]) -> bool:
 def test_run_group_timeout_kills_grandchildren(tmp_path):
     import eval_common as C
     w = tmp_path / "w.py"
-    w.write_text(_HANGING_WORKER)
+    w.write_text(_HANGING_WORKER, encoding="utf-8")
     pf = tmp_path / "pids"
     t0 = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
@@ -661,7 +661,7 @@ def test_wait_deadline_is_one_deadline_for_all_workers_and_kills_trees(tmp_path)
     import eval_behavior as E
     import eval_common as C
     w = tmp_path / "w.py"
-    w.write_text(_HANGING_WORKER)
+    w.write_text(_HANGING_WORKER, encoding="utf-8")
     procs, pfs = {}, []
     for i in range(3):
         pf = tmp_path / f"pids{i}"

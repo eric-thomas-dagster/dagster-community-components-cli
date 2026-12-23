@@ -27,13 +27,13 @@ def _factory(root, activities, extra_pipelines=()):
     for d in ("pipeline", "dataset", "linkedService"):
         (root / d).mkdir(parents=True, exist_ok=True)
     for ls in ("SrcLS", "DstLS"):
-        (root / "linkedService" / f"{ls}.json").write_text(json.dumps({"name": ls, "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "Server=x"}}}))
+        (root / "linkedService" / f"{ls}.json").write_text(json.dumps({"name": ls, "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "Server=x"}}}), encoding="utf-8")
     for name, ls, table in (("SrcT", "SrcLS", "people"), ("DstT", "DstLS", "people_copy")):
         (root / "dataset" / f"{name}.json").write_text(json.dumps({"name": name, "properties": {"linkedServiceName": _ref(ls, "LinkedServiceReference"), "type": "AzureSqlTable",
-                                                                                              "typeProperties": {"tableName": table}}}))
-    (root / "pipeline" / "Sync.json").write_text(json.dumps({"name": "Sync", "properties": {"activities": activities}}))
+                                                                                              "typeProperties": {"tableName": table}}}), encoding="utf-8")
+    (root / "pipeline" / "Sync.json").write_text(json.dumps({"name": "Sync", "properties": {"activities": activities}}), encoding="utf-8")
     for n, acts in extra_pipelines:
-        (root / "pipeline" / f"{n}.json").write_text(json.dumps({"name": n, "properties": {"activities": acts}}))
+        (root / "pipeline" / f"{n}.json").write_text(json.dumps({"name": n, "properties": {"activities": acts}}), encoding="utf-8")
 
 
 def _copy(sink_extra=None, translator=None):
@@ -65,7 +65,7 @@ def test_pre_copy_script_and_a_column_mapping_run_on_the_registry_copy_component
     pkg, result = _convert(tmp_path, [_copy({"preCopyScript": "delete from people_copy"}, MAP)])
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_sqlcopy_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_sqlcopy_*/defs.yaml")).read_text(encoding="utf-8")
     assert "pre_copy_script: delete from people_copy" in text and "column_mapping_mode: mapped_only" in text and "pid: " not in text.split("column_mapping:")[0]
     src, dst = tmp_path / "src.db", tmp_path / "dst.db"
     with sqlite3.connect(src) as c:
@@ -106,7 +106,7 @@ def test_stored_procedure_becomes_the_declared_component_and_dry_runs_without_a_
     pkg, result = _convert(tmp_path, [_copy(), _sproc()])
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text(encoding="utf-8")
     assert "type: dagster_community_components.SqlServerStoredProcedureWorkspaceComponent" in text and "procedure_name: RefreshPeople" in text
     assert "connection_string_env_var: ADF_CONN_DSTLS" in text and "asOf: '2024-01-02'" in text and "key: sproc/dbo/RefreshPeople" in text and "deps:" in text
     monkeypatch.setenv("ADF_DRY_RUN", "1")                       # the gate's setting: no ADF_CONN_DSTLS exists, and nothing connects
@@ -128,14 +128,14 @@ def test_gate4_and_generated_project_have_no_project_components_module(tmp_path)
     out = tmp_path / "o"
     write_project(result, out, pkg)
     assert not (out / "src" / pkg / "components.py").exists()
-    assert "dagster-community-components>=0.10.266" in (out / "pyproject.toml").read_text()
+    assert "dagster-community-components>=0.10.266" in (out / "pyproject.toml").read_text(encoding="utf-8")
 
 
 def test_a_second_pipeline_calling_the_same_procedure_with_other_parameters_stays_inline(tmp_path):
     pkg, result = _convert(tmp_path, [_sproc(after=None)], extra_pipelines=[("Other", [_sproc("Again", params={"asOf": {"value": "2025-01-01", "type": "String"}}, after=None)])])
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text(encoding="utf-8")
     assert ("2024-01-02" in text) != ("2025-01-01" in text)                     # the first pipeline claimed the procedure; the other kept its inline call
     loser = "Sync" if "2025-01-01" in text else "Other"
     assert next(i for i in result.items if i.source == loser).expected.get("asset") == loser.lower()
@@ -148,8 +148,8 @@ def test_a_procedure_on_a_second_linked_service_gets_its_own_instance_with_its_o
     pkg, result = _convert(tmp_path, [_sproc(ls="DstLS", after=None), _sproc("Other", proc="dbo.Other", params={}, ls="SrcLS", after=None)])
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    dst = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text()
-    srcl = next((out / "src").rglob("adf_sproc_srcls/defs.yaml")).read_text()
+    dst = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text(encoding="utf-8")
+    srcl = next((out / "src").rglob("adf_sproc_srcls/defs.yaml")).read_text(encoding="utf-8")
     assert "RefreshPeople" in dst and "dbo.Other" not in dst and "Other" in srcl and "RefreshPeople" not in srcl
     assert "- adf_sproc\n  - dstls" in dst and "- adf_sproc\n  - srcls" in srcl and "ADF_CONN_SRCLS" in srcl
     assert "defs_state" not in dst and "defs_state" not in srcl                                    # 0.10.209 derives the defs-state key from asset_key_prefix: no per-instance key is written
@@ -181,7 +181,7 @@ def test_stored_procedure_parameters_keep_their_declared_type_and_reach_the_call
     pkg, result = _convert(tmp_path, [_sproc(params=params, after=None)])
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text(encoding="utf-8")
     assert "n: 3\n" in text and "flag: true" in text and "d: '2024-01-02'" in text
     monkeypatch.setenv("ADF_DRY_RUN", "1")
     monkeypatch.syspath_prepend(str(out / "src"))
@@ -252,19 +252,19 @@ def test_adls_to_database_asset_reproduces_the_inline_text_with_null_value_read(
 def _adls_factory(root, *, ls_type="AzureBlobStorage", ls_props=None, ds=None, loc=None, src=None, sink=None, translator=None, file="f.csv", fmt="DelimitedText"):
     for d in ("pipeline", "dataset", "linkedService"):
         (root / d).mkdir(parents=True, exist_ok=True)
-    (root / "linkedService" / "Lake.json").write_text(json.dumps({"name": "Lake", "properties": {"type": ls_type, "typeProperties": ls_props if ls_props is not None else {"accountKey": {"type": "SecureString", "value": "x"}}}}))
-    (root / "linkedService" / "DstLS.json").write_text(json.dumps({"name": "DstLS", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "Server=x"}}}))
+    (root / "linkedService" / "Lake.json").write_text(json.dumps({"name": "Lake", "properties": {"type": ls_type, "typeProperties": ls_props if ls_props is not None else {"accountKey": {"type": "SecureString", "value": "x"}}}}), encoding="utf-8")
+    (root / "linkedService" / "DstLS.json").write_text(json.dumps({"name": "DstLS", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "Server=x"}}}), encoding="utf-8")
     location = {"type": "AzureBlobStorageLocation" if ls_type == "AzureBlobStorage" else "AzureBlobFSLocation", "container" if ls_type == "AzureBlobStorage" else "fileSystem": "in",
                 "folderPath": "daily", **({"fileName": file} if file else {}), **(loc or {})}
     (root / "dataset" / "Csv.json").write_text(json.dumps({"name": "Csv", "properties": {"linkedServiceName": _ref("Lake", "LinkedServiceReference"), "type": fmt,
-        "typeProperties": {"location": location, "firstRowAsHeader": True, **(ds or {})}}}))
+        "typeProperties": {"location": location, "firstRowAsHeader": True, **(ds or {})}}}), encoding="utf-8")
     (root / "dataset" / "Dst.json").write_text(json.dumps({"name": "Dst", "properties": {"linkedServiceName": _ref("DstLS", "LinkedServiceReference"), "type": "AzureSqlTable",
-        "typeProperties": {"tableName": "people_copy"}}}))
+        "typeProperties": {"tableName": "people_copy"}}}), encoding="utf-8")
     tp = {"source": {"type": f"{fmt}Source", "storeSettings": {"type": "AzureBlobStorageReadSettings", "recursive": True}, **(src or {})}, "sink": {"type": "AzureSqlSink", **(sink or {})}}
     if translator:
         tp["translator"] = translator
     (root / "pipeline" / "Load.json").write_text(json.dumps({"name": "Load", "properties": {"activities": [
-        {"name": "Fetch", "type": "Copy", "inputs": [_ref("Csv")], "outputs": [_ref("Dst")], "typeProperties": tp}]}}))
+        {"name": "Fetch", "type": "Copy", "inputs": [_ref("Csv")], "outputs": [_ref("Dst")], "typeProperties": tp}]}}), encoding="utf-8")
 
 
 def _run_adls(tmp_path, monkeypatch, blobs, env, seen, **kw):
@@ -275,7 +275,7 @@ def _run_adls(tmp_path, monkeypatch, blobs, env, seen, **kw):
     result = convert(load(tmp_path / "f"), pkg=pkg)
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_adlscopy_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_adlscopy_*/defs.yaml")).read_text(encoding="utf-8")
     _fake_azure(monkeypatch, blobs, seen)
     db = tmp_path / "dst.db"
     monkeypatch.setenv("ADF_CONN_DSTLS", f"sqlite:///{db}")
@@ -390,7 +390,7 @@ def test_gate4_no_longer_skips_the_adls_asset_because_the_components_dry_run_is_
     from adf_to_dagster import validate
     d = tmp_path / "proj" / "src" / "pk" / "defs" / "adf_adlscopy_load_fetch"
     d.mkdir(parents=True)
-    (d / "defs.yaml").write_text("type: dagster_community_components.ADLSToDatabaseAssetComponent\nattributes:\n  asset_name: load_fetch\n  dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"\n")
+    (d / "defs.yaml").write_text("type: dagster_community_components.ADLSToDatabaseAssetComponent\nattributes:\n  asset_name: load_fetch\n  dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"\n", encoding="utf-8")
     got = {}
 
     def fake_run(cmd, **kw):
@@ -409,7 +409,7 @@ def test_stored_procedure_text_parameters_that_read_as_numbers_stay_text_in_the_
     pkg, result = _convert(tmp_path, [_sproc(params={"p": {"value": value, "type": typ}, "n": {"value": "3", "type": "Int32"}}, after=None)])
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_sproc_dstls/defs.yaml")).read_text(encoding="utf-8")
     assert "type: dagster_community_components.SqlServerStoredProcedureWorkspaceComponent" in text
     monkeypatch.setenv("ADF_DRY_RUN", "1")
     monkeypatch.syspath_prepend(str(out / "src"))
@@ -527,28 +527,28 @@ def _blob_factory(root, *, fmt="Binary", src=None, sink=None, src_loc=None, dst_
     for d in ("pipeline", "dataset", "linkedService"):
         (root / d).mkdir(parents=True, exist_ok=True)
     for ls in {"Lake", dst_ls}:
-        (root / "linkedService" / f"{ls}.json").write_text(json.dumps({"name": ls, "properties": {"type": "AzureBlobStorage", "typeProperties": ls_props if ls_props is not None else {"accountKey": {"type": "SecureString", "value": "x"}}}}))
-    (root / "linkedService" / "SqlLS.json").write_text(json.dumps({"name": "SqlLS", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "Server=x"}}}))
+        (root / "linkedService" / f"{ls}.json").write_text(json.dumps({"name": ls, "properties": {"type": "AzureBlobStorage", "typeProperties": ls_props if ls_props is not None else {"accountKey": {"type": "SecureString", "value": "x"}}}}), encoding="utf-8")
+    (root / "linkedService" / "SqlLS.json").write_text(json.dumps({"name": "SqlLS", "properties": {"type": "AzureSqlDatabase", "typeProperties": {"connectionString": "Server=x"}}}), encoding="utf-8")
     if in_ds_type == "sql":
         (root / "dataset" / "In.json").write_text(json.dumps({"name": "In", "properties": {"linkedServiceName": _ref("SqlLS", "LinkedServiceReference"), "type": "AzureSqlTable",
-                                                                                      "typeProperties": {"tableName": "people"}}}))
+                                                                                      "typeProperties": {"tableName": "people"}}}), encoding="utf-8")
     else:
         (root / "dataset" / "In.json").write_text(json.dumps({"name": "In", "properties": {"linkedServiceName": _ref("Lake", "LinkedServiceReference"), "type": fmt, "typeProperties": {
-            "location": {"type": "AzureBlobStorageLocation", "container": "in", "folderPath": "daily", **(src_loc or {})}, **(ds_in or {})}}}))
+            "location": {"type": "AzureBlobStorageLocation", "container": "in", "folderPath": "daily", **(src_loc or {})}, **(ds_in or {})}}}), encoding="utf-8")
     (root / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": _ref(dst_ls, "LinkedServiceReference"), "type": fmt, "typeProperties": {
-        "location": {"type": "AzureBlobStorageLocation", "container": "out", "folderPath": "landing", **(dst_loc or {})}, **(ds_out or {})}}}))
+        "location": {"type": "AzureBlobStorageLocation", "container": "out", "folderPath": "landing", **(dst_loc or {})}, **(ds_out or {})}}}), encoding="utf-8")
     tp = {"source": {"type": src_type or f"{fmt}Source", "storeSettings": {"type": "AzureBlobStorageReadSettings", "recursive": True}, **(src or {})},
           "sink": {"type": sink_type or f"{fmt}Sink", "storeSettings": {"type": "AzureBlobStorageWriteSettings"}, **(sink or {})}}
     if in_ds_type == "sql":
         tp["source"] = {"type": "AzureSqlSource", **(src or {})}
     (root / "pipeline" / "Land.json").write_text(json.dumps({"name": "Land", "properties": {"activities": [
-        {"name": "Move", "type": "Copy", "inputs": [_ref("In")], "outputs": [_ref("Out")], "typeProperties": tp}]}}))
+        {"name": "Move", "type": "Copy", "inputs": [_ref("In")], "outputs": [_ref("Out")], "typeProperties": tp}]}}), encoding="utf-8")
 
 
 def _materialize(tmp_path, monkeypatch, pkg, result, env, glob, suffix="move", ok=True):
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob(glob)).read_text()
+    text = next((out / "src").rglob(glob)).read_text(encoding="utf-8")
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     monkeypatch.syspath_prepend(str(out / "src"))
@@ -562,12 +562,12 @@ def _materialize(tmp_path, monkeypatch, pkg, result, env, glob, suffix="move", o
 def _http_copy_factory(root, url, *, fmt="DelimitedText", rel="files/cases.csv", ds_in=None, ds_out=None, src_store=None, auth=None, dst_loc=None):
     _blob_factory(root, fmt=fmt, ds_in=ds_in, ds_out=ds_out, dst_loc=dst_loc)
     (root / "linkedService" / "Web.json").write_text(json.dumps({"name": "Web", "properties": {"type": "HttpServer", "typeProperties": {
-        "url": url, "enableServerCertificateValidation": True, "authenticationType": "Anonymous", **(auth or {})}}}))
+        "url": url, "enableServerCertificateValidation": True, "authenticationType": "Anonymous", **(auth or {})}}}), encoding="utf-8")
     (root / "dataset" / "In.json").write_text(json.dumps({"name": "In", "properties": {"linkedServiceName": _ref("Web", "LinkedServiceReference"), "type": fmt,
-        "typeProperties": {"location": {"type": "HttpServerLocation", "relativeUrl": rel}, **(ds_in or {})}}}))
-    p = json.loads((root / "pipeline" / "Land.json").read_text())
+        "typeProperties": {"location": {"type": "HttpServerLocation", "relativeUrl": rel}, **(ds_in or {})}}}), encoding="utf-8")
+    p = json.loads((root / "pipeline" / "Land.json").read_text(encoding="utf-8"))
     p["properties"]["activities"][0]["typeProperties"]["source"]["storeSettings"] = {"type": "HttpReadSettings", "requestMethod": "GET", **(src_store or {})}
-    (root / "pipeline" / "Land.json").write_text(json.dumps(p))
+    (root / "pipeline" / "Land.json").write_text(json.dumps(p), encoding="utf-8")
 
 
 def test_an_http_file_copy_runs_on_http_file_download_asset_and_writes_the_inline_copy_s_bytes(tmp_path, monkeypatch):
@@ -786,9 +786,9 @@ def test_sas_service_principal_and_s3_credentials_reach_the_store_and_a_dry_run_
     _blob_factory(root, src_loc=loc, dst_loc=dloc, ls_props=ls_props,
                   src={"storeSettings": {"type": "AmazonS3ReadSettings" if proto == "s3" else _RS, "recursive": True, "wildcardFileName": "*.csv"}})
     lsf = root / "linkedService" / "Lake.json"
-    d = json.loads(lsf.read_text())
+    d = json.loads(lsf.read_text(encoding="utf-8"))
     d["properties"]["type"] = ls_type
-    lsf.write_text(json.dumps(d))
+    lsf.write_text(json.dumps(d), encoding="utf-8")
     result = convert(load(root), pkg=pkg)
     assert "adf_copy_files(" not in result.code
     store, seen = tmp_path / "store", {}
@@ -1019,7 +1019,7 @@ def _csv_parquet_factory(root, ds_in=None, src=None, ds_out=None, sink=None):
     _blob_factory(root, fmt="DelimitedText", src_loc={"fileName": "p.csv"}, sink_type="ParquetSink", src=src, sink=sink,
                   ds_in={"columnDelimiter": ";", "firstRowAsHeader": True, "nullValue": "\\N", **(ds_in or {})})
     (root / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": _ref("Lake", "LinkedServiceReference"), "type": "Parquet",
-        "typeProperties": {"location": {"type": "AzureBlobStorageLocation", "container": "out", "folderPath": "landing"}, **(ds_out or {})}}}))
+        "typeProperties": {"location": {"type": "AzureBlobStorageLocation", "container": "out", "folderPath": "landing"}, **(ds_out or {})}}}), encoding="utf-8")
 
 
 def test_csv_to_parquet_runs_on_cloud_storage_copy_asset_dataframe_mode_and_matches_adf_copy_convert(tmp_path, monkeypatch):
@@ -1037,7 +1037,7 @@ def test_csv_to_parquet_runs_on_cloud_storage_copy_asset_dataframe_mode_and_matc
     monkeypatch.delenv("ADF_DRY_RUN", raising=False)
     text, out = _materialize(tmp_path, monkeypatch, pkg, result, {"ADF_ADLS_LAKE_ACCOUNT_NAME": "acct", "ADF_ADLS_LAKE_ACCOUNT_KEY": "k"}, "adf_filecopy_*/defs.yaml")
     assert "copy_mode: dataframe" in text and "read_as_text: true" in text and "sink_path: abfs://out/landing/p.parquet" in text
-    assert '"pyarrow"' in (out / "pyproject.toml").read_text()
+    assert '"pyarrow"' in (out / "pyproject.toml").read_text(encoding="utf-8")
     comp = pd.read_parquet(store / "out/landing/p.parquet")
     monkeypatch.setenv("ADF_FS_LAKE", "{}")
     rt.adf_copy_convert(rt.Ctx("P", {}, {}, {}, log=lambda m: None), "Move", "abfs://in/daily", "ADF_FS_LAKE", "DelimitedText",
@@ -1051,7 +1051,7 @@ def test_csv_to_parquet_runs_on_cloud_storage_copy_asset_dataframe_mode_and_matc
 def _conv_factory(root, in_fmt, out_fmt, *, src_loc=None, ds_in=None, ds_out=None, src=None, sink=None):
     _blob_factory(root, fmt=in_fmt, src_loc=src_loc, ds_in=ds_in, src=src, sink=sink, sink_type=f"{out_fmt}Sink")
     (root / "dataset" / "Out.json").write_text(json.dumps({"name": "Out", "properties": {"linkedServiceName": _ref("Lake", "LinkedServiceReference"), "type": out_fmt,
-        "typeProperties": {"location": {"type": "AzureBlobStorageLocation", "container": "out", "folderPath": "landing"}, **(ds_out or {})}}}))
+        "typeProperties": {"location": {"type": "AzureBlobStorageLocation", "container": "out", "folderPath": "landing"}, **(ds_out or {})}}}), encoding="utf-8")
 
 
 _CSV_IN = {"columnDelimiter": ";", "firstRowAsHeader": True, "nullValue": "\\N"}
@@ -1182,17 +1182,17 @@ def test_dynamics_upsert_is_offline_in_a_dry_run_and_since_0_10_230_sends_a_date
 def _storage_pipeline(root, activity, *, ls_type="AzureBlobStorage", ls_props=None, loc=None, triggers=(), params=None):
     _blob_factory(root, ls_props=ls_props)
     lsf = root / "linkedService" / "Lake.json"
-    d = json.loads(lsf.read_text())
+    d = json.loads(lsf.read_text(encoding="utf-8"))
     d["properties"]["type"] = ls_type
-    lsf.write_text(json.dumps(d))
+    lsf.write_text(json.dumps(d), encoding="utf-8")
     (root / "dataset" / "Box.json").write_text(json.dumps({"name": "Box", "properties": {"linkedServiceName": _ref("Lake", "LinkedServiceReference"), "type": "Binary", "typeProperties": {
         "location": {"type": "AzureBlobFSLocation" if ls_type == "AzureBlobFS" else "AzureBlobStorageLocation", ("fileSystem" if ls_type == "AzureBlobFS" else "container"): "in",
-                     "folderPath": "daily", **(loc or {})}}}}))
-    (root / "pipeline" / "Land.json").write_text(json.dumps({"name": "Land", "properties": {"activities": [activity], "parameters": params or {}}}))
+                     "folderPath": "daily", **(loc or {})}}}}), encoding="utf-8")
+    (root / "pipeline" / "Land.json").write_text(json.dumps({"name": "Land", "properties": {"activities": [activity], "parameters": params or {}}}), encoding="utf-8")
     if triggers:
         (root / "trigger").mkdir(exist_ok=True)
         for t in triggers:
-            (root / "trigger" / f"{t['name']}.json").write_text(json.dumps(t))
+            (root / "trigger" / f"{t['name']}.json").write_text(json.dumps(t), encoding="utf-8")
 
 
 def _delete_act(store_settings, name="Clean"):
@@ -1250,9 +1250,9 @@ def test_an_s3_delete_runs_on_fsspec_delete_asset_with_the_s3_credential_env_var
     from adf_to_dagster import split
     _storage_pipeline(tmp_path / "f", _delete_act({"wildcardFileName": "*.tmp"}))
     (tmp_path / "f" / "linkedService" / "S3.json").write_text(json.dumps({"name": "S3", "properties": {"type": "AmazonS3", "typeProperties": {
-        "accessKeyId": "AKIA", "secretAccessKey": {"type": "SecureString", "value": "x"}}}}))
+        "accessKeyId": "AKIA", "secretAccessKey": {"type": "SecureString", "value": "x"}}}}), encoding="utf-8")
     (tmp_path / "f" / "dataset" / "Box.json").write_text(json.dumps({"name": "Box", "properties": {"linkedServiceName": _ref("S3", "LinkedServiceReference"), "type": "Binary",
-        "typeProperties": {"location": {"type": "AmazonS3Location", "bucketName": "bkt", "folderPath": "tmp"}}}}))
+        "typeProperties": {"location": {"type": "AmazonS3Location", "bucketName": "bkt", "folderPath": "tmp"}}}}), encoding="utf-8")
     f = load(tmp_path / "f")
     c = split._delete(f, f.pipelines["Land"].activities[0])
     assert c.spec["attrs"]["path"] == "s3://bkt/tmp" and c.spec["attrs"]["wildcard"] == "*.tmp"
@@ -1400,18 +1400,18 @@ def test_blob_events_trigger_becomes_an_adls_monitor_sensor_whose_run_carries_th
     _storage_pipeline(root, act, triggers=[_blob_trigger(blobPathBeginsWith="/in/blobs/landing/", blobPathEndsWith=".csv", ignoreEmptyBlobs=True)],
                       params={"fileName": {"type": "String", "defaultValue": ""}, "folder": {"type": "String", "defaultValue": ""}, "mode": {"type": "String", "defaultValue": "delta"}})
     pj = root / "pipeline" / "Land.json"
-    d = json.loads(pj.read_text())
+    d = json.loads(pj.read_text(encoding="utf-8"))
     d["properties"]["variables"] = {"v": {"type": "String"}}
-    pj.write_text(json.dumps(d))
+    pj.write_text(json.dumps(d), encoding="utf-8")
     result = convert(load(root), pkg=pkg)
     item = next(i for i in result.items if i.source == "OnFile")
     assert item.status == "review" and "polling" in " ".join(item.notes) and "baseline" in " ".join(item.notes)
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_blobtrigger_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_blobtrigger_*/defs.yaml")).read_text(encoding="utf-8")
     assert "ADLSMonitorSensorComponent" in text and "storage_account_name: lakeacct" in text and "directory_path: landing" in text and "recursive: true" in text
     assert "ignore_empty_files: true" in text and "event_mode: created" in text and "default_status: stopped" in text and "start_from: now" in text
-    assert "azure-storage-file-datalake" in (out / "pyproject.toml").read_text()
+    assert "azure-storage-file-datalake" in (out / "pyproject.toml").read_text(encoding="utf-8")
 
     class Path_:
         def __init__(self, name, size, day=2):
@@ -1464,17 +1464,17 @@ def test_custom_events_trigger_becomes_an_event_grid_sensor_whose_run_carries_th
     _storage_pipeline(root, act, triggers=[trig], params={"subject": {"type": "String", "defaultValue": ""}, "orderId": {"type": "String", "defaultValue": ""},
                                                           "mode": {"type": "String", "defaultValue": "delta"}})
     pj = root / "pipeline" / "Land.json"
-    d = json.loads(pj.read_text())
+    d = json.loads(pj.read_text(encoding="utf-8"))
     d["properties"]["variables"] = {"v": {"type": "String"}}
-    pj.write_text(json.dumps(d))
+    pj.write_text(json.dumps(d), encoding="utf-8")
     result = convert(load(root), pkg=pkg)
     item = next(i for i in result.items if i.source == "OnOrder")
     assert item.status == "review" and "orders-topic" in " ".join(item.notes) and "ADF_EVENTS_ONORDER_CONNECTION" in " ".join(item.notes)
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_eventtrigger_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_eventtrigger_*/defs.yaml")).read_text(encoding="utf-8")
     assert "EventGridSensorComponent" in text and "queue_name: adf-onorder" in text and "subject_begins_with: orders/" in text and "default_status: stopped" in text
-    assert "azure-storage-queue" in (out / "pyproject.toml").read_text()
+    assert "azure-storage-queue" in (out / "pyproject.toml").read_text(encoding="utf-8")
     event = {"id": "e1", "eventType": "Orders.Created", "subject": "orders/7.json", "eventTime": "2026-01-02T00:00:00Z", "dataVersion": "1",
              "data": {"order": {"id": "A7"}}}
     other = {**event, "id": "e2", "eventType": "Orders.Deleted"}
@@ -1670,7 +1670,7 @@ def test_a_script_with_parameters_runs_on_sql_asset_with_named_binds_and_dry_run
         c.execute("create table t (id integer, name text)")
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_script_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_script_*/defs.yaml")).read_text(encoding="utf-8")
     assert "SqlAssetComponent" in text and "named_parameters: true" in text and "values (:id, :name)" in text and "connection_string_env_var: ADF_CONN_DSTLS" in text
     if dry:
         monkeypatch.setenv("ADF_DRY_RUN", "1")
@@ -1711,10 +1711,10 @@ def _hdi_factory(root, *, tp=None, cluster=None, storage_type="AzureBlobStorage"
                                                                   "sparkConfig": {"spark.executor.memory": "2g"}, "getDebugInfo": "Failure"}}])
     ls = cluster if cluster is not None else {"type": "HDInsight", "typeProperties": {"clusterUri": "https://mycluster.azurehdinsight.net/", "userName": "admin",
                                                                                      "password": {"type": "SecureString", "value": "**********"}}}
-    (root / "linkedService" / "Hdi.json").write_text(json.dumps({"name": "Hdi", "properties": ls}))
+    (root / "linkedService" / "Hdi.json").write_text(json.dumps({"name": "Hdi", "properties": ls}), encoding="utf-8")
     ep = "https://jobacct.dfs.core.windows.net/" if storage_type == "AzureBlobFS" else "https://jobacct.blob.core.windows.net/"
     (root / "linkedService" / "JobStore.json").write_text(json.dumps({"name": "JobStore", "properties": {"type": storage_type,
-                                                                                                          "typeProperties": {"url" if storage_type == "AzureBlobFS" else "serviceEndpoint": ep}}}))
+                                                                                                          "typeProperties": {"url" if storage_type == "AzureBlobFS" else "serviceEndpoint": ep}}}), encoding="utf-8")
 
 
 def test_hdinsight_spark_runs_on_spark_livy_batch_asset_with_basic_auth(tmp_path, monkeypatch):
@@ -1726,7 +1726,7 @@ def test_hdinsight_spark_runs_on_spark_livy_batch_asset_with_basic_auth(tmp_path
     assert next(i for i in result.items if i.source == "Sync").caveat != "stub"
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_spark_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_spark_*/defs.yaml")).read_text(encoding="utf-8")
     assert "SparkLivyBatchAssetComponent" in text and "https://mycluster.azurehdinsight.net/livy" in text
     assert "wasbs://jobs@jobacct.blob.core.windows.net/spark/main.py" in text and "ADF_HDI_HDI_USERNAME" in text
     seen = []
@@ -1771,7 +1771,7 @@ def test_hdinsight_spark_proxy_user_goes_to_livy_and_a_dry_run_submits_nothing(t
     assert next(i for i in result.items if i.source == "Sync").caveat != "stub"
     out = tmp_path / "o"
     write_project(result, out, pkg)
-    text = next((out / "src").rglob("adf_spark_*/defs.yaml")).read_text()
+    text = next((out / "src").rglob("adf_spark_*/defs.yaml")).read_text(encoding="utf-8")
     assert "proxy_user: etl_svc" in text and "dry_run:" in text
     seen = []
 
@@ -1823,7 +1823,7 @@ def test_hdinsight_spark_the_component_cannot_express_stays_a_stub(tmp_path, cas
     _hdi_factory(tmp_path / "f", tp=tp, cluster=cluster)
     if case == "noacct":
         (tmp_path / "f" / "linkedService" / "JobStore.json").write_text(json.dumps({"name": "JobStore", "properties": {"type": "AzureBlobStorage",
-                                                                                                                        "typeProperties": {"sasUri": {"type": "SecureString", "value": "x"}}}}))
+                                                                                                                        "typeProperties": {"sasUri": {"type": "SecureString", "value": "x"}}}}), encoding="utf-8")
     f = load(tmp_path / "f")
     with pytest.raises(NotEligible, match=why):
         split._hdi_spark(f, f.pipelines["Sync"].activities[0])
@@ -1844,7 +1844,7 @@ def test_gate4_runs_the_livy_asset_because_spark_livy_batch_asset_has_dry_run_si
     d = tmp_path / "proj" / "src" / "pk" / "defs" / "adf_spark_sync_crunch"
     d.mkdir(parents=True)
     (d / "defs.yaml").write_text("type: dagster_community_components.SparkLivyBatchAssetComponent\nattributes:\n  asset_name: sync_crunch\n  livy_url: https://c/livy\n  file: x.py\n"
-                                 "  dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"\n")
+                                 "  dry_run: \"{{ env.ADF_DRY_RUN == '1' }}\"\n", encoding="utf-8")
     got = {}
 
     def fake_run(cmd, **kw):
@@ -1853,7 +1853,7 @@ def test_gate4_runs_the_livy_asset_because_spark_livy_batch_asset_has_dry_run_si
     monkeypatch.setattr(validate.subprocess, "run", fake_run)
     ex = validate.execute(tmp_path / "proj")
     assert json.loads(got["skip"]) == [] and ex.skipped == [] and ex.ok
-    (d / "defs.yaml").write_text("type: dagster_community_components.SparkLivyBatchAssetComponent\nattributes:\n  asset_name: sync_crunch\n  livy_url: https://c/livy\n  file: x.py\n")
+    (d / "defs.yaml").write_text("type: dagster_community_components.SparkLivyBatchAssetComponent\nattributes:\n  asset_name: sync_crunch\n  livy_url: https://c/livy\n  file: x.py\n", encoding="utf-8")
     assert "without `dry_run`" in validate.execute(tmp_path / "proj").problem                 # a Livy YAML without dry_run is refused, like the other components
 
 
@@ -1887,20 +1887,20 @@ def _rest_factory(root, port, out_dir, *, rules, coll="$.items", rel="x", auth=N
     for d in ("linkedService", "dataset", "pipeline"):
         (root / d).mkdir(parents=True, exist_ok=True)
     (root / "linkedService" / "Api.json").write_text(json.dumps({"name": "Api", "properties": {"type": "RestService", "typeProperties": {
-        "url": f"http://127.0.0.1:{port}/", "authenticationType": auth or "Anonymous"}}}))
-    (root / "linkedService" / "Share.json").write_text(json.dumps({"name": "Share", "properties": {"type": "FileServer", "typeProperties": {"host": "\\\\srv\\share"}}}))
+        "url": f"http://127.0.0.1:{port}/", "authenticationType": auth or "Anonymous"}}}), encoding="utf-8")
+    (root / "linkedService" / "Share.json").write_text(json.dumps({"name": "Share", "properties": {"type": "FileServer", "typeProperties": {"host": "\\\\srv\\share"}}}), encoding="utf-8")
     (root / "dataset" / "ApiDs.json").write_text(json.dumps({"name": "ApiDs", "properties": {"linkedServiceName": _ref("Api", "LinkedServiceReference"), "type": "RestResource",
-                                                                                         "typeProperties": {"relativeUrl": rel}}}))
+                                                                                         "typeProperties": {"relativeUrl": rel}}}), encoding="utf-8")
     loc = {"type": sink_loc, "folderPath": out_dir, "fileName": "out.json"}
     if sink_loc != "FileServerLocation":
         loc["container"] = "out"
     (root / "dataset" / "OutDs.json").write_text(json.dumps({"name": "OutDs", "properties": {"linkedServiceName": _ref("Share", "LinkedServiceReference"), "type": "Json",
-                                                                                         "typeProperties": {"location": loc}}}))
+                                                                                         "typeProperties": {"location": loc}}}), encoding="utf-8")
     src = {"type": "RestSource", "requestMethod": "GET", "requestInterval": "00:00:00", **({"paginationRules": rules} if rules else {}), **(extra_src or {})}
     act = {"name": "Pull", "type": "Copy", "inputs": [_ref("ApiDs")], "outputs": [_ref("OutDs")],
            "typeProperties": {"source": src, "sink": {"type": "JsonSink", "storeSettings": {"type": "FileServerWriteSettings"}},
                               **({"translator": {"type": "TabularTranslator", "collectionReference": coll}} if coll else {})}}
-    (root / "pipeline" / "Land.json").write_text(json.dumps({"name": "Land", "properties": {"activities": [act]}}))
+    (root / "pipeline" / "Land.json").write_text(json.dumps({"name": "Land", "properties": {"activities": [act]}}), encoding="utf-8")
 
 
 _REST_CASES = [
@@ -1955,10 +1955,10 @@ def test_rest_to_blob_and_s3_runs_on_rest_api_ingestion_with_the_sink_linked_ser
              {"ADF_S3_SHARE_ACCESS_KEY_ID": "AK", "ADF_S3_SHARE_SECRET_ACCESS_KEY": "SK"}, {"key": "AK", "secret": "SK"})):
             root = tmp_path / proto
             _rest_factory(root / "f", srv.server_port, "unused", rules=rules, coll=coll, rel=rel)
-            (root / "f" / "linkedService" / "Share.json").write_text(json.dumps({"name": "Share", "properties": ls}))
-            ds = json.loads((root / "f" / "dataset" / "OutDs.json").read_text())
+            (root / "f" / "linkedService" / "Share.json").write_text(json.dumps({"name": "Share", "properties": ls}), encoding="utf-8")
+            ds = json.loads((root / "f" / "dataset" / "OutDs.json").read_text(encoding="utf-8"))
             ds["properties"]["typeProperties"]["location"] = loc
-            (root / "f" / "dataset" / "OutDs.json").write_text(json.dumps(ds))
+            (root / "f" / "dataset" / "OutDs.json").write_text(json.dumps(ds), encoding="utf-8")
             _n[0] += 1
             pkg = f"restcloud{_n[0]}"
             result = convert(load(root / "f"), pkg=pkg)

@@ -63,7 +63,7 @@ def test_copy_local_modules_copies_the_plain_files_of_a_mixed_package(tmp_path):
 
 def test_ir_embeds_the_source_text_so_conversion_works_without_the_source_tree(tmp_path):
     ir = extract(tmp_path, HELPER_FILES)
-    data = json.loads(ir.read_text())
+    data = json.loads(ir.read_text(encoding="utf-8"))
     emb = data["source_files"]
     assert any(k.endswith("uses_shoplib.py") for k in emb) and any(k.endswith("shoplib/util.py") for k in emb)
     (tmp_path / "proj").rename(tmp_path / "moved")                                                 # extraction ran at a path that does not exist where the converter runs
@@ -78,7 +78,7 @@ def test_ir_embeds_the_source_text_so_conversion_works_without_the_source_tree(t
     assert rep2["dags"]["uses_shoplib"]["status"] == "converted" and "rebuilt from the text" not in r2.stderr
     # without the embedded text the same move is the loud error it was
     data.pop("source_files")
-    (tmp_path / "ir_plain.json").write_text(json.dumps(data))
+    (tmp_path / "ir_plain.json").write_text(json.dumps(data), encoding="utf-8")
     (tmp_path / "r.json").unlink()
     r3, _ = convert(tmp_path, tmp_path / "ir_plain.json", pkg=pkg + "d", flags=["--no-smoke-import"], check=False)
     assert r3.returncode == 2
@@ -117,7 +117,7 @@ def test_parity_environment_seeds_the_airflow_metadata_database_not_env_vars(tmp
             c = s.query(Connection).filter(Connection.conn_id == "wh").one()
             print(json.dumps([v, c.host, c.extra_dejson, Variable.get("regions", deserialize_json=True), os.environ.get("AIRFLOW_VAR_THRESHOLD"), os.environ.get("AIRFLOW_CONN_WH")]))
     ''')
-    r = subprocess.run([af, "-W", "ignore", "-c", script], capture_output=True, text=True, timeout=300, env={k: v for k, v in os.environ.items() if not k.startswith(("AIRFLOW_VAR_", "AIRFLOW_CONN_"))})
+    r = subprocess.run([af, "-W", "ignore", "-c", script], capture_output=True, text=True, timeout=300, env={k: v for k, v in os.environ.items() if not k.startswith(("AIRFLOW_VAR_", "AIRFLOW_CONN_"))}, encoding="utf-8")
     assert r.returncode == 0, r.stderr[-1500:]
     assert json.loads(r.stdout.strip().splitlines()[-1]) == ["20000", f"{tmp_path}/data/wh.duckdb", {"k": 1}, ["eu"], None, None]
 
@@ -182,4 +182,4 @@ def test_converted_dag_with_a_json_variable_gets_a_test_that_materializes(tmp_pa
     convert(tmp_path, ir, pkg=pkg, flags=["--no-smoke-import"])
     test_file = tmp_path / "tests" / "test_jsonvar.py"
     assert test_file.exists()
-    assert "JSON_VARIABLES = ['regions']" in test_file.read_text()
+    assert "JSON_VARIABLES = ['regions']" in test_file.read_text(encoding="utf-8")
