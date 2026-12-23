@@ -332,3 +332,13 @@ def test_run_dagster_records_log_and_metadata_state_markers(tmp_path):
     a = af({"run_me": "success", "this_will_skip": "skipped"})
     r = B.compare(SK_SPEC, a, a, rt, SK_TM, "rewrite")
     assert r["dimensions"]["tasks"]["verdict"] == B.MATCH and r["rollup"]["verdict"] == "equivalent-with-differences", r["rollup"]
+
+
+def test_an_unchanged_copy_of_the_dag_file_in_the_project_is_the_dag_file():
+    # bench10 example_bash_decorator: skill 1.3.8 copies the DAG file into the project and stats the copy
+    copy = f"{PROJ}/dags/example_bash_decorator.py"
+    a1 = {"calltrace": trace([call("get_file_stats", f"'stat {DAG_FILE}'")]), "run_epoch": None, "code_paths": {"dag_file": DAG_FILE, "roots": ["/root/bench/work/repos/apache_airflow"]}}
+    r = {"calltrace": trace([call("get_file_stats", f"'stat {copy}'")]), "code_paths": {"module_files": [HELPER, MOD], "roots": [PROJ], "dag_copies": [copy]}}
+    assert TC.compare_calls(CALLS_SPEC, a1, a1, r, {}, "rewrite")["verdict"] == "match"
+    r["code_paths"].pop("dag_copies")                              # not recorded as a copy (edited, or another file): still differs
+    assert TC.compare_calls(CALLS_SPEC, a1, a1, r, {}, "rewrite")["verdict"] == "differ"
