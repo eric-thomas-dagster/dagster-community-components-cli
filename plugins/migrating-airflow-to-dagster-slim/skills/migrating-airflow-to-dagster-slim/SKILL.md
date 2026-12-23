@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Airflow DAG files are only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.3.6"
+  version: "1.3.7"
 ---
 
 # Airflow to Dagster: spec, then rewrite
@@ -202,7 +202,7 @@ orders_daily_schedule = dg.build_schedule_from_partitioned_job(orders_daily, hou
 
 Every key named must exist in the loaded definitions. Then list the components used (id and fields set), and anything not preserved.
 
-**The decision record.** Under the header, a paragraph starting `Decision record:`, then one line per behaviour the spec shows: `- <behaviour>: preserved`, `- <behaviour>: not preserved: <why>`, or `- <behaviour>: fallback to plain Python: <why>`. Behaviours to cover when present (each one the spec shows needs its own line, even when the answer is `preserved`): `xcom` (every value passed between tasks: how it travels now), `task groups` (what each group became), `params`, `schedule`, `skip/branch`, `trigger rules`, `retries`, `pools`, `sensor modes`, `depends_on_past`, `mapped tasks`, `callbacks`, `cross-DAG triggers`, `timeouts/sla`, `templating / connections`, `virtualenv`, `latest only`, `custom operators` (each operator class defined in the project: what it became, and whether its `execute` body is kept), `failure semantics`. Declaring a loss is accepted; hiding it is not.
+**The decision record.** Under the header, a paragraph starting `Decision record:`, then one line per behaviour the spec shows: `- <behaviour>: preserved`, `- <behaviour>: not preserved: <why>`, or `- <behaviour>: fallback to plain Python: <why>`. Behaviours to cover when present (each one the spec shows needs its own line, even when the answer is `preserved`): `xcom` (every value passed between tasks: how it travels now), `task groups` (what each group became), `params`, `schedule`, `skip/branch`, `trigger rules`, `retries`, `pools`, `sensor modes`, `depends_on_past`, `mapped tasks`, `callbacks`, `cross-DAG triggers`, `timeouts/sla`, `templating / connections`, `virtualenv`, `latest only`, `custom operators` (each operator class defined in the project), `failure semantics`. Every line gives the verdict first, right after the behaviour name; detail goes after the verdict (`preserved: <detail>`), never in place of it. For example `- custom operators: preserved: MyOperator copied without its Airflow base class; execute body kept`, not `- custom operators: MyOperator is copied into ...`: a line with no verdict is not counted. Declaring a loss is accepted; hiding it is not.
 
 **Components that change Airflow behaviour.** Using these is fine; write the matching decision-record line.
 
