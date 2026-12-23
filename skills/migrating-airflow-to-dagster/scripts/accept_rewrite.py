@@ -401,6 +401,44 @@ def virtualenv_requirements(dag_texts: dict[str, str]) -> set[str]:
     return out
 
 
+RAW_BLOCK = re.compile(r"\{%-?\s*raw\s*-?%\}(.*?)\{%-?\s*endraw\s*-?%\}", re.S)
+
+
+def _raw_block_hits(fn: str, body: str, literals: set[str] | frozenset[str]) -> list[str]:
+    """Airflow Jinja inside `{% raw %}...{% endraw %}` in a defs.yaml survives Dagster's load-time render as literal text. It is rendered later when the mapping it sits in (or an
+    enclosing one) sets `render_template: true` (registry task_graph_job, 0.10.274): that passes. In a mapping without it the braces stay literal, which passes only when the source DAG
+    printed them on purpose (`literal(...)`, `literals`); anything else is flagged."""
+    if not RAW_BLOCK.search(body):
+        return []
+    try:
+        import yaml
+        docs = [d for d in yaml.safe_load_all(body) if d is not None]
+    except Exception:
+        return []                                                       # an unparsable defs.yaml fails other gates; do not guess here
+    hits: list[str] = []
+
+    def walk(node: Any, rendered: bool) -> None:
+        if isinstance(node, dict):
+            if isinstance(node.get("render_template"), bool):
+                rendered = node["render_template"]
+            for v in node.values():
+                walk(v, rendered)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, rendered)
+        elif isinstance(node, str) and not rendered:
+            for m in RAW_BLOCK.finditer(node):
+                inner = m.group(1)
+                j = AIRFLOW_JINJA.search(inner)
+                if j and not any(lit and (lit in inner or inner in lit) for lit in literals):
+                    hits.append(f"{fn}: Airflow Jinja `{j.group(0)[:40]}` inside {{% raw %}} in a step without `render_template: true` (it stays literal text: set "
+                                "`render_template: true` on the step, or resolve it into config, an env var or code)")
+
+    for d in docs:
+        walk(d, False)
+    return hits
+
+
 def lint_worker_output(texts: dict[str, str], literals: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """What a rewrite must not contain: an import of Airflow (the Dagster project does not depend on it) and an Airflow Jinja template that nothing renders (`{{ ds }}`, `{{ params.x }}`, `{% if %}`):
     in a string literal of a Python module (docstrings and comments are the header, which may quote the original) or anywhere in a defs.yaml outside comments; and, in a defs.yaml, a 0.10.227
@@ -412,7 +450,8 @@ def lint_worker_output(texts: dict[str, str], literals: set[str] | frozenset[str
         fn = Path(name).name
         if name.endswith((".yaml", ".yml")):
             body = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
-            for m in AIRFLOW_JINJA.finditer(body):
+            hits.extend(_raw_block_hits(fn, body, literals))
+            for m in AIRFLOW_JINJA.finditer(RAW_BLOCK.sub("", body)):
                 hits.append(f"{fn}: unrendered Airflow Jinja `{m.group(0)[:40]}` (Dagster renders a defs.yaml when it loads, so it becomes '': write a `template_vars: true` token such as `{{ds}}`, "
                             "or resolve it into config, an env var or code)")
             for doc in re.split(r"^---\s*$", body, flags=re.M):                 # one component per YAML document
