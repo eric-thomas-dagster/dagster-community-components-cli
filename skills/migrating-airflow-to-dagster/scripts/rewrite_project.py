@@ -10,7 +10,6 @@ accounting (one line per Airflow task) may be the module docstring of any `.py` 
 
 Everything here is pure file reading except `load_defs` (imports the project) and `defs_summary` (runs `load_defs` in a subprocess so the gate process stays clean).
 """
-from __future__ import annotations
 
 import ast
 import inspect

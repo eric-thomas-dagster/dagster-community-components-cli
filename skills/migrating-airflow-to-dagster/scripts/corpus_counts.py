@@ -18,7 +18,6 @@ Counts, per folder and in total:
   degraded_caveats        caveats that name a degraded setting
   as_components           DAGs written fully as YAML components (--output components)
 """
-from __future__ import annotations
 
 import argparse
 import collections

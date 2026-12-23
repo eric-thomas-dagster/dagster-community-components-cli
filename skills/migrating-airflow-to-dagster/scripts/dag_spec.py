@@ -11,7 +11,6 @@ branching and mapping, and for Cosmos the dbt project and selection. The same in
 Purpose is stated only as what the facts show and is marked *inferred*. No secret value is written: the value of any argument whose name looks like a credential is replaced, and so is a
 string literal assigned to such a name in a callable's source; connection and Variable references are names only.
 """
-from __future__ import annotations
 
 import argparse
 import json

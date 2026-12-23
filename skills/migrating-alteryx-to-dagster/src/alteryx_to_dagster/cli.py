@@ -1,5 +1,4 @@
 """alteryx-to-dagster command line: show, inventory, convert; rewrite route: analyze, prompt, accept, equivalence."""
-from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path

@@ -6,7 +6,6 @@
 For each DAG folder `<work>/<run>/<dag>/` that has `out/<project>/`: runs the gates with the project's own virtualenv (falling back to --dagster-python), WITHOUT the `parity` baseline (the gate reports `parity: not run (no baseline)`); the `task_states` gate uses the kit's own `tools/baseline/` when there is one, and writes `<work>/<run>-private/gates/<dag>.gates.json` plus
 `<dag>.report.json` (what the worker reported: attempts, registry components, assumptions section present). A folder with no project is recorded as `no project`.
 """
-from __future__ import annotations
 
 import argparse
 import json

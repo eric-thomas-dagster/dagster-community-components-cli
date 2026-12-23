@@ -7,7 +7,6 @@
 
 The converter embeds `pull(...)` output in the generated runtime instead of writing a second copy of the logic.
 """
-from __future__ import annotations
 
 import ast
 import json

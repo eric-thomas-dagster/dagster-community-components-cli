@@ -13,7 +13,6 @@ AIRFLOW_HOME points at a temp directory. Without `--execute`, `static_ir.py` rea
 Use the output with `reconcile.py` to close the gaps a static scan cannot see (DAGs and tasks built by
 factories, loops, or constructs the scanner does not know). Files that fail to import are reported, not hidden.
 """
-from __future__ import annotations
 
 import argparse
 import json

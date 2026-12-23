@@ -1,5 +1,4 @@
 """Normalized model of an Azure Data Factory: everything downstream works on this, never on raw JSON files."""
-from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any

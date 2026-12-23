@@ -1,5 +1,4 @@
 """The sandbox configuration the behaviour harness gives every execution (the original DAG, the converter, a rewrite, and the worker-side `compare_behavior.py`): one definition, so a worker's own run is set up exactly like the measurement."""
-from __future__ import annotations
 
 from pathlib import Path
 from typing import Any

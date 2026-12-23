@@ -3,7 +3,6 @@
 Everything downstream (mapper, emitter, report) works on this model, never on
 raw export files. Extractors (CAR/XML, REST API, hand-written YAML) all produce it.
 """
-from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any

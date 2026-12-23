@@ -8,7 +8,6 @@
 4. execute (only with --execute): launch every converted job with `dg launch --job`. Refused unless the profiles.yml output that
    DBT_TARGET selects is DuckDB, or --allow-target names it: never run against a production warehouse without explicit approval.
 """
-from __future__ import annotations
 
 import json
 import os

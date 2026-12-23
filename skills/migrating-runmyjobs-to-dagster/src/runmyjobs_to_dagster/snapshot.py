@@ -3,7 +3,6 @@
 A result is structural (what the converter produced for each source object: classification and caveat). It is NOT a behavior verdict: it does not say a
 unit behaves like the RunMyJobs original, because no source run is compared here. `check` exits 1 on any worse result.
 """
-from __future__ import annotations
 
 import json
 from pathlib import Path

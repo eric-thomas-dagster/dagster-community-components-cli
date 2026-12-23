@@ -9,7 +9,6 @@
 
 Nothing here imports or runs repo code: the tarballs are unpacked with tarfile's "data" filter (no links out, no device files, no absolute paths).
 """
-from __future__ import annotations
 
 import io
 import json

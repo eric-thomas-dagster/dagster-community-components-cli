@@ -11,7 +11,6 @@ Every dimension prints `match`, `DIFFERENT` or `not compared` and, for DIFFERENT
 record. Some differences are not yours: if Airflow itself failed in the sandbox (a missing package, no network) the tool says so and a rewrite that fails the same way is correct. Exit code 0: no
 behavioural dimension differs; 1: at least one does; 2: no baseline is available.
 """
-from __future__ import annotations
 
 import argparse
 import json

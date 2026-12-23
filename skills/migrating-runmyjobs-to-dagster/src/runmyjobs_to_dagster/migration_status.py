@@ -14,7 +14,6 @@ From a shell, between commands (what an agent running a skill step by step calls
 
 This file is copied verbatim into each skill (tests/test_migration_status.py in the Airflow skill checks the copies match): edit the Airflow copy and copy it.
 """
-from __future__ import annotations
 
 import argparse
 import datetime as _dt

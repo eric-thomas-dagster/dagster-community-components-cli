@@ -1,5 +1,4 @@
 """The rewrite route for ADF, Synapse and Fabric: spec (facts only, no secrets), prompt, header accounting, gates on the example project, manifest record, equivalence."""
-from __future__ import annotations
 
 import json
 import os

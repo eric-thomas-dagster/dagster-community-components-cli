@@ -3,7 +3,6 @@
 Everything here is read from the export. A value that depends on a record (`${record:...}`) or on a function is not a fixed location, so it gets no lineage
 asset: the lineage shows only the sources and destinations a reader could name from the pipeline alone. Runtime parameters resolve to their exported defaults.
 """
-from __future__ import annotations
 
 import keyword
 import re

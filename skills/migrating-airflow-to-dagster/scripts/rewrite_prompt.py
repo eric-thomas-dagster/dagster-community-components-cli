@@ -19,7 +19,6 @@ Options (all default off; the default prompt is the same cold-worker prompt for 
 Sections that depend on the spec: the service-operator resource table (`rewrite_resources.py`, only the families the DAG uses), the registry-search checklist (one line per stage), the patterns (`rewrite_patterns.py`) and the
 long native-forms paragraph (only when the spec shows a branch, short circuit, skip or mapping).
 """
-from __future__ import annotations
 
 import argparse
 import json

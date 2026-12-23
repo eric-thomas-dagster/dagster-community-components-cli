@@ -22,7 +22,6 @@ Fabric (git integration: one `<displayName>.<Type>/` folder per item with a `.pl
     at run time, because a logicalId is not the item id of any deployed workspace)
   * `.schedules` become ScheduleTriggers (Cron = every N minutes; Daily / Weekly times; Monthly day or ordinal weekday)
 """
-from __future__ import annotations
 
 import json
 import re

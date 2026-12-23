@@ -3,7 +3,6 @@
 Nothing here touches StreamSets, Dagster or any secret: it reads the manifest (which carries the connection summary written by `convert`) and writes markdown and a names-only env file.
 The commands and steps are for a person to run, one pipeline at a time, with that person's explicit approval.
 """
-from __future__ import annotations
 
 import re
 from pathlib import Path

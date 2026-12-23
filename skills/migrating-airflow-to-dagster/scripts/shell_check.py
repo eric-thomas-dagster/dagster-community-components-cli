@@ -19,7 +19,6 @@ command it cannot tokenize yields nothing (the caller says nothing rather than g
 The list of programs the runtime provides is configurable: `AIRFLOW_MIGRATION_PROVIDED_TOOLS` (comma separated, added to the defaults) or `--provided-tools`
 of convert_ir.py; `set_provided_tools()` for code.
 """
-from __future__ import annotations
 
 import os
 import re

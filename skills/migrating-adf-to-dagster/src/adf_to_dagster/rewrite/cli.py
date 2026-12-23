@@ -1,7 +1,6 @@
 """The rewrite route's four commands, registered on a platform's click group: `analyze`, `prompt`, `accept`, `equivalence`.
 
 `build(path, only, manifest) -> list[spec]` is the platform's spec builder; `idioms` its lines for the prompt."""
-from __future__ import annotations
 
 import json
 import sys

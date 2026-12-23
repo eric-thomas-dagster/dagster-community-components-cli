@@ -8,7 +8,6 @@ dbt Core does the work; Dagster orchestrates it. Per dbt Cloud project: one `Dbt
 and registry `freshness_check`s for the sources it checked with `dbt source freshness`. Everything is created STOPPED.
 Every behavior that differs from dbt Cloud is recorded per job (report.py writes MIGRATION.md from it).
 """
-from __future__ import annotations
 
 import os
 import shlex

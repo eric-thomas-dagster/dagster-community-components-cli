@@ -1,5 +1,4 @@
 """Converter output as reference: the prompt modes, the arm C kit, the by-design ranking, the XCom-serialization baseline class."""
-from __future__ import annotations
 
 import argparse
 import json

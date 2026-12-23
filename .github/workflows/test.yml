@@ -36,6 +36,13 @@ jobs:
       - name: Lint
         run: ruff check src tests
 
+      # Dagster resolves type hints at runtime: postponed annotations are banned everywhere (tests/test_no_future_annotations.py checks the same).
+      - name: No postponed annotations
+        run: |
+          if git grep -nE '^\s*from __future__ import (\(\s*)?annotations' -- ':!tests/test_no_future_annotations.py'; then
+            echo "::error::Remove 'from __future__ import annotations' (Dagster resolves type hints at runtime)"; exit 1
+          fi
+
       # Pyright non-blocking to start — matches the community-integrations
       # 'make pyright' target so anything we later promote upstream lifts
       # cleanly. Flip to blocking after baseline cleanup.

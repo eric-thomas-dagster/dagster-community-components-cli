@@ -3,7 +3,6 @@
 Both `dagster_aws.s3.utils.construct_s3_client` and the registry's path-style subclass build their client as
 `boto3.session.Session(profile_name=...).resource("s3", ...).meta.client`; `install` replaces `boto3.session.Session` and records each `resource()` call's
 keyword arguments (endpoint, credentials, botocore Config) in `FakeS3.sessions`."""
-from __future__ import annotations
 
 import datetime as dt
 import io

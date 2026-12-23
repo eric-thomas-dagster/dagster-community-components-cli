@@ -1,7 +1,6 @@
 """The input envelope of a rewrite prompt: hashes of what a worker was given (spec, spec text, converter report entry, source files), written by `rewrite_prompt.py` and checked by `accept_rewrite.py`.
 
 Kept in its own module so a worker kit can carry it with the gates. The idea (hash-binding a worker result to its inputs) is from Databricks flowx (Apache-2.0); this is our own implementation."""
-from __future__ import annotations
 
 import hashlib
 import json

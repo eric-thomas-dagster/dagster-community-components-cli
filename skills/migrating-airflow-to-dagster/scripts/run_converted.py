@@ -14,7 +14,6 @@ see safe_eval.py for what each task verdict means. The totals answer "does the c
   tasks_not_run      tasks downstream of a failure, or folded into another step
 A clean run is a FAKE RUN: stand-ins answer instead of your systems. It shows the converted code loads, wires up and runs; not that it matches production.
 """
-from __future__ import annotations
 
 import argparse
 import collections

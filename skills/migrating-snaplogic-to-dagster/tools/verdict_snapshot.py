@@ -15,7 +15,6 @@ And since the corpus is what the mapper was built from, its numbers are training
 `check` exits 1 on a regression: fewer native snaps, fewer converted (native + native-with-todo) snaps, a changed snap count, or a snapshot pipeline missing from the run.
 Improvements and new pipelines are listed, never failing; re-save to accept them.
 """
-from __future__ import annotations
 
 import argparse
 import hashlib

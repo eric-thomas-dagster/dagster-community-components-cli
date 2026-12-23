@@ -2,7 +2,6 @@
 next release. A handler that needs a component option newer than REGISTRY_MIN checks `has(REGISTRY_NEXT)`: until
 REGISTRY_MIN is raised to that release (after it is on PyPI) the tool keeps its runtime (`alteryx_rt`) conversion, so a
 generated project never needs an unreleased registry."""
-from __future__ import annotations
 
 REGISTRY_MIN = "0.10.237"
 # 0.10.234 (templates PRs #236, #238, #241, #242, #243; on PyPI 2026-12-15, so the gate is on): sort dictionary_order_style,

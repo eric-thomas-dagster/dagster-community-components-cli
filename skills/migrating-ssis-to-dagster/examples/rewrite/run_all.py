@@ -3,7 +3,6 @@ gates on each rewritten package (rewrite_project), and the equivalence of the tw
 
     uv run --extra dev python examples/rewrite/run_all.py [--python <interpreter with dagster and the registry>]
 """
-from __future__ import annotations
 
 import argparse
 import json

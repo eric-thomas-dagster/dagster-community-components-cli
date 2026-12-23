@@ -1,7 +1,6 @@
 """Validation gates for a generated project. Gates 1-3 are the ADF skill's (`adf_to_dagster.validate`: compile, `dg list defs`, assets and deps
 match the manifest); gate 4 runs every asset once with SSIS_DRY_RUN=1, where a stub must fail with SSIS-CAVEAT and nothing else may fail.
 An asset that loads another asset's DataFrame runs together with those assets (the manifest's `dry_run_with`): a single-asset run has no upstream value."""
-from __future__ import annotations
 
 import json
 import os

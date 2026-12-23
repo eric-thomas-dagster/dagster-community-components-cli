@@ -2,7 +2,6 @@
 
 Deterministic text around the spec; no secret value (the spec has none). It spends model effort per pipeline: use it where it earns it (`SKILL.md`, "Two routes").
 """
-from __future__ import annotations
 
 import re
 

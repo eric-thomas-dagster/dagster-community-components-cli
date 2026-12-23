@@ -1,5 +1,4 @@
 """Questions only the customer can answer, per pipeline, derived from what the export contains and does not contain."""
-from __future__ import annotations
 
 import re
 

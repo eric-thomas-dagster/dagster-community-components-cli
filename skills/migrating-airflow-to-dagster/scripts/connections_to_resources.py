@@ -16,7 +16,6 @@ The mapping (`connections.py`, shared with `convert_ir.py`) uses the official re
 dagster-databricks, dagster-dbt, dagster-airbyte, dagster-fivetran), environment variables read inside the converted step for SQL, HTTP, SMTP and Slack webhook connections, and a documented
 placeholder resource for every other type (listed in the summary). The registry components that fit are named in the summary.
 """
-from __future__ import annotations
 
 import argparse
 import json

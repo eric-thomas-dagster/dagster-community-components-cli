@@ -1,6 +1,5 @@
 """Rewrite specs for Azure Data Factory, Azure Synapse and Microsoft Fabric Data Factory pipelines: one unit per pipeline, read from the same model the converter reads
 (`loader.load`, which normalises Synapse and Fabric to it), so a spec says nothing the converter could not see. Secrets were dropped when the model was loaded."""
-from __future__ import annotations
 
 import copy
 import re

@@ -25,7 +25,6 @@ Levels (each includes the ones above it; see reference/safe-validation.md):
 Exit codes: 0 passed (or plan printed); 1 a check failed; 3 refused by the production guard; 2 usage error.
 This tool never pauses, unpauses, deploys or deletes anything, and never reads a secret value: it reports variable names only.
 """
-from __future__ import annotations
 
 import argparse
 import json

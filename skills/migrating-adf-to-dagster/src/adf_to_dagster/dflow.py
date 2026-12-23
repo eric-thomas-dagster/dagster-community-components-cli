@@ -8,7 +8,6 @@ The expression language follows Microsoft's data flow function reference (tests/
 strings concatenate with + or concat, substring is 1-based, round defaults to half up, and so on. Each documented example of an implemented function is a test.
 This module is copied into generated projects and imports their runtime for file and SQL access.
 """
-from __future__ import annotations
 
 import datetime as _dt
 import decimal as _dec

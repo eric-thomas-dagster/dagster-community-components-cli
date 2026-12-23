@@ -1,5 +1,4 @@
 """A callable that declares `global x` needs the module's `x = ...`: the converter copies it with the function."""
-from __future__ import annotations
 
 import ast
 import sys

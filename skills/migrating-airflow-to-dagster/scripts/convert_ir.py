@@ -31,7 +31,6 @@ Deferred with the reason (whole DAG): producer conflicts, SubDAGs, schedules wit
 reference/conversion.md. Settings Dagster cannot enforce (`depends_on_past`, `pool_slots` above 1, `fail_stop`, ...) are `degraded`
 caveats, or deferrals with `--caveats off`.
 """
-from __future__ import annotations
 
 import argparse
 import ast
@@ -5761,7 +5760,6 @@ def convert_dag(dag: dict[str, Any], note: str, produced: dict[str, str]) -> tup
 
 
 RUNTIME = '''"""Helpers used by the converted DAGs. Each mirrors what the Airflow operator or hook does."""
-from __future__ import annotations
 
 import os
 import subprocess

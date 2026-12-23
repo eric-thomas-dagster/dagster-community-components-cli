@@ -7,7 +7,6 @@ Connection settings (account, host, database, warehouse, role, schema, threads, 
 export (dbt Cloud does not return them, and the loader drops any that slip through). Extended attributes are merged on top, as
 dbt Cloud does.
 """
-from __future__ import annotations
 
 import re
 from typing import Any

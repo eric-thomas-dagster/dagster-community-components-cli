@@ -2,7 +2,6 @@
 
 The prompt is deterministic text around the spec. It contains no secret value (the spec has none). It spends model effort per unit: use it where it earns it (`SKILL.md`, "Two routes").
 """
-from __future__ import annotations
 
 DCC = "skills/dagster-community-components/SKILL.md"
 

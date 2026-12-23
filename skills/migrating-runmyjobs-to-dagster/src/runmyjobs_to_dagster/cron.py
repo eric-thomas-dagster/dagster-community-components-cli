@@ -3,7 +3,6 @@
 Returns (cron, notes). cron is None when the element cannot be expressed in cron;
 notes always explain approximations so the report can surface them.
 """
-from __future__ import annotations
 
 import re
 from typing import Any

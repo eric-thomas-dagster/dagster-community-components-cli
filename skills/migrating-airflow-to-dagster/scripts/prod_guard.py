@@ -33,7 +33,6 @@ Policy file (JSON; every key optional):
 What it does NOT do: it cannot know your naming scheme, so a production host named like `dev-db` passes as nonprod unless the policy lists it under `production_hosts`. Write the policy
 from your real inventory (`connections_to_resources.py` lists the connection ids; MWAA / Composer / Astro list the hosts) before the first real run.
 """
-from __future__ import annotations
 
 import argparse
 import fnmatch

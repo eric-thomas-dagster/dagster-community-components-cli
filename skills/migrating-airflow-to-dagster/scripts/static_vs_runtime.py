@@ -7,7 +7,6 @@ The runtime IR here is the reference, not ground truth for converted behaviour: 
 Per runtime DAG: `complete` / `partial` (read statically, notes) / `needs_execution` (flagged with a reason) / `missed` (neither read nor flagged: the failure to avoid). For the DAGs read statically, field
 agreement with the runtime IR: task ids, operator types, edges, schedule, retries, args (every argument the static IR has equals the runtime one; runtime-only defaults are not counted).
 """
-from __future__ import annotations
 
 import argparse
 import json

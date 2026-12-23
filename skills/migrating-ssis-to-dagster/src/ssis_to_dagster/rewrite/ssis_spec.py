@@ -4,7 +4,6 @@ see. Secrets (passwords in connection strings, sensitive parameter values) were 
 Steps are the control-flow tasks and containers, every data flow component, and the tasks of every event handler, with a path id: `Load Products` (a top-level task),
 `Keep Three Days/Purge Log Day` (a task in a container), `Load Products/Products File` (a data flow component), `OnError/Log Error` (a task of the package's OnError
 handler), `Load Products/OnError/Log Error` (a task's own handler)."""
-from __future__ import annotations
 
 import ast
 import re

@@ -7,7 +7,6 @@ questions; and the converter's status, notes and open TODOs per tool. Nothing in
 No secret value is copied: configurations go through the converter's redaction, and connection strings become the
 environment variable names the converter uses.
 """
-from __future__ import annotations
 
 import json
 import re

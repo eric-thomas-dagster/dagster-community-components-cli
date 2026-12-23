@@ -11,7 +11,6 @@ Every list may be the raw API body (`{"status": ..., "data": [...]}`) or the bar
 environment variables named `DBT_ENV_SECRET_*` or with a credential-like name keep their NAME only, masked values are dropped,
 and connection / credential fields that hold secrets (passwords, tokens, private keys) are removed before anything else reads them.
 """
-from __future__ import annotations
 
 import json
 import re

@@ -1,7 +1,6 @@
 """Load a Dagster project's definitions in a subprocess and report what they contain, as JSON: assets (key, parents, pool, retries, kinds), asset checks, jobs (with the
 assets each selects), schedules (cron, time zone, job), sensors. Shared by the acceptance gates and the equivalence check, so both routes are read the same way.
 """
-from __future__ import annotations
 
 import ast
 import json

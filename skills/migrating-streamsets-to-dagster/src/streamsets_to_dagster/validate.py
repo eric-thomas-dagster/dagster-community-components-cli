@@ -5,7 +5,6 @@ Gate 2: `dg list defs --json` succeeds (definitions load).
 Gate 3: loaded assets, jobs and schedules match the manifest.
 Gate 4 (`execute`, opt-in): every asset runs once with SDC_DRY_RUN=1: reads and writes are logged, not performed; a stub must fail with SDC-CAVEAT and nothing else may fail.
 """
-from __future__ import annotations
 
 import json
 import subprocess

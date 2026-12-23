@@ -17,7 +17,6 @@ What it does NOT do: it stops network access from this Python process and its Py
 without PYTHONPATH, or a program that is not Python is not. The HOME redirect does not stop a program that reads an absolute path or looks the home up through the password database (pwd), and loopback tunnels and unix sockets are open by design.
 For real use run it in a container with no network and no credentials.
 """
-from __future__ import annotations
 
 import atexit
 import ipaddress

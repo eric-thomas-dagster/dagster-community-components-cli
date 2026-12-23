@@ -7,7 +7,6 @@ people and from a UI that did not exist, so the caveat names the expression and 
 The classification (refusing to substitute inline Jinja in identifier, quoted and unquoted-word positions) follows the lexical rules of Databricks flowx's `templating.py` (Apache-2.0; read as reference
 only, not copied; flowx rewrites the template into bound parameters, which this converter does not do, so only the detection is taken).
 """
-from __future__ import annotations
 
 import re
 

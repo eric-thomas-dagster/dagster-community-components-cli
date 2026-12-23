@@ -10,8 +10,6 @@ For each setup_*.sh:
 Output: /tmp/validate_demos_results/SMART.tsv
 """
 
-from __future__ import annotations
-
 import datetime as dt
 import json
 import os

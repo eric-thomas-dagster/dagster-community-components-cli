@@ -1,5 +1,4 @@
 """The rewrite route for SSIS packages: the spec builder (facts only, no secrets), the CLI commands, and the shared gates on the example rewrites."""
-from __future__ import annotations
 
 import json
 import os

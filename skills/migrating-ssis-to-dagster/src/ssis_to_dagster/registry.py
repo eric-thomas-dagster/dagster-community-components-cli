@@ -11,7 +11,6 @@ package (write_project).
 Every part with a connection gets `dry_run: "{{ env.SSIS_DRY_RUN == '1' }}"` (registry 0.10.235 added it to dataframe_from_sql, dataframe_to_table,
 lookup, pivot and scd_type_2: no connection opened, no env var read). dataframe_transform_chain needs none: it only reads its upstream assets.
 """
-from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field

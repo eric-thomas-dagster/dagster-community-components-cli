@@ -1,7 +1,6 @@
 """The generated project's report: MIGRATION.md (per tool, what it became and every known difference), coverage.json
 (machine-readable), CONNECTIONS.md (data sources and the environment variables standing in for them) and .env.example
 (variable names only; no value from the workflow is ever written)."""
-from __future__ import annotations
 
 import json
 from collections import Counter

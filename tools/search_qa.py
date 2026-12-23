@@ -21,7 +21,6 @@ Each row asserts: for query Q, at least one of `expected` must be in the top
 be knife-edge sensitive — but a query that used to surface `postgres_resource`
 in top-3 and now doesn't is a regression worth flagging.
 """
-from __future__ import annotations
 
 import argparse
 import json

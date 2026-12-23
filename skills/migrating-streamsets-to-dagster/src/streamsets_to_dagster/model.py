@@ -1,5 +1,4 @@
 """Normalized model of a StreamSets pipeline: everything downstream works on this, never on raw JSON."""
-from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field

@@ -8,7 +8,6 @@ Accepted, mixed freely (files, folders, .zip archives from Control Hub or Data C
 Credentials never reach the model: runtime constants whose names look like credentials and any literal (non-expression) value of a
 credential-looking stage property are dropped here; `${NAME}` references are kept because they only point at a constant.
 """
-from __future__ import annotations
 
 import json
 import re

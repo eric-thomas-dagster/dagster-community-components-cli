@@ -9,8 +9,6 @@ so it can be shipped-across / executed in an environment that only has the
 customer's Dagster install.
 """
 
-from __future__ import annotations
-
 import json
 import sys
 import traceback

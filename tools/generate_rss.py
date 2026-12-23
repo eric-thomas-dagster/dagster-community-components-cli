@@ -10,7 +10,6 @@ Usage:
     python tools/generate_rss.py            # regen feed.xml + README Posts table
     python tools/generate_rss.py --check    # exit 1 if either is stale
 """
-from __future__ import annotations
 
 import argparse
 import re

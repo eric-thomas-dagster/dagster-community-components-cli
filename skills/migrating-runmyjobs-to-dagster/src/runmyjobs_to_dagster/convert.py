@@ -1,5 +1,4 @@
 """Map a RunMyJobs Model onto a Dagster project and a migration report."""
-from __future__ import annotations
 
 import json
 import re

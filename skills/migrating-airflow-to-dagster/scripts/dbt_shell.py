@@ -14,7 +14,6 @@ A relative `--profiles-dir` (or `--project-dir`) is resolved against the command
 accepts a relative `profiles_dir` now (it was an error before), but resolves it against the Dagster PROCESS's working directory, not the directory the Airflow command ran in, so emitting `../prof` as given would point
 somewhere else for `cd /w/proj && dbt run --profiles-dir ../prof` (run with real dbt-duckdb: scripts/tests/test_converter_207.py). The resolution stays; only the "no directory named" case below keeps the shell command.
 """
-from __future__ import annotations
 
 import json
 import posixpath

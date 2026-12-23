@@ -1,6 +1,5 @@
 """Registry 0.10.232 asks adopted by the converter: G (mark completed on a SQL, mail, SAP or dbt Cloud component: continue_on_failure +
 failure_check: warn, templates #197) and F (a windowed System_Sleep is wait_until_asset with the run-window fields, templates #198)."""
-from __future__ import annotations
 
 import dagster as dg
 import yaml

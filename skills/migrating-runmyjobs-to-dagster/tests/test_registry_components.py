@@ -1,6 +1,5 @@
 """More constructs on registry components: the SAP ABAP variant, time-window preconditions as run_window, last-day / business-day schedules
 through cron_schedule's calendar_condition, registry components inside python output, and the script types the extractor now maps."""
-from __future__ import annotations
 
 import datetime
 import json

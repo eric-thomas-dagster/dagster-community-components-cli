@@ -14,7 +14,6 @@ parity evidence, on-call handoff, rollback, decommission. A DAG with a deferred 
 
 The IR is optional but makes the checklist much more precise (catchup, start date, timezone, owners, callbacks, Variable names).
 """
-from __future__ import annotations
 
 import argparse
 import json

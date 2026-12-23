@@ -3,7 +3,6 @@
 A gate that cannot run fails, except `outputs_match_alteryx`, which runs only when the files Alteryx wrote are given
 (`--expected`) and otherwise says plainly that behaviour was not compared with Alteryx.
 """
-from __future__ import annotations
 
 import ast
 import json

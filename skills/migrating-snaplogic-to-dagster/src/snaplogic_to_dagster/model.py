@@ -3,7 +3,6 @@
 Every field here was read from real .slp samples (see docs/DESIGN.md); anything not seen is not modelled.
 Settings are kept as the raw `{"value": ..., "expression": bool}` leaves reduced to `Setting`, so a later converter can tell a literal from an expression.
 """
-from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any

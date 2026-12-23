@@ -5,7 +5,6 @@ a registry component (YAML) wherever one reproduces the tool, a Python asset (ca
 where none does, and a loud stub (fails with ALTERYX-CAVEAT) for what is not converted. Every tool gets a status and a
 report row; nothing is dropped silently.
 """
-from __future__ import annotations
 
 import copy
 import json

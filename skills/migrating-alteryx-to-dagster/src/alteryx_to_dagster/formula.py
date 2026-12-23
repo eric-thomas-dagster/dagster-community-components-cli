@@ -12,7 +12,6 @@ Prior art: eric-thomas-dagster/alteryx-to-dagster `expr_translator.py` (regex-ba
 list; this module replaces its string rewriting with a parser so nesting, operator precedence, IF/ELSEIF chains, IN
 lists and comments are handled uniformly, and anything unknown fails instead of passing through.
 """
-from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field

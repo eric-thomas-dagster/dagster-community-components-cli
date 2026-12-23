@@ -14,7 +14,6 @@ worker's installed registry is a fall-back-to-plain-Python case, said in the dec
 Principle (the user's): an asset is a data product; a service call is an op or plain Python INSIDE it; a service-calling operator is a RESOURCE the asset uses, not an asset of its own. Registry components
 are for jobs, lifecycle and transfers; prefer a registry resource to a hand-rolled client.
 """
-from __future__ import annotations
 
 import re
 from typing import Any

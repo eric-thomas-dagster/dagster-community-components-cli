@@ -20,7 +20,6 @@ Roll-up (`rollup`):
     equivalent-with-differences only metadata differs (schedule, retries, pools, dependencies, job) or the only value difference is a value nothing consumes
     equivalent                  every compared dimension matches
 """
-from __future__ import annotations
 
 import ast
 import json

@@ -8,7 +8,6 @@ the agent decides.
 
     python3 inventory.py <airflow_repo> --out manifest.json
 """
-from __future__ import annotations
 
 import argparse
 import ast

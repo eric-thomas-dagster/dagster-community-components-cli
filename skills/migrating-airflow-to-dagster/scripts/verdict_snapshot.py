@@ -19,7 +19,6 @@ and a digest of the converter's report for that DAG (stubbed tasks, degraded tas
     not measured  snapshot DAGs the run did not cover (listed, never a regression: run the whole set to be sure)
 and the unchanged counts. The exit status is 1 when there is any regression, else 0. Nothing here runs Airflow or the converter.
 """
-from __future__ import annotations
 
 import argparse
 import hashlib

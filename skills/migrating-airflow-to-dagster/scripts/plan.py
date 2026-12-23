@@ -14,7 +14,6 @@ the converter did: a DAG it converted without a stubbed task needs review, not a
 Complexity uses this skill's own classification (`reference/mapping.md`, `reference/conversion.md`): MECH (mechanical), JUDG (needs care: a judgment
 call or confirmation), REDESIGN (needs a design decision). No other taxonomy is introduced.
 """
-from __future__ import annotations
 
 import argparse
 import json

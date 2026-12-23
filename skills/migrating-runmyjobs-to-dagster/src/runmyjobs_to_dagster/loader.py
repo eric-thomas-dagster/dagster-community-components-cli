@@ -1,5 +1,4 @@
 """Load the intermediate YAML model, validating references."""
-from __future__ import annotations
 
 from pathlib import Path
 from typing import Any

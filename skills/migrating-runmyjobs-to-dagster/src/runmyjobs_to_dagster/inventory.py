@@ -6,7 +6,6 @@ definition by name and description only. A common naming convention: JC_ = job c
 templates, System_Internal_Chain<n> = wrapper chains, OEVAL-* = reports. A listing has no steps, schedules or parameters:
 this sizes and triages, it does not convert.
 """
-from __future__ import annotations
 
 import re
 from collections import Counter

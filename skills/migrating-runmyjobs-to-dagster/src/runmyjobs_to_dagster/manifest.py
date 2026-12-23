@@ -4,7 +4,6 @@ The converter enumerates (deterministic completeness); the agent or a human reso
 anything the converter could not translate. A migration is only done when every unit is
 `complete` or `deferred` with a reason (`status summary` exits nonzero otherwise).
 """
-from __future__ import annotations
 
 import json
 from pathlib import Path

@@ -18,7 +18,6 @@ enforced on PostgreSQL, SQLite, MySQL and MariaDB; on other databases use a read
 
 Exit codes: 0 every table pair matches; 1 a difference; 3 refused by the production guard; 2 usage error.
 """
-from __future__ import annotations
 
 import argparse
 import json

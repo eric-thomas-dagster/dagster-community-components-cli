@@ -5,7 +5,6 @@
 Returns the differences as lines; a file or table only one side has, and a file or table whose content differs, are listed. Rows are compared as sorted sets (row order is not behaviour). A value that holds the
 run's own timestamp (two runs started at different moments) differs by nature: the lines show the first differing rows so a reader can tell.
 """
-from __future__ import annotations
 
 import os
 import re

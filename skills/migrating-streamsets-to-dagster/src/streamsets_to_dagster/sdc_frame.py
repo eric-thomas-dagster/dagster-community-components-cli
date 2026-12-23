@@ -4,7 +4,6 @@ Only a linear pipeline whose every stage the component can express: a raw-data o
 Field Renamer, basic Field Type Converter, Dedup, replace-if-null, Expression Evaluator whose expressions translate column-wise), and a Local FS destination in CSV, JSON or Parquet. Anything else raises `Gap` and the pipeline stays a record
 graph. Unlike the record graph this has NOT been compared with a real Data Collector: error records, header attributes and record order are not reproduced.
 """
-from __future__ import annotations
 
 import yaml
 

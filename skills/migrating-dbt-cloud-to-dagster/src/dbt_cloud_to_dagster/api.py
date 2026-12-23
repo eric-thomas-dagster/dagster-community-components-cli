@@ -7,8 +7,8 @@ Writes the directory form `loader.load` reads. Only GET requests are made.
 Access URL: multi-tenant accounts use https://cloud.getdbt.com (US), https://emea.dbt.com, https://au.dbt.com; cell-based and
 single-tenant accounts use their own access URL (Account settings -> Access URLs), e.g. https://ab123.us1.dbt.com.
 """
-from __future__ import annotations
 
+import builtins
 import json
 import os
 import urllib.error
@@ -68,20 +68,20 @@ class Client:
     def account(self) -> Any:
         return self.get(f"/api/v2/accounts/{self.account_id}/")
 
-    def projects(self) -> list[Any]:
+    def projects(self) -> builtins.list[Any]:
         return self.list(f"/api/v2/accounts/{self.account_id}/projects/")
 
-    def environments(self) -> list[Any]:
+    def environments(self) -> builtins.list[Any]:
         return self.list(f"/api/v2/accounts/{self.account_id}/environments/")
 
     def environment(self, project_id: int, environment_id: int) -> Any:
         """v3 detail: credentials (secret fields masked by dbt Cloud, dropped by the loader), connection, extended attributes."""
         return self.get(f"/api/v3/accounts/{self.account_id}/projects/{project_id}/environments/{environment_id}/?include_related=[credentials,connection,extended_attributes]")
 
-    def jobs(self) -> list[Any]:
+    def jobs(self) -> builtins.list[Any]:
         return self.list(f"/api/v2/accounts/{self.account_id}/jobs/")
 
-    def connections(self) -> list[Any]:
+    def connections(self) -> builtins.list[Any]:
         return self.list(f"/api/v3/accounts/{self.account_id}/connections/")
 
     def env_vars(self, project_id: int) -> Any:

@@ -1,5 +1,4 @@
 """snaplogic-to-dagster command line: show, inventory, convert, and the rewrite route (analyze, prompt, accept, equivalence)."""
-from __future__ import annotations
 
 from pathlib import Path
 

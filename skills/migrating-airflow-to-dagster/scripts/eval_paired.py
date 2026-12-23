@@ -15,7 +15,6 @@ HYBRID policy: a DAG the converter converted strict-substantive (verdict `equiva
 Reported for a fallback of run A, of run B, and of the per-DAG better of the two (an upper bound: it assumes you could pick after the fact), next to converter-only and each rewrite-only.
 `--json` writes the per-DAG table that `eval_cost.py` joins to the token ledger.
 """
-from __future__ import annotations
 
 import argparse
 import json

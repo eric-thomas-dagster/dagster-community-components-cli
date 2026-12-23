@@ -1,5 +1,4 @@
 """Count snap classes across a directory of .slp files and render reference/snap-frequency.md."""
-from __future__ import annotations
 
 import collections
 from dataclasses import dataclass, field

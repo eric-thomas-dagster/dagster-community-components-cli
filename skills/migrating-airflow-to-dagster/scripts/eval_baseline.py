@@ -10,7 +10,6 @@ The DAGs dropped here are not hidden: they stay in the corpus manifest and are l
 Classes (see `parity/behavior_compare.py`): ok, by-design-failure (the DAG's own code fails, reproducibly), baseline-failed (environmental), unstable (two runs disagree).
 Each DAG runs twice in separate sandboxes (the same two runs the behaviour comparison later uses), so this is also the nondeterminism check. Resumable: a DAG with a result is skipped.
 """
-from __future__ import annotations
 
 import argparse
 import collections

@@ -8,7 +8,6 @@ Refusal rules (a file is never copied when): its name has a `..` segment or is a
 a regular file. The rules follow Airflow's own template loader, which refuses `..`, and the copy-safety practice of Databricks flowx (Apache-2.0, `template_files.py`, read as reference only); the
 implementation here is our own.
 """
-from __future__ import annotations
 
 import shutil
 from pathlib import Path

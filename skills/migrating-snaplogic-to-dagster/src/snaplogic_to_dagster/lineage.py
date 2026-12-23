@@ -7,7 +7,6 @@ path that is a single pipeline parameter uses that parameter's default. So the s
 Sources become external assets (the registry ExternalAssetCatalogComponent, YAML) that the pipeline's graph depends on; sinks become outputs of the
 pipeline's `graph_multi_asset`, so the asset graph reads source -> pipeline -> target instead of one opaque box per pipeline. A sink whose target is an
 expression with no literal part at all is keyed by the pipeline and the snap's label, so the write stays visible."""
-from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field

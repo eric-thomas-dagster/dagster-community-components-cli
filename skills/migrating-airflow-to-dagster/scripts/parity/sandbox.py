@@ -15,7 +15,6 @@ What is stood in (all in-process, no network, no listening port):
 Connections are exported as `AIRFLOW_CONN_<ID>` and Variables as `AIRFLOW_VAR_<NAME>`, which is what Airflow reads and what the converter and the rewrite brief say to read.
 Nothing here holds a real credential; the AWS values are the placeholders moto requires.
 """
-from __future__ import annotations
 
 import hashlib
 import io

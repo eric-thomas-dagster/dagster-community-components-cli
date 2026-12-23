@@ -1,6 +1,5 @@
 """Registry 0.10.235 round: the pin, and SAP_AbapRun's JOBCLASS passed as sap_job_trigger_asset `job_class` (0.10.235 lists it in the component's
 schema and keeps SAP ids as text), run against the fake XBP system. The other 0.10.234 / 0.10.235 changes are not adopted: component-wishlist-open.md."""
-from __future__ import annotations
 
 import sys
 from importlib.metadata import version

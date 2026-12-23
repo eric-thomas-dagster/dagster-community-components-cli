@@ -12,7 +12,6 @@ the same naming scheme (dbt Cloud, Airbyte, Fivetran, Databricks). The names are
 
 The runtime helpers the generated code calls are in PROVIDER_RUNTIME, which convert_ir.py appends to the generated `runtime.py`.
 """
-from __future__ import annotations
 
 import ast
 import re

@@ -14,7 +14,6 @@ The report is the point. For every task of the DAG it says
   not-run            a step upstream failed, or the task was folded into another asset
 A green result is a FAKE RUN. A fake HTTP endpoint answers 200 to everything; a SQLite file is not your warehouse; a task `ran-local` may still write files. It is not equivalent to a production run.
 """
-from __future__ import annotations
 
 import argparse
 import json

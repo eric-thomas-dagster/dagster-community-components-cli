@@ -4,7 +4,6 @@ HEURISTIC and UNVERIFIED: no real RunMyJobs definition of these steps has been s
 cover the usual ways a script would do it (dbt Cloud REST `.../jobs/<id>/run/`, a `dbt cloud` CLI or
 job_id variable; `hvrrefresh -c <channel>`). A match is reported as "needs review", never silently trusted.
 """
-from __future__ import annotations
 
 import re
 

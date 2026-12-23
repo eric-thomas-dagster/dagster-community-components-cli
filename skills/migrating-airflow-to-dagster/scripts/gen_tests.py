@@ -13,7 +13,6 @@
 
 Returned values are compared with Airflow's by the parity harness (it needs Airflow); these tests check outcomes and the structural asset checks.
 """
-from __future__ import annotations
 
 import json
 from typing import Any

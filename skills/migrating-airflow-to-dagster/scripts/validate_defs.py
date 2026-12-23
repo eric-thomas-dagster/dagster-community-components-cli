@@ -16,7 +16,6 @@ A unit with an empty `target` is reported as UNPLANNED, never silently skipped.
 `--execute` (or AF_MIGRATION_EXECUTE=1) is REQUIRED: `dg list defs` imports the project, which runs the definitions' top-level code (and the DAG's local modules). Without it the tool refuses (exit 3). With it the child
 runs under exec_guard.py (credentials scrubbed, non-loopback network blocked, HOME moved) and never installs anything: the project's own `.venv` is used when it has a `dg`, otherwise `uv run --no-sync --offline`.
 """
-from __future__ import annotations
 
 import argparse
 import json

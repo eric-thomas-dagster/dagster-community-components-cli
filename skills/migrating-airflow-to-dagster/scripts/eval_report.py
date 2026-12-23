@@ -8,7 +8,6 @@
 
 costs.json (optional): {"<dag_id>": {"tokens": 123456, "tool_uses": 41, "duration_s": 380}, ...} (the key may also be the folder name or `<repo>::<dag_id>`).
 """
-from __future__ import annotations
 
 import argparse
 import collections

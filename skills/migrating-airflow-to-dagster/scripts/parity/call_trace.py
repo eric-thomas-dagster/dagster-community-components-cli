@@ -17,7 +17,6 @@ Commands: every `subprocess.Popen` (so `run`, `check_output`, `os.popen`) and `o
 variables the call ADDED (never values), the exit code; anything that looks like a credential is masked.
 Both are capped per process (`cap` events each); past the cap the count of dropped events is recorded and the comparison treats the trace as incomplete.
 """
-from __future__ import annotations
 
 import collections.abc as cabc
 import datetime as _dt

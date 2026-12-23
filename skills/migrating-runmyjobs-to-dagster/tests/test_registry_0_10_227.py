@@ -1,7 +1,6 @@
 """Registry 0.10.227 adoption (skills/REGISTRY-ADOPTION-PLAN.md, RunMyJobs rows): month-end and last-work-day preconditions, holiday-aware business
 days, script interpreters, mixed task chains with per-step settings, mark completed and output patterns, System_Sleep, the SAP copy job, dbt Cloud
 step metadata. Each test runs the installed components (generated projects or the component built from the generated YAML), not only reads them."""
-from __future__ import annotations
 
 import datetime
 import importlib

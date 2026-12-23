@@ -14,7 +14,6 @@ Gates (all must pass; a gate that cannot run FAILS, except `dg_check_defs`, whic
 With a manifest (the converter's `coverage.json`), the pipeline gets the gate result: all gates passed sets `route: rewrite` and `rewrite_gates`; any gate failed
 keeps (or puts back) `route: converter` with a `rewrite_attempt` holding the failures, so the converter's output stays the fallback. Nothing else is changed.
 """
-from __future__ import annotations
 
 import ast
 import json

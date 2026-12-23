@@ -1,5 +1,4 @@
 """Parse a dbt Cloud job's `execute_steps` (dbt CLI command strings) into structured steps."""
-from __future__ import annotations
 
 import shlex
 from dataclasses import dataclass, field

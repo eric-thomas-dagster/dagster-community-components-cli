@@ -13,7 +13,6 @@ Decision record format (in the module docstring, after the per-task accounting):
     - trigger rules: ...
     - retries: ...      - pools: ...      - sensor modes: ...      - depends_on_past: ...      - failure semantics: ...      - mapped tasks: ...      - cross-DAG triggers: ...      - xcom: ...      - task groups: ...
 """
-from __future__ import annotations
 
 import re
 from pathlib import Path

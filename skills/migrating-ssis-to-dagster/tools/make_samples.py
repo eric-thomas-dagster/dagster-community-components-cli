@@ -7,7 +7,6 @@ PacktPublishing/SQL-Server-2017-Integration-Services-Cookbook (Execute Package w
 transformations, SCD, event handlers, project parameters bound to connection managers). Element and attribute names are the ones documented in
 [MS-DTSX2] and seen in those files. tests/fixtures/README.md says the same.
 """
-from __future__ import annotations
 
 import uuid
 import zipfile
