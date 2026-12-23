@@ -92,8 +92,8 @@ def plain(v: Any, b: _Budget | None = None, depth: int = 0) -> str:
         return "<deep>"
     try:
         if isinstance(v, (cabc.Mapping)):
-            if type(v) is not dict and isinstance(v, cabc.MutableMapping) and "ti" in v and ("run_id" in v or "ds" in v) and "dag" in v:
-                return "<airflow-context>"                                           # the task context: framework state, rebuilt differently by every route
+            if isinstance(v, cabc.MutableMapping) and "ti" in v and ("run_id" in v or "ds" in v) and "dag" in v and (type(v) is not dict or "dag_run" in v):
+                return "<airflow-context>"                                           # the task context: framework state, rebuilt differently by every route (a plain dict too, as task_graph_job passes it, when it carries ti, dag and dag_run)
             items = list(v.items())
             if len(items) > MAX_ITEMS:
                 return "{" + ", ".join(f"{plain(k, b, depth + 1)}: {plain(x, b, depth + 1)}" for k, x in items[:MAX_ITEMS]) + f", ...(len {len(items)})" + "}"

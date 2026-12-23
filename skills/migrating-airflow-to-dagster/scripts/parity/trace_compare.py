@@ -459,11 +459,21 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
     how: dict[str, str] = {}
     rn: dict[str, set[str]] = {}                                              # Airflow function -> the route names that stand for it
     leftover: dict[str, list[tuple[str, tuple]]] = {}                         # body fingerprint -> route events no name or task accounts for
+    af_fps: dict[str, set[str]] = {}
+    for c in t1["calls"]:
+        af_fps.setdefault(c["fn"], set()).add(c["fp"])
+    rt_fps: dict[str, set[str]] = {}
+    for c in tr["calls"]:
+        rt_fps.setdefault(c["fn"], set()).add(c["fp"])
+    same_name: dict[str, int] = {}                                            # a route wrapper that shares the original's name (an asset `selected_quotes` calling the copied `selected_quotes`)
     for c in tr["calls"]:
         if is_jinja_template_code(c):
             continue
         n, ev = c["fn"], norm_event(c, run_epoch, pk, sr)
         target, via = None, None
+        if n in b1 and c["fp"] not in af_fps.get(n, set()) and af_fps.get(n, set()) & rt_fps.get(n, set()):
+            same_name[n] = same_name.get(n, 0) + 1                            # the original body is also traced under this name: this other body is the wrapper, not the task
+            continue
         if n in b1:
             target, via = n, "name"
         elif spec_name.get(n) in b1:
@@ -636,6 +646,7 @@ def compare_calls(spec: dict[str, Any], a1: dict[str, Any], a2: dict[str, Any] |
         "wrapper_repaired": wrapper_rows[:8] or None,
         "decision_split_out_of_generator": {m: f for m, f in sorted(split_helpers.items())} or None,
         "converter_wrappers_ignored": sorted(shims)[:8],
+        **({"same_name_wrappers_ignored": sorted(same_name)[:8]} if same_name else {}),
         "count_only_nondeterministic": counted_only[:8],
         "excluded": excluded[:8],
         "excused": excused[:6],

@@ -254,3 +254,23 @@ def test_rewrite_only_rules_for_injected_paths_executor_helpers_opaque_leading_p
     base = [call("decide", {"context": "<obj>"}, ret="True")]
     assert cc(base, [call("decide", {"task_id": "'x'"}, ret="True")])["verdict"] == "match"
     assert cc([call("decide", {"a": "1"}, ret="True")], [call("decide", {"a": "1", "task_id": "'x'"}, ret="True")])["verdict"] == "differ"   # an extra argument where the original took no context
+
+
+# ---- a route wrapper that shares the original's name (bench12 selected_quotes) --------------------------------------------------------------------------
+def test_a_same_named_wrapper_around_the_copied_body_is_not_a_second_call():
+    base = [call("selected_quotes", {"context": "<obj>"}, None, exc="TypeError", fp="body")]
+    route = [call("selected_quotes", {"context": "<obj>"}, None, exc="TypeError", fp="asset_fn"), call("selected_quotes", {"context": "<obj>"}, None, exc="TypeError", fp="body")]
+    d = cc(base, route)
+    assert d["verdict"] == "match" and d["evidence"]["same_name_wrappers_ignored"] == ["selected_quotes"]
+
+
+def test_a_same_named_body_that_changed_is_still_compared():
+    base = [call("f", {"x": "1"}, "2", fp="body")]
+    assert cc(base, [call("f", {"x": "1"}, "3", fp="other")])["verdict"] == "differ"                     # no traced copy of the original body: the route's `f` is the task
+    assert cc(base, [call("f", {"x": "1"}, "2", fp="w"), call("f", {"x": "1"}, "3", fp="body")])["verdict"] == "differ"   # the original body itself returns something else
+
+
+def test_a_plain_dict_task_context_is_masked_but_a_user_dict_is_not():
+    import call_trace as CT
+    assert CT.plain({"ti": object(), "dag": object(), "dag_run": object(), "run_id": "r", "ds": "2026-01-01"}) == "<airflow-context>"   # task_graph_job's **kwargs context
+    assert CT.plain({"ti": 1, "dag": 2, "run_id": "r"}) != "<airflow-context>"                                                        # a user dict without dag_run keeps its text
