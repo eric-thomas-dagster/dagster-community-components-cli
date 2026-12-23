@@ -502,6 +502,8 @@ try:
             checks = [a for a in (defs.asset_checks or []) if isinstance(a, dg.AssetChecksDefinition)]
             jobs = list(defs.jobs or [])
             schedules = list(defs.schedules or [])
+            # build_schedule_from_partitioned_job over assets gives an UnresolvedPartitionedAssetScheduleDefinition: it has no cron until resolved against its job
+            schedules = [s if hasattr(s, "cron_schedule") else defs.get_schedule_def(s.name) for s in schedules]
             sensors = list(defs.sensors or [])
             resources = dict(defs.resources or {})
     if not assets:
