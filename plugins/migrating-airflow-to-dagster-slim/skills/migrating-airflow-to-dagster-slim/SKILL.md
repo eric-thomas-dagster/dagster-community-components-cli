@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Airflow DAG files are only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.3.7"
+  version: "1.3.8"
 ---
 
 # Airflow to Dagster: spec, then rewrite
@@ -35,7 +35,7 @@ This is the slim edition of the migration skill from Eric's component library. T
 | `BranchPythonOperator`, `@task.branch`, `ShortCircuitOperator`, `@task.short_circuit` | `conditional branch` | `conditional_asset` |
 | `BashOperator`, `@task.bash` | `shell command` | `shell_command_asset` |
 | `@task` / `PythonOperator` calling one function | `python callable` | `python_callable_asset` |
-| several dependent bash / Python tasks that persist nothing (a job of ops) | `task graph job` | `task_graph_job` (one op per task, `depends_on`, trigger rules, exit-99 skip, retries, params, TaskGroups as dotted ids) |
+| several dependent bash / Python tasks that persist nothing (a job of ops) | `task graph job` | `task_graph_job` (one op per task, `depends_on`, trigger rules, exit-99 skip, retries, params, TaskGroups as dotted ids, branch steps, `inputs` / `outputs`, run-time Jinja, task and DAG callbacks) |
 | `.partial(...).expand(...)` | `dynamic fanout` | `dynamic_fanout_asset` |
 | setup / teardown tasks | `setup teardown` | `scoped_setup_teardown` (its callables take no arguments: fold into `try/finally` when they need run values) |
 | `HttpOperator`, `SimpleHttpOperator` | `http request` | (search; often plain `requests` in an asset) |
@@ -145,7 +145,9 @@ End every spec with these two fixed lists, which the rewrite is checked against.
 - A `@task.bash` function returns its command as a Jinja template. Keep the function unchanged and render its return value at run time with `jinja2`, using an Airflow-like context (`ds`, `params`, `task_instance_key_str`, ...).
 - Do not rewrite the template into `%`-formatting or an f-string.
 - Text the DAG wraps in `literal(...)` is printed as written.
-- A component's `defs.yaml` renders `{{ }}` at load time. A command that must keep literal braces therefore goes in a script file (`task_graph_job`'s `command_file`).
+- A component's `defs.yaml` renders `{{ }}` at load time. In `task_graph_job`, keep an Airflow template as written inside `{% raw %}...{% endraw %}` on a step with `render_template: true`: the load leaves it alone and the step renders it at run time with Airflow's context (`ds`, `params`, `ti.xcom_pull`, ...). Text the DAG prints literally (`literal(...)`) goes in `{% raw %}` on a step without `render_template`, or in a script file (`command_file`).
+
+**A task that reads its own DAG file.** A task that uses `__file__`, `dag.fileloc` or the DAG folder (to `stat` it, read it or list its siblings) reads the original DAG file in Airflow. Copy that file into the project unchanged (for example `src/<pkg>/dags/<dag_file>.py`, never imported) and point the task at it, so the task sees the same file. Do not point it at your own module.
 
 **Code hygiene.**
 - Never write `from __future__ import annotations`. Dagster reads type hints at runtime, so postponed annotations break op and component loading (`dg check defs` fails). Quote a forward reference instead.
@@ -216,7 +218,7 @@ Every key named must exist in the loaded definitions. Then list the components u
 | `python_callable_job` | The op is named `<job>_op` by default; no retries or run values unless set | Set `op_name` to the Airflow task id; `retry_policy_max_retries` / `retry_policy_delay_seconds` / `retry_policy_backoff: fixed` (Airflow's default constant delay; `exponential` for `retry_exponential_backoff`); `params` holds Airflow's params defaults, overridden per run by the op config `params` (Airflow's `dag_run.conf`) and passed to the callable as `params` |
 | `python_callable_asset` (op name) | The op is named after the asset key, which collides with a job of the same name (an Airflow 3 `@asset` DAG: task id = DAG id) | Set `op_name` (for example `<dag>_task`) |
 | `shell_command_job` | No retries unless set | Same `retry_policy_*` fields as `python_callable_job` |
-| `task_graph_job` | Under a non-default `trigger_rule`, a step its rule stops ends success with no work done, and `airflow/state` metadata records Airflow's state (`upstream_failed` / `skipped`). `one_success` waits for every upstream to finish. `execution_timeout_seconds` applies to command steps only | Declare the states in the decision record. Upstream values reach commands as `UPSTREAM_<ID>` env vars and callables as keyword arguments named after the upstream id. Params arrive as `PARAM_<NAME>` / a `params` kwarg, overridden per run through the `params` resource |
+| `task_graph_job` | A step whose upstream failed is never started under `all_success`, `none_failed`, `none_failed_min_one_success` and single-upstream `one_success` (Dagster shows it not executed; Airflow says `upstream_failed`). Only `all_done` and multi-upstream `one_success` run after a failure; there a step its rule stops ends success with `airflow/state` metadata. A branch's unfollowed children end `STEP_SKIPPED`. `execution_timeout_seconds` applies to command steps only. DAG-level callbacks run when the run ends in a real run or `execute_job`, not in `execute_in_process` | Declare the states in the decision record. Pass values with `inputs: {param: step_id}` or `{param: step_id.key}` (callables get keyword arguments; commands get `$UPSTREAM_<PARAM>` and `$<PARAM>`, so `env={"NAME": xcom}` is `inputs: {NAME: step.key}`). Without `inputs`, callables get each upstream as a keyword named after its id and commands get `UPSTREAM_<ID>`. A dict result splits with `outputs: [...]` / `multiple_outputs: true`. `branch: true` follows the returned ids. Callbacks (`on_execute/success/failure/retry_callback` per step, `on_success/failure_callback` per job) get an Airflow-like context with `ti`, so copy them unchanged. Params arrive as `PARAM_<NAME>` / a `params` kwarg, overridden per run through the `params` resource. The component README has every field |
 | `asset_to_job_trigger_sensor` | Starts the named job when monitored assets update; polls (default 30 s), so updates seen in one tick give one run | Dataset `A \| B`: default; `A & B`: `require_all: true`; mixed `(A & B) \| C`: `condition: "(a & b) \| c"` over the monitored keys (one shared queue, all consumed when it fires, as Airflow). Do not hand-build a mixed condition from `AutomationCondition` `since` terms: tested on Dagster 1.13.35, `(a & b) \| c` built that way fired late, repeatedly or never |
 | `wait_until_asset` | Asset value is None unless asked | For a sensor that returns `PokeReturnValue(xcom_value=...)`, set `return_check_value: true` |
 | any asset sensor | One run per upstream update; Airflow may merge several updates that arrive while a run is queued | Declare it on the trigger's equivalence row |

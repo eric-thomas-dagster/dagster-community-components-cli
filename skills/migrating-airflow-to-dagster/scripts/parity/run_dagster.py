@@ -60,6 +60,33 @@ res = {"dag_id": cfg["dag_id"], "kind": cfg["kind"], "dagster_version": dg.__ver
 trace_data = None
 
 
+def own_executor(job) -> bool:
+    """A job that brings its own executor (not one of Dagster's: its creation function is defined outside the `dagster` package), e.g. the registry task_graph_job's wrapper that calls the
+    Airflow DAG-level on_success / on_failure callbacks when the run ends. `execute_in_process` always swaps in Dagster's in-process executor, so that executor would never run here although
+    it runs in every real deployment (`dg launch`, the UI, a schedule)."""
+    fn = getattr(getattr(job, "executor_def", None), "executor_creation_fn", None)
+    mod = getattr(fn, "__module__", "") or ""
+    return bool(fn) and not (mod == "dagster" or mod.startswith("dagster."))
+
+
+def run_with_own_executor(job, inst, pk, kwargs):
+    """Run the job through `dagster.execute_job` with its own executor, configured in-process (same process, so the sandbox and the trace see every step, as with `execute_in_process`).
+    Returns a result with the same reading surface (`success`, `all_events`, `dagster_run`, materialization events) as `execute_in_process`'s."""
+    import held_job
+    from dagster._core.definitions.reconstruct import build_reconstructable_job
+    held_job.JOBS[job.name] = job
+    tags = dict(kwargs.get("tags") or {})
+    if pk.get("partition_key"):
+        tags["dagster/partition"] = pk["partition_key"]
+    run_config = dict(kwargs.get("run_config") or {})
+    run_config["execution"] = {"config": {"in_process": {}}}
+    res["notes"].append("the job has its own executor: ran it with dagster.execute_job (in-process), as a deployment would, so that executor runs")
+    with dg.execute_job(build_reconstructable_job("held_job", "get", reconstructable_args=(job.name,)), instance=inst, run_config=run_config, tags=tags,
+                        raise_on_error=kwargs.get("raise_on_error", False)) as r_:
+        r_.all_events                                                       # read inside the context (the result's output-loading context closes with it)
+        return r_
+
+
 def fire_run_status_sensors(r_):
     """Airflow's `dag.test()` runs a DAG's `on_success_callback` / `on_failure_callback` when the run ends; the converter writes them as Dagster run-status sensors, which a sensor daemon would fire after the run.
     There is no daemon here, so each run-status sensor whose status is the run's final status is called once with the run's own end event (Dagster's documented test API), inside the traced call, so its calls
@@ -557,7 +584,10 @@ try:
                     res["notes"].append(f"the job is partitioned: ran partition {pk.get('partition_key')}")
                 res["partition_key"] = pk.get("partition_key")
                 def _run_job_and_fire():
-                    r_ = job.execute_in_process(instance=inst, **pk, **kwargs)
+                    if own_executor(job):
+                        r_ = run_with_own_executor(job, inst, pk, kwargs)
+                    else:
+                        r_ = job.execute_in_process(instance=inst, **pk, **kwargs)
                     fire_run_status_sensors(r_)
                     return r_
                 r = traced(_run_job_and_fire)
