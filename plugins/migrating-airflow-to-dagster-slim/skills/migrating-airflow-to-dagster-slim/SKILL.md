@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Airflow DAG files are only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.3.8"
+  version: "1.3.9"
 ---
 
 # Airflow to Dagster: spec, then rewrite
@@ -35,7 +35,7 @@ This is the slim edition of the migration skill from Eric's component library. T
 | `BranchPythonOperator`, `@task.branch`, `ShortCircuitOperator`, `@task.short_circuit` | `conditional branch` | `conditional_asset` |
 | `BashOperator`, `@task.bash` | `shell command` | `shell_command_asset` |
 | `@task` / `PythonOperator` calling one function | `python callable` | `python_callable_asset` |
-| several dependent bash / Python tasks that persist nothing (a job of ops) | `task graph job` | `task_graph_job` (one op per task, `depends_on`, trigger rules, exit-99 skip, retries, params, TaskGroups as dotted ids, branch steps, `inputs` / `outputs`, run-time Jinja, task and DAG callbacks) |
+| several dependent bash / Python tasks that persist nothing (a job of ops) | `task graph job` | `task_graph_job` (one op per task, `depends_on`, trigger rules, exit-99 skip, retries, params, TaskGroups as dotted ids, branch steps, `inputs` / `outputs` (a callable that takes `ti` can `ti.xcom_push(key, value)` into an output), run-time Jinja, task and DAG callbacks; library 0.10.277+) |
 | `.partial(...).expand(...)` | `dynamic fanout` | `dynamic_fanout_asset` |
 | setup / teardown tasks | `setup teardown` | `scoped_setup_teardown` (its callables take no arguments: fold into `try/finally` when they need run values) |
 | `HttpOperator`, `SimpleHttpOperator` | `http request` | (search; often plain `requests` in an asset) |
