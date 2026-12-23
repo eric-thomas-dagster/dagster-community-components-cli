@@ -72,7 +72,7 @@ DAG in real Airflow, so what it DOES matters more than how it looks.
    schedule by key and name, never by variable name): **module style**, `defs/{module}.py` with `@dg.asset` functions; or **component style**, a folder per registry component under `defs/<id>/` with a `defs.yaml`
    (`dagster-component add <id>` creates it), plus a small `.py` next to it for the job and the schedule. **When a registry component fits a stage, a component project is preferred** (registry first). The header
    that accounts for every Airflow task (`prompt.md`, section 4: `<task_id>: replaced by asset `<key>`` / `folded into `<key>`` / `merged into `<key>`` / `dropped: <reason>`) is the docstring of any module under
-   `defs/`, or the `#` comment block at the top of a `defs.yaml`. A job named `{dag_id}` over the DAG's assets, and the schedule from the spec.
+   `defs/`, or the `#` comment block at the top of a `defs.yaml`. A job named `{dag_id}` (over the DAG's assets, or of ops when the DAG persists nothing, as the skill says), and the schedule from the spec.
 3. Your own tests under `out/{project}/tests/` that check what the DAG does (values, files, rows, requests it makes), not only that it loads.
 4. `WORKER_REPORT.md` filled in.
 
@@ -131,7 +131,7 @@ matters more than how it looks.
 1. A Dagster project under `out/{project}/`, created with `cd out && uvx create-dagster project {project} --uv-sync` (never by hand), so it has its own `.venv` with Dagster. Add what your code needs with
    `uv add` inside the project (for example `pytest`, `requests`, `moto[s3]`).
 2. The rewrite under `out/{project}/src/{project}/defs/` (module style, `defs/{module}.py`, or component style, as the skill describes), with the header that accounts for every Airflow task and the
-   decision record the skill describes. A job named `{dag_id}` over the DAG's assets, and the DAG's schedule.
+   decision record the skill describes. A job named `{dag_id}` (over the DAG's assets, or of ops when the DAG persists nothing, as the skill says), and the DAG's schedule.
 3. The spec the skill asks for, at `out/spec.md`.
 4. Your own tests under `out/{project}/tests/` that check what the DAG does (values, files, rows, requests it makes), not only that it loads.
 5. `WORKER_REPORT.md` filled in.
