@@ -155,6 +155,9 @@ def mask_volatile(line: str) -> str:
     return line.strip()
 
 
+AF3_TASK_LOG_SUFFIX = re.compile(r"\s+\[airflow\.task\]\s+loc=\S+\s*$")   # Airflow 3 renders a task's log record as `<message> [airflow.task] loc=<file>:<line>`
+
+
 def printed_lines(text: str, partition_key: str | None = None) -> list[str]:
     """What a process printed: the lines that are not log records (no timestamp or level prefix), not warnings or tracebacks, with volatile tokens masked. Both Airflow's `dag.test()` and Dagster's `execute_in_process`
     leave a task's `print()` on the process's standard output as plain lines; framework logging has a timestamp or level prefix and is dropped.
@@ -176,6 +179,7 @@ def printed_lines(text: str, partition_key: str | None = None) -> list[str]:
             continue
         if LOGGER_LINE.match(raw) or NOISE_LINE.search(raw):
             continue
+        raw = AF3_TASK_LOG_SUFFIX.sub("", raw)
         m = mask_volatile(raw)
         if m:
             out.append(m)
@@ -555,10 +559,28 @@ def declared_state(step: dict[str, Any]) -> str | None:
     return x if x in AIRFLOW_STATES and x != "success" else None
 
 
+ENVELOPE_KEYS = {"state", "value", "id", "key", "error", "marker"}
+
+
+def unwrap_envelope(v: Any) -> Any:
+    """The library's `task_graph_job` in a trigger-rule job passes each step's outcome as an envelope `{"state": ..., "value": ...}` (plus `id` / `key`) so a downstream step can read its upstream's state.
+    The task's XCom is the envelope's `value` when the state is `success`; any other state carries no value (None). Anything else is returned as it is."""
+    d = v
+    if isinstance(v, str) and v.startswith("{"):
+        try:
+            d = json.loads(v)
+        except ValueError:
+            return v
+    if isinstance(d, dict) and "state" in d and "value" in d and set(d) <= ENVELOPE_KEYS and d["state"] in AIRFLOW_STATES:
+        return json.dumps(d["value"]) if d["state"] == "success" else None
+    return v
+
+
 def op_value(outputs: dict[str, Any], ax: Any) -> Any:
     """The value of an op for a task's XCom: its only yielded output; with several (a branch op yields the followed ids on each followed output, a short circuit its condition on `result` and a token on `go`) the one equal
     to Airflow's value, else `result`, else the first by name. None when the op yielded nothing."""
-    vals = {k: v for k, v in (outputs or {}).items() if v is not None}
+    vals = {k: unwrap_envelope(v) for k, v in (outputs or {}).items()}
+    vals = {k: v for k, v in vals.items() if v is not None}
     if not vals:
         return None
     if len(vals) == 1:
