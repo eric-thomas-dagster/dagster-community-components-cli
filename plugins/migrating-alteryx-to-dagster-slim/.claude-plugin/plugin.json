@@ -1,0 +1,10 @@
+{
+  "name": "migrating-alteryx-to-dagster-slim",
+  "version": "1.0.0",
+  "description": "Rewrite Alteryx Designer workflows, apps and macros as idiomatic Dagster assets, one workflow at a time: read the workflow XML, write a spec and the expected output, rewrite it with registry components and pandas under Alteryx's expression rules, and check the result against acceptance checks. Markdown-only skill; no scripts, servers or credentials.",
+  "author": { "name": "Eric Thomas" },
+  "homepage": "https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/plugins/migrating-alteryx-to-dagster-slim",
+  "repository": "https://github.com/eric-thomas-dagster/dagster-community-components-cli",
+  "license": "MIT",
+  "keywords": ["alteryx", "dagster", "migration", "data-engineering", "pandas", "etl"]
+}
