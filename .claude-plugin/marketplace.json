@@ -5,9 +5,49 @@
   },
   "plugins": [
     {
+      "name": "migrating-adf-to-dagster-slim",
+      "source": "./plugins/migrating-adf-to-dagster-slim",
+      "description": "Rewrite Azure Data Factory / Synapse / Fabric pipelines as idiomatic Dagster code, one unit at a time (markdown-only skill)."
+    },
+    {
       "name": "migrating-airflow-to-dagster-slim",
       "source": "./plugins/migrating-airflow-to-dagster-slim",
       "description": "Rewrite Apache Airflow DAGs as idiomatic Dagster code, one DAG at a time (markdown-only skill)."
+    },
+    {
+      "name": "migrating-alteryx-to-dagster-slim",
+      "source": "./plugins/migrating-alteryx-to-dagster-slim",
+      "description": "Rewrite Alteryx Designer workflows as idiomatic Dagster code, one unit at a time (markdown-only skill)."
+    },
+    {
+      "name": "migrating-controlm-to-dagster-slim",
+      "source": "./plugins/migrating-controlm-to-dagster-slim",
+      "description": "Rewrite Control-M folders and jobs as idiomatic Dagster code, one unit at a time (markdown-only skill)."
+    },
+    {
+      "name": "migrating-dbt-cloud-to-dagster-slim",
+      "source": "./plugins/migrating-dbt-cloud-to-dagster-slim",
+      "description": "Rewrite dbt Cloud jobs as idiomatic Dagster code, one unit at a time (markdown-only skill)."
+    },
+    {
+      "name": "migrating-runmyjobs-to-dagster-slim",
+      "source": "./plugins/migrating-runmyjobs-to-dagster-slim",
+      "description": "Rewrite Redwood RunMyJobs definitions and chains as idiomatic Dagster code, one unit at a time (markdown-only skill)."
+    },
+    {
+      "name": "migrating-snaplogic-to-dagster-slim",
+      "source": "./plugins/migrating-snaplogic-to-dagster-slim",
+      "description": "Rewrite SnapLogic pipelines as idiomatic Dagster code, one unit at a time (markdown-only skill)."
+    },
+    {
+      "name": "migrating-ssis-to-dagster-slim",
+      "source": "./plugins/migrating-ssis-to-dagster-slim",
+      "description": "Rewrite SSIS packages as idiomatic Dagster code, one unit at a time (markdown-only skill)."
+    },
+    {
+      "name": "migrating-streamsets-to-dagster-slim",
+      "source": "./plugins/migrating-streamsets-to-dagster-slim",
+      "description": "Rewrite StreamSets pipelines as idiomatic Dagster code, one unit at a time (markdown-only skill)."
     }
   ],
   "metadata": {
