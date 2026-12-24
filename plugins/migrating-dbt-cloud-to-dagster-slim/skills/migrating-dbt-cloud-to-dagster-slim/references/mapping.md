@@ -1,0 +1,127 @@
+# dbt Cloud to dbt Core + Dagster mapping
+
+dbt Core runs the dbt project unchanged. These tables cover what dbt Cloud did around the project. Field names are those of dbt's public Admin API (v2 jobs, projects, environments, accounts; v3 connections and environment variables). Check every Dagster and component name with `dagster-expert` or the component's schema before relying on it.
+
+## Contents
+
+- [Account, projects, environments](#account-projects-environments)
+- [Connections and profiles.yml](#connections-and-profilesyml)
+- [Environment variables](#environment-variables)
+- [Jobs](#jobs)
+- [Steps and flags](#steps-and-flags)
+- [Run statuses](#run-statuses)
+
+## Account, projects, environments
+
+| dbt Cloud | Field | Dagster / dbt Core |
+|---|---|---|
+| Account | `account.id`, `name` | One Dagster project (one code location) for the account |
+| Project | `projects[].name`, `dbt_project_subdirectory`, `repository.remote_url` | `defs/<project>/dbt/defs.yaml` (`DbtCloudProjectComponent`); the dbt project copied to `src/<pkg>/dbt_projects/<project>/` |
+| Deleted project, environment or job | `state: 2` | Skipped and listed |
+| Deployment environment | `type: deployment`, `deployment_type` (production / staging / general) | One `profiles.yml` output per environment, named by `credentials.target_name`. The production environment is primary and the default of `target: "{{ env_var('DBT_TARGET', '<primary target>') }}"` |
+| Development environment | `type: development` | Not converted: developers keep a local profile (the `local_duckdb` output helps) |
+| Second deployment environment (staging) | its own jobs | The same code as a second Dagster deployment, `DBT_TARGET=<that output>`; its jobs are deferred in the primary conversion with that instruction |
+| dbt version | `environment.dbt_version` (`1.9.0-latest`, or a release track `latest` / `compatible` / `extended`) | `dbt-core~=1.9.0` plus the adapter at the same minor; a release track becomes `dbt-core>=1.10` with a note to pin the version you test with |
+| Custom branch | `use_custom_branch`, `custom_branch` | The branch to check out when copying the project |
+| Exposures, metrics, semantic models in the manifest | `target/manifest.json` after `dbt parse` | The enriched fallback component with only the matching options on (project-layout.md) |
+
+## Connections and profiles.yml
+
+The connection comes from `environment.connection` (`type`, `details`; older exports `connection_details.fields.<name>.value`) and `connections.json`; the credentials from `environment.credentials` (`user`, `schema` / `dataset`, `threads`, `auth_type`, `target_name`). `extended_attributes` are applied on top, as dbt Cloud does (skip credential keys in them). Connection settings are written as literals; every credential is `{{ env_var('DBT_<ENV>_<FIELD>') }}` with no default, where `<ENV>` is the environment name upper-cased with non-alphanumerics as `_` (Production -> `DBT_PRODUCTION_PASSWORD`). `threads` defaults to 4.
+
+| `connection.type` | dbt adapter, pip package | Literal settings | Credential env vars |
+|---|---|---|---|
+| `snowflake` | `snowflake`, `dbt-snowflake` | `account`, `database`, `warehouse`, `role` (credentials' values win) | `_USER`; `_PASSWORD`, or for `auth_type: keypair` `_PRIVATE_KEY` and `_PRIVATE_KEY_PASSPHRASE` (default `''`); OAuth/SSO needs a non-interactive login for scheduled runs (key pair recommended): note it |
+| `bigquery` | `bigquery`, `dbt-bigquery` | `method: service-account`, `project` (`project_id`), `location`, `priority`, `job_execution_timeout_seconds` (`timeout_seconds`), `job_retries` (`retries`), `maximum_bytes_billed`, `execution_project`, `impersonate_service_account`; `dataset` from the credentials | `_BIGQUERY_KEYFILE` (path to the key file) |
+| `postgres`, `alloydb` | `postgres`, `dbt-postgres` | `host` (`hostname`), `port` (5432), `dbname`, `sslmode` | `_USER`, `_PASSWORD` |
+| `redshift` | `redshift`, `dbt-redshift` | as Postgres, port 5439 | `_USER`, `_PASSWORD` |
+| `databricks` | `databricks`, `dbt-databricks` | `host`, `http_path`, `catalog` | `_TOKEN` |
+| `spark`, `apache_spark` | `spark`, `dbt-spark` | `method` (http), `host`, `port` (443), `cluster` | `_TOKEN` |
+| `athena` | `athena`, `dbt-athena-community` | `s3_staging_dir`, `region_name`, `database`, `work_group`, `s3_data_dir` | `_AWS_ACCESS_KEY_ID`, `_AWS_SECRET_ACCESS_KEY` |
+| `trino`, `starburst` | `trino`, `dbt-trino` | `method` (ldap), `host`, `port` (443), `database` (`catalog`) | `_USER`, `_PASSWORD` |
+| `synapse`, `fabric`, `sqlserver` | `synapse` / `fabric` / `sqlserver` | `driver` (ODBC Driver 18 for SQL Server), `server`, `port` (1433), `database` | `_USER`, `_PASSWORD`; service principal: `authentication: ServicePrincipal`, `_TENANT_ID`, `_CLIENT_ID`, `_CLIENT_SECRET` |
+| `teradata` | `teradata`, `dbt-teradata` | `host` | `_USER`, `_PASSWORD` |
+| other | the type as written | its non-secret settings | `_USER`, `_PASSWORD`; mark the output for review |
+
+Two environments with the same `target_name`: the second output becomes `<target>_<env>` and `target.name` renders differently there: note it. A job whose `settings.target_name` differs from its environment's adds no output: in dbt Core `target.name` is the output name (`TARGET_NAME`).
+
+## Environment variables
+
+From `environment_variables/<project_id>.json` (v3: each name maps scopes `project`, `<environment name>`, `job` to `{id, value}`).
+
+| dbt Cloud | Dagster / dbt Core |
+|---|---|
+| Project default, overridden per environment | The value effective in the primary environment, set in the Dagster deployment's environment; listed in `.env.example` (value only when not secret, else blank) |
+| Job override (`job` scope, `job_environment_variables/<job_id>.json`) | The `dbt_cloud/env` run tag (`NAME=value`), applied by the subclass for that run only (`JOB_ENV`) |
+| `DBT_ENV_SECRET_*`, credential-looking names, masked values | Name only (`CLEAR_TEXT_SECRET` when a credential-looking name was stored in clear text); a secret job override is `JOB_SECRET_OVERRIDE` (lost) |
+| `DBT_ENV_CUSTOM_ENV_*` | Like any other variable |
+| `DBT_CLOUD_PROJECT_ID`, `_JOB_ID`, `_ENVIRONMENT_ID`, `_ACCOUNT_ID` read by project code | Set in the job's `dbt_cloud/env` tag |
+| `DBT_CLOUD_RUN_ID`, `_PR_ID`, `_GIT_SHA`, `_RUN_REASON` and other per-run values read by project code | Unset under Dagster: `DBT_CLOUD_RUNTIME_ENV` (lost); list the places |
+
+Credential-looking names: `pass`, `pwd`, `secret`, `token`, `api_key`, `private_key`, `credential`, `keyfile`, case-insensitive.
+
+## Jobs
+
+| dbt Cloud | Field | Dagster / dbt Core |
+|---|---|---|
+| Steps | `execute_steps[]` | One `asset_job` over the nodes the node steps select (see Steps and flags), run as one `dbt build` |
+| Threads | `settings.threads` | `--threads N` in `dbt_cloud/cli_args` when it differs from the environment's |
+| Target name | `settings.target_name` | Not carried (`TARGET_NAME`: same when the project never reads `target.name`, changed when it does) |
+| Source freshness | `run_generate_sources: true`, or a `dbt source freshness` step | `freshness_check` per source, `evaluation: dbt` |
+| Docs | `generate_docs`, `dbt docs generate` | Not run (`DOCS`) |
+| Schedule | `triggers.schedule` + `schedule.cron` | `cron_schedule`, `execution_timezone: UTC`, `if_running: queue`, `default_status: STOPPED` |
+| Completion trigger | `job_completion_trigger_condition.condition` {`job_id`, `project_id`, `statuses`} | A small `@dg.sensor(job_name=...)` over the upstream job's finished runs, one run per upstream run with a matching status, tag `if_running/job`, STOPPED (project-layout.md) |
+| CI job | `job_type: ci`, `triggers.github_webhook` / `git_provider_webhook`, `run_compare_changes` | Deferred (`CI_JOB`, `ADVANCED_CI`); the CI template |
+| Merge job | `job_type: merge`, `triggers.on_merge` | Deferred (`MERGE_JOB`); the deploy pipeline |
+| Deferral | `deferring_environment_id`, `deferring_job_definition_id` | Not carried (`DEFERRAL`) |
+| State-aware orchestration | `job_type: adaptive` | `STATE_AWARE` (lost) |
+| Timeout | `execution.timeout_seconds` | `dagster/max_runtime` run tag (needs run monitoring) |
+| Job dbt version | `dbt_version` on the job | `JOB_DBT_VERSION` (changed) |
+| Job name in Dagster | `name` | `dbt_cloud_<slug>`; folder `defs/<project>/jobs/<slug>_<id>/` |
+
+## Steps and flags
+
+Split each step with shell rules (`shlex`); drop a leading `dbt`. The command is the first word; `source freshness`, `source snapshot-freshness` (same) and `docs generate` are two words. An unbalanced quote is `STEP_UNPARSED` (lost).
+
+| Command | Outcome |
+|---|---|
+| `build`, `run`, `test`, `seed`, `snapshot` | Node step: its nodes join the job's selection |
+| `run-operation <macro> [--args '<yaml>']` | `dbt_command_asset` |
+| `source freshness` | `freshness_check`s (its `--select` / `--exclude` pick the sources) |
+| `docs generate` | `DOCS` (lost) |
+| `compile`, `ls`, `list`, `parse`, `debug`, `deps`, `clean`, `show`, `clone`, `retry` | Not run (`STEP_NOT_RUN`; the component runs `deps` / `parse` when it prepares the project) |
+| anything else | `STEP_UNSUPPORTED` (lost) |
+
+| Flag | Meaning here |
+|---|---|
+| `--select`, `-s`, `--models`, `-m` (several values up to the next flag, or `--select=x`) | Selection |
+| `--exclude` | Selection |
+| `--selector <name>` | YAML selector from `selectors.yml` |
+| `--resource-type`, `--resource-types` | Restricts the step's nodes |
+| `--vars`, `--target`/`-t`, `--threads`, `--warn-error-options`, `--indirect-selection`, `--event-time-start`, `--event-time-end` (take a value) | Carried in `dbt_cloud/cli_args` (`--target` is dropped: `TARGET_FLAG_DROPPED`) |
+| `--full-refresh`/`-f`, `--fail-fast`/`-x`, `--warn-error`, `--empty`, `--store-failures`, `--no-partial-parse` | Carried in `dbt_cloud/cli_args` |
+| `--state`, `--defer-state` (value), `--defer`, `--favor-state`, `--no-defer` | State: the job is deferred (`STATE_SELECTION`) |
+| a selection method `state:`, `result:`, `source_status:` (also after `+`, `@` or `,`) | State: deferred |
+| anything else | `FLAG_UNKNOWN` (lost) |
+
+Carried flags: only those every node step has are kept (as flag-value pairs); the others are `STEP_FLAGS_DROPPED` (lost), because they would apply to the whole merged build.
+
+**One selection or a list of keys.** Build a candidate `dbt_selection` from the node steps, then keep it only if it selects exactly what the steps did:
+- one node step: its `--select` (space-separated terms are a union), `--exclude`, `--selector` as written; a `test` step adds `,resource_type:test` to each select term, `run` adds `,resource_type:model`, `seed` adds `,resource_type:seed`, `snapshot` adds `,resource_type:snapshot` (a `build` step adds nothing);
+- a step with no `--select` selects everything (`fqn:*`);
+- several node steps: the union of their select terms with the one `--exclude` they use (`dbt_selection` has a single exclude) and no `--selector`; drop the resource-type suffix when the steps together cover every type of the same terms: `run --select X` + `test --select X` is `select: X`; `dbt seed` + `dbt build --exclude tag:weekly` is `select: "fqn:*"`, `exclude: tag:weekly` when no seed has the tag.
+
+Accept the candidate when `dbt ls --select <candidate select> --exclude <candidate exclude>` gives the same unique ids as the union of each step's own `dbt ls`. Otherwise (different excludes that do not reduce to one, several `--selector` steps, resource types one selection cannot express) list the resolved keys and record `SELECTION_RESOLVED` with the reason.
+
+**Asset and check keys** (the default dagster-dbt translator): a model, seed or snapshot is `<name>` (one key part); a source table is `<source_name>/<table_name>`; a test attached to one model is the check `<model>:<test name>`. Source tests and singular tests on several models have no single asset: dagster-dbt runs them inside the build and reports them as observations (`TESTS_NOT_CHECKS`). If the project overrides the translator (a subclass or `translation:` in the component), use its keys.
+
+## Run statuses
+
+| dbt Cloud code | Meaning | Dagster run status (`dg.DagsterRunStatus`) |
+|---|---|---|
+| 1, 2, 3 | queued, starting, running | n/a |
+| 10 | success | `SUCCESS` |
+| 20 | error | `FAILURE` |
+| 30 | cancelled | `CANCELED` |
+
+A completion trigger with no `statuses` means success only.
