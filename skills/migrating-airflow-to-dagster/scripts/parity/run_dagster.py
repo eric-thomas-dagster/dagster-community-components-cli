@@ -84,6 +84,25 @@ def run_with_own_executor(job, inst, pk, kwargs):
     with dg.execute_job(build_reconstructable_job("held_job", "get", reconstructable_args=(job.name,)), instance=inst, run_config=run_config, tags=tags,
                         raise_on_error=kwargs.get("raise_on_error", False)) as r_:
         r_.all_events                                                       # read inside the context (the result's output-loading context closes with it)
+        # Step outputs load through the IO manager only while the context is open: read them all now and
+        # serve later output_for_node calls from that copy (a closed context returns nothing).
+        cache = {}
+        for e in r_.all_events:
+            if e.event_type_value == "STEP_OUTPUT" and e.step_key:
+                h = re.sub(r"\[[^\]]*\]$", "", e.step_key)
+                name = e.event_specific_data.step_output_handle.output_name
+                if (h, name) not in cache:
+                    try:
+                        cache[(h, name)] = r_.output_for_node(h, name)
+                    except Exception as e_:  # noqa: BLE001
+                        cache[(h, name)] = e_
+
+        def output_for_node(node_str, output_name="result"):
+            v = cache.get((node_str, output_name), KeyError(f"{node_str}.{output_name}"))
+            if isinstance(v, Exception):
+                raise v
+            return v
+        r_.output_for_node = output_for_node
         return r_
 
 
