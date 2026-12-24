@@ -128,16 +128,16 @@ Fallback: an early `return` in the asset holding the guarded work. Never mark th
 `AirflowSkipException`, Bash exit code 99 (`skip_on_exit_code`), `@task.skip_if`.
 
 - Native: its own optional-output asset (not yielded when skipping).
-- When the skip must stay visible and downstream must still run: materialize with metadata `{"airflow/state": "skipped"}` and return a sentinel; an `all_success` consumer checks the sentinel and propagates it, an `all_done` consumer ignores it. Header: `<task>: replaced by asset `<key>`; Airflow's skipped state is recorded as metadata airflow/state=skipped`.
+- When the skip must stay visible and downstream must still run: materialize with metadata `{"airflow/state": "skipped"}` and return a sentinel; an `all_success` consumer checks the sentinel and propagates it, an `all_done` consumer ignores it. Header: `<task>: replaced by asset `<key>`; Airflow's skipped state is recorded as metadata airflow/state=skipped`. (`task_graph_job` writes the same state under both `task/state` and `airflow/state`; write both if other readers use the neutral name.)
 - Fallback: `if <condition>: return` before the work inside the asset.
 - Bash: exit 99 skips, any other non-zero exit fails. Reproduce both.
-- In a job of ops: the op yields none of its outputs, so steps below it end `STEP_SKIPPED`, and it logs `airflow/state: skipped` (log line or output metadata). Its own step ends success: declare that. `task_graph_job` does this for `skip_exit_code` and for a callable raising `SkipStep` / `AirflowSkipException`.
+- In a job of ops: the op yields none of its outputs, so steps below it end `STEP_SKIPPED`, and it logs `airflow/state: skipped` (log line or output metadata). Its own step ends success: declare that. `task_graph_job` does this for `skip_exit_code` and for a callable raising `SkipStep` / `AirflowSkipException`, writing the state as both `task/state` and `airflow/state`.
 
 Never yield nothing from an ordinary (required-output) asset: that is a failure.
 
 ## Trigger rules
 
-**In a job of bash / Python tasks, use `task_graph_job` first.** Its `trigger_rule` field implements `all_success`, `all_done`, `none_failed`, `none_failed_min_one_success` and `one_success`, and records each step's Airflow state in `airflow/state` metadata. Hand-write the patterns below only when its fields cannot express the task. Under the default `all_success`, a hand-written join takes one input per upstream, never one fan-in list: a list input runs as soon as any upstream has produced, so a skipped upstream no longer stops it.
+**In a job of bash / Python tasks, use `task_graph_job` first.** Its `trigger_rule` field implements `all_success`, `all_done`, `none_failed`, `none_failed_min_one_success` and `one_success`, and records each step's Airflow state in metadata under both the neutral `task/state` and `airflow/state` (both are emitted; the step id likewise as `task/id` and `airflow/task_id`). Hand-write the patterns below only when its fields cannot express the task. Under the default `all_success`, a hand-written join takes one input per upstream, never one fan-in list: a list input runs as soon as any upstream has produced, so a skipped upstream no longer stops it.
 
 | Rule | Folded into one asset | Separate assets |
 |---|---|---|

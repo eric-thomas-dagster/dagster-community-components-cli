@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the factory export is only read as text. Needs no Azure access, environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Azure Data Factory to Dagster: spec, then rewrite
@@ -23,7 +23,7 @@ This is the slim edition of the ADF migration skill from Eric's component librar
 ## Companion skills and tools
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills). Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
-- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions. Add the component library with `uv add dagster-community-components` (0.10.280 or later; the field names below were checked against it).
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions. Add the component library with `uv add dagster-community-components` (0.10.282 or later; the field names below were checked against it).
 - **Components first.** Before hand-writing an asset for an activity, look for a component in Eric's component library (if the `dagster-component` CLI is installed: `dagster-component search "<service> <action>" --json`, then `info <id>` and `schema <id> --format json` before writing a `defs.yaml`), or an official `dagster-<vendor>` integration. Never claim "no component exists" without searching. Never invent a component id or field. A `defs.yaml` names the class: `type: dagster_community_components.<ClassName>`.
 
 **Search terms for common activities** (then `info` and `schema` before writing YAML; the full table is [references/mapping.md](references/mapping.md)):
@@ -32,7 +32,7 @@ This is the slim edition of the ADF migration skill from Eric's component librar
 |---|---|---|
 | Script, Lookup (SQL), SqlServerStoredProcedure | `sql statement` | `sql_asset` (`SqlAssetComponent`) |
 | Copy, file to file (blob, ADLS Gen2, S3, GCS, SFTP, HTTP download) | `object store copy` | `object_store_copy_asset` (`ObjectStoreCopyAssetComponent`) |
-| Copy, file to a SQL table | `object store copy` | `object_store_copy_asset` with a table destination: pending, see [references/mapping.md](references/mapping.md#pending-file-to-table-copies) |
+| Copy, file to a SQL table | `object store copy` | `object_store_copy_asset` with `dest_table`, see [references/mapping.md](references/mapping.md#file-to-table-copies) |
 | Copy, SQL to SQL (another database) | `sql to database` | `sql_to_database_asset` (`SQLToDatabaseAssetComponent`); same database: `INSERT ... SELECT` in `sql_asset` |
 | Copy, SQL to a Parquet or CSV file | `sql to file` | `sql_to_file_asset` (`SqlToFileAssetComponent`) |
 | Delete | `delete files` | `fsspec_delete_asset` (`FsspecDeleteAssetComponent`) |
@@ -40,7 +40,7 @@ This is the slim edition of the ADF migration skill from Eric's component librar
 | WebActivity, AzureFunctionActivity | `http resource` | `http_resource` (`HTTPResourceComponent`), called from an asset |
 | ExecuteSSISPackage | `ssis` | `ssis_workspace` (`SsisWorkspaceComponent`) |
 | SynapseNotebook, SparkJob | `synapse` | `azure_synapse` (`AzureSynapseComponent`) |
-| Databricks notebook, JAR, Python | `databricks` | `databricks_resource` (`DatabricksResourceComponent`), `submit_run_and_wait` (next library release) |
+| Databricks notebook, JAR, Python | `databricks` | `databricks_resource` (`DatabricksResourceComponent`), `submit_run_and_wait` |
 | ScheduleTrigger | `cron schedule` | `cron_schedule` (`CronScheduleComponent`), or `dg.ScheduleDefinition` |
 | BlobEventsTrigger | `adls monitor` | `adls_monitor` (`ADLSMonitorSensorComponent`) |
 | CustomEventsTrigger | `event grid` | `event_grid_sensor` (`EventGridSensorComponent`) |

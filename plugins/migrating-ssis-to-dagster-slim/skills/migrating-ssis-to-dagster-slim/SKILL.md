@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the SSIS project is only read as text. Needs no SQL Server or SSISDB access, environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # SSIS to Dagster: spec, then rewrite
@@ -23,7 +23,7 @@ This is the slim edition of the SSIS migration skill from Eric's component libra
 ## Companion skills and tools
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills). Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
-- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions. Add the component library with `uv add dagster-community-components` (0.10.280 or later; the field names below were checked against it), plus `sqlalchemy`, `pandas` and the SQLAlchemy driver your connection URLs name (`pyodbc` for SQL Server).
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions. Add the component library with `uv add dagster-community-components` (0.10.282 or later; the field names below were checked against it), plus `sqlalchemy`, `pandas` and the SQLAlchemy driver your connection URLs name (`pyodbc` for SQL Server).
 - **Components first.** Before hand-writing an asset for a task, look for a component in Eric's component library (if the `dagster-component` CLI is installed: `dagster-component search "<service> <action>" --json`, then `info <id>` and `schema <id> --format json` before writing a `defs.yaml`). Never claim "no component exists" without searching. Never invent a component id or field. A `defs.yaml` names the class: `type: dagster_community_components.<ClassName>`.
 
 **Search terms for common tasks** (then `info` and `schema` before writing YAML; the full table is [references/mapping.md](references/mapping.md)):
@@ -32,10 +32,10 @@ This is the slim edition of the SSIS migration skill from Eric's component libra
 |---|---|---|
 | Execute SQL | `sql statement` | `sql_asset` (`SqlAssetComponent`) |
 | Data Flow: one SQL source to one SQL table | `sql to database` | `sql_to_database_asset` (`SQLToDatabaseAssetComponent`); same database: `INSERT ... SELECT` in `sql_asset` |
-| Data Flow: flat file to one SQL table | `object store copy` | `object_store_copy_asset` with a table destination: pending, see [references/mapping.md](references/mapping.md#pending-file-to-table-copies) |
+| Data Flow: flat file to one SQL table | `object store copy` | `object_store_copy_asset` with `dest_table`, see [references/mapping.md](references/mapping.md#file-to-table-copies) |
 | Data Flow: SQL source, transforms, SQL / Excel destinations | `dataframe` | `dataframe_from_sql`, `dataframe_transform_chain`, `dataframe_to_table`, `dataframe_to_excel` |
 | Data Flow: Lookup, Pivot, Unpivot, SCD wizard | `lookup`, `pivot`, `scd` | `lookup`, `pivot`, `unpivot`, `scd_type_2` |
-| File System Task (copy, move) | `object store copy` | `object_store_copy_asset` (`ObjectStoreCopyAssetComponent`) |
+| File System Task (copy, move, create directory) | `object store copy` | `object_store_copy_asset` (`ObjectStoreCopyAssetComponent`) |
 | FTP Task | `ftp` | `ftp_transfer_asset` + `ftp_resource` |
 | Send Mail | `email send` | `email_send_asset` + `smtp_resource` |
 | Execute Process | `shell command` | `shell_command_asset` (`ShellCommandAssetComponent`) |

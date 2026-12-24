@@ -24,7 +24,7 @@ Two shapes:
 | `DockerOperator`, `@task.docker` | `docker_container_asset` | asset component |
 | `KubernetesPodOperator` | `k8s_job_asset` | asset component |
 | `SQLExecuteQueryOperator`, `PostgresOperator`, `MySqlOperator`, other database SQL operators (not Snowflake) | `sql_url_resource` | resource: `execute`, one statement per call, URL from `<CONN>_URL` |
-| `SnowflakeOperator`, `SQLExecuteQueryOperator` on Snowflake | `snowflake_sql_asset` | asset component (`sql`, `warehouse`, `database`, `schema`, `role`, `parameters`) |
+| `SnowflakeOperator`, `SQLExecuteQueryOperator` on Snowflake | `sql_asset` with `resource_key` pointing at a `snowflake_resource` | asset component (`sql`, `parameters` in `%(name)s` style; `warehouse` / `database` / `schema` / `role` become `pre_sql` `USE ...` statements; `num_statements: 0` for multi-statement `sql`) |
 | `CopyFromExternalStageToSnowflakeOperator` | `snowflake_copy_into_asset` | asset component |
 | `HttpOperator`, `SimpleHttpOperator` | `http_resource` | resource: `request` (GET `data` becomes `params`) |
 | `HttpSensor` | `http_resource` | resource inside a sensor or poll loop |
@@ -34,18 +34,19 @@ Two shapes:
 | `LambdaInvokeFunctionOperator` | `lambda_resource` | resource: `invoke` |
 | `AthenaOperator` | `athena_resource` | resource: `run_query_and_wait` |
 | `RedshiftDataOperator` | `redshift_data_api_resource` | resource: `execute_and_wait` |
-| `S3ToRedshiftOperator` | `s3_to_database_asset` | asset component (partial: check `column_list`, `method`) |
-| `S3ListOperator` | `s3_list_keys_asset` | asset component |
-| `LocalFilesystemToS3Operator` | `s3_upload_file_asset` | asset component |
-| `S3CopyObjectOperator`, `S3DeleteObjectsOperator` | `s3_copy_object_asset`, `s3_delete_objects_asset` | asset components |
-| `S3CreateBucketOperator`, `S3DeleteBucketOperator` | `s3_bucket_resource` | resource |
+| `S3ToRedshiftOperator` | `object_store_copy_asset` | asset component: `dest_table`, `table_schema`, `table_load_method: redshift_copy`, `redshift_iam_role`, `redshift_copy_options` (`copy_options`); `method` APPEND / REPLACE / UPSERT is `table_if_exists` append / replace / upsert (+ `table_upsert_keys`). Partial: check `column_list` |
+| `S3ListOperator` | `file_lister` | asset component (`path`, `prefix`, `include_folders`) |
+| `LocalFilesystemToS3Operator`, `S3CopyObjectOperator` | `object_store_copy_asset` | asset component (`source_url`, `dest_url`, `overwrite`; ACL and server-side encryption via `dest_write_options`) |
+| `S3DeleteObjectsOperator` | `fsspec_delete_asset` | asset component (`paths`, or `paths_asset_key` for keys an upstream asset produced) |
+| `S3CreateBucketOperator`, `S3DeleteBucketOperator` | `aws_s3_resource` | resource: `create_bucket` / `ensure_bucket`, `delete_bucket` |
 | `EmrCreateJobFlowOperator`, `EmrAddStepsOperator`, `EmrTerminateJobFlowOperator` | `emr_resource` | resource: `create_cluster_and_wait`, `submit_step_and_wait`, `terminate_cluster` (terminate in `finally`) |
 | `SparkSubmitOperator` | `spark_submit_resource` | resource (all flags; keytab and principal as `extra_args`) |
-| `DatabricksRunNowOperator`, `DatabricksSubmitRunOperator` | `databricks_jobs_resource` | resource: `run_now_and_wait`, `submit_run_and_wait` |
+| `DatabricksRunNowOperator`, `DatabricksSubmitRunOperator` | `databricks_resource` | resource: `run_now_and_wait`, `submit_run_and_wait` |
 | `DatabricksSqlOperator` | `databricks_sql_resource` | resource: `execute` |
 | `BigQueryCreateEmptyDatasetOperator`, `...DeleteDatasetOperator`, `...CreateEmptyTableOperator`, `...DeleteTableOperator`, `BigQueryValueCheckOperator` | `bigquery_ddl_resource` | resource |
 | `BigQueryInsertJobOperator` | `bigquery_resource` | resource, the job config run in an asset |
-| `GCSCreateBucketOperator`, `GCSDeleteBucketOperator` | `gcs_bucket_resource` | resource |
+| `GCSCreateBucketOperator`, `GCSDeleteBucketOperator` | `gcs_object_resource` | resource: `create_bucket` / `ensure_bucket`, `delete_bucket` |
+| `GCSToGCSOperator`, `GCSSynchronizeBucketsOperator` | `object_store_copy_asset` | asset component (`gs://` `source_url` / `dest_url`, `wildcard`; synchronize: `mode: sync`, `delete_extra`, `recursive`) |
 | `DataprocCreateClusterOperator`, `...SubmitJobOperator`, `...DeleteClusterOperator`, `...CreateBatchOperator` | `dataproc_resource` | resource: `ensure_cluster`, `submit_job_and_wait`, `delete_cluster`, `create_batch_and_wait` |
 | `PubSubCreateTopicOperator`, `...PublishMessageOperator`, subscription operators | `pubsub_resource` | resource: `ensure_topic`, `publish`, `ensure_subscription` |
 | `TeradataOperator`, `BteqOperator` | `sql_url_resource` (plain SQL) or `teradata_resource` (BTEQ control flow) | resource |

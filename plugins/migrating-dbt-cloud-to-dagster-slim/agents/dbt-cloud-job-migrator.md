@@ -9,7 +9,7 @@ Follow the `migrating-dbt-cloud-to-dagster-slim` skill for this one job: fact sh
 
 What you may write:
 
-- `src/<pkg>/defs/<project>/jobs/<job_slug>_<id>/`, `src/<pkg>/defs/<project>/triggers/<job_slug>_<id>.py` (completion triggers only), `tests/test_job_<id>.py`, `rewrite/job_<id>.md`, and anything under `tmp/job_<id>/`.
+- `src/<pkg>/defs/<project>/jobs/<job_slug>_<id>/`, `src/<pkg>/defs/<project>/triggers/<job_slug>_<id>/` (completion triggers only; `<job_slug>_<id>.py` for the fallback sensor on a library older than 0.10.282), `tests/test_job_<id>.py`, `rewrite/job_<id>.md`, and anything under `tmp/job_<id>/`.
 - Nothing else. Do not edit `profiles.yml`, the component subclass, the project's `dbt/defs.yaml`, `freshness/defs.yaml`, `pyproject.toml`, `.env.example` or the migration log: ask for changes in your report.
 
 Run checks with `DAGSTER_HOME=tmp/job_<id>/dagster_home`, `DBT_TARGET=local_duckdb` and `DBT_DUCKDB_PATH=tmp/job_<id>/check.duckdb`, and keep every temporary file in `tmp/job_<id>/`. Never use real credentials or production targets.

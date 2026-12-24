@@ -70,7 +70,7 @@ Credential-looking names: `pass`, `pwd`, `secret`, `token`, `api_key`, `private_
 | Source freshness | `run_generate_sources: true`, or a `dbt source freshness` step | `freshness_check` per source, `evaluation: dbt` |
 | Docs | `generate_docs`, `dbt docs generate` | Not run (`DOCS`) |
 | Schedule | `triggers.schedule` + `schedule.cron` | `cron_schedule`, `execution_timezone: UTC`, `if_running: queue`, `default_status: STOPPED` |
-| Completion trigger | `job_completion_trigger_condition.condition` {`job_id`, `project_id`, `statuses`} | A small `@dg.sensor(job_name=...)` over the upstream job's finished runs, one run per upstream run with a matching status, tag `if_running/job`, STOPPED (project-layout.md) |
+| Completion trigger | `job_completion_trigger_condition.condition` {`job_id`, `project_id`, `statuses`} | `event_automation`: one `run_status` trigger per status (`job_name` = the upstream job) and a `launch_job` action (`if_running: queue`), one run per upstream run with a matching status, STOPPED (project-layout.md; library 0.10.282+, else the hand-written sensor fallback there) |
 | CI job | `job_type: ci`, `triggers.github_webhook` / `git_provider_webhook`, `run_compare_changes` | Deferred (`CI_JOB`, `ADVANCED_CI`); the CI template |
 | Merge job | `job_type: merge`, `triggers.on_merge` | Deferred (`MERGE_JOB`); the deploy pipeline |
 | Deferral | `deferring_environment_id`, `deferring_job_definition_id` | Not carried (`DEFERRAL`) |

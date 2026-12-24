@@ -1,6 +1,6 @@
 # Project layout: the files to write
 
-Every file below was loaded with `dg check defs` and its jobs checked with `pytest` and `dg launch` on Dagster 1.13.35, dagster-dbt 0.29.35, dbt-core 1.10 with dbt-duckdb, and `dagster-community-components` 0.10.280, using the jaffle_shop project and a synthetic dbt Cloud export. Copy the shapes; check fields with each component's schema for your version.
+Every file below was loaded with `dg check defs` and its jobs checked with `pytest` and `dg launch` on Dagster 1.13.35, dagster-dbt 0.29.35, dbt-core 1.10 with dbt-duckdb, and `dagster-community-components` 0.10.280 (the `event_automation` completion trigger: its sensors on 0.10.282), using the jaffle_shop project and a synthetic dbt Cloud export. Copy the shapes; check fields with each component's schema for your version.
 
 ## Contents
 
@@ -31,7 +31,7 @@ Every file below was loaded with `dg check defs` and its jobs checked with `pyte
     dbt_profiles/<project>/profiles.yml
     defs/<project>/dbt/defs.yaml     the project's dbt component
     defs/<project>/jobs/<job_slug>_<id>/defs.yaml
-    defs/<project>/triggers/__init__.py, <job_slug>_<id>.py   completion triggers
+    defs/<project>/triggers/<job_slug>_<id>/defs.yaml   completion triggers (event_automation)
     defs/<project>/freshness/defs.yaml
   tests/test_dbt_cloud_jobs.py
 ```
@@ -43,7 +43,7 @@ Every file below was loaded with `dg check defs` and its jobs checked with `pyte
 Create the project with `uvx create-dagster project <name> --uv-sync`. It already has `registry_modules = ["<pkg>.components.*"]` under `[tool.dg.project]` and a `definitions.py` that calls `load_from_defs_folder`; keep both. Then:
 
 ```
-uv add dagster-dbt "dagster-community-components>=0.10.280" "dbt-core~=1.9.0" "dbt-snowflake~=1.9.0" pyyaml
+uv add dagster-dbt "dagster-community-components>=0.10.282" "dbt-core~=1.9.0" "dbt-snowflake~=1.9.0" pyyaml
 uv add --dev pytest "dbt-duckdb~=1.9.0"
 ```
 
@@ -337,13 +337,37 @@ attributes:
 
 ## A completion trigger
 
-A run-status sensor can only launch a job *definition*, and these jobs are defined in YAML, so the trigger is a plain sensor that targets the job by name and reads the upstream job's finished runs. `src/<pkg>/defs/<project>/triggers/<job_slug>_<id>.py` (plus an empty `__init__.py` in `triggers/`), for job 2003 that ran after job 2001 on success or error:
+`event_automation` with one `run_status` trigger per status and a `launch_job` action (library 0.10.282 or later). With a `launch_job` action, a run-status trigger builds a plain sensor that targets the job by name, so it launches a job defined by another component (here the `asset_job`). It checks the run history every 30 seconds, ignores runs that finished before it was first turned on, and launches the job at most once per upstream run (run key `<upstream run id>-<job>`). `src/<pkg>/defs/<project>/triggers/<job_slug>_<id>/defs.yaml`, for job 2003 that ran after job 2001 on success or error:
+
+```yaml
+# dbt Cloud job 2003 ran when job 2001 finished with success or error: launch its Dagster job after each such run.
+type: dagster_community_components.EventAutomationComponent
+attributes:
+  name: dbt_cloud_finance_marts_after_nightly_after_dbt_cloud_nightly_build
+  description: dbt Cloud job 2003 ran when job 2001 finished with success or error
+  default_status: STOPPED
+  when:                                  # OR: one trigger per dbt Cloud status (10 SUCCESS, 20 FAILURE, 30 CANCELED)
+    - type: run_status
+      status: SUCCESS
+      job_name: dbt_cloud_nightly_build
+    - type: run_status
+      status: FAILURE
+      job_name: dbt_cloud_nightly_build
+  then:
+    - type: launch_job
+      job_name: dbt_cloud_finance_marts_after_nightly
+      if_running: queue                  # tag if_running/job: <job>, as the job's schedule queues
+```
+
+Each trigger becomes its own sensor, named `<name>__run_status_<i>` (`i` = its position in `when`). The job's own tags (`dbt_cloud/cli_args`, `dbt_cloud/env`) are applied to every run of the job, so the triggered run carries them. The job's `defs.yaml` header says `replaced by event_automation <name> (defs/<project>/triggers/)`.
+
+**Fallback for library < 0.10.282**, where a run-status trigger cannot launch a job defined in YAML by name: a plain sensor in `src/<pkg>/defs/<project>/triggers/<job_slug>_<id>.py` (plus an empty `__init__.py` in `triggers/`; a folder holding a `defs.yaml` does not load Python next to it). Prefer upgrading the library.
 
 ```python
 """dbt Cloud job 2003 ran when job 2001 finished with success or error: a sensor that launches its Dagster job by name.
 
-A run_status_sensor can only launch a job definition, and this job is defined in YAML (asset_job), so the sensor reads the
-upstream job's finished runs instead: one run of the job per finished upstream run, keyed by the upstream run id.
+Fallback for dagster-community-components < 0.10.282 (use event_automation from 0.10.282): the sensor reads the
+upstream job's finished runs: one run of the job per finished upstream run, keyed by the upstream run id.
 """
 import dagster as dg
 
@@ -366,8 +390,6 @@ def finance_marts_after_nightly(context: dg.SensorEvaluationContext):
     context.update_cursor(str(new[-1].update_timestamp.timestamp()))
     return [dg.RunRequest(run_key=r.dagster_run.run_id, tags={"if_running/job": JOB}) for r in new]
 ```
-
-The job's own tags (`dbt_cloud/cli_args`, `dbt_cloud/env`) are applied to every run of the job, so the triggered run carries them. The job's `defs.yaml` header says `replaced by sensor <name> (defs/<project>/triggers/)`.
 
 ## Source freshness
 
@@ -415,6 +437,7 @@ Import it from its module path, never `dagster_community_components.EnrichedDbtP
 """Acceptance checks 3 to 5 for the migrated dbt Cloud jobs."""
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import dagster as dg
@@ -478,15 +501,24 @@ def test_tags_and_schedules(d):
 
 
 def test_completion_trigger_launches_once_per_finished_upstream_run(d):
-    sensor = d.resolve_sensor_def("dbt_cloud_finance_marts_after_nightly_after_dbt_cloud_nightly_build")
-    assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
+    name = "dbt_cloud_finance_marts_after_nightly_after_dbt_cloud_nightly_build"
+    sensors = [d.resolve_sensor_def(f"{name}__run_status_{i}") for i in (0, 1)]    # SUCCESS, FAILURE
     with dg.instance_for_test() as instance:
-        ctx = dg.build_sensor_context(instance=instance)
-        assert isinstance(sensor(ctx), dg.SkipReason)                      # the first tick sets the cursor
+        cursors = []
+        for sensor in sensors:
+            assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
+            ctx = dg.build_sensor_context(instance=instance)
+            assert isinstance(sensor(ctx), dg.SkipReason)                  # the first tick sets the cursor
+            cursors.append(ctx.cursor)
+        time.sleep(1.1)                                                    # run timestamps are stored to the second
         for status in (dg.DagsterRunStatus.SUCCESS, dg.DagsterRunStatus.FAILURE, dg.DagsterRunStatus.CANCELED):
             instance.add_run(dg.DagsterRun(job_name="dbt_cloud_nightly_build", run_id=f"up-{status.value.lower()}", status=status))
-        reqs = sensor(dg.build_sensor_context(instance=instance, cursor=ctx.cursor))
-        assert sorted(r.run_key for r in reqs) == ["up-failure", "up-success"]   # cancelled does not trigger, as in dbt Cloud
+        keys = []
+        for sensor, cursor in zip(sensors, cursors):
+            result = sensor(dg.build_sensor_context(instance=instance, cursor=cursor))
+            keys += [r.run_key for r in getattr(result, "run_requests", None) or []]
+        job = "dbt_cloud_finance_marts_after_nightly"
+        assert sorted(keys) == [f"up-failure-{job}", f"up-success-{job}"]   # cancelled does not trigger, as in dbt Cloud
 ```
 
 `dbt ls` applies dbt's indirect test selection, as `dbt build` does, so the comparison also catches a test the job would add or drop. For a `seed` / `run` / `snapshot` / `test` step, pass `--resource-type seed|model|snapshot|test` with its selection; a step without `--select` passes none.

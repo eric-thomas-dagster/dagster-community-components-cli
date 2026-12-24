@@ -54,7 +54,7 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 | `PythonOperator`, `@task` | Asset (or op) running the same function | MECH | JUDG if it reads XCom, the context or `ti` |
 | `BashOperator`, `@task.bash` | Asset running the command (`subprocess`, `PipesSubprocessClient`, or a shell-command component) | MECH | Run under `bash -c` so `set -e`, pipes, heredocs behave. Airflow ran it in a temporary directory: watch relative paths. Exit code 99 means skip (`skip_on_exit_code`), any other non-zero fails |
 | `BashOperator(bash_command=fn)`, `@task.bash` | Call `fn` unchanged to build the command, render its Jinja at run time (`jinja2`, Airflow-like context), then run it | MECH | Keep the template as Jinja; `literal(...)` text is printed as written |
-| SQL operators (`SQLExecuteQueryOperator`, `PostgresOperator`, `SnowflakeOperator`, `BigQueryInsertJobOperator`, ...) | A resource (official `dagster-<vendor>` or a registry SQL resource) used inside the asset, or a SQL component | MECH | Render templated SQL with the partition's date before running |
+| SQL operators (`SQLExecuteQueryOperator`, `PostgresOperator`, `SnowflakeOperator`, `BigQueryInsertJobOperator`, ...) | A resource (official `dagster-<vendor>` or a registry SQL resource) used inside the asset, or a SQL component (`sql_asset` with `resource_key`, e.g. a `snowflake_resource`) | MECH | Render templated SQL with the partition's date before running |
 | SQL check operators (`SQLCheckOperator`, `SQLValueCheckOperator`, `SQLThresholdCheckOperator`, ...) | A blocking asset check on the table it guards | MECH | |
 | Transfer operators (`S3ToSnowflakeOperator`, `GCSToBigQueryOperator`, ...) | An asset using both resources, or an ingestion component | JUDG | Search the registry first |
 | HTTP (`SimpleHttpOperator`, `HttpOperator`) | `requests` with a resource for the base URL and auth | MECH | |
@@ -65,7 +65,7 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 | `ExternalPythonOperator`, `@task.external_python` | `PipesSubprocessClient` on that interpreter; arguments as `extras`, return value as a custom message | MECH | JSON only; the script cannot read the Airflow context |
 | dbt (Cosmos `DbtDag`, `DbtTaskGroup`; `BashOperator` running `dbt`) | `dagster_dbt.DbtProjectComponent` (a `defs.yaml`) or `@dbt_assets` | MECH | Per-model assets and checks replace the Cosmos tasks. Map `ProfileConfig` to an `env_var()` `profiles.yml`; never copy a profiles file. Pin the dbt target to dev for validation |
 | dbt Cloud, Fivetran, Airbyte operators | The official integration (`dagster-dbt` Cloud, `dagster-fivetran`, `dagster-airbyte`) | MECH | |
-| Databricks (`DatabricksRunNowOperator`, `DatabricksSubmitRunOperator`, notebook, SQL) | `dagster-databricks` (Pipes or job client) or a Databricks resource | JUDG | |
+| Databricks (`DatabricksRunNowOperator`, `DatabricksSubmitRunOperator`, notebook, SQL) | `dagster-databricks` (Pipes or job client) or the registry's `databricks_resource` (`run_now_and_wait`, `submit_run_and_wait`) | JUDG | |
 | Spark submit, EMR, Dataproc (create cluster, submit, delete) | Pipes clients or resources; fold create/delete around the job (`try/finally`) | JUDG | |
 | `BranchPythonOperator`, `@task.branch` | Optional outputs (`multi_asset` with `AssetOut(is_required=False)`) or a branch op in a `graph_asset` | MECH to JUDG | See control-flow.md |
 | `ShortCircuitOperator`, `@task.short_circuit` | Always-materialized decision asset plus a skippable marker | MECH to JUDG | See control-flow.md |
@@ -126,7 +126,7 @@ These have no Dagster counterpart; rewrite the code that uses them.
 |---|---|---|
 | `context["ti"]`, `get_current_context()` | `context: dg.AssetExecutionContext` (run id, partition key, log) | JUDG |
 | `ti.xcom_push` / `ti.xcom_pull` | Return values and inputs (see Behaviour) | JUDG |
-| `AirflowSkipException` | An optional output not yielded, or `airflow/state: skipped` metadata (see control-flow.md) | JUDG |
+| `AirflowSkipException` | An optional output not yielded, or `airflow/state: skipped` metadata (`task_graph_job` also writes it as `task/state`; see control-flow.md) | JUDG |
 | `AirflowFailException` | `raise dg.Failure(..., allow_retries=False)` | MECH |
 | `DagRun`, `TaskInstance`, `XCom.get_many`, `@provide_session` with `session.query(...)` | `context.instance` (`get_runs`, `get_latest_materialization_event`), upstream asset values; a Variable or Connection query becomes an environment read | REDESIGN |
 | `ObjectStoragePath("s3://...")` | `pathlib.Path` for local, `universal_pathlib.UPath` or a resource for object stores | MECH |
