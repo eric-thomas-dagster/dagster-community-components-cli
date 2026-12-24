@@ -1,0 +1,522 @@
+# Project layout: the files to write
+
+Every file below was loaded with `dg check defs` and its jobs checked with `pytest` and `dg launch` on Dagster 1.13.35, dagster-dbt 0.29.35, dbt-core 1.10 with dbt-duckdb, and `dagster-community-components` 0.10.280, using the jaffle_shop project and a synthetic dbt Cloud export. Copy the shapes; check fields with each component's schema for your version.
+
+## Contents
+
+- [The tree](#the-tree)
+- [pyproject.toml and definitions.py](#pyprojecttoml-and-definitionspy)
+- [The component subclass](#the-component-subclass)
+- [The project's dbt component](#the-projects-dbt-component)
+- [profiles.yml and .env.example](#profilesyml-and-envexample)
+- [A job folder](#a-job-folder)
+- [A completion trigger](#a-completion-trigger)
+- [Source freshness](#source-freshness)
+- [The enriched fallback](#the-enriched-fallback)
+- [The acceptance test](#the-acceptance-test)
+- [CI template](#ci-template)
+
+## The tree
+
+```
+<project>/
+  pyproject.toml
+  .env.example                       every credential and variable NAME, no values
+  rewrite/job_<id>.md                fact sheets; rewrite/migration-log.md
+  src/<pkg>/
+    definitions.py
+    components/__init__.py
+    components/dbt_cloud_project.py  the DbtCloudProjectComponent subclass
+    dbt_projects/<project>/          the dbt project, copied unchanged
+    dbt_profiles/<project>/profiles.yml
+    defs/<project>/dbt/defs.yaml     the project's dbt component
+    defs/<project>/jobs/<job_slug>_<id>/defs.yaml
+    defs/<project>/triggers/__init__.py, <job_slug>_<id>.py   completion triggers
+    defs/<project>/freshness/defs.yaml
+  tests/test_dbt_cloud_jobs.py
+```
+
+`<project>` is the dbt Cloud project name as a slug (`Jaffle Analytics` -> `jaffle_analytics`). `<job_slug>` is the job name the same way.
+
+## pyproject.toml and definitions.py
+
+Create the project with `uvx create-dagster project <name> --uv-sync`. It already has `registry_modules = ["<pkg>.components.*"]` under `[tool.dg.project]` and a `definitions.py` that calls `load_from_defs_folder`; keep both. Then:
+
+```
+uv add dagster-dbt "dagster-community-components>=0.10.280" "dbt-core~=1.9.0" "dbt-snowflake~=1.9.0" pyyaml
+uv add --dev pytest "dbt-duckdb~=1.9.0"
+```
+
+Pin dbt-core and the adapter to the dbt Cloud environment's minor version. Add to `.gitignore`: `*.duckdb`, `.env`, `src/*/dbt_projects/*/target/`, `src/*/dbt_projects/*/dbt_packages/`, `src/*/dbt_projects/*/logs/`, `src/*/defs/**/.local_defs_state/`.
+
+## The component subclass
+
+`src/<pkg>/components/dbt_cloud_project.py`, copied as it is. It is a plain `DbtProjectComponent` subclass using the two documented extension points: `get_cli_args` appends the job's `dbt_cloud/cli_args` tag (allowlisted flags only), and `execute` applies the `dbt_cloud/env` tag around the dbt call.
+
+```python
+"""DbtProjectComponent with per-run dbt flags and environment variables, for jobs migrated from dbt Cloud.
+
+dbt Core runs exactly as dagster-dbt runs it (`dbt build` on the selected nodes, tests as asset checks). The only addition:
+a dbt Cloud job's own flags and its job-level environment variable overrides travel as tags on the Dagster job that replaced
+it, and this component applies them to that run:
+
+    dbt_cloud/cli_args: "--full-refresh --vars '{\"run_type\": \"full\"}'"   (shell syntax, only the flags in the allowlist)
+    dbt_cloud/env:      "DBT_SOURCE_DATABASE=RAW_BACKFILL"                   (shell-style NAME=value pairs, non-secret values only)
+
+Remove it (use dagster_dbt.DbtProjectComponent) once no job sets these tags.
+"""
+import os
+import shlex
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import dagster as dg
+from dagster_dbt import DbtCliResource, DbtProjectComponent
+
+CLI_TAG = "dbt_cloud/cli_args"
+ENV_TAG = "dbt_cloud/env"
+ALLOWED_VALUE = {"--vars", "--threads", "--warn-error-options", "--indirect-selection", "--event-time-start", "--event-time-end"}
+ALLOWED_BOOL = {"--full-refresh", "--fail-fast", "--warn-error", "--empty", "--store-failures", "--no-partial-parse"}
+
+
+def parse_cli_tag(raw: str) -> list[str]:
+    """The tag's flags, refusing anything outside the allowlist (selection stays Dagster's job)."""
+    tokens = shlex.split(raw or "")
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t in ALLOWED_BOOL:
+            out.append(t)
+            i += 1
+        elif t in ALLOWED_VALUE and i + 1 < len(tokens):
+            out += [t, tokens[i + 1]]
+            i += 2
+        else:
+            raise dg.Failure(f"{CLI_TAG}: flag {t!r} is not allowed (allowed: {sorted(ALLOWED_BOOL | ALLOWED_VALUE)})")
+    return out
+
+
+def parse_env_tag(raw: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for pair in shlex.split(raw or ""):
+        name, eq, value = pair.partition("=")
+        if not eq or not name.isidentifier():
+            raise dg.Failure(f"{ENV_TAG}: expected NAME=value pairs, got {pair!r}")
+        out[name] = value
+    return out
+
+
+@contextmanager
+def _environ(overrides: dict[str, str]):
+    old = {k: os.environ.get(k) for k in overrides}
+    os.environ.update(overrides)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+class DbtCloudJobTags:
+    """Mixin for a DbtProjectComponent subclass: applies the `dbt_cloud/cli_args` and `dbt_cloud/env` run tags."""
+
+    def get_cli_args(self, context: dg.AssetExecutionContext) -> list[str]:
+        args = list(super().get_cli_args(context))
+        extra = parse_cli_tag(context.run.tags.get(CLI_TAG, ""))
+        if extra:
+            context.log.info(f"dbt flags from the migrated dbt Cloud job: {extra}")
+        return args + extra
+
+    def execute(self, context: dg.AssetExecutionContext, dbt: DbtCliResource) -> Iterator:
+        env = parse_env_tag(context.run.tags.get(ENV_TAG, ""))
+        if env:
+            context.log.info(f"environment overrides from the migrated dbt Cloud job: {sorted(env)}")
+        with _environ(env):
+            yield from super().execute(context, dbt)
+
+
+class DbtCloudProjectComponent(DbtCloudJobTags, DbtProjectComponent):
+    """A dagster_dbt.DbtProjectComponent that also applies the `dbt_cloud/cli_args` and `dbt_cloud/env` run tags."""
+```
+
+`src/<pkg>/components/__init__.py`:
+
+```python
+from .dbt_cloud_project import DbtCloudProjectComponent
+
+__all__ = ["DbtCloudProjectComponent"]
+```
+
+`--target` is not in the allowlist on purpose: each Dagster deployment picks its output with `DBT_TARGET`. A flag outside the allowlist fails the run with a clear message instead of changing what dbt selects.
+
+## The project's dbt component
+
+`src/<pkg>/defs/<project>/dbt/defs.yaml`:
+
+```yaml
+# dbt Cloud project 101 (Jaffle Analytics), run by dbt Core. Models, seeds and snapshots are assets; tests are asset checks.
+type: dbtmig.components.dbt_cloud_project.DbtCloudProjectComponent
+attributes:
+  project:
+    project_dir: "{{ project_root }}/src/dbtmig/dbt_projects/jaffle_analytics"
+    profiles_dir: "{{ project_root }}/src/dbtmig/dbt_profiles/jaffle_analytics"
+    profile: jaffle_shop
+  translation:
+    group_name: jaffle_analytics
+  op:
+    name: jaffle_analytics_dbt
+```
+
+`profile` is the `profile:` in `dbt_project.yml`. The component prepares the manifest (`dbt parse`) as defs state when definitions load in development; no warehouse connection is needed for that, only the adapter package.
+
+## profiles.yml and .env.example
+
+`src/<pkg>/dbt_profiles/<project>/profiles.yml`, one output per deployment environment plus `local_duckdb`:
+
+```yaml
+# dbt Core profiles from the dbt Cloud deployment environments of project 101 (Jaffle Analytics).
+# Credentials are env_var() NAMES only (see .env.example). Pick the output per Dagster deployment with DBT_TARGET.
+jaffle_shop:
+  target: "{{ env_var('DBT_TARGET', 'prod') }}"
+  outputs:
+    prod:                       # Production (1002), primary
+      type: snowflake
+      account: example-xy12345
+      database: ANALYTICS
+      warehouse: TRANSFORMING
+      role: TRANSFORMER
+      user: "{{ env_var('DBT_PRODUCTION_USER') }}"
+      password: "{{ env_var('DBT_PRODUCTION_PASSWORD') }}"
+      client_session_keep_alive: false
+      schema: analytics
+      threads: 8
+      query_tag: dbt_cloud_prod          # extended attributes, applied on top
+      reuse_connections: true
+    staging:                    # Staging (1003): its jobs run from a second Dagster deployment
+      type: snowflake
+      account: example-xy12345
+      database: ANALYTICS_STAGING
+      warehouse: TRANSFORMING_XS
+      role: TRANSFORMER
+      user: "{{ env_var('DBT_STAGING_USER') }}"
+      private_key: "{{ env_var('DBT_STAGING_PRIVATE_KEY') }}"
+      private_key_passphrase: "{{ env_var('DBT_STAGING_PRIVATE_KEY_PASSPHRASE', '') }}"
+      schema: analytics_staging
+      threads: 4
+    local_duckdb:               # validation only
+      type: duckdb
+      path: "{{ env_var('DBT_DUCKDB_PATH', 'local_dev.duckdb') }}"
+      schema: main
+      threads: 4
+```
+
+dbt renders only the selected output, so `DBT_TARGET=local_duckdb` needs none of the warehouse variables.
+
+`.env.example` lists names only:
+
+```
+# Which profiles.yml output this deployment uses (prod, staging, local_duckdb)
+DBT_TARGET=
+# Production environment credentials
+DBT_PRODUCTION_USER=
+DBT_PRODUCTION_PASSWORD=
+# dbt Cloud environment variables (effective in Production)
+DBT_SOURCE_DATABASE=RAW
+DBT_ENV_CUSTOM_ENV_TEAM=analytics
+DBT_ENV_SECRET_SNOWFLAKE_PASSWORD=
+```
+
+## A job folder
+
+`src/<pkg>/defs/<project>/jobs/<job_slug>_<id>/defs.yaml`. One YAML document per object, `---` between them. The `#` header names every step, the trigger and every difference.
+
+A scheduled job with two steps, source freshness, docs and a timeout (dbt Cloud job 2001: `dbt seed`, `dbt build --exclude tag:weekly`, `run_generate_sources: true`, `generate_docs: true`, `timeout_seconds: 3600`, cron `0 6 * * *`):
+
+```yaml
+# dbt Cloud job 2001: Nightly build (scheduled), environment Production (primary).
+# dbt seed: replaced by asset_job dbt_cloud_nightly_build
+# dbt build --exclude tag:weekly: replaced by asset_job dbt_cloud_nightly_build
+# run_generate_sources: replaced by freshness_check jaffle_raw_raw_orders_freshness, jaffle_raw_raw_payments_freshness
+# generate_docs: not run: DOCS
+# schedule 0 6 * * * (UTC): replaced by cron_schedule dbt_cloud_nightly_build_schedule
+# - DBT_SELECTION (same): select fqn:*, exclude tag:weekly, evaluated when definitions load
+# - CHECKS_ADDED (same): the relationships test from orders to the excluded customers is left out (indirect exclusion)
+# - RUN_AS_BUILD (changed): dbt seed and dbt build run as one dbt build
+# - STEPS_MERGED (changed): 2 steps run as one build in dependency order
+# - SOURCE_FRESHNESS (same): 2 freshness checks, non-blocking, as the checkbox was
+# - DOCS (lost): no hosted docs site
+# - TIMEOUT (same): 3600 s as dagster/max_runtime
+# - NO_OVERLAP (changed): if_running queue; needs the instance run-queue limit
+# - SCHEDULE (same): cron in UTC, STOPPED
+type: dagster_community_components.AssetJobComponent
+attributes:
+  job_name: dbt_cloud_nightly_build
+  description: "dbt Cloud job 2001: Nightly build (Production)"
+  dbt_selection:
+    select: "fqn:*"
+    exclude: "tag:weekly"
+    project: jaffle_shop
+  asset_check_keys:
+    - jaffle_raw/raw_orders:jaffle_raw_raw_orders_freshness
+    - jaffle_raw/raw_payments:jaffle_raw_raw_payments_freshness
+  tags:
+    dbt_cloud/job_id: "2001"
+    dagster/max_runtime: "3600"
+---
+type: dagster_community_components.CronScheduleComponent
+attributes:
+  schedule_name: dbt_cloud_nightly_build_schedule
+  existing_job_name: dbt_cloud_nightly_build
+  cron_expression: "0 6 * * *"
+  execution_timezone: UTC
+  if_running: queue
+  default_status: STOPPED
+  description: "Schedule of dbt Cloud job 2001 (Nightly build), UTC"
+```
+
+Flags and a job-level override (job 2002: `dbt build --select tag:weekly+ --full-refresh --vars '{"run_type": "full"}'`, `settings.threads: 4` against the environment's 8, job override `DBT_SOURCE_DATABASE=RAW_BACKFILL`, and a secret override that is not carried):
+
+```yaml
+type: dagster_community_components.AssetJobComponent
+attributes:
+  job_name: dbt_cloud_weekly_full_refresh
+  description: "dbt Cloud job 2002: Weekly full refresh (Production)"
+  dbt_selection:
+    select: "tag:weekly+"
+    project: jaffle_shop
+  tags:
+    dbt_cloud/cli_args: "--full-refresh --vars '{\"run_type\": \"full\"}' --threads 4"
+    dbt_cloud/env: "DBT_SOURCE_DATABASE=RAW_BACKFILL"
+    dbt_cloud/job_id: "2002"
+```
+
+A run-operation after the models (job 2007: `dbt build --select stg_customers`, `dbt run-operation grant_select --args '{role: reporter}'`, manual):
+
+```yaml
+type: dagster_community_components.AssetJobComponent
+attributes:
+  job_name: dbt_cloud_grants_after_staging_refresh
+  description: "dbt Cloud job 2007: Grants after staging refresh (Production)"
+  dbt_selection:
+    select: "stg_customers"
+    project: jaffle_shop
+  asset_keys:
+    - dbt_cloud_grants_after_staging_refresh_grant_select
+  tags:
+    dbt_cloud/job_id: "2007"
+---
+type: dagster_community_components.DbtCommandAssetComponent
+attributes:
+  asset_name: dbt_cloud_grants_after_staging_refresh_grant_select
+  command: run-operation
+  macro: grant_select
+  macro_args: {role: reporter}
+  project_dir: "{{ project_root }}/src/dbtmig/dbt_projects/jaffle_analytics"
+  profiles_dir: "{{ project_root }}/src/dbtmig/dbt_profiles/jaffle_analytics"
+  profile: jaffle_shop
+  group_name: jaffle_analytics
+  deps: [stg_customers]
+  description: "dbt run-operation grant_select from dbt Cloud job 2007"
+```
+
+A job whose steps are not one selection lists keys instead of `dbt_selection`:
+
+```yaml
+type: dagster_community_components.AssetJobComponent
+attributes:
+  job_name: dbt_cloud_mixed_steps
+  asset_keys: [stg_orders, orders]
+  asset_check_keys: ["orders:unique_orders_order_id", "orders:not_null_orders_order_id"]
+  asset_checks: listed          # only the tests dbt selected, not every check of a selected asset
+  tags: {dbt_cloud/job_id: "2011"}
+```
+
+## A completion trigger
+
+A run-status sensor can only launch a job *definition*, and these jobs are defined in YAML, so the trigger is a plain sensor that targets the job by name and reads the upstream job's finished runs. `src/<pkg>/defs/<project>/triggers/<job_slug>_<id>.py` (plus an empty `__init__.py` in `triggers/`), for job 2003 that ran after job 2001 on success or error:
+
+```python
+"""dbt Cloud job 2003 ran when job 2001 finished with success or error: a sensor that launches its Dagster job by name.
+
+A run_status_sensor can only launch a job definition, and this job is defined in YAML (asset_job), so the sensor reads the
+upstream job's finished runs instead: one run of the job per finished upstream run, keyed by the upstream run id.
+"""
+import dagster as dg
+
+UPSTREAM = "dbt_cloud_nightly_build"
+JOB = "dbt_cloud_finance_marts_after_nightly"
+STATUSES = [dg.DagsterRunStatus.SUCCESS, dg.DagsterRunStatus.FAILURE]
+
+
+@dg.sensor(name=f"{JOB}_after_{UPSTREAM}", job_name=JOB, minimum_interval_seconds=30,
+           default_status=dg.DefaultSensorStatus.STOPPED, description="dbt Cloud job 2003 ran when job 2001 finished with success or error")
+def finance_marts_after_nightly(context: dg.SensorEvaluationContext):
+    records = context.instance.get_run_records(dg.RunsFilter(job_name=UPSTREAM, statuses=STATUSES), limit=50)
+    if context.cursor is None:              # first tick: start from now, as a newly enabled dbt Cloud trigger does
+        context.update_cursor(str(max((r.update_timestamp.timestamp() for r in records), default=0.0)))
+        return dg.SkipReason("cursor initialised")
+    after = float(context.cursor)
+    new = sorted((r for r in records if r.update_timestamp.timestamp() > after), key=lambda r: r.update_timestamp)
+    if not new:
+        return dg.SkipReason(f"no newly finished run of {UPSTREAM}")
+    context.update_cursor(str(new[-1].update_timestamp.timestamp()))
+    return [dg.RunRequest(run_key=r.dagster_run.run_id, tags={"if_running/job": JOB}) for r in new]
+```
+
+The job's own tags (`dbt_cloud/cli_args`, `dbt_cloud/env`) are applied to every run of the job, so the triggered run carries them. The job's `defs.yaml` header says `replaced by sensor <name> (defs/<project>/triggers/)`.
+
+## Source freshness
+
+`src/<pkg>/defs/<project>/freshness/defs.yaml`, one document per source table, shared by the project's jobs (each job lists the check keys it runs in `asset_check_keys`):
+
+```yaml
+# dbt source freshness as asset checks on the source assets (run by the jobs that ran dbt source freshness).
+type: dagster_community_components.FreshnessCheckComponent
+attributes:
+  asset_key: jaffle_raw/raw_orders
+  check_name: jaffle_raw_raw_orders_freshness
+  evaluation: dbt
+  dbt_source: jaffle_raw.raw_orders
+  dbt_project_dir: "{{ project_root }}/src/dbtmig/dbt_projects/jaffle_analytics"
+  dbt_profiles_dir: "{{ project_root }}/src/dbtmig/dbt_profiles/jaffle_analytics"
+  dbt_profile: jaffle_shop
+  severity: ERROR
+  blocking: false
+```
+
+With `evaluation: dbt` the check runs `dbt source freshness --select source:<source>.<table>` with the project's own profiles, so `loaded_at_field`, `loaded_at_query`, the filter and `warn_after` (WARN) / `error_after` (ERROR) are dbt's. A source with no `loaded_at_field` / `loaded_at_query` uses the warehouse's metadata, as in dbt Cloud (`FRESHNESS_METADATA`).
+
+## The enriched fallback
+
+Only for a project whose manifest has exposures, metrics or semantic models (`jq '.exposures, .metrics, .semantic_models | length' target/manifest.json` after `dbt parse`). `src/<pkg>/components/dbt_cloud_enriched_project.py`:
+
+```python
+"""The fallback base for a migrated dbt project with exposures, metrics or semantic models (the registry's EnrichedDbtProjectComponent)."""
+from dagster_community_components.assets.dbt.enriched_dbt_project.component import EnrichedDbtProjectComponent
+
+from .dbt_cloud_project import DbtCloudJobTags
+
+
+class DbtCloudEnrichedProjectComponent(DbtCloudJobTags, EnrichedDbtProjectComponent):
+    """The registry's EnrichedDbtProjectComponent that also applies the `dbt_cloud/cli_args` and `dbt_cloud/env` run tags."""
+```
+
+Import it from its module path, never `dagster_community_components.EnrichedDbtProjectComponent` (a lazy stub that cannot be subclassed); importing the module patches two dagster-dbt internals, which is why it lives in its own file. In the project's `defs.yaml`, set `type: <pkg>.components.dbt_cloud_enriched_project.DbtCloudEnrichedProjectComponent` and turn on only what the manifest has: `include_exposures: true` and `emit_exposures_as_assets: true` for exposures, `include_metrics: true`, `include_semantic_models: true`. It also has `dbt_docs_url`, `derive_freshness_policies`, `emit_contract_checks`, `external_packages` (dbt Mesh) and `defer_config` (`--state` / `--defer`), off unless the user asks.
+
+## The acceptance test
+
+`tests/test_dbt_cloud_jobs.py`: selection equals `dbt ls` of the steps (check 3), tags and schedules (checks 4 and 5), the completion trigger (check 5). Run it with the project's venv active and `DBT_TARGET=local_duckdb`.
+
+```python
+"""Acceptance checks 3 to 5 for the migrated dbt Cloud jobs."""
+import json
+import subprocess
+from pathlib import Path
+
+import dagster as dg
+import pytest
+
+from dbtmig.definitions import defs
+
+ROOT = Path(__file__).resolve().parents[1] / "src" / "dbtmig"
+PROJECT = ROOT / "dbt_projects" / "jaffle_analytics"
+PROFILES = ROOT / "dbt_profiles" / "jaffle_analytics"
+
+# job -> the dbt ls arguments of each node step (from the fact sheet), and the keys the job adds (run-operations, freshness)
+JOBS = {
+    "dbt_cloud_nightly_build": ([["--resource-type", "seed"], ["--exclude", "tag:weekly"]],
+                                {"jaffle_raw_raw_orders_freshness", "jaffle_raw_raw_payments_freshness"}),
+    "dbt_cloud_weekly_full_refresh": ([["--select", "tag:weekly+"]], set()),
+    "dbt_cloud_finance_marts_after_nightly": ([["--select", "tag:finance", "--resource-type", "model"],
+                                              ["--select", "tag:finance", "--resource-type", "test"]], set()),
+    "dbt_cloud_grants_after_staging_refresh": ([["--select", "stg_customers"]], {"dbt_cloud_grants_after_staging_refresh_grant_select"}),
+}
+
+
+def dbt_ls(args: list[str]) -> tuple[set[str], set[str]]:
+    out = subprocess.run(
+        ["dbt", "ls", "--project-dir", str(PROJECT), "--profiles-dir", str(PROFILES), "--target", "local_duckdb",
+         "--output", "json", "--output-keys", "name", "resource_type", *args],
+        capture_output=True, text=True, encoding="utf-8", check=True, cwd=PROJECT).stdout
+    rows = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    return ({r["name"] for r in rows if r["resource_type"] in ("model", "seed", "snapshot")},
+            {r["name"] for r in rows if r["resource_type"] == "test"})
+
+
+@pytest.fixture(scope="module")
+def d() -> dg.Definitions:
+    return defs()
+
+
+@pytest.mark.parametrize("job_name", sorted(JOBS))
+def test_selection_equals_dbt_ls(d, job_name):
+    steps, extra = JOBS[job_name]
+    nodes, tests = set(), set()
+    for args in steps:
+        n, t = dbt_ls(args)
+        nodes |= n
+        tests |= t
+    job = d.resolve_job_def(job_name)
+    assets = {k.to_user_string() for k in job.asset_layer.selected_asset_keys}
+    checks = {c.name for c in job.asset_layer.asset_graph.asset_check_keys}
+    assert assets - extra == nodes
+    assert checks - extra == tests
+
+
+def test_tags_and_schedules(d):
+    weekly = d.resolve_job_def("dbt_cloud_weekly_full_refresh")
+    assert weekly.tags["dbt_cloud/cli_args"] == "--full-refresh --vars '{\"run_type\": \"full\"}' --threads 4"
+    assert weekly.tags["dbt_cloud/env"] == "DBT_SOURCE_DATABASE=RAW_BACKFILL"
+    assert d.resolve_job_def("dbt_cloud_nightly_build").tags["dagster/max_runtime"] == "3600"
+    for name, cron in [("dbt_cloud_nightly_build_schedule", "0 6 * * *"), ("dbt_cloud_weekly_full_refresh_schedule", "0 3 * * 0")]:
+        s = d.resolve_schedule_def(name)
+        assert (s.cron_schedule, s.execution_timezone, s.default_status) == (cron, "UTC", dg.DefaultScheduleStatus.STOPPED)
+
+
+def test_completion_trigger_launches_once_per_finished_upstream_run(d):
+    sensor = d.resolve_sensor_def("dbt_cloud_finance_marts_after_nightly_after_dbt_cloud_nightly_build")
+    assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
+    with dg.instance_for_test() as instance:
+        ctx = dg.build_sensor_context(instance=instance)
+        assert isinstance(sensor(ctx), dg.SkipReason)                      # the first tick sets the cursor
+        for status in (dg.DagsterRunStatus.SUCCESS, dg.DagsterRunStatus.FAILURE, dg.DagsterRunStatus.CANCELED):
+            instance.add_run(dg.DagsterRun(job_name="dbt_cloud_nightly_build", run_id=f"up-{status.value.lower()}", status=status))
+        reqs = sensor(dg.build_sensor_context(instance=instance, cursor=ctx.cursor))
+        assert sorted(r.run_key for r in reqs) == ["up-failure", "up-success"]   # cancelled does not trigger, as in dbt Cloud
+```
+
+`dbt ls` applies dbt's indirect test selection, as `dbt build` does, so the comparison also catches a test the job would add or drop. For a `seed` / `run` / `snapshot` / `test` step, pass `--resource-type seed|model|snapshot|test` with its selection; a step without `--select` passes none.
+
+Check 6 then runs each job on DuckDB: `DAGSTER_HOME=$(mktemp -d) DBT_TARGET=local_duckdb DBT_DUCKDB_PATH=tmp/check.duckdb dg launch --job <job>`. Run a job that builds the seeds first (or `dbt seed` on that file), as production already has them.
+
+## CI template
+
+When the account has CI jobs, write `ci/dbt-slim-ci.yml` as a starting point for the user's git provider (unverified: they adapt and test it):
+
+```yaml
+# Replacement for dbt Cloud CI job 2005 (CI check). UNVERIFIED template: adapt and test it.
+# It runs dbt Core on each pull request into its own schema, deferring unselected parents to production. It needs the
+# production manifest.json: publish it from the production run (upload target/manifest.json to object storage after each
+# successful production job) and download it here. Secrets come from the CI secret store, by the names in .env.example.
+name: dbt slim CI
+on:
+  pull_request:
+jobs:
+  dbt-ci:
+    runs-on: ubuntu-latest
+    env:
+      DBT_TARGET: ci            # add a `ci` output to profiles.yml: a copy of production with schema dbt_pr_<number>
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: mkdir -p prod-artifacts && echo "download the production manifest.json into prod-artifacts/ here"
+      - name: dbt build (changed models and children)
+        working-directory: src/<pkg>/dbt_projects/<project>
+        run: uv run dbt build --profiles-dir ../../dbt_profiles/<project> --select state:modified+ --defer --state ../../../../prod-artifacts
+      # dbt Cloud dropped the PR schema afterwards; add a cleanup step (a run-operation that drops dbt_pr_<number>) on PR close.
+```

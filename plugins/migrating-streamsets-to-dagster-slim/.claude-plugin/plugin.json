@@ -1,0 +1,10 @@
+{
+  "name": "migrating-streamsets-to-dagster-slim",
+  "version": "1.0.0",
+  "description": "Rewrite StreamSets Data Collector (and Control Hub) pipelines as idiomatic Dagster assets, sensors and schedules, one pipeline at a time: read the pipeline JSON, write a fact sheet, rewrite it on registry components and plain Python, and check the result against acceptance checks. Markdown-only skill; no scripts, servers or credentials.",
+  "author": { "name": "Eric Thomas" },
+  "homepage": "https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/plugins/migrating-streamsets-to-dagster-slim",
+  "repository": "https://github.com/eric-thomas-dagster/dagster-community-components-cli",
+  "license": "MIT",
+  "keywords": ["streamsets", "data-collector", "control-hub", "dagster", "migration", "data-engineering", "orchestration"]
+}
