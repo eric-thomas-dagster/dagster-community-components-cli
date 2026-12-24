@@ -44,7 +44,7 @@ Accounting (spec objects):
 - trigger: replaced by `ss_aws_marketplace_data_disbursed_sensor` (starts a run when an object newer than the cursor appears)
 - retry: replaced by `ss_aws_marketplace_data_disbursed` (RetryPolicy max_retries=3: StreamSets retries forever, Dagster needs a number)
 
-Components: no registry component fits the whole pipeline. `s3_to_database_asset` loads objects into one table, but this pipeline derives the table and a date from each
+Components: no registry component fits the whole pipeline. `object_store_copy_asset` with `dest_table` loads objects into one table, but this pipeline derives the table and a date from each
 object name, renames columns with an expression and retires older rows after each file; the converter reports the same gaps. The S3 client is the official
 `dagster_aws.s3.S3Resource`; the databases are SQLAlchemy URLs from the converter's environment variable names.
 

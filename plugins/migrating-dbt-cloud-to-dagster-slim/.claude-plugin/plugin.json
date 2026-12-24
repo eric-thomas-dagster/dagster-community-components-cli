@@ -1,6 +1,6 @@
 {
   "name": "migrating-dbt-cloud-to-dagster-slim",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Move a dbt Cloud account to dbt Core orchestrated by Dagster, one job at a time: read the Admin API export, write a fact sheet, rebuild the job, schedule and triggers on dagster-dbt and registry components, and check the result against acceptance checks. The dbt project and its SQL stay unchanged. Markdown-only skill; no scripts, servers or credentials.",
   "author": { "name": "Eric Thomas" },
   "homepage": "https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/plugins/migrating-dbt-cloud-to-dagster-slim",

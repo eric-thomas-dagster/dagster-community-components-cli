@@ -64,7 +64,7 @@ A job with a `lost` difference is JUDG: a person confirms the replacement before
 | `RERUN` | same | "Rerun from failure" is Dagster's "Re-execute from failure". |
 | `JOB_DBT_VERSION` | changed | A job-level dbt version; the project runs one dbt Core version. |
 | `SCHEDULE` / `SCHEDULE_INVALID` | same / lost | The cron runs in UTC (dbt Cloud schedules are UTC), created STOPPED. A cron Dagster cannot parse is lost: ask for the intended schedule. |
-| `COMPLETION_TRIGGER` | same | The completion-trigger sensor launches the job once per upstream run that ends with one of the trigger's statuses. |
+| `COMPLETION_TRIGGER` | same | The completion trigger (`event_automation`) launches the job once per upstream run that ends with one of the trigger's statuses. |
 | `EAGER_CHAIN` | changed | Only on request: an eager automation rule runs the job's assets when the upstream assets update, not once per upstream run; never after a failed upstream run; automation runs carry no job tags. |
 | `MANUAL` | changed | No schedule and no trigger: the UI or an external caller through the API ran it. Point that caller at Dagster. |
 

@@ -50,7 +50,7 @@ If you have the older `dagster-expert` plugin installed, uninstall it (`/plugin 
 
 - `skills/migrating-dbt-cloud-to-dagster-slim/SKILL.md`: the workflow, hard rules and acceptance checks.
 - `skills/migrating-dbt-cloud-to-dagster-slim/references/mapping.md`: export fields to Dagster and dbt Core: environments, connections and `profiles.yml`, environment variables, jobs, steps and flags.
-- `skills/migrating-dbt-cloud-to-dagster-slim/references/project-layout.md`: every file to write, tested: the `DbtProjectComponent` subclass, job folders, the completion-trigger sensor, freshness, the acceptance pytest, a CI template.
+- `skills/migrating-dbt-cloud-to-dagster-slim/references/project-layout.md`: every file to write, tested: the `DbtProjectComponent` subclass, job folders, the completion trigger (`event_automation`, with a hand-written sensor fallback for older library versions), freshness, the acceptance pytest, a CI template.
 - `skills/migrating-dbt-cloud-to-dagster-slim/references/differences.md`: every difference code and what to write.
 - `skills/migrating-dbt-cloud-to-dagster-slim/references/intake-and-cutover.md`: the Admin API export, customer questions, whole-account migration, cutover.
 - `commands/migrate-dbt-cloud.md`: the `/migrate-dbt-cloud [export folder]` command.

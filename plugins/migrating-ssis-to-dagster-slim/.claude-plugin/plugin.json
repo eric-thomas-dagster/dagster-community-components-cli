@@ -1,6 +1,6 @@
 {
   "name": "migrating-ssis-to-dagster-slim",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Rewrite SQL Server Integration Services (SSIS) packages as idiomatic Dagster assets and schedules, one package at a time: read the .dtsx, write a spec, rewrite it, and check the result against acceptance checks. Markdown-only skill; no scripts, servers or credentials.",
   "author": { "name": "Eric Thomas" },
   "homepage": "https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/plugins/migrating-ssis-to-dagster-slim",

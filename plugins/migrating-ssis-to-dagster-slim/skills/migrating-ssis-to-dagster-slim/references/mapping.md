@@ -1,6 +1,6 @@
 # SSIS to Dagster mapping
 
-Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's confirmation; **REDESIGN** = needs a design decision. Component ids are from Eric's component library (`dagster-community-components` 0.10.280); a `defs.yaml` names the class (`type: dagster_community_components.<ClassName>`). Read each component's schema before writing YAML (`dagster-component schema <id> --format json`): fields change between releases. Check every Dagster name with `dagster-expert`.
+Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's confirmation; **REDESIGN** = needs a design decision. Component ids are from Eric's component library (`dagster-community-components` 0.10.282); a `defs.yaml` names the class (`type: dagster_community_components.<ClassName>`). Read each component's schema before writing YAML (`dagster-component schema <id> --format json`): fields change between releases. Check every Dagster name with `dagster-expert`.
 
 A component applies only when the task meets the conditions for its own asset (SKILL.md: top level, no package event handlers, Success constraints without expressions, no variables crossing the cut). Otherwise the same work is plain Python inside the package's asset or op, run through the task runner (control-flow.md).
 
@@ -25,14 +25,15 @@ A component applies only when the task meets the conditions for its own asset (S
 | Script Task (C#, VB) | Ported Python in the task's function | JUDG | `ReadOnlyVariables` / `ReadWriteVariables` say what it reads and writes. Keep the source in the spec. A script you cannot port with confidence: `SSIS-CAVEAT` stub, package deferred |
 | Expression Task | One Python assignment (`v["User::BatchId"] = ...`) | MECH | The expression through expressions.md |
 | File System Task, literal paths, at the top level: CopyFile, MoveFile | `object_store_copy_asset` (`source_url`, `dest_url` as local or UNC paths or any fsspec URL, `overwrite: false` when `OverwriteDestination` is false, `after_transfer: delete` for MoveFile) | MECH | `dest_url` is the full destination file path (SSIS can name a folder: append the source file name). UNC paths go through the OS, so the Dagster host needs the share. With `overwrite: false` the asset fails before copying when the destination exists, as SSIS does |
-| File System Task, otherwise (variable paths, CreateDirectory, DeleteDirectory, DeleteDirectoryContent, DeleteFile, RenameFile, CopyDirectory, MoveDirectory, SetAttributes) | `shutil` / `os` / `pathlib` in the asset or op | MECH | CreateDirectory with `UseDirectoryIfExists` false fails when it exists. SetAttributes (hidden, read-only, archive): Windows only, JUDG |
+| File System Task, literal path, at the top level: CreateDirectory | `object_store_copy_asset` (`operation: create_directory`, `dest_url` the folder; `fail_if_directory_exists: true` when `UseDirectoryIfExists` is false) | MECH | Parents are created too. On object stores without real folders nothing is written |
+| File System Task, otherwise (variable paths, CreateDirectory with a variable path, DeleteDirectory, DeleteDirectoryContent, DeleteFile, RenameFile, CopyDirectory, MoveDirectory, SetAttributes) | `shutil` / `os` / `pathlib` in the asset or op | MECH | CreateDirectory with `UseDirectoryIfExists` false fails when it exists. SetAttributes (hidden, read-only, archive): Windows only, JUDG |
 | FTP Task, literal paths, at the top level: Send, Receive, DeleteRemote | `ftp_transfer_asset` (`operation`, `local_path` / `local_dir`, `remote_path` / `remote_dir`, `overwrite`, `transfer_mode: ascii` when `IsTransferAscii`) with an `ftp_resource` (`host`, `port`, `username`, `password_env_var: SSIS_FTP_<CM>_PASSWORD`, `passive_mode`) | MECH | `OverwriteDestination` false fails when the local file exists, as in SSIS. A remote wildcard (`/outbound/Products*.csv`) needs the component's matching: read its schema, else Python |
 | FTP Task, otherwise (variables, connection expressions, MakeDir / RemoveDir) | `ftplib` in the asset or op, password from `SSIS_FTP_<CM>_PASSWORD` | MECH | |
 | Send Mail, literal fields, no attachments, at the top level | `email_send_asset` (`provider: smtp`, `to`, `cc`, `bcc`, `from_addr`, `subject`, `body`, `priority`) with an `smtp_resource` (`host` from the SMTP connection's `SmtpServer`, `port: 25`, `use_tls: false` unless the connection says SSL) | MECH | SSIS separates recipients with `;`. Windows authentication to the relay is not reproduced |
 | Send Mail, otherwise (property expressions, attachments from variables, on a Failure constraint, in an event handler) | `smtplib` in the task's function, host from `SMTP_HOST` | MECH | Keep `Priority` as the `X-Priority` header (High 1, Normal 3, Low 5). Or a run-failure sensor when it only alerts (control-flow.md) |
 | Execute Process, exit code check only, at the top level | `shell_command_asset` (`command`, `interpreter: cmd`, `cwd` from `WorkingDirectory`, `timeout_seconds` from `TimeOut`, `success_exit_codes` from `SuccessValue`) | MECH | Windows only, as SSIS was. `FailTaskIfReturnCodeIsNotSuccessValue` false: accept every code |
 | Execute Process, otherwise (StandardInputVariable, StandardOutputVariable / StandardErrorVariable) | `subprocess.run(..., capture_output=True, text=True, encoding="utf-8")` in the task's function | MECH | Write stdout to the variable the task names |
-| Bulk Insert Task | `BULK INSERT` through `sql_asset` (the file must be readable by SQL Server), or a file-to-table copy ([Pending](#pending-file-to-table-copies)) | JUDG | Format files, `FIRSTROW`, `CODEPAGE`, `FIELDTERMINATOR`: keep them in the statement, or map them to the copy's format settings |
+| Bulk Insert Task | `BULK INSERT` through `sql_asset` (the file must be readable by SQL Server), or a file-to-table copy ([`object_store_copy_asset` with `dest_table`](#file-to-table-copies)) | JUDG | Format files, `FIRSTROW`, `CODEPAGE`, `FIELDTERMINATOR`: keep them in the statement, or map them to the copy's format settings |
 | Web Service, XML, WMI, Message Queue, Analysis Services Processing / DDL, Data Profiling, CDC Control, Transfer Database / Logins / Jobs, Maintenance Plan tasks, third-party tasks | Search the registry; else hand-written, or `SSIS-CAVEAT` stub and defer | REDESIGN | Name each in the report |
 
 Container tasks (Sequence, For Loop, Foreach Loop) are in control-flow.md.
@@ -44,7 +45,7 @@ A data flow (`Microsoft.Pipeline`) is a graph of components joined by paths. Pic
 | Shape | Dagster | Notes |
 |---|---|---|
 | One OLE DB / ADO.NET source (table, or literal SQL) into one OLE DB / ADO.NET table, nothing in between (or only a Data Conversion the destination would do anyway) | `sql_to_database_asset` (`source_url_env_var`, `source_table` + `source_schema` or `source_query`, `source_parameters`, `destination_url_env_var`, `destination_table`, `destination_schema`, `if_exists: append`, `column_mapping` + `column_mapping_mode: mapped_only`, `pre_copy_script`, `destination_options`); when source and destination are the same database, one `INSERT ... SELECT` in `sql_asset` instead | Fast load (`AccessMode` 3 or 4) options go in `destination_options`: `table_lock: true` from `TABLOCK`, `check_constraints: false` when `CHECK_CONSTRAINTS` is absent, `keep_identity` (`FastLoadKeepIdentity`), `keep_nulls` (`FastLoadKeepNulls`), `batch_size` from `FastLoadMaxInsertCommitSize`. `?` markers bound to variables no task writes: rename to `:name` and bind in `source_parameters` (a literal, `{env: NAME}` or `{run_config: KEY}`). A preceding Execute SQL that only truncates the target can be the `pre_copy_script`. [examples.md](examples.md) has the tested shape |
-| One delimited Flat File source into one OLE DB / ADO.NET table | A file-to-table copy: [Pending](#pending-file-to-table-copies) | Until then pandas: `read_csv(dtype=str, keep_default_na=False, encoding=<code page>)`, then insert. `RetainNulls` true writes NULL for an empty field; false writes the type's default |
+| One delimited Flat File source into one OLE DB / ADO.NET table | `object_store_copy_asset` with `dest_table`: see [File-to-table copies](#file-to-table-copies) | `read_as_text: true`, `encoding: <code page>`. `RetainNulls` true writes NULL for an empty field; false writes the type's default |
 | One SQL source, then Derived Column, Data Conversion, Conditional Split, Multicast, Row Count, Sort, Lookup, Aggregate, Union All, into SQL tables or Excel sheets | `dataframe_from_sql` (`database_url_env_var`, `query`) → `dataframe_transform_chain` (`upstream_asset_key`, `steps`) → one `dataframe_to_table` (`upstream_asset_key`, `database_url_env_var`, `table`, `schema`, `if_exists: append`) or `dataframe_to_excel` (`file_path`, `sheet_name`, `if_sheet_exists`) per destination | Step types: `derived_column`, `filter`, `conditional_split` (`cases`, `default_output`), `multicast`, `convert`, `row_count`, `sort`, `lookup`, `union`, `aggregate`, `select`, `dedupe`. Step expressions are pandas `eval`, not SSIS expressions: translate each through expressions.md, or point a step at a Python callable (`module:function`). Check NULL handling per expression |
 | SQL source, Lookup against a SQL reference query, into SQL destinations taking the columns as they are | `lookup` (`source`, `reference_query`, `on` or `left_on` / `right_on`, `columns_to_add`, `no_match: output | ignore | fail`, `no_match_asset_name`) + `dataframe_to_table` per destination | |
 | SQL source into a Pivot, or an Unpivot | `pivot` (`source`, `index_columns`, `pivot_column`, `value_column`, `pivot_values` from `PivotKeyValue`, `on_unlisted: fail` when `PassThroughUnmatchedPivotKeys` is false, `on_duplicate: fail`) / `unpivot` (`source`, `id_columns`, `value_columns`, `var_name`, `value_name`) | Pass-through columns or several value columns: pandas |
@@ -54,20 +55,20 @@ A data flow (`Microsoft.Pipeline`) is a graph of components joined by paths. Pic
 
 Name each destination's asset after the table or file it writes. Downstream tasks depend on the destination assets.
 
-### Pending: file-to-table copies
+### File-to-table copies
 
-> **Pending the copy-component consolidation.** `object_store_copy_asset` (the library's one copy component) is gaining a file-to-table destination; its field names are not settled, so this is the one place to fill in once it lands. Until then, write flat-file-to-table data flows as pandas + SQLAlchemy in the asset, and record in the decision record that they move to the component later.
->
-> What the mapping must carry, by SSIS setting (field names pending):
->
-> | SSIS setting | `object_store_copy_asset` field |
-> |---|---|
-> | Destination connection manager | *pending* (an `*_env_var` naming `SSIS_CONN_<NAME>`) |
-> | Destination table (`OpenRowset`) | *pending* |
-> | Column mapping (input column to external column; unfed columns keep their default) | *pending* |
-> | Fast-load options (`TABLOCK`, `CHECK_CONSTRAINTS`, `KEEP_IDENTITY`, `KEEP_NULLS`, `FastLoadMaxInsertCommitSize`) | *pending* |
-> | Flat File connection: delimiter, text qualifier, header rows to skip, column names in first row, code page, `RetainNulls` | *pending* |
-> | File path (and a Foreach File folder and spec) | `source_url`, `wildcard` (existing) |
+`object_store_copy_asset` (the library's one copy component) loads files into a SQL table when `dest_table` is set instead of `dest_url`. In wildcard mode every matched file's rows go into the table in one load.
+
+| SSIS setting | `object_store_copy_asset` field |
+|---|---|
+| Destination connection manager | `table_url_env_var` naming `SSIS_CONN_<NAME>` (a SQLAlchemy URL), or `table_resource_key` for a registered database resource |
+| Destination table (`OpenRowset`) | `dest_table`, `table_schema` |
+| Keep or replace the rows; an idempotent reload | `table_if_exists`: `append` (the default; creates a missing table), `replace` (drop and recreate), `fail`, `upsert` + `table_upsert_keys` |
+| A truncate or delete run before the data flow (Execute SQL Task) | `table_pre_sql`, when it targets the same table and runs right before the load |
+| Column mapping (input column to external column) | `table_column_mapping` (`{file column: table column}`); unmapped file columns keep their names and are loaded too, so map every column or declare it. Columns the file does not feed get their default |
+| Fast-load options (`TABLOCK`, `CHECK_CONSTRAINTS`, `KEEP_IDENTITY`, `KEEP_NULLS`, `FastLoadMaxInsertCommitSize`) | No field: rows are inserted through `pandas.to_sql`, not the bulk-load API. Declare them `not preserved` |
+| Flat File connection: delimiter, text qualifier, header rows to skip, column names in first row, code page, `RetainNulls` | `csv_delimiter`, `csv_quotechar`, `header_row` (the 0-based row holding the names; `null` when column names are not in the first row), `encoding` (the code page, e.g. `cp1252`), `row_delimiter`; `read_as_text: true` keeps values as text, as SSIS string columns do, and `null_value` names the text read as NULL. `RetainNulls` false (empty field becomes the type's default): JUDG |
+| File path (and a Foreach File folder and spec) | `source_url`, `wildcard` |
 
 ## Data flow components
 

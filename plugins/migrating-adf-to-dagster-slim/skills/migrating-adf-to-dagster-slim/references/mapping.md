@@ -1,6 +1,6 @@
 # ADF to Dagster mapping
 
-Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's confirmation; **REDESIGN** = needs a design decision. Component ids are from Eric's component library (`dagster-community-components` 0.10.280); a `defs.yaml` names the class (`type: dagster_community_components.<ClassName>`). Read each component's schema before writing YAML (`dagster-component schema <id> --format json`): fields change between releases. Check every Dagster name with `dagster-expert`.
+Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's confirmation; **REDESIGN** = needs a design decision. Component ids are from Eric's component library (`dagster-community-components` 0.10.282); a `defs.yaml` names the class (`type: dagster_community_components.<ClassName>`). Read each component's schema before writing YAML (`dagster-component schema <id> --format json`): fields change between releases. Check every Dagster name with `dagster-expert`.
 
 ADF behaviour marked *documented* is from Microsoft's ADF documentation (the full edition runs each documented example as a test); *unverified* means the documentation does not say and the rewrite must declare its choice.
 
@@ -41,7 +41,7 @@ ADF behaviour marked *documented* is from Microsoft's ADF documentation (the ful
 | ExecuteWranglingDataflow (Power Query) | Rewrite the M script as pandas or SQL by hand | REDESIGN | |
 | ExecuteSSISPackage | `ssis_workspace` (`workspace` with `connection_string_env_var`, `packages: [{folder_name, project_name, package_name}]`, `package_overrides` for literal `packageParameters`, `action: execute`) | JUDG | Only SSISDB-deployed packages. Project parameters, property overrides, connection managers and environments: declare what is not carried over. To retire SSIS too, use the SSIS migration skill |
 | SynapseNotebook, SparkJob | `azure_synapse` (`notebooks: [{name, parameters, asset_key}]`, `spark_jobs: [{name, args, file, class_name, conf, ...}]`, `asset_overrides` for deps) | JUDG | A notebook or job name that is not `[A-Za-z0-9_]+` needs an explicit `asset_key`. Expression parameters: call the Synapse API from an asset instead |
-| DatabricksNotebook, DatabricksSparkJar, DatabricksSparkPython | `databricks_resource` (`host`, `token_env_var`, or `auth_profile` / `client_id_env_var` + `client_secret_env_var`) and `submit_run_and_wait(run_json)` from an asset | MECH | The run methods (`run_now_and_wait`, `submit_run_and_wait`, `repair_run_and_wait`) and the `auth_profile` / `client_id_env_var` / `client_secret_env_var` fields arrive in the library release after 0.10.280 (`databricks_jobs_resource` is deprecated): read the installed schema. Map the notebook path and base parameters, JAR class and parameters, Python file, libraries, the existing cluster id or new-cluster spec. `runOutput` is the run's notebook output. Instance pools: JUDG |
+| DatabricksNotebook, DatabricksSparkJar, DatabricksSparkPython | `databricks_resource` (`host`, `token_env_var`, or `auth_profile` / `client_id_env_var` + `client_secret_env_var`) and `submit_run_and_wait(run_json)` from an asset | MECH | The run methods are `run_now_and_wait`, `submit_run_and_wait` and `repair_run_and_wait`. Map the notebook path and base parameters, JAR class and parameters, Python file, libraries, the existing cluster id or new-cluster spec. `runOutput` is the run's notebook output. Instance pools: JUDG |
 | HDInsightSpark (existing cluster) | `spark_livy_batch_asset` (`livy_url` `<clusterUri>/livy`, `file`, `class_name`, `args`, `spark_conf`, `auth_username_env_var`, `proxy_user`) | JUDG | On-demand clusters: REDESIGN |
 | Custom (Azure Batch) | `azure_batch_task_asset` (`batch_account_url`, `pool_id`, `command_line`, `resource_files`, `reference_files`, `extended_properties`) | JUDG | |
 | AzureMLExecutePipeline | `azure_ml_pipeline_job_asset` | JUDG | The REST endpoint's region is not in the export: ask |
@@ -53,13 +53,13 @@ Activity `policy`: `retry` and `retryIntervalInSeconds` become a `RetryPolicy`; 
 
 ## Copy
 
-Pick by the source and sink dataset types. The component applies only when the conditions in SKILL.md (top level, literal settings, `Succeeded` edges) hold; otherwise the same work is plain Python in the asset. **The one copy component is `object_store_copy_asset`** (`ObjectStoreCopyAssetComponent`): any two fsspec URLs (blob `az://`, ADLS Gen2 `abfs://`, S3, GCS, SFTP, HTTP(S) sources, local paths). Do not reach for older per-store copy or `*_to_database` components: they are being retired in its favour.
+Pick by the source and sink dataset types. The component applies only when the conditions in SKILL.md (top level, literal settings, `Succeeded` edges) hold; otherwise the same work is plain Python in the asset. **The one copy component is `object_store_copy_asset`** (`ObjectStoreCopyAssetComponent`): any two fsspec URLs (blob `az://`, ADLS Gen2 `abfs://`, S3, GCS, SFTP, HTTP(S) sources, local paths). Do not reach for older per-store copy or `*_to_database` components: they are deprecated in its favour. It also creates a folder (`operation: create_directory` on `dest_url`, `fail_if_directory_exists`) when a pipeline needs one made before a later step.
 
 | Pair | Dagster | Notes |
 |---|---|---|
-| File to file, bytes unchanged (Binary, or the same format on both sides), between blob, ADLS Gen2, S3, GCS, SFTP, a file share, or from an anonymous HTTP(S) URL | `object_store_copy_asset` (`source_url`, `dest_url`, `source_storage_options_env_vars` / `dest_storage_options_env_vars`, `wildcard`, `recursive`, `overwrite`, `after_transfer`, `archive_url`, `compression`, `dest_write_options`) | `wildcardFileName` is `wildcard` (source and destination URLs are then folders, and relative paths are kept: ADF's `PreserveHierarchy`); `recursive` as in ADF. `deleteFilesAfterCompletion` is `after_transfer: delete`. Sink compression gzip or bzip2: `compression: gzip` / `bz2` with the extension in `dest_url`. *Documented* ADF wildcards: `*` matches zero or more characters and `?` **zero or one**; fsspec's `?` matches exactly one: declare it when a pattern uses `?`. `FlattenHierarchy`, `MergeFiles`, `modifiedDatetimeStart` / `End`, file lists, prefixes, other compression codecs: Python. `mode`, `compression` and `dest_write_options` are newer than the 0.10.280 snapshot: read the installed schema |
-| File to file with a format change (delimited text, JSON or Parquet to another of them) | pandas inside the asset, reading and writing through fsspec | *Documented*: delimited text writes `\r\n` row delimiters by default; an empty field is null (`nullValue` is the empty string); headerless columns are `Prop_0`, `Prop_1`, ... Avro, ORC, XML, Excel ranges: JUDG |
-| A delimited text, JSON, Parquet or Excel file into a SQL table | `object_store_copy_asset` with a table destination: see [Pending: file-to-table copies](#pending-file-to-table-copies) | Until then: pandas (an fsspec read) + SQLAlchemy in the asset (`preCopyScript` first, then insert) |
+| File to file, bytes unchanged (Binary, or the same format on both sides), between blob, ADLS Gen2, S3, GCS, SFTP, a file share, or from an anonymous HTTP(S) URL | `object_store_copy_asset` (`source_url`, `dest_url`, `source_storage_options_env_vars` / `dest_storage_options_env_vars`, `wildcard`, `recursive`, `overwrite`, `after_transfer`, `archive_url`, `compression`, `dest_write_options`) | `wildcardFileName` is `wildcard` (source and destination URLs are then folders, and relative paths are kept: ADF's `PreserveHierarchy`); `recursive` as in ADF. `deleteFilesAfterCompletion` is `after_transfer: delete`. Sink compression gzip or bzip2: `compression: gzip` / `bz2` with the extension in `dest_url`. *Documented* ADF wildcards: `*` matches zero or more characters and `?` **zero or one**; fsspec's `?` matches exactly one: declare it when a pattern uses `?`. `FlattenHierarchy` is `copy_behavior: flatten`, `MergeFiles` is `copy_behavior: merge`, `modifiedDatetimeStart` / `End` are `modified_after` / `modified_before`, `wildcardFolderPath` is `wildcard_folder`. File lists, prefixes, other compression codecs: Python |
+| File to file with a format change (delimited text, JSON or Parquet to another of them) | `object_store_copy_asset` with `dest_format` (`csv`, `json`, `jsonl`, `parquet`, ...), the read options (`source_format`, `csv_*`, `header_row`, `null_value`, `read_as_text`, `encoding`) and the write options (`dest_csv_*`, `dest_null_value`, `dest_encoding`) | *Documented*: delimited text writes `\r\n` row delimiters by default; an empty field is null (`nullValue` is the empty string); headerless columns are `Prop_0`, `Prop_1`, ... Avro, ORC, XML, Excel ranges: JUDG |
+| A delimited text, JSON, Parquet or Excel file into a SQL table | `object_store_copy_asset` with `dest_table`: see [File-to-table copies](#file-to-table-copies) | `preCopyScript` is `table_pre_sql`; `writeBehavior: upsert` is `table_if_exists: upsert` + `table_upsert_keys` |
 | SQL table or query to a SQL table in another database (SQL Server family, Postgres, MySQL, Oracle, Snowflake through a SQLAlchemy URL) | `sql_to_database_asset` (`source_url_env_var`, `source_query` or `source_table` + `source_schema`, `source_parameters`, `destination_url_env_var`, `destination_table`, `destination_schema`, `if_exists`, `pre_copy_script`, `column_mapping` + `column_mapping_mode: mapped_only`, `upsert_key_columns`, `destination_options`) | The database-to-database copy component (not an object-store copy). `writeBehavior: upsert` with literal `upsertSettings.keys` is `if_exists: upsert` + `upsert_key_columns`. A `TabularTranslator` mapping by name is `column_mapping` with `mapped_only` (ADF copies only mapped columns); an ordinal or path mapping: JUDG. Source and sink in the **same** database: one `INSERT ... SELECT` in `sql_asset` instead. [examples.md](examples.md) has the tested shape |
 | SQL table or query to one Parquet or delimited text file in blob / ADLS | `sql_to_file_asset` (`database_url_env_var`, `query`, `query_params`, `sink_path`, `sink_format`, `sink_compression`, `csv_delimiter`, `csv_quotechar`, `csv_header`, `csv_encoding`, `csv_line_terminator`, `csv_null_value`, `csv_datetime_format`, `nullable_integers`, `preserve_decimals`, credentials) | Set the CSV fields from the sink dataset so the bytes match. JSON sinks: Python (number and date formatting differ) |
 | REST to a JSON or delimited file | `rest_api_ingestion` (`api_url`, `method`, `headers`, `pagination`, `request_interval_seconds`, `sinks`, `dry_run`) for an anonymous service with a literal url | Pagination rules: `AbsoluteUrl`, `QueryParameters.x`, `Headers.x`, `RANGE:start:end:step`, `EndCondition`, `MaxRequestNumber`; *documented* default pause 1 s and timeout 100 s. Authenticated REST or HTTP sources: `requests` with the linked service's auth from env vars |
@@ -70,23 +70,36 @@ Pick by the source and sink dataset types. The component applies only when the c
 
 *Documented* Copy rules to keep: the default column mapping is by case-sensitive name; an explicit mapping copies only the listed columns; ordinals start at 1; a translator with only `typeConversion` settings is the default mapping. Settings such as `enableSkipIncompatibleRow`, `validateDataConsistency`, `parallelCopies` and DIUs have no counterpart: declare them. ADF's default `escapeChar` is a backslash; pandas doubles quotes: declare it when quoted values can contain quotes. When writing pandas for a delimited-text source, read every column as text (`dtype=str, keep_default_na=False`) and turn only the dataset's `nullValue` into NULL, as ADF does; otherwise `'001'` becomes 1.
 
-### Pending: file-to-table copies
+### File-to-table copies
 
-> **Pending the copy-component consolidation.** `object_store_copy_asset` is gaining a file-to-table destination. Its field names are not settled, so this is the one place to fill in once it lands. Until then, write file-to-table copies as pandas (an fsspec read) + SQLAlchemy in the asset, and record in the decision record that they move to the component later.
->
-> What the mapping must carry, by ADF setting (field names pending):
->
-> | ADF setting | `object_store_copy_asset` field |
-> |---|---|
-> | Sink linked service (SQL) | *pending* (an `*_env_var` naming `ADF_CONN_<NAME>`) |
-> | Sink table and schema | *pending* |
-> | `writeBehavior` insert / upsert, `upsertSettings.keys` | *pending* |
-> | `preCopyScript` | *pending* |
-> | `tableOption: autoCreate` | *pending* |
-> | `TabularTranslator` mapping by name (mapped columns only) | *pending* |
-> | Source format: delimiter, quote, escape, header row, encoding, compression, `nullValue` (values kept as text, only the null value becomes NULL) | *pending* |
-> | JSON `collectionReference` and path mappings | *pending* |
-> | Source URL, wildcard, credentials | `source_url`, `wildcard`, `recursive`, `source_storage_options_env_vars` (existing) |
+`object_store_copy_asset` loads files into a SQL table when `dest_table` is set instead of `dest_url`: the files are read with the read options below, and in wildcard mode every matched file's rows go into the table in one load. The component applies under the same conditions as any Copy (top level, literal settings, `Succeeded` edges); otherwise write the read and the insert in Python.
+
+| ADF setting | `object_store_copy_asset` field |
+|---|---|
+| Sink linked service (SQL) | `table_url_env_var` naming `ADF_CONN_<NAME>` (a SQLAlchemy URL), or `table_resource_key` for a registered database resource (`postgres_resource`, `sql_url_resource`, `duckdb_resource`, ...) |
+| Sink table and schema | `dest_table`, `table_schema` (default: the connection's default schema) |
+| `writeBehavior` insert / upsert, `upsertSettings.keys` | `table_if_exists: append` (the default) / `upsert` + `table_upsert_keys` (deletes the matching rows, then inserts, in one transaction). `replace` drops and recreates the table; `fail` fails when it exists |
+| `preCopyScript` | `table_pre_sql` (run right before the load) |
+| `tableOption: autoCreate` | `table_if_exists: append` creates the table when missing; without `autoCreate`, ADF fails on a missing table: declare the difference |
+| `TabularTranslator` mapping by name | `table_column_mapping` (`{file column: table column}`). It renames and keeps the unmapped columns, while ADF copies only the mapped ones: JUDG when the file has columns the mapping leaves out. JSON sources: `json_path_mappings` reads only the mapped columns |
+| Source format | `source_format` (`auto` from the extension, or `csv`, `tsv`, `json`, `jsonl`, `parquet`, `excel`, ...); delimiter `csv_delimiter`, quote `csv_quotechar`, escape `csv_escapechar` (ADF's default is a backslash: set it), `header_row` (`null` for no header, with `headerless_column_prefix: Prop_` for ADF's `Prop_<n>` names), `encoding`, `row_delimiter`, compression `source_compression` (detected from `.gz` / `.bz2` / `.xz` otherwise), `nullValue` `null_value` with `read_as_text: true` (values kept as text, only the null value becomes NULL), Excel `sheet_name` |
+| JSON `collectionReference` and path mappings | `collection_reference`, `json_path_mappings` (`[{path, column}, ...]`) |
+| Source URL, wildcard, credentials | `source_url`, `wildcard`, `recursive`, `source_storage_options_env_vars` |
+
+```yaml
+type: dagster_community_components.ObjectStoreCopyAssetComponent
+attributes:
+  asset_name: stg_orders
+  source_url: "abfs://landing/orders"
+  wildcard: "*.csv"
+  source_storage_options_env_vars: {account_name: ADF_LAKELS_ACCOUNT_NAME, account_key: ADF_LAKELS_ACCOUNT_KEY}
+  dest_table: orders
+  table_schema: stg
+  table_url_env_var: ADF_CONN_SQLDW
+  table_if_exists: upsert
+  table_upsert_keys: [order_id]
+  read_as_text: true
+```
 
 ## Mapping Data Flows
 
@@ -123,7 +136,7 @@ REDESIGN: external `call`, flowlets, cached sinks and lookups, column patterns (
 | AzureBlobStorage, AzureBlobFS (ADLS Gen2), AmazonS3, Sftp | fsspec storage options from env vars: `object_store_copy_asset`'s `source_storage_options_env_vars` / `dest_storage_options_env_vars` (option name to env var name, such as `account_name`, `account_key`, `sas_token`), or the same options in hand-written code | Account key, SAS, connection string, service principal: one env var each. Managed identity: `DefaultAzureCredential` (state it) |
 | FileServer (through a self-hosted IR) | A local or UNC path on the machine running Dagster | The share must be mounted there: a network question |
 | HttpServer, RestService | `http_resource` (`base_url`, `auth_type`, `auth_username_env_var`, `auth_password_env_var`, `oauth2_*`, `azure_*`) | |
-| AzureDatabricks | `databricks_resource` (`host` from the linked service's `domain`, `token_env_var`) | No token: leave `token_env_var` unset for the SDK's unified auth (managed identity, Entra service principal, `auth_profile`, or `client_id_env_var` + `client_secret_env_var` from the next library release) |
+| AzureDatabricks | `databricks_resource` (`host` from the linked service's `domain`, `token_env_var`) | No token: leave `token_env_var` unset for the SDK's unified auth (managed identity, Entra service principal, `auth_profile`, or `client_id_env_var` + `client_secret_env_var`) |
 | AzureFunction | `http_resource` with the function key from an env var | |
 | AzureKeyVault | `key_vault_resource` (`vault_url`) | Secrets referenced by name; record the names |
 | Parameterised linked service (`@{linkedService().x}`) | The values each dataset passes, resolved at the call site | |
