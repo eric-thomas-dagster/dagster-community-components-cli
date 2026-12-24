@@ -1,0 +1,10 @@
+{
+  "name": "migrating-snaplogic-to-dagster-slim",
+  "version": "1.0.0",
+  "description": "Rewrite SnapLogic pipelines, tasks and accounts as idiomatic Dagster assets, one pipeline at a time, or bridge them first with Dagster observing or triggering SnapLogic tasks: read the .slp export, write a spec and the expected output, rewrite with resources and plain Python under strict expression rules, and check the result against acceptance checks. Markdown-only skill; no scripts, servers or credentials.",
+  "author": { "name": "Eric Thomas" },
+  "homepage": "https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/plugins/migrating-snaplogic-to-dagster-slim",
+  "repository": "https://github.com/eric-thomas-dagster/dagster-community-components-cli",
+  "license": "MIT",
+  "keywords": ["snaplogic", "dagster", "migration", "data-engineering", "ipaas", "etl"]
+}
