@@ -1,0 +1,10 @@
+{
+  "name": "migrating-runmyjobs-to-dagster-slim",
+  "version": "1.0.0",
+  "description": "Rewrite Redwood RunMyJobs process definitions and chains as idiomatic Dagster assets, schedules and sensors, one chain at a time: read the CAR export, write a fact sheet, rewrite it with components, and check the result against acceptance checks. Markdown-only skill; no scripts, servers or credentials.",
+  "author": { "name": "Eric Thomas" },
+  "homepage": "https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/plugins/migrating-runmyjobs-to-dagster-slim",
+  "repository": "https://github.com/eric-thomas-dagster/dagster-community-components-cli",
+  "license": "MIT",
+  "keywords": ["runmyjobs", "redwood", "dagster", "migration", "data-engineering", "orchestration", "job-scheduler"]
+}

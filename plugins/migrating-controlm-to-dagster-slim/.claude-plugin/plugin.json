@@ -1,0 +1,10 @@
+{
+  "name": "migrating-controlm-to-dagster-slim",
+  "version": "1.0.0",
+  "description": "Rewrite BMC Control-M folders and jobs (Automation API JSON or XML DEFTABLE) as idiomatic Dagster assets, schedules, sensors and automation rules, one folder at a time: read the export, write a fact sheet, rewrite it with components, and check the result against acceptance checks. Markdown-only skill; no scripts, servers or credentials.",
+  "author": { "name": "Eric Thomas" },
+  "homepage": "https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/plugins/migrating-controlm-to-dagster-slim",
+  "repository": "https://github.com/eric-thomas-dagster/dagster-community-components-cli",
+  "license": "MIT",
+  "keywords": ["controlm", "control-m", "bmc", "dagster", "migration", "data-engineering", "orchestration", "job-scheduler"]
+}
