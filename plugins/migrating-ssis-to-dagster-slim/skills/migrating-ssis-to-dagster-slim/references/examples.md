@@ -16,7 +16,7 @@ Layout (`dg` loads every folder under `defs/`):
 ```
 src/<pkg>/definitions.py              load_from_defs_folder
 src/<pkg>/defs/shared/ssis_flow.py    the task runner from control-flow.md
-src/<pkg>/defs/stg_customers/         __init__.py (header, job), python/stg_customer.py, components/dim_customer/defs.yaml
+src/<pkg>/defs/stg_customers/         __init__.py (header, job), components/stg_customer/defs.yaml, components/dim_customer/defs.yaml
 src/<pkg>/defs/validate_files/        __init__.py
 tests/conftest.py, tests/test_<package>.py
 ```
@@ -47,41 +47,33 @@ def output_metadata(result, step: str) -> dict:
 
 ## 1. Staging load and merge
 
-SSIS `StgCustomers`: `Truncate StgCustomer` (Execute SQL `DELETE FROM StgCustomer` on `cmgr_DW`) →(Success) `Copy Customers to Staging` (Data Flow: OLE DB source table `[Customer]` on `cmgr_Source` into OLE DB destination `[StgCustomer]`, fast load with `TABLOCK`; input `CustomerID` mapped to external column `CustomerKey`; the destination's `LoadDate` column has no input) →(Success) `Merge DimCustomer` (Execute SQL, an `INSERT ... WHERE NOT EXISTS` and an `UPDATE`, separated by `GO`). No package event handlers, only Success constraints, no variables: each task can be its own asset. A table-to-table data flow has no component, so the truncate and the copy are one short hand-written asset; the merge is a component.
+SSIS `StgCustomers`: `Truncate StgCustomer` (Execute SQL `DELETE FROM StgCustomer` on `cmgr_DW`) →(Success) `Copy Customers to Staging` (Data Flow: OLE DB source table `[Customer]` on `cmgr_Source` into OLE DB destination `[StgCustomer]`, fast load with `TABLOCK`; input `CustomerID` mapped to external column `CustomerKey`; the destination's `LoadDate` column has no input) →(Success) `Merge DimCustomer` (Execute SQL, an `INSERT ... WHERE NOT EXISTS` and an `UPDATE`, separated by `GO`). No package event handlers, only Success constraints, no variables: each task can be its own asset. The truncate folds into the copy as its `pre_copy_script`; the copy is `sql_to_database_asset` and the merge `sql_asset`.
 
 Expected behaviour: all three Success; package Success. If the copy fails, Merge is NotRun and the package fails.
 
-`defs/stg_customers/python/stg_customer.py` (with an empty `python/__init__.py`):
+`defs/stg_customers/components/stg_customer/defs.yaml`:
 
-```python
-"""SSIS package StgCustomers, tasks Truncate StgCustomer and Copy Customers to Staging: see stg_customers/__init__.py for the header."""
-import dagster as dg
-import pandas as pd
-import sqlalchemy as sa
-
-TRUNCATE_SQL = "DELETE FROM StgCustomer"                      # Truncate StgCustomer, verbatim
-SOURCE_TABLE = "[Customer]"                                   # Customer: OLE DB source, OpenRowset
-DESTINATION_TABLE = "StgCustomer"                             # StgCustomer: OLE DB destination, OpenRowset [StgCustomer]
-COLUMN_MAPPING = {"CustomerID": "CustomerKey", "CompanyName": "CompanyName", "City": "City"}   # input column -> external column
-
-
-def _engine(env_var: str) -> sa.Engine:
-    url = dg.EnvVar(env_var).get_value()
-    if not url:
-        raise dg.Failure(f"set {env_var} to a SQLAlchemy URL")
-    return sa.create_engine(url)
-
-
-@dg.asset(key="stg_customer", group_name="stg_customers", kinds={"sqlserver"},
-          description="Customers copied from cmgr_Source [Customer] into cmgr_DW StgCustomer (SSIS data flow Copy Customers to Staging).")
-def stg_customer(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
-    with _engine("SSIS_CONN_CMGR_SOURCE").connect() as src:
-        df = pd.read_sql(sa.text(f"SELECT * FROM {SOURCE_TABLE}"), src)
-    df = df[list(COLUMN_MAPPING)].rename(columns=COLUMN_MAPPING)
-    with _engine("SSIS_CONN_CMGR_DW").begin() as dw:
-        dw.execute(sa.text(TRUNCATE_SQL))
-        df.to_sql(DESTINATION_TABLE, dw, if_exists="append", index=False, chunksize=10_000)
-    return dg.MaterializeResult(metadata={"dagster/row_count": len(df)})
+```yaml
+# SSIS package StgCustomers, tasks Truncate StgCustomer and Copy Customers to Staging: see stg_customers/__init__.py for the header.
+type: dagster_community_components.SQLToDatabaseAssetComponent
+attributes:
+  asset_name: stg_customer
+  source_url_env_var: SSIS_CONN_CMGR_SOURCE
+  source_table: Customer
+  destination_url_env_var: SSIS_CONN_CMGR_DW
+  destination_table: StgCustomer
+  if_exists: append
+  pre_copy_script: "DELETE FROM StgCustomer"
+  column_mapping:
+    CustomerID: CustomerKey
+    CompanyName: CompanyName
+    City: City
+  column_mapping_mode: mapped_only
+  destination_options:
+    table_lock: true
+    check_constraints: false
+  group_name: stg_customers
+  kinds: [sqlserver]
 ```
 
 `defs/stg_customers/components/dim_customer/defs.yaml`:
@@ -111,23 +103,24 @@ attributes:
 ```python
 """SSIS package `StgCustomers` (project SSISCookbook, format 8, MaxErrorCount 1). No SQL Agent schedule was supplied, so there is no schedule.
 
-- `Truncate StgCustomer`: folded into `stg_customer` (DELETE FROM StgCustomer verbatim, run first in the copy's transaction)
-- `Copy Customers to Staging`: replaced by asset `stg_customer` (pandas + SQLAlchemy in python/stg_customer.py)
+- `Truncate StgCustomer`: folded into `stg_customer` (DELETE FROM StgCustomer verbatim as the copy's pre_copy_script)
+- `Copy Customers to Staging`: replaced by asset `stg_customer` (component sql_to_database_asset)
 - `Copy Customers to Staging/Customer`: folded into `stg_customer` (OLE DB source, table [Customer] on cmgr_Source)
 - `Copy Customers to Staging/StgCustomer`: folded into `stg_customer` (OLE DB destination [StgCustomer] on cmgr_DW, fast load TABLOCK; CustomerID mapped to CustomerKey)
 - `Merge DimCustomer`: replaced by asset `dim_customer` (component sql_asset; the two GO batches verbatim as sql_statements)
 - `cmgr_Source`: replaced by env var `SSIS_CONN_CMGR_SOURCE` (SQLAlchemy URL)
 - `cmgr_DW`: replaced by env var `SSIS_CONN_CMGR_DW` (SQLAlchemy URL; the project parameter Cmgr_DW set its connection string)
 
-Components: sql_asset (asset_key, connection_string_env_var, sql_statements, commit_per_statement, deps). The table-to-table copy is hand-written
-(no component covers a SQL source into a SQL table).
+Components: sql_to_database_asset (asset_name, source_url_env_var, source_table, destination_url_env_var, destination_table, if_exists append,
+pre_copy_script, column_mapping, column_mapping_mode mapped_only, destination_options table_lock and check_constraints); sql_asset (asset_key,
+connection_string_env_var, sql_statements, commit_per_statement, deps).
 
 Decision record:
 - precedence: preserved (Truncate -> Copy -> Merge are Success constraints: the delete runs first inside stg_customer, and dim_customer deps stg_customer)
 - package outcome: preserved (any failure fails the run; dim_customer does not run after a failed copy, as SSIS leaves Merge NotRun)
-- column mapping: preserved (only the mapped columns, CustomerID renamed to CustomerKey; LoadDate is not fed, as in SSIS, so it gets its default)
-- fast load: not preserved: rows are inserted by pandas in chunks of 10,000, not the bulk-load API; TABLOCK is not applied
-- transactions: preserved (no TransactionOption in the package: each GO batch commits on its own, as commit_per_statement does); the delete and the insert share one transaction where SSIS committed the delete first: a failed copy now leaves StgCustomer as it was
+- column mapping: preserved (mapped_only, CustomerID renamed to CustomerKey; LoadDate is not fed, as in SSIS, so it gets its default)
+- fast load: not preserved: TABLOCK is passed as destination_options.table_lock and CHECK_CONSTRAINTS is absent (check_constraints false); rows are inserted by pandas in chunks, not the bulk-load API
+- transactions: preserved (no TransactionOption in the package: each GO batch commits on its own, as commit_per_statement does); the pre_copy_script commits before the insert, as SSIS committed the delete first
 - connections: preserved (by name; URLs from the environment)
 - parameters: preserved (Cmgr_DW is replaced by SSIS_CONN_CMGR_DW)
 """

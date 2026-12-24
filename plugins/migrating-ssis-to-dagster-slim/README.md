@@ -2,16 +2,15 @@
 
 A skill that helps Claude migrate SQL Server Integration Services (SSIS) packages to Dagster. It works one package at a time: Claude reads the `.dtsx` (and the project's connection managers, parameters, SSISDB environment scripts and SQL Agent jobs) as text, writes a short spec, rewrites the package as Dagster assets, components and schedules, and checks the result against ten acceptance checks before calling a package done. Every task, data flow component, event handler and connection manager gets an explicit outcome, and every behaviour that changes is written down.
 
-It keeps what makes SSIS packages hard to port by hand: precedence constraints (Success, Failure, Completion, with expressions and AND / OR), NotRun propagation, MaximumErrorCount (a failure a Failure path handles still fails the package), event handlers that bubble from task to package, loops and Execute Package, and the SSIS expression language with its NULL rules, casts and integer division. Execute SQL, lookups, pivots, SCD wizard flows, File System, FTP, Send Mail and Execute Process tasks map to ready-made components from Eric's component library; everything else becomes plain Python or set-based SQL, and Script Tasks are ported from C# by hand.
+It keeps what makes SSIS packages hard to port by hand: precedence constraints (Success, Failure, Completion, with expressions and AND / OR), NotRun propagation, MaximumErrorCount (a failure a Failure path handles still fails the package), event handlers that bubble from task to package, loops and Execute Package, and the SSIS expression language with its NULL rules, casts and integer division. Execute SQL, table-to-table data flows, lookups, pivots, SCD wizard flows, File System, FTP, Send Mail and Execute Process tasks map to ready-made components from Eric's component library; everything else becomes plain Python or set-based SQL, and Script Tasks are ported from C# by hand.
 
 ```
 SSIS                                          Dagster
-Execute SQL "DELETE FROM StgCustomer"         @dg.asset stg_customer (pandas + SQLAlchemy):
-  -> Data Flow: OLE DB [Customer]               delete, read [Customer], keep and rename the mapped
-     -> OLE DB StgCustomer                      columns (CustomerID -> CustomerKey), insert
-        (CustomerID -> CustomerKey)
-  -> Execute SQL "INSERT ... GO UPDATE ..."   defs.yaml: SqlAssetComponent, sql_statements (two batches),
-                                                commit_per_statement, deps: [stg_customer]
+Execute SQL "DELETE FROM StgCustomer"         defs.yaml: SQLToDatabaseAssetComponent
+  -> Data Flow: OLE DB [Customer]               source_table: Customer, pre_copy_script: DELETE FROM StgCustomer
+     -> OLE DB StgCustomer (fast load TABLOCK,  column_mapping: {CustomerID: CustomerKey}, mapped_only,
+        CustomerID -> CustomerKey)              destination_options: {table_lock: true}
+  -> Execute SQL "INSERT ... GO UPDATE ..."   defs.yaml: SqlAssetComponent, sql_statements (two batches), deps
 ```
 
 This is the slim, markdown-only edition of the SSIS migration skill from Eric's component library. The full edition, with a converter, a package runtime and test harnesses, lives in `skills/migrating-ssis-to-dagster/` of the same repository.

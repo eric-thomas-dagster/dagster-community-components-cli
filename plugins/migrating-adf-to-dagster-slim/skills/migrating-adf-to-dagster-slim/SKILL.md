@@ -33,14 +33,14 @@ This is the slim edition of the ADF migration skill from Eric's component librar
 | Script, Lookup (SQL), SqlServerStoredProcedure | `sql statement` | `sql_asset` (`SqlAssetComponent`) |
 | Copy, file to file (blob, ADLS Gen2, S3, GCS, SFTP, HTTP download) | `object store copy` | `object_store_copy_asset` (`ObjectStoreCopyAssetComponent`) |
 | Copy, file to a SQL table | `object store copy` | `object_store_copy_asset` with a table destination: pending, see [references/mapping.md](references/mapping.md#pending-file-to-table-copies) |
-| Copy, SQL to SQL | - | pandas + SQLAlchemy in the asset, or `INSERT ... SELECT` in `sql_asset` (same database) |
+| Copy, SQL to SQL (another database) | `sql to database` | `sql_to_database_asset` (`SQLToDatabaseAssetComponent`); same database: `INSERT ... SELECT` in `sql_asset` |
 | Copy, SQL to a Parquet or CSV file | `sql to file` | `sql_to_file_asset` (`SqlToFileAssetComponent`) |
 | Delete | `delete files` | `fsspec_delete_asset` (`FsspecDeleteAssetComponent`) |
 | Validation | `wait until` | `wait_until_asset` (`WaitUntilAssetComponent`) |
 | WebActivity, AzureFunctionActivity | `http resource` | `http_resource` (`HTTPResourceComponent`), called from an asset |
 | ExecuteSSISPackage | `ssis` | `ssis_workspace` (`SsisWorkspaceComponent`) |
 | SynapseNotebook, SparkJob | `synapse` | `azure_synapse` (`AzureSynapseComponent`) |
-| Databricks notebook, JAR, Python | `databricks jobs` | `databricks_jobs_resource` (`DatabricksJobsResourceComponent`), `submit_run_and_wait` |
+| Databricks notebook, JAR, Python | `databricks` | `databricks_resource` (`DatabricksResourceComponent`), `submit_run_and_wait` (next library release) |
 | ScheduleTrigger | `cron schedule` | `cron_schedule` (`CronScheduleComponent`), or `dg.ScheduleDefinition` |
 | BlobEventsTrigger | `adls monitor` | `adls_monitor` (`ADLSMonitorSensorComponent`) |
 | CustomEventsTrigger | `event grid` | `event_grid_sensor` (`EventGridSensorComponent`) |
@@ -157,7 +157,7 @@ A minimal shape for a scheduled pipeline that copies a table and then runs a sto
 ```python
 """Azure Data Factory pipeline `LoadSales`.
 
-- `CopySales`: replaced by asset `stg_sales` (pandas + SQLAlchemy; source query and preCopyScript verbatim)
+- `CopySales`: replaced by asset `stg_sales` (component sql_to_database_asset; source query and preCopyScript verbatim)
 - `MergeSales`: replaced by asset `fact_sales` (component sql_asset; EXEC [dbo].[usp_merge_sales] verbatim)
 - `SqlSource`: replaced by env var `ADF_CONN_SQLSOURCE` (SQLAlchemy URL)
 - `SqlDw`: replaced by env var `ADF_CONN_SQLDW` (SQLAlchemy URL)
@@ -165,7 +165,7 @@ A minimal shape for a scheduled pipeline that copies a table and then runs a sto
 
 Decision record:
 - dependencies: preserved (MergeSales Succeeded-depends on CopySales: asset deps)
-- retries: preserved (CopySales policy.retry 2 every 60 s: RetryPolicy(max_retries=2, delay=60))
+- retries: preserved (CopySales policy.retry 2 every 60 s: retry_policy_max_retries 2, retry_policy_delay_seconds 60)
 - timeouts: not preserved: policy.timeout 0.02:00:00 is a run tag, enforced only with run monitoring
 - schedule: preserved (Eastern Standard Time is America/New_York)
 - connections: preserved (by name; URLs from the environment)
@@ -177,7 +177,7 @@ load_sales_nightly = dg.ScheduleDefinition(name="load_sales_nightly", job=load_s
                                            execution_timezone="America/New_York", default_status=dg.DefaultScheduleStatus.STOPPED)
 ```
 
-(Verify every name with `dagster-expert` before relying on it; this shows the shape, not a pinned API. `stg_sales` is a hand-written asset in `python/` and `fact_sales` a `defs.yaml` instance in `components/`; [references/examples.md](references/examples.md) has the full, tested version.)
+(Verify every name with `dagster-expert` before relying on it; this shows the shape, not a pinned API. The two assets are `defs.yaml` instances in `components/`; [references/examples.md](references/examples.md) has the full, tested version.)
 
 **The header.** **One** header accounts for **every activity, trigger and linked service** of the pipeline, one line each: the docstring of `defs/<pipeline>/__init__.py`. Reviewers and tools read it to find what each object became.
 
@@ -201,7 +201,7 @@ Name nested activities by their path (`EachItem/IsB/PickB`). Add `reimplemented`
 
 ### 6. Platform layer
 
-- **Linked services** become environment variables or resources, never values in the repo: a SQL linked service is a SQLAlchemy URL in `ADF_CONN_<NAME>` (components read it through `*_url_env_var` / `connection_string_env_var` fields); storage is the account name plus a key, SAS or service principal in `*_env_var` fields; HTTP, Databricks, Key Vault, SMTP are registry resources (`http_resource`, `databricks_jobs_resource`, `key_vault_resource`, `smtp_resource`). Write a `.env.example` with names only.
+- **Linked services** become environment variables or resources, never values in the repo: a SQL linked service is a SQLAlchemy URL in `ADF_CONN_<NAME>` (components read it through `*_url_env_var` / `connection_string_env_var` fields); storage is the account name plus a key, SAS or service principal in `*_env_var` fields; HTTP, Databricks, Key Vault, SMTP are registry resources (`http_resource`, `databricks_resource`, `key_vault_resource`, `smtp_resource`). Write a `.env.example` with names only.
 - **Key Vault references** (`AzureKeyVaultSecret` in a linked service) become `key_vault_resource` reads or deployment secrets; record the secret name, never its value.
 - **Global parameters** become environment variables (`ADF_GLOBAL_<NAME>`), defaulting to the factory's value only when it is not a secret.
 - **Integration runtimes.** A self-hosted IR means the data sits on a private network: the Dagster code location needs the same route. Raise it as a question per pipeline.
@@ -250,6 +250,6 @@ State the go/no-go outcome, every object's outcome, every equivalence row, the l
 
 - [references/mapping.md](references/mapping.md): activity, Copy pair, trigger, linked service and data flow to Dagster and components, with MECH / JUDG / REDESIGN classes and each component's differences from ADF.
 - [references/control-flow.md](references/control-flow.md): dependency conditions and the pipeline's outcome, the activity runner, ForEach, Until, If Condition, Switch, Execute Pipeline, policies, and the expression language in Python.
-- [references/examples.md](references/examples.md): worked pipelines (a scheduled SQL copy and stored procedure, control flow with a failure path, a try-catch, a tumbling window, a file copy on `object_store_copy_asset`) with their headers, decision records and tested pytests.
+- [references/examples.md](references/examples.md): worked pipelines (a scheduled SQL copy and stored procedure on components, control flow with a failure path, a try-catch, a tumbling window, a file copy on `object_store_copy_asset`) with their headers, decision records and tested pytests.
 - [references/platforms.md](references/platforms.md): Azure Synapse and Microsoft Fabric Data Factory inputs and the activities only they have.
 - [references/repo-migration.md](references/repo-migration.md): migrating a whole factory: layout, shared resources, the dataset map, the migration log, parallel subagents, waves.

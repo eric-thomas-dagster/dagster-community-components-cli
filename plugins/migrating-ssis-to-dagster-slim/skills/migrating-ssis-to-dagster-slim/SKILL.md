@@ -31,7 +31,7 @@ This is the slim edition of the SSIS migration skill from Eric's component libra
 | SSIS task | Search | Likely component (class) |
 |---|---|---|
 | Execute SQL | `sql statement` | `sql_asset` (`SqlAssetComponent`) |
-| Data Flow: one SQL source to one SQL table | - | pandas + SQLAlchemy in the asset, or `INSERT ... SELECT` in `sql_asset` (same database) |
+| Data Flow: one SQL source to one SQL table | `sql to database` | `sql_to_database_asset` (`SQLToDatabaseAssetComponent`); same database: `INSERT ... SELECT` in `sql_asset` |
 | Data Flow: flat file to one SQL table | `object store copy` | `object_store_copy_asset` with a table destination: pending, see [references/mapping.md](references/mapping.md#pending-file-to-table-copies) |
 | Data Flow: SQL source, transforms, SQL / Excel destinations | `dataframe` | `dataframe_from_sql`, `dataframe_transform_chain`, `dataframe_to_table`, `dataframe_to_excel` |
 | Data Flow: Lookup, Pivot, Unpivot, SCD wizard | `lookup`, `pivot`, `scd` | `lookup`, `pivot`, `unpivot`, `scd_type_2` |
@@ -159,8 +159,8 @@ A minimal shape for a package that truncates a staging table, copies a table int
 ```python
 """SSIS package `StgCustomers` (project SSISCookbook).
 
-- `Truncate StgCustomer`: folded into `stg_customer` (DELETE FROM StgCustomer, run first in the same transaction)
-- `Copy Customers to Staging`: replaced by asset `stg_customer` (pandas + SQLAlchemy)
+- `Truncate StgCustomer`: folded into `stg_customer` (DELETE FROM StgCustomer as the copy's pre_copy_script)
+- `Copy Customers to Staging`: replaced by asset `stg_customer` (component sql_to_database_asset)
 - `Copy Customers to Staging/Customer`: folded into `stg_customer` (source table [Customer])
 - `Copy Customers to Staging/StgCustomer`: folded into `stg_customer` (fast load TABLOCK; CustomerID mapped to CustomerKey)
 - `Merge DimCustomer`: replaced by asset `dim_customer` (component sql_asset; the two GO batches verbatim)
@@ -169,12 +169,12 @@ A minimal shape for a package that truncates a staging table, copies a table int
 
 Decision record:
 - precedence: preserved (Success constraints: asset deps)
-- column mapping: preserved (only the mapped columns, CustomerID renamed to CustomerKey; LoadDate is not fed, as in SSIS)
-- fast load: not preserved: rows are inserted by pandas in chunks, not the bulk API, and TABLOCK is not applied
+- column mapping: preserved (mapped_only; LoadDate is not fed, as in SSIS)
+- fast load: not preserved: TABLOCK is passed as destination_options.table_lock; rows are inserted by pandas in chunks, not the bulk API
 """
 ```
 
-(Verify every name with `dagster-expert` before relying on it; this shows the shape, not a pinned API. `stg_customer` is a hand-written asset in `python/` and `dim_customer` a `defs.yaml` instance in `components/`; [references/examples.md](references/examples.md) has the full, tested version.)
+(Verify every name with `dagster-expert` before relying on it; this shows the shape, not a pinned API. The two assets are `defs.yaml` instances in `components/`; [references/examples.md](references/examples.md) has the full, tested version.)
 
 **The header.** **One** header accounts for **every task and container, data flow component, event handler task, connection manager and schedule** of the package, one line each: the docstring of `defs/<package>/__init__.py`. Reviewers and tools read it to find what each object became.
 
@@ -248,5 +248,5 @@ State the go/no-go outcome, every object's outcome, every equivalence row, the l
 - [references/control-flow.md](references/control-flow.md): precedence constraints, NotRun, MaximumErrorCount and the package's outcome, event handlers, the task runner, containers and loops, Execute Package.
 - [references/expressions.md](references/expressions.md): the SSIS expression language in Python: operators, casts, functions, NULL handling, data flow quirks.
 - [references/reading-dtsx.md](references/reading-dtsx.md): where everything lives in a `.dtsx`, `.conmgr`, `Project.params`, `.ispac` and an SSISDB environment script.
-- [references/examples.md](references/examples.md): worked packages (a staging load and merge, a Script Task with a Failure constraint and an OnError handler) with their headers, decision records and tested pytests.
+- [references/examples.md](references/examples.md): worked packages (a staging load and merge on components, a Script Task with a Failure constraint and an OnError handler) with their headers, decision records and tested pytests.
 - [references/repo-migration.md](references/repo-migration.md): migrating a whole SSIS estate: layout, shared connections, the table map, the migration log, parallel subagents, waves.

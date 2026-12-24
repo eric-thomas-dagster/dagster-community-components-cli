@@ -19,7 +19,7 @@ Layout (`dg` loads every folder under `defs/`):
 ```
 src/<pkg>/definitions.py            load_from_defs_folder
 src/<pkg>/defs/shared/adf_flow.py   the activity runner from control-flow.md
-src/<pkg>/defs/load_sales/          __init__.py (header, job, schedule), python/stg_sales.py, components/fact_sales/defs.yaml
+src/<pkg>/defs/load_sales/          __init__.py (header, job, schedule), components/stg_sales/defs.yaml, components/fact_sales/defs.yaml
 src/<pkg>/defs/orchestrator/        __init__.py
 src/<pkg>/defs/try_catch/           __init__.py
 src/<pkg>/defs/child/               __init__.py
@@ -66,41 +66,32 @@ def output_metadata(result, step: str) -> dict:
 
 ## 1. Scheduled copy and stored procedure
 
-ADF: `CopySales` (Copy, `AzureSqlSource` query to `AzureSqlSink` with `preCopyScript` and a `TabularTranslator` renaming `amount` to `amount_usd`, retry 2 every 60 s, timeout 2 h) then `MergeSales` (`SqlServerStoredProcedure` `[dbo].[usp_merge_sales]`, `batch_size` Int32 500) on `Succeeded`; trigger `Nightly`, daily at 02:30 Eastern Standard Time. Both activities meet the conditions for their own asset. A SQL-to-SQL Copy has no component, so `stg_sales` is a short hand-written asset; the stored procedure is a component.
+ADF: `CopySales` (Copy, `AzureSqlSource` query to `AzureSqlSink` with `preCopyScript` and a `TabularTranslator` renaming `amount` to `amount_usd`, retry 2 every 60 s, timeout 2 h) then `MergeSales` (`SqlServerStoredProcedure` `[dbo].[usp_merge_sales]`, `batch_size` Int32 500) on `Succeeded`; trigger `Nightly`, daily at 02:30 Eastern Standard Time. Both activities meet the conditions for their own asset, and both are components: the copy between two databases is `sql_to_database_asset`, the stored procedure `sql_asset`.
 
 Expected behaviour: CopySales Succeeded, MergeSales Succeeded, pipeline Succeeded; if CopySales fails, MergeSales Skipped and the pipeline Failed (the run fails and `fact_sales` does not run).
 
-`defs/load_sales/python/stg_sales.py` (with an empty `python/__init__.py`):
+`defs/load_sales/components/stg_sales/defs.yaml`:
 
-```python
-"""ADF pipeline LoadSales, activity CopySales (Copy, AzureSqlSource query to AzureSqlSink): see load_sales/__init__.py for the header."""
-import dagster as dg
-import pandas as pd
-import sqlalchemy as sa
-
-SOURCE_QUERY = "SELECT order_id, region, amount FROM dbo.orders WHERE status = 'closed'"   # sqlReaderQuery, verbatim
-PRE_COPY_SCRIPT = "DELETE FROM stg_sales"                                                  # sink.preCopyScript, verbatim
-COLUMN_MAPPING = {"order_id": "order_id", "region": "region", "amount": "amount_usd"}       # TabularTranslator: only mapped columns are copied
-
-
-def _engine(env_var: str) -> sa.Engine:
-    url = dg.EnvVar(env_var).get_value()
-    if not url:
-        raise dg.Failure(f"set {env_var} to a SQLAlchemy URL")
-    return sa.create_engine(url)
-
-
-@dg.asset(key="stg_sales", group_name="load_sales", kinds={"azure_sql"}, retry_policy=dg.RetryPolicy(max_retries=2, delay=60),
-          description="Closed orders copied from SqlSource dbo.orders into SqlDw stg_sales (ADF activity CopySales).")
-def stg_sales(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
-    with _engine("ADF_CONN_SQLSOURCE").connect() as src:
-        df = pd.read_sql(sa.text(SOURCE_QUERY), src)
-    df = df[list(COLUMN_MAPPING)].rename(columns=COLUMN_MAPPING)
-    with _engine("ADF_CONN_SQLDW").begin() as dst:              # preCopyScript and the insert in one transaction
-        dst.execute(sa.text(PRE_COPY_SCRIPT))
-        df.to_sql("stg_sales", dst, if_exists="append", index=False, chunksize=10_000)
-    context.log.info(f"rowsCopied: {len(df)}")
-    return dg.MaterializeResult(metadata={"dagster/row_count": len(df), "rowsCopied": len(df)})
+```yaml
+# ADF pipeline LoadSales, activity CopySales: see load_sales/__init__.py for the header.
+type: dagster_community_components.SQLToDatabaseAssetComponent
+attributes:
+  asset_name: stg_sales
+  source_url_env_var: ADF_CONN_SQLSOURCE
+  source_query: "SELECT order_id, region, amount FROM dbo.orders WHERE status = 'closed'"
+  destination_url_env_var: ADF_CONN_SQLDW
+  destination_table: stg_sales
+  if_exists: append
+  pre_copy_script: "DELETE FROM stg_sales"
+  column_mapping:
+    order_id: order_id
+    region: region
+    amount: amount_usd
+  column_mapping_mode: mapped_only
+  retry_policy_max_retries: 2
+  retry_policy_delay_seconds: 60
+  group_name: load_sales
+  kinds: [azure_sql]
 ```
 
 `defs/load_sales/components/fact_sales/defs.yaml`:
@@ -125,20 +116,21 @@ attributes:
 ```python
 """Azure Data Factory pipeline `LoadSales` (folder Sales).
 
-- `CopySales`: replaced by asset `stg_sales` (pandas + SQLAlchemy in python/stg_sales.py; source query and preCopyScript verbatim)
+- `CopySales`: replaced by asset `stg_sales` (component sql_to_database_asset; source query and preCopyScript verbatim)
 - `MergeSales`: replaced by asset `fact_sales` (component sql_asset; EXEC [dbo].[usp_merge_sales] verbatim, batch_size bound as an integer)
 - `SqlSource`: replaced by env var `ADF_CONN_SQLSOURCE` (SQLAlchemy URL)
 - `SqlDw`: replaced by env var `ADF_CONN_SQLDW` (SQLAlchemy URL)
 - `Nightly`: replaced by schedule `load_sales_nightly` (30 2 * * * America/New_York, stopped)
 
-Components: sql_asset (asset_key, connection_string_env_var, sql, named_parameters, parameters, deps). The copy is hand-written: a SQL-to-SQL
-Copy has no component (the file-to-table destination of object_store_copy_asset does not cover SQL sources).
+Components: sql_to_database_asset (asset_name, source_url_env_var, source_query, destination_url_env_var, destination_table, if_exists append,
+pre_copy_script, column_mapping, column_mapping_mode mapped_only, retry_policy_max_retries 2, retry_policy_delay_seconds 60); sql_asset (asset_key,
+connection_string_env_var, sql, named_parameters, parameters, deps).
 
 Decision record:
 - dependencies: preserved (MergeSales Succeeded-depends on CopySales: fact_sales deps stg_sales)
 - pipeline outcome: preserved (a failed copy fails the run and fact_sales is not run, as ADF skips MergeSales)
-- copy behaviour: preserved (insert after the preCopyScript, in one transaction (ADF's own transaction boundary is not documented); only the mapped columns, amount renamed to amount_usd)
-- retries: preserved (CopySales policy.retry 2 every 60 s: RetryPolicy(max_retries=2, delay=60))
+- copy behaviour: preserved (insert after the preCopyScript; the TabularTranslator copies only mapped columns: mapped_only, amount renamed to amount_usd)
+- retries: preserved (CopySales policy.retry 2 every 60 s: retry_policy_max_retries 2, retry_policy_delay_seconds 60)
 - timeouts: not preserved: CopySales policy.timeout 0.02:00:00 is not enforced (no run monitoring assumed)
 - schedule: preserved (Eastern Standard Time is America/New_York; ADF's trigger was Started, the schedule starts stopped for the parallel run)
 - connections: preserved (by name; URLs from the environment)
