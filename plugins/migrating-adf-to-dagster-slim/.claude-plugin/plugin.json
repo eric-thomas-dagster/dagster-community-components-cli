@@ -1,0 +1,10 @@
+{
+  "name": "migrating-adf-to-dagster-slim",
+  "version": "1.0.0",
+  "description": "Rewrite Azure Data Factory, Azure Synapse and Fabric Data Factory pipelines as idiomatic Dagster assets, schedules and sensors, one pipeline at a time: read the exported JSON, write a spec, rewrite it, and check the result against acceptance checks. Markdown-only skill; no scripts, servers or credentials.",
+  "author": { "name": "Eric Thomas" },
+  "homepage": "https://github.com/eric-thomas-dagster/dagster-community-components-cli/tree/main/plugins/migrating-adf-to-dagster-slim",
+  "repository": "https://github.com/eric-thomas-dagster/dagster-community-components-cli",
+  "license": "MIT",
+  "keywords": ["azure-data-factory", "adf", "synapse", "fabric", "dagster", "migration", "data-engineering", "orchestration"]
+}
