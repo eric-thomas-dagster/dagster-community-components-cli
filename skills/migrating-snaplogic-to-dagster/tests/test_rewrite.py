@@ -68,9 +68,9 @@ def test_analyze_spec_lists_every_snap_and_the_facts(tmp_path):
     assert by["f"]["settings"]["password"]["value"] == "<redacted>" and spec["redacted_values"] == 1
     assert "hunter2" not in (out / "parent.spec.json").read_text(encoding="utf-8") + (out / "parent.spec.md").read_text(encoding="utf-8")
     # what the converter does with each snap today
-    assert by["f"]["converter"]["status"] == "unsupported" and by["e"]["converter"]["status"] == "stub"
+    assert by["f"]["converter"]["status"] == "unsupported" and by["e"]["converter"]["status"] == "native-with-todo"      # dispatched by name at run time
     assert any("run time" in t for t in by["e"]["converter"]["todos"])
-    assert "f" in spec["converter"]["stubbed"] and "e" in spec["converter"]["stubbed"]
+    assert "f" in spec["converter"]["stubbed"] and "e" not in spec["converter"]["stubbed"]
     assert any("Script" in x for x in spec["rewrite_reasons"]) and any("run-time Pipeline Execute" in x for x in spec["rewrite_reasons"])
     # graph, open views, parameters, children, error pipeline
     assert {(l["src"], l["dst"]) for l in spec["links"]} == {("a", "b"), ("b", "c")}

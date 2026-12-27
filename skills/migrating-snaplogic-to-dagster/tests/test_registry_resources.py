@@ -423,8 +423,9 @@ def test_pipeline_execute_child_not_in_export_is_bridged_to_a_snaplogic_task(tmp
     out, proj = _pipeexec_project(tmp_path)
     st = {o.label: o for o in next(r for r in proj.pipelines if r.slug == "parent").outcomes}
     assert st["Run remote"].status == "native-with-todo" and "SL_TASK_REMOTECHILD_INVOKE_URL" in st["Run remote"].todos[0]
-    # a child in the export with no parameters runs after the parent as its own asset; a run-time child stays a stub
-    assert st["Run local"].status == "native-with-todo" and "runs once after this pipeline" in st["Run local"].todos[0] and st["Run dynamic"].status == "stub"
+    # a child in the export with no parameters runs after the parent as its own asset; a run-time child is looked up by name when the op runs
+    assert st["Run local"].status == "native-with-todo" and "runs once after this pipeline" in st["Run local"].todos[0]
+    assert st["Run dynamic"].status == "native-with-todo" and any("chosen by an expression at run time" in t for t in st["Run dynamic"].todos)
     doc = yaml.safe_load((out / "src/snaplogic_project/defs/snaplogic_tasks/defs.yaml").read_text(encoding="utf-8"))
     assert doc["type"] == "dagster_community_components.SnapLogicProjectComponent" and doc["attributes"]["demo_mode"] is False
     assert doc["attributes"]["tasks"] == [{"name": "RemoteChild", "invoke_url": "{{ env.SL_TASK_REMOTECHILD_INVOKE_URL or 'SET_SL_TASK_REMOTECHILD_INVOKE_URL' }}",
