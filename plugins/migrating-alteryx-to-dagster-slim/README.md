@@ -40,6 +40,7 @@ The skill checks every Dagster API against the `dagster-expert` skill, which shi
 - `skills/migrating-alteryx-to-dagster-slim/references/mapping.md`: every Alteryx tool to a component or pandas, with when the component matches.
 - `skills/migrating-alteryx-to-dagster-slim/references/semantics.md`: Alteryx's documented behaviour, with unconfirmed items marked.
 - `skills/migrating-alteryx-to-dagster-slim/references/helpers.md`: the helper module for the expression language, and its tests.
+- `skills/migrating-alteryx-to-dagster-slim/references/tool-recipes.md`: the rule each hand-written tool follows (Multi-Row, Summarize, Cross Tab, parse tools, joins, files, macros, spatial, reporting).
 - `skills/migrating-alteryx-to-dagster-slim/references/examples.md`: a whole workflow rewritten and tested, and the Join, macro, In-DB and Python tool patterns.
 - `skills/migrating-alteryx-to-dagster-slim/references/repo-migration.md`: migrating an estate.
 - `commands/migrate-alteryx.md`: the `/migrate-alteryx [path]` command.

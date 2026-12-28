@@ -20,9 +20,15 @@ written beside it; rules marked UNCONFIRMED are a reading of Alteryx's documenta
 """
 import calendar
 import datetime as _dt
+import hashlib
 import math
+import os
+import random
 import re
+import struct
+import unicodedata
 from decimal import ROUND_FLOOR, Decimal
+from pathlib import Path, PureWindowsPath
 
 import pandas as pd
 
@@ -237,16 +243,73 @@ def getword(s, n):                    # 0-based word, split on runs of space, ta
     return words[int(n)] if 0 <= int(n) < len(words) else ""
 
 
-def regex_match(s, pattern, icase=1):  # whole-string match, case-insensitive by default
+_POSIX = {"alpha": "a-zA-Z", "digit": "0-9", "alnum": "a-zA-Z0-9", "upper": "A-Z", "lower": "a-z", "space": r"\s",
+          "blank": r" \t", "punct": r"!-/:-@\[-`{-~", "xdigit": "0-9A-Fa-f", "word": r"\w", "cntrl": r"\x00-\x1f\x7f",
+          "print": r"\x20-\x7e", "graph": r"\x21-\x7e"}
+
+
+def boost_re(p):
+    """Alteryx regex syntax is Boost/Perl. Python reads most patterns the same; these are rewritten: \\< and \\> (word
+    start / end; Python reads a literal < >), [[:alpha:]]-style classes, \\Q...\\E (literal text), \\h (space or tab)."""
+    out, i, n, in_cls = [], 0, len(p), False
+    while i < n:
+        c = p[i]
+        if c == "\\" and i + 1 < n:
+            d = p[i + 1]
+            if d == "Q":
+                j = p.find("\\E", i + 2)
+                out.append(re.escape(p[i + 2:] if j < 0 else p[i + 2:j]))
+                i = n if j < 0 else j + 2
+                continue
+            if not in_cls and d in "<>":
+                out.append(r"\b(?=\w)" if d == "<" else r"\b(?<=\w)")
+            elif d == "h":
+                out.append(r" \t" if in_cls else r"[ \t]")
+            else:
+                out.append(c + d)
+            i += 2
+            continue
+        j = p.find(":]", i)
+        if in_cls and p.startswith("[:", i) and j > 0 and p[i + 2:j] in _POSIX:
+            out.append(_POSIX[p[i + 2:j]])
+            i = j + 2
+            continue
+        if c == "[" and not in_cls:
+            in_cls, i = True, i + 1
+            out.append(c)
+            if p[i:i + 1] == "^":
+                out.append("^")
+                i += 1
+            if p[i:i + 1] == "]":          # a ] first in a class is a literal
+                out.append(r"\]")
+                i += 1
+            continue
+        if c == "]" and in_cls:
+            in_cls = False
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _rx_flags(icase):                  # icase defaults to 1 (case-insensitive); Null counts as 1
+    return re.IGNORECASE if isnull(icase) or icase else 0
+
+
+def regex_match(s, pattern, icase=1):  # the whole string must match; . also matches a line break
     if isnull(s):
         return False
-    return re.fullmatch(pattern, str(s), re.IGNORECASE if icase else 0) is not None
+    return re.fullmatch(boost_re(pattern), str(s), _rx_flags(icase) | re.S) is not None
 
 
 def regex_replace(s, pattern, repl, icase=1):  # all matches; $1 groups
     if isnull(s):
         return None
-    return re.sub(pattern, re.sub(r"\$(\d+)", r"\\\1", repl), str(s), flags=re.IGNORECASE if icase else 0)
+    r = re.sub(r"\$(\d+)", r"\\g<\1>", "" if isnull(repl) else str(repl))
+    return re.sub(boost_re(pattern), r, str(s), flags=_rx_flags(icase))
+
+
+def regex_countmatches(s, pattern, icase=1):
+    return 0 if isnull(s) else len(re.findall(boost_re(pattern), str(s), _rx_flags(icase)))
 
 
 # ---- Conversion ---------------------------------------------------------------------------------------------------------
@@ -278,36 +341,59 @@ def tonumber(x, ignore_errors=0, keep_nulls=0, dec_sep="."):
     return float(out) if seen_dec else int(out)
 
 
-def tostring(x, num_dec=None):        # ToString(10.4, 2) = "10.40"; rounding mode UNCONFIRMED (Python's)
+def tostring(x, num_dec=None, thousands=0, dec_sep="."):
+    """ToString(10.4, 2) = "10.40"; ToString(1234567, 0, 1) = "1,234,567" (thousands: 1 for ",", or the separator).
+    Rounding when num_dec drops digits is UNCONFIRMED (Python's)."""
     if isnull(x):
         return None
+    if isinstance(x, str):
+        return x
     if isinstance(x, bool):
         return "True" if x else "False"
     if num_dec is not None and isinstance(x, (int, float)):
-        return f"{float(x):.{int(num_dec)}f}"
-    if isinstance(x, float) and x.is_integer():
-        return str(int(x))
-    return str(x)
+        txt = f"{float(x):.{int(num_dec)}f}" if isinstance(x, float) or int(num_dec) > 0 else str(int(x))
+    elif isinstance(x, float) and x.is_integer():
+        txt = str(int(x))
+    else:
+        txt = str(x)
+    neg, (ip, _, fp) = txt.startswith("-"), txt.lstrip("-").partition(".")
+    sep = "," if thousands in (1, "1", True) else ("" if thousands in (0, "0", "", False, None) else str(thousands))
+    if sep and ip.isdigit():
+        ip = f"{int(ip):,}".replace(",", sep)
+    return ("-" if neg else "") + ip + ((dec_sep or ".") + fp if fp else "")
 
 
-def to_type(v, alteryx_type, size=None):
+def to_type(v, alteryx_type, size=None, scale=None):
     """A Formula / Select output value converted to its saved Alteryx type: text truncated to its size, doubles to
-    integers half away from zero, out-of-range integers become Null (UNCONFIRMED), text to numbers through ToNumber."""
+    integers half away from zero, out-of-range integers become Null (UNCONFIRMED), text to numbers through ToNumber,
+    FixedDecimal rounded to its scale (Null when it does not fit its size), Float to single precision."""
     if isnull(v):
         return None
-    if alteryx_type in INT_RANGES or alteryx_type in FLOAT_TYPES:
+    t = alteryx_type
+    if t in INT_RANGES or t in FLOAT_TYPES:
         if isinstance(v, str):
             v = tonumber(v)
-        if alteryx_type in FLOAT_TYPES:
-            return float(v)
-        r = int(v) if isinstance(v, int) else int(math.floor(abs(v) + 0.5)) * (1 if v >= 0 else -1)
-        lo, hi = INT_RANGES[alteryx_type]
-        return r if lo <= r <= hi else None
-    if alteryx_type in STRING_TYPES:
+        elif isinstance(v, bool):
+            v = int(v)
+        if t in INT_RANGES:
+            r = v if isinstance(v, int) else int(math.floor(abs(v) + 0.5)) * (1 if v >= 0 else -1)
+            lo, hi = INT_RANGES[t]
+            return r if lo <= r <= hi else None
+        if t == "FixedDecimal" and scale not in (None, ""):
+            sc = int(scale)
+            r = math.floor(abs(v) * 10**sc + 0.5) / 10**sc * (1 if v >= 0 else -1)
+            return None if size not in (None, "") and len(f"{r:.{sc}f}") > int(size) else r
+        if t == "Float":
+            return struct.unpack("f", struct.pack("f", float(v)))[0]
+        return float(v)
+    if t in STRING_TYPES:
         s = tostring(v)
         return s[: int(size)] if size not in (None, "", "0", 0) else s
-    if alteryx_type == "Bool":
-        return v.strip().lower() in ("true", "t", "1", "-1") if isinstance(v, str) else bool(v)
+    if t == "Bool":
+        return v.strip().lower() in ("true", "t", "1", "-1", "yes") if isinstance(v, str) else bool(v)
+    if t in ("Date", "DateTime", "Time"):
+        d = _to_dt(v)
+        return None if d is None else d.strftime({"Date": "%Y-%m-%d", "DateTime": "%Y-%m-%d %H:%M:%S", "Time": "%H:%M:%S"}[t])
     return v
 
 
@@ -384,27 +470,290 @@ def datetimeformat(dt, fmt):          # English names only
     return None if d is None else d.strftime(_fmt(fmt).replace("%e", f"{d.day:2d}"))
 
 
+def strptime_years(txt, f):          # %Y and %y both read 4 or 2 digits; 2 digits fall in the current year -66 .. +33
+    tries = [(f.replace("%y", "%Y"), False), (f.replace("%Y", "%y"), True)] if ("%y" in f or "%Y" in f) else [(f, False)]
+    for ff, two in tries:
+        try:
+            d = _dt.datetime.strptime(txt, ff)
+        except ValueError:
+            continue
+        if two:
+            base = _dt.date.today().year - 66
+            d = d.replace(year=base + ((d.year % 100 - base) % 100))
+        return d
+    return None
+
+
 def datetimeparse(s, fmt):            # '/' and '-' are interchangeable; runs of whitespace match one space; mismatch -> Null
     if isnull(s):
         return None
     f = re.sub(r"\s+", " ", _fmt(fmt)).replace("/", "-")
-    txt = re.sub(r"\s+", " ", str(s).strip()).replace("/", "-")
-    try:
-        d = _dt.datetime.strptime(txt, f)
-    except ValueError:
+    d = strptime_years(re.sub(r"\s+", " ", str(s).strip()).replace("/", "-"), f)
+    if d is None:
         return None
     has_time = any(c in f for c in ("%H", "%I", "%M", "%S"))
     return d.strftime("%Y-%m-%d %H:%M:%S" if has_time else "%Y-%m-%d")
 
 
+def datetimetrim(dt, t):              # truncates, never rounds
+    d = _to_dt(dt)
+    if d is None:
+        return None
+    t = str(t).strip().lower()
+    z = {"hour": 0, "minute": 0, "second": 0, "microsecond": 0}
+    if t == "lastofmonth":
+        return d.replace(day=calendar.monthrange(d.year, d.month)[1], hour=23, minute=59, second=59).strftime("%Y-%m-%d %H:%M:%S")
+    r = {"year": dict(month=1, day=1, **z), "month": dict(day=1, **z), "firstofmonth": dict(day=1, **z), "day": z,
+         "hour": dict(minute=0, second=0, microsecond=0), "minute": dict(second=0, microsecond=0),
+         "second": dict(microsecond=0), "seconds": dict(microsecond=0)}.get(t)
+    if r is None:
+        raise ValueError(f"DateTimeTrim unit {t!r} is not translated")
+    return d.replace(**r).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def datetimenow():                    # the run host's local time when the asset runs
+    return _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def datetimetoday():
+    return _dt.date.today().strftime("%Y-%m-%d")
+
+
+def datetimefirstofmonth():
+    return datetimetrim(datetimenow(), "month")
+
+
+def datetimelastofmonth():
+    return datetimetrim(datetimenow(), "lastofmonth")
+
+
+def _part(attr):                      # DateTimeYear .. DateTimeSeconds; a bare time has no year/month/day (Null)
+    def f(dt):
+        if isinstance(dt, str) and re.fullmatch(r"\s*\d{2}:\d{2}(:\d{2})?\s*", dt):
+            if attr in ("year", "month", "day"):
+                return None
+            dt = "1900-01-01 " + dt.strip()
+        d = _to_dt(dt)
+        return None if d is None else getattr(d, attr)
+    return f
+
+
+datetimeyear, datetimemonth, datetimeday = _part("year"), _part("month"), _part("day")
+datetimehour, datetimeminutes, datetimeseconds = _part("hour"), _part("minute"), _part("second")
+_EPOCH = _dt.datetime(1899, 12, 30)   # ToDate / ToDateTime of a number: days since 1899-12-30 (Excel style)
+
+
+def todate(x):
+    if isnull(x):
+        return None
+    d = _EPOCH + _dt.timedelta(days=int(float(x))) if isinstance(x, (int, float)) else _to_dt(x)
+    return None if d is None else d.strftime("%Y-%m-%d")
+
+
+def todatetime(x):
+    if isnull(x):
+        return None
+    d = _EPOCH + _dt.timedelta(days=float(x)) if isinstance(x, (int, float)) else _to_dt(x)
+    return None if d is None else d.strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ---- Math, bits, random -------------------------------------------------------------------------------------------------
+def _num1(f):
+    def g(x):
+        if isnull(x):
+            return None
+        try:
+            return f(float(x))
+        except (ValueError, OverflowError):
+            return None
+    return g
+
+
+sqrt, exp, log, log10 = _num1(math.sqrt), _num1(math.exp), _num1(math.log), _num1(math.log10)
+
+
+def abs_(x):
+    return None if isnull(x) else abs(x)
+
+
+def sign(x):
+    return None if isnull(x) else (x > 0) - (x < 0)
+
+
+def pi():
+    return math.pi
+
+
+def pow_(x, e):
+    if isnull(x) or isnull(e):
+        return None
+    try:
+        return float(x) ** float(e)
+    except (OverflowError, ZeroDivisionError):
+        return None
+
+
+def _mult(x, mult, fn):               # Ceil / Floor(x, mult): mult must be > 0; no mult gives an integer
+    if isnull(x) or (mult is not None and isnull(mult)):
+        return None
+    if mult is None:
+        return int(fn(float(x)))
+    if float(mult) <= 0:
+        raise ValueError("CEIL/FLOOR multiple must be greater than 0")
+    r = round(fn(float(x) / float(mult)) * float(mult), 12)
+    return int(r) if r.is_integer() else r
+
+
+def ceil(x, mult=None):
+    return _mult(x, mult, math.ceil)
+
+
+def floor(x, mult=None):
+    return _mult(x, mult, math.floor)
+
+
+def between(x, lo, hi):               # inclusive; case-blind for text; any Null -> False
+    return not (isnull(x) or isnull(lo) or isnull(hi)) and ge(x, lo) and le(x, hi)
+
+
+def bound(x, lo, hi):                 # clamp
+    return None if isnull(x) else (lo if lt(x, lo) else hi if gt(x, hi) else x)
+
+
+def bitand(a, b):
+    return None if isnull(a) or isnull(b) else int(a) & int(b)
+
+
+def bitor(a, b):
+    return None if isnull(a) or isnull(b) else int(a) | int(b)
+
+
+def bitxor(a, b):
+    return None if isnull(a) or isnull(b) else int(a) ^ int(b)
+
+
+def rand():                           # not Alteryx's generator: values differ from Alteryx and run to run (declare)
+    return random.random()
+
+
+def randint(n):
+    return random.randint(0, int(n))
+
+
+# ---- More strings, files, types -----------------------------------------------------------------------------------------
+def replacefirst(s, target, repl):    # case-sensitive (UNCONFIRMED)
+    return None if isnull(s) else str(s).replace(target, "" if isnull(repl) else repl, 1)
+
+
+def reversestring(s):
+    return None if isnull(s) else str(s)[::-1]
+
+
+def countwords(s):
+    return 0 if isnull(s) else len(str(s).split())
+
+
+def chartoint(s):
+    return None if isnull(s) or str(s) == "" else ord(str(s)[0])
+
+
+def chartochar(n):
+    return None if isnull(n) else chr(int(n))
+
+
+def md5_ascii(s):                     # text encoded as Latin-1 before hashing
+    return None if isnull(s) else hashlib.md5(str(s).encode("latin-1", "replace")).hexdigest()
+
+
+def escapexmlmetacharacters(s):
+    if isnull(s):
+        return None
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&apos;")
+
+
+def decomposeunicodeformatch(s):      # accents removed (NFKD), lower case
+    if isnull(s):
+        return None
+    return "".join(c for c in unicodedata.normalize("NFKD", str(s)) if not unicodedata.combining(c)).lower()
+
+
+def filegetfilename(s):               # the name without its extension (Windows path rules)
+    return None if isnull(s) else PureWindowsPath(str(s)).stem
+
+
+def filegetext(s):                    # the extension with its dot
+    return None if isnull(s) else PureWindowsPath(str(s)).suffix
+
+
+def filegetdir(s):                    # the folder, ending with a backslash (UNCONFIRMED)
+    if isnull(s):
+        return None
+    p = str(PureWindowsPath(str(s)).parent)
+    return p if p.endswith("\\") else p + "\\"
+
+
+def fileexists(s):                    # on the machine running the asset; relative paths under ALTERYX_DATA_DIR
+    if isnull(s):
+        return False
+    p = Path(str(s).replace("\\", "/"))
+    return (p if p.is_absolute() else Path(os.environ.get("ALTERYX_DATA_DIR", ".")) / p).exists()
+
+
+def isnumber(v):                      # True for a number value only; numeric-looking text is not a number
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and not isnull(v)
+
+
+def isstring(v):
+    return isinstance(v, str)
+
+
+# ---- Sort order, constants, app questions -------------------------------------------------------------------------------
+def dict_key(v):
+    """Sort key for Alteryx dictionary order (Sort with SortInfo@locale not "0", Join's J order, Cross Tab columns):
+    Null first, then numbers, then text case-blind with lower case first, digit runs as numbers, punctuation first."""
+    if isnull(v):
+        return (0,)
+    if isinstance(v, (int, float)):
+        return (1, float(v))
+    parts = []
+    for tok in re.findall(r"\d+|\D", str(v)):
+        parts.append((1, int(tok), False) if tok.isdigit() else (2, tok.casefold(), tok.isupper()) if tok.isalpha() else (0, tok, False))
+    return (2, tuple(parts))
+
+
+def engine_constant(name):            # [Engine.X]: env ALTERYX_ENGINE_<X> wins; WorkflowDirectory = ALTERYX_DATA_DIR
+    key = "ALTERYX_ENGINE_" + re.sub(r"[^0-9A-Za-z]+", "_", name).upper()
+    if name.lower() == "iterationnumber":
+        return int(os.environ.get(key, "0"))
+    if key in os.environ:
+        return os.environ[key]
+    if name.lower() == "workflowdirectory":
+        return os.environ.get("ALTERYX_DATA_DIR", os.getcwd())
+    raise KeyError(f"[Engine.{name}] has no value: set {key}")
+
+
+def app_value(text):                  # an app / macro answer as Alteryx types it: True/False, integer, number or text
+    if text is None:
+        return None
+    t = str(text).strip()
+    if t.lower() in ("true", "false"):
+        return t.lower() == "true"
+    if re.fullmatch(r"[+-]?\d+", t):
+        return int(t)
+    try:
+        return float(t)
+    except ValueError:
+        return text
+
+
 # ---- Running a Formula / Filter -----------------------------------------------------------------------------------------
 def apply_formula(df, fields):
-    """Formula tool: fields is [(name, alteryx_type, size, fn(row) -> value)], applied in order, so a later expression
-    sees the columns written before it. An exception fails the asset (Alteryx stops; pandas would write NaN)."""
+    """Formula tool: fields is [(name, alteryx_type, size, fn(row) -> value[, scale])], applied in order, so a later
+    expression sees the columns written before it. An exception fails the asset (Alteryx stops; pandas would write NaN)."""
     out = df.copy()
-    for name, typ, size, fn in fields:
+    for name, typ, size, fn, *scale in fields:
         rows = out.to_dict("records")
-        out[name] = [to_type(fn(r), typ, size) for r in rows]
+        out[name] = [to_type(fn(r), typ, size, scale[0] if scale else None) for r in rows]
     return out
 
 
@@ -438,9 +787,14 @@ Parse the expression yourself and rewrite it as a Python lambda over a row dict 
 | `%` | not an operator in Alteryx: the expression is invalid; use `Mod` |
 | `//` and `/* */` | comments: drop them |
 | `[Row-1:Field]` | Multi-Row Formula only: see mapping.md |
-| `[User.X]`, `[Engine.WorkflowDirectory]` | the workflow constant's saved value (Properties/Constants), or an environment variable named in the decision record |
+| `[User.X]` | the workflow constant's saved value (Properties/Constants; numeric when `IsNumeric`), or a `dg.Config` field |
+| `[Engine.X]` | `ax.engine_constant("X")` (`WorkflowDirectory` is `ALTERYX_DATA_DIR`; `IterationNumber` is the iterative-macro loop counter from 0) |
+| an app or macro question read by name | `ax.app_value(<config field>)`, the config field defaulting to the answer saved with the app |
+| `ST_Area`, `ST_Distance`, other `ST_` functions | [tool-recipes.md](tool-recipes.md#spatial) (shapely + pyproj, objects as GeoJSON text) |
 
-A function not in the module and not in [semantics.md](semantics.md) is not guessed: add it to the module with its documented rule and a test, or leave the tool as a loud stub (`raise NotImplementedError("ALTERYX-CAVEAT: <function> is not translated")`) and say so in the decision record. `SmartRound`, `GetVal`, `GetEnvironmentVariable`, `Message`, `ConvertFromCodePage`, `MD5_UNICODE`, `IsInteger`, spatial functions other than the ones in semantics.md, and DateTime languages other than English have no documented rule this skill can implement.
+**Gotchas.** Write every helper call with the arguments the expression gives, in its order (`Contains(s, t, 0)` is `ax.contains(s, t, 0)`). `ax.iif` evaluates both branches before choosing, so a branch that raises fails the row even when not taken: write such an IF as a Python conditional expression (`a if ax.truth(c) else b`). `Rand` and `RandInt` cannot reproduce Alteryx's values: declare it. `DateTimeNow`, `DateTimeToday` and the month functions read the run host's clock and time zone.
+
+A function not in the module is not guessed: add it with its documented rule from [semantics.md](semantics.md) and a test (`FindNth`, `GetLeft`, `GetRight`, `GetPart`, `MinIDX`, `MaxIDX`, `DateTimeStart` and the sub-second units are documented there but not written here), or leave the tool as a loud stub (`raise NotImplementedError("ALTERYX-CAVEAT: <function> is not translated")`) and say so in the decision record. `SmartRound`, `GetVal`, `GetEnvironmentVariable`, `Message`, `ConvertFromCodePage`, `MD5_UNICODE`, `IsInteger`, spatial functions not in [tool-recipes.md](tool-recipes.md#spatial) (`ST_Buffer`, `ST_Union`, ...), and DateTime languages other than English have no documented rule this skill can implement.
 
 Keep the original expression as a comment above its translation, so a reviewer can compare them.
 
@@ -475,4 +829,20 @@ def test_strings_and_dates():
     assert ax.datetimediff("2016-02-14", "2016-01-15", "months") == 0 and ax.datetimediff("2017-02-28", "2016-02-29", "months") == 11
     assert ax.datetimediff("2020-01-01 00:59:59", "2020-01-01 00:00:00", "hours") == 0
     assert ax.datetimeparse("2024/01/15", "%Y-%m-%d") == "2024-01-15" and ax.datetimeformat("2024-01-15", "%Y-%m") == "2024-01"
+    assert ax.datetimeparse("05-03-2021", "%d/%m/%Y") == "2021-03-05" and ax.datetimeparse("5 March", "%d/%m/%Y") is None
+    assert ax.datetimetrim("2021-02-17 10:11:12", "lastofmonth") == "2021-02-28 23:59:59" and ax.todate(2) == "1900-01-01"
+    assert ax.datetimemonth("11:43:23") is None and ax.datetimehour("2021-03-05") == 0
+
+
+def test_regex_types_and_more():
+    assert ax.regex_match("Hello", "h.*") and not ax.regex_match("Hello", "ell")
+    assert ax.regex_replace("a1b22", r"(\d+)", "<$1>") == "a<1>b<22>" and ax.regex_countmatches("aAa", "a") == 3
+    assert ax.regex_match("cat dog", r"\<cat\> dog") and ax.regex_match("ab1", "[[:alpha:]]+[[:digit:]]")
+    assert ax.to_type("12abc", "Int32") == 12 and ax.to_type(2.5, "Int32") == 3 and ax.to_type(-2.5, "Int32") == -3
+    assert ax.to_type(300, "Byte") is None and ax.to_type("abcdef", "V_String", "3") == "abc"
+    assert ax.to_type(1234.567, "FixedDecimal", "7", "2") == 1234.57 and ax.to_type(1234.567, "FixedDecimal", "7", "3") is None
+    assert ax.tostring(1234567, 0, 1) == "1,234,567" and ax.tonumber("1,234.5") == 1234.5
+    assert ax.ceil(1.2) == 2 and ax.floor(-1.2) == -2 and ax.ceil(12, 5) == 15 and ax.between("b", "A", "C")
+    assert ax.countwords("Basic Variables Age:Female (Pop)Age 1") == 5 and ax.padleft("7", 3, "0x") == "007"
+    assert sorted(["b", "10", "B", "a", "2"], key=ax.dict_key) == ["2", "10", "a", "b", "B"]
 ```
