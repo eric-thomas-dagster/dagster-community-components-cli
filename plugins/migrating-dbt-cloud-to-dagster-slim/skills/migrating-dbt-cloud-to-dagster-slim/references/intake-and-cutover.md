@@ -41,6 +41,8 @@ For each project: the git URL (`repository.remote_url`), the branch production d
 - **CI.** Which git provider runs PR checks, and is a production `manifest.json` published anywhere (the CI template needs one).
 - **Semantic Layer and Explorer users.** Who queries the Semantic Layer or relies on Explorer. No Dagster replacement: plan for it or keep that part of dbt Cloud.
 - **Secrets.** Where warehouse credentials will live for Dagster (Dagster+ environment variables, a cloud secret manager, Kubernetes secrets). The names are in `.env.example`.
+- **Object storage for dbt artifacts and docs** (optional): a folder (S3, GCS, ADLS) for the production `manifest.json`, needed to keep deferral, state selection and the CI template, and one for the docs site. Without them those stay deferred or lost.
+- **Code locations**: one for the account, or one per dbt Cloud project. With several, a completion trigger across them needs `monitored_jobs`.
 - **A scratch target for validation**, or agreement to validate on DuckDB only.
 - **The cutover window**, and who turns dbt Cloud schedules off.
 
