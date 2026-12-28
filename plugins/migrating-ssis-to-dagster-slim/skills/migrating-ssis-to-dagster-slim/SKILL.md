@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the SSIS project is only read as text. Needs no SQL Server or SSISDB access, environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.2.0"
+  version: "1.2.1"
 ---
 
 # SSIS to Dagster: spec, then rewrite
