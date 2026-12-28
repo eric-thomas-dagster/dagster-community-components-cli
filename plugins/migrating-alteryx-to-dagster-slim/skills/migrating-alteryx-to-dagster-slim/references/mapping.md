@@ -1,6 +1,6 @@
 # Alteryx tool to Dagster mapping
 
-What each Alteryx tool becomes, and the differences to declare. Component ids and fields were checked against Eric's component library (`dagster-community-components` 0.10.290); a component's `defs.yaml` uses `type: dagster_community_components.<ClassName>`. Read the component's schema before writing YAML (`dagster-component schema <id> --format json`, or `dg list components --json` and the component's README): fields change between releases. Never invent a component or a field. "Hand-written" means a `@dg.asset` in pandas following the rule in [tool-recipes.md](tool-recipes.md).
+What each Alteryx tool becomes, and the differences to declare. Component ids and fields were checked against Eric's component library (`dagster-community-components` 0.10.290; options marked **0.10.308** need that release or later); a component's `defs.yaml` uses `type: dagster_community_components.<ClassName>`. Read the component's schema before writing YAML (`dagster-component schema <id> --format json`, or `dg list components --json` and the component's README): fields change between releases. Never invent a component or a field. "Hand-written" means a `@dg.asset` in pandas following the rule in [tool-recipes.md](tool-recipes.md).
 
 **The rule for components.** Use a component only when its behaviour matches Alteryx for that configuration (the "When" column). Otherwise write a `@dg.asset` in pandas using the helper module ([helpers.md](helpers.md)) and say why in the decision record. In particular, never hand an Alteryx expression to the `filter` or `formula` components: they evaluate pandas expressions (case-sensitive `==`, NaN propagation, errors swallowed into NaN), which is not Alteryx. Prefer one general component over a tool-specific one, and never use a deprecated component (`cloud_storage_copy_asset` and the `*_to_database_asset` family: use `object_store_copy_asset`).
 
@@ -18,7 +18,9 @@ Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's con
 - [Spatial](#spatial)
 - [In-Database](#in-database)
 - [Scheduling and the platform](#scheduling-and-the-platform)
-- [Not convertible without a decision](#not-convertible-without-a-decision)
+- [Predictive and Intelligence Suite](#predictive-and-intelligence-suite)
+- [Tools that used to be stubs](#tools-that-used-to-be-stubs)
+- [Still needs a decision](#still-needs-a-decision)
 
 ## In and out
 
@@ -64,7 +66,7 @@ Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's con
 | Auto Field | hand-written ([tool-recipes.md](tool-recipes.md#row-and-field-tools)) | The library's `auto_field` optimises memory dtypes, not Alteryx's rule | JUDG |
 | Data Cleansing (tool or the stock Cleanse macro) | hand-written per the options saved | Replace Nulls (text to `""`, numbers to 0) and trim are on by default; text options touch text fields only. The library's `data_cleansing` has no number-Null, tab, line-break or duplicate-whitespace options: use it only when the saved options are exactly trim, case and punctuation | MECH |
 | Generate Rows | hand-written loop (init, condition, loop) | A loop that leaves the value unchanged must fail, not loop forever. The library's `generate_rows` repeats rows; it has no expressions | MECH |
-| Tile | hand-written per method ([tool-recipes.md](tool-recipes.md#row-and-field-tools)) | Output names `Tile_Num`, `Tile_SequenceNum` (check MetaInfo); Equal Sum and Smart Tile: ask or stub | JUDG |
+| Tile | `tile_binning` **0.10.308** (`method`: `equal_records`, `equal_sum`, `smart_tile`, `unique_value` or `manual`; `column`, `n_bins`, `bin_edges` for Manual cutoffs, `group_by`, `sort_column`, `do_not_split_column`, `unique_leave_unsorted`, `tile_column: Tile_Num`, `sequence_column: Tile_SequenceNum`) | Rules in [tool-recipes.md](tool-recipes.md#row-and-field-tools). Equal Records, Unique Value and Manual follow the documented rule. Equal Sum and Smart Tile use a stated reading of Alteryx's description: confirm them on one saved output, and they are then exact. Smart Tile's name and verbose-name columns: map each tile number to the name the saved output shows | MECH |
 | Dynamic Rename | `dynamic_rename` (`mode`: `first_row`, `add_prefix`, `add_suffix`, `mapping_from_column` with `mapping_asset_key`, `mapping_key_column`, `mapping_value_column`; `columns`) | First-row mode: the component keeps the old name for a Null header cell where Alteryx writes `Field_<n>`: hand-written when the first row can hold Nulls. Remove prefix / suffix, right-input metadata and formula modes: hand-written | JUDG |
 | Dynamic Select | hand-written ([tool-recipes.md](tool-recipes.md#row-and-field-tools)) | Types from the saved MetaInfo when known, else inferred by family | JUDG |
 | Select Records (stock macro) | hand-written: ranges `1`, `3-4`, `-5`, `9+` (1-based) | | MECH |
@@ -92,7 +94,7 @@ Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's con
 | Running Total | `running_total` (`value_column`, `output_column: RunTot_<field>`, `group_by`, `null_as_zero: true`) | One field per component; several fields in one tool, or a step inside a chain: hand-written. Leave `sort_by` unset (Alteryx keeps input order) | MECH |
 | Text To Columns | `text_to_columns` (`column`, `separator`, `delimiter_mode: characters`, `column_naming: one_based`, `strip_whitespace: false`, `max_splits: <N-1>`, `output_columns: [<root>1, ...]`, `keep_source: true`; `expand_to_rows: true` for split to rows) | `separator` holds the delimiter characters with `\t` / `\s` turned into a tab / a space. "Drop extra" or "error" for extra text, and the quote / parenthesis `Flags`: hand-written ([tool-recipes.md](tool-recipes.md#parse-tools)) | MECH |
 | RegEx | hand-written (parse, replace, match, tokenize) with `ax.boost_re`, case-insensitive unless unchecked | The library's `regex_parser` uses Python syntax and its own column names: not used | MECH |
-| DateTime tool | hand-written with the pattern translation in [tool-recipes.md](tool-recipes.md#parse-tools) | English only | MECH |
+| DateTime tool | hand-written with the pattern translation in [tool-recipes.md](tool-recipes.md#parse-tools) | A language other than English: translate the month and day names through that language's name table first ([tool-recipes.md](tool-recipes.md#parse-tools)), then confirm the abbreviations on a saved output | MECH |
 | JSON Parse | hand-written: one row per leaf, `JSON_Name` as a dotted path with 0-based array positions, `JSON_ValueString` (or the typed value fields) | `json_flatten` makes columns, not Alteryx's long rows | JUDG |
 
 ## Developer, reporting and macros
@@ -108,8 +110,8 @@ Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's con
 | Test, Message | folded into the asset: log the message (`context.log`), raise on an error-level message or a failed test; a Test becomes a blocking asset check | MECH |
 | Email (one message per record) | hand-written with the `smtp_resource` resource; sends only when an environment flag is set (`ALTERYX_EMAIL_ENABLED=1`), so tests never mail anyone | Server, credentials and literal addresses from environment variables | JUDG |
 | Email (one notification per run) | `email_send_asset` (`provider: smtp`, `resource_key`, `to_env_var`, `subject`, `body`, `dry_run`) | `dry_run: true` in tests | JUDG |
-| Reporting (Table, Text, Layout, Report Header, Image) and charts | hand-written HTML snippets ([tool-recipes.md](tool-recipes.md#reporting-and-profiling)), or a redesign with `html_dashboard` / `static_site` | Alteryx's layout engine is not reproduced: say so | REDESIGN |
-| Render | to HTML: hand-written document; to PDF: `pdf_report` (`template: html_rows`, `html_column`, `output_path_column`, `file_path`) | Batch render, page layout details: declare | REDESIGN |
+| Reporting (Table, Text, Layout, Report Header, Image) and charts | hand-written HTML snippets ([tool-recipes.md](tool-recipes.md#reporting-and-profiling)), or a redesign with `html_dashboard` / `static_site` | Alteryx's layout engine is not reproduced: say so. Table in pivot mode and Report Map: see [Tools that used to be stubs](#tools-that-used-to-be-stubs) | REDESIGN |
+| Render | to HTML: hand-written document; to PDF: `pdf_report` (`template: html_rows`, `html_column`, `output_path_column`, `file_path`) | Batch render (one report per group): join each group's snippets into one HTML document, then write one PDF per group ([tool-recipes.md](tool-recipes.md#reporting-and-profiling)). Page layout details: declare | REDESIGN |
 | Basic Data Profile, Field Info | hand-written profile rows ([tool-recipes.md](tool-recipes.md#reporting-and-profiling)); or materialization metadata | JUDG |
 | Standard macro | inline its tools in the calling workflow's rewrite (after applying the call's question answers to them), one header line per macro tool as `<macro tool id>@<call id>` | Nesting: inline recursively; say how deep. Action rules: [tool-recipes.md](tool-recipes.md#macros) | JUDG |
 | Batch macro | a plain function holding the macro's body, called once per control record inside the calling asset; control fields fill the control parameters (Update Value of a setting or a substring); outputs unioned | Rules and runner: [tool-recipes.md](tool-recipes.md#macros). Group-by mappings and other action types: REDESIGN | REDESIGN |
@@ -117,7 +119,7 @@ Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's con
 | Analytic app questions | `dg.Config` on the asset with the saved defaults; an expression reading a question reads the config | JUDG |
 | CReW macros: Ensure Fields | hand-written ([tool-recipes.md](tool-recipes.md#row-and-field-tools)) | JUDG |
 | CReW Runner / Conditional Runner / List Runner (one workflow starts another) | a dependency between the two workflows' assets, or one job over both; across code locations: `event_automation` with a `run_status` trigger (`status: SUCCESS`, `job_name`) and a `launch_job` action | Conditional Runner's "run on error" branch: `status: FAILURE` | JUDG |
-| Optimization | `optimization` (`method: milp` with `variable_type_column` for integer problems, `constraints_asset_key`, `objective_value_column`, `maximize`) | Solver results can differ in ties and tolerance: compare against the saved answer | REDESIGN |
+| Optimization | `optimization` (`method: milp` with `variable_type_column` for integer problems, `constraints_asset_key`, `objective_value_column`, `maximize`) | The objective value is exact when the problem has one optimum. With several optima the variable values can differ: compare the objective first, then the solution | JUDG |
 
 ## Spatial
 
@@ -128,7 +130,7 @@ Objects are GeoJSON text in WGS84; measures are geodesic, in miles unless a unit
 | Create Points | `points_from_latlon` (`longitude_column`, `latitude_column`, `geometry_column: Centroid`) | The component makes shapely objects; convert to GeoJSON text when a later step or output reads the text | JUDG |
 | Spatial Info | `spatial_info` (`measurement: geodesic`, `geometry_format: geojson`, `area_unit: sq_miles`, `length_unit: miles`, `metrics`) | Rename the outputs to Alteryx's names (`AreaSqMi`, ...) | JUDG |
 | Trade Area (one or several radii, eliminate overlap) | `geo_buffer` (`measurement: geodesic`, `units: miles`, `distance` or `distances`, `rings: true` for eliminate overlap, `geometry_format: geojson`) | Vertex counts differ from Alteryx's; output column `SpatialObject_TradeArea`: rename | JUDG |
-| Drive Time | `drive_time` (`provider`, `drive_minutes`, `api_key_env_var`) | A routing service other than Alteryx's: polygons differ, declare | REDESIGN |
+| Drive Time | `drive_time` (`provider`, `drive_minutes`, `api_key_env_var`) | A routing service other than Alteryx's, so the polygons differ. Compare their areas, or the points each one covers, within a tolerance, and declare it | JUDG |
 | Spatial Match | `spatial_join` (`regions_asset_key` = universe, `predicate`, `unmatched_asset_name` for the Unmatched anchor) | Check field order and naming against the grid; else hand-written | JUDG |
 | Spatial Process | `geo_overlay` (`how: intersection` ...) for two layers; two objects of one record: hand-written (`SpatialObj_Process`) | JUDG |
 | Find Nearest, Poly-Build, Generalize, other spatial tools | hand-written, or `poly_build` / `geo_simplify` after reading their schema | JUDG |
@@ -159,6 +161,104 @@ The whole In-DB chain runs in the database. Compile it into one SQL query per Da
 | Workflow constants `[User.X]` | `dg.Config` fields or environment variables | |
 | `ALTERYX_DATA_DIR` | the one environment variable holding the data folder | Every file path is relative to it |
 
-## Not convertible without a decision
+## Predictive and Intelligence Suite
 
-These have no documented behaviour this skill can implement. Leave them as loud stubs (`raise NotImplementedError("ALTERYX-CAVEAT: <reason>")`) in their place in the graph, so the tools after them still have an upstream, and list them in the report with the decision needed: Predictive and Intelligence Suite tools (models), Report Map, Table pivot mode, batch Render, Equal Sum and Smart Tile, connectors without a reader, non-English DateTime languages, `SmartRound`. A model the team can retrain in Python (scikit-learn, statsmodels) is a rewrite, not a translation: its results differ, and the report says so. Optimization and drive time have components now (above), but their results still differ from Alteryx's: declare it.
+Alteryx's predictive tools are R macros: the node's `EngineSettings@Macro` names a macro under `Predictive Tools`, and the settings are the call's `Configuration/Value@name` answers (target, predictors, model options, seed). Record every answer in the spec. The macros wrap R packages: `lm` and `glm`, `rpart`, `randomForest`, `gbm`, `nnet`, `e1071`, `earth`, `forecast` (`auto.arima`, `ets`) and `arules`. The Intelligence Suite tools are Python: scikit-learn LDA, VADER, Tesseract and EvalML. A model rebuilt in Python on the same rows is a conversion, not a stub. What has to be agreed is how close its results must be.
+
+**Parity bar.** Each row of the table below has one of three levels:
+
+- **exact**: the same algorithm, deterministic. Compare as check 2 does, to 9 significant digits. For a fit by iteration (GLM, logit), the row states the tolerance, usually 1e-6.
+- **exact counts**: sample sizes are equal, but which rows were drawn is not. Alteryx's random generator cannot be reproduced outside Alteryx.
+- **tolerance**: a different implementation or a random start. Compare the model's quality on the same holdout rows (accuracy, AUC, RMSE, MAPE, as the tool reports) and the spread of its predictions, within a tolerance the model owner agrees. Default: 2% relative, or 0.01 absolute for accuracy and AUC. Never compare coefficient by coefficient.
+
+**Getting closest.**
+- **Train on the same rows.** Alteryx's predictive tools fit on every input row; Create Samples upstream does any splitting. So use `test_size: 0` on a model component, or `ml_pipeline` with no `split` step: its `train` op then fits on every row.
+- **Same predictors, same coding.** Keep the predictors in the same order. Code factors as R does: treatment coding, with the first level in sort order as the reference, so drop that level's dummy.
+- **Same seed.** Copy the seed answer. It does not reproduce R's draws, but it makes the Dagster run repeatable.
+- **R's defaults.** Use the parameters each row gives, which reproduce R's defaults.
+
+`ml_pipeline` is the general trainer for every estimator the table names: `train` with `sklearn_class` and `params`, then `save_model` for a later `model_score`. `params` are passed to the constructor unchanged.
+
+**Recording it.** Write one decision record line per model: `- models (<tool id>): preserved within tolerance: <metric> <Alteryx value> vs <Dagster value>` (or `preserved: exact`, or `not preserved: <why>`), naming the component and the settings used. Check 4 compares a model's outputs at its row's parity level, not to 9 digits.
+
+**When the numbers must be identical,** run the same R code: `r_script` with the call the macro makes (`lm(...)`, `glm(..., family = binomial)`, `rpart(...)`, `randomForest(...)` after `set.seed(<seed>)`, `forecast::auto.arima(...)`). The run host then needs Rscript and those packages. Deterministic models then match to floating point; random ones match only with the same seed, package versions and R version. State which route was taken.
+
+### Models and model tools
+
+| Alteryx tool | Dagster (component and fields) | Parity | Caveats | Class |
+|---|---|---|---|---|
+| Linear Regression | `ml_pipeline` `train` (`sklearn_class: sklearn.linear_model.LinearRegression`); report: `model_coefficients` (`model_kind: ols`) | exact (1e-8 relative on coefficients and predictions) | The report's coefficients, standard errors and p-values are R `summary(lm)`'s. "Omit constant": `params: {fit_intercept: false}`. A weight field: hand-written statsmodels `WLS` | MECH |
+| Logistic Regression | logit link: `ml_pipeline` `train` (`sklearn_class: sklearn.linear_model.LogisticRegression`, `params: {penalty: null, max_iter: 1000}`); report: `model_coefficients` (`model_kind: glm_logistic`) **0.10.308**. Probit or complementary log-log link: hand-written statsmodels `GLM(..., family=Binomial(link=Probit()))` / `CLogLog()` | exact (1e-6) | sklearn's default is L2-penalized (`C=1`): always pass `penalty: null`. `logistic_regression_model` has no penalty field: not used. `model_kind: logistic` is the penalized fit: not used | MECH |
+| Count Regression | `count_regression` (`family` **0.10.308**: `poisson`, `quasi_poisson`, `negative_binomial`; `output_mode: predictions` or `coefficients`) | exact (1e-6) | Negative binomial adds an `alpha` row, which is 1 / R's theta. An offset field: hand-written statsmodels with `offset=` | MECH |
+| Gamma Regression | `gamma_regression` (log link) for predictions; report: `model_coefficients` (`model_kind: glm_gamma`, or `glm_gamma_inverse` when the saved link is inverse) **0.10.308** | exact (1e-6) | Read the link from the call's answers. An inverse-link model's predictions: hand-written statsmodels GLM | MECH |
+| Decision Tree | `ml_pipeline` `train` (`sklearn_class: sklearn.tree.DecisionTreeClassifier` or `...Regressor`, `params: {min_samples_split: <minsplit, 20>, min_samples_leaf: <minbucket, 7>, max_depth: <maxdepth, 30>, random_state: <seed>}`) | tolerance | rpart prunes by its complexity parameter with 10-fold CV; sklearn's `ccp_alpha` is on another scale, so tree shapes can differ. The C5.0 option: also tolerance | JUDG |
+| Forest Model | `ml_pipeline` `train` (`sklearn_class: sklearn.ensemble.RandomForestClassifier` or `...Regressor`, `params: {n_estimators: <trees, 500>, max_features: sqrt` for classification or `0.333` for regression, `min_samples_leaf: 1` for classification or `5` for regression, `random_state: <seed>}`) | tolerance | `random_forest_model` has no `max_features`: prefer `ml_pipeline`. Out-of-bag error: `params: {oob_score: true}` | JUDG |
+| Boosted Model | `ml_pipeline` `train` (`sklearn_class: sklearn.ensemble.GradientBoostingClassifier` or `...Regressor`, `params: {n_estimators: <trees>, learning_rate: <shrinkage>, max_depth: <interaction depth>, subsample: <bag fraction, 0.5>, min_samples_leaf: <min obs per node, 10>, random_state: <seed>}`) | tolerance | gbm picks the tree count by CV or out-of-bag error: use the count Alteryx's report shows. Bernoulli / AdaBoost / Poisson losses: the matching `loss` param where sklearn has one, else tolerance | JUDG |
+| Naive Bayes | `ml_pipeline` `train` (`sklearn_class: sklearn.naive_bayes.GaussianNB` for numeric predictors, `sklearn.naive_bayes.CategoricalNB` with `params: {alpha: <Laplace>}` for factors) | tolerance (1e-3 on probabilities) | e1071 uses the sample standard deviation. Mixed numeric and factor predictors: hand-written (the two likelihoods multiplied) | JUDG |
+| Neural Network | `ml_pipeline` `scale` then `train` (`sklearn_class: sklearn.neural_network.MLPClassifier` or `...Regressor`, `params: {hidden_layer_sizes: [<size>], activation: logistic, solver: lbfgs, alpha: <decay>, max_iter: <maxit, 100>, random_state: <seed>}`) | tolerance | nnet starts from random weights. `neural_network_model` maps `n_estimators` to the layer width: not used | JUDG |
+| Support Vector Machine | `ml_pipeline` `scale` (`method: standard`) then `train` (`sklearn_class: sklearn.svm.SVC` or `SVR`, `params: {kernel: <rbf>, C: <cost>, gamma: auto, probability: true}`); or `svm` (`kernel`, `C`, `gamma: auto`) | exact class predictions (both are libsvm); tolerance on probabilities | e1071 scales the predictors by default; `gamma: auto` is its 1 / number of predictors. Probabilities come from an internal random CV in both | JUDG |
+| Spline Model | `spline_model` (`n_knots`, `degree`) or `ml_pipeline` | tolerance (a rewrite) | Alteryx's Spline Model is MARS (R `earth`); no maintained Python MARS exists. Exact only with `r_script` and `earth` | REDESIGN |
+| Score | `model_score` (`model_path`, `feature_columns`, `include_proba`), on a model `ml_pipeline` `save_model` wrote; rename the outputs to `Score` / `Score_<class>` | exact, given the same model | A model object Alteryx saved (an R object in a yxdb or `.rds`) cannot be read by Python: retrain in Dagster (tolerance), or score with `r_script` (`predict(model, df)`, exact) | JUDG |
+| Model Coefficients | `model_coefficients` (`model_kind: ols`, or `glm_logistic` / `glm_poisson` / `glm_gamma` / `glm_gamma_inverse` **0.10.308**) | exact (1e-6) | | MECH |
+| Model Comparison | `model_comparison` (`models`, `cv_folds`, `test_size`), or `ml_pipeline` `predict` + `evaluate` per model on the validation rows | tolerance | Alteryx scores the given models on one validation set: use the same rows (Create Samples' V) | JUDG |
+| Stepwise | `stepwise` (`criterion: aic` or `bic`, `direction: backward` or `both`, `task_type`) **0.10.308** | exact selected set (R's `extractAIC`); coefficients exact (OLS) or 1e-6 (logit) | Main effects only. R's `step` drops a factor as a whole term: with factor predictors, hand-written | MECH |
+| Cross-Validation | `cross_validation` (`model_type`, `cv_folds`, `scoring`, `random_state`), or `ml_pipeline` `cross_validate` | tolerance | Fold membership is random | JUDG |
+| Lift Chart | `lift_chart` (`actual_column`, `predicted_proba_column`, `n_bins: 10`) | exact, given the same scores | A row whose score ties at a decile edge can change bins | MECH |
+| Test of Means | `test_of_means` (`value_column`, `group_column`, `group_a`, `group_b`, `equal_var: false`) | exact (Welch's t, df, p) | One component per pair of groups the tool compares | MECH |
+| Variance Inflation Factor | `vif` (`feature_columns`) | exact for numeric predictors | With factor predictors R reports GVIF: hand-written | MECH |
+| Nested Test | hand-written ([tool-recipes.md](tool-recipes.md#predictive-tools)) | exact | F test for linear models, likelihood ratio for GLMs | MECH |
+| Oversample Field | `oversample_field` (`method: alteryx`, `target_value`, `target_percent`, `random_state`) **0.10.308** | exact counts | No synthetic rows (the default `smote` invents rows: never use it for this tool) | MECH |
+| Create Samples | `create_samples` (`validation_size` = Validation % / 100, `test_size` = Holdout % / 100, `random_state`, `split_labels: {train: E, validation: V, test: H}` **0.10.308**), then one filter per used anchor (a `@dg.multi_asset` when several are read) | exact counts | Holdout 0% needs **0.10.308** (`test_size: 0`). Whether Alteryx draws an exact count or decides row by row is UNCONFIRMED: compare the counts with the saved output | MECH |
+| K-Centroids Cluster Analysis | `k_means_clustering` (`algorithm: kmeans` or `kmedians`, `n_clusters`, `standardize: z_score` / `unit_interval` / `none`, `n_init` = starting seeds, `random_state`, `output_column`, `include_distance`) **0.10.308** | tolerance | Cluster numbers can be permuted: compare after matching each Dagster cluster to the Alteryx cluster it overlaps most (same partition expected on well-separated data), and the within-cluster distances. Neural Gas: `kmeans`, declared | JUDG |
+| Append Cluster | Same rows as the K-Centroids tool: the cluster column `k_means_clustering` already wrote (folded). New rows: hand-written ([tool-recipes.md](tool-recipes.md#predictive-tools)) | exact, given the same model | The library's `append_cluster` fits its own model: not used | JUDG |
+| K-Centroids Diagnostics | `k_centroids_diagnostics` (`k_min`, `k_max`, `normalize`, `random_state`) | tolerance | Alteryx bootstraps its adjusted Rand and Calinski-Harabasz indices | JUDG |
+| Find Nearest Neighbors (K-Nearest Neighbor) | `nearest_neighbors` (`n_neighbors`, `metric: euclidean`, `normalize` per the tool's standardization) | exact distances | Ties can come back in another order | MECH |
+| Principal Components | `pca` (`n_components`, `normalize` = "scale each field to unit variance", `include_explained_variance`) | exact up to each component's sign | Compare loadings and scores with the sign aligned | MECH |
+| Multidimensional Scaling | `multidimensional_scaling` (`n_components`, `metric`) | tolerance | A configuration is equal only up to rotation and reflection | JUDG |
+| ARIMA | `arima_forecast` (`order` / `seasonal_order` from the manual settings, else `auto_order: true` with `max_p`, `max_q` **0.10.308**; `forecast_periods`, `confidence_level`) | fixed order: tolerance 1e-3 relative on forecasts; automatic: tolerance on accuracy | R fits CSS-ML, statsmodels exact maximum likelihood. Automatic order searches all of p, q, R stepwise, so the two can pick different orders: compare the forecast accuracy (TS Compare) | JUDG |
+| ETS | `ets_forecast` (`trend`, `seasonal`, `damped_trend`, `seasonal_periods` from the model's settings, else `auto_select: true` **0.10.308**) | tolerance | R also chooses the error type and starts from other initial states | JUDG |
+| TS Plot | hand-written plotly chart (plus `statsmodels.tsa.seasonal.STL` when the tool draws the decomposition) | content exact | The picture differs: declare | JUDG |
+| TS Compare | `ts_compare` (`test_periods`, the model settings), or the accuracy measures (ME, RMSE, MAE, MPE, MAPE, MASE) in pandas from saved forecasts | exact, given the same forecasts | | MECH |
+| TS Covariate Forecast | `ts_covariate_forecast` (`covariate_columns`, `n_periods`, `order`, `seasonal_order`) | tolerance | | JUDG |
+| TS Filler | `ts_filler` (`frequency`, `fill_method: none`, `flag_column`, `group_by`) **0.10.308** | exact | Name `flag_column` as the saved output does, or leave it unset | MECH |
+| TS Forecast Factory, TS Model Factory | `ts_model_factory` (`group_column`, `model_id`, the ARIMA / ETS settings) | tolerance | | JUDG |
+| MB Rules | `market_basket_rules` (`basket_column`, `item_column`, `min_support`, `min_confidence`) | exact support, confidence and lift | Apriori is deterministic. Itemset length limits: filter the rules afterwards | MECH |
+| MB Inspect | pandas filter on the rules | exact | | MECH |
+| MB Affinity | hand-written co-occurrence measures from the same baskets | exact where the tool's help gives the formula; otherwise check on a saved output | | JUDG |
+| AB Controls, AB Treatments, AB Trend, AB Analysis | hand-written: match each treatment unit to its N nearest control candidates on the standardized criteria (sklearn `NearestNeighbors`); period measures per unit in pandas; lift of treatment over matched controls, tested with `test_of_means` (`test_type: paired`) | exact where the formula is documented; otherwise check on a saved output | The library's `ab_*` components are for web experiments (sample size, variant assignment, conversion trends): not these tools | JUDG |
+| Simulation Sampling | `simulation_sampling` (`variable_column`, `distribution_column`, `param1_column`, `param2_column`, `n_simulations`, `random_state`) | distribution only (moments within sampling error) | Never the same draws | JUDG |
+| Simulation Scoring, Simulation Summary | hand-written: `model_score` plus a draw from the model's residual distribution; `summarize` for the summary | distribution only | | JUDG |
+| Network Analysis | hand-written networkx (degree, betweenness, closeness, ...) | exact measures | The interactive graph becomes a static or HTML chart: declare | JUDG |
+
+### Intelligence Suite
+
+| Alteryx tool | Dagster (component and fields) | Parity | Caveats | Class |
+|---|---|---|---|---|
+| AutoML, Assisted Modeling | `automl_asset` (`target_column`, `task_type`, `metric`, `time_budget_seconds`, `estimator_list`, `random_state`, `model_output_path`); or, for a model Assisted Modeling already chose, `ml_pipeline` with the same steps (`impute`, `one_hot_encode`, the chosen algorithm and its parameters) | tolerance (a rewrite) | Alteryx searches with EvalML, `automl_asset` with FLAML: compare the holdout metric. Say it is a rewrite | REDESIGN |
+| Topic Modeling | `topic_modeling` (`text_column`, `n_topics`, `n_top_words`, `max_features`, `max_iter`, `random_state`, `output_mode`) | tolerance | Both are scikit-learn LDA: with the same vocabulary limits and iterations the topics come close. Compare the top words per topic (overlap) and the dominant-topic shares | JUDG |
+| Sentiment Analysis | `sentiment_analyzer` (`method: vader`, `input_column`) **0.10.308** | exact compound scores (same vaderSentiment lexicon) | Labels use the ±0.05 thresholds: check them against the saved labels | MECH |
+| Word Cloud | `word_cloud` (`output_mode: frequency_table`, `stop_words`, `min_word_length`, `top_n`) | exact counts, given the same tokens | The image is a redesign | JUDG |
+| Text Pre-processing | `text_preprocessing` (`normalize_case`, `remove_punctuation`, `remove_numbers`, `remove_stopwords`, `lemmatize`, `language`) | tolerance (token overlap) | Alteryx uses spaCy; lemmas and stop-word lists can differ. For exact tokens: hand-written with spaCy and the same model | JUDG |
+| Named Entity Recognition | `entity_extractor` (`method: spacy`, `spacy_model` = the spaCy model Alteryx uses) | near exact with the same spaCy model version | | JUDG |
+| Image Recognition | `image_classifier` (`image_column`, `candidate_labels` = the training labels, `model_name`) as zero-shot; or a classifier fine-tuned on the labeled images (hand-written with transformers) | tolerance (a rewrite) | Alteryx fine-tunes a pretrained network (VGG16, InceptionV3, ResNet50V2, EfficientNetB0) on the labeled images: compare holdout accuracy | REDESIGN |
+| Image To Text (OCR) | `ocr_extractor` (`image_column`, `language`, `psm`) | near exact (both run Tesseract) | Tesseract versions can differ in a few characters: compare text with a small edit-distance tolerance | JUDG |
+| Image Input, Image Profile, Image Processing | `file_lister`, then `image_metadata_extractor` / `image_transform_asset` (`resize_to`, `crop_to`, `grayscale`, `convert_to`) | exact for resize, crop, grayscale and format | Other filters (brightness, thresholds, blur): hand-written with Pillow | JUDG |
+| PDF Input, PDF To Text | `pdf_text_extractor` (read its schema) | near exact | Layout-dependent spacing differs | JUDG |
+
+## Tools that used to be stubs
+
+| Alteryx tool | Dagster (component and fields) | Parity | Caveats |
+|---|---|---|---|
+| Tile, Equal Sum and Smart Tile | `tile_binning` (`method: equal_sum` or `smart_tile`, `column`, `n_bins`, `group_by`, `sort_column`) **0.10.308** | exact once confirmed | The rules ([tool-recipes.md](tool-recipes.md#row-and-field-tools)) read Alteryx's description; check them on one saved output, then say so in the decision record |
+| Table, pivot mode | `cross_tab` with the Alteryx settings of the Cross Tab row, then the Table snippet over the pivoted rows | exact content | Column order and the method prefix as the saved snippet shows them |
+| Render, batch mode (one report per group) | the snippets joined into one HTML document per group in pandas, then `pdf_report` (`template: html_rows`, `html_column`, `output_path_column`) | exact content | HTML or other formats: hand-written write per group. Page layout differs: declare |
+| Report Map | hand-written: geopandas layers in the tool's layer order, drawn with matplotlib (a PNG for an Image snippet) or folium (HTML); an interactive page: `static_site` with a map page | content exact (features, layers, labels) | Alteryx's base map tiles and styling are not available: declare |
+| DateTime tool and `DateTimeParse` / `DateTimeFormat` in another language than English | the language's month and day names translated to English (parse) or from English (format) around the English pattern rules ([tool-recipes.md](tool-recipes.md#parse-tools)) | exact once the names match | Confirm the abbreviations (`janv.`, `Mär`, ...) on a saved output |
+
+## Still needs a decision
+
+Only these stay loud stubs (`raise NotImplementedError("ALTERYX-CAVEAT: <reason>")`) in their place in the graph, listed in the report with the question:
+
+- **A connector with no reader.** Search first: `dagster-component search "<system>"`, the library's ingestion components, `dataframe_from_sql` over the vendor's ODBC or JDBC driver, `object_store_copy_asset` for a file drop. If nothing fits, ask the owner of that system which objects or queries the workflow reads, who owns the credentials, how fresh the data must be, and whether a scheduled file export would do. Then write a hand-written asset with the vendor's SDK.
+- **`SmartRound`.** Alteryx documents only that the value is rounded to a multiple chosen from its size. Ask for pairs of input and `SmartRound` output from the customer's runs, or a Formula tool run over a list of values. Derive the rule, and add it to the helper module with those pairs as its test.
+- **A model that must reproduce Alteryx's numbers exactly when the run host has no R.** Ask the model owner to choose: install R and use `r_script` (exact), or accept the Python model within the tolerance above. Record the choice in the decision record.
