@@ -18,7 +18,7 @@ One Dagster project for the factory, one folder per pipeline:
 ```
 <project>/
   src/<pkg>/defs/
-    shared/              resources and helpers: adf_flow.py (the activity runner), linked-service resources, external dataset AssetSpecs
+    shared/              resources and helpers: adf_flow.py (the activity runner), adf_expr.py (expressions.md), linked-service resources, external dataset AssetSpecs
     <pipeline>/          __init__.py (the header, job, schedules), components/<name>/defs.yaml, python/
   tests/test_<pipeline>.py
   rewrite/<pipeline>.spec.md
@@ -33,7 +33,7 @@ One Dagster project for the factory, one folder per pipeline:
 
 Before the first wave, inventory across all pipelines (not per pipeline) and build these once:
 
-- **Linked services.** One environment variable (or one resource) per linked service, named after it (`ADF_CONN_<NAME>`), used by every pipeline that uses the linked service. One table of linked services: type, authentication (property names), integration runtime, environment variables, the pipelines that use it.
+- **Linked services.** One environment variable (or one resource) per linked service, named after it (`ADF_CONN_<NAME>`), used by every pipeline that uses the linked service; components reach a shared resource through their `resource_key` fields ([connections.md](connections.md)). One table of linked services: type, authentication (property names), integration runtime, environment variables, the pipelines that use it.
 - **Global parameters.** One table of every global parameter and its environment variable (`ADF_GLOBAL_<NAME>`).
 - **Integration runtimes.** Which linked services go through a self-hosted IR, and the network path the Dagster deployment needs.
 - **The activity runner** (`defs/shared/adf_flow.py`, control-flow.md) when any pipeline has non-`Succeeded` edges.

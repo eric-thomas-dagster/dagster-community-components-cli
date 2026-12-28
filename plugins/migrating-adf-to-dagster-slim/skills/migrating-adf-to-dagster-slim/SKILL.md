@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the factory export is only read as text. Needs no Azure access, environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # Azure Data Factory to Dagster: spec, then rewrite
@@ -23,7 +23,7 @@ This is the slim edition of the ADF migration skill from Eric's component librar
 ## Companion skills and tools
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills). Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
-- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions. Add the component library with `uv add dagster-community-components` (0.10.282 or later; the field names below were checked against it).
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions. Add the component library with `uv add dagster-community-components` (0.10.290 or later; the field names below were checked against it).
 - **Components first.** Before hand-writing an asset for an activity, look for a component in Eric's component library (if the `dagster-component` CLI is installed: `dagster-component search "<service> <action>" --json`, then `info <id>` and `schema <id> --format json` before writing a `defs.yaml`), or an official `dagster-<vendor>` integration. Never claim "no component exists" without searching. Never invent a component id or field. A `defs.yaml` names the class: `type: dagster_community_components.<ClassName>`.
 
 **Search terms for common activities** (then `info` and `schema` before writing YAML; the full table is [references/mapping.md](references/mapping.md)):
@@ -36,7 +36,10 @@ This is the slim edition of the ADF migration skill from Eric's component librar
 | Copy, SQL to SQL (another database) | `sql to database` | `sql_to_database_asset` (`SQLToDatabaseAssetComponent`); same database: `INSERT ... SELECT` in `sql_asset` |
 | Copy, SQL to a Parquet or CSV file | `sql to file` | `sql_to_file_asset` (`SqlToFileAssetComponent`) |
 | Delete | `delete files` | `fsspec_delete_asset` (`FsspecDeleteAssetComponent`) |
-| Validation | `wait until` | `wait_until_asset` (`WaitUntilAssetComponent`) |
+| Validation | `wait until` | `wait_until_asset` (`WaitUntilAssetComponent`, `condition: adls_path_exists`) |
+| Copy from an `HttpServer` file into storage | `http download` | `http_file_download_asset` (`HttpFileDownloadAssetComponent`) |
+| A `Failed`-path alert (Office365Outlook, Teams, Web) on a pipeline that must still fail | `event automation` | `event_automation` (`EventAutomationComponent`): `run_status FAILURE`, then `email` / `teams` / `webhook` |
+| A pipeline that persists nothing (a job of ops) | `task graph job` | `task_graph_job` (`TaskGraphJobComponent`) or `python_callable_job` (`PythonCallableJobComponent`), both partitionable for a tumbling window |
 | WebActivity, AzureFunctionActivity | `http resource` | `http_resource` (`HTTPResourceComponent`), called from an asset |
 | ExecuteSSISPackage | `ssis` | `ssis_workspace` (`SsisWorkspaceComponent`) |
 | SynapseNotebook, SparkJob | `synapse` | `azure_synapse` (`AzureSynapseComponent`) |
@@ -132,19 +135,22 @@ End every spec with these two fixed lists, which the rewrite is checked against.
 
 **Granularity.** One asset per *data product*, not per activity. A data product is an activity whose output is persisted (a table, a file, a refreshed model, a notebook's written output) or read by more than the next activity. Activities that only prepare one product (SetVariable, a Lookup feeding the next step, a GetMetadata check, a Wait) become plain Python inside its asset. Control flow (ForEach, Until, If Condition, Switch, Filter) is Python inside the asset that needs it, unless each item is its own data product (then a fan-out or dynamic partitions).
 
-**Assets or a job of ops.** Use assets when the pipeline persists something (a table, a file, a refreshed model). When it persists nothing of its own (it only calls services, moves variables, sends alerts, or runs another system's job whose outputs that system owns), write a job of ops instead: one `@dg.op` running the activities, in a `@dg.job` named after the pipeline. Do not invent asset keys for side effects. A pipeline whose only persisted output comes from another system (a Synapse notebook, an SSIS package) can use that system's component, which defines assets for it. Say which and why in the decision record.
+**Assets or a job of ops.** Use assets when the pipeline persists something (a table, a file, a refreshed model). When it persists nothing of its own (it only calls services, moves variables, sends alerts, or runs another system's job whose outputs that system owns), write a job of ops instead: one `@dg.op` running the activities, in a `@dg.job` named after the pipeline. Do not invent asset keys for side effects. `task_graph_job` (steps with `depends_on`, `retries`, plus `cron_schedule` and `partition_*`) or `python_callable_job` can hold that job in YAML, but their `trigger_rule`s are Airflow's: use them only when every edge is `Succeeded` (`all_success`); with `Failed`, `Skipped` or `Completed` edges, run the activities through the activity runner inside one step. A pipeline whose only persisted output comes from another system (a Synapse notebook, an SSIS package) can use that system's component, which defines assets for it. Say which and why in the decision record.
 
 **When an activity can be its own asset.** A top-level activity can become a separate asset (often a component) only when all of these hold; otherwise it stays inside the pipeline's asset as plain Python calling the same service:
 - it is at the top level (not inside a ForEach, If Condition, Switch or Until);
 - its settings are literals, or expressions you can evaluate before the run (parameters, trigger times): a component's YAML cannot read another activity's output;
 - every dependency into and out of it is `Succeeded` (a `Failed`, `Skipped` or `Completed` edge cannot cross an asset boundary; see [references/control-flow.md](references/control-flow.md));
-- no activity on the other side of the cut reads its output or a variable it sets.
+- no activity on the other side of the cut reads its output or a variable it sets;
+- the pipeline is not a child that a parent's ExecutePipeline calls inline with parameters (that call runs the child's code inside the parent's asset);
+- under a tumbling window trigger, the component takes the same time-window partitions (`partition_type: cron`, `partition_cron_schedule`, `partition_start`, `partition_timezone: UTC`) and needs no window value it cannot read; otherwise keep the call inline;
+- the activity is not `Inactive`.
 
 **Keep failure states where ADF shows them.** An activity that can fail on its own (it calls a service or raises) and produces data gets its own asset when the conditions above allow it, so its failure is reported on it and its dependents are not run (ADF's Skipped). Inside one asset, keep ADF's statuses with the activity runner in [references/control-flow.md](references/control-flow.md#keeping-adf-statuses-inside-one-asset), so a `Failed` or `Completed` path runs as in ADF and the asset fails exactly when the pipeline would.
 
 **Components first, with their differences declared.** Read the component's schema and map every property the activity sets. [references/mapping.md](references/mapping.md) has the activity-to-component table, the Copy pairs and what each component does differently from ADF; write the matching decision-record line.
 
-**Parameters and expressions.** Pipeline parameters become a `dg.Config` with the same names and defaults (run config; a schedule passes the trigger's values in `run_config`). Global parameters become environment variables. ADF expressions become plain Python in the asset; [references/control-flow.md](references/control-flow.md#expressions) maps each function and system variable. A trigger's window or scheduled time comes from the partition or the run's tags, never from `utcnow()`. An expression interpolated into SQL text (`where region = '@{pipeline().parameters.region}'`) becomes a bound parameter (`:region`), and its header line says `reimplemented`. A parameter with no default in ADF is a required config field (or an empty default) plus a question for the owner.
+**Parameters and expressions.** Pipeline parameters become a `dg.Config` with the same names and defaults (run config; a schedule passes the trigger's values in `run_config`). Global parameters become environment variables. ADF expressions become plain Python in the asset; [references/control-flow.md](references/control-flow.md#expressions) maps each function and system variable. A trigger's window or scheduled time comes from the partition or the run's tags, never from `utcnow()`. An expression interpolated into SQL text (`where region = '@{pipeline().parameters.region}'`) becomes a bound parameter (`:region`), and its header line says `reimplemented`. A parameter with no default in ADF is a required config field (or an empty default) plus a question for the owner. Types: `String` `str`, `Int` `int`, `Float` `float`, `Bool` `bool`, `Array` `list`, `Object` `dict`, `SecureString` `str` with no default (an env var or a secret, never the export's value); a trigger's literal parameter values are converted to the parameter's type.
 
 **What to write.** Under `src/<pkg>/defs/<pipeline>/`, in either shape:
 - module style: `defs/<pipeline>/__init__.py` with `@dg.asset` functions, the job and the schedule; or
@@ -190,9 +196,9 @@ Name nested activities by their path (`EachItem/IsB/PickB`). Add `reimplemented`
 
 **The decision record.** Under the header, a paragraph starting `Decision record:`, then one line per behaviour the spec shows: `- <behaviour>: preserved`, `- <behaviour>: not preserved: <why>`, or `- <behaviour>: fallback to plain Python: <why>`. Behaviours to cover when present: `dependencies`, `failure paths` (each `Failed`, `Skipped` or `Completed` edge), `pipeline outcome`, `parameters`, `variables`, `activity outputs` (each value read downstream: how it travels now), `loops` (ForEach parallelism and `batchCount`, Until timeout), `branches`, `execute pipeline`, `retries`, `timeouts`, `concurrency`, `schedule`, `tumbling window`, `event trigger`, `copy behaviour` (format, mapping, write behaviour), `data flow`, `connections`, `global parameters`, `integration runtime`, `secure input/output`. Every line gives the verdict first, right after the behaviour name; detail goes after the verdict. Declaring a loss is accepted; hiding it is not.
 
-**Catalog on every asset** (changes no run): `group_name` after the pipeline (or its folder), `kinds` naming the systems touched (`azure_sql`, `azure_blob`, `synapse`, `databricks`, ...), `owners` from the pipeline owner, `tags` from annotations (short plain strings; a URI or path goes in `metadata` or `description`, never a tag), `description` from the pipeline or activity description, size metadata (`dagster/row_count`, rows copied) never the data itself, external tables and files the pipeline reads but no pipeline writes as `dg.AssetSpec`s.
+**Catalog on every asset** (changes no run): `group_name` after the pipeline (or its folder), `kinds` naming the systems touched (`azure_sql`, `azure_blob`, `synapse`, `databricks`, ...), `owners` from the pipeline owner, `tags` from annotations (short plain strings; a URI or path goes in `metadata` or `description`, never a tag), `description` from the pipeline or activity description, size metadata (`dagster/row_count`, rows copied) never the data itself, external tables and files the pipeline reads but no pipeline writes as `dg.AssetSpec`s, a freshness policy when a schedule or tumbling window starts the pipeline (warn at 1.5 times its longest gap between ticks, fail at 2: [references/triggers.md](references/triggers.md#freshness-from-the-trigger)).
 
-**Asset checks.** A Copy that moved no rows warns (a non-blocking check, as ADF reports it but does not fail); a Validation activity or a data flow Assert is a check on the asset it guards. Add checks only where the source shows something checkable.
+**Asset checks.** A Copy that moved no rows (or no files) warns (a non-blocking check, as ADF reports it but does not fail; a copy that did not run passes); a terminal SQL table output gets a non-blocking `has_rows` check; a Validation activity or a data flow Assert is a check on the asset it guards. Add checks only where the source shows something checkable.
 
 **Code hygiene.**
 - Never write `from __future__ import annotations`. Dagster reads type hints at runtime, so postponed annotations break asset and component loading.
@@ -201,7 +207,7 @@ Name nested activities by their path (`EachItem/IsB/PickB`). Add `reimplemented`
 
 ### 6. Platform layer
 
-- **Linked services** become environment variables or resources, never values in the repo: a SQL linked service is a SQLAlchemy URL in `ADF_CONN_<NAME>` (components read it through `*_url_env_var` / `connection_string_env_var` fields); storage is the account name plus a key, SAS or service principal in `*_env_var` fields; HTTP, Databricks, Key Vault, SMTP are registry resources (`http_resource`, `databricks_resource`, `key_vault_resource`, `smtp_resource`). Write a `.env.example` with names only.
+- **Linked services** become environment variables or resources, never values in the repo: a SQL linked service is a SQLAlchemy URL in `ADF_CONN_<NAME>` (components read it through `*_url_env_var` / `connection_string_env_var` fields); storage is the account name plus a key, SAS or service principal in `*_env_var` fields; HTTP, Databricks, Key Vault, SMTP are registry resources (`http_resource`, `databricks_resource`, `key_vault_resource`, `smtp_resource`). A linked service used by several components is **one** registered resource that each component names in its `resource_key` (or `source_resource_key` / `destination_resource_key` / `table_resource_key`) field. Write a `.env.example` and `CONNECTIONS.md` with names only. Per-type resources, what counts as a secret, ARM deploy-time linked services, Key Vault connection strings and REST / Web auth: [references/connections.md](references/connections.md).
 - **Key Vault references** (`AzureKeyVaultSecret` in a linked service) become `key_vault_resource` reads or deployment secrets; record the secret name, never its value.
 - **Global parameters** become environment variables (`ADF_GLOBAL_<NAME>`), defaulting to the factory's value only when it is not a secret.
 - **Integration runtimes.** A self-hosted IR means the data sits on a private network: the Dagster code location needs the same route. Raise it as a question per pipeline.
@@ -223,14 +229,14 @@ Mark each cell *read from the JSON* or *inferred*. Then the behavioural test ass
 
 A pipeline is accepted only when all of these pass. Record each result in the migration log.
 
-1. **Loads:** `dg check defs` passes, and `dg list defs --json` lists the job named after the pipeline, its assets, and a schedule or sensor per trigger.
-2. **Behavioural test:** a pytest (`tests/test_<pipeline>.py`) that loads the project's definitions, finds the job by name, asserts each schedule's cron and time zone equal the trigger's, and materializes the assets (or executes the job of ops) in-process with every external system replaced (SQL linked services pointed at SQLite or DuckDB, HTTP and SDK calls mocked), asserting the expected behaviour table.
+1. **Loads:** `dg check defs` passes, and `dg list defs --json` lists the job named after the pipeline, its assets, and a schedule or sensor per trigger. Every schedule sets `execution_timezone` explicitly, and there is no schedule the source does not have.
+2. **Behavioural test:** a pytest (`tests/test_<pipeline>.py`) that loads the project's definitions, finds the job by name, asserts each schedule's cron and time zone equal the trigger's, and materializes the assets (or executes the job of ops) in-process with every external system replaced (SQL linked services pointed at SQLite or DuckDB, HTTP and SDK calls mocked), asserting the expected behaviour table. It also asserts that every `dependsOn` pair keeps its order (the later activity's asset is downstream of the earlier one's, or both are in one asset) and that each asset's retry policy allows at least the activity's `policy.retry`.
 3. **Texts preserved:** every SQL text, procedure name, URL, item name and dataset location in the spec appears in the code or YAML (whitespace and bracket quoting aside), or its header line says `reimplemented`.
 4. **Asset checks present** where the source supports them.
 5. **Parity** (when an ADF run on dev or staging is available for the same parameters or window): same outcome, same row counts and outputs, compared read-only. Otherwise record `parity: not run (no baseline)`.
-6. **No secret values:** `grep -rn -i -E "(password|secret|token|accountkey|sharedaccesssignature)\s*[:=]\s*['\"]?[^'\"\s{]+" src/ tests/` finds nothing that is a value (an `*_env_var` field naming a variable is fine).
+6. **No secret values:** `grep -rn -i -E "(password|passwd|pwd|secret|token|api_?key|private_?key|credential|accountkey|sas|sharedaccesssignature)\w*\s*[:=]\s*['\"]?[^'\"\s{]{6,}" src/ tests/` and `grep -rn -E "://[^/@ ]+:[^/@ ]+@" src/ tests/` (credentials inside a URL) find nothing that is a value (an `*_env_var` field naming a variable is fine).
 7. **No invented APIs:** every import resolves (`python -c "import <pkg>.defs.<pipeline>"` in the project's environment) and every `defs.yaml` `type:` is listed by `dg list components --json`.
-8. **Every object accounted for:** each activity (nested ones too), trigger and linked service from your inventory appears once in the header, and each key it names appears in `dg list defs --json`.
+8. **Every object accounted for:** each activity (nested ones too), trigger and linked service from your inventory appears once in the header, each key it names appears in `dg list defs --json`, and only an activity the source marks `Inactive` is `dropped`. The decision record names each activity on a `Failed`, `Skipped` or `Completed` edge, each tumbling window, and the pipeline's `concurrency`.
 9. **Decision record** covers every behaviour the spec shows.
 10. **No ADF left:** no unevaluated ADF expression (`@pipeline(`, `@activity(`, `@item(`, `@{`, `@trigger(`) in a code string or a `defs.yaml`, and no `ADF-CAVEAT` stub (a stub means the pipeline is deferred).
 
@@ -246,6 +252,16 @@ The Dagster schedules start stopped. With the user's approval, start them in a n
 
 State the go/no-go outcome, every object's outcome, every equivalence row, the losses plainly, the secrets map (environment variable names only), the open questions per pipeline (parameters with no default, unknown network paths, Key Vault secret names), and the deferred list with reasons. Spot-check ten `complete` claims before delivering it.
 
+**Needs your input**, a checklist per pipeline (only the customer can answer these):
+
+- each parameter with no default: what the trigger or caller passes;
+- a parameter whose name reads like a business key (date, day, month, period, window, region, plant, site, store, company, fiscal, batch, run id, table, file): is it what the pipeline runs for? If so it can become a partition (backfills, per-key history);
+- a pipeline no trigger starts and no pipeline calls: how is it started today (a person, an API call, an event)?
+- each trigger: does it match the ADF monitor history, should the ADF trigger stay on during the parallel run, is a stopped trigger meant to be stopped? A tumbling window: does a window depend on the previous one, and are failed past windows re-run?
+- each linked service: which database or account, how credentials are supplied, and the network path when it runs through a self-hosted integration runtime;
+- by activity type: the SSIS catalog (server, folder, project); each data flow's size and criticality; the Synapse workspace and Spark pool; the Databricks workspace and cluster; the storage identity for Delete, GetMetadata and Validation; the Fabric workspace and Power BI model ids; whether anything reads a notebook's exit value or a procedure's result;
+- the owner and freshness SLA of each pipeline, and its ADF cost if the bill drives the migration.
+
 ## References
 
 - [references/mapping.md](references/mapping.md): activity, Copy pair, trigger, linked service and data flow to Dagster and components, with MECH / JUDG / REDESIGN classes and each component's differences from ADF.
@@ -253,3 +269,6 @@ State the go/no-go outcome, every object's outcome, every equivalence row, the l
 - [references/examples.md](references/examples.md): worked pipelines (a scheduled SQL copy and stored procedure on components, control flow with a failure path, a try-catch, a tumbling window, a file copy on `object_store_copy_asset`) with their headers, decision records and tested pytests.
 - [references/platforms.md](references/platforms.md): Azure Synapse and Microsoft Fabric Data Factory inputs and the activities only they have.
 - [references/repo-migration.md](references/repo-migration.md): migrating a whole factory: layout, shared resources, the dataset map, the migration log, parallel subagents, waves.
+- [references/triggers.md](references/triggers.md): exact recurrence-to-cron and tumbling-window rules, blob and custom event field mappings, the Windows time-zone table, freshness.
+- [references/expressions.md](references/expressions.md): activity output shapes, ADF's text conversion, more functions and system variables, .NET date formats, a copy-in helper module.
+- [references/connections.md](references/connections.md): linked service types to resources, a shared `resource_key`, secrets in the export, ARM and missing linked services, Key Vault, REST / HTTP / Web auth.
