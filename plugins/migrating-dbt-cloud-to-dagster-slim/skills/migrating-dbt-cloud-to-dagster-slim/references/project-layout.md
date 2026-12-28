@@ -13,6 +13,7 @@ Every file below was loaded with `dg check defs` and its jobs checked with `pyte
 - [A completion trigger](#a-completion-trigger)
 - [Source freshness](#source-freshness)
 - [The enriched fallback](#the-enriched-fallback)
+- [Production state, deferral and docs (optional)](#production-state-deferral-and-docs-optional)
 - [The acceptance test](#the-acceptance-test)
 - [CI template](#ci-template)
 
@@ -47,7 +48,7 @@ uv add dagster-dbt "dagster-community-components>=0.10.282" "dbt-core~=1.9.0" "d
 uv add --dev pytest "dbt-duckdb~=1.9.0"
 ```
 
-Pin dbt-core and the adapter to the dbt Cloud environment's minor version. Add to `.gitignore`: `*.duckdb`, `.env`, `src/*/dbt_projects/*/target/`, `src/*/dbt_projects/*/dbt_packages/`, `src/*/dbt_projects/*/logs/`, `src/*/defs/**/.local_defs_state/`.
+Pin dbt-core and the adapter to the dbt Cloud environment's minor version. Add to `.gitignore`: `*.duckdb`, `.env`, `src/*/dbt_projects/*/target/`, `src/*/dbt_projects/*/dbt_packages/`, `src/*/dbt_projects/*/logs/`, `src/*/dbt_projects/*/state/`, `src/*/defs/**/.local_defs_state/`.
 
 ## The component subclass
 
@@ -359,6 +360,16 @@ attributes:
       if_running: queue                  # tag if_running/job: <job>, as the job's schedule queues
 ```
 
+Upstream job in another code location (projects split into several): add `monitored_jobs` to each trigger, or the sensor sees only its own code location:
+
+```yaml
+    - type: run_status
+      status: SUCCESS
+      job_name: dbt_cloud_nightly_build
+      monitored_jobs:
+        - {location: jaffle_core, job: dbt_cloud_nightly_build}     # repository defaults to __repository__
+```
+
 Each trigger becomes its own sensor, named `<name>__run_status_<i>` (`i` = its position in `when`). The job's own tags (`dbt_cloud/cli_args`, `dbt_cloud/env`) are applied to every run of the job, so the triggered run carries them. The job's `defs.yaml` header says `replaced by event_automation <name> (defs/<project>/triggers/)`.
 
 **Fallback for library < 0.10.282**, where a run-status trigger cannot launch a job defined in YAML by name: a plain sensor in `src/<pkg>/defs/<project>/triggers/<job_slug>_<id>.py` (plus an empty `__init__.py` in `triggers/`; a folder holding a `defs.yaml` does not load Python next to it). Prefer upgrading the library.
@@ -428,6 +439,46 @@ class DbtCloudEnrichedProjectComponent(DbtCloudJobTags, EnrichedDbtProjectCompon
 ```
 
 Import it from its module path, never `dagster_community_components.EnrichedDbtProjectComponent` (a lazy stub that cannot be subclassed); importing the module patches two dagster-dbt internals, which is why it lives in its own file. In the project's `defs.yaml`, set `type: <pkg>.components.dbt_cloud_enriched_project.DbtCloudEnrichedProjectComponent` and turn on only what the manifest has: `include_exposures: true` and `emit_exposures_as_assets: true` for exposures, `include_metrics: true`, `include_semantic_models: true`. It also has `dbt_docs_url`, `derive_freshness_policies`, `emit_contract_checks`, `external_packages` (dbt Mesh) and `defer_config` (`--state` / `--defer`), off unless the user asks.
+
+## Production state, deferral and docs (optional)
+
+Only when the user names the storage folders (ask; never invent a bucket). Without them, `STATE_SELECTION` jobs stay deferred and `DEFERRAL` / `DOCS` are reported. Use a `__ASK_<NAME>__` token for any value still unknown and list it in the report. These are shared files: the coordinator writes them.
+
+`src/<pkg>/defs/<project>/state/defs.yaml`: publish the production state after the production job, and download it when definitions load:
+
+```yaml
+# Production dbt state (manifest.json, run_results.json): what dbt Cloud kept for --defer, state: selection and CI.
+type: dagster_community_components.DbtArtifactsStoreComponent
+attributes:
+  asset_name: jaffle_analytics_dbt_state
+  store_url: "__ASK_DBT_STATE_URL__"          # e.g. an s3:// / gs:// / abfs:// folder, one per Dagster deployment
+  project_dir: "{{ project_root }}/src/dbtmig/dbt_projects/jaffle_analytics"
+  after_asset_keys: [orders, customers]       # the production job's dbt assets: a failed build uploads nothing
+  download_at_load: true
+  state_path: state                           # relative to project_dir
+  storage_options_env_vars: {key: AWS_ACCESS_KEY_ID, secret: AWS_SECRET_ACCESS_KEY}   # names only
+  group_name: jaffle_analytics
+```
+
+Add `jaffle_analytics_dbt_state` to the production job's `asset_keys`. To defer again (`DEFERRAL`), switch the project's dbt component to the enriched fallback and add `state_path: state` under `project:` and `defer_config: {state_path: "{{ project_root }}/src/dbtmig/dbt_projects/jaffle_analytics/state", defer: true}` (`favor_state: true` for `--favor-state`); it applies to every job of the component. The CI template downloads from the same store. Do not convert a `state:` job on the strength of this alone: check its selection against a dbt Cloud run first.
+
+`src/<pkg>/defs/<project>/docs/defs.yaml`, for a job with `generate_docs` or a `dbt docs generate` step:
+
+```yaml
+# dbt docs site: replaces the hosted dbt Cloud docs (not Explorer).
+type: dagster_community_components.DbtDocsSiteComponent
+attributes:
+  asset_name: jaffle_analytics_dbt_docs
+  project_dir: "{{ project_root }}/src/dbtmig/dbt_projects/jaffle_analytics"
+  profiles_dir: "{{ project_root }}/src/dbtmig/dbt_profiles/jaffle_analytics"
+  profile: jaffle_shop
+  site_url: "__ASK_DBT_DOCS_SITE_URL__"       # a static-website bucket or folder
+  public_url: "__ASK_DBT_DOCS_PUBLIC_URL__"   # what people open; also the enriched component's dbt_docs_url
+  deps: [orders, customers]                   # build docs after the models, so catalog.json sees the new tables
+  group_name: jaffle_analytics
+```
+
+Add `jaffle_analytics_dbt_docs` to that job's `asset_keys`; the job's `DOCS` line becomes changed (docs site kept, Explorer lost). Both components take credentials only as `storage_options_env_vars` names.
 
 ## The acceptance test
 
