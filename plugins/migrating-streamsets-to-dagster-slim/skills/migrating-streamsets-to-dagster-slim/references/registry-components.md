@@ -9,6 +9,7 @@ The rules the full edition's converter applies before it hands a stage to a comp
 - [Origins (the pipeline's only origin)](#origins-the-pipelines-only-origin)
 - [CDC origins](#cdc-origins)
 - [File movers and loaders](#file-movers-and-loaders)
+- [Record processing as pipeline steps](#record-processing-as-pipeline-steps)
 - [Hive drift sync and XML](#hive-drift-sync-and-xml)
 - [Orchestration around pipelines](#orchestration-around-pipelines)
 - [Deprecated, do not use](#deprecated-do-not-use)
@@ -78,6 +79,21 @@ Every CDC monitor is a sensor (start it `default_status: STOPPED`) that reads th
 
 Differences to state: it has no per-record error routing (a bad file fails the run), no `(LastModified, key)` offset (use `after_transfer`, `mode: sync`, or `modified_after` with a run-time value), and events (`new-file`, `finished-file`) are not emitted. A pipeline with record processing between origin and destination keeps the Python asset plus a sink.
 
+## Record processing as pipeline steps
+
+Flat records with the same fields, processors that work column by column, and no error lane or header attribute read later: the processors can be steps of `polars_pipeline` or `pandas_pipeline` instead of Python. `warehouse_pipeline` takes the same steps and runs them as SQL when every origin and destination is a table in one SQL database. The steps marked * need `dagster-community-components` 0.10.307 or later; read the README for the exact fields. A DataFrame has every column on every row, so a pipeline that depends on a field being absent stays Python.
+
+| Stage | Step | Differences to state |
+|---|---|---|
+| Expression Evaluator, Field Renamer, Field Remover, Field Type Converter | `with_columns`, `rename`, `select` / `drop`, `cast` | expressions are SQL, not StreamSets EL |
+| Stream Selector | one step with `filter` per lane, one sink each; `default` = every other predicate `coalesce(<predicate>, false)` is false | a record goes to every lane it matches, so do not exclude the earlier lanes |
+| List Pivot (Data Collector), Pivot on an array (Transformer) | `flatten`* (`column`, `fields: {out: path}`, `keep_empty`) | an empty or null list keeps one null row unless `keep_empty: false`: compare with the stage; the column stays in place instead of moving to the end |
+| JSON Parser, Data Parser (JSON) | `parse`* (`column`, `fields: {out: path}`) | text that is not JSON gives null, where the stage sends the record to error: add an `assert` when that matters |
+| JSON Generator | `stringify`* | key order and number format |
+| Preconditions, Required Fields | `assert`* with `on_failure: record`, then one sink filtered on `_is_error` for the error records and one on NOT `_is_error`; `on_failure: fail` for On Record Error = Stop Pipeline | a null condition fails the check unless `ignore_nulls: true` |
+| Record numbering, rank, previous or next record, running totals (Transformer, or a script that does this) | `window`*, `surrogate_key`* | `order_by` makes the numbers repeatable, where Spark's `monotonically_increasing_id()` leaves gaps; an aggregate covers the whole partition unless `rows_between` is set |
+| Insert, update and delete by a condition on the row, into one table | `alter_row`*, then a `table` sink with `match: [<keys>]` and `row_action_column: _row_action` | an update or delete with no match, or an insert of an existing key, is skipped and not an error. For `sdc.operation.type` codes keep `dataframe_to_table` with `operation_column` ([Sinks](#sinks-the-pipelines-only-destination)) |
+
 ## Hive drift sync and XML
 
 - **Hive Metadata + Hadoop FS + Hive Metastore (+ Hive Query executor), one literal table:** `hive_table_sync` (creates the EXTERNAL Parquet table, adds columns and partitions from the typed frame) -> `dataframe_to_parquet` (WebHDFS, `{row.<col>}` partition directories, `file_path` ending `sdc-{run_id}.parquet`) -> `hive_query_asset` (`hql: INVALIDATE METADATA ...`). Files become Parquet. A table named per record, partitions from expressions, or another executor query: object storage or the warehouse, decided with the owner.
@@ -91,7 +107,7 @@ Differences to state: it has no per-record error routing (a bad file fails the r
 | A job started when another finishes (sequence, orchestration pipeline) | asset dependencies between the rewritten pipelines first; across code locations or for jobs, `event_automation` `run_status` (SUCCESS) with a launch-job action |
 | A Control Hub job left in StreamSets | `streamsets_workspace` (`action: noop / start`, `require_active`, `polling_sensor`); without Control Hub `streamsets_engine` (`action: noop / start / stop`, `require_running`, `expose_metrics`) |
 | A job template run with several parameter sets | static partitions (one per parameter set) on the asset, or `task_graph_job` / `python_callable_job` with `partition_type` and `partition_values` when the work is a job, not an asset |
-| Expression evaluation in a DataFrame (Transformer, or a linear Data Collector pipeline of column-wise stages) | `polars_pipeline` (`with_columns`, `filter`, `rename`, `select` / `drop`); `pyspark_pipeline` when Spark semantics matter |
+| Expression evaluation in a DataFrame (Transformer, or a linear Data Collector pipeline of column-wise stages) | `polars_pipeline`: see [Record processing as pipeline steps](#record-processing-as-pipeline-steps); `pyspark_pipeline` when Spark semantics matter |
 | A scripting evaluator kept as a script | `script_evaluator` (`language`, `mode`, `script`, `init_script`, `destroy_script`, `user_params`, `state_path`, `on_script_error`); `language: groovy` shells out to a system `groovy` |
 
 ## Deprecated, do not use

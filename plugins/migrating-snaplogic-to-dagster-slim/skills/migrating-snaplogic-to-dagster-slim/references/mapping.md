@@ -8,6 +8,7 @@ What each SnapLogic construct becomes. Components named here are from Eric's com
 - [Asset keys](#asset-keys)
 - [Accounts to resources](#accounts-to-resources)
 - [Data shaping snaps](#data-shaping-snaps)
+- [Flat records: the pipeline components](#flat-records-the-pipeline-components)
 - [Files](#files)
 - [Services](#services)
 - [Orchestration](#orchestration)
@@ -103,6 +104,21 @@ Plain Python in the asset, over a list of dicts. Use the `sl_ops` helper module 
 A Script snap implementing SnapLogic's ScriptHook (`input.hasNext()` / `next()`, `output.write`, `error.write`, `log`) can run unchanged inside the asset: `output_docs, error_docs = ScriptEvaluatorComponent.run_script_hook("jython" or "javascript", script, docs, user_params=..., on_script_error="fail" or "record_error", log=context.log)` (`from dagster_community_components import ScriptEvaluatorComponent`; check the signature in the installed package). The script runs under CPython 3 (Python 2-only syntax such as `print "x"` must be updated, a change to declare) or QuickJS; `error_docs` feed the snap's error view; Groovy is not supported. Header line: `reimplemented in <key>`; decision record `- script: preserved through run_script_hook` plus anything the script does outside ScriptHook (files, network). A script that is not a ScriptHook: reimplement it in Python with tests.
 
 Components such as `dataframe_from_csv`, `summarize` or `sort` work on DataFrames with pandas semantics (type inference, NaN): use them only where the pipeline's documents are flat records and the declared differences are accepted, not by default.
+
+## Flat records: the pipeline components
+
+When every document between source and sink is a flat record with the same fields (a table, a CSV, a query result), a run of these snaps can be steps of one component instead of Python: `pandas_pipeline`, `polars_pipeline` (large files), or `warehouse_pipeline` when every source and sink is a table in the same SQL database, which suits the ELT snaps. Stay with Python when documents are nested, mix types in one field, or when a missing field must stay different from null: a DataFrame turns it into null. The steps marked * need `dagster-community-components` 0.10.307 or later; read the README for the exact fields.
+
+| Snap | Step | Declare |
+|---|---|---|
+| Mapper (flat targets) | `with_columns`, `rename`, `select` | expressions are SQL, not SnapLogic's: translate null and type rules yourself |
+| Filter, Router | `filter`; one step and one sink per route. For `firstMatch`, exclude the earlier routes' conditions, treating null as false: `NOT coalesce(<earlier>, false)` | as in the table above |
+| Sort, Aggregate, Union, Multi Join | `sort`, `group_by`, `union`, `join` | null order and group order |
+| ELT Window Functions, or a Script that numbers, ranks or compares rows | `window`* (`row_number`, `rank`, `lag`, `lead`, running and trailing totals), `surrogate_key`* for a running number | an aggregate covers the whole partition unless `rows_between` is set; SQL's running default is `[null, 0]` |
+| JSON Splitter on a list column | `flatten`* (`column`, `fields: {out: path}`, `keep_empty: false`) | an empty or null list keeps one null row by default: check what the snap did |
+| Mapper with `JSON.parse` / `JSON.stringify` on a column | `parse`* (`column`, `fields: {out: path}`), `stringify`* | text that is not JSON gives null, where SnapLogic raises an error |
+| Data Validator | `assert`* (`expect: true / unique / exists`): `on_failure: fail` for error behaviour `fail`; `record` flags bad rows (`_is_error`) to send to an `errors` sink | a null condition fails the check unless `ignore_nulls: true` |
+| Database Upsert, ELT Merge Into, or a Router into insert, update and delete snaps on one table | `alter_row`* (first matching policy per row), then a `table` sink with `match: [<keys>]` and `row_action_column: _row_action` | an update or delete with no match, or an insert of an existing key, is skipped and not an error |
 
 ## Files
 

@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the .slp files are only read as JSON. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # SnapLogic to Dagster: spec, then rewrite
@@ -87,7 +87,7 @@ Before writing code, add to the spec one row per target for the sample input: ta
 
 **The helper module.** Write `src/<pkg>/defs/shared/sl_ops.py` from [references/expressions.md](references/expressions.md) once per project, with its tests. Every path read and written goes through `sl.get` / `sl.set_path`; every expression becomes calls to it, with the original expression as a comment beside it.
 
-**Documents, not DataFrames.** SnapLogic streams JSON documents with nested fields, mixed types and no schema. Keep them as lists of dicts; do not push them through pandas (it infers types and turns missing fields into NaN). Use DataFrame components only where the documents are flat records and the differences are declared.
+**Documents, not DataFrames.** SnapLogic streams JSON documents with nested fields, mixed types and no schema. Keep them as lists of dicts; do not push them through pandas (it infers types and turns missing fields into NaN). Use DataFrame components only where the documents are flat records and the differences are declared; [mapping.md](references/mapping.md#flat-records-the-pipeline-components) says which snap becomes which step.
 
 **Resources.** One resource per account in `defs/resources/<account>/defs.yaml` (table in mapping.md), environment variable names only. The asset asks for it by `resource_key` (`required_resource_keys={"<key>"}` and `context.resources.<key>`), calls the methods mapping.md lists after checking their signatures in the installed package, and runs in a concurrency pool named after the account where the target limits connections.
 
