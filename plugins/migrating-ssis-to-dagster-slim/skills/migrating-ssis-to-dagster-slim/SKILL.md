@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the SSIS project is only read as text. Needs no SQL Server or SSISDB access, environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # SSIS to Dagster: spec, then rewrite
@@ -23,7 +23,7 @@ This is the slim edition of the SSIS migration skill from Eric's component libra
 ## Companion skills and tools
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills). Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
-- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions. Add the component library with `uv add dagster-community-components` (0.10.282 or later; the field names below were checked against it), plus `sqlalchemy`, `pandas` and the SQLAlchemy driver your connection URLs name (`pyodbc` for SQL Server).
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions. Add the component library with `uv add dagster-community-components` (0.10.290 or later; the field names below were checked against it), plus `sqlalchemy`, `pandas` and the SQLAlchemy driver your connection URLs name (`pyodbc` for SQL Server).
 - **Components first.** Before hand-writing an asset for a task, look for a component in Eric's component library (if the `dagster-component` CLI is installed: `dagster-component search "<service> <action>" --json`, then `info <id>` and `schema <id> --format json` before writing a `defs.yaml`). Never claim "no component exists" without searching. Never invent a component id or field. A `defs.yaml` names the class: `type: dagster_community_components.<ClassName>`.
 
 **Search terms for common tasks** (then `info` and `schema` before writing YAML; the full table is [references/mapping.md](references/mapping.md)):
@@ -39,6 +39,11 @@ This is the slim edition of the SSIS migration skill from Eric's component libra
 | FTP Task | `ftp` | `ftp_transfer_asset` + `ftp_resource` |
 | Send Mail | `email send` | `email_send_asset` + `smtp_resource` |
 | Execute Process | `shell command` | `shell_command_asset` (`ShellCommandAssetComponent`) |
+| File System Task: DeleteFile, DeleteDirectory, DeleteDirectoryContent | `delete files` | `fsspec_delete_asset` (`FsspecDeleteAssetComponent`) |
+| Third-party SFTP task (Task Factory, KingswaySoft, WinSCP through Execute Process) | `object store copy` | `object_store_copy_asset` with `sftp://` URLs |
+| Package that persists nothing (checks, mail, file moves), run as one op | `python callable job` | `python_callable_job` (`PythonCallableJobComponent`), scheduled by `cron_schedule` with `existing_job_name` |
+| Send Mail on a Failure path or OnError handler that only alerts | `event automation` | `event_automation` (`run_status` FAILURE trigger, `email` action) |
+| One connection manager shared by many components | `mssql resource` | `mssql_resource` (SQL login only; see [references/mapping.md](references/mapping.md#connections-parameters-and-schedules)) |
 | SQL Agent job schedule | `cron schedule` | `cron_schedule` (`CronScheduleComponent`), or `dg.ScheduleDefinition` |
 
 If a search for a task comes back empty twice, write the asset by hand and say so in the header; do not keep searching.
@@ -131,7 +136,7 @@ End every spec with these two fixed lists, which the rewrite is checked against.
 
 **Granularity.** One asset per *data product*, not per task. A data product is a table or file the package writes and something else reads (a staging table, a dimension, an export). Tasks that only prepare one product (truncating the target, setting a variable, checking a file) become plain Python inside its asset, or the asset's first SQL statement. A data flow is usually one asset per destination.
 
-**Assets or a job of ops.** Use assets when the package persists something. When it persists nothing of its own (it only checks files, logs, sends mail, moves files whose consumers are outside Dagster, or calls other packages), write a job of ops instead: one `@dg.op` running the tasks, in a `@dg.job` named after the package. Do not invent asset keys for side effects. Say which and why in the decision record.
+**Assets or a job of ops.** Use assets when the package persists something. When it persists nothing of its own (it only checks files, logs, sends mail, moves files whose consumers are outside Dagster, or calls other packages), write a job of ops instead: one `@dg.op` running the tasks, in a `@dg.job` named after the package, or the same function as a `python_callable_job` (`callable_path`, `job_name` after the package, `params` for the package parameters, overridable per run). Do not invent asset keys for side effects. Say which and why in the decision record.
 
 **When a task can be its own asset.** A top-level task can become a separate asset (often a component) only when all of these hold; otherwise it stays inside the package's asset or op as plain Python doing the same work:
 - it is at the top level (not inside a Sequence, For Loop or Foreach Loop container);
@@ -145,6 +150,8 @@ End every spec with these two fixed lists, which the rewrite is checked against.
 **Components first, with their differences declared.** Read the component's schema and map every property the task sets. [references/mapping.md](references/mapping.md) has the task-to-component table, the data flow components and what each component does differently from SSIS; write the matching decision-record line.
 
 **Parameters, variables and expressions.** Project and package parameters become a `dg.Config` with the same names and defaults (a schedule passes environment values in `run_config`, or read `SSIS_PARAM_<NAME>`; a sensitive parameter is always an environment variable). Variables become local values; expression variables are computed where they are read. SSIS expressions (property expressions, constraint expressions, Derived Column, Conditional Split) become Python; [references/expressions.md](references/expressions.md) maps the operators, casts and functions, NULL handling included. `@[System::StartTime]` is the run's start time, not `now()` at each read.
+
+**Hand-written tasks and data flows** follow [references/behaviour-rules.md](references/behaviour-rules.md): the SSIS rules for each task and component that plain Python must keep (a SingleRow result with no rows fails, Flat File `RetainNulls`, an Aggregate on no rows, Merge Join NULL keys, ...).
 
 **Script Tasks.** Port the C# or VB `Main()` to Python inside the task's function: `Dts.Variables["User::X"].Value` reads and writes a variable; `Dts.TaskResult = ScriptResults.Failure` raises; `Dts.Events.FireError` raises (or logs, for `FireWarning` / `FireInformation`); `Dts.Connections["X"]` is the connection manager's environment variable. Keep the original source in the spec and say `ported from C#` on its header line. A script you cannot port with confidence stays an `SSIS-CAVEAT` stub.
 
@@ -199,10 +206,12 @@ Name nested objects by their path: containers and tasks by `<container>/<task>`,
 
 ### 6. Platform layer
 
-- **Connection managers** become environment variables or resources, never values in the repo: an OLE DB, ADO.NET or ODBC connection manager is a SQLAlchemy URL in `SSIS_CONN_<NAME>` (`mssql+pyodbc://...?driver=ODBC+Driver+18+for+SQL+Server`; Windows authentication is `trusted_connection=yes` on a Windows host, else an Entra ID or SQL login); a File or Flat File connection is its stored path, overridable by `SSIS_FILE_<NAME>`; FTP is `ftp_resource` with the password in `SSIS_FTP_<NAME>_PASSWORD`; SMTP is `smtp_resource` or `SMTP_HOST` / `SMTP_PORT`. Write a `.env.example` with names only.
+- **Connection managers** become environment variables or resources, never values in the repo: an OLE DB, ADO.NET or ODBC connection manager is a SQLAlchemy URL in `SSIS_CONN_<NAME>` (`mssql+pyodbc://...?driver=ODBC+Driver+18+for+SQL+Server`; Windows authentication is `trusted_connection=yes` on a Windows host, else an Entra ID or SQL login); a File or Flat File connection is its stored path, overridable by `SSIS_FILE_<NAME>`; FTP is `ftp_resource` with the password in `SSIS_FTP_<NAME>_PASSWORD`; SMTP is `smtp_resource` or `SMTP_HOST` / `SMTP_PORT`. A SQL Server connection manager on a SQL login used by several components can instead be one shared `mssql_resource` that each component names by its resource-key field. Write a `.env.example` with names only.
 - **Parameters and environments.** A project parameter is a config field and `SSIS_PARAM_<NAME>`; each SSISDB environment becomes a set of environment variable values per Dagster deployment (dev, test, prod), sensitive ones from the deployment's secrets. Write the names per environment, never the values.
 - **Network.** Packages often reach servers and UNC shares by Windows identity: the Dagster code location needs the same route and an identity that works. Raise it as a question per connection.
-- **Retries and timeouts.** SQL Agent job-step retries (`@retry_attempts`, `@retry_interval` in minutes) become a `RetryPolicy` on the job's assets or ops, or the run retry tags; an Execute SQL `TimeOut` becomes the statement timeout of the connection or a deadline in the code.
+- **Retries and timeouts.** SQL Agent job-step retries (`@retry_attempts`, `@retry_interval` in minutes) become a `RetryPolicy` on the job's assets or ops (components: `retry_policy_max_retries`, `retry_policy_delay_seconds`), or the run retry tags; an Execute SQL `TimeOut` becomes `sql_asset`'s `timeout_seconds` (it bounds the step's wait, not the query on the server) or a statement timeout in the code.
+- **Agent job steps.** Several package steps in one Agent job run in step order with `@on_success_action` / `@on_fail_action`: steps that each go to the next on success are one job over the packages' assets; a step that runs on failure, or a jump (`go to step N`), is an `event_automation` (`run_status` trigger on the first job, `launch_job` action), declared. See [references/mapping.md](references/mapping.md#connections-parameters-and-schedules).
+- **Dates and reruns.** A package run per business date (a date parameter the Agent job or an operator sets with `/Par`) can become a daily-partitioned job or asset (`partition_type` and the `partition_*` fields on the components, `python_callable_job` and `task_graph_job`), the partition key feeding that parameter; say so in the decision record.
 
 ### 7. Check (acceptance)
 
@@ -229,6 +238,7 @@ A package is accepted only when all of these pass. Record each result in the mig
 8. **Every object accounted for:** each task, container, data flow component, handler task, connection manager and schedule from your inventory appears once in the header, and each key it names appears in `dg list defs --json`.
 9. **Decision record** covers every behaviour the spec shows.
 10. **No SSIS left:** no SSIS expression syntax (`@[User::`, `@[$Project::`, `(DT_`) in a code string or a `defs.yaml` outside a comment, no `Dts.` call left from a Script Task, and no `SSIS-CAVEAT` stub (a stub means the package is deferred).
+11. **Dry run** (recommended): every component that opens a connection carries `dry_run: "{{ env.SSIS_DRY_RUN == '1' }}"`, and with `SSIS_DRY_RUN=1` every asset materializes without touching a system; only an `SSIS-CAVEAT` stub may fail. An asset that loads another asset's DataFrame runs together with it (`dataframe_from_sql` needs `column_lineage` so its dry run returns the columns).
 
 If a check fails, fix it and retry with the failure in context (cap around ten attempts, then defer with the failure class). Never mark a task complete without the checks.
 
@@ -247,6 +257,7 @@ State the go/no-go outcome, every object's outcome, every equivalence row, the l
 - [references/mapping.md](references/mapping.md): tasks, data flow components, connections, parameters and schedules to Dagster and components, with MECH / JUDG / REDESIGN classes and each component's differences from SSIS.
 - [references/control-flow.md](references/control-flow.md): precedence constraints, NotRun, MaximumErrorCount and the package's outcome, event handlers, the task runner, containers and loops, Execute Package.
 - [references/expressions.md](references/expressions.md): the SSIS expression language in Python: operators, casts, functions, NULL handling, data flow quirks.
+- [references/behaviour-rules.md](references/behaviour-rules.md): what hand-written task and data flow code must reproduce (Execute SQL result sets, File System, FTP, Send Mail, Execute Process, each data flow component, system variables): the rules the full edition's runtime applies.
 - [references/reading-dtsx.md](references/reading-dtsx.md): where everything lives in a `.dtsx`, `.conmgr`, `Project.params`, `.ispac` and an SSISDB environment script.
 - [references/examples.md](references/examples.md): worked packages (a staging load and merge on components, a Script Task with a Failure constraint and an OnError handler) with their headers, decision records and tested pytests.
 - [references/repo-migration.md](references/repo-migration.md): migrating a whole SSIS estate: layout, shared connections, the table map, the migration log, parallel subagents, waves.

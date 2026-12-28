@@ -16,8 +16,8 @@ SSIS expressions appear in property expressions (`DTS:PropertyExpression`), expr
 
 | SSIS | Python |
 |---|---|
-| `@[User::BatchId]`, `@BatchId` | `v["User::BatchId"]` (a dict of the package's variables), or a local name |
-| `@[$Project::InboundFolder]`, `@[$Package::Region]` | `config.InboundFolder` (a `dg.Config` field) or `os.environ["SSIS_PARAM_INBOUNDFOLDER"]` |
+| `@[User::BatchId]`, `@BatchId` | `v["User::BatchId"]` (a dict of the package's variables), or a local name. An unqualified `@BatchId` is the variable of that name in any namespace, else the system variable |
+| `@[$Project::InboundFolder]`, `@[$Package::Region]` | `config.InboundFolder` (a `dg.Config` field) or `os.environ["SSIS_PARAM_INBOUNDFOLDER"]`. Read-only while the package runs: a task that writes one fails |
 | `@[System::StartTime]` | The run's start time, taken once (`datetime.now()` at the start of the asset; local time, as SSIS uses the server's) |
 | `@[System::PackageName]`, `@[System::TaskName]`, `@[System::MachineName]` | Literals, the current task's name, `socket.gethostname()` |
 | `@[System::SourceName]`, `@[System::ErrorDescription]`, `@[System::ErrorCode]` (event handlers) | The handler's `source`, `str(error)`, a code you choose (`-1`) |
@@ -39,8 +39,8 @@ SSIS expressions appear in property expressions (`DTS:PropertyExpression`), expr
 | `+` on strings | concatenation | Both sides must be strings: SSIS refuses `"a" + 1` without a cast |
 | `+ - * /` on numbers | arithmetic | Integer `/` integer is integer division **truncating toward zero** (`-7 / 2` is `-3`; Python's `//` gives `-4`). Division by zero fails |
 | `%` | remainder with the sign of the dividend | `-7 % 2` is `-1` (Python gives `1`) |
-| `==`, `!=`, `<`, `>`, `<=`, `>=` | comparisons | Strings compare by code point in the expression evaluator, case-sensitively |
-| `&&`, `\|\|`, `!` | `and`, `or`, `not` | Short-circuit, as in Python, but a NULL operand gives NULL |
+| `==`, `!=`, `<`, `>`, `<=`, `>=` | comparisons | Strings compare by code point in the expression evaluator, case-sensitively. A date compared with a date-time compares as a date-time at midnight |
+| `&&`, `\|\|`, `!` | `and`, `or`, `not` | Short-circuit, as in Python. Three-valued with NULL: `FALSE && NULL` is FALSE, `TRUE \|\| NULL` is TRUE, otherwise a NULL operand gives NULL; `!NULL` is NULL. Python's `and` / `or` return the operand itself (`None and False` is `None`): use a helper |
 | `cond ? a : b` | `a if cond else b` | Lazy; a NULL condition gives NULL |
 | `&`, `\|`, `^`, `~` | bitwise | |
 
@@ -111,6 +111,26 @@ def substring(s, start, length):
     if start < 1 or length < 0:
         raise ValueError("SUBSTRING: start must be 1 or more and length 0 or more")
     return s[start - 1:start - 1 + length]
+
+
+def land(a, b):
+    """SSIS `&&`: b is a zero-argument function (lazy), three-valued with NULL."""
+    if a is False:
+        return False
+    bv = b()
+    if bv is False:
+        return False
+    return None if a is None or bv is None else True
+
+
+def lor(a, b):
+    """SSIS `||`: lazy, three-valued with NULL."""
+    if a is True:
+        return True
+    bv = b()
+    if bv is True:
+        return True
+    return None if a is None or bv is None else False
 
 
 def round_half_up(x, n):
