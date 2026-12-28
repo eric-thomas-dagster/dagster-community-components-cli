@@ -1,6 +1,6 @@
 # ADF to Dagster mapping
 
-Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's confirmation; **REDESIGN** = needs a design decision. Component ids are from Eric's component library (`dagster-community-components` 0.10.290); a `defs.yaml` names the class (`type: dagster_community_components.<ClassName>`). Read each component's schema before writing YAML (`dagster-component schema <id> --format json`): fields change between releases. Check every Dagster name with `dagster-expert`.
+Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's confirmation; **REDESIGN** = needs a design decision. Component ids are from Eric's component library (`dagster-community-components` 0.10.290; the Mapping Data Flow ops need 0.10.307); a `defs.yaml` names the class (`type: dagster_community_components.<ClassName>`). Read each component's schema before writing YAML (`dagster-component schema <id> --format json`): fields change between releases. Check every Dagster name with `dagster-expert`.
 
 ADF behaviour marked *documented* is from Microsoft's ADF documentation (the full edition runs each documented example as a test); *unverified* means the documentation does not say and the rewrite must declare its choice.
 
@@ -37,7 +37,7 @@ ADF behaviour marked *documented* is from Microsoft's ADF documentation (the ful
 | WebActivity | `http_resource` (`HTTPResourceComponent`: `base_url`, `auth_type`, `timeout_seconds`, `poll_async_location`) called from the asset | MECH | *Documented*: times out after 1 minute unless `httpRequestTimeout`; follows a 202's `Location` header unless `turnOffAsync`; the response must be a JSON object; a status of 400 or more fails. Auth: Basic, service principal (`oauth2_client_credentials`), MSI (`azure_managed_identity`), client certificate. A user-assigned identity's client id is not in the export: ask. Field-by-field auth: [connections.md](connections.md#rest-http-and-web-activity-authentication) |
 | AzureFunctionActivity | `http_resource` call to `<function app>/api/<function>` with the key in `x-functions-key` from an env var | MECH | Methods GET, POST, PUT (*documented*). Output as WebActivity. The Fabric function activity (`functionSetId`): JUDG |
 | WebHook | `webhook_callback_asset` (`url`, `method`, `body`, `headers`, `callback_mode`, `callback_base_url`, `timeout`) | JUDG | The callback needs a route reachable from the caller: a question |
-| ExecuteDataFlow | See [Mapping Data Flows](#mapping-data-flows) | JUDG / REDESIGN | |
+| ExecuteDataFlow | The flow's script as a `warehouse_pipeline` or `pandas_pipeline` / `polars_pipeline`: see [Mapping Data Flows](#mapping-data-flows) | JUDG (REDESIGN for the transformations listed there) | |
 | ExecuteWranglingDataflow (Power Query) | Rewrite the M script as pandas or SQL by hand | REDESIGN | |
 | ExecuteSSISPackage | `ssis_workspace` (`workspace` with `connection_string_env_var`, `packages: [{folder_name, project_name, package_name}]`, `package_overrides` for literal `packageParameters`, `action: execute`) | JUDG | Only SSISDB-deployed packages. Project parameters, property overrides, connection managers and environments: declare what is not carried over. To retire SSIS too, use the SSIS migration skill |
 | SynapseNotebook, SparkJob | `azure_synapse` (`notebooks: [{name, parameters, asset_key}]`, `spark_jobs: [{name, args, file, class_name, conf, ...}]`, `asset_overrides` for deps) | JUDG | A notebook or job name that is not `[A-Za-z0-9_]+` needs an explicit `asset_key`. Expression parameters: call the Synapse API from an asset instead |
@@ -104,18 +104,134 @@ attributes:
 
 ## Mapping Data Flows
 
-A data flow's logic is its script (`typeProperties.script` or `scriptLines` in `dataflow/<name>.json`). Rewrite it; nothing runs on Spark.
+A data flow's logic is its script (`typeProperties.script` or `scriptLines` in `dataflow/<name>.json`). Nothing runs on Spark. Rewrite the script **onto the pipeline components** of Eric's component library: one transformation becomes one op in a step's `operations`, a stream that several transformations read becomes a step that later steps reference (`source: {kind: ref, ref: <step>}`), and each sink becomes an entry under `sinks:`. Do not hand-write pandas or SQL for a transformation that has an op. The ops `surrogate_key`, `window`, `alter_row`, `assert`, `flatten`, `parse` and `stringify`, and the row-action sinks, need `dagster-community-components` **0.10.307** or later.
 
-| Shape | Dagster |
+**Which component.** All three share one YAML shape (`steps`, `operations`, `sinks`) and the same op names and fields, except where the table says otherwise:
+
+- `warehouse_pipeline` (`WarehousePipelineComponent`: `dialect`, `database_url_env_var` or `resource_key`, `steps`, `sinks`). Use it when every source and every sink is a table or query in **the same SQL database**. The whole flow compiles to one CTE statement per sink, and the data never leaves the database.
+- `pandas_pipeline` (`PandasPipelineComponent`). Use it for files, several databases, or a mix of files and upstream assets.
+- `polars_pipeline` (`PolarsPipelineComponent`). The same YAML as `pandas_pipeline`, but lazy and faster: pick it for large files or long chains.
+- `dataframe_transform_chain`. Use it only when a conditional split's output streams should each be their own asset from one in-memory pass (SSIS-style steps, pandas `eval` expressions).
+
+One component, and so one asset, per data flow; the asset writes the flow's sinks. Use pandas dtype names in `dtype_overrides` for pandas_pipeline; polars_pipeline has its own type names (check its schema).
+
+| Data flow transformation | Component op | Fields | Caveats |
+|---|---|---|---|
+| Source | warehouse: `source: {kind: table, table}` or `{kind: sql, sql}`. pandas / polars: `source: {kind: file \| url, path \| url, format}` or `{kind: upstream, upstream_asset_key}` | CSV: `delimiter`, `has_header`, `quote_char`, `dtype_overrides` (the types from the script's `output(...)`) | Delimited text: pin the declared types; a headerless file (`has_header: false`) takes its column names from the projection by position. `wildcardPaths`, file lists, partition options: JUDG. A SQL source or an Excel sheet in a pandas / polars flow: an upstream asset that returns the rows, read with `kind: upstream` |
+| Sink | warehouse: `sinks: [{from, table, mode}]`. pandas / polars: `sinks: [{from, kind: parquet \| csv \| ndjson \| table, path \| table, ...}]` | warehouse `mode`: `truncate_insert` (truncate), `replace` (recreate), `append` (insert only), `merge` + `merge_keys` (keys with update / upsert). pandas / polars `kind: table`: `resource_key`, `table`, `if_exists`, `mode: upsert_on_match` + `match` | `replace` drops grants and indexes: declare it. `preSQLs` / `postSQLs`: a `sql_asset` before or after. A file sink writes one file (`partitionFileNames` with one name); Spark's `part-00000-...` names and `truncate` clearing the folder are not reproduced: declare it. Write only columns the table has. Lake database, Cosmos DB, Dynamics sinks: REDESIGN |
+| Derived Column (`derive`) | `with_columns` | `expressions: {column: <expression>}` | Whether a derived column sees siblings derived in the same step is *unverified* in ADF: when one uses another, chain a second `with_columns`. In `warehouse_pipeline` a derived column must use a new name (SQL can't replace a column it doesn't know about): derive under a new name, then `select` |
+| Select (`select`, `mapColumn`) | `select` (and `rename` / `drop` in pandas / polars) | `columns`; `mapping: {old: new}`. warehouse: `columns: ["old AS new", ...]` | A rule-based mapping: expand it against the declared columns now; polars' `rename.name_expression` for a pattern |
+| Filter | `filter` | `predicate` | |
+| Aggregate | `group_by` | `group_by: [cols]`, `aggregations: {out: {col, agg}}` (sum, mean / avg, min, max, count, nunique, median; pandas also first, last, std, var) | An expression inside an aggregate (`sum(qty * price)`) or as a group key: a `with_columns` first. `countIf`, `collect`, `sumDistinct`: `op: sql` |
+| Join | `join` | `right: {ref}`, `how: inner \| left \| right \| cross`, full outer (`outer` in warehouse, `full` in pandas / polars), `on_columns` or `left_on` + `right_on` | Only equality keys; any other condition: `op: sql`. Fuzzy joins: REDESIGN. Clashing column names get suffixes (ADF uses `Stream@column`): `select` after |
+| Lookup | `lookup` | `right: {ref}`, `on_columns`, `match_sort_by` + `match_sort_ascending` (pickup first / last), `output_mode: is_match` + `output_column` (`isMatch()`); pandas / polars also `multiple_match: first \| last \| all` | `pickup: any` is no `match_sort_by`. Check each component's README: the lookup fields differ a little between them |
+| Exists | `join` with `how: semi` (or `anti` for `negate: true`) | `right: {ref}`, `on_columns` | A non-key condition: `op: sql` with `WHERE [NOT] EXISTS` |
+| Union | `union` | `other: {ref}`, `distinct`; pandas / polars `mode: by_name \| by_position` | warehouse unions by position: set `select_cols` to align by name |
+| Conditional Split, New Branch | One step per output stream, each `source: {kind: ref, ref: <step>}` + `filter`. polars: `route` (`routes: [{name, predicate}]`, `default`) | `predicate` | ADF's default (`disjoint: false`) sends a row to the first match: AND each later predicate with `NOT COALESCE((<earlier>), FALSE)`. `route` puts a row in every lane it matches (`disjoint: true`). The default stream is NOT of all of them. To make each stream its own asset: `dataframe_transform_chain` `conditional_split` + `outputs` |
+| Sort | `sort` | `by`, `descending`; nulls: pandas `na_position` / `na_position_per_column`, polars and warehouse `nulls_last` | `caseInsensitive`: sort on a `lower(...)` column |
+| Pivot | `pivot` | `index` (group by), `pivot_column`, `value_columns`, `agg_func`, `pivot_values`, `fill_value` | Output names are the pivot value, or `<value column>_<value>` for several value columns; another `columnNaming` pattern: `rename` after. No `columnNaming` at all: REDESIGN |
+| Unpivot | `unpivot` | `id_columns` (ungroup by), `value_columns`, `var_name` / `value_name` (warehouse `var_column` / `value_column`), `drop_null_values` (`ignoreNullPivots`) | |
+| Window | `window` | `group_by` (`over`), `order_by`, `ascending`, `nulls_first`, `columns: {out: {function, column, offset, default, rows_between}}`. Functions: `row_number`, `rank`, `dense_rank`, `lag`, `lead`, `first`, `last`, `sum`, `mean`, `min`, `max`, `count` | An aggregate covers the whole partition, as in ADF; `startRowOffset` / `endRowOffset` with the end at the current row is `rows_between: [<start>, 0]` (`[null, 0]` for running). `nTile`, `cumeDist`: `window_calculation`. Range offsets, or a frame that ends after the current row: `op: sql` |
+| Rank | `window` with `rank` or `dense_rank` (the same in all three components), or the `rank` op | `order_by`, `ascending`, `nulls_first` | `caseInsensitive`: rank on a `lower(...)` column |
+| Surrogate Key (`keyGenerate`) | `surrogate_key` | `column`, `start` (`startAt`), `step` (`stepValue`), `order_by` | ADF numbers rows in arrival order. pandas / polars keep the frame's order; warehouse needs `order_by` for a stable order (Redshift requires it) |
+| Alter Row | `alter_row`, then a keyed sink: warehouse `mode: merge` + `merge_keys` + `row_action_column`; pandas / polars `kind: table` + `match` + `row_action_column` | `policies: [{action: insert \| update \| delete \| upsert, condition}]` in script order; `column` (default `_row_action`); `default_action` (default `insert`) | The first matching policy wins, and a row that matches none is inserted (*documented*). The sink skips a row whose action can't apply: an update or delete of a missing key, or an insert of an existing key. ADF would fail that insert when the table has a key: declare it. The tag column is not written |
+| Flatten (`foldDown`, `unroll`) | `flatten` | `column` (unroll by), `output_column`, `keep_empty` (default true: a null or empty array keeps one row with null values, *documented*), `fields: {out: path}` (`mapColumn` paths inside the item) | An unroll root (`unroll(a.b, a)`): `flatten` the root with `keep_empty: false`, then the inner array. warehouse: DuckDB, Postgres, Snowflake, BigQuery, Databricks; elsewhere `op: sql` (OPENJSON / JSON_TABLE). Rule-based mappings: REDESIGN |
+| Parse (JSON) | `parse` | `column`, `fields: {out: path}`, `output_column` (the whole document) | Text that is not JSON gives null (*documented*). warehouse values come back as text (`cast` them), and Postgres errors on bad JSON. Delimited text or XML: REDESIGN |
+| Stringify (JSON) | `stringify` | `columns` + `output_column` (an object), or `column` (one struct or array) | Compact JSON. Snowflake keeps nulls (`OBJECT_CONSTRUCT_KEEP_NULL`); Databricks' `to_json` drops null fields |
+| Assert | `assert` | `checks: [{id, expect: true \| unique \| exists, condition \| columns \| right + on_columns, ignore_nulls, filter, description}]`, `on_failure: fail \| record` | `fail` (the default) stops the run as the sink's default error handling does; warehouse runs the checks before any sink writes. When the flow reads `isError()` / `hasError('<id>')`, use `record`: it adds `_is_error` and a `_assert_<id>` per check. `expectExists` with a non-key condition: `op: sql` |
+| Cast | `with_columns` with `TRY_CAST(<col> AS <type>)` (warehouse: the dialect's own: `SAFE_CAST` on BigQuery, `TRY_CAST` on Snowflake, SQL Server, Databricks and DuckDB) | `expressions` | A value that does not convert becomes null, as in ADF. With the assert type check (`errors: true`), use the pandas / polars `cast` op instead (it fails on a bad value), or a plain `CAST` in warehouse. A format string: polars `to_datetime` (Java pattern), else `strptime` in `with_columns`. Postgres, MySQL and Redshift have no `TRY_CAST`: declare it. Complex types: REDESIGN |
+| Cache sink, cached lookup | A step with no sink, read by `lookup` or `join` (`right: {ref: <cache step>}`) | | `#lookup()` inside an expression: a `lookup` op first, then use its columns. `#outputs()`: REDESIGN |
+| Flowlet | Copy the flowlet's ops into each step that uses it (a YAML anchor keeps one copy per file) | | JUDG: name the flowlet in a comment |
+| Column patterns (`each(match(...))`, `$$`, `byName()`) | Expand them now, against the columns the sources declare, into explicit ops | | polars `with_columns.bulk_python_expressions` (a selector) or `rename.name_expression` when the columns are not known until run time; schema drift with nothing declared: REDESIGN |
+| External Call | none | | REDESIGN |
+
+**Expressions.** The data flow expression language becomes the component's own expression syntax. That is SQL in `filter.predicate`, `with_columns.expressions` and the `alter_row` / `assert` conditions:
+
+- `pandas_pipeline`: DuckDB SQL, or `with_columns.python_expressions` for pandas code.
+- `polars_pipeline`: polars SQL, or `python_expressions` with `pl.*`.
+- `warehouse_pipeline`: the warehouse's own dialect.
+- `dataframe_transform_chain`: pandas `DataFrame.eval`.
+
+Common rewrites (DuckDB spelling):
+
+| Data flow | SQL |
 |---|---|
-| Every source and sink is a SQL table or query in **one** database, every sink `truncate`s, every column is declared in the sources' `output(...)`, and parameters are literals | SQL: `warehouse_pipeline` (`database_url_env_var` or `resource_key`, `dialect`, `steps`, `sinks`), one step per transformation, one asset per sink, or plain SQL in `sql_asset`. Sinks are rebuilt: grants, indexes and columns the flow never wrote do not survive `CREATE OR REPLACE`; declare it. A sink that does not truncate, or a parameter from a pipeline expression: pandas |
-| Files, or several databases | pandas inside one asset per sink (or one asset with several outputs) |
+| `iif(c, a, b)` | `CASE WHEN c THEN a ELSE b END` |
+| `case(c1, v1, c2, v2, d)` | `CASE WHEN c1 THEN v1 WHEN c2 THEN v2 ELSE d END` |
+| `isNull(x)` | `x IS NULL` |
+| `==`, `!=`, `&&`, `\|\|`, `!` | `=`, `<>`, `AND`, `OR`, `NOT`. Watch for `\|\|`: in SQL it is string concatenation |
+| `concat(a, b)`, `a + b` on strings | `concat(a, b)` (null in, null out: `a \|\| b`) |
+| `toString(x)`, `toInteger(x)`, `toDate(x, 'yyyy-MM-dd')` | `CAST(x AS VARCHAR)`, `TRY_CAST(x AS INTEGER)`, `strptime(x, '%Y-%m-%d')::DATE` |
+| `substring(s, 1, 3)`, `left(s, 3)` | `substring(s, 1, 3)` (1-based in both) |
+| `currentDate()`, `addDays(d, n)` | `current_date`, `d + INTERVAL (n) DAY` |
+| `$param` | the component's `parameters`, read in SQL text as `@{pipeline().parameters.<name>}` (see the component README's Expressions section) |
 
-Transformations to pandas: `select` (`mapColumn`) → rename and select; `filter` → boolean mask; `derive` → new columns (each sees the incoming row, not siblings derived in the same step: *unverified*, declare); `sort` → `sort_values` (null ordering as the script says); `aggregate` (`groupBy`) → `groupby().agg()`; `join` (inner, left, right, outer, cross) → `merge`; `union` (by name or position) → `concat`; `exists` (`negate`) → semi / anti join; lookup (`multiple`, `pickup` first / last / any) → left merge with de-duplication; `split` (conditional split, `disjoint`) → masks with a default stream; `keyGenerate` (surrogate key, `startAt`) → a range column; `rank` / `window` (`rank`, `denseRank`, `rowNumber`, `lag`, `lead`, `nTile`, `cumeDist`) → `groupby().rank()` / `shift()`; `pivot` / `unpivot` → `pivot_table` / `melt` (`pivot`, `unpivot` components exist when the shape fits); `flatten` (`unroll`) → `explode` + `json_normalize`; `alterRow` (insert / update / delete / upsert policies on a SQL sink) → a merge statement; `assert` (`expectTrue`, `expectUnique`, `expectExists`) → an asset check recording each expectation, and fail the asset on a failing row as the sink's default error handling does; `parse` / `stringify` (JSON) → `json.loads` / `json.dumps` (undeclared fields dropped, text that is not JSON becomes null; compact output); `cast` (`output(col as type)`) → a conversion where a value that does not convert is null (fail instead when the assert type check `errors: true` is set).
+Null in, null out holds in SQL as in data flows. Refuse a function with a locale or time-zone argument rather than guess it.
 
-Sources: SQL table or query (or a stored procedure with no inputs), delimited text (read as text, then cast to the types the script declares; headerless columns named from the projection by position), Parquet, JSON, Excel (sheet, no range). `wildcardPaths`, file lists and partition options: JUDG. Sinks: SQL tables (`truncate`, `preSQLs`, key columns for updates, deletes and upserts; write only columns the table has), delimited text, Parquet or JSON files (`partitionFileNames` with one name, else Spark's `part-00000-<guid>-c000` naming: declare it; `truncate` clears the folder first). Lake databases, Cosmos DB, Dynamics and cache sinks: REDESIGN. Data flow `parameters{...}` defaults are overridden by the activity's values. Output: `runStatus.metrics.<sink>.rowsWritten`.
+**Worked example.** This data flow script:
 
-REDESIGN: external `call`, flowlets, cached sinks and lookups, column patterns (`each(match(...))`, `$$`), `byName()`, fuzzy joins, bounded window frames (`startRowOffset`), parse of delimited text or XML, cast with a format string or to a complex type, `isError()` / `hasError()` downstream of an assert, rule-based flatten mappings, a pivot with no `columnNaming`, `#lookup`, `#outputs`, `===` (undefined in the reference). The data flow expression language (`iif`, `case`, `toString`, `toDate` with a format, ...) is rewritten in Python; refuse a function with a locale or time-zone argument rather than guess it. Compute, staging and logging settings have no counterpart: declare them. Spark's output row order and part-file names are not reproduced.
+```
+source(output(order_id as integer, customer_id as integer, amount as double, status as string)) ~> Orders
+source(output(customer_id as integer, region as string)) ~> Customers
+Orders derive(amount_usd = amount * 1.1, status = upper(status)) ~> Derived
+Derived, Customers join(Derived@customer_id == Customers@customer_id, joinType:'left') ~> Joined
+Joined aggregate(groupBy(customer_id, region), total = sum(amount_usd), orders = count(order_id)) ~> Totals
+Totals alterRow(deleteIf(isNull(region)), upsertIf(true())) ~> Tagged
+Tagged sink(deletable: true, upsertable: true, keys: ['customer_id']) ~> CustomerTotals
+```
+
+becomes, with files in and a database table out (`pandas_pipeline`):
+
+```yaml
+type: dagster_community_components.PandasPipelineComponent
+attributes:
+  asset_name: customer_totals
+  steps:
+    - id: orders                        # source Orders + derive
+      source: {kind: file, path: data/orders.csv, format: csv,
+               dtype_overrides: {order_id: Int64, customer_id: Int64, amount: float64, status: string}}
+      operations:
+        - op: with_columns
+          expressions:
+            amount_usd: "amount * 1.1"
+            status: "upper(status)"
+    - id: customers                     # source Customers
+      source: {kind: file, path: data/customers.parquet}
+      operations: []
+    - id: totals
+      source: {kind: ref, ref: orders}
+      operations:
+        - op: join                      # join, left, on customer_id
+          right: {ref: customers}
+          how: left
+          on_columns: [customer_id]
+        - op: group_by                  # aggregate
+          group_by: [customer_id, region]
+          aggregations:
+            total: {col: amount_usd, agg: sum}
+            orders: {col: order_id, agg: count}
+        - op: alter_row                 # alterRow: script order, first match wins
+          policies:
+            - {action: delete, condition: "region IS NULL"}
+            - {action: upsert, condition: "TRUE"}
+  sinks:
+    - from: totals                      # sink: keys, deletable, upsertable
+      kind: table
+      resource_key: warehouse
+      table: customer_totals
+      match: [customer_id]
+      row_action_column: _row_action
+```
+
+When both sources and the sink are tables in one SQL database, use `warehouse_pipeline` with the same steps, except:
+
+- the sources become `{kind: table, table: dbo.Orders}`;
+- the derived `status` takes a new name (`status_upper`);
+- the sink is `{from: totals, table: dbo.CustomerTotals, mode: merge, merge_keys: [customer_id], row_action_column: _row_action}`.
+
+Data flow `parameters{...}` defaults are overridden by the activity's values. Output: `runStatus.metrics.<sink>.rowsWritten` is the sink's `row_count` metadata. Compute, staging and logging settings have no counterpart: declare them. Spark's output row order and part-file names are not reproduced.
+
+REDESIGN (no component form): External Call; `#outputs()`; fuzzy joins; window frames with range offsets or an end after the current row; parsing delimited text or XML; casts to complex types; rule-based flatten mappings; a pivot with no `columnNaming`; column patterns under schema drift with nothing declared; `===` (undefined in the reference); lake database, Cosmos DB and Dynamics sinks.
 
 ## Triggers
 
@@ -164,7 +280,7 @@ Using these is fine; write the matching decision-record line.
 | `adls_monitor`, `event_grid_sensor` | Poll instead of push; one run per tick's batch of matches | Declare it on the trigger's equivalence row |
 | `ssis_workspace` | Runs the deployed package in SSISDB; property overrides and connection-manager overrides are not passed | Declare what the activity set that is not carried over |
 | `azure_synapse` | Runs the notebook or Spark job definition as saved, with declared parameters and overrides | Expression parameters: hand-written call instead |
-| `warehouse_pipeline` | Rebuilds each sink table | Declare lost grants and indexes |
+| `warehouse_pipeline` | A `replace` sink rebuilds the table; `merge` and `truncate_insert` keep it | Declare lost grants and indexes for `replace` |
 | any asset sensor or automation condition | One run per upstream update | Declare it where ADF chained pipelines with triggers |
 
 ## Known differences that apply to every pipeline
