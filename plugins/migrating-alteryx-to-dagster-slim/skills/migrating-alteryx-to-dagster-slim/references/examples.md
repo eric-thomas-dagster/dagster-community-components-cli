@@ -175,7 +175,7 @@ def alteryx_join(left: pd.DataFrame, right: pd.DataFrame, left_keys: list, right
     """Alteryx Join (original Engine): {"Join": J, "Left": L, "Right": R}.
 
     Right fields whose name a left field uses become Right_<name> (keys included). J is sorted by the left keys
-    (Nulls first; text case-blind), ties in left then right order. Null keys match each other and keys compare
+    in dictionary order (ax.dict_key, Nulls first), ties in left then right order. Null keys match each other and keys compare
     case-sensitively (both UNCONFIRMED). L and R keep input order."""
     rename = {c: (f"Right_{c}" if c in left.columns else c) for c in right.columns}
     r = right.rename(columns=rename)
@@ -190,10 +190,7 @@ def alteryx_join(left: pd.DataFrame, right: pd.DataFrame, left_keys: list, right
         index.setdefault(key(row, rk), []).append(j)
     pairs = [(i, j) for i, row in enumerate(lrows) for j in index.get(key(row, left_keys), [])]
 
-    def sort_key(v):
-        return (0, "") if ax.isnull(v) else (1, v.casefold() if isinstance(v, str) else v)
-
-    pairs.sort(key=lambda p: tuple(sort_key(lrows[p[0]][k]) for k in left_keys))
+    pairs.sort(key=lambda p: (tuple(ax.dict_key(lrows[p[0]][k]) for k in left_keys), p[0], p[1]))
     joined = pd.DataFrame([{**lrows[i], **rrows[j]} for i, j in pairs], columns=list(left.columns) + list(r.columns))
     lm, rm = {i for i, _ in pairs}, {j for _, j in pairs}
     return {

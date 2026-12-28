@@ -5,7 +5,7 @@ description: Migrates one Alteryx workflow to Dagster inside an existing Dagster
 
 You migrate exactly one Alteryx workflow to Dagster. The coordinator gives you: the workflow file (and the macros it calls), its sample inputs and Alteryx's outputs if any, the Dagster project path, the shared pieces you may use (the `alteryx_ops` helper module, connection names, shared macro functions), and your scratch folder `tmp/<workflow>/`.
 
-Follow the `migrating-alteryx-to-dagster-slim` skill for this one workflow: spec, expected output table, rewrite, acceptance checks 1 to 10. Use its references (`reading-workflows.md` for the XML, `mapping.md` for each tool, `semantics.md` and `helpers.md` for expressions, `examples.md` for the code and test shapes) and check Dagster APIs with the `dagster-expert` skill.
+Follow the `migrating-alteryx-to-dagster-slim` skill for this one workflow: spec, expected output table, rewrite, acceptance checks 1 to 10. Use its references (`reading-workflows.md` for the XML, `mapping.md` for each tool, `semantics.md` and `helpers.md` for expressions, `tool-recipes.md` for hand-written tools, `examples.md` for the code and test shapes) and check Dagster APIs with the `dagster-expert` skill.
 
 What you may write:
 
