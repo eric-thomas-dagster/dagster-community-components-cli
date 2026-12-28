@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the pipeline exports are only read as JSON. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # StreamSets to Dagster: spec, then rewrite
@@ -33,7 +33,7 @@ A StreamSets pipeline is a *record stream*: usually a continuously running job w
 ## Companion skills and tools
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills); the older plugin named `dagster-expert` is now an empty stub, so uninstall it. Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
-- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add "dagster-community-components>=0.10.290"` and the drivers the pipeline needs.
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add "dagster-community-components>=0.10.307"` and the drivers the pipeline needs.
 - **Components first.** Before hand-writing a source or sink, look for a registry component (if the `dagster-component` CLI from Eric's component library is installed: `dagster-component search "<vendor> <action>" --json`, then `info <id>` and `schema <id> --format json` before writing a `defs.yaml`). Never claim "no component exists" without searching. Never invent a component id or field. The stage-to-component table, with the conditions under which each component behaves like the stage, is in [references/stage-mapping.md](references/stage-mapping.md#registry-components).
 
 **Where to look in `dagster-expert`**: `references/assets/dependencies.md`, `references/assets/advanced-patterns.md`, `references/automation/schedules.md`, `references/automation/sensors/` (cursors, run keys), `references/automation/declarative-automation/INDEX.md`, `references/asset-checks.md`, `references/components/` (for `defs.yaml`), `references/cli/check.md`, `list-defs.md`, `launch.md`, `references/env-vars.md`. Pools and `RetryPolicy` have no page: check them in the installed source.
