@@ -93,6 +93,8 @@ Use these names so one environment serves the rewrite, the cutover checklist and
 | `SDC_CONN_<KEY>_ACCESS_KEY`, `_SECRET_KEY`, `_ENDPOINT_URL` | S3 credentials and endpoint shared by every S3 stage on one connection |
 | `SDC_DATABRICKS_HOST_<STAGE>`, `SDC_DATABRICKS_WAREHOUSE_<STAGE>` | Databricks host and SQL warehouse id for a Delta Lake destination on `dataframe_to_databricks` (token: `SDC_SECRET_<STAGE>_TOKEN`) |
 | `SDC_ES_URL` | The Elasticsearch HTTP endpoint (the transport-protocol stage used port 9300) |
+| `SDC_SNOWFLAKE_ACCOUNT_<STAGE>`, `SDC_SNOWFLAKE_USER_<STAGE>` | Snowflake account and user for a destination on `dataframe_to_snowflake` (password: `SDC_SECRET_<STAGE>_PASSWORD`) |
+| `SDC_GEOIP_DB` | Path of the MaxMind GeoIP2 City database when the Geolocation stage's path does not exist where the code runs |
 
 Deriving a SQLAlchemy URL from a JDBC URL works for `jdbc:mysql:` and `jdbc:mariadb:` (`mysql+pymysql://`), `jdbc:postgresql:` (`postgresql+psycopg2://`) and `jdbc:redshift:` (`redshift+psycopg2://`); user and password come from the stage's credential parameters. For any other driver, require `SDC_SQLALCHEMY_URL_<STAGE>` and say so. List every name in `.env.example` (names only) and in the cutover checklist.
 

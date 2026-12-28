@@ -43,10 +43,10 @@ Semantics as implemented and tested in the full edition; "verified" means checke
 | `math:round` | Java `Math.round`: **half up** (2.5 gives 3; Python's `round` gives 2): use `math.floor(x + 0.5)` |
 | `math:sqrt`, `pow`, `log`, `log10`, `exp` | Java edge cases (NaN, -Infinity) |
 | `time:now()` | Per record, not per run |
-| `time:createDateFromStringTZ`, `extractStringFromDate`, `dateTimeToMilliseconds`, `millisecondsToDateTime` | Java date patterns (`yyyy-MM-dd HH:mm:ss`) map to strftime only for the common letters; check others |
+| `time:createDateFromString`, `createDateFromStringTZ`, `extractStringFromDate`, `dateTimeToMilliseconds`, `millisecondsToDateTime`, `dateTimeZoneOffset` | Java date patterns (`yyyy-MM-dd HH:mm:ss`) map to strftime only for the common letters; check others |
 | `YYYY() MM() DD() hh() mm() ss()` | Date parts of the record time (Hive / HDFS path templates); UTC |
 | `uuid()` | A random UUID per record |
-| `pipeline:id()`, `title()`, `name()`, `version()` | From the export |
+| `pipeline:id()`, `title()`, `name()`, `version()` | From the export (`pipeline:name()` is the pipeline id, not the title) |
 | `runtime:conf(name)` | A Data Collector property: carry it as an environment variable and say which |
 | `sdc:id()`, `sdc:hostname()` | Engine identity: an environment variable or the host name |
 | `file:fileName`, `parentPath`, `pathElement`, `removeExtension` | Path helpers |
@@ -70,6 +70,9 @@ These have no safe automatic translation; port by hand with a test, or ask the o
 | `runtime:resourcesDirPath`, `runtime:loadResource`, `runtime:availableProcessors` | Engine paths and host properties |
 | `time:extractStringFromDateTZ` | Time-zone pattern handling not verified |
 | `field:field` | Only inside the Hive Metadata processor's column-info context |
+| `str:isEmpty` | Not a documented StreamSets function (`str:isNullOrEmpty` is): ask what the customer's engine does |
+
+An expression that uses a refused function makes its stage a port by hand. Column-wise expressions (only the record's own fields and run constants, no preconditions, no origin or event attributes) can become DataFrame columns, for example `polars_pipeline` `with_columns`; in the full edition's six samples only 17 of 37 stages were column-wise, so expect record-wise code for most Expression Evaluators, Field Mappers and Stream Selectors.
 
 ## Null and coercion
 
@@ -83,9 +86,9 @@ The scripting objects all three evaluators share: `records` (the batch), `output
 
 | Evaluator | What to know |
 |---|---|
-| Jython | Python 2.7 on the JVM. Most scripts run under CPython after small changes: `print` statements, `unicode`, `dict.iteritems`, **`/` on two integers is integer division** (verified; use `//`), Java imports (`from java.util import ...`) have no CPython equivalent. Records are Java-backed maps: `record.value['field']`, `record.attributes`. |
-| JavaScript | Nashorn (ES5.1) on the JVM. **Record lists and maps are Java collections** (verified): `list.add`, `size()`, `get(i)`, `map.put`, `get`, `containsKey`; `list.push` does not exist. `Java.type` and `new java.*` call Java. Watch JavaScript semantics when porting: truthiness, `+` on strings and numbers, `==` versus `===`, `undefined` versus `null`. In a 27-pipeline public sample, all 25 JavaScript scripts were translated to Python and matched a JavaScript engine on random inputs (evidence, not proof); review the ported code like inherited code. |
-| Groovy | Groovy on the JVM. No safe automatic translation: read it, port it to Python with a test, and if you can, run the original under `groovy` on the same input to compare. `script_evaluator` with `language: groovy` runs it on a system `groovy`. |
+| Jython | Python 2.7 on the JVM. The globals are `records`, `output`, `error`, `log`, `state` (and `record` in RECORD mode) plus the `sdc.*` forms (`sdc.records`, `sdc.output.write`, `sdc.error.write`, `sdc.state`, `sdc.log`). Most scripts run under CPython after small changes: `print` statements, `unicode`, `dict.iteritems`, **`/` on two integers is integer division** (verified; use `//`), Java imports (`from java.util import ...`) have no CPython equivalent. Records are Java-backed maps: `record.value['field']`, `record.attributes`. |
+| JavaScript | Nashorn (ES5.1) on the JVM. **Record lists and maps are Java collections** (verified): `list.add`, `size()`, `get(i)`, `map.put`, `get`, `containsKey`; `list.push` does not exist. `Java.type` and `new java.*` call Java. Watch JavaScript semantics when porting: truthiness, `+` on strings and numbers, `==` versus `===`, `undefined` versus `null`, string and array methods. Constructs the full edition's transpiler refused, so port them with extra care: `this`, getters, destructuring and spread, labelled `break` / `continue`, `switch` fall-through, `new Date`, `x++` inside an expression, computed callees, `for-in` over non-variables. Running a script in another engine (QuickJS, ES2020) instead of Nashorn changes behaviour: records cross as JSON (dates, decimals and bytes become strings) and Java objects do not exist. In a 27-pipeline public sample, all 25 JavaScript scripts were translated to Python and matched a JavaScript engine on random inputs (evidence, not proof); review the ported code like inherited code. |
+| Groovy | Groovy on the JVM. No safe automatic translation: read it, port it to Python with a test, and if you can, run the original under `groovy` on the same input to compare. `script_evaluator` with `language: groovy` runs it on a system `groovy` (needs a JDK and Apache Groovy on the code location's image). |
 | Custom Java stages | Not translatable: rebuild from their documentation, or keep in StreamSets. |
 
 A script that errors on a record follows the stage's On Record Error unless the script writes to `error` itself.

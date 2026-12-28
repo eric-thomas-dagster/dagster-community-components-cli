@@ -46,6 +46,7 @@ If you have the older `dagster-expert` plugin installed, uninstall it (`/plugin 
 - `skills/migrating-streamsets-to-dagster-slim/SKILL.md`: the workflow, hard rules and acceptance checks.
 - `skills/migrating-streamsets-to-dagster-slim/references/export-format.md`: reading a pipeline export, property names across Data Collector versions, secrets, environment variable names.
 - `skills/migrating-streamsets-to-dagster-slim/references/stage-mapping.md`: what each stage does (verified against a real Data Collector where stated), registry components and their conditions, Transformer pipelines.
+- `skills/migrating-streamsets-to-dagster-slim/references/registry-components.md`: when a stage fits a registry component and how to fill its fields (sinks, readers, CDC monitors, file movers, orchestration), and the deprecated components to avoid.
 - `skills/migrating-streamsets-to-dagster-slim/references/el-and-scripting.md`: the expression language function by function, scripting evaluators, encryption and hashing compatibility.
 - `skills/migrating-streamsets-to-dagster-slim/references/examples.md`: two public sample pipelines and one registry-sink pipeline, rewritten with tested pytests, plus tier 1 YAML.
 - `skills/migrating-streamsets-to-dagster-slim/references/estate-and-cutover.md`: intake questions, migrating an estate, cutover.
