@@ -42,6 +42,9 @@ The skill checks every Dagster API against the `dagster-expert` skill, which shi
 - `skills/migrating-adf-to-dagster-slim/references/examples.md`: worked pipelines with their rewrites and tested pytests.
 - `skills/migrating-adf-to-dagster-slim/references/platforms.md`: Azure Synapse and Fabric Data Factory specifics.
 - `skills/migrating-adf-to-dagster-slim/references/repo-migration.md`: migrating a whole factory.
+- `skills/migrating-adf-to-dagster-slim/references/triggers.md`: exact schedule, tumbling-window and event-trigger conversion rules, and the Windows time-zone table.
+- `skills/migrating-adf-to-dagster-slim/references/expressions.md`: activity output shapes, ADF's text and date formatting, and a small helper module.
+- `skills/migrating-adf-to-dagster-slim/references/connections.md`: linked services to resources, credentials, Key Vault and REST / Web authentication.
 - `commands/migrate-adf.md`: the `/migrate-adf [path]` command.
 - `agents/adf-pipeline-migrator.md`: a subagent that migrates one pipeline and reports back.
 

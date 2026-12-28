@@ -40,7 +40,7 @@ Write these cases into the expected-behaviour table. Most outcome mistakes are a
 | ADF edge | Between two assets | Inside one asset |
 |---|---|---|
 | `Succeeded` | `deps=[upstream]`: the downstream asset does not run when the upstream fails (ADF's Skipped) | Sequential code |
-| `Failed` | Not as an asset dependency. Use a run-failure sensor (`@dg.run_failure_sensor(monitored_jobs=[...])`) when the handler is an alert and the pipeline must still show as failed (do-if-else); otherwise keep both in one asset | `try` / `except`, through the activity runner below |
+| `Failed` | Not as an asset dependency. When the handler is an alert and the pipeline must still show as failed (do-if-else): `event_automation` (`when: run_status FAILURE` on the pipeline's job, `then: teams` / `email` / `webhook`), `failure_alert_sensor` (per asset), or a hand-written `@dg.run_failure_sensor`; otherwise keep both in one asset | `try` / `except`, through the activity runner below |
 | `Completed` | Not as an asset dependency | `try` / `finally`, through the activity runner |
 | `Skipped` | Not as an asset dependency | The activity runner |
 
@@ -120,14 +120,14 @@ Fallback to plain Python (`if`, `try`/`except`) is fine for a two-activity try-c
 |---|---|---|
 | `waitOnCompletion: true`, the child is also triggered on its own or is a data product | The child pipeline is its own unit; the parent's later assets depend on the child's assets (`deps`), and the job selects both | The child runs once per parent run, upstream; its failure stops the parent's dependents, as ADF's Succeeded edge does |
 | The parent passes `parameters` from its own run, or reads `@activity('X').output.pipelineReturnValue` | Call the child's activity function directly inside the parent's asset (`from ..child import run_child`), passing the parameters | Shared code, one asset |
-| `waitOnCompletion: false` | A separate run: a sensor (or the parent's code via the GraphQL client, rarely) requests the child's job | The parent does not see the child's outcome: declare it |
+| `waitOnCompletion: false` | A separate run: a sensor requests the child's job, or `event_automation` with `when: run_status STARTED` (or `SUCCESS`) on the parent's job and `then: launch_job` | The parent does not see the child's outcome: declare it. The child starts when the parent's run starts or ends, not at the activity's place in the order: declare it |
 
 A pipeline called from several parents with different parameters: one child function, called by each.
 
 ## Policies: retries, timeouts, inactive activities
 
 - `policy.retry`, `policy.retryIntervalInSeconds` (default 30): `dg.RetryPolicy(max_retries=retry, delay=retryIntervalInSeconds)` on the asset when the activity is its own asset; per-activity retries inside the runner otherwise.
-- `policy.timeout` (`d.hh:mm:ss`, default 12 hours): `op_tags={"dagster/max_runtime": seconds}` (enforced only with run monitoring), or a deadline checked in poll loops. A Python call cannot be stopped mid-way: declare it.
+- `policy.timeout` (`d.hh:mm:ss`, default 12 hours): `op_tags={"dagster/max_runtime": seconds}` (enforced only with run monitoring), or a deadline checked in poll loops. The full edition enforces timeouts under 12 hours per activity (the attempt fails and its retries apply) and leaves the 12-hour default unenforced. A Python call cannot be stopped mid-way, so work it started may still finish: declare it.
 - `state: Inactive` with `onInactiveMarkAs` (Succeeded by default, Failed, Skipped): the activity does not run; in the runner give it a function that returns `None` (Succeeded), raises (Failed), or put it in the list with a condition that cannot be met (Skipped). Its header line is `dropped: inactive in ADF (marked <status>)`.
 - `secureInput` / `secureOutput`: never log or record those values in metadata.
 
@@ -148,15 +148,17 @@ A string that starts with `@` (not `@@`) or contains `@{...}` is an expression, 
 | `variables('v')` | `vars["v"]` |
 | `activity('A').output.x` | `outputs["A"]["x"]` (the value A's function returned); `activity('A').status` → `status["A"]`; `.error.message` → `str(errors["A"])` |
 | `item()` | the loop variable |
-| `@{expr}` inside text | an f-string |
+| `@{expr}` inside text | an f-string over `adf_str(value)` (a bare f-string writes `True` and `None` where ADF writes `true` and an empty string: expressions.md) |
 | `concat`, `replace`, `split`, `join`, `toLower`, `toUpper`, `trim`, `substring(s, start, len)`, `indexOf`, `length`, `empty`, `first`, `last`, `coalesce`, `createArray`, `union`, `take`, `skip`, `range(start, count)` | the Python equivalents. *Documented*: `contains` and `replace` are case-sensitive; `startsWith`, `endsWith` and `indexOf` are not |
 | `equals`, `not`, `and`, `or`, `if`, `greater`, `greaterOrEquals`, `less`, `lessOrEquals` | operators |
 | `add`, `sub`, `mul`, `div` (integer division on integers), `mod`, `min`, `max` | operators; `div(7, 2)` is 3 |
-| `string`, `int`, `float`, `bool`, `json`, `base64`, `base64ToString`, `uriComponent`, `guid` | `str`, `int`, `float`, a bool parse, `json.loads`, `base64`, `urllib.parse.quote`, `uuid.uuid4()` |
+| `string`, `int`, `float`, `bool`, `json`, `base64`, `base64ToString`, `uriComponent`, `guid` | `adf_str` (not `str`), `int`, `float`, a bool parse (`'true'` ignoring case), `json.loads`, `base64`, `urllib.parse.quote(s, safe="")`, `uuid.uuid4()` |
 | `utcnow()` | `datetime.now(timezone.utc)` (better: the trigger time above, so reruns are stable) |
-| `formatDateTime(t, 'yyyy-MM-dd')` | `strftime` with .NET tokens mapped: `yyyy` `%Y`, `MM` `%m`, `dd` `%d`, `HH` `%H`, `mm` `%M`, `ss` `%S`, `fff` milliseconds, `tt` AM/PM; `o` ISO 8601 |
+| `formatDateTime(t, 'yyyy-MM-dd')` | `net_format(parse_dt(t), 'yyyy-MM-dd')` from expressions.md (.NET custom and standard formats; the default `o` has seven fractional digits). Date functions return text, not datetimes |
 | `addDays`, `addHours`, `addMinutes`, `addSeconds`, `addToTime`, `subtractFromTime`, `startOfDay`, `startOfHour`, `startOfMonth`, `dayOfMonth`, `dayOfYear` | `timedelta` / `replace`; `dayOfWeek` counts Sunday as 0 (`(d.weekday() + 1) % 7`) |
 | `convertFromUtc`, `convertTimeZone` with a Windows zone | `zoneinfo.ZoneInfo` after mapping the name (mapping.md); JUDG |
 | `xml`, `xpath`, binary conversions | JUDG: no stub-free translation; defer or port by hand |
 
 Date functions in ADF work in UTC; keep it.
+
+**More detail** in [expressions.md](expressions.md): each activity's output shape (what `activity('X').output...` reads), how ADF turns `true`, `null` and objects into text (unlike Python's `str()`), the functions and system variables not listed here, .NET date formats, and a copy-in helper module (`adf_str`, `parse_dt`, `net_format`).
