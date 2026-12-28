@@ -13,6 +13,7 @@ The full edition of this skill runs a converter and an Alteryx runtime. This pag
 - [Developer tools](#developer-tools)
 - [Spatial](#spatial)
 - [Reporting and profiling](#reporting-and-profiling)
+- [Predictive tools](#predictive-tools)
 
 ## Row and field tools
 
@@ -57,12 +58,13 @@ def multi_row(df, field, fn, out_type=None, size=None, other_rows="0 or Empty", 
 
 **Running Total.** `RunTot_<field>` per selected field: cumulative sum with Null counted as 0 (UNCONFIRMED), restarting per group, input order kept.
 
-**Tile** (output fields `Tile_Num`, `Tile_SequenceNum`, UNCONFIRMED names; per group in input order):
-- Equal Records: optional sort field first (numbers descending, others ascending, dictionary order), then row `i` of `k` gets `min(floor(i * n / k) + 1, n)`.
-- Manual: cutoffs are upper bounds; tile = first cutoff `>= value`, else `len(cutoffs) + 1`; Null value, Null tile.
-- Unique Value: one tile per distinct value, numbered in order of first appearance.
-- Equal Sum and Smart Tile: not written here (no documented formula precise enough): stub or ask.
-- `Tile_SequenceNum` counts 1.. within each tile, in output order.
+**Tile.** Output fields `Tile_Num` and `Tile_SequenceNum` (names UNCONFIRMED). Each group is tiled separately, in input order. `tile_binning` (**0.10.308**) implements every method with these rules (`method`, `group_by`, `sort_column`, `do_not_split_column`, `unique_leave_unsorted`):
+- **Equal Records:** an optional sort field comes first (numbers descending, others ascending), and the output keeps that order. Row `i` (0-based) of `k` gets `min(floor(i * n / k) + 1, n)`. "Do not split tile on column": rows next to each other with the same value take the tile of the first of them (UNCONFIRMED).
+- **Equal Sum:** rows are kept whole. Row `i` gets `min(floor(n * S_i / T) + 1, n)`, where `S_i` is the sum of the field over the rows before it and `T` is the group total. Nulls count as 0, and the optional sort is as for Equal Records. This is a reading of "the sum is as equal as possible without splitting a record", chosen because equal values then give exactly the Equal Records tiles: confirm it on a saved output.
+- **Smart Tile:** `z = (x - mean) / sd`, with the sample sd; tile = `floor(z + 0.5)`. So 0 is the band mean ± 0.5 sd, then 1, -1, 2, ... A Null value gets a Null tile. The band edges and the sd convention are a reading: confirm on a saved output. The name and verbose-name columns: map each tile number to the name the saved output shows.
+- **Unique Value:** one tile per distinct value (Null is a value). By default the rows are sorted by the value and the tiles numbered in that order; with "Leave Unsorted", input order and first-appearance numbering.
+- **Manual:** the cutoffs are upper bounds. Tile = 1 + the index of the first cutoff `>= value`, or `len(cutoffs) + 1` above them all; a Null value gets a Null tile.
+- `Tile_SequenceNum` counts 1.. within each tile (and group), in output order.
 
 **Generate Rows.** For each input row (or one empty row when nothing feeds it): field = init; while the condition is true, emit the row and set field = loop. A loop value equal to the current one (non-Null) is an error, not an endless loop. Cap the total rows and fail above it. The field's saved type applies at the end.
 
@@ -119,6 +121,33 @@ def multi_row(df, field, fn, out_type=None, size=None, other_rows="0 or Empty", 
 - "Error if not matched" is not reproduced by the full edition: add a check that raises when it is set.
 
 **DateTime tool.** Default output field `DateTime_Out`. Translate the pattern format to `%` codes, longest token first: `yyyy`->`%Y`, `yy`->`%y`, `Month`->`%B`, `Mon`->`%b`, `MM`/`M`->`%m`, `dd`/`d`->`%d`, `day`->`%A`, `dy`->`%a`, `HH`/`hh`/`H`->`%H`, `mm`->`%M`, `ss`->`%S`, `ampm` / `AM/PM`->`%p`; a `*` wildcard is not translated (stub). To string: `strftime`. From string: whitespace collapsed, `/` read as `-`, parsed with `ax.strptime_years` (so `yyyy` also reads a 2-digit year); output `yyyy-mm-dd`, or with a time `yyyy-mm-dd HH:MM:SS`, or `HH:MM:SS` for a Time field; no match gives Null. Alteryx accepts `Sept.` style abbreviations; Python needs the exact text: test it.
+
+**DateTime in another language.** This covers the tool's language setting and the language argument of `DateTimeParse` / `DateTimeFormat`, and replaces the "English only" note in [helpers.md](helpers.md). Keep the English pattern translation above and wrap it in a name table:
+
+- **Parse:** replace each localized month or day name with its English name (longest first, case-blind), then parse as English.
+- **Format:** format in English, then replace the English names with the language's names.
+
+Take the names from CLDR through `babel` (`get_month_names`, `get_day_names`), or write the table out from the saved output. Alteryx's abbreviations can differ from CLDR's, for example a trailing period, or `Mär` against `März`. So check every name the data uses against a saved output, and keep the table in the helper module with those values as its test.
+
+```python
+import re
+
+from babel.dates import get_day_names, get_month_names
+
+def name_table(locale: str) -> list:
+    # (localized, English) pairs, longest localized name first
+    pairs = set()
+    for width in ("wide", "abbreviated"):
+        for getter in (get_month_names, get_day_names):
+            en, lo = getter(width, locale="en"), getter(width, locale=locale)
+            pairs |= {(lo[k], en[k]) for k in lo}
+    return sorted(pairs, key=lambda p: -len(p[0]))
+
+def to_english(text: str, table) -> str:
+    for local, english in table:
+        text = re.sub(re.escape(local), english, text, flags=re.IGNORECASE)
+    return text
+```
 
 **JSON Parse.** For each record (Null JSON skipped; invalid JSON fails the asset): one row per leaf, the other fields kept (the JSON field too when "include in output"), `JSON_Name` the dotted path with 0-based array positions (`a.0.b`); an empty object or array is one leaf with a Null value. Single-field output: `JSON_ValueString` (booleans as `true` / `false`); typed output: `JSON_ValueString`, `JSON_ValueInt`, `JSON_ValueFloat`, `JSON_ValueBool`, one filled per leaf.
 
@@ -206,6 +235,66 @@ Alteryx report snippets (PCXML) become HTML strings in a column named as Alteryx
 - Table: one HTML table per group (groups in first-appearance order, group fields kept), columns in the saved order, `*Unknown` for the fields not listed, numbers with the saved decimals.
 - Text: one snippet per row from the template, `[Field]` replaced by the value and `[Field:N]` by the number with N decimals; with no input, one row; "add to an existing snippet" puts it above or below that field.
 - Layout: combine the listed snippet fields side by side (H) or stacked (V), per record, per run, or per group.
-- Render: every row's snippet into one HTML document (page breaks for "Breaking" separators); to PDF: `pdf_report` with `template: html_rows` and `html_column`. Batch render, pivot tables and conditional styles: declare.
+- **Table in pivot mode:** pivot first with `cross_tab` (the settings of the Cross Tab row in [mapping.md](mapping.md)), then build the Table snippet from the pivoted rows. The content is exact; the column order and any method prefix follow the saved snippet.
+- **Render:** every row's snippet goes into one HTML document (page breaks for "Breaking" separators). To PDF: `pdf_report` with `template: html_rows` and `html_column`. Conditional styles: declare.
+  - **Batch render** ("group data into separate reports"): join each group's snippets into one document (`df.groupby(field, sort=False)[snippet].agg("".join)`, groups in first-appearance order). Add a column holding each group's file name, built from the saved name template, and pass it to `pdf_report` `html_rows` as `output_path_column`. For HTML or other formats, write one file per group by hand.
+- **Report Map:** one layer per input, drawn in the tool's layer order, with the saved colours, labels, legend and extent where they are set. Use geopandas and matplotlib for a PNG (wrapped as an Image snippet), or folium for HTML. Alteryx's base map tiles are not available: draw no base map, or OpenStreetMap tiles where the licence allows, and declare it.
 - Charts: plotly (or a matplotlib PNG) per group; styling is approximate; combination charts: stub.
 - Basic Data Profile and Field Info: long rows `FieldName` / `Name` / `Value` (and field metadata rows); histogram and margin-of-error rows are not produced.
+
+## Predictive tools
+
+The component for each tool, its settings and its parity level are in [mapping.md](mapping.md#predictive-and-intelligence-suite). This section covers the parts written by hand.
+
+**Factor coding as R does.** R codes a factor with treatment contrasts: one dummy per level except the first in sort order, which is the reference. Build the design matrix the same way before a scikit-learn or statsmodels fit, so the coefficients mean what they mean in Alteryx's report: `pd.get_dummies(df[col].astype("category"), prefix=col, drop_first=True)`, with the categories sorted.
+
+**Score's output names.** Regression gives one field, `Score`. Classification gives one `Score_<level>` field per class level, holding probabilities. Rename `model_score`'s columns to these, or to the names in the saved MetaInfo.
+
+**Nested Test.** Fit the reduced and the full model on the same rows. Use an F test for a linear model (R's `anova(reduced, full)`) and a likelihood ratio test for a GLM:
+
+```python
+import statsmodels.api as sm
+import statsmodels.formula.api as smf
+from scipy import stats
+
+def nested_test(df, y, reduced, full, family=None):
+    if family is None:
+        fit = lambda f: smf.ols(f, df).fit()
+    else:
+        fit = lambda f: smf.glm(f, df, family=family).fit()
+    r = fit(f"{y} ~ {' + '.join(reduced) or '1'}")
+    f = fit(f"{y} ~ {' + '.join(full)}")
+    if family is None:
+        table = sm.stats.anova_lm(r, f)  # the test is on the second row
+        return {"F": float(table["F"].iloc[1]), "p_value": float(table["Pr(>F)"].iloc[1])}
+    lr, df_diff = r.deviance - f.deviance, r.df_resid - f.df_resid
+    return {"chi2": float(lr), "df": int(df_diff), "p_value": float(stats.chi2.sf(lr, df_diff))}
+```
+
+**Append Cluster on new rows.** Fit the scaler and the clustering once, in the asset that replaces K-Centroids, and save both. Append Cluster then assigns each new row to the nearest centre:
+
+```python
+import joblib
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
+
+def fit_k_centroids(df, cols, k, seed, n_init, path):
+    scaler = StandardScaler().fit(df[cols])
+    km = KMeans(n_clusters=k, random_state=seed, n_init=n_init).fit(scaler.transform(df[cols]))
+    joblib.dump({"scaler": scaler, "model": km, "cols": cols}, path)
+    return km.labels_ + 1  # Alteryx numbers clusters from 1
+
+def append_cluster(df, path, out="Cluster"):
+    m = joblib.load(path)
+    return df.assign(**{out: m["model"].predict(m["scaler"].transform(df[m["cols"]])) + 1})
+```
+
+Standardize as the K-Centroids call does: z-score as above, `MinMaxScaler` for unit interval. For K-Medians, save the centres and assign each row to the centre with the smallest Manhattan distance.
+
+**The R route.** When a model must match exactly, the asset runs R's own call through `r_script`, which passes the input as `df` and takes `out_df`. For random models, the seed and the package versions decide whether the results match:
+
+```r
+set.seed(1)
+fit <- randomForest::randomForest(Churn ~ Tenure + Charges, data = df, ntree = 500)
+out_df <- cbind(df, Score_Yes = predict(fit, df, type = "prob")[, "Yes"])
+```
