@@ -239,6 +239,7 @@ attributes:
   cron_expression: "*/15 8-16 * * 1,2,3,4,5"
   execution_timezone: America/New_York
   asset_keys: [fin_eod__pollprices]
+  if_running: skip
   default_status: STOPPED
 ```
 

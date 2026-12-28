@@ -17,11 +17,12 @@ Every schedule gets an explicit `execution_timezone` and starts `default_status:
 - [Cyclic jobs](#cyclic-jobs)
 - [Not scheduled](#not-scheduled)
 - [Time zones](#time-zones)
+- [Daily partitions (ODATE kept)](#daily-partitions-odate-kept)
 - [Equivalence rows](#equivalence-rows)
 
 ## One schedule per folder day-set
 
-Jobs of a folder that share one When (days, calendar, time) go in one `cron_schedule` over their assets, named `<folder_id>_schedule_<n>`. A job with its own different When gets its own schedule. Jobs driven by an automation rule, cyclic jobs, Confirm jobs and manual folders are not in the folder schedule. The jobs after a scheduled job in the Flow are in the same schedule (one run executes the whole order, as one New Day order did).
+Jobs of a folder that share one When (days, calendar, time) go in one `cron_schedule` over their assets, named `<folder_id>_schedule_<n>`. A job with its own different When gets its own schedule. Jobs driven by an automation rule, cyclic jobs, Confirm jobs and manual folders are not in the folder schedule. The jobs after a scheduled job in the Flow are in the same schedule (one run executes the whole order, as one New Day order did) **only when they have the same days**; a job after it with different days gets an automation rule `cron` at its own order time instead (Control-M orders it only on its own days). The exact assignment order is in [converter-rules.md](converter-rules.md#how-each-job-starts).
 
 ## Days: WeekDays, MonthDays, Months
 
@@ -38,11 +39,15 @@ Cron day numbers: 0 = Sunday ... 6 = Saturday. XML `WEEKDAYS` already uses 0-6.
 | `MonthDays: [D1]` (first business day) | `M H 1-7 * *` + `calendar_condition: first_business_day` | yes, Mon-Fri without holidays |
 | WeekDays AND MonthDays (`DaysRelation: AND`, `DAYS_AND_OR="A"`) with `MonthDays: [ALL]` and Mon-Fri | `M H * * *` + `calendar_condition: business_day` | yes |
 | other AND of month days and weekdays | cron on the month days; the weekdays as `run_window_only_on: [mon, tue, ...]` on the folder's first assets | yes, the run starts and skips |
-| WeekDays OR MonthDays (the default) | cron's own OR: `M H 1,15 * 1,5` | yes |
-| `-DAY` / `-n` (exclude), `<n` / `>n` (shift), `D<n>` for n > 1, week-of-month forms | the plain day, plus a decision-record line `schedule: not preserved: <rule>` | no |
+| WeekDays OR MonthDays | cron's own OR: `M H 1,15 * 1,5` | yes |
+| both set and `DaysRelation` / `DAYS_AND_OR` absent | ask, or read the job in the Control-M UI: the documented default is OR, but the full edition's converter reads AND and flags it; write the reading you chose as a decision-record line | no |
+| `-DAY` / `-n` (exclude), `<n` / `>n` (shift), `D<n>` for n > 1, week-of-month forms | the plain day (an exclusion is dropped, a shift runs on the day itself), plus a decision-record line `schedule: not preserved: <rule>` | no |
+| only calendar-relative month days, nothing cron can hold | no schedule (run on demand) and a decision-record line; ask the user | no |
 | `SpecificDates: ["0315", "0915"]` / `DATE` | one cron per month: `M H 15 3 *`, `M H 15 9 *` | yes |
 | `StartDate` / `ACTIVE_FROM` | `start_date: "YYYY-MM-DD"` | yes |
 | `EndDate` / `ACTIVE_TILL` | `end_date: "YYYY-MM-DD"` | yes |
+| `ActivePeriod: false` (StartDate..EndDate is the *inactive* period) | no `start_date` / `end_date`; `run_window_exclude_dates` with the dates when the range is short, else a decision-record line | partly |
+| a StartDate that is not `YYYYMMDD` | not applied: a cutover step "turn the schedule on that day" | no |
 
 `calendar_condition` values on `cron_schedule`: `business_day`, `first_business_day`, `last_business_day`, `month_start`, `month_end`, `weekend`, `holiday`, `mon` .. `sun`, `day_of_month:N` (negative from the month end), and `last_day_of_month`, `last_business_day_of_month`, `first_business_day_of_month`. Business day = Monday to Friday minus `holidays` / `holiday_calendar`. Do not restrict the day of week in a cron that also uses a day-of-month candidate range (cron ORs them).
 
@@ -53,7 +58,9 @@ Cron day numbers: 0 = Sunday ... 6 = Saturday. XML `WEEKDAYS` already uses 0-6.
 | `MonthDaysCalendar` / `WeekDaysCalendar` / `DAYSCAL` / `WEEKSCAL` naming a Regular calendar (dates in the calendars export) | `only_on_dates: [<the calendar's ISO dates>]` on the schedule, with a cron that fires on every one of those days (`M H * * *` is safe) |
 | a calendar of holidays the job must skip | `holidays: [...]` with `calendar_condition: business_day` (or the rule the job had) |
 | the same calendar on a job driven by an automation rule (a waiting job) | `calendar_condition: holiday` + `holidays: [<the calendar's run dates>]` on the rule: `holiday` matches a listed date, so the rule fires only on the calendar's days |
-| `RuleBasedCalendars` `Included: [R1, R2]` | one schedule per included calendar's When (a union) |
+| `RuleBasedCalendars` `Included: [R1, R2]` | one schedule per included calendar's When (a union), each with the job's FromTime; a rule-based calendar not in the export: finding |
+| both `MonthDaysCalendar` and a different `WeekDaysCalendar` | `only_on_dates` = the intersection of the two date lists (AND) or their union (OR); the full converter enforced only the first: do better and say which |
+| a named calendar plus a day rule (`D1`, `L1`, weekdays) | both: `only_on_dates` (the calendar) and the rule's `calendar_condition` on the same schedule |
 | `RuleBasedCalendars` `Excluded` | decision-record line, or `run_window_exclude_dates` with the excluded dates |
 | `ConfirmationCalendars` / `CONFCAL` + `SHIFT` | decision-record line |
 | calendar not in the files | finding: ask for it; no schedule guessed |
@@ -62,22 +69,27 @@ Calendar dates are only good for the years in the export: list the last year cov
 
 ## Time: FromTime, ToTime, New Day
 
-- **FromTime** of the first job(s) of a folder is the schedule's hour and minute. No FromTime: the schedule fires at the New Day time (ask; default `0000`).
-- A later job with a **later FromTime** than the schedule waits in a `wait_until_asset` gate before it: `condition: time_of_day`, `time_of_day: "HH:MM"`, `timezone: <IANA>`; the job depends on the gate.
-- **ToTime** becomes `run_window: "<FromTime>-<ToTime> <tz>"` on the job (`HH:MM` form; `2359` as `23:59`). Outside it the asset skips, and by default so does everything after it (`on_window_closed: skip_downstream`); Control-M keeps the job waiting in Active Jobs instead. Declare it.
+- **FromTime** of the first job(s) of a folder is the schedule's hour and minute. No FromTime: the schedule fires at the New Day time (ask; default `0000`); Control-M submits it as soon as it is ordered and its conditions are met (declare).
+- A later job with a **later FromTime** than the schedule waits in a `wait_until_asset` gate before it: asset `<asset>__not_before_HHMM`, `condition: time_of_day`, `time_of_day: "HH:MM"`, `timezone: <IANA>`, `poll_seconds: 60`, `timeout_seconds: 86400`, `deps` = the job's upstreams; the job depends on the gate, and the gate is in the schedule's `asset_keys`.
+- A following job with an **earlier FromTime** than the run's start (often "next morning"): it runs after its deps; a next-morning start is not converted (decision-record line).
+- **ToTime** becomes `run_window: "<FromTime>-<ToTime> <tz>"` on the job (`HH:MM` form; `2359` as `23:59`; `ToTime: ">"` means no end: no window). A window that crosses midnight (`22:00-02:00`): check that `run_window` wraps, and test it. Outside it the asset skips, and by default so does everything after it (`on_window_closed: skip_downstream`); Control-M keeps the job waiting in Active Jobs instead. Declare it.
+- **Month days AND weekdays** that cron cannot hold (`DAYS="1,2,3"` AND Saturday): the cron holds the month days, and the folder's first jobs get `run_window: "00:00-24:00 <tz>"` + `run_window_only_on: [sat]`. A component without `run_window_only_on` (the bridge) cannot enforce it: declare.
 
 ## Cyclic jobs
 
 | Control-M | Dagster |
 |---|---|
-| `Rerun: {Every: n, Units: Minutes, From: Start}` / `CYCLIC="1" INTERVAL="0nnM"`, within FromTime-ToTime, on the job's days | its own `cron_schedule` `<folder_id>__<job>_cyclic`: `*/n H1-H2' * * <days>` (H2' = ToTime hour, minus 1 when ToTime minutes are 00), plus `run_window` with the exact window |
-| `Units: Hours` | `0 */n` (inside a window: `0 H1-H2'`) |
-| an interval that does not divide the hour (every 25 min) | `interval_schedule` (`schedule_name`, `every`, `asset_keys`, `execution_timezone`), declared |
-| `RerunSpecificTimes` / `CYCLIC_TIMES_SEQUENCE` | one cron per time, or one cron with a list of hours when the minutes match |
-| `From: End` (interval from the end of the previous run) | the start-based cron; declare `cyclic: not preserved: measured from start` |
+| `Rerun: {Every: n, Units: Minutes, From: Start}` / `CYCLIC="1" INTERVAL="0nnM"`, within FromTime-ToTime, on the job's days | its own `cron_schedule` `<folder_id>__<job>_cyclic`: `*/n H1-H2' * * <days>` (H2' = ToTime hour, minus 1 when ToTime minutes are 00; a FromTime with minutes uses `<FromMin mod n>/n`), plus `run_window` with the exact window and `if_running: skip` |
+| `Units: Hours` (n divides 24) | `<FromMin> H1-H2'/n * * <days>` (no window: `<FromMin> */n`) |
+| an interval that divides neither (every 25 min, every 5 h), or `Units: Days` | `interval_schedule` (`schedule_name`, `every: 25m`, `asset_keys`, `execution_timezone`): it ignores the window, so keep `run_window` on the asset; declared |
+| `RerunSpecificTimes` / `CYCLIC_TIMES_SEQUENCE` | one cron per time, or one cron `<mins> <hours>` when every hour has the same minutes (different minutes per hour: one cron per time, else it fires on every combination) |
+| `RerunIntervals` / `CYCLIC_INTERVAL_SEQUENCE` (a changing interval) | one cron per resulting time when the sequence is short; else the first interval, declared |
+| `From: End` (interval from the end of the previous run) | the start-based cron with `if_running: skip` (a run still going skips the tick); declare `cyclic: not preserved: measured from start` |
 | `Times: 0` (unlimited) / a count | unlimited ticks; a count is a decision-record line |
+| cyclic job with in-conditions | Control-M waits for them before the first cycle; the schedule does not: declare, or add a `wait_until_asset` gate |
+| cyclic job without an interval | no schedule; finding |
 
-A cyclic run keeps one ODATE across midnight in Control-M; each Dagster tick has its own date.
+A cyclic run keeps one ODATE across midnight in Control-M; each Dagster tick has its own date. Control-M never runs two cycles of one job at once: `if_running: skip` on every cyclic schedule keeps that. The cyclic schedule takes the job's first day rule (and its `calendar_condition` / `holidays`); a job with several day rules or a weekday gate: declare.
 
 ## Not scheduled
 
@@ -86,6 +98,17 @@ No schedule, and a header line saying why, for: `Confirm: true` / `CONFIRM="1"` 
 ## Time zones
 
 `TimeZone` on a job, folder or Defaults, else the Control-M server's zone (ask). Control-M codes to IANA: `EST`/`EDT` America/New_York, `CST`/`CDT` America/Chicago, `MST`/`MDT` America/Denver, `PST`/`PDT` America/Los_Angeles, `GMT` Etc/GMT, `UTC` UTC, `WET` Europe/Lisbon, `CET`/`MET` Europe/Paris, `EET` Europe/Helsinki, `BST` Europe/London, `JST` Asia/Tokyo, `IST` Asia/Kolkata, `HKT` Asia/Hong_Kong, `SGT` Asia/Singapore, `AEST` Australia/Sydney. An unknown code is a finding.
+
+## Daily partitions (ODATE kept)
+
+When ODATE must survive midnight and reruns, partition the folder daily:
+
+- On each asset: `partition_type: daily`, `partition_start: "<first business date>"`, `partition_timezone: <tz>`, `partition_end_offset: 1` (today's partition exists during the day).
+- On the schedule: the same four fields and **no** `execution_timezone` (the partitioned path evaluates the cron in `partition_timezone`). A restricted-day cron (`0 18 * * 1-5`) is fine: each tick runs the partition of its own day.
+- The tokens then use the partition date; backfill a past ODATE from the UI.
+- `wait_until_asset` has no partition fields: it stays unpartitioned and runs in every partition run (its date is the run's). `object_store_copy_asset`, `sql_asset`, `spark_submit_asset`, `ssh_asset`, `sap_job_trigger_asset` and the bridge (`partition_type: daily`) take partitions.
+- An asset can have one partitions definition: assets shared by runs in two time zones stay unpartitioned (declare).
+- `task_graph_job` takes the same `partition_type` / `partition_*` fields for a folder kept as ops.
 
 ## Equivalence rows
 

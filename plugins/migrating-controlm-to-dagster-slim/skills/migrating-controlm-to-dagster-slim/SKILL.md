@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the Control-M export is only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Control-M to Dagster: spec, then rewrite
@@ -23,7 +23,7 @@ This is the slim edition of the Control-M migration skill from Eric's component 
 ## Companion skills and tools
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills). Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
-- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add "dagster-community-components[sql-asset,object-store-copy-asset,sftp]"` (0.10.280 or later; extras only for the job types you have) and `dg scaffold defs ...` for new definitions.
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add "dagster-community-components[sql-asset,object-store-copy-asset,sftp]"` (0.10.290 or later; extras only for the job types you have) and `dg scaffold defs ...` for new definitions.
 - **Components first.** Every Control-M job type in [references/mapping.md](references/mapping.md) has a component. If the `dagster-component` CLI is installed, run `dagster-component info <id>` and `schema <id> --format json` before writing a `defs.yaml`; otherwise read the field list with `dg list components --json` or the component's README. Never invent a component id or field.
 
 ## Hard rules
@@ -42,7 +42,7 @@ This is the slim edition of the Control-M migration skill from Eric's component 
 | Tier | What it is | Use when |
 |---|---|---|
 | 1. Observe | `controlm_integration` in `demo_mode`: Control-M jobs appear as Dagster assets | You want visibility now with no change to Control-M |
-| 2. Bridge | The job stays in Control-M; Dagster orders it and waits (`controlm_integration`) | Application plug-in jobs no component runs (Informatica, Application Integrator, other SAP types), or scheduling must move first |
+| 2. Bridge | The job stays in Control-M; Dagster orders it and waits (`controlm_integration`) | Application plug-in jobs no component runs (Application Integrator, BusinessObjects, SAP types with no XBP call; check [references/mapping.md](references/mapping.md#application-plug-ins) first: Informatica, ADF, SSIS, Databricks, Glue and others have components), or scheduling must move first |
 | 3. Native | The folder is rewritten as Dagster components, schedules and sensors | You want the asset model and to retire the Control-M folder |
 
 This skill is about tier 3; a tier 2 bridge is the fallback for a plug-in job, recorded as `bridged`, not `complete`.
@@ -104,7 +104,7 @@ End every spec with these two fixed lists.
 
 **Granularity.** One asset per job: a Control-M job is a job outcome operators watch, so it keeps its own success or failure. Name it `<folder_id>__<job>` in lower snake case (a sub-folder's jobs keep the top folder's prefix), `group_name: <folder_id>` (sub-folder: `<folder_id>_<subfolder>`). Dummy jobs become no asset: the jobs after a Dummy depend on the jobs before it.
 
-**Asset or op.** Control-M jobs are side effects, and an asset per job is the default because Dagster tracks their outcome and lineage. Use a job of ops only when the user prefers no assets for pure housekeeping (purges, restarts): `shell_command_job` for one command; record `asset or op: op: <why>`.
+**Asset or op.** Control-M jobs are side effects, and an asset per job is the default because Dagster tracks their outcome and lineage. Use a job of ops only when the user prefers no assets for pure housekeeping (purges, restarts): `shell_command_job` for one command, `task_graph_job` for a folder (one step per job, `depends_on` from the order, `trigger_rule: one_success` keeps an in-folder OR, `all_done` an any-end condition, `retries`, and `partition_type: daily` for ODATE); record `asset or op: op: <why>`.
 
 **Start from a worked example.** [references/examples.md](references/examples.md) has a scheduled folder with a file watcher, variables, SQL, a file transfer, resources, a Dummy, a Confirm job and a cyclic sub-folder job, plus a folder waiting for another folder's condition and On-Do mails, each with `defs.yaml`, header, decision record and tests. Copy the closest one.
 
@@ -147,6 +147,8 @@ Every key named must exist in the loaded definitions.
 | `wait_until_asset` (file watcher) | Holds a run slot while it waits; no TimeLimit means 24 h here, until the job leaves Active Jobs in Control-M | Set `timeout_seconds`; for "start when the file arrives" use `filesystem_monitor` (a sensor) instead |
 | `template_vars` tokens | The run's logical date (schedule tick; now for a manual run), not an ODATE kept across midnight and reruns | Declare `ODATE: not preserved: <...>`, or partition the folder daily so the partition key is the ODATE |
 | `pool` | One slot per step; Control-M quantities above 1, shared locks and several resources do not fit | `resource_gate` with one `resource_gate_resource` ([references/mapping.md](references/mapping.md#resources-reruns-and-hosts)) |
+| `resource_gate` | Holds live in SQLite under `$DAGSTER_HOME`: runs in separate containers or hosts do not see each other's holds | `database_url_env_var` on the `resource_gate_resource` (Postgres / MySQL) when runs do not share one host |
+| cyclic `cron_schedule` | Starts a tick even while the last cycle runs; Control-M never overlaps cycles | `if_running: skip` on every cyclic schedule |
 | automation rule `cron` | Runs once every dependency updated since the cron tick (the job's order time); OR and mixed groups become AND | `any_deps_updated_since_cron` when all in-conditions are OR; declare mixed groups |
 | `event_automation` | Reacts after the fact from a sensor (starts stopped); Control-M runs the action inside the job's completion | Turn it on at cutover; declare `on-do actions: preserved (sensor)` |
 | `controlm_integration` | The job stays in Control-M; Dagster orders it with the run's date as ODATE and waits | Mark it `bridged` and plan the port |
@@ -155,8 +157,8 @@ Every key named must exist in the loaded definitions.
 
 ### 6. Platform layer
 
-- **Resources** become `pool: ctm_<name>` (quantitative, one unit) / `pool: ctm_lock_<name>` (exclusive control); limits are instance configuration: `dagster instance concurrency set ctm_<name> <max>`. Quantities above 1, shared locks and several resources per job: one `resource_gate_resource` in `defs/ctm_resources/` and `resource_gate` on each job.
-- **Connection profiles** become environment variable names: database profiles `connection_string_env_var: CTM_CONN_<PROFILE>` (a SQLAlchemy URL), file transfer profiles `*_storage_options_env_vars` (`CTM_CP_<PROFILE>_USER` / `_PASSWORD`), SAP profiles one `sap_rfc_resource` (`passwd_env_var: CTM_CP_<PROFILE>_PASSWORD`), mail `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`. Write `.env.example` with names only.
+- **Resources** become `pool: ctm_<name>` (quantitative, one unit) / `pool: ctm_lock_<name>` (exclusive control); limits are instance configuration: `dagster instance concurrency set ctm_<name> <max>`. Quantities above 1, shared locks and several resources per job: one `resource_gate_resource` in `defs/ctm_resources/` (capacity = the Control-M maximum) and `resource_gate` on every job touching those resources. The full rule: [references/converter-rules.md](references/converter-rules.md#resources).
+- **Connection profiles** become environment variable names: database profiles `connection_string_env_var: CTM_CONN_<PROFILE>` (a SQLAlchemy URL), file transfer profiles `*_storage_options_env_vars` (`CTM_CP_<PROFILE>_USER` / `_PASSWORD`), SAP profiles one `sap_rfc_resource` (`passwd_env_var: CTM_CP_<PROFILE>_PASSWORD`), mail `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `CTM_MAIL_FROM`. Where a component takes a shared connection (`resource_key` on `sql_asset`, `ssh_asset`, the bridge), one resource component per profile is an option next to the env var names. Write `.env.example` with names only.
 - **Calendars** become dates in the YAML (`only_on_dates`, `holidays`) copied from the calendars export; a calendar not in the files is a finding.
 
 ### 7. Check (acceptance)
@@ -203,15 +205,19 @@ State the go/no-go outcome, every job's outcome, every equivalence row, the loss
 - **Dummy jobs.** No asset; rewire deps through them, including the conditions they add (a Dummy that only adds a condition at the end of a flow passes its upstreams to the waiters).
 - **Confirm and manual folders.** No schedule: an operator materializes the job (that start is the confirmation); jobs after it follow by their dependencies.
 - **Folder time.** A folder schedule fires at the earliest FromTime of its first jobs, else at the New Day time (default 00:00, ask). A later job with a later FromTime waits in a `wait_until_asset` `time_of_day` gate.
-- **Cyclic jobs** get their own schedule (`*/n` within FromTime-ToTime, on the job's days); they are not in the folder schedule.
+- **Cyclic jobs** get their own schedule (`*/n` within FromTime-ToTime, on the job's days, `if_running: skip`); they are not in the folder schedule.
+- **Same days or its own rule.** A job after a scheduled job rides in its run only when it has the same days; with different days it gets an automation rule at its own order time. Start order: [references/converter-rules.md](references/converter-rules.md#how-each-job-starts).
+- **Agent paths.** Scripts, SQL files and watched paths are on the agent host. On the code location they must be copied or mounted; otherwise `ssh_asset`, or `wait_until_asset` `sftp_file_exists` for a watcher. A watcher whose path does not exist there times out.
+- **Folder-level If / Notify** fire when the folder ends, not per job: `event_automation` `run_status` on the folder schedule's `job_name` ([references/mapping.md](references/mapping.md#on-do-actions-and-notifications)).
 - **YAML coerces.** `"0800"`, `"00"`, `"1KB"` and similar must be quoted or converted (`minimum_size: 1024`).
 - **Jinja at load.** Literal `{{` in a script must be wrapped in `{% raw %}...{% endraw %}` in `defs.yaml`.
 
 ## References
 
-- [references/mapping.md](references/mapping.md): Control-M job type, condition, resource, On-Do action and setting to Dagster component and field, with MECH / JUDG / REDESIGN classes and component class names.
+- [references/mapping.md](references/mapping.md): Control-M job type, condition, resource, On-Do action and setting to Dagster component and field, SAP job fields, components for application plug-ins and the bridge, with MECH / JUDG / REDESIGN classes and component class names.
+- [references/converter-rules.md](references/converter-rules.md): the rules the full edition's converter applies by script (graph and Dummies, names, how each job starts, schedule and rule grouping, resources, outcomes).
 - [references/export-formats.md](references/export-formats.md): reading Automation API JSON and the XML DEFTABLE / DEFCAL exports, and the read-only `ctm` calls.
-- [references/scheduling.md](references/scheduling.md): When rules, calendars, rule-based calendars, cyclic jobs, FromTime / ToTime, time zones.
+- [references/scheduling.md](references/scheduling.md): When rules, calendars, rule-based calendars, cyclic jobs, FromTime / ToTime, time zones, daily partitions.
 - [references/variables.md](references/variables.md): `%%` variables, ODATE and `%%$CALCDATE` to `template_vars` tokens.
 - [references/examples.md](references/examples.md): two worked folders with their `defs.yaml`, headers, decision records and tests.
 - [references/repo-migration.md](references/repo-migration.md): migrating a whole estate: layout, shared pieces, the migration log, parallel subagents, waves.
