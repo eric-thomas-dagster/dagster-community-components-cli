@@ -55,7 +55,8 @@ It works best in Claude Code or another agent with a shell; on claude.ai it can 
 ## What it will not do
 
 - Claim a workflow matches Alteryx without Alteryx's own output for the same input: without it, the report says the output was not compared.
-- Translate tools with no documented behaviour (predictive models, optimization, report layouts, some spatial processes): they stay as loud placeholders with the decision named.
+- Guess at undocumented behaviour (`SmartRound`, a connector with no reader, some spatial processes): those stay as loud placeholders with the decision named.
+- Promise identical numbers from predictive models. They are rewritten on the machine learning components of Eric's component library and compared on model quality within a tolerance; Alteryx's own models run in R.
 - Disable Alteryx Server schedules or enable Dagster ones: it prints the cutover steps for a person to run.
 
 ## Example prompts
