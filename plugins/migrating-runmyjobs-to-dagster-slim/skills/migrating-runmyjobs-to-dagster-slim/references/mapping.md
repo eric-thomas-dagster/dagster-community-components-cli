@@ -39,6 +39,12 @@ Check every field against the component's schema (`dagster-component schema <id>
 | `automation_condition_applicator` | `AutomationConditionApplicatorComponent` | event-driven and waiting units |
 | `event_automation` | `EventAutomationComponent` | notify-on-error and other reactions |
 | `runmyjobs_integration` | `RunMyJobsIntegrationComponent` | tier 1 and 2: observe or bridge to RunMyJobs |
+| `object_store_copy_asset` | `ObjectStoreCopyAssetComponent` | file transfers (S3, ADLS, GCS, SFTP, local), mkdir, file-to-table loads |
+| `dbt_cloud_trigger_job` | `DbtCloudTriggerJobComponent` | a dbt Cloud trigger definition (with one `dbt_cloud_resource`, `DbtCloudResourceComponent`) |
+| `sql_url_resource` | `SQLUrlResourceComponent` | one shared database connection (`resource_key` on `sql_asset`) |
+| `ssh_resource` | `SSHResourceComponent` | one shared remote host (`resource_key` on `ssh_asset`) |
+| `resource_gate_resource` | `ResourceGateResourceComponent` | counters and shared / exclusive locks for `resource_gate` |
+| `task_graph_job` | `TaskGraphJobComponent` | a housekeeping chain kept as a job of ops |
 
 ## Process definition types
 
@@ -52,10 +58,10 @@ The type is the last segment of `JobDefinitionType@path` (`GLOBAL.RedwoodScript`
 | `CMD`, `BAT` | `shell_command_asset` with `interpreter: cmd` and `script` | JUDG | Needs a Windows code location. |
 | `Python` | `shell_command_asset` with `interpreter: python` and `script` | MECH | `python` alone is the interpreter running Dagster; name another path if the script needs its own environment. |
 | `SQL`, `JDBC` | `sql_asset`: `asset_key`, `connection_string_env_var: RMJ_CONN_<NAME>`, `sql` (or `sql_statements`, `split_statements: true` for a multi-statement script) | JUDG | The env var holds a SQLAlchemy URL; a JDBC URL must be rewritten as one. A result set the job wrote to a job file is not written. |
-| `SQLPLUS` | `shell_command_asset` with `script` piping the SQL to `sqlplus -s -L /nolog`, first line `CONNECT` built from env var `RMJ_SQLPLUS_<NAME>`, then `WHENEVER SQLERROR EXIT FAILURE` and `WHENEVER OSERROR EXIT FAILURE` | JUDG | A SQL error then fails the asset. Needs `sqlplus` on the code location. |
+| `SQLPLUS` | `shell_command_asset` with `script` piping the SQL to `sqlplus -s -L /nolog`, first line `CONNECT` built from env var `RMJ_SQLPLUS_<NAME>`, then `WHENEVER SQLERROR EXIT FAILURE` and `WHENEVER OSERROR EXIT FAILURE` | JUDG | A SQL error then fails the asset. Needs `sqlplus` on the code location. Guard the env var first (an empty connect string makes sqlplus exit 0) and send it on stdin, never the command line; `&NAME` needs `DEFINE` lines: [edge-cases.md](edge-cases.md#sqlplus-and-jdbc). |
 | `RedwoodScript` | ported as Python following [redwoodscript.md](redwoodscript.md), or a loud stub keeping the source in the header | REDESIGN | Most scripts drive other jobs; the port turns that into lineage, partitions or pools. A repository-admin script is retired. |
 | `JobChain` | a chain: see [below](#chains-steps-and-calls) | MECH | |
-| any other type (connectors, FTP, web services, Oracle and SAP extension types) | loud stub, or tier 2 bridge (`runmyjobs_integration`) | NONE | Name the type in the stub. Look for a component first (`dagster-component search "<vendor> <action>"`): `object_store_copy_asset` for file transfers, `http_external_asset` for HTTP calls. |
+| any other type (connectors, FTP, web services, Oracle and SAP extension types) | loud stub, or tier 2 bridge (`runmyjobs_integration`) | NONE | Name the type in the stub. Look for a component first (`dagster-component search "<vendor> <action>"`): `object_store_copy_asset` for file transfers (never the deprecated `*_to_database_asset` or `cloud_storage_copy_asset`), `http_external_asset` for HTTP calls. Definitions recognised by name (dbt Cloud, HVR, S3): [edge-cases.md](edge-cases.md#definitions-recognised-by-name). |
 
 Every call keeps: `asset_name` / `asset_key` = `<unit_id>__<call_name>`, `group_name: <unit_id>`, `kinds: [runmyjobs]`, `description: "[RunMyJobs: <CHAIN>/<call>, definition <NAME>, <type>]"`, `dry_run: '{{ env.RMJ_DRY_RUN == ''1'' }}'` where the component has it.
 
@@ -67,9 +73,11 @@ Every call keeps: `asset_name` / `asset_key` = `<unit_id>__<call_name>`, `group_
 |---|---|---|
 | `System_DoNothing` | no asset; each downstream call depends on the DoNothing call's upstreams | MECH |
 | `System_Sleep` (`Milliseconds`) | `wait_until_asset` with `condition: delay`, `delay_seconds: <ms / 1000>`; 0 ms is no asset | MECH |
-| `System_Mail_Send` (`To`, `Subject`, `Body`, attachments) | `email_send_asset`: `asset_key`, `resource_key: smtp`, `to`, `subject`, `body`; one `smtp_resource` (`host`, `port`, `username`, `password_env_var: SMTP_PASSWORD`, `use_tls`, `resource_key: smtp`) in `defs/shared/` | JUDG: attachments (job files) only via `attachment_paths` |
+| `System_Mail_Send` (`To`, `Subject`, `Body`, attachments) | `email_send_asset`: `asset_key`, `resource_key: smtp`, `to`, `subject`, `body`; one `smtp_resource` (`host`, `port`, `username`, `password_env_var: SMTP_PASSWORD`, `use_tls`, `resource_key: smtp`) in `defs/shared/` | JUDG: attachments (job files) only via `attachment_paths`; a recipient, subject or body the caller supplies: `to_env_var` / `subject_env_var` and run config ([edge-cases.md](edge-cases.md#mail)) |
 | `SAP_AbapRun` (`JOBNAME`, `ABAP_PROGRAM_NAME`, `ABAP_VARIANT_NAME`, `JOBCLASS`) | `sap_job_trigger_asset`: `asset_key`, `sap_rfc_resource_key`, `job_name`, `program_name`, `variant_name`, `job_class`; one `sap_rfc_resource` per SAP system (`ashost`, `sysnr`, `client`, `user`, `passwd_env_var`, `resource_key`) | JUDG |
 | `SAP_BW_ProcessChain` (`NAME`) | `sap_job_trigger_asset` with `target_type: process_chain`, `process_chain_id: <NAME>` | JUDG |
+| Any other `SAP_AbapRun` parameter (not job name, program, variant, job class) | no field: name it in the header, never drop it silently | JUDG |
+| A copy of a template SAP job, then start the copy | `sap_job_trigger_asset` `copy_job: true`, `copy_target_job_name`, `job_count` (*inferred*: no export sample) | JUDG |
 | SAP call with no job name or chain in the export | loud stub (`RMJ-CAVEAT: SAP call without job name`) | NONE |
 | any other `System_*` or `SAP_*` | loud stub naming the built-in; check the user's documentation | NONE |
 
@@ -80,7 +88,7 @@ Every call keeps: `asset_name` / `asset_key` = `<unit_id>__<call_name>`, `group_
 | Chain (a `JobDefinition` with `<JobChain>`) | one asset per call that does work, `group_name` = the unit; one `cron_schedule` over all of them when a submit frame starts it | MECH | |
 | Steps in `SequenceNumber` order; calls in one step in parallel | `deps`: every call depends on every call of the previous step that has calls | MECH | A step whose calls were all folded passes its upstreams through. |
 | Linear chain, one call per step, same queue and window, shell / SQL / mail / SAP background job | optional: one `task_chain_asset` with `steps` (`id`, `type`: `command`, `sql`, `email`, `sap_job`; per step `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_failure`) | MECH | Loses per-call restart and per-call status in the UI; say so. |
-| Nested chain call (a call whose definition is itself a chain) | inline the child's calls into the parent (prefix `<parent>__<child>__<call>`), or make the child its own unit and depend on its terminal assets | JUDG | Record which in the decision record. |
+| Nested chain call (a call whose definition is itself a chain) | inline the child's calls into the parent (prefix `<parent>__<child>__<call>`), or make the child its own unit and depend on its terminal assets | JUDG | Record which in the decision record. A chain that calls itself (directly or through another) cannot be inlined: loud stub. |
 | Inline definition (`System_Internal_Chain...` wrapper) | the call's own asset with the inline script | MECH | |
 | Chain-level parameters passed into calls (`JobChainCallInExpressionParameter` with `=JobChainParameters.getInValueString('P')`) | the value of chain parameter P as an `env_vars` entry on each call | JUDG | |
 | Reference parameter (`JobChainCallInReferenceParameter`, an output of an earlier call) | the producer returns its value (Python asset) and the consumer reads it as an input; for shell components, `shell_command_asset` `return_last_stdout_line: true` on the producer and `command_asset_key` or a Python consumer | REDESIGN | Spell the travel path in the decision record (`parameters: preserved: <how>`). |
@@ -93,7 +101,9 @@ Every call keeps: `asset_name` / `asset_key` = `<unit_id>__<call_name>`, `group_
 | Step handler on Error: `RestartStep`, `RestartStepDelayed` (step `RestartCount` n, `RestartDelayAmount` `RestartDelayUnits`) | `retry_policy_max_retries: n` and `retry_policy_delay_seconds: <delay in seconds>` on **every** call of the step (default delay 60 when the export says 0 and you want a pause; say which) | MECH |
 | Step handler on Error: `MarkCompleted` | `continue_on_failure: true` and `failure_check: warn` on the call's component (`shell_command_asset`, `sql_asset`, `email_send_asset`, task chain step) | MECH |
 | Step handler on Error: `RaiseError` | the default (a failure fails the asset and stops what depends on it) | MECH |
-| `GotoStep`, Restart Chain, Request Restart, Continue, Otherwise | no direct form: an `event_automation` with `when: [{type: step_error, ...}]` and a `materialize` action for a restart, or a loud decision-record line | REDESIGN |
+| `GotoStep`, Restart Chain, Request Restart, Continue, Otherwise | no direct form. "On error run cleanup step X": X depends on the failing calls with an `automation_condition_applicator` rule `preset: any_upstream_failed`. A restart: an `event_automation` with `when: [{type: step_error, ...}]` and a `materialize` action, or `run_status` + `retry_run`. Otherwise a loud decision-record line | REDESIGN |
+| Step handler `RaiseError` with `Message` / `ReturnCode` | the default failure; the message reaches only the log (declare it) | MECH |
+| `RestartCount` on the chain itself | no field restarts a whole run: declare it, or `event_automation` `run_status` + `retry_run` | JUDG |
 | `RestartCount` on a definition | `retry_policy_max_retries: <RestartCount>` | MECH |
 | Maximum Starts n | `retry_policy_max_retries: n - 1` (meaning unconfirmed: declare it) | JUDG |
 | `ReturncodeMapToCompleted` (`0,3-5`) | `success_exit_codes: [3, 4, 5]` (0 is always success) | MECH |
@@ -122,7 +132,9 @@ Time zones: RunMyJobs `CET`/`MET` become `Europe/Brussels`, `EET` `Europe/Athens
 | RunMyJobs | Dagster |
 |---|---|
 | Literal input parameter (call value, else the definition's `DefaultExpression`) | `env_vars: {<name>: "<value>", RMJ_PARAM_<NAME>: "<value>"}`: the script reads `$name` as in RunMyJobs; quote every value |
-| Run-time date expressions (`=Time.now('yyyyMMdd')`, `=Time.format(Time.now(), 'yyyy-MM-dd')`) | `template_vars: true` and `{ds_nodash}` / `{ds}` / `{ts:%H%M}` in the value (the schedule tick's date, in the schedule's zone) |
+| Run-time date expressions (`=Time.now('yyyyMMdd')`, `=Time.format(Time.now(), 'yyyy-MM-dd')`) | `template_vars: true` and `{ds_nodash}` / `{ds}` / `{ts:%H%M}` in the value (the schedule tick's date, in the schedule's zone); date arithmetic as an offset: `{ds:-1d}`, `{ds_nodash:+1w}` |
+| A run date the chain is really keyed by (`P_DATE`, `BUSINESS_DATE`) | partitions (`partition_type`, `partition_start`) and `{partition_key}`: [edge-cases.md](edge-cases.md#run-date-partitions) |
+| A parameter the submitter fills in (no default, mandatory) | no value in the export: ask, run config on a Python asset, or the partition key; never an empty string |
 | `=JobChainParameters.getInValueString('P')` | the chain parameter's value, written in |
 | `=Loop.getString('<column>')` | a table loop: [Tables](#tables-reports-and-other-objects) |
 | Any other expression (`=...`, `${...}`) | port to Python, or a loud stub `RMJ-CAVEAT: expression <text> not evaluated`; never pass it unevaluated |
@@ -159,7 +171,7 @@ Time zones: RunMyJobs `CET`/`MET` become `Europe/Brussels`, `EET` `Europe/Athens
 | Queue (`DefaultQueue@path` or call queue) | `pool: <queue_slug>` on every asset of that queue; limit `dagster instance concurrency set <queue_slug> <ExecutionSize>` (ExecutionSize as the limit is a hypothesis: ask) | MECH |
 | Queue held or time-windowed | not ported; a person holds the Dagster schedule; or `run_window` | JUDG |
 | Job lock, counted lock (RedwoodScript) | [redwoodscript.md](redwoodscript.md#locks) | REDESIGN |
-| `Resource` on a definition (process server resource) | runs where the code location runs; a pool when it meant "one at a time" | JUDG |
+| `Resource` on a definition (process server resource) | runs where the code location runs; a pool when it meant "one at a time"; `resource_gate` (counters, shared or exclusive locks) when calls take different amounts: [edge-cases.md](edge-cases.md#locks-and-resources) | JUDG |
 | Process server, priority, keep settings, overview format, `HoldOnSubmit`, `CriticalProcess` | dropped with a header line | NONE |
 
 Free pool slots when a run dies: set run monitoring (`free_slots_after_run_end_seconds`) in the instance's `dagster.yaml`; list it in the report.
@@ -168,9 +180,10 @@ Free pool slots when a run dies: set run monitoring (`free_slots_after_run_end_s
 
 | RunMyJobs | Dagster | Class |
 |---|---|---|
-| Loop over a Table (`loopOverNextJobChainStep` in a RedwoodScript step, `=Loop.getString('col')` in the next) | `shell_command_asset` with `partition_rows` (one `{key: ..., <col>: ...}` per row) and `{partition.<col>}` in `command` / `env_vars`; the driver step is dropped; backfill every partition to run all rows | REDESIGN |
+| Loop over a Table (`loopOverNextJobChainStep` in a RedwoodScript step, `=Loop.getString('col')` in the next) | the looped call's component (`shell_command_asset`, `sql_asset`, `sap_job_trigger_asset`, `email_send_asset`) with `partition_rows` (one `{key: ..., <col>: ...}` per row) and `{partition.<col>}` in `command` / `env_vars`; the driver step is dropped; backfill every partition to run all rows | REDESIGN |
 | Table used as a lookup in a script | the rows in code (a dict next to the asset) or in a database table the asset reads | JUDG |
-| Report definition (`GLOBAL.Report`) and `Report` object | its data is RunMyJobs' own repository: rebuild on Dagster's run history, or retire; stub with the query kept in the header | REDESIGN |
+| Report definition (`GLOBAL.Report`) and `Report` object | its data is RunMyJobs' own repository: rebuild on Dagster's run history (`run_history_to_warehouse_job` copies it to a warehouse table), or retire; stub with the query kept in the header | REDESIGN |
 | `Application`, `Partition` | `group_name` / asset tags (`rmj_application`, `rmj_partition`); folders, no runtime effect | MECH |
 | Submit frame, time window, job group | [scheduling.md](scheduling.md) | MECH / JUDG |
-| Alert source, library, trigger, credential, process server objects | named in the migration log; each needs a decision | NONE |
+| Alert source, library, trigger, credential, process server objects | named in the migration log; each needs a decision: [edge-cases.md](edge-cases.md#objects-with-no-reader) | NONE |
+| Operator message or alert that waits for a reply | an approval gate asset (`human_approval_gate`, `slack_approval_gate`, `teams_approval_gate`, `email_approval_gate`) upstream of the steps that waited | REDESIGN |

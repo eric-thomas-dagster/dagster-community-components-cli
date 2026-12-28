@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the RunMyJobs export is only read as text. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # RunMyJobs to Dagster: spec, then rewrite
@@ -23,7 +23,7 @@ This is the slim edition of the RunMyJobs migration skill from Eric's component 
 ## Companion skills and tools
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills). Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
-- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add dagster-community-components` (0.10.280 or later) and `dg scaffold defs ...` for new definitions.
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add dagster-community-components` (0.10.290 or later) and `dg scaffold defs ...` for new definitions.
 - **Components first.** Almost every RunMyJobs call maps to a component in Eric's component library ([references/mapping.md](references/mapping.md)). If the `dagster-component` CLI is installed, run `dagster-component info <id>` and `schema <id> --format json` before writing a `defs.yaml`; otherwise read the field list with `dg list components --json` or the component's README. Never invent a component id or field.
 
 ## Hard rules
@@ -45,7 +45,7 @@ This is the slim edition of the RunMyJobs migration skill from Eric's component 
 | 2. Bridge | The definition keeps running in RunMyJobs; Dagster submits it and waits (`runmyjobs_integration`) | Scheduling must move before the work is rewritten, or the call is an SAP or RedwoodScript job nobody can port yet |
 | 3. Native | The unit is rewritten as Dagster assets, components, schedules and sensors | You want the asset model and to retire the RunMyJobs definition |
 
-This skill is about tier 3. A tier 2 bridge is an honest outcome for a call you cannot port; record it as `bridged`, not `complete`.
+This skill is about tier 3. A tier 2 bridge is an honest outcome for a call you cannot port; record it as `bridged`, not `complete`. The bridge YAML (`api_style: inbound_rest`, `jobs:`) and what never to bridge are in [references/edge-cases.md](references/edge-cases.md#observe-and-bridge-tiers-1-and-2).
 
 ## Workflow
 
@@ -62,6 +62,8 @@ Enumerate every object by reading the export, so completeness does not depend on
 - A definition no chain calls and no submit frame starts is still a unit (standalone).
 - Per call, record signals: definition type (last segment of `JobDefinitionType@path`), queue, parameters and expressions (`=...`), preconditions, status handlers, wait and raise events, `RestartCount`, `ReturncodeMapToCompleted`, `JobFileSearch`, `RunAsUser`, built-ins (`System_*`, `SAP_*`).
 - For RedwoodScript, list the RunMyJobs API calls each script makes (`jcsSession.`, `jcsJobContext.`, `waitForJob`, `loopOverNextJobChainStep`, `createJobLock`, ...) and classify it with [references/redwoodscript.md](references/redwoodscript.md).
+- Recognise definitions by name: dbt Cloud triggers, HVR refreshes, S3 or FTP transfers, notification templates, retired copies ([references/edge-cases.md](references/edge-cases.md#definitions-recognised-by-name)). Confirm each match; it is a heuristic.
+- No export, only a job listing or a live server? Inventory names and types from it, then ask for the chain composition (steps and the definition each call runs) before writing any spec; never infer chain order from job run history.
 - Flag what a text read cannot resolve: a definition a chain calls that is not in the export (`GLOBAL.System_*` built-ins excepted), a submit frame or time window that is referenced but absent, a parameter whose value is an expression. These are findings, not guesses.
 
 Classify each call: **MECH** (mechanical: a component with the same effect), **JUDG** (judgment: an expression, a time window, a status handler), **REDESIGN** (RedwoodScript that drives other jobs, repository administration, loops over tables). Use [references/mapping.md](references/mapping.md). A construct with no row there is itself a finding.
@@ -70,7 +72,7 @@ For a whole export (more than a handful of chains), build the cross-unit pieces 
 
 ### 3. Go/no-go and wave plan
 
-State what the team gives up and whether each loss has an answer: RedwoodScript that controls other jobs (assets, automation conditions, partitions), SAP jobs (`sap_job_trigger_asset` over RFC, or a bridge), time windows with holidays (`run_window` rules), operator actions in the RunMyJobs UI (re-execute from failure in Dagster), job history reports (Dagster run history). Outcome: migrate, migrate with conditions, or not yet.
+State what the team gives up and whether each loss has an answer: RedwoodScript that controls other jobs (assets, automation conditions, partitions), SAP jobs (`sap_job_trigger_asset` over RFC, or a bridge), time windows with holidays (`run_window` rules), operator actions in the RunMyJobs UI (re-execute from failure in Dagster), steps that wait for an operator's reply (an approval gate asset), job history reports (Dagster run history). Outcome: migrate, migrate with conditions, or not yet.
 
 Waves: first plain scheduled chains of OS and SQL calls; last RedwoodScript-heavy and SAP-heavy chains. Pick two or three pilots that cover a scheduled chain, an event or file trigger, and a status handler or precondition.
 
@@ -107,7 +109,7 @@ End every spec with these two fixed lists.
 
 **Granularity.** One asset per call that does work: a RunMyJobs call is a job outcome operators watch, so it keeps its own success or failure. Name it `<unit_id>__<call_name>` in lower snake case, `group_name: <unit_id>`. `System_DoNothing` calls become no asset: rewire their upstreams to their downstreams. A linear chain whose calls share one queue and one window may become one `task_chain_asset` (its `steps` run in order, the first failure stops the chain), at the cost of per-call restart; record that.
 
-**Asset or op.** RunMyJobs calls are side effects (scripts, SQL, SAP jobs), and an asset per call is the default because Dagster tracks their outcome and lineage. Use a job of ops instead only when the unit is housekeeping nobody consumes (purges, restarts) and the user prefers no assets: `shell_command_job` for one command; record `asset or op: op: <why>`.
+**Asset or op.** RunMyJobs calls are side effects (scripts, SQL, SAP jobs), and an asset per call is the default because Dagster tracks their outcome and lineage. Use a job of ops instead only when the unit is housekeeping nobody consumes (purges, restarts) and the user prefers no assets: `shell_command_job` for one command, `task_graph_job` for a chain of steps (`depends_on`, `cron_schedule`, partitions); record `asset or op: op: <why>`.
 
 **Start from a worked example.** [references/examples.md](references/examples.md) has a scheduled chain with parallel calls, SQL, a precondition and a restart handler, plus an event-driven chain and a RedwoodScript port, each with its `defs.yaml`, header, decision record and test. Copy the closest one.
 
@@ -199,14 +201,19 @@ Every key named must exist in the loaded definitions.
 | `wait_until_asset` | Holds a run slot while it waits | Fine for waits inside a scheduled run; for "start the chain when the file arrives", use `filesystem_monitor` (a sensor) |
 | `sap_job_trigger_asset` | Needs `pyrfc` and the SAP NW RFC SDK on the code location; not verified against every SAP release | Declare it; test with `dry_run` |
 | `email_send_asset` | Attachments (job output files) are not sent unless listed in `attachment_paths` | Declare `mail: preserved without attachments` when they are dropped |
-| `cron_schedule` | Each tick is one run; a submit frame that is still running when the next cycle is due starts another job in RunMyJobs | Fine; declare when the chain is long enough to overlap |
+| `cron_schedule` | Each tick is one run (`if_running: allow`, the default), so a long chain can overlap the next tick | Ask what RunMyJobs did on overlap; `if_running: skip` skips a tick while a run is in progress, `queue` queues it (needs a run-queue tag limit in `dagster.yaml`) |
+| `wait_until_asset` `condition: delay` | Counts from the step's start; rejects a delay of 0 | A 0 ms `System_Sleep` is a no-op call, no asset |
+| `task_chain_asset` `email` step | Sends from `SMTP_USER` on port 587, no run-time recipient or body | A caller-supplied recipient keeps the call its own `email_send_asset` ([references/edge-cases.md](references/edge-cases.md#mail)) |
+| `runmyjobs_integration` (bridge) | Status path not confirmed against a tenant; expression parameters are not sent | `status_path` from the tenant's Swagger page; declare the defaults RunMyJobs then uses |
 
 **Catalog on every asset** (changes no run): `description` with `[RunMyJobs: <CHAIN>/<call>, definition <NAME>, <type>]`, `kinds: [runmyjobs]` plus the system touched, `asset_tags` with short plain values (`rmj_application`, `rmj_partition`), `owners` when the user names a team, `freshness_max_lag_minutes` for scheduled units ([references/scheduling.md](references/scheduling.md#freshness)).
 
 ### 6. Platform layer
 
 - **Queues** become `pool: <queue_slug>` on every asset of that queue; the limit is instance configuration: `dagster instance concurrency set <pool> <ExecutionSize>`. List each pool and limit in the report.
-- **Connections** (JDBC, database, SQLPLUS) become environment variable names: `connection_string_env_var: RMJ_CONN_<NAME>` holding a SQLAlchemy URL. SAP systems become one `sap_rfc_resource` per system (`passwd_env_var`), mail one `smtp_resource` (`password_env_var`). Write `.env.example` with names only.
+- **Connections** (JDBC, database, SQLPLUS) become environment variable names: `connection_string_env_var: RMJ_CONN_<NAME>` holding a SQLAlchemy URL, or, when several calls share the database, one `sql_url_resource` in `defs/shared/` and `resource_key` on each `sql_asset` (offer both; [references/edge-cases.md](references/edge-cases.md#shared-connections)). SAP systems become one `sap_rfc_resource` per system (`passwd_env_var`), mail one `smtp_resource` (`password_env_var`), remote hosts one `ssh_resource`. Write `.env.example` with names only.
+- **Locks and resources** that mean more than "N at a time" (shared versus exclusive, several units) become `resource_gate`; see [references/edge-cases.md](references/edge-cases.md#locks-and-resources).
+- **Run dates** become partitions when the user agrees ([references/edge-cases.md](references/edge-cases.md#run-date-partitions)).
 - **Parameters** become `env_vars` on the call (quote every value), and the definition default expression when the call sets none. An expression parameter (`=...`) is not evaluated by Dagster: port it ([references/mapping.md](references/mapping.md#parameters)) or stub.
 - **Events** raised inside the export become dependencies; raised outside become external assets that the outside system reports ([references/mapping.md](references/mapping.md#events)).
 
@@ -225,7 +232,7 @@ Mark each cell *read from XML* or *inferred*. The behavioural test asserts exact
 A unit is accepted only when all of these pass. Record each result in the migration log.
 
 1. **Loads:** `dg check defs` passes, and `dg list defs --json` lists every asset, schedule and sensor the header names.
-2. **Behavioural test:** `tests/test_<unit_id>.py` loads the project's definitions, asserts each schedule's cron and timezone equal the submit frame's, asserts each asset's dependencies equal the spec's edges, and materializes the unit in-process with `RMJ_DRY_RUN=1` (and real commands where they are harmless, like `echo`), asserting the expected behaviour table. `defs.yaml` reads `RMJ_DRY_RUN` when the definitions load, so set it before loading them, and force a failure by wrapping `subprocess.Popen` in the test: both shapes are in [references/examples.md](references/examples.md#test-helpers).
+2. **Behavioural test:** `tests/test_<unit_id>.py` loads the project's definitions, asserts each schedule's cron and timezone equal the submit frame's, asserts each asset's dependencies equal the spec's edges, and materializes the unit in-process with `RMJ_DRY_RUN=1` (and real commands where they are harmless, like `echo`), asserting the expected behaviour table. `defs.yaml` reads `RMJ_DRY_RUN` when the definitions load, so set it before loading them, and force a failure by wrapping `subprocess.Popen` in the test: both shapes are in [references/examples.md](references/examples.md#test-helpers). A SQL asset can really run in the test with `RMJ_CONN_<NAME>=sqlite:///<tmp>/test.db` when its SQL is portable. An asset whose `run_window` is closed today materializes as skipped: that proves it loads and exits cleanly, not that the command ran; test both sides of the window with a fixed date or say which side ran.
 3. **Every call accounted for:** each call, frame, queue, event, precondition and handler from the spec appears once in the header, and each key it names appears in `dg list defs --json`.
 4. **Scripts verbatim:** every command, SQL statement and script the header says `replaced by` matches the spec text exactly (a `diff`); ported RedwoodScript says `reimplemented`.
 5. **Schedules:** each cron, time zone, end date and calendar gate matches [references/scheduling.md](references/scheduling.md); a frame that could not be expressed is a decision-record line.
@@ -241,7 +248,7 @@ If a check fails, fix it and retry with the failure in context (cap around ten a
 
 ### 8. Side by side, then cutover
 
-Run the RunMyJobs chain and the Dagster assets for the same business date on non-production inputs and compare outputs read-only. Then write `cutover-<unit_id>.md`: hold plan (which submit frames to disable), first Dagster run, secrets by name, pool limits to set, schedules to start, what was not converted, parity evidence, rollback (re-enable the submit frame, stop the Dagster schedule), decommission. **You never hold, disable, submit or delete anything in RunMyJobs, and never start a production schedule yourself**: print the steps for a person to run, one application at a time. RunMyJobs job history does not migrate; keep it readable.
+Run the RunMyJobs chain and the Dagster assets for the same business date on non-production inputs and compare outputs read-only. Record each unit as one of: *equivalent*; *equivalent with differences* (name them); *fails the same way as the source*; *source could not run* (neither a pass nor a failure); *not comparable*. Say what the comparison did not observe (side effects, timing, calendars, events). Passing the checks in step 7 shows structure and commands match the export, not that results match RunMyJobs. Then write `cutover-<unit_id>.md`: hold plan (which submit frames to disable), first Dagster run, secrets by name, pool limits to set, schedules to start, what was not converted, parity evidence, rollback (re-enable the submit frame, stop the Dagster schedule), decommission. **You never hold, disable, submit or delete anything in RunMyJobs, and never start a production schedule yourself**: print the steps for a person to run, one application at a time. RunMyJobs job history does not migrate; keep it readable.
 
 ### 9. Report
 
@@ -257,6 +264,12 @@ State the go/no-go outcome, every call's outcome, every equivalence row, the los
 - **Expressions.** RunMyJobs expressions (`=Time.now()`, `=JobChainParameters.getInValueString(...)`, `${...}`) are evaluated by RunMyJobs before the script runs. Dagster does not evaluate them. Port the few common ones ([references/mapping.md](references/mapping.md#parameters)), stub the rest.
 - **YAML coerces.** `env_vars` values must be strings: quote `"3"`, `"true"`, `"2026-01-01"`.
 - **Jinja at load.** Literal `{{` in a script must be wrapped in `{% raw %}...{% endraw %}` in `defs.yaml`.
+- **Several windows apply at once.** A definition's own window, its step's precondition and its call's precondition all apply: write their intersection, or split or declare when one `run_window` cannot hold it.
+- **Time zones fail quietly.** A zone the code location cannot resolve can fall back to UTC: check each one with `zoneinfo`.
+- **Wait events split a scheduled chain.** The schedule covers only the assets before the wait; the rest run by the automation rule. `ClearsEvent` false needs a new event report per run.
+- **Parameters the submitter fills in** (no default, set when a person or another system submits the chain) have no value in the export: ask, or make them run config or the partition key. Never pass an empty string silently.
+- **Recursive chain calls** cannot be inlined: stub and defer.
+- More rules the full converter applies (SQLPLUS guard, mail and SAP fields, `System_Sleep`, status handler details, file events, partitions, objects with no reader): [references/edge-cases.md](references/edge-cases.md).
 
 ## References
 
@@ -266,3 +279,4 @@ State the go/no-go outcome, every call's outcome, every equivalence row, the los
 - [references/redwoodscript.md](references/redwoodscript.md): RedwoodScript patterns (submit and wait, locks, table loops, output parameters, job history, repository admin) and the RunMyJobs API call by call.
 - [references/examples.md](references/examples.md): three worked units with their `defs.yaml`, headers, decision records and tests.
 - [references/repo-migration.md](references/repo-migration.md): migrating a whole export: layout, shared pieces, the migration log, parallel subagents, waves.
+- [references/edge-cases.md](references/edge-cases.md): the rules the full edition's converter applies, written out: task chain limits, definitions recognised by name, SQLPLUS, mail, SAP, sleeps, handlers, combined windows, events, run-date partitions, locks, shared connections, objects with no reader, the bridge YAML, human steps.

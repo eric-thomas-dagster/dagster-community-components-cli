@@ -11,6 +11,7 @@ How to read a CAR export (and loose job definition XML) as text, element by elem
 - [Submit frames and time windows](#submit-frames-and-time-windows)
 - [Inventory commands](#inventory-commands)
 - [Reading a live server](#reading-a-live-server)
+- [A job listing instead of an export](#a-job-listing-instead-of-an-export)
 
 ## The CAR layout
 
@@ -41,7 +42,7 @@ Most elements in an export are empty (`<KeepAmount />`): skip them. Only the ele
 | `DefaultQueue@path` | queue | `pool` |
 | `RestartCount` | retries | `retry_policy_max_retries` |
 | `ReturncodeMapToCompleted` | extra success codes (`0,3-5`) | `success_exit_codes` |
-| `JobFileSearch` (`Filename`, `SearchPattern`, `WildCard`, `IgnoreCase`, `EntireLine`, `Reverse`, `BeginLine`, `EndLine`, `NewJobStatus`) | output search that changes the status | `fail_on_output_pattern` when on `stdout.log` / `stderr.log` / `*` with status Error |
+| `JobFileSearch` (`Filename`, `SearchPattern`, `WildCard`, `IgnoreCase`, `EntireLine`, `Reverse`, `BeginLine`, `EndLine`, `NewJobStatus`) | output search that changes the status (also found on a chain: then it applies to the calls' output) | `fail_on_output_pattern` when on `stdout.log` / `stderr.log` / `*` with status Error; see [edge-cases.md](edge-cases.md#status-handlers-and-output-searches) |
 | `JobDefinitionWaitEvent` (`EventDefinition@path`, `ClearsEvent`, `AutoSubmit`, `TimeWindow`) | waits for an event before starting | [mapping.md](mapping.md#events) |
 | `JobDefinitionRaiseEvent` *(unverified shape)* | raises an event on a status | [mapping.md](mapping.md#events) |
 | `TimeWindow@path`, `TimeWindowTimeZone`, `JobTimeZone` | the definition only runs inside a window | `run_window` |
@@ -122,3 +123,13 @@ Compare the list of called definitions with the files present: every path that i
 ## Reading a live server
 
 If the user has a RunMyJobs API or MCP server and wants it used, use **read calls only**: get version, list and get job definitions (with their parameters), list and get queues and queue providers, list and get process servers, list and get event definitions, list and get jobs (history), get a definition's alert source. Never call anything that submits, cancels, kills, holds, releases, restarts, creates, updates, deletes, raises or clears. Credentials for the API come from the user's own environment; never write them into the project. A live server has no tool to list chains, schedules or time windows: those still come from an export.
+
+- Save every raw response you use (`extraction/raw/<type>/<key>.json`) and write the server version and every hypothesis you tested in `extraction/NOTES.md`: they are the audit trail.
+- Ask the user to restrict the connector to the read tools in its own settings too; an instruction is not a control.
+- Get jobs one at a time only with the user's say-so: do not loop `get_job` over hundreds of jobs.
+- If a definition that is a chain comes back without its steps, ask for an export of it (or the team's own chain-composition report); never infer step order from job run history.
+- `executionSize` on a queue provider as the pool limit is a hypothesis: record it as one.
+
+## A job listing instead of an export
+
+A listing (an HTML report of names, descriptions, applications and dates) sizes the work but cannot be converted. Count chains and definitions by name prefix, fold `System_Internal_Chain<n>` wrappers into their callers, mark notification templates and retired copies ([edge-cases.md](edge-cases.md#definitions-recognised-by-name)), then ask for the steps of each chain (an export, or the team's own chain-composition and parameter reports), the submit frames, and 30 to 90 days of run history (volume, failures, duration) to confirm what still runs.

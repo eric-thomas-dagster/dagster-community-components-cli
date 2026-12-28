@@ -34,7 +34,11 @@ One `cron_schedule` per element (a frame with several elements is a union of cyc
 | frame start (first valid date) | `start_date: "YYYY-MM-DD"` | |
 | frame time zone | `execution_timezone: <IANA>` | `CET`/`MET` as `Europe/Brussels`, `EET` `Europe/Athens`, `WET` `Europe/Lisbon` |
 
-`asset_keys` lists every asset of the unit that the run should materialize (all calls of the chain). Assets started by automation rules are not listed.
+`asset_keys` lists every asset of the unit that the run should materialize (all calls of the chain). Assets started by automation rules are not listed: a chain with a wait event is scheduled only up to the wait.
+
+**Overlap.** A tick starts a run even when the last one is still going (`if_running: allow`). If RunMyJobs did not start a second job while one ran, set `if_running: skip`, or `queue` with a run-queue limit on the tag `if_running/job` in `dagster.yaml`.
+
+**Partitioned chains.** With `partition_type` / `partition_start` on the schedule (and the same on the assets), each tick runs the latest finished partition: a daily tick at 02:00 runs yesterday's date. The cron must fit the partition cadence. See [edge-cases.md](edge-cases.md#run-date-partitions).
 
 ## Month boundaries and business days
 
@@ -48,7 +52,7 @@ Cron cannot say "last day" or "last business day". Fire on every candidate day a
 | every business day (Mon-Fri minus holidays) | `M H * * *` | `business_day` |
 | the Nth day from the month end | `M H 22-31 * *` | `day_of_month:-N` |
 
-Business day means Monday to Friday. When the RunMyJobs calendar skips holidays, add `holidays: ["YYYY-MM-DD", ...]` (dates the user gives) or `holiday_calendar: "<ISO country[-subdivision]>"` (needs the `holidays` package in the project: `uv add holidays`). Without a known holiday list, say `schedule: preserved without holidays` in the decision record.
+Business day means Monday to Friday. `cron_schedule` applies `holidays` / `holiday_calendar` only together with a business-day `calendar_condition`: on a plain daily or weekly frame they do nothing, so a Monday-to-Friday frame that skips holidays is `M H * * *` plus `calendar_condition: business_day`, and any other frame with holidays is a decision-record line. When the RunMyJobs calendar skips holidays, add `holidays: ["YYYY-MM-DD", ...]` (dates the user gives) or `holiday_calendar: "<ISO country[-subdivision]>"` (needs the `holidays` package in the project: `uv add holidays`). Without a known holiday list, say `schedule: preserved without holidays` in the decision record.
 
 A calendar of explicit run dates (a RunMyJobs calendar listing days): `only_on_dates: [...]`, with a cron that fires on those days.
 
@@ -89,7 +93,7 @@ On `cron_schedule`, the month-boundary forms are spelled `last_day_of_month`, `l
 
 ## Freshness
 
-A scheduled unit's terminal assets (the last calls) get `freshness_max_lag_minutes`: the longest gap between two ticks of its schedules, plus a quarter of it, at least 60 minutes. Daily at 02:30: gap 1440, lag 1440 + 360 = 1800. Every 15 minutes inside 08:00-18:00 on weekdays: the longest gap is Friday evening to Monday morning. Alerting on staleness is a Dagster+ alert policy; list it in the cutover plan.
+A scheduled unit's terminal assets (the last calls) get `freshness_max_lag_minutes` (none for an end-dated schedule, assets started by events, or a cron you did not write): the longest gap between two ticks of its schedules, plus a quarter of it, at least 60 minutes. Daily at 02:30: gap 1440, lag 1440 + 360 = 1800. Every 15 minutes inside 08:00-18:00 on weekdays: the longest gap is Friday evening to Monday morning. Alerting on staleness is a Dagster+ alert policy; list it in the cutover plan.
 
 ## Equivalence rows
 

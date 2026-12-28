@@ -114,6 +114,7 @@ For a shell call whose Out parameter is printed last on stdout: `return_last_std
 
 - A **temporary lock** over one script's children (one at a time, or a counted lock of N): the job's executor limit, `dg.multiprocess_executor.configured({"max_concurrent": N})` on the job that runs the unit. Other runs are unaffected.
 - A **named lock** shared by several definitions or chains: `pool: <lock_slug>` on every asset that took it, limit `dagster instance concurrency set <lock_slug> 1` (or N). List the command in the header and the report: a pool has no limit until it is set.
+- A lock some jobs take **shared** and others **exclusive**, or a counted resource where jobs take different amounts: `resource_gate` on the components ([edge-cases.md](edge-cases.md#locks-and-resources)).
 
 Lost: a lock held across unrelated jobs and released mid-step (pools are per step).
 
@@ -132,7 +133,11 @@ attributes:
     - {key: "2", jobname: JOB_B, abap: ZREP_B, variant: V2}
 ```
 
-The rows come from the export's `Table/` file (`TableValue` `Key`, `ColumnName`, `ColumnValue`), copied verbatim; a test checks they match. A row filter in the driver (`row -> row.jobname == P`) becomes the set of keys (one asset per filtered set). The driver step is dropped (header line). A run materializes one row; backfill every partition to run them all, as the loop did. Lost: editing the Table in RunMyJobs at run time (a change is now a code change). A loop over an SAP call whose component has no `partition_rows`: a Python asset that reads its row from `context.partition_key` with a `dg.StaticPartitionsDefinition`.
+The rows come from the export's `Table/` file (`TableValue` `Key`, `ColumnName`, `ColumnValue`), copied verbatim; a test checks they match. A row filter in the driver (`row -> row.jobname == P`) becomes the set of keys (one asset per filtered set). The driver step is dropped (header line). A run materializes one row; backfill every partition to run them all, as the loop did. Lost: editing the Table in RunMyJobs at run time (a change is now a code change). `sql_asset`, `sap_job_trigger_asset` and `email_send_asset` take `partition_rows` too; a Python asset reads its row from `context.partition_key` with a `dg.StaticPartitionsDefinition`.
+
+- **Keys must be distinct.** Two rows with the same key value: add a column to the key, or use the row number.
+- **A loop inside a scheduled chain** ran every row each night; a schedule tick runs one partition. Keep it unpartitioned instead (one asset that loops over the rows in Python, or one asset per row when there are few), or write a schedule that requests every key per tick. Never leave a scheduled loop as one partition per tick without saying so.
+- **A filter that uses a column inside an expression**, or a loop over several tables: port it as Python, not `partition_rows`.
 
 ## Job history and reports
 
