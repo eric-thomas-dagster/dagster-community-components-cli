@@ -19,7 +19,7 @@ Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's con
 | DAG | A job over the assets it produces, plus a schedule; or assets with an automation condition | JUDG | Granularity is the decision: one asset per data product, not per task |
 | Task producing data | Asset | MECH | The unit of migration |
 | Task with no data output (notify, cleanup, wait) | Sensor, hook, run-status sensor, or folded into an asset | JUDG | |
-| `EmptyOperator` / `DummyOperator` | Nothing: ordering is kept through asset deps. With `outlets` it is an asset carrying that key | MECH | |
+| `EmptyOperator` / `DummyOperator` | Nothing: ordering is kept through asset deps. With `outlets` it is an asset carrying that key. In a job of ops (`task_graph_job`): a `command: "true"` step with the same id, never a call to a user function (SKILL.md, joins and skips) | MECH | Keep the step when a branch names it or a trigger rule below reads its state |
 | TaskGroup | Assets: `group_name` (and `key_prefix` when tasks persist distinct outputs). A job of ops: a nested `@dg.graph` per group, so step keys equal task ids (`task_graph_job` dotted ids) | MECH | A consumer of a prefixed asset names the key: `ins={"x": dg.AssetIn(key=["group", "task"])}` |
 | Dependencies (`>>`, `<<`, `chain`, TaskFlow arguments) | Asset `deps` or inputs | MECH | Edges between non-data tasks collapse |
 | Dataset / Asset outlets and inlets | Asset keys and deps | MECH | URIs become key paths |
@@ -37,6 +37,11 @@ Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's con
 | `timedelta` schedule | Cron approximation, or a custom schedule function | JUDG | A fixed interval from `start_date` is not a cron |
 | Custom timetable | Custom schedule function or sensor | REDESIGN | |
 | `ContinuousTimetable` | A sensor that requests a run when none is in progress | MECH | |
+| `CronPartitionTimetable` (Airflow 3.2+) | Hourly / daily / weekly / monthly partitions (or `partition_type: cron`) and a schedule that requests the partition whose window holds the tick | MECH | A 10:15 run works on hour 10, as in Airflow. Partition keys are Dagster's (`2026-03-10-10:00`, `2026-03-10`), not the timetable's `key_format`: code that parses keys changes. Partitions need a `start`, Airflow's have none: say which you chose |
+| `PartitionedAssetTimetable` with `IdentityMapper` or `StartOfHour/Day/Week/MonthMapper` | The consumer uses the partitions the mapper names, with a partition mapping to the upstream and an automation condition per partition | JUDG | Several upstream assets combine with AND, as for asset-triggered DAGs |
+| `RollupMapper` (`DayWindow` / `WeekWindow` / `MonthWindow`, `WaitForAll` or `MinimumCount(n)`) | `partition_window_sensor` `mode: rollup`: one run for the rolled-up partition once the window is complete | MECH | Day windows need hourly upstream partitions, week and month windows daily ones. Set `process_existing: false` |
+| `FanOutMapper` (`DayWindow` / `WeekWindow`) | `partition_window_sensor` `mode: fan_out`: one run per downstream partition | MECH | The upstream key must already be the window start |
+| `PartitionedAtRuntime` (`outlet_events[...].add_partitions`) | `runtime_partition_asset` (SKILL.md search table) | MECH | |
 | `catchup=True` | Time partitions from `start_date` plus a backfill | JUDG | State the mapping: Airflow 2's data interval = the partition window. A schedule does not catch up missed ticks on its own |
 | `catchup=False` | An unpartitioned asset on a schedule, or partitions with no backfill | MECH | |
 | `max_active_runs` | Run-level concurrency: a run tag plus `tag_concurrency_limits` in the run queue config | JUDG | Deployment configuration, not code |
@@ -61,8 +66,8 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 | Email (`EmailOperator`), Slack | A resource call in an asset, or a run-status sensor when it is an alert | MECH | |
 | `KubernetesPodOperator` | `dagster-k8s` (`PipesK8sClient` when the container speaks Pipes; `execute_k8s_job` otherwise) or a k8s job component | JUDG | |
 | `DockerOperator`, `@task.docker` | `PipesDockerClient` (dagster-docker) | JUDG | Image needs `dagster-pipes` for Pipes |
-| `PythonVirtualenvOperator`, `@task.virtualenv` | No per-step virtualenv built at run time. Run in the project environment and add the `requirements`; on a conflict, a separate code location, or a pre-built interpreter via Pipes | REDESIGN on conflicting pins | Declare the lost isolation |
-| `ExternalPythonOperator`, `@task.external_python` | `PipesSubprocessClient` on that interpreter; arguments as `extras`, return value as a custom message | MECH | JSON only; the script cannot read the Airflow context |
+| `PythonVirtualenvOperator`, `@task.virtualenv` | `pipes_python_asset` `mode: uv` (or `virtualenv`) with the task's `requirements` and `python_version`: the callable keeps its own environment. Else run in the project environment and add the `requirements` (a conflict needs a separate code location) | MECH; REDESIGN when the callable reads the Airflow context | In the project environment, declare the lost isolation. `index_urls` maps to the component's `index_urls`; `system_site_packages`, `pip_install_options` and `inherit_env=False`: declare |
+| `ExternalPythonOperator`, `@task.external_python` | `pipes_python_asset` `mode: external_python` (`python_executable_env_var`, `value_from_custom_message: true`), or `PipesSubprocessClient` on that interpreter; arguments as `extras`, return value as a custom message | MECH | JSON only; the script cannot read the Airflow context. A missing interpreter must fail loudly, never fall back to the current one |
 | dbt (Cosmos `DbtDag`, `DbtTaskGroup`; `BashOperator` running `dbt`) | `dagster_dbt.DbtProjectComponent` (a `defs.yaml`) or `@dbt_assets` | MECH | Per-model assets and checks replace the Cosmos tasks. Map `ProfileConfig` to an `env_var()` `profiles.yml`; never copy a profiles file. Pin the dbt target to dev for validation |
 | dbt Cloud, Fivetran, Airbyte operators | The official integration (`dagster-dbt` Cloud, `dagster-fivetran`, `dagster-airbyte`) | MECH | |
 | Databricks (`DatabricksRunNowOperator`, `DatabricksSubmitRunOperator`, notebook, SQL) | `dagster-databricks` (Pipes or job client) or the registry's `databricks_resource` (`run_now_and_wait`, `submit_run_and_wait`) | JUDG | |
@@ -70,6 +75,8 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 | `BranchPythonOperator`, `@task.branch` | Optional outputs (`multi_asset` with `AssetOut(is_required=False)`) or a branch op in a `graph_asset` | MECH to JUDG | See control-flow.md |
 | `ShortCircuitOperator`, `@task.short_circuit` | Always-materialized decision asset plus a skippable marker | MECH to JUDG | See control-flow.md |
 | `@task.run_if(cond)` / `@task.skip_if(cond)` | The condition evaluated first in the step; skip as a short circuit | MECH | |
+| `BranchDateTimeOperator`, `BranchDayOfWeekOperator` | A branch whose callable compares the logical date (or now, with `use_task_logical_date=False`) with the bounds or weekdays: `task_graph_job` `branch: true`, or `conditional_asset` | MECH | Copy Airflow's comparison exactly: `target_lower` inclusive, `target_upper` exclusive; weekday names as `WeekDay` |
+| Cosmos per-task operators used alone (`DbtRunLocalOperator`, `DbtBuildLocalOperator`, `DbtSeedLocalOperator`, `DbtTestLocalOperator`, `DbtSnapshotLocalOperator`, any execution mode) | One asset per operator running the same dbt command (`DbtCliResource`, or `dbt_command_resource`) | MECH | No model-level lineage (the operator only holds a `select`). Cosmos settings: providers-and-factories.md, Cosmos |
 | Dynamic mapping (`.expand`, `.expand_kwargs`, `.partial().expand`) | `DynamicOut` + `.map()` + `.collect()` in a `graph_asset`; static partitions when the list is a literal set of independent keys; dynamic partitions when items are tracked units | REDESIGN | One partitioned or mapped asset, not N assets |
 | Mapped task group (`@task_group` + `.expand`) | A `@dg.graph` mapped over the items | REDESIGN | Do not unroll into one asset per item |
 | `trigger_rule` other than `all_success` | In a job of bash / Python tasks: `task_graph_job` `trigger_rule`; otherwise see control-flow.md | JUDG | Between separate assets Dagster only does `all_success` |
@@ -84,12 +91,12 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 
 | Airflow | Dagster | Class | Notes |
 |---|---|---|---|
-| Sensor at the start of a DAG (`S3KeySensor`, `FileSensor`, `HttpSensor`, `PythonSensor`, ...) | A `@dg.sensor` that checks the condition and yields `RunRequest` | JUDG | The wait moves outside the run: no timeout state |
-| Sensor in the middle of a DAG, short wait | A poll loop in the asset: check, sleep `poke_interval`, fail after `timeout` (skip with `soft_fail`) | MECH | Holds the worker like `mode="poke"` |
+| Sensor at the start of a DAG (`S3KeySensor`, `FileSensor`, `HttpSensor`, `PythonSensor`, ...) | A `@dg.sensor` that checks the condition and yields `RunRequest`; registry: `s3_monitor`, `gcs_monitor`, `filesystem_monitor`, `sftp_monitor`, `python_sensor` (`callable_path`), `sql_monitor` (new rows past a watermark) | JUDG | The wait moves outside the run: no timeout state. `http_poll_sensor` fires when the response *changes*, not when Airflow's `response_check` turns true: for `HttpSensor` use `python_sensor` around the check |
+| Sensor in the middle of a DAG, short wait | `wait_until_asset` (SKILL.md search table), or a poll loop in the asset: check, sleep `poke_interval`, fail after `timeout` (skip with `soft_fail`) | MECH | Holds the worker like `mode="poke"`. A sensor timeout fails without retry (`AirflowSensorTimeout`). `exponential_backoff`, `silent_fail`, `never_fail`: declare |
 | Sensor waiting on an async external job | Asset A submits and returns the job id; a sensor polls and requests the run of asset B | REDESIGN | Or Dagster Pipes |
-| `ExternalTaskSensor` | Dependency on the other DAG's asset plus `AutomationCondition.eager()` | JUDG | Not the same logical date unless both are partitioned alike. `execution_delta` / `execution_date_fn` need a partition mapping |
-| `TriggerDagRunOperator` | Asset dependency plus an automation condition; with `conf`, a `run_status_sensor` yielding `RunRequest(run_config=...)` | JUDG | `wait_for_completion` is not reproduced (separate run) |
-| Kafka / message-queue asset watcher | A sensor polling the topic | JUDG | |
+| `ExternalTaskSensor` | Dependency on the other DAG's asset plus `AutomationCondition.eager()` | JUDG | Not the same logical date unless both are partitioned alike. `execution_delta` / `execution_date_fn` need a partition mapping. For job-level coordination only: `event_automation` `run_status` trigger with `launch_job` (fires on any run of the job; cannot wait for one task). Custom `allowed_states` / `failed_states` and a sensor in the middle of a DAG need a decision-record line |
+| `TriggerDagRunOperator` | Asset dependency plus an automation condition; with no `conf`, `event_automation` (`run_status: SUCCESS` on this job, `launch_job` the other, also across code locations); with `conf`, a `run_status_sensor` yielding `RunRequest(run_config=...)` | JUDG | `wait_for_completion` is not reproduced (separate run). `reset_dag_run`, `logical_date` and `poke_interval` have no counterpart: declare them |
+| Kafka / message-queue asset watcher (`AssetWatcher(trigger=MessageQueueTrigger("kafka://..."))`), `AwaitMessageSensor` | `kafka_monitor` sensor (offsets in its cursor; launches `job_name` per poll, messages as op config under `op_name` or a run tag), or a `@dg.sensor` polling with `kafka_resource` | JUDG | `apply_function` filtering moves into the job's first step; the trigger's async loop is not reproduced |
 
 ## Behaviour
 
@@ -98,6 +105,7 @@ For provider operators, look first in [providers-and-factories.md](providers-and
 | `retries`, `retry_delay`, `retry_exponential_backoff` | `dg.RetryPolicy(max_retries=, delay=)` (no `backoff`: constant delay, Airflow's default); add `backoff=dg.Backoff.EXPONENTIAL` only for `retry_exponential_backoff` | MECH | Folded steps share one policy; registry fan-outs: `retry_backoff: fixed` |
 | `pool`, `pool_slots` | `pool="<name>"` on the asset or op (not on a `graph_asset`: put it on its ops); limit via `dagster instance concurrency set` | MECH | `pool_slots > 1` and per-run limits have no one-to-one form |
 | `max_active_tis_per_dag` | A pool of that size for the task | JUDG | Shared by every run |
+| `max_active_tis_per_dagrun`, DAG `max_active_tasks` | Executor `tag_concurrency_limits` (multiprocess executor) on a tag the step carries, within one run; or the executor's `max_concurrent` for the whole run | JUDG | Per run, unlike a pool |
 | `execution_timeout` | A deadline in the step (`signal.alarm`, a subprocess `timeout=`, the client's timeout) | MECH | |
 | `sla`, `sla_miss_callback` | `freshness_policy` on the asset; the callback becomes an alert on freshness | JUDG | SLA measures from the scheduled start; freshness from the last materialization |
 | XCom return value / TaskFlow argument | The asset's return value, read downstream as an input (IO manager) | MECH | |
@@ -127,7 +135,10 @@ These have no Dagster counterpart; rewrite the code that uses them.
 | `context["ti"]`, `get_current_context()` | `context: dg.AssetExecutionContext` (run id, partition key, log) | JUDG |
 | `ti.xcom_push` / `ti.xcom_pull` | Return values and inputs (see Behaviour) | JUDG |
 | `AirflowSkipException` | An optional output not yielded, or `airflow/state: skipped` metadata (`task_graph_job` also writes it as `task/state`; see control-flow.md) | JUDG |
-| `AirflowFailException` | `raise dg.Failure(..., allow_retries=False)` | MECH |
+| `AirflowFailException`, `AirflowSensorTimeout` | `raise dg.Failure(..., allow_retries=False)` (no retry, as Airflow) | MECH |
+| `AirflowTaskTimeout`, any other exception | An ordinary exception: retried by the `RetryPolicy`, as Airflow retries it | MECH |
+| `AirflowRescheduleException` | No counterpart (Dagster has no retry that does not count): a sensor, or a poll loop | JUDG |
+| `BaseHook.get_connection(id)`, `Connection.get(id)` in a callable | Keep the callable, read the connection from `AIRFLOW_CONN_<ID>` (Airflow's URI or JSON form) with a small helper, failing loudly when unset; the native form is a resource with `EnvVar` fields | MECH |
 | `DagRun`, `TaskInstance`, `XCom.get_many`, `@provide_session` with `session.query(...)` | `context.instance` (`get_runs`, `get_latest_materialization_event`), upstream asset values; a Variable or Connection query becomes an environment read | REDESIGN |
 | `ObjectStoragePath("s3://...")` | `pathlib.Path` for local, `universal_pathlib.UPath` or a resource for object stores | MECH |
 | `Asset` / `Dataset` objects, `outlet_events[...].extra` | Asset keys; extra becomes materialization metadata | MECH |
@@ -138,5 +149,6 @@ These have no Dagster counterpart; rewrite the code that uses them.
 |---|---|
 | dag-factory YAML | Read the YAML; migrate each generated DAG as above. When the same shape repeats many times, write one Dagster component (or a factory function) and one `defs.yaml` per instance |
 | A Python function that builds DAGs in a loop | One factory function returning asset definitions; values the callable reads from the enclosing function become module constants |
-| Cosmos | See the dbt row |
+| Cosmos | See the dbt row and providers-and-factories.md, Cosmos |
+| Blueprint (`class X(Blueprint[Config])`, `*.dag.yaml` with `steps`) | Already a config-driven template: one component, one instance per YAML (providers-and-factories.md, DAG factories) |
 | Jinja-heavy or computed DAGs | A text read may miss them; compare your DAG count with the instance's (`airflow dags list`) |
