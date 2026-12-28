@@ -54,6 +54,7 @@ The skill checks every Dagster API against the `dagster-expert` skill, which shi
 - `skills/migrating-runmyjobs-to-dagster-slim/references/redwoodscript.md`: RedwoodScript patterns and the RunMyJobs API, call by call.
 - `skills/migrating-runmyjobs-to-dagster-slim/references/examples.md`: three worked units with tested YAML and pytests.
 - `skills/migrating-runmyjobs-to-dagster-slim/references/repo-migration.md`: migrating a whole export.
+- `skills/migrating-runmyjobs-to-dagster-slim/references/edge-cases.md`: the rules the full edition's converter applies (mail, SAP, SQLPLUS, handlers, combined windows, events, partitions, locks, shared connections, the bridge), written out.
 - `commands/migrate-runmyjobs.md`: the `/migrate-runmyjobs [path]` command.
 - `agents/runmyjobs-migrator.md`: a subagent that migrates one unit and reports back.
 

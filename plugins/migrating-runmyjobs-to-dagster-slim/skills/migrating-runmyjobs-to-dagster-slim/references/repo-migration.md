@@ -39,7 +39,7 @@ Before the first wave, inventory across all units and build these once:
 
 - **Pools.** One table of queues: queue, pool name (lower snake case), limit (ExecutionSize, or what the user says), units that use it. The limits are instance settings: list the `dagster instance concurrency set <pool> <n>` commands for the cutover plan. A queue shared by several units completes only when every unit using it is migrated.
 - **Connections.** One table of every connection, database, SAP system and mail server named in the export, with its environment variable names (`RMJ_CONN_<NAME>`, `RMJ_SQLPLUS_<NAME>`, `SAP_<SYSTEM>_PASSWORD`, `SMTP_PASSWORD`). `.env.example` lists them all, without values.
-- **Resources.** One `smtp_resource` and one `sap_rfc_resource` per SAP system in `defs/shared/`, used by every unit by `resource_key`. Never one copy per unit.
+- **Resources.** One `smtp_resource`, one `sap_rfc_resource` per SAP system, and where the user prefers a shared connection over per-component env vars, one `sql_url_resource` per database, one `ssh_resource` per remote host, one `dbt_cloud_resource`, and one `resource_gate_resource` when any unit uses `resource_gate`, all in `defs/shared/`, used by every unit by `resource_key`. Never one copy per unit.
 - **Events.** One `external_asset_catalog` with every event raised outside the export (`rmj_event/<name>`), and the list of who must report each one.
 - **Shared scripts.** RedwoodScript libraries (`Library/`) and scripts called by several definitions: port once into a shared Python module, or keep the shell scripts on the code location and reference their path.
 
