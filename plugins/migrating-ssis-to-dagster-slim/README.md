@@ -38,6 +38,7 @@ The skill checks every Dagster API against the `dagster-expert` skill, which shi
 - `skills/migrating-ssis-to-dagster-slim/references/mapping.md`: what each task, data flow shape, data flow component, connection manager, parameter and schedule becomes in Dagster.
 - `skills/migrating-ssis-to-dagster-slim/references/control-flow.md`: precedence constraints, MaximumErrorCount and the package outcome, event handlers, a small task runner that keeps SSIS's statuses, containers, loops and Execute Package.
 - `skills/migrating-ssis-to-dagster-slim/references/expressions.md`: SSIS expressions in Python.
+- `skills/migrating-ssis-to-dagster-slim/references/behaviour-rules.md`: what hand-written task and data flow code must reproduce (result sets, file, FTP and mail tasks, each data flow component).
 - `skills/migrating-ssis-to-dagster-slim/references/reading-dtsx.md`: where everything lives in a `.dtsx`, `.conmgr`, `Project.params`, `.ispac`, environment script and Agent job.
 - `skills/migrating-ssis-to-dagster-slim/references/examples.md`: worked packages with their rewrites and tested pytests.
 - `skills/migrating-ssis-to-dagster-slim/references/repo-migration.md`: migrating a whole SSIS estate.

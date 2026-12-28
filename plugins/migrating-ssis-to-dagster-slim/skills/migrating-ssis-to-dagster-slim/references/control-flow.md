@@ -56,16 +56,16 @@ Write these cases into the expected-behaviour table. The commonest mistake is a 
 - **Bubbling.** An event raised by a task runs the handlers of that task, then of each enclosing container, then of the package: innermost out. A handler that sets `System::Propagate` to False stops the bubbling at its level.
 - An `OnPreExecute` / `OnPostExecute` handler on the package fires for the package **and for every task and container inside it** (`System::SourceName` tells them apart). Rewrites that run it only once are wrong; check `SourceName` the way the handler does.
 - A handler is itself a container: its tasks have their own constraints, and a failing handler task is an error too.
-- Whether `OnError` fires again for a container that fails because of a task inside it: *unverified*; the runner below fires it for the failing task only. Declare it when a package-level handler would log twice.
+- A failing container: the runner below fires `OnError` / `OnTaskFailed` for the failing task, then again for each container that fails because of it (a container is a task in its parent's runner), and `run_package` once more for the package, which is what the full edition's runtime does. Whether SSIS itself raises that second event is *unverified*: read `catalog.event_messages` for a failed run when a handler's count matters, and when it must fire once per task error, have the handler skip a `source` that is a container or the package. Declare which.
 
-In Dagster, keep handlers inside the asset or op with the task runner. A package-level `OnError` or `OnTaskFailed` handler that only notifies can instead be a run-failure sensor (`@dg.run_failure_sensor(monitored_jobs=[...])`) when its output is not needed by the package and its once-per-run firing (not once per error) is acceptable: declare it.
+In Dagster, keep handlers inside the asset or op with the task runner. A package-level `OnError` or `OnTaskFailed` handler that only notifies can instead be a run-failure sensor (`@dg.run_failure_sensor(monitored_jobs=[...])`, or `event_automation` with a `run_status` FAILURE trigger and an `email` action) when its output is not needed by the package and its once-per-run firing (not once per error) is acceptable: declare it.
 
 ## Across assets: which constraints survive a cut
 
 | SSIS | Between two assets | Inside one asset or op |
 |---|---|---|
 | Success, no expression | `deps=[upstream]`: the downstream asset does not run when the upstream fails (SSIS's NotRun) | Sequential code |
-| Failure | Not as an asset dependency. A run-failure sensor when the target only notifies and the package still fails | The task runner |
+| Failure | Not as an asset dependency. A run-failure sensor or `event_automation` when the target only notifies and the package still fails | The task runner |
 | Completion | Not as an asset dependency | The task runner (`try` / `finally` for a single pair) |
 | Any constraint with an expression | Not as an asset dependency | The task runner |
 | Package or container event handlers | Not across assets | The task runner |
@@ -108,11 +108,13 @@ def fire(handlers: list, event: str, source: str, v: dict, error: Exception = No
 
 
 def run_tasks(tasks: list, constraints: list, v: dict, max_errors: int = 1, handlers: list = (), disabled: set = frozenset(),
-              log: Callable = print, status: dict = None) -> dict:
+              log: Callable = print, status: dict = None, own: dict = None) -> dict:
     """tasks: [(name, fn)] in package order, fn(v) does the work. handlers: the enclosing containers' handler dicts, outermost first
-    ({"OnError": fn, "OnTaskFailed": fn, ...}). Fills and returns `status` ({task: "Success" | "Failure" | "NotRun"}); raises the first
-    error at the end when the container's error count reaches max_errors (a failure a Failure constraint handled still counts)."""
+    ({"OnError": fn, "OnTaskFailed": fn, ...}). own: {task: handler dict} for handlers on a task or container itself, which also see
+    its own events. Fills and returns `status` ({task: "Success" | "Failure" | "NotRun"}); raises the first error at the end when the
+    container's error count reaches max_errors (a failure a Failure constraint handled still counts)."""
     status = {} if status is None else status
+    own = own or {}
     errors, first = 0, None
     incoming = {}
     for c in constraints:
@@ -135,19 +137,35 @@ def run_tasks(tasks: list, constraints: list, v: dict, max_errors: int = 1, hand
             status[n] = "Success"
             log(f"{n}: disabled (counts as success)")
             continue
-        fire(handlers, "OnPreExecute", n, v)
+        hs = [*handlers, own[n]] if n in own else handlers
+        fire(hs, "OnPreExecute", n, v)
         try:
             fns[n](v)
             status[n] = "Success"
         except Exception as e:                       # a task failure is a status, as in SSIS
             status[n], errors, first = "Failure", errors + 1, first or e
             log(f"{n}: Failure: {e}")
-            fire(handlers, "OnError", n, v, e)
-            fire(handlers, "OnTaskFailed", n, v, e)
-        fire(handlers, "OnPostExecute", n, v)
+            fire(hs, "OnError", n, v, e)
+            fire(hs, "OnTaskFailed", n, v, e)
+        fire(hs, "OnPostExecute", n, v)
     if first is not None and errors >= max_errors:
         raise first
     return status
+
+
+def run_package(name: str, body: Callable, v: dict, handlers: dict = None):
+    """The package is an executable too: its handlers see its own OnPreExecute / OnPostExecute (and OnError / OnTaskFailed when it
+    fails), besides every event inside it. body() runs the top-level run_tasks with handlers=[handlers]."""
+    hs = [handlers] if handlers else []
+    fire(hs, "OnPreExecute", name, v)
+    try:
+        return body()
+    except Exception as e:
+        fire(hs, "OnError", name, v, e)
+        fire(hs, "OnTaskFailed", name, v, e)
+        raise
+    finally:
+        fire(hs, "OnPostExecute", name, v)
 ```
 
 The asset or op calls it, records the statuses, and fails exactly when SSIS's package would:
@@ -165,7 +183,7 @@ context.add_output_metadata({"tasks": dg.MetadataValue.json(statuses)})
 
 Passing `status` in keeps the statuses when the package fails, so the failure carries them; [examples.md](examples.md) tests both cases.
 
-A container (Sequence, a loop body) is a task whose function calls `run_tasks` for its children with its own `max_errors` and its handlers appended to the parent's list (`handlers=[*parent_handlers, {...}]`). When the child raises, the container counts as one failed task in its parent.
+A container (Sequence, a loop body) is a task whose function calls `run_tasks` for its children with its own `max_errors` and its handlers appended to the parent's list (`handlers=[*parent_handlers, {...}]`); pass the same dict as `own={"<container>": {...}}` in the parent's call so the container's handlers also see the container's own events. When the child raises, the container counts as one failed task in its parent. Use `run_package` when a package-level handler reacts to the package's own `OnPreExecute` / `OnPostExecute` (`System::SourceName` is the package name).
 
 Fallback to plain Python (`try` / `except` / `finally`) is fine for a single Failure or Completion pair with no handlers; say `fallback to plain Python: <reason>` in the decision record, and make sure the package still fails where SSIS's would.
 
@@ -175,11 +193,12 @@ Fallback to plain Python (`try` / `except` / `finally`) is fine for a single Fai
 - **For Loop.** `InitExpression` once; then while `EvalExpression` is true: the body, then `AssignExpression`. A NULL `EvalExpression` fails. Expressions are SSIS expressions ([expressions.md](expressions.md)).
 - **Foreach Loop.** The enumerator gives the items; `ForEachVariableMappings` assign item values to variables by `ValueIndex` (0-based) before each iteration.
   - *File enumerator:* folder, file spec (`*.csv`), retrieve full path / name and extension / name only, traverse subfolders. SSIS takes the file system's order; sort by path and declare it.
-  - *ADO enumerator:* the rows of an object variable a full-result-set Execute SQL filled (first table), each row a list of values.
-  - *From Variable* / *Item* enumerators: a list.
+  - *ADO enumerator:* the rows of an object variable a full-result-set Execute SQL filled (first table), each row a list of values. Only `EnumType` EnumerateRowsInFirstTable is this simple; other modes (all tables, a table's rows per table): JUDG.
+  - *From Variable* / *Item* enumerators: a list (Item rows are typed by their columns' data types).
+  - A `ValueIndex` past the end of a row fails the loop.
   - Property expressions on the enumerator (a folder from a parameter) are evaluated before the loop.
   - NodeList, SMO, Azure Blob and other enumerators: JUDG (rewrite the listing by hand) or REDESIGN.
-- A loop body's failure counts against the loop container's MaximumErrorCount; whether the loop continues after a failed iteration follows that count. When each item is its own data product, consider dynamic partitions or a fan-out instead, and say so.
+- A loop body's failure counts against the loop container's MaximumErrorCount; whether the loop continues after a failed iteration follows that count (the full edition stops the loop when one iteration's errors reach it). When each item is its own data product, consider dynamic partitions or a fan-out instead, and say so.
 
 ## Execute Package
 
@@ -197,3 +216,7 @@ Migrate a child before its parents. A child that fails fails the Execute Package
 - **Checkpoints** (`SaveCheckpoints`, restart from the failed task): not reproduced; Dagster's re-execution from failure covers assets, not tasks inside one asset. Declare it.
 - **Logging providers** and custom `OnPreExecute` / `OnPostExecute` logging to tables: the run's events replace them; keep the handler only when something reads the log table.
 - **Parallelism** (`MaxConcurrentExecutables`, independent branches): one asset runs tasks one after another; separate assets run in parallel under Dagster's executor.
+
+## A job of ops on `task_graph_job`
+
+A package that persists nothing, has only Success constraints (`LogicalAnd` true) and Completion constraints without expressions, no event handlers and MaximumErrorCount 1 on every container, can be a `task_graph_job` instead of one op through the runner: one step per task (`type: command` for Execute Process, `type: python` with `callable_path` for the rest), `depends_on` from the constraints, `trigger_rule: all_success` for Success and `all_done` for Completion (only where the Completion constraint's upstream always runs: `all_done` also runs after a step that never started because its own upstream failed, where SSIS's NotRun satisfies nothing). It runs independent tasks in parallel, as SSIS does, and the job fails when any step fails, as the package does. It has no rule for a Failure constraint, an expression or `LogicalAnd` false (OR): those packages stay on the runner. `cron_schedule` / `execution_timezone` and the `partition_*` fields are on the component.

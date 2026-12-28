@@ -74,14 +74,31 @@ pipeline
 - **Component type.** `componentClassID` is `Microsoft.OLEDBSource`, `Microsoft.OLEDBDestination`, `Microsoft.FlatFileSource`, `Microsoft.DerivedColumn`, `Microsoft.ConditionalSplit`, `Microsoft.Lookup`, `Microsoft.MergeJoin`, `Microsoft.UnionAll`, `Microsoft.Aggregate`, `Microsoft.Sort`, `Microsoft.DataConvert`, `Microsoft.Multicast`, `Microsoft.RowCount`, `Microsoft.SCD`, `Microsoft.OLEDBCommand`, `Microsoft.Pivot`, `Microsoft.Unpivot`, ... Format 6 uses GUIDs (OLE DB Source `{165A526D-D5DE-47FF-96A6-F8274C19826B}`, OLE DB Destination `{4ADA7EAA-136C-4215-8098-D7A7C27FC0D1}`, Data Conversion `{62B1106C-7DB8-4EC8-ADD6-4C664DFFC54A}`, Derived Column `{49928E82-9C4E-49F0-AABE-3812B82707EC}`); for other GUIDs read `contactInfo` (its first part names the component). Managed components (`Microsoft.ManagedComponentHost`) are named by the `UserComponentTypeName` property: ADO.NET source (`DataReaderSourceAdapter`), ADO.NET destination, Script Component, ODBC.
 - **Column mapping.** A destination input column's name is the upstream column (`cachedName`); the table column it writes is the external column its `externalMetadataColumnId` points to. A destination external column that no input points to is not written (it gets its default or NULL).
 - **Expressions.** Derived Column and Conditional Split keep `FriendlyExpression` (readable, `[Column]` names) and `Expression` (lineage ids, `#{...}`): translate the friendly one.
-- **Lookup.** `SqlCommand` (reference query), `CacheType` (0 full, 1 partial, 2 none), `NoMatchBehavior` (0 fail, 1 ignore / treat as error, 2 redirect), join columns via `JoinToReferenceColumn` on input columns, returned columns via `CopyFromReferenceColumn` on output columns.
+- **Lookup.** `SqlCommand` (reference query), `CacheType` (0 full, 1 partial, 2 none), `ConnectionType` (1: a Cache connection manager, not a query: JUDG), join columns via `JoinToReferenceColumn` on input columns, returned columns via `CopyFromReferenceColumn` on output columns. No-match handling takes two properties: `NoMatchBehavior` 1 sends unmatched rows to the *Lookup No Match Output*; 0 treats them as errors, and then the match output's error row disposition decides: `FailComponent` (the default) fails, `IgnoreFailure` passes the row on with NULL lookup columns, `RedirectRow` sends it to the error output.
+- **Other component properties** the rewrite needs:
+
+| Component | Properties |
+|---|---|
+| OLE DB Source | `AccessMode` 0 table (`OpenRowset`), 1 table name from a variable (`OpenRowsetVariable`), 2 SQL command (`SqlCommand`), 3 SQL from a variable (`SqlCommandVariable`); `ParameterMapping` (`"Parameter0:Input",{variable GUID};...`) |
+| OLE DB Destination | `AccessMode` 0 table, 1 table from a variable, 2 SQL command, 3 fast load, 4 fast load from a variable; `FastLoadOptions` (`TABLOCK,CHECK_CONSTRAINTS,ROWS_PER_BATCH=n`), `FastLoadKeepIdentity`, `FastLoadKeepNulls`, `FastLoadMaxInsertCommitSize`. ADO.NET destination: `TableOrViewName`; SQL Server Destination: `BulkInsertTableName` |
+| Flat File Source / Destination | Source: `RetainNulls`, `FileNameColumnName`; the connection's `DTS:DataRowsToSkip` (after the header). Destination: `Overwrite` (false appends), `Header` (extra text, written before the rows) |
+| Excel Source | `AccessMode` 0 sheet (`OpenRowset`, `Sheet1$`), 2 SQL command; `HDR=NO` in the connection's extended properties means no header row (columns `F1`, `F2`, ...) |
+| Conditional Split | Per output: `Expression` / `FriendlyExpression`, `EvaluationOrder`, `IsDefaultOut` |
+| Merge Join | `JoinType` 0 full, 1 left, 2 inner; `NumKeyColumns`; `TreatNullsAsEqual`; keys from the inputs' sort key positions |
+| Sort | Per input column: `NewSortKeyPosition` (order; negative is descending), `NewComparisonFlags` (ignore case, ...); `EliminateDuplicates` |
+| Aggregate | Per output column: `AggregationType` 0 group by, 1 count, 2 count all, 3 count distinct, 4 sum, 5 average, 6 minimum, 7 maximum; `AggregationColumnId` |
+| Data Conversion | Per output column: `SourceInputColumnLineageID`, data type, length, precision, scale |
+| Row Count | `VariableName` |
+| Pivot | Per input column: `PivotUsage` 0 pass through, 1 set key, 2 pivot key, 3 pivot value; per output column: `PivotKeyValue`; `PassThroughUnmatchedPivotKeys` |
+| Slowly Changing Dimension | `SqlCommand` (the dimension query), `CurrentRowWhere`, per input column `ColumnType` 1 business key, 2 changing, 3 historical, 4 fixed; `FailOnFixedAttributeChange`, `EnableInferredMember`, `UpdateChangingAttributeHistory`; outputs named *Unchanged*, *New*, *Fixed Attribute*, *Changing Attribute Updates*, *Historical Attribute Inserts*, *Inferred Member Updates* |
+| OLE DB Command | `SqlCommand` with `?` markers; input columns map to `Param_0`, `Param_1`, ... external columns |
 - **Error outputs.** An output with `isErrorOut="true"` that a path leaves from is a redirected error output: a decision-record line.
 
 ## Connection managers and parameters
 
 - A connection manager's `DTS:ConnectionString` holds server (`Data Source`), database (`Initial Catalog`), provider and authentication (`Integrated Security=SSPI` or `User ID`). Record those, never `Password=`.
 - A `DTS:PropertyExpression DTS:Name="ConnectionString"` (often `@[$Project::Cmgr_DW]`) means the string comes from a parameter at run time: the environment variable replaces both.
-- A flat file connection's `DTS:FlatFileColumns` list the columns with `DTS:ColumnDelimiter`, `DTS:DataType`, `DTS:TextQualified`; the connection holds `DTS:Format` (Delimited, FixedWidth, RaggedRight), `DTS:HeaderRowsToSkip`, `DTS:ColumnNamesInFirstDataRow`, `DTS:CodePage`, `DTS:TextQualifier`, `DTS:Unicode`.
+- A flat file connection's `DTS:FlatFileColumns` list the columns with `DTS:ColumnDelimiter`, `DTS:DataType`, `DTS:TextQualified`, `DTS:ColumnWidth` (fixed width); the connection holds `DTS:Format` (Delimited, FixedWidth, RaggedRight), `DTS:HeaderRowsToSkip`, `DTS:DataRowsToSkip`, `DTS:ColumnNamesInFirstDataRow`, `DTS:CodePage`, `DTS:TextQualifier` (`<none>` for none), `DTS:Unicode` (UTF-16). A File connection's `FileUsageType` 0 existing file, 1 create file, 2 existing folder, 3 create folder.
 - Parameter `DataType` is a TypeCode: 3 Boolean, 6 Int16, 9 Int32, 11 Int64, 14 Double, 15 Decimal, 16 DateTime, 18 String.
 - Variable `DTS:DataType`: 3 Int32, 7 DateTime, 8 String, 11 Boolean, 13 Object, 20 Int64, plus others; an Object variable usually holds a full result set.
 
