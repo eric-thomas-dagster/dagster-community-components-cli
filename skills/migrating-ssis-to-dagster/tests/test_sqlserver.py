@@ -171,8 +171,6 @@ def test_execute_sql_result_sets_on_sql_server(registry, mssql, monkeypatch):
     assert r.asset_value(dg.AssetKey("sqlresults__list_regions")) == [{"RegionCode": "E", "RegionName": "East"}, {"RegionCode": "W", "RegionName": "West"}]
 
 
-@pytest.mark.xfail(strict=True, reason="component-wishlist-open.md row 14: sql_to_database_asset sets IDENTITY_INSERT on a table without an identity "
-                                      "column (SQL Server error 8106) where SSIS's KEEPIDENTITY is harmless; remove once the registry fixes it")
 def test_flat_file_load_and_parameterized_fast_load_copy_on_sql_server(registry, mssql, tmp_path, monkeypatch):
     url = mssql()
     monkeypatch.setenv("SSIS_CONN_CMGR_DW", url)
