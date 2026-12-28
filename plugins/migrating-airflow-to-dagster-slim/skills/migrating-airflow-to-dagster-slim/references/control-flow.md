@@ -274,6 +274,8 @@ def processed() -> list:
 - Mapped task group: map a `@dg.graph` (the group body) over the items: `fan_out().map(group_body).collect()`. Collected in item order, so a pull with `map_indexes=1` is `collected[1]`. Do not unroll into one asset per item.
 - One failed item fails the run; the others ran; the step after `.collect()` does not run: the same as Airflow.
 - Items that are tracked units across runs: `DynamicPartitionsDefinition`, one partitioned asset.
+- `.map(f)`, `.zip(a, b)` and `.concat(...)` on an upstream result: the fan-out op builds the list as Airflow does (`[f(x) for x in src]`, `list(zip(a, b))` or `itertools.zip_longest` with `fillvalue`, `[*a, *b]`), with `f` copied unchanged. An item for which `f` raises `AirflowSkipException` is left out, as Airflow skips that instance.
+- Mapped operator classes (`MyOp.partial(...).expand(...)`): one instance per item, the `partial` arguments fixed and each item's values merged over them.
 - Fallback: a loop in the asset (`[process(i) for i in items]`); lost: per-item retries, visibility, partial restart.
 
 Header: `<mapped_task>: replaced by op `process_item` in asset `processed``. Record: `- mapped tasks: preserved` or `fallback to plain Python: <reason>`.
@@ -354,7 +356,8 @@ Record: `- timeouts/sla: preserved` or `not preserved: <why>`.
 
 - `{{ ds }}`, `{{ ds_nodash }}`, `{{ data_interval_start }}` / `_end`, `{{ logical_date }}`, `macros.ds_add`: a time-partitioned asset's `context.partition_key` / `context.partition_time_window`. An unpartitioned asset only has the run time, which is not Airflow 2's data interval: record `not preserved: ds is the run time`, or partition the asset.
 - An expression with no direct counterpart (`{{ logical_date.strftime('%H') }}`, a filter, `{% if %}`): compute it in Python. A Jinja construct you cannot translate is `not preserved`, not guessed.
-- `{{ params.x }}`: a `dg.Config` field. `{{ var.value.x }}`: an environment variable read by name. Connections: a `ConfigurableResource` with `dg.EnvVar` fields, injected as an argument (mockable in tests).
+- `{{ params.x }}`: a `dg.Config` field. `{{ var.value.x }}` / `{{ var.json.x }}`: an environment variable read by name (`AIRFLOW_VAR_<KEY>`; `json.loads` for `var.json`). `macros.json`, `macros.uuid`, `macros.random`, `macros.time`, `macros.dateutil`: the same Python modules in the render context. `{{ conn.x }}` and other `macros.*`: compute in Python or declare `not preserved`.
+- `templates_dict` and `templates_exts` (`.sql` / `.sh` file arguments): read the file and render it at run time with the same context; a missing template file fails the task, as in Airflow. Connections: a `ConfigurableResource` with `dg.EnvVar` fields, injected as an argument (mockable in tests).
 - **In a `defs.yaml` never write `{{ ds }}`**: Dagster renders component YAML through Jinja at load time and it silently becomes `''`. Use the component's own run-time template feature if its schema has one (some registry components take `template_vars: true` with single-brace tokens like `{ds}`), else compute the value in Python.
 - Partitioned assets change how the job is launched (one partition per run unless `BackfillPolicy.single_run()`, in which case read `context.partition_time_window`, not `context.partition_key`).
 
@@ -370,7 +373,7 @@ Record: `- templating / connections: preserved` or `not preserved: <why>`.
 
 Dagster isolates dependencies per code location (own virtualenv or image) or through Pipes; it does not build a virtualenv per step at run time.
 
-- `PythonVirtualenvOperator`, `@task.virtualenv`: run in the project environment and add the `requirements` to the project; on a conflict, a separate code location or a pre-built interpreter via Pipes. Record `- virtualenv: not preserved: runs in the project environment; added <reqs>`.
+- `PythonVirtualenvOperator`, `@task.virtualenv`: first choice `pipes_python_asset` (`mode: uv` or `virtualenv`, the task's `requirements`): the callable keeps its own environment, record `- virtualenv: preserved (pipes_python_asset mode uv)`. When the callable reads the Airflow context or its values are not JSON: run in the project environment and add the `requirements` to the project; on a conflict, a separate code location or a pre-built interpreter via Pipes. Record `- virtualenv: not preserved: runs in the project environment; added <reqs>`.
 - `ExternalPythonOperator`: `PipesSubprocessClient` on that interpreter (path from an env var, failing loudly when missing; never fall back to the current interpreter). The script uses `dagster_pipes.open_dagster_pipes()`, reads arguments with `pipes.get_extra(...)`, returns the value with `pipes.report_custom_message(...)`. JSON only; no Airflow context in the script.
 - `@task.docker`, `@task.kubernetes`: `PipesDockerClient` / `PipesK8sClient` / `PipesECSClient`, or executor step tags with an image. The image needs Python and `dagster-pipes`.
 
