@@ -247,6 +247,7 @@ attributes:
       invoke_url: "{{ env.SL_TASK_ENRICH_CUSTOMER_INVOKE_URL }}"
       for_each_upstream_row: true
       upstream_asset_key: load_customers__enrich_params
+      max_concurrency: 1              # one invocation at a time, in document order
       fail_fast: true
 ```
 

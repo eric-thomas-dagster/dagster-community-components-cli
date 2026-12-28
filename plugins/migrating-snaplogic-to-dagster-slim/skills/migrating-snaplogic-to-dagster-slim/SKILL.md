@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the .slp files are only read as JSON. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # SnapLogic to Dagster: spec, then rewrite
@@ -24,7 +24,7 @@ This is the slim edition of the migration skill from Eric's component library. T
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills); the older plugin named `dagster-expert` is now an empty stub, so uninstall it. Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
 - **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `uv add dagster-community-components`, then `dg scaffold defs ...` for new definitions.
-- **Resources and components from Eric's component library.** Every SnapLogic account kind has a resource component there (HTTP, Salesforce, Redshift, SQL Server, PostgreSQL, Oracle, SQL URL, Snowflake, Databricks, S3, SFTP, SMTP, Slack), plus `SnapLogicProjectComponent` for observing or triggering SnapLogic tasks, `ExternalAssetCatalogComponent` and `CronScheduleComponent`. If the `dagster-component` CLI is installed: `dagster-component search "<what>" --json`, then `info <id>` and `schema <id> --format json` before writing a `defs.yaml`; otherwise read the component's README and `dg list components --json`. [references/mapping.md](references/mapping.md) has the account-to-resource table and the methods to call. Never invent a component id, field or method.
+- **Resources and components from Eric's component library.** Every SnapLogic account kind has a resource component there (HTTP, Salesforce, Redshift, SQL Server, PostgreSQL, Oracle, SQL URL, Snowflake, Databricks, S3, SFTP, SMTP, Slack), plus `SnapLogicProjectComponent` for observing or triggering SnapLogic tasks, `ExternalAssetCatalogComponent`, `CronScheduleComponent`, `AutomationConditionApplicatorComponent` (pipeline-after-pipeline rules), `event_automation` (run-status triggers that launch a job: error pipelines), `object_store_copy_asset` (pipelines that only move files, or load flat files into a table), `ScriptEvaluatorComponent.run_script_hook` (Script snaps written as ScriptHooks) and `snowflake_copy_into_asset` (ELT Load into Snowflake). A component that calls an outside service takes the shared resource for the account (its `resource_key` / `table_resource_key` field) next to its credential fields: point it at the account's resource rather than repeating credentials. Never use a deprecated component (`cloud_storage_copy_asset`, the `*_to_database_asset` family): `dagster-component info <id>` says so. If the `dagster-component` CLI is installed: `dagster-component search "<what>" --json`, then `info <id>` and `schema <id> --format json` before writing a `defs.yaml`; otherwise read the component's README and `dg list components --json`. [references/mapping.md](references/mapping.md) has the account-to-resource table and the methods to call. Never invent a component id, field or method.
 
 **Where to look in `dagster-expert`**: `references/assets/advanced-patterns.md` (`@multi_asset`, `graph_multi_asset`), `references/assets/dependencies.md`, `references/automation/schedules.md`, `references/automation/sensors/run-status-sensors.md`, `references/automation/declarative-automation/INDEX.md`, `references/cli/check.md` and `list-defs.md`, `references/env-vars.md`. It has no page on resources or testing: check `dg.ConfigurableResource` and `dg.materialize` in the installed source.
 
@@ -43,7 +43,7 @@ This is the slim edition of the migration skill from Eric's component library. T
 
 ### 1. Intake
 
-Ask for: the `.slp` exports per project; the task list (task name, pipeline, kind: triggered, scheduled or Ultra; cron and timezone; for triggered tasks the invocation URL from Task Details, which the export does not hold); account names and kinds with the system each points at (never credentials); expression libraries (`.expr` files) the pipelines import; and **sample inputs with SnapLogic's outputs for the same run** per pipeline (without them, check 4 cannot run). Check each file is a pipeline export (has `snap_map`); report files that are not.
+Ask for: the `.slp` exports per project; the task list (task name, pipeline, kind: triggered, scheduled or Ultra; cron and timezone; for triggered tasks the invocation URL from Task Details, which the export does not hold); account names and kinds with the system each points at (never credentials); expression libraries (`.expr` files) the pipelines import; **sample inputs with SnapLogic's outputs for the same run** per pipeline (without them, check 4 cannot run); the Snaplex layout where networking matters; and which pipelines are business critical, with their run durations and failure rates from the runtime history (they set the wave order and what "works" means). Check each file is a pipeline export (has `snap_map`); report files that are not.
 
 ### 2. Inventory (read-only)
 
@@ -52,7 +52,7 @@ Enumerate by reading the JSON, so completeness does not depend on memory:
 - Per pipeline: snaps (instance id, class, label), links (with goto links), open views, parameters with defaults, accounts (label, `ref_class_id`), expression settings (count, and which are outside the translated subset), child pipelines (Pipeline Execute / Pipeline Loop targets: literal, a parameter, or an expression; in the export or not), the error pipeline, every location read and written (path or template, table, object, URL).
 - Estate-wide: snap class counts, shared accounts, who calls whom, which pipeline writes what another reads ([references/repo-migration.md](references/repo-migration.md), "The estate map").
 
-Classify each snap with [references/mapping.md](references/mapping.md): **MECH** (shaping, files, documented service calls), **JUDG** (a declared assumption: Router unmatched documents, HTTP output shape, Union order, Aggregate order), **REDESIGN** (Script, ELT Load / SCD2, AI snaps, Ultra tasks, run-time child pipelines). A class with no row is a finding.
+Classify each snap with [references/mapping.md](references/mapping.md): **MECH** (shaping, files, documented service calls), **JUDG** (a declared assumption: Router unmatched documents, HTTP output shape, Union order, Aggregate order), **REDESIGN** (Script snaps that are not ScriptHooks, ELT Load / SCD2, AI snaps, Ultra tasks, run-time child pipelines). A class with no row is a finding. Exact per-snap rules: [references/snap-rules.md](references/snap-rules.md).
 
 ### 3. Tier, go/no-go and waves
 
@@ -68,6 +68,8 @@ Write `rewrite/<pipeline>.spec.md`. Facts only, from the JSON:
 - **Data:** every location read and written, with the asset key it gets ([references/mapping.md](references/mapping.md)).
 - **Children:** each Pipeline Execute / Loop call, its parameters, in the export or not.
 - **Purpose:** one or two sentences, marked *inferred*.
+
+A literal setting or parameter default whose name looks like a credential (`password`, `secret`, `token`, `api_key`, `client_secret`, ...) is written `<redacted>` in the spec, and the spec says how many were.
 
 End every spec with these fixed lists.
 
@@ -91,9 +93,9 @@ Before writing code, add to the spec one row per target for the sample input: ta
 
 **Paths.** A path with no scheme (SnapLogic's own file store) resolves under the folder named by `SNAPLOGIC_FILE_ROOT`: `Path(os.environ["SNAPLOGIC_FILE_ROOT"]) / path.lstrip("/")`. Other schemes go through their resource (mapping.md, Files).
 
-**Parameters, partitions, children, errors.** Parameters become a `dg.Config` on the asset with the export's defaults. One date-like parameter becomes daily partitions. Pipeline Execute of a child in the export becomes a function call (per document, with parameters) or an asset dependency (once, no data); a child outside the export becomes a `SnapLogicProjectComponent` task (bridge). The error pipeline becomes a stopped `@dg.run_failure_sensor`. Details: [references/mapping.md](references/mapping.md), Orchestration; patterns: [references/examples.md](references/examples.md).
+**Parameters, partitions, children, errors.** Parameters become a `dg.Config` on the asset with the export's defaults. Exactly one date-named parameter with an ISO default becomes daily partitions (the rule is in mapping.md). Pipeline Execute of a child in the export becomes a function call (per document, with parameters; the child's open input view takes the parent's document) or an asset dependency (once, no data); a child outside the export becomes a `SnapLogicProjectComponent` task (bridge, one invocation per document). The error pipeline becomes a stopped `@dg.run_failure_sensor` (or an `event_automation` rule in YAML). Details: [references/mapping.md](references/mapping.md), Orchestration; patterns: [references/examples.md](references/examples.md).
 
-**What to write.** Under `src/<pkg>/defs/<pipeline>/`: `<pipeline>.py` with the assets, a job named after the pipeline (`dg.define_asset_job("<pipeline>", selection=...)`) and, when the task list gives a schedule, a `dg.ScheduleDefinition` with that cron and timezone created stopped (or a `CronScheduleComponent` in `schedule/defs.yaml`). A pipeline another pipeline feeds gets `automation_condition=dg.AutomationCondition.eager()` instead of a schedule. Keep each `defs.yaml` in its own subfolder: `dg` treats a folder holding `defs.yaml` as one component and does not load Python files beside it.
+**What to write.** Under `src/<pkg>/defs/<pipeline>/`: `<pipeline>.py` with the assets, a job named after the pipeline (`dg.define_asset_job("<pipeline>", selection=...)`) and, when the task list gives a schedule, a `dg.ScheduleDefinition` with that cron and timezone created stopped (or a `CronScheduleComponent` in `schedule/defs.yaml`). A pipeline another pipeline feeds gets no schedule: it runs when its upstream pipeline's assets update, with `automation_condition=dg.AutomationCondition.eager().allow(<the upstream pipeline's assets>)`, never a bare `eager()`. A bare `eager()` also waits on the never-materialized source `AssetSpec`s and so never fires. The YAML form is an `AutomationConditionApplicatorComponent` rule (`preset: eager`, `allow_selection`) in `defs/<pipeline>/automation/defs.yaml`. Keep each `defs.yaml` in its own subfolder: `dg` treats a folder holding `defs.yaml` as one component and does not load Python files beside it.
 
 A minimal shape (the whole module and its test are in [references/examples.md](references/examples.md)):
 
@@ -120,9 +122,9 @@ def split_orders_files(context: dg.AssetExecutionContext, config: SplitOrdersCon
 
 Every key named must exist in the loaded definitions. Then list the components and resources used (id and fields set) and anything not preserved.
 
-**The decision record.** Under the header, a paragraph starting `Decision record:`, then one line per behaviour the spec shows: `- <behaviour>: preserved`, `- <behaviour>: not preserved: <why>`, or `- <behaviour>: assumed: <rule used>`. Verdict first, then detail. Behaviours to cover when present: `expressions` (each untranslated one, or "all translated"), `null-safe access`, `csv parsing`, `csv formatting`, `json framing`, `router unmatched documents`, `union order`, `join`, `aggregate order`, `sort nulls`, `data validation`, `file paths`, `file action`, `http output shape`, `http errors`, `pagination`, `salesforce api`, `sql`, `accounts`, `parameters`, `child pipelines`, `error pipeline`, `error views`, `retries`, `schedule`, `failure semantics`. A line with no verdict is not counted.
+**The decision record.** Under the header, a paragraph starting `Decision record:`, then one line per behaviour the spec shows: `- <behaviour>: preserved`, `- <behaviour>: not preserved: <why>`, or `- <behaviour>: assumed: <rule used>`. Verdict first, then detail. Behaviours to cover when present: `expressions` (each untranslated one, or "all translated"), `null-safe access`, `csv parsing`, `csv formatting`, `json framing`, `router unmatched documents`, `union order`, `join`, `aggregate order`, `sort nulls`, `data validation`, `file paths`, `file action`, `http output shape`, `http errors`, `pagination`, `salesforce api`, `sql`, `accounts`, `parameters`, `child pipelines`, `error pipeline`, `error views`, `retries`, `schedule`, `failure semantics`, `script`, `settings not applied` (runtime-only settings holding a non-default value, mapping.md). A line with no verdict is not counted.
 
-**Catalog on every asset** (changes no run): `group_name` the pipeline, `description` from the snap labels, `kinds` naming the systems touched, `owners` from the pipeline's author when it is an email, `dagster/row_count` (documents written) and the paths or table written as materialization metadata, `dagster/table_name` or `dagster/uri` on targets and sources where they apply.
+**Catalog on every asset** (changes no run): `group_name` the pipeline, `description` from the snap labels, `kinds` naming the systems touched, `owners` from the pipeline's author when it is an email, `code_version` from a hash of the `.slp`, `dagster/row_count` (documents written) and the paths or table written as materialization metadata, `dagster/table_name` or `dagster/uri` on targets and sources where they apply, and column schema and lineage where a Mapper feeds a table ([references/snap-rules.md](references/snap-rules.md#catalog-extras)).
 
 **Asset checks.** A Data Validator becomes a blocking `@dg.asset_check` that fails when documents were rejected. Add a non-blocking check that warns when a run writes nothing, if the pipeline's owner expects data every run.
 
@@ -148,7 +150,7 @@ A pipeline is accepted only when all of these pass. Record each result in the mi
 4. **Parity** (when the customer gave SnapLogic's output for the sample): the rewrite's outputs equal SnapLogic's (JSON compared parsed, CSV as rows, other text with line endings normalised). Otherwise record `parity: not run (no SnapLogic output)`, and the report says so.
 5. **No secret values:** `grep -rn -i -E "(password|secret|token|api_key|client_secret)\s*[:=]\s*['\"][^'\"]+" src/` finds nothing, and no URL with embedded credentials (`://[^/@:]+:[^/@]+@`).
 6. **No invented APIs:** every import resolves in the project's environment, every `defs.yaml` `type:` is listed by `dg list components --json`, every resource method called exists in the installed package, and the helper module's tests pass.
-7. **Every snap accounted for:** each snap id from the inventory (and the error pipeline) appears once in the header, and each key it names appears in `dg list defs --json`.
+7. **Every snap accounted for:** each snap id from the inventory (and the error pipeline) appears once in the header, and each key it names appears in `dg list defs --json`. Link order kept: for every link between two snaps that map to different assets, the later snap's asset is downstream of the earlier one's (goto links and dropped snaps excepted).
 8. **No stub left:** `grep -rn "SnapLogicCaveat(\|SNAPLOGIC-CAVEAT" src/` finds nothing outside `sl_ops.py`'s own definitions and its documented raises, or the pipeline is deferred with those snaps named.
 9. **Decision record** covers every behaviour the spec shows.
 10. **No coercion leak:** no expression was translated with bare Python `==`, `+`, truthiness or `or` / `and` on values that can be text, numbers or null; check each translation uses `sl.eq`, `sl.concat`, `sl.b`.
@@ -159,7 +161,7 @@ If a check fails, fix it and retry with the failure in context (cap around ten a
 
 ### 9. Side by side, then cutover
 
-Run the SnapLogic task and the Dagster job on the same non-production inputs, each writing to its own location, and compare as in check 4. Then write `cutover-<pipeline>.md`: the SnapLogic task to disable and the Dagster schedule or sensor to enable, accounts by name, what stayed bridged or deferred, parity evidence, rollback (re-enable the task, stop the schedule), decommission. You never disable, start or delete anything in production yourself: print the steps for a person, one pipeline at a time. Do not cut over a pipeline with an open stub.
+Run the SnapLogic task and the Dagster job on the same non-production inputs, each writing to its own location, and compare as in check 4. Then write `cutover-<pipeline>.md`: the SnapLogic task to disable and the Dagster schedule or sensor to enable, accounts by name, what stayed bridged or deferred, parity evidence, rollback (re-enable the task, stop the schedule), decommission. The SnapLogic task is stopped, not deleted, until Dagster has run a full cycle cleanly. You never disable, start or delete anything in production yourself: print the steps for a person, one pipeline at a time. Do not cut over a pipeline with an open stub.
 
 ### 10. Report
 
@@ -168,7 +170,8 @@ State the tier and outcome per pipeline, every snap's outcome, the losses plainl
 ## References
 
 - [references/reading-pipelines.md](references/reading-pipelines.md): the `.slp` JSON: snaps, settings, views, links, accounts, parameters, and the settings keys of each snap.
-- [references/mapping.md](references/mapping.md): every construct and snap to Dagster: assets, accounts to resources (with methods), shaping, files, services, orchestration.
+- [references/mapping.md](references/mapping.md): every construct and snap to Dagster: assets and asset keys, accounts to resources (with fields and methods), shaping, files, services, orchestration.
+- [references/snap-rules.md](references/snap-rules.md): the exact rule per snap: defaults, parsers and formatters, shaping, pass-through and empty results, HTTP pagination, catalog extras.
 - [references/expressions.md](references/expressions.md): the strict helper module, the translation table, what not to translate, and its tests.
 - [references/examples.md](references/examples.md): a whole pipeline rewritten and tested; account, Pipeline Execute and error pipeline patterns.
 - [references/repo-migration.md](references/repo-migration.md): tiers (observe, bridge, rewrite), estate layout, shared accounts, the estate map, parallel subagents, waves.

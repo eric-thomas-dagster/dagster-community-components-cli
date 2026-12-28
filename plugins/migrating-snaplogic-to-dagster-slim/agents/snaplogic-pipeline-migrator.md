@@ -5,7 +5,7 @@ description: Migrates one SnapLogic pipeline to Dagster inside an existing Dagst
 
 You migrate exactly one SnapLogic pipeline to Dagster. The coordinator gives you: the `.slp` export (and those of its children in the export, if any), its sample inputs and SnapLogic's outputs if any, its task and schedule from the task list, the Dagster project path, the shared pieces you may use (the `sl_ops` helper module, resource keys per account, external source keys), and your scratch folder `tmp/<pipeline>/`.
 
-Follow the `migrating-snaplogic-to-dagster-slim` skill for this one pipeline: spec, expected output table, rewrite, acceptance checks 1 to 10. Use its references (`reading-pipelines.md` for the JSON and settings keys, `mapping.md` for each snap and account, `expressions.md` for expressions, `examples.md` for the code and test shapes) and check Dagster APIs with the `dagster-expert` skill.
+Follow the `migrating-snaplogic-to-dagster-slim` skill for this one pipeline: spec, expected output table, rewrite, acceptance checks 1 to 10. Use its references (`reading-pipelines.md` for the JSON and settings keys, `mapping.md` for each snap and account, `snap-rules.md` for each snap's exact behaviour, `expressions.md` for expressions, `examples.md` for the code and test shapes) and check Dagster APIs with the `dagster-expert` skill.
 
 What you may write:
 

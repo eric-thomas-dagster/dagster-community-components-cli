@@ -60,7 +60,7 @@ Class suffix after `com-snaplogic-snaps-`. Keys confirmed from public exports un
 | File Reader | `binary-simpleread` | `filePath` (URL: `s3://`, `sftp://`, `http(s)://`, `file:///`; no scheme, `sldb:///` or `plexfs:/` = SnapLogic's own file store). Binary output |
 | File Writer | `binary-write` | `filename`, `fileAction` (`OVERWRITE`, `APPEND`, `IGNORE`, `ERROR`), `createDir`, `writeHeader`. Binary input |
 | S3 File Reader / Writer | `binary-s3filereader`, `binary-s3filewriter` | as File Reader / Writer on an `s3://` path (SnapLogic also writes `s3:///bucket@endpoint/key`) |
-| S3 Upload / Download | `s3-s3upload`, `s3-s3download` | `bucket`, `objectKey` |
+| S3 Upload / Download | `s3-s3upload`, `s3-s3download` | `bucket`, `objectKey`; `acl`, `cannedACL`, `userDefinedMetadata`, `objectTags`, `versionId` |
 | File Delete, Directory Browser | `binary-delete`, `binary-directorybrowser` | `deleteAction`; `Directory`, `Filter` |
 | CSV Parser | `transform-csvparser` | `delimiter`, `quoteCharacter`, `containsHeader`, `skipLines`, `columnList` (rows `columns`), `ignoreEmptyData`. Every value comes out as a string |
 | CSV Formatter | `transform-csvformatter` | `delimiter`, `quoteCharacter`, `quoteMode` (`ALL`, `MINIMAL`), `writeHeader`, `useDefinedHeader`, `writeBOM`, `newlineCharacter`. The header is the first document's keys |
@@ -93,15 +93,15 @@ Class suffix after `com-snaplogic-snaps-`. Keys confirmed from public exports un
 | Salesforce SOQL | `salesforce-query` | the query (key *unconfirmed*: the one setting holding `SELECT ... FROM`), `includeDeleted` |
 | Salesforce Create | `salesforce-create` | `objectType`, `salesforceApi` (Bulk is the documented default), `passThrough` |
 | Redshift / SQL Server Select | `redshift-select`, `sqlserver-select` | `schemaName`, `tableName`, `whereClause`, limit / offset; `outputFields`, `orderBy` rows *unconfirmed* |
-| Redshift / SQL Server / Oracle / JDBC / MySQL / PostgreSQL / Databricks / Snowflake Execute | `<db>-execute` | `sqlStatement` |
+| Redshift / SQL Server / Oracle / JDBC / MySQL / PostgreSQL / Databricks / Snowflake Execute | `<db>-execute` | `sqlStatement` (Databricks Multi Execute: `sqlStatements`) |
 | SQL Server Delete | `sqlserver-delete` | `deleteCondition` |
 | Redshift Delete | `redshift-delete` | table; the condition key *unconfirmed* |
-| `<db>` Insert | `<db>-insert` | schema, table, `createTable`, Preserve case sensitivity |
-| Email Sender | `email-emailsender` | to / subject / body, `emailType` (HTML or text), attachments, `tableDataPath` |
+| `<db>` Insert | `<db>-insert` | `schemaName`, `tableName`, `createTable`, `preserveCaseSensistiveness` (Preserve case sensitivity, spelled so), Snowflake `isIcebergTable` |
+| Email Sender | `email-emailsender` | `to`, `cc`, `bcc`, `from`, `subject`, `body`, `emailType` (HTML or text), `attachments`, `tableDataPath`, `batchSize`, `passThrough` |
 | Pipeline Execute | `flow-pipeexec` | `pipeline` (a path `/org/space/project/name`, a bare name, or an expression), `params` rows `paramName`, `paramValue`, `reuse`, `batchSize`, `poolSize` |
-| Pipeline Loop | `flow-pipeloop` | the child, `iterationLimit`, `stopCondition`, `debugIterationOutput` |
+| Pipeline Loop | `flow-pipeloop` | `pipeline` (the child), `params` rows, `loopOptions` holding `iterationLimit`, `stopCondition`, `debugIterationOutput` (no public export: keys from the full edition's converter, treat as *unconfirmed* if they differ) |
 | ELT Select / Transform / Load / SCD2 | `elt-*` | build or run SQL in a warehouse |
-| Script | `script-*` | the script body (JavaScript, Python ScriptHook): read it, reimplement it |
+| Script | `script-*` | `language`, `execution_mode`, `script` / `editable_content` (the body). A ScriptHook (`input.hasNext()`, `output.write`, `error.write`) can run unchanged through `run_script_hook` (mapping.md); anything else: read it, reimplement it |
 
 Not listed: read the snap's page in SnapLogic's documentation (docs-snaplogic.atlassian.net) and a real export of it before converting it.
 

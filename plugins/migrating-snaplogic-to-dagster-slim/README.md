@@ -41,6 +41,7 @@ The skill checks every Dagster API against the `dagster-expert` skill, which shi
 - `skills/migrating-snaplogic-to-dagster-slim/SKILL.md`: the workflow, hard rules and acceptance checks.
 - `skills/migrating-snaplogic-to-dagster-slim/references/reading-pipelines.md`: the `.slp` JSON and the settings keys of each snap, with unconfirmed keys marked.
 - `skills/migrating-snaplogic-to-dagster-slim/references/mapping.md`: every snap and construct to Dagster, and each account kind to a resource component with its methods.
+- `skills/migrating-snaplogic-to-dagster-slim/references/snap-rules.md`: the exact rule per snap (defaults, parsers and formatters, shaping, pass-through, HTTP pagination, catalog extras).
 - `skills/migrating-snaplogic-to-dagster-slim/references/expressions.md`: the strict helper module, the translation table and its tests.
 - `skills/migrating-snaplogic-to-dagster-slim/references/examples.md`: a whole pipeline rewritten and tested, and the account, Pipeline Execute and error pipeline patterns.
 - `skills/migrating-snaplogic-to-dagster-slim/references/repo-migration.md`: tiers (observe, bridge, rewrite) and migrating an estate.
