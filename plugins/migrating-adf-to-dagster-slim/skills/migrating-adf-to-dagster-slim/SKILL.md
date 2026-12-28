@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the factory export is only read as text. Needs no Azure access, environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # Azure Data Factory to Dagster: spec, then rewrite
@@ -23,7 +23,7 @@ This is the slim edition of the ADF migration skill from Eric's component librar
 ## Companion skills and tools
 
 - **`dagster-expert` (load it).** The authority for Dagster APIs. It ships in Dagster's `dagster` plugin (`/plugin install dagster@dagster`, from github.com/dagster-io/skills). Check every Dagster name and signature with it, `dg --help`, `dg list components --json` or the installed source. Never write a Dagster API from memory.
-- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions. Add the component library with `uv add dagster-community-components` (0.10.290 or later; the field names below were checked against it).
+- **Create the project with the CLI**, never by hand: `uvx create-dagster project <name> --uv-sync`, then `dg scaffold defs ...` for new definitions. Add the component library with `uv add dagster-community-components` (0.10.290 or later; the field names below were checked against it; 0.10.307 or later for the Mapping Data Flow ops).
 - **Components first.** Before hand-writing an asset for an activity, look for a component in Eric's component library (if the `dagster-component` CLI is installed: `dagster-component search "<service> <action>" --json`, then `info <id>` and `schema <id> --format json` before writing a `defs.yaml`), or an official `dagster-<vendor>` integration. Never claim "no component exists" without searching. Never invent a component id or field. A `defs.yaml` names the class: `type: dagster_community_components.<ClassName>`.
 
 **Search terms for common activities** (then `info` and `schema` before writing YAML; the full table is [references/mapping.md](references/mapping.md)):
@@ -94,7 +94,7 @@ Classify each activity: **MECH** (mechanical), **JUDG** (needs a judgment call),
 
 ### 3. Go/no-go and wave plan
 
-Before rewriting, state what the team gives up and whether each loss has an answer: Copy connector breadth (which of the estate's source and sink pairs have a component; application connectors such as SAP, Salesforce or Dynamics need a closer look), Mapping Data Flows (rewritten as pandas or SQL, not run on Spark), Power Query (wrangling) data flows, self-hosted integration runtimes (network path), event triggers (push becomes poll), SSIS packages (kept on SSISDB through `ssis_workspace`, or migrated with the SSIS skill), the ADF monitoring UI. Outcome: migrate, migrate with conditions (record them; the common case), or not yet (name the unmitigated losses).
+Before rewriting, state what the team gives up and whether each loss has an answer: Copy connector breadth (which of the estate's source and sink pairs have a component; application connectors such as SAP, Salesforce or Dynamics need a closer look), Mapping Data Flows (rewritten onto `warehouse_pipeline` or `pandas_pipeline` / `polars_pipeline` ops, not run on Spark; a few transformations have no component form), Power Query (wrangling) data flows, self-hosted integration runtimes (network path), event triggers (push becomes poll), SSIS packages (kept on SSISDB through `ssis_workspace`, or migrated with the SSIS skill), the ADF monitoring UI. Outcome: migrate, migrate with conditions (record them; the common case), or not yet (name the unmitigated losses).
 
 Order the work in waves: first scheduled pipelines of plain Copy, SQL and stored-procedure activities with high lineage value; last the redesign-heavy ones (data flows, event triggers, deep control flow). Pick two or three pilot pipelines that cover a schedule, a tumbling window or event trigger, and control flow with a failure path, and take them all the way through before fanning out.
 
@@ -198,7 +198,7 @@ Name nested activities by their path (`EachItem/IsB/PickB`). Add `reimplemented`
 
 **Catalog on every asset** (changes no run): `group_name` after the pipeline (or its folder), `kinds` naming the systems touched (`azure_sql`, `azure_blob`, `synapse`, `databricks`, ...), `owners` from the pipeline owner, `tags` from annotations (short plain strings; a URI or path goes in `metadata` or `description`, never a tag), `description` from the pipeline or activity description, size metadata (`dagster/row_count`, rows copied) never the data itself, external tables and files the pipeline reads but no pipeline writes as `dg.AssetSpec`s, a freshness policy when a schedule or tumbling window starts the pipeline (warn at 1.5 times its longest gap between ticks, fail at 2: [references/triggers.md](references/triggers.md#freshness-from-the-trigger)).
 
-**Asset checks.** A Copy that moved no rows (or no files) warns (a non-blocking check, as ADF reports it but does not fail; a copy that did not run passes); a terminal SQL table output gets a non-blocking `has_rows` check; a Validation activity or a data flow Assert is a check on the asset it guards. Add checks only where the source shows something checkable.
+**Asset checks.** A Copy that moved no rows (or no files) warns (a non-blocking check, as ADF reports it but does not fail; a copy that did not run passes); a terminal SQL table output gets a non-blocking `has_rows` check; a Validation activity is a check on the asset it guards; a data flow Assert is the pipeline component's `assert` op (it fails the asset, or records flags with `on_failure: record`). Add checks only where the source shows something checkable.
 
 **Code hygiene.**
 - Never write `from __future__ import annotations`. Dagster reads type hints at runtime, so postponed annotations break asset and component loading.

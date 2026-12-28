@@ -58,7 +58,7 @@ The plugin ships only markdown (a skill, a slash command and a subagent definiti
 - Run converted code against a production database, storage account or workspace without your explicit approval of that exact target.
 - Stop, start or delete triggers or pipelines in your factory, or start schedules in Dagster production: it prints the cutover commands for a person to run.
 - Invent a component, field or Dagster API, or silently drop an activity: what it cannot convert becomes a loud `ADF-CAVEAT` stub and a deferred item.
-- Run Mapping Data Flows on Spark: it rewrites their logic in SQL or pandas, and refuses the transformations it cannot reproduce.
+- Run Mapping Data Flows on Spark: it rewrites their logic onto the `warehouse_pipeline` or `pandas_pipeline` / `polars_pipeline` components (SQL, pandas or polars ops), and refuses the transformations that have no component form.
 
 It works best in Claude Code or another agent with a shell; on claude.ai it can plan a migration and draft code, but cannot run the checks.
 
