@@ -75,7 +75,8 @@ Other short names you will meet: reporting `PortfolioComposerTable`, `PortfolioC
 | Unique | `Unique`, `Duplicates` | `Input` |
 | Append Fields | `Output` | `Targets`, `Source` |
 | Find Replace | `Output` | `Targets` (F), `Source` (R) |
-| Dynamic Rename | `Output` | `Input`, `Right` (R) |
+| Dynamic Rename | `Output` | `Targets` (L), `Source` (R) |
+| Cleanse macro | `Output26` | `Input2` |
 | Detour | `Left`, `Right` | `Input` |
 | Python / R tool | `Output1`..`Output5` | `Input` (named `#1`, `#2`, ...) |
 
@@ -110,10 +111,10 @@ Element paths are relative to `Properties/Configuration`.
 | `Tile` | `Method`, `EqualRecords/NumTiles`, `EqualRecords/SortField`, `Manual/Field`, `Manual/Cutoffs`, `UniqueValue/Field`, `GroupFields/Field` |
 | `GenerateRows` | `UpdateField`, `UpdateField_Name`, `CreateField_Name`, `CreateField_Type`, `CreateField_Size`, `Expression_Init`, `Expression_Cond`, `Expression_Loop` |
 | `FindReplace` | `FieldFind` (the searched field), `FieldSearch` (the lookup's find value), `FindMode`, `NoCase`, `MatchWholeWord`, `ReplaceMode`, `ReplaceAppendFields/Field` |
-| `TextToColumns` | `Field`, `Delimeters@value` [sic], `NumFields`, `ErrorHandling`, `RootName`, `Flags` (split to rows saves neither ErrorHandling nor RootName: no `RootName` means split to rows, whatever `NumFields` says) |
+| `TextToColumns` | `Field`, `Delimeters@value` [sic], `NumFields`, `ErrorHandling`, `RootName`, `Flags` (split to rows saves neither ErrorHandling nor RootName: no `RootName` element means split to rows, whatever `NumFields` says; an empty `RootName` element means columns named `1`, `2`, `3`) |
 | `RegEx` | `Field`, `RegExExpression@value`, `CaseInsensitve` [sic], `Method`, `ParseComplex/Field`, `Match/ErrorUnmatched` |
 | `DateTime` | `IsFrom`, `InputFieldName`, `Format`, `OutputFieldName`, `Language` |
-| `DynamicRename` | `RenameMode`, `Fields/Field`, `Expression`, `AddPrefixSuffix/Type`, `AddPrefixSuffix/Text`, `RemovePrefixSuffix/...` |
+| `DynamicRename` | `RenameMode` (`FirstRow`, `Formula`, `Add`, `Remove`, `RightInputRows`), `Fields/Field`, `NamesFromRows/OldName`, `NamesFromRows/NewName`, `NamesFromRows/InputMode`, `Expression`, `AddPrefixSuffix/Type`, `AddPrefixSuffix/Text`, `RemovePrefixSuffix/...` |
 | `DynamicInput` | `Mode`, `InputConfiguration/Configuration/File`, `ReadList_Field`, `ReadList_Type` |
 | `Download` | `URLField`, `Payload/HTTPAction`, `Headers/NameValues/NameValue`, `Payload/...`, `OutputMode`, `UserName`, `Password` (never copy) |
 | `JupyterCode` (Python tool) | the notebook JSON (cells) inside the configuration |

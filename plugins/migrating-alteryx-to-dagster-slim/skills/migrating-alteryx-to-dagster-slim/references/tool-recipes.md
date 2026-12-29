@@ -74,7 +74,20 @@ def multi_row(df, field, fn, out_type=None, size=None, other_rows="0 or Empty", 
 
 **Select Records.** One range per line or comma: `N`, `A-B`, `-B` (1..B), `A+` (A to the end); 1-based; output in record order, each row once.
 
-**Data Cleansing.** Options: remove rows that are Null in every column, remove columns that are Null in every row (empty strings are not Null); for the selected fields: numeric Nulls to 0 and text Nulls to `""` (both on by default), trim leading and trailing whitespace (on by default), collapse runs of whitespace to one space, remove all whitespace, remove letters, remove digits, remove punctuation, change case (upper, lower, title). Text options touch text fields only. The stock Cleanse macro saves its options as `Value` elements with undocumented names: record each one in the spec and confirm what it means with the user.
+**Data Cleansing.** Options: remove rows that are Null in every column, remove columns that are Null in every row (empty strings are not Null); for the selected fields: numeric Nulls to 0 and text Nulls to `""` (both on by default), trim leading and trailing whitespace (on by default), collapse runs of whitespace to one space, remove all whitespace, remove letters, remove digits, remove punctuation, change case (upper, lower, title). Text options touch text fields only. The stock Cleanse macro (`Cleanse.yxmc`) saves its options as `Value` elements named after the tools inside it. Their labels, read from the macro:
+
+| Saved name | Option |
+|---|---|
+| `List Box (11)` | The fields to cleanse |
+| `Check Box (84)` | Replace Nulls with blanks (text fields) |
+| `Check Box (117)` | Replace Nulls with 0 (numeric fields) |
+| `Check Box (15)` | Leading and trailing whitespace |
+| `Check Box (109)` | Tabs, line breaks and duplicate whitespace |
+| `Check Box (122)` | All whitespace |
+| `Check Box (53)`, `(58)`, `(70)` | Letters, numbers, punctuation |
+| `Check Box (77)`, `Drop Down (81)` | Modify case, and which (`upper`, `lower`, `title`); the drop-down counts only when the box is `True` |
+
+Newer versions add `Check Box (135)` and `(136)`, for rows and columns that are all Null: which is which is UNCONFIRMED, so ask when only one is `True`.
 
 **Dynamic Select and Dynamic Rename by formula.** Build one metadata row per field: `Name`, `Type` (saved type, else inferred: Int64, Double, Bool, DateTime, V_WString), `Size`, `Scale`, plus `_CurrentField_` and `_CurrentFieldType_`; evaluate the expression per row. Select keeps the fields whose result is True. Rename uses the result as the new name; a Null or empty result keeps the old name (UNCONFIRMED). Dynamic Select by type: a field with a saved type matches only that type; an inferred type matches its family (an inferred integer matches Int16..Int64).
 
