@@ -83,6 +83,8 @@ Differences to state: it has no per-record error routing (a bad file fails the r
 
 Flat records with the same fields, processors that work column by column, and no error lane or header attribute read later: the processors can be steps of `polars_pipeline` or `pandas_pipeline` instead of Python. `warehouse_pipeline` takes the same steps and runs them as SQL when every origin and destination is a table in one SQL database. The steps marked * need `dagster-community-components` 0.10.307 or later; read the README for the exact fields. A DataFrame has every column on every row, so a pipeline that depends on a field being absent stays Python.
 
+**Every step visible.** `step_previews: true` shows, per step, the rows after every operation, the columns added and removed, and a few sample rows, in the asset's `<engine>/step_previews` metadata. The rows are stored in Dagster: set `step_preview_rows: 0` when the data is personal or confidential, and tell the user which you chose. `step_execution: op_per_step` gives every top-level step its own box, log and retries, and re-execution from the one that failed. Leave it out unless the user wants that. Name each step after the stage it comes from, and use `label:` on an operation for the same reason. Both options need `dagster-community-components` 0.10.316 in `pandas_pipeline` and `polars_pipeline`, and 0.10.317 in the others. There the data stays in the warehouse or Spark: a step hands on its query, not its rows.
+
 | Stage | Step | Differences to state |
 |---|---|---|
 | Expression Evaluator, Field Renamer, Field Remover, Field Type Converter | `with_columns`, `rename`, `select` / `drop`, `cast` | expressions are SQL, not StreamSets EL |

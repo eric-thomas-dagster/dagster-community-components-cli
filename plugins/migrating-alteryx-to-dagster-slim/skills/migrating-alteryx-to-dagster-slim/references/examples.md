@@ -268,22 +268,43 @@ As pipeline steps: [pipeline-mode.md](pipeline-mode.md#iterative-macro-as-a-loop
 
 ## 4. An In-DB chain
 
-Connect In-DB (alias `aka:Warehouse`, table `sales`) -> Filter In-DB (`"amount" > 100`) -> Summarize In-DB (GroupBy `region`, Sum `amount`) -> Data Stream Out. Compile the chain into one query and read it with `dataframe_from_sql`:
+Connect In-DB (alias `aka:Warehouse`, table `sales`) -> Filter In-DB (`"amount" > 100`) -> Formula In-DB (`net`) -> Join In-DB (`stores`) -> Summarize In-DB -> Write Data In-DB, and a Data Stream Out into a Formula and a Sort. The chain is a warehouse pipeline, and the tools after it a pandas pipeline that reads its result. (Run on DuckDB with `dialect: duckdb`; not run against a hosted warehouse.)
 
 ```yaml
 # Alteryx workflow `regional_sales`: the header is in ../regional_sales.py
-type: dagster_community_components.DataframeFromSqlComponent
+type: dagster_community_components.WarehousePipelineComponent
 attributes:
-  asset_name: big_sales_by_region           # 1-4 (In-DB chain), merged
-  group_name: regional_sales
+  asset_name: sales_by_store
   database_url_env_var: ALTERYX_CONN_WAREHOUSE
-  query: >-
-    SELECT "region", SUM("amount") AS "Sum_amount"
-    FROM (SELECT * FROM sales WHERE "amount" > 100) AS t
-    GROUP BY "region"
+  dialect: snowflake                   # the warehouse's own dialect
+  step_previews: true
+  return_dataframe: true               # Data Stream Out (8): the pandas pipeline reads it
+  steps:
+    - id: big_sales                    # Connect In-DB, Filter In-DB, Formula In-DB
+      source: {kind: table, table: sales}
+      operations:
+        - {op: filter, predicate: '"amount" > 100', label: Filter In-DB (3)}
+        - {op: with_columns, expressions: {net: '"amount" * 0.9'}, label: Formula In-DB (4)}
+    - id: by_store                     # Join In-DB, Summarize In-DB
+      source: {kind: ref, ref: big_sales}
+      operations:
+        - {op: join, right: stores, on_columns: [store_id], how: left}
+        - {op: group_by, group_by: [store], aggregations: {Sum_net: {col: net, agg: sum}}}
+  sinks:
+    - {from: by_store, table: sales_by_store, mode: replace}      # Write Data In-DB
 ```
 
-Header: `1 (LockInConnect): merged into `big_sales_by_region``, and so on for 2 and 3; `4 (LockInStreamOut): replaced by component `dataframe_from_sql` asset `big_sales_by_region``. The decision record says `- in-db: preserved: one query, the database's own SQL; order not guaranteed (no ORDER BY in Data Stream Out)`.
+```yaml
+type: dagster_community_components.PandasPipelineComponent
+attributes:
+  asset_name: sales_by_store_banded
+  upstream_asset_key: sales_by_store   # Data Stream Out
+  operations:
+    - {op: with_columns, expressions: {band: "CASE WHEN Sum_net > 200 THEN 'high' ELSE 'low' END"}}
+    - {op: sort, by: [Sum_net]}
+```
+
+Header: `3 (LockInFilter): folded into `sales_by_store``, and so on for the others; `8 (LockInStreamOut): replaced by component `pandas_pipeline` asset `sales_by_store_banded``. The decision record says `- in-db: preserved: runs in the warehouse, the database's own SQL; order not guaranteed (no ORDER BY in Data Stream Out)`.
 
 ## 5. Python tool
 
