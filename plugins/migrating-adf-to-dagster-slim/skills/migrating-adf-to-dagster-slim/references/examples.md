@@ -1,6 +1,8 @@
 # Worked examples
 
-Five pipelines, rewritten by following this skill and tested with `dg check defs` and pytest (Dagster 1.13, `dagster-community-components` 0.10.280). The inputs are short synthetic exports; the shapes carry over to real factories. Verify every Dagster name with `dagster-expert` for your version.
+Five pipelines, rewritten by following this skill and tested with `dg check defs` and pytest (Dagster 1.13, `dagster-community-components` 0.10.280; pipeline mode needs 0.10.313). The inputs are short synthetic exports; the shapes carry over to real factories. Verify every Dagster name with `dagster-expert` for your version.
+
+Examples 2 and 3 show the Python fallback; the same kind of pipeline on a component, which comes first, is in [pipeline-mode.md](pipeline-mode.md#a-worked-example).
 
 ## Contents
 
@@ -155,7 +157,7 @@ from .conftest import attach_dbo
 
 def test_job_schedule_and_dependencies():
     d = defs()
-    assert d.get_job_def("LoadSales")
+    assert d.resolve_job_def("LoadSales")
     sched = d.get_schedule_def("load_sales_nightly")
     assert (sched.cron_schedule, sched.execution_timezone) == ("30 2 * * *", "America/New_York")
     assert sched.default_status == dg.DefaultScheduleStatus.STOPPED
@@ -406,7 +408,7 @@ def _run(monkeypatch, sqlite_url, status):
     monkeypatch.setattr(orch, "_engine", lambda: _recording_engine(sqlite_url))
     monkeypatch.setattr(orch.requests, "get", lambda url, timeout: calls.append(url) or FakeResponse(status, {"ok": True}))
     monkeypatch.setattr(orch.time, "sleep", lambda s: None)
-    result = defs().get_job_def("Orchestrator").execute_in_process(raise_on_error=False)
+    result = defs().resolve_job_def("Orchestrator").execute_in_process(raise_on_error=False)
     return result, calls
 
 
@@ -508,7 +510,7 @@ from .conftest import output_metadata
 
 
 def _run(mode):
-    return defs().get_job_def("TryCatch").execute_in_process(run_config={"ops": {"try_catch": {"config": {"mode": mode}}}}, raise_on_error=False)
+    return defs().resolve_job_def("TryCatch").execute_in_process(run_config={"ops": {"try_catch": {"config": {"mode": mode}}}}, raise_on_error=False)
 
 
 def test_ok_mode_catch_is_skipped_and_pipeline_succeeds():
@@ -585,7 +587,7 @@ from adf_dry.definitions import defs
 
 
 def test_tumbling_window_passes_window_start():
-    job = defs().get_job_def("Child")
+    job = defs().resolve_job_def("Child")
     r = job.execute_in_process(partition_key="2025-06-01-03:00")
     assert r.success
     assert r.output_for_node("set_out") == "child:2025-06-01T03:00:00Z"

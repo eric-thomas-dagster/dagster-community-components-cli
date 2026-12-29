@@ -2,6 +2,8 @@
 
 How ADF decides what runs and whether a pipeline failed, and the Dagster shapes that keep it. Check every Dagster name with `dagster-expert` for your version.
 
+**Pipeline mode does all of this for you**: [pipeline-mode.md](pipeline-mode.md) runs these rules, loops and expressions from YAML. Use the runner and the Python forms below only for a pipeline it can't hold (say why in the decision record).
+
 ## Contents
 
 - [Dependency conditions](#dependency-conditions)
@@ -61,10 +63,12 @@ def _met(status: str, conditions: list) -> bool:
     return any(status == c or (c == "Completed" and status in (SUCCEEDED, FAILED)) for c in conditions)
 
 
-def run_activities(activities: list, log: Callable = print) -> tuple:
+def run_activities(activities: list, log: Callable = print, status: dict = None, errors: dict = None) -> tuple:
     """activities: [(name, fn, {upstream: [conditions]})] in dependency order; fn(outputs) returns the activity's output.
-    Returns (statuses, outputs, errors, failed): `failed` is the scope's outcome by ADF's leaf rule."""
-    status, outputs, errors, parents = {}, {}, {}, {}
+    Returns (statuses, outputs, errors, failed): `failed` is the scope's outcome by ADF's leaf rule. Pass your own empty
+    `status` and `errors` dicts when an activity reads another's status or error message."""
+    status, errors = {} if status is None else status, {} if errors is None else errors
+    outputs, parents = {}, {}
     for name, fn, deps in activities:
         parents[name] = list(deps)
         if not all(_met(status[u], conds) for u, conds in deps.items()):
