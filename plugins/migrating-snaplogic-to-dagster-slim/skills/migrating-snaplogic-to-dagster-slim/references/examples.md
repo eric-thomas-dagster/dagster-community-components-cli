@@ -60,19 +60,15 @@ Decision record:
 - csv parsing: preserved: every value a string, empty rows skipped
 - router unmatched documents: not preserved: raises (SnapLogic's handling undocumented); routes are exhaustive here
 - csv formatting: preserved: MINIMAL quoting, header from the first document's keys, LF
+- file action: preserved: OVERWRITE; a route with no documents writes no file, so an older one stays (writeEmptyFile false)
 - file paths: preserved: scheme-less paths resolved under $SNAPLOGIC_FILE_ROOT
 - parameters: preserved: flag_all as run config, default "no"
 - schedule: not preserved: no task schedule given; none created
 - failure semantics: preserved: every snap error_behavior fail; any error fails the asset
 """
-import copy
-import csv
-import io
-import os
-from pathlib import Path
-
 import dagster as dg
 
+from my_project.defs.shared import sl_docs
 from my_project.defs.shared import sl_ops as sl
 
 orders_csv = dg.AssetSpec(key=["files", "orders_csv"], description="orders.csv in the SnapLogic file store", kinds={"csv"}, group_name="split_orders")
@@ -80,17 +76,6 @@ orders_csv = dg.AssetSpec(key=["files", "orders_csv"], description="orders.csv i
 
 class SplitOrdersConfig(dg.Config):
     flag_all: str = "no"  # mark every order urgent
-
-
-def _path(p: str) -> Path:
-    return Path(os.environ["SNAPLOGIC_FILE_ROOT"]) / p.lstrip("/")
-
-
-def _csv_parse(data: bytes) -> list:
-    # p Parse: delimiter ",", quote '"', header row, skipLines 0, empty rows skipped
-    rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig")), delimiter=",", quotechar='"'))
-    names, body = rows[0], rows[1:]
-    return [{n: (r[i] if i < len(r) else None) for i, n in enumerate(names)} for r in body if any(c.strip() for c in r)]
 
 
 def _shape(doc: dict, params: dict) -> dict:
@@ -104,19 +89,6 @@ def _shape(doc: dict, params: dict) -> dict:
     return out
 
 
-def _csv_format(docs: list) -> bytes:
-    # quoteMode MINIMAL, writeHeader true, LF
-    if not docs:
-        return b""
-    buf = io.StringIO()
-    w = csv.writer(buf, delimiter=",", quotechar='"', quoting=csv.QUOTE_MINIMAL, lineterminator="\n")
-    names = list(docs[0])
-    w.writerow(names)
-    for d in docs:
-        w.writerow(["" if d.get(n) is None else str(d[n]).lower() if isinstance(d[n], bool) else d[n] for n in names])
-    return buf.getvalue().encode("utf-8")
-
-
 @dg.multi_asset(
     specs=[
         dg.AssetSpec(["files", "out", "urgent_csv"], deps=[orders_csv], kinds={"csv"}, group_name="split_orders"),
@@ -125,7 +97,7 @@ def _csv_format(docs: list) -> bytes:
 )
 def split_orders_files(context: dg.AssetExecutionContext, config: SplitOrdersConfig):
     params = {"flag_all": config.flag_all}
-    docs = [_shape(d, params) for d in _csv_parse(_path("orders.csv").read_bytes())]
+    docs = [_shape(d, params) for d in sl_docs.csv_parse(sl_docs.file_path("orders.csv").read_bytes())]   # p Parse, m Shape
     routes = {"urgent": [], "normal": []}
     for doc in docs:                                                                  # x Split, firstMatch true
         if sl.b(sl.get(doc, "$urgent")):
@@ -135,9 +107,11 @@ def split_orders_files(context: dg.AssetExecutionContext, config: SplitOrdersCon
         else:
             raise sl.SnapLogicCaveat("Router: a document matched no route")
     for name in ("urgent", "normal"):                                                 # w1 / w2: OVERWRITE, createDir
-        target = _path(f"out/{name}.csv")
+        target = sl_docs.file_path(f"out/{name}.csv")
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(_csv_format(routes[name]))
+        data = sl_docs.csv_format(routes[name], quote_all=False)                      # f1 / f2: MINIMAL
+        if data:                                                                      # writeEmptyFile false
+            target.write_bytes(data)
         yield dg.MaterializeResult(asset_key=["files", "out", f"{name}_csv"],
                                    metadata={"dagster/row_count": len(routes[name]), "path": str(target)})
 
@@ -167,7 +141,7 @@ def _run(tmp_path, monkeypatch, flag_all="no"):
     monkeypatch.setenv("SNAPLOGIC_FILE_ROOT", str(tmp_path))
     res = dg.materialize([split_orders_files], run_config={"ops": {"split_orders_files": {"config": {"flag_all": flag_all}}}})
     assert res.success
-    return (tmp_path / "out/urgent.csv").read_text(encoding="utf-8"), (tmp_path / "out/normal.csv").read_text(encoding="utf-8")
+    return [p.read_text(encoding="utf-8") if p.exists() else None for p in (tmp_path / "out/urgent.csv", tmp_path / "out/normal.csv")]
 
 
 def test_routes(tmp_path, monkeypatch):
@@ -178,7 +152,7 @@ def test_routes(tmp_path, monkeypatch):
 
 def test_parameter(tmp_path, monkeypatch):
     urgent, normal = _run(tmp_path, monkeypatch, flag_all="yes")
-    assert urgent.count("\n") == 4 and normal == ""
+    assert urgent.count("\n") == 4 and normal is None   # no documents: no file
 ```
 
 ## 2. An account: HTTP Client to a table
@@ -212,7 +186,9 @@ orders_api_source = dg.AssetSpec(["http", "api_example_com", "v1_orders"], kinds
           group_name="load_orders", kinds={"postgres"}, pool="warehouse")
 def load_orders(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
     res = context.resources.orders_api.request("GET", "/v1/orders", timeout_seconds=900, raise_on_failure=False)
-    docs = [{"entity": res.json, "statusCode": res.status_code, "original": {}}]     # HTTP Client output document (inferred shape)
+    if res.status_code == -1:                                                         # no answer at all: not a document
+        raise RuntimeError(res.body)
+    docs = [{"entity": sl_docs.json_load(res.body), "statusCode": res.status_code, "original": {}}]     # HTTP Client output document (inferred shape)
     rows = [{"order_id": sl.get(d, "$entity.id")} for d in docs]                      # Mapper ...
     context.resources.warehouse.insert_rows("staging", "orders", rows)
     return dg.MaterializeResult(metadata={"dagster/row_count": len(rows)})
@@ -231,7 +207,7 @@ def enrich_customer(doc: dict, params: dict) -> list:
 
 
 # in the parent's asset: f (flow-pipeexec, Enrich) with params [customer_id = $id]
-enriched = [out for d in docs for out in enrich_customer(d, {"customer_id": sl.get(d, "$id")})]
+enriched = [{**out, "original": d} for d in docs for out in enrich_customer(d, {"customer_id": sl.get(d, "$id")})]
 ```
 
 Child not in the export: a tier 2 bridge task, one invocation per document of the asset that holds the parameters:
