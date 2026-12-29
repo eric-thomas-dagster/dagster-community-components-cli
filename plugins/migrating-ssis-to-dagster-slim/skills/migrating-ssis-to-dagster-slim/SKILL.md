@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the SSIS project is only read as text. Needs no SQL Server or SSISDB access, environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.3.0"
+  version: "1.3.1"
 ---
 
 # SSIS to Dagster: spec, then rewrite
@@ -233,7 +233,7 @@ Mark each cell *read from the package* or *inferred*. Then the behavioural test 
 
 A package is accepted only when all of these pass. Record each result in the migration log.
 
-1. **Loads:** `dg check defs` passes, and `dg list defs --json` lists the job named after the package, its assets, and a schedule per SQL Agent schedule.
+1. **Loads:** `dg check defs` passes, and `dg list defs --json` lists the job named after the package, its assets, and a schedule per SQL Agent schedule. Where `dg` is not installed, `dagster definitions validate -m <package>.definitions` checks the load.
 2. **Behavioural test:** a pytest (`tests/test_<package>.py`) that loads the project's definitions, finds the job by name, asserts each schedule's cron and time zone equal the Agent schedule's, and materializes the assets (or executes the job of ops) in-process with every external system replaced (connection managers pointed at SQLite or DuckDB, files in a temporary folder, SMTP and FTP faked), asserting the expected behaviour table.
 3. **Texts preserved:** every SQL text, table, path, recipient and command in the spec appears in the code or YAML (whitespace and bracket quoting aside), or its header line says `reimplemented`.
 4. **Asset checks present** where the source supports them.
@@ -243,7 +243,7 @@ A package is accepted only when all of these pass. Record each result in the mig
 8. **Every object accounted for:** each task, container, data flow component, handler task, connection manager and schedule from your inventory appears once in the header, and each key it names appears in `dg list defs --json`.
 9. **Decision record** covers every behaviour the spec shows.
 10. **No SSIS left:** no SSIS expression syntax (`@[User::`, `@[$Project::`, `(DT_`) in a code string or a `defs.yaml` outside a comment, no `Dts.` call left from a Script Task, and no `SSIS-CAVEAT` stub (a stub means the package is deferred).
-11. **Dry run** (recommended): every component that opens a connection carries `dry_run: "{{ env.SSIS_DRY_RUN == '1' }}"`, and with `SSIS_DRY_RUN=1` every asset materializes without touching a system; only an `SSIS-CAVEAT` stub may fail. An asset that loads another asset's DataFrame runs together with it (`dataframe_from_sql` needs `column_lineage` so its dry run returns the columns).
+11. **Dry run** (recommended): every component that opens a connection and has the field (`pandas_pipeline` and `sql_url_resource` do not: test those on SQLite) carries `dry_run: "{{ env.SSIS_DRY_RUN == '1' }}"`, and with `SSIS_DRY_RUN=1` every asset materializes without touching a system; only an `SSIS-CAVEAT` stub may fail. An asset that loads another asset's DataFrame runs together with it (`dataframe_from_sql` needs `column_lineage` so its dry run returns the columns).
 
 If a check fails, fix it and retry with the failure in context (cap around ten attempts, then defer with the failure class). Never mark a task complete without the checks.
 

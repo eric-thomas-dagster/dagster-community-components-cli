@@ -75,24 +75,25 @@ Name each destination's asset after the table or file it writes. Downstream task
 
 ## Data flows with transforms
 
-`pandas_pipeline` runs a data flow as YAML: named steps, each with a `source` and `operations`. `polars_pipeline` takes the same shape for large files (its SQL functions are polars', not DuckDB's). Giving any step `op`, `depends_on` or a `parameters:` block turns on *pipeline mode*: steps run in order, see each other's row counts, and write several tables or files, each its own asset.
+`pandas_pipeline` runs a data flow as YAML: named steps, each with a `source` and `operations`. `polars_pipeline` takes the same shape for large files (its SQL functions are polars', not DuckDB's). Giving any step `op`, `depends_on` or a `parameters:` block turns on *pipeline mode*: steps run in order, see each other's row counts, and write several tables or files, each its own asset. Link every step to the ones it follows with `depends_on`: a step whose predecessor failed is then skipped, as with a Success constraint, while an unlinked step still runs.
 
 | SSIS | Step or operation |
 |---|---|
-| Flat File Source | `source: {kind: file, format: csv, path: "@env('X')", delimiter, quote_char, encoding: cp1252, read_as_text: true}`; `null_value: ""` when `RetainNulls` is true. `@env('X')` is read when the asset runs (pipeline mode) |
+| Flat File Source | `source: {kind: file, format: csv, path: "@env('X')", delimiter, quote_char, encoding: cp1252, read_as_text: true}`; `null_value: ""` when `RetainNulls` is true. `@env('X')` is read when the asset runs (pipeline mode) and fails when the variable is unset. Columns are matched by header name (SSIS: by position) and blank lines are skipped: declare. Column widths: an `assert` step with `length(<column>) <= <width>` per column fails the run as SSIS's truncation error does, and also catches short rows |
 | OLE DB / ADO.NET Source | `source: {kind: sql, resource_key: <key>, query}` or `table`; `url_env_var` instead of `resource_key` for a URL in an environment variable |
-| Derived Column, Data Conversion | `with_columns` `expressions: {column: <DuckDB SQL>}`; `CAST(x AS DECIMAL(19,4))` and `CAST(x AS DATE)` fail on bad text, as SSIS does. Every expression sees the incoming row. **A constant needs a cast, `"'new'::VARCHAR"`:** loading the YAML strips the quotes from a value that is only `'new'` |
+| Derived Column, Data Conversion | `with_columns` `expressions: {column: <DuckDB SQL>}`; `CAST(x AS DECIMAL(19,4))` and `CAST(x AS DATE)` fail on bad text, as SSIS does (only `yyyy-mm-dd` dates are read). A DATE comes back as a date and time; when the table has no DATE type (SQLite in tests) follow with `python_expressions: {d: "df['d'].dt.date"}`. SSIS `TRIM` removes spaces only, so write `trim(x, ' ')`: plain `trim(x)` also strips non-breaking spaces. Every expression sees the incoming row. **A constant needs a cast, `"'new'::VARCHAR"`:** loading the YAML strips the quotes from a value that is only `'new'` |
 | Conditional Split | One step per output, `source: {kind: ref, ref: <step>}` and a `filter`. The default output is `(<condition>) IS NOT TRUE`: plain `NOT (...)` loses the rows where the condition is NULL. SSIS fails the component on a NULL condition: declare it, or stop the run with `assert` |
 | Multicast | Several steps with the same `ref` |
-| Lookup | `lookup` (`right: {ref}`, `on_columns` or `left_on` / `right_on`, `columns_to_add`); the first reference row wins, comparison is exact, a NULL key never matches. No-match rows have NULL in the added columns: filter on that, or `on_no_match: error` |
+| Lookup | `lookup` (`right: {ref}`, `on_columns` or `left_on` / `right_on`, `columns_to_add`); the first reference row wins, comparison is exact, a NULL key never matches. `match_flag_column: found` tells the outputs apart (`filter` on `found` and `NOT found`); `on_no_match: error` fails the run |
 | Merge Join | `join` (`right: {ref}`, `how`, `on_columns` or `left_on` / `right_on`). NULL keys match each other, as with `TreatNullsAsEqual` true; for false, `drop_nulls` on the keys first |
-| Union All, Aggregate, Sort | `union`, `group_by`, `sort` (`na_position: first`, as SSIS sorts NULLs first) |
-| Join and aggregate of tables in one database | A `kind: sql` source with the join and `GROUP BY` in the query: simpler and faster |
+| Union All | `union` |
+| Aggregate, Sort | `op: sql` over the step's rows (`self`): `SELECT Name, COUNT(*) AS N, AVG(Price) AS P FROM self GROUP BY Name ORDER BY N DESC, Name NULLS FIRST`. SSIS's Count all is `COUNT(*)`, Count is `COUNT(col)`; SSIS sorts NULLs first. `group_by` and `sort` do the simple cases |
+| Join and aggregate of tables in one database | A `kind: sql` source with the join and `GROUP BY` in the query: simpler and faster. It is a rewrite, so say `reimplemented`: NULL keys no longer match, and grouping follows the database's collation (often case-insensitive) |
 | Row Count into a variable | `@activity('<step>').output.rowCount` in a later step |
-| OLE DB Destination | `{op: write, input: <step>, asset_key, kind: table, resource_key, table}`. Column names must be the table's: `rename` and `select` first. Rows are appended |
+| OLE DB Destination | `{op: write, input: <step>, asset_key, kind: table, resource_key, table}`. Column names must be the table's: `rename` and `select` first. Rows are appended. A missing table is created, where SSIS fails: declare |
 | Flat File Destination | `{op: write, input: <step>, asset_key, kind: csv, path, encoding, delimiter, quote_all, line_ending: crlf}`; a text qualifier means `quote_all: true`; `Overwrite` false is `mode: append` |
 | Execute SQL Task between or after the flows | `{op: call_resource, resource_key, method: execute, kwargs: {query, params}}` with `:name` markers |
-| Package parameter | `parameters: {batch_id: {type: int, default: "{{ env.BATCH_ID }}"}}`, read as `@pipeline().parameters.batch_id`; it is the asset's run config |
+| Package parameter | `parameters: {batch_id: {type: int, default: "{{ env.BATCH_ID or 0 }}"}}` with the package's own default after `or`, read as `@pipeline().parameters.batch_id`; it is the asset's run config. The variable is read when the project loads, and without the `or` an unset one becomes NULL with no error. For a setting that must be present, `@int(env('BATCH_ID'))` in a `set_variable` step reads it at run time and fails when it is missing |
 | `System::StartTime` | `current_localtimestamp()` in one early step, so every row has the same value |
 
 Decimals become 64-bit floats between steps: declare it when values need more than 15 digits.
@@ -104,7 +105,7 @@ type: dagster_community_components.PandasPipelineComponent
 attributes:
   asset_name: import_payments_package      # returns primary_step; the writes below are assets of their own
   parameters:
-    run_no: {type: int, default: "{{ env.RUN_NO }}"}
+    run_no: {type: int, default: "{{ env.RUN_NO or 0 }}"}
   primary_step: posted
   steps:
     - id: payments
@@ -122,18 +123,18 @@ attributes:
       depends_on: [payments, accounts]
       source: {kind: ref, ref: payments}
       operations:
-        - {op: lookup, right: {ref: accounts}, on_columns: [Iban]}
+        - {op: lookup, right: {ref: accounts}, on_columns: [Iban], match_flag_column: known}
     - id: posted
       depends_on: [matched]
       source: {kind: ref, ref: matched}
       operations:
-        - {op: filter, predicate: "AccountId IS NOT NULL"}
+        - {op: filter, predicate: "known"}
         - {op: select, columns: [AccountId, Amount, Source, RunNo]}
     - id: unknown
       depends_on: [matched]
       source: {kind: ref, ref: matched}
       operations:
-        - {op: filter, predicate: "AccountId IS NULL"}
+        - {op: filter, predicate: "NOT known"}
         - {op: select, columns: [Iban, Amount]}
     - {name: write_unknown, op: write, depends_on: [unknown], input: unknown, asset_key: unknown_accounts,
        kind: csv, path: "@env('UNKNOWN_FILE')", encoding: cp1252, quote_all: true, line_ending: crlf}
@@ -202,7 +203,7 @@ Using these is fine; write the matching decision-record line.
 | `sql_to_database_asset` | pandas inserts in chunks, not the bulk-load API; `column_mapping_mode` defaults to `rename_and_keep_all` | Set `column_mapping_mode: mapped_only`; pass fast-load options in `destination_options`; declare `ROWS_PER_BATCH`, `KILOBYTES_PER_BATCH`, `ORDER`, `FIRE_TRIGGERS` |
 | `object_store_copy_asset` | Streams bytes; fsspec paths | The Dagster host needs the share or store |
 | `sql_asset` | `sql_statements` commit once at the end by default | Set `commit_per_statement: true` so a later batch's failure does not roll back earlier ones, as in SSIS without a transaction; leave it off only when the package wraps the task in a transaction |
-| `pandas_pipeline` | Expressions are DuckDB SQL; decimals pass between steps as floats; no fast load; column widths are not checked | Translate each expression; declare the rest |
+| `pandas_pipeline` | Expressions are DuckDB SQL; decimals pass between steps as floats; no fast load; column widths are not checked by themselves | Translate each expression; check widths with `assert`; declare the rest |
 | `dataframe_transform_chain` | Expressions are pandas `eval`, with pandas NULL semantics | Translate each expression; use a callable step where NULL handling matters |
 | `lookup` | Exact match on pandas values | Declare collation-sensitive partial-cache lookups |
 | `scd_type_2` | Uses the database's current time for start and end dates | Declare it (the wizard used `System::StartTime`) |
