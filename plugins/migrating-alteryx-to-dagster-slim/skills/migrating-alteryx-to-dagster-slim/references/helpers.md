@@ -1,6 +1,8 @@
 # Helper module: Alteryx semantics in plain Python
 
-pandas does not behave like Alteryx: `==` is case-sensitive, NaN propagates through comparisons, `round` is banker's rounding, `%` follows the divisor's sign, and errors in `eval` become NaN. Write this module once per project, at `src/<pkg>/defs/shared/alteryx_ops.py`, and translate every Alteryx expression into calls to it. It holds only the rules in [semantics.md](semantics.md); every function names the rule it implements. Add a function here (with a test) before using an Alteryx function it does not have; never fall back to pandas `eval` or to the `formula` / `filter` components for an Alteryx expression.
+**Look at [pipeline-mode.md](pipeline-mode.md#expressions-as-sql) first**: most expressions have an exact SQL form there and need no Python. Use this module for what is left: a function that table does not have, `multi_row` formulas that read their own result, dictionary order. Copy only the functions you call and the ones they use, with their tests, and call them from a `call_python` step.
+
+pandas does not behave like Alteryx: `==` is case-sensitive, NaN propagates through comparisons, `round` is banker's rounding, `%` follows the divisor's sign, and errors in `eval` become NaN. It lives once per project, at `src/<pkg>/defs/shared/alteryx_ops.py`. It holds only the rules in [semantics.md](semantics.md); every function names the rule it implements. Add a function here (with a test) before using an Alteryx function it does not have; never fall back to pandas `eval` or to the `formula` / `filter` components for an Alteryx expression.
 
 Expressions are evaluated **row by row** (`df.apply(fn, axis=1)` or a list comprehension over `df.to_dict("records")`). That is slower than vectorised pandas and is the price of Alteryx's Null and case rules; vectorise later, behind a test that proves the result is unchanged.
 
@@ -323,7 +325,7 @@ def tonumber(x, ignore_errors=0, keep_nulls=0, dec_sep="."):
     if isinstance(x, (int, float)):
         return x
     s, out, i, seen_dec, digits = str(x).strip(), "", 0, False, False
-    if s[:1] in "+-":
+    if s and s[0] in "+-":
         out, i = s[0], 1
     while i < len(s):
         c = s[i]
@@ -409,7 +411,10 @@ def _to_dt(v):
     if not m:
         return None
     y, mo, d, h, mi, s = (int(g) if g else 0 for g in m.groups())
-    return _dt.datetime(y, mo, d, h, mi, s)
+    try:
+        return _dt.datetime(y, mo, d, h, mi, s)
+    except ValueError:                # 2026-02-30: no such date
+        return None
 
 
 def _is_date_only(v):
@@ -753,7 +758,8 @@ def apply_formula(df, fields):
     out = df.copy()
     for name, typ, size, fn, *scale in fields:
         rows = out.to_dict("records")
-        out[name] = [to_type(fn(r), typ, size, scale[0] if scale else None) for r in rows]
+        vals = [to_type(fn(r), typ, size, scale[0] if scale else None) for r in rows]
+        out[name] = pd.array(vals, dtype="Int64") if typ in INT_RANGES else vals      # integers stay whole beside a Null
     return out
 
 
@@ -818,7 +824,7 @@ def test_round_mod_tonumber():
     assert ax.round_(-1.5, 1) == -1 and ax.round_(-25, 10) == -20 and ax.round_(-25, -10) == -30 and ax.round_(15, -10) == 10
     assert ax.mod(-6, 4) == -2 and ax.mod(6, -4) == 2 and ax.mod(6, 0.4) is None
     assert ax.tonumber("2022 June") == 2022 and ax.tonumber("June 2022") == 0 and ax.tonumber("6/1/2022") == 6
-    assert ax.tonumber("2022 5:00:00") == 20225 and ax.tonumber(None) == 0 and ax.tonumber(None, 0, 1) is None
+    assert ax.tonumber("") == 0 and ax.tonumber("-") == 0 and ax.tonumber("2022 5:00:00") == 20225 and ax.tonumber(None) == 0 and ax.tonumber(None, 0, 1) is None
 
 
 def test_strings_and_dates():
@@ -831,7 +837,7 @@ def test_strings_and_dates():
     assert ax.datetimeparse("2024/01/15", "%Y-%m-%d") == "2024-01-15" and ax.datetimeformat("2024-01-15", "%Y-%m") == "2024-01"
     assert ax.datetimeparse("05-03-2021", "%d/%m/%Y") == "2021-03-05" and ax.datetimeparse("5 March", "%d/%m/%Y") is None
     assert ax.datetimetrim("2021-02-17 10:11:12", "lastofmonth") == "2021-02-28 23:59:59" and ax.todate(2) == "1900-01-01"
-    assert ax.datetimemonth("11:43:23") is None and ax.datetimehour("2021-03-05") == 0
+    assert ax.datetimeadd("2026-02-30", 1, "day") is None and ax.datetimemonth("11:43:23") is None and ax.datetimehour("2021-03-05") == 0
 
 
 def test_regex_types_and_more():

@@ -19,7 +19,7 @@ One Dagster project for the estate, one folder per workflow:
 <project>/
   src/<pkg>/defs/
     shared/              alteryx_ops.py (helpers.md), resources.py (one per saved connection), macros/ (shared macro bodies)
-    <workflow>/          <workflow>.py (hand-written assets, job, schedule; the header) and components/defs.yaml
+    <workflow>/          pipeline/defs.yaml (the pipeline component), python/job.py (job, schedule, any call_python function), __init__.py (the header)
   tests/test_alteryx_ops.py
   tests/test_<workflow>.py
   samples/<workflow>/    sample inputs and Alteryx's outputs from the intake (no production data unless the user says so)
@@ -35,7 +35,7 @@ One Dagster project for the estate, one folder per workflow:
 
 Inventory across all workflows (not per workflow) before the first wave, then build:
 
-- **The helper module** and its tests ([helpers.md](helpers.md)). Extend it, with a test, when a workflow needs a function it lacks; never copy a variant into a workflow folder.
+- **The helper module** and its tests ([helpers.md](helpers.md)), only when some workflow needs a function that has no SQL form. Extend it, with a test, when a workflow needs a function it lacks; never copy a variant into a workflow folder.
 - **Connections.** One environment variable (SQLAlchemy URL) or one resource per saved connection (`aka:` alias, DSN), named after it (`ALTERYX_CONN_WAREHOUSE`), used by every workflow that reads it. Never one copy per workflow.
 - **Macros.** A macro called from several workflows is written once in `defs/shared/macros/<macro>.py` as a function (batch and iterative macros) or a set of functions (standard macros the callers inline). Each call's question answers are its arguments.
 - **The data folder.** One `ALTERYX_DATA_DIR`; every workflow's files map to paths under it, listed in the file map.

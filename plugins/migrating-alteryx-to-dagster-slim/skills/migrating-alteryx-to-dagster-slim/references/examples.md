@@ -1,5 +1,7 @@
 # Worked examples
 
+**A whole workflow as one pipeline component is in [pipeline-mode.md](pipeline-mode.md#a-worked-example): copy that one first.** The examples here are the older shape, with hand-written pandas and the helper module, for the workflows a pipeline can't hold. Example 1 also shows the spec, the header and the decision record, which every workflow needs.
+
 A whole workflow rewritten with its spec excerpt, expected output, YAML, module, header, decision record and test; then the Join, macro and In-DB patterns. The workflow example and the Join pattern were run on Dagster 1.13.35 with `dagster-community-components` 0.10.280 (`dg check defs` and `pytest` passing): copy the shapes, then check names with `dagster-expert` and the component schemas for your versions. The package is called `my_project` here.
 
 ## Contents
@@ -242,6 +244,8 @@ def test_join_pattern():
 Header lines: `7 (Join): replaced by asset `orders_regions_join``, and the decision record says `- join anchors and naming: preserved`, `- join null keys: assumed (UNCONFIRMED): Null keys match each other`, `- record order: preserved: J sorted by key as on the original Engine`.
 
 ## 3. Batch and iterative macros
+
+In a pipeline a batch macro is usually a join with its control rows ([pipeline-mode.md](pipeline-mode.md#tool-to-step)). Written by hand:
 
 A batch macro runs its body once per control record; the control record's fields replace settings in the macro's tools (the macro's Action tools say which). Write the body as a plain function whose parameters are those settings, and call it in the calling asset:
 

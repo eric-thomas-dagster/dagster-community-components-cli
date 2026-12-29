@@ -2,14 +2,14 @@
 
 A skill that helps Claude migrate Alteryx Designer workflows (`.yxmd`), analytic apps (`.yxwz`), macros (`.yxmc`) and packages (`.yxzp`) to Dagster. It works one workflow at a time: Claude reads the workflow XML as text, writes a short spec and the output Alteryx produces for a sample input, rewrites the workflow as Dagster assets (components from Eric's component library where they reproduce Alteryx exactly, pandas where they do not), and checks the result against ten acceptance checks before calling a workflow done. Every Alteryx tool gets an explicit outcome, and every behaviour that changes is written down.
 
-Alteryx's expression language does not behave like pandas: string comparison ignores case, `Null = Null` is true, `AND` and `OR` share one precedence level, `Round(x, 0.1)` rounds to a multiple and `Mod` follows the dividend's sign. The skill has Claude write one small helper module into your project that implements those documented rules, with tests built from Alteryx's own documentation examples, and translate every expression into calls to it.
+Alteryx's expression language does not behave like pandas: string comparison ignores case, `Null = Null` is true, `AND` and `OR` share one precedence level, `Round(x, 0.1)` rounds to a multiple and `Mod` follows the dividend's sign. The skill turns a workflow into one pipeline component in YAML: its tools are steps, and each expression is SQL that follows those documented rules. A helper module covers the few expressions SQL can't, with tests built from Alteryx's own documentation examples.
 
 ```
 Alteryx                                      Dagster
-[region] = "NORTH" || [qty] > 100            ax.truth(ax.eq(r["region"], "NORTH")) or ax.truth(ax.gt(r["qty"], 100))
-Round([price], 0.05)                         ax.round_(r["price"], 0.05)
-Filter (True/False), Join (J/L/R)            one asset output per anchor that something reads
-Input Data CSV, Output Data CSV              dataframe_from_csv / dataframe_to_csv components
+[region] = "NORTH" || [qty] > 100            lower(region) IS NOT DISTINCT FROM 'north' OR COALESCE(qty > 100, FALSE)
+Round([price], 0.05)                         round(floor(round(price / 0.05, 9) + 0.5) * 0.05, 10)
+Filter (True/False), Join (J/L/R)            one step per anchor that something reads
+Input Data CSV, Output Data CSV              a file source and a write step of the pipeline component
 ```
 
 It scales from one workflow to a whole estate: `/migrate-alteryx workflows/` inventories every workflow and macro, maps every file one workflow hands to another, builds one connection per saved alias, and hands workflows to parallel `alteryx-workflow-migrator` subagents.
@@ -36,6 +36,7 @@ The skill checks every Dagster API against the `dagster-expert` skill, which shi
 ## What it contains
 
 - `skills/migrating-alteryx-to-dagster-slim/SKILL.md`: the workflow, hard rules and acceptance checks.
+- `skills/migrating-alteryx-to-dagster-slim/references/pipeline-mode.md`: a whole workflow as one pipeline component: each tool as a step, each expression as SQL, a tested example.
 - `skills/migrating-alteryx-to-dagster-slim/references/reading-workflows.md`: the workflow XML: tools, anchors, settings, connections, macros, apps.
 - `skills/migrating-alteryx-to-dagster-slim/references/mapping.md`: every Alteryx tool to a component or pandas, with when the component matches.
 - `skills/migrating-alteryx-to-dagster-slim/references/semantics.md`: Alteryx's documented behaviour, with unconfirmed items marked.
