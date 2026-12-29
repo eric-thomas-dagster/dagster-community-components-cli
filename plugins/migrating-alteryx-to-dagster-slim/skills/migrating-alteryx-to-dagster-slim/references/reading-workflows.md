@@ -59,7 +59,7 @@ Not data tools (drop them, one header line each with the reason): `ToolContainer
 
 A **Browse** is still evidence: a Text Input read only by a Browse is usually the expected answer typed into the workflow (Weekly Challenge style). Record it in the spec as a *saved answer*: the rewrite's result must equal it.
 
-In-Database tools have plugins `LockInGui.LockIn*` (`LockInConnect`, `LockInFilter`, `LockInFormula`, `LockInSelect`, `LockInSummarize`, `LockInJoin`, `LockInUnion`, `LockInStreamOut`, `LockInStreamIn`, `LockInWrite`, `LockInBrowse`); older material names them `AlteryxConnectorsGui.InDb*`.
+In-Database tools have plugins `LockInGui.LockIn*` (`LockInInput` is Connect In-DB, `LockInOutput` is Write Data In-DB, and `LockInFilter`, `LockInFormula`, `LockInSelect`, `LockInSummarize`, `LockInJoin`, `LockInUnion`, `LockInSample`, `LockInStreamOut`, `LockInStreamIn`, `LockInBrowse`); older material names them `AlteryxConnectorsGui.InDb*`.
 
 Other short names you will meet: reporting `PortfolioComposerTable`, `PortfolioComposerText`, `PortfolioComposerLayout`, `PortfolioComposerRender`, `PortfolioComposerImage`, `ReportHeader`, `PlotlyCharting` (Interactive Chart), `AlteryxReportChartGui` (Report Chart), `ReportMap`, `Email`; profiling `BasicDataProfile`, `FieldInfo`; spatial `CreatePoints`, `SpatialInfo`, `SpatialMatch`, `FindNearest`, `SpatialProcess`, `TradeArea`; files `Directory`, `BlobInput`, `AlteryxPlugin_SdPrint`; developer `JupyterCode` (Python), `R`, `RunCommand`, `Download`, `JSONParse`, `MongoInput`. Stock macros appear as macro calls: `CountRecords.yxmc`, `SelectRecords.yxmc`, `Cleanse.yxmc` (Data Cleansing), CReW `EnsureFields`, `Runner`, `ConditionalRunner`, `ListRunner`. A plugin with no row in mapping.md is a finding.
 

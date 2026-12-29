@@ -144,18 +144,19 @@ The whole In-DB chain runs in the database, and it stays there: write it as **`w
 - The chain ends in **Data Stream Out**: set `return_dataframe: true` and give the pandas pipeline `upstream_asset_key: <the warehouse asset>`. The component always writes a table, or a view with `mode: view`: name it as the user agrees. When neither may be made, compile the chain into one query and read it with `dataframe_from_sql`.
 - **Data Stream In**: the pandas pipeline writes the table (a `sinks:` entry with `kind: table`), and the warehouse pipeline names that asset in `deps:` and reads the table.
 
-The expressions are the database's own SQL, so copy them. Check quoting and functions against the target `dialect`.
+The expressions are the database's own SQL, so copy them. Check quoting and functions against the target `dialect`. A workflow constant in a query (`'%User.as_of_date%'`) becomes a `parameters:` entry with its saved value, written `@{pipeline().parameters.as_of_date}` **without** the quotes: the component puts it in as a quoted literal.
 
 | Alteryx tool | `warehouse_pipeline` (or SQL) | Differences |
 |---|---|---|
-| Connect In-DB | `source: {kind: table, table}`, or `{kind: sql, sql}` with the saved query | The connection alias becomes the URL environment variable (or the shared resource) |
-| Filter In-DB | `filter` with the condition (True) / with `NOT (...)` (False), a step each when both are used | Rows where the condition is NULL are in neither output |
-| Formula In-DB | `with_columns`, the expressions copied as written (they are already SQL) | It adds columns: to change an existing one, derive a new name, then `select` |
-| Select / Summarize / Union / Join In-DB | `select`, `group_by`, `union`, `join` (`right:` a table name, or `{ref: <step>}`), or `op: sql` | Union In-DB matches fields by name, `UNION ALL` by position: list the columns in one order. A join of same-name columns needs explicit aliases (Alteryx's naming is not documented) |
+| Connect In-DB (`LockInInput`) | `source: {kind: table, table}` when its `<Query>` is a table name, `{kind: sql, sql}` when it is a SELECT | The connection alias becomes the URL environment variable (or the shared resource) |
+| Filter In-DB | Build the condition from `<Simple>` (field, operator, operands) or copy the custom `<Expression>`: `filter` with it (True) / with `NOT (...)` (False), a step each when both are used | Rows where the condition is NULL are in neither output |
+| Formula In-DB | `with_columns`, the expressions copied as written (they are already SQL) | An existing name is replaced in place. All expressions of one `with_columns` read the old values: when a later one needs a new value, use a second `with_columns` |
+| Select / Summarize / Union / Join In-DB | `select`, `group_by`, `union`, `join` (`right:` a table name, or `{ref: <step>}`), or `op: sql` | Union In-DB matches fields by name, `UNION ALL` by position: list the columns in one order. `<FieldMode>Subset` keeps only the columns both sides have. A join of same-name columns needs explicit aliases (Alteryx's naming is not documented) |
 | Data Stream Out | `return_dataframe: true` and an `upstream_asset_key` in the next pipeline | "Sort records before streaming out": add the `ORDER BY` of its sort fields; otherwise order is not guaranteed |
+| Sample In-DB | `sort` with its sort fields, then `limit` | Without a sort the rows are not defined, in Alteryx either |
 | Browse In-DB | `step_previews: true` | Dropped as a tool; the preview shows the same rows |
 | Data Stream In | a `kind: table` sink of the pandas pipeline, then `deps:` | A temporary table becomes a staging table: agree its name with the user |
-| Write Data In-DB | `sinks: [{from, table, mode}]`: `replace`, `append`, `truncate_insert`, `merge` | Map the saved mode; `replace` rebuilds the table, which drops its grants and indexes |
+| Write Data In-DB (`LockInOutput`) | `sinks: [{from, table, mode}]`: `replace`, `append`, `truncate_insert`, `merge` | Map `<CreateMode>`: `Overwrite` is `replace`, which rebuilds the table and drops its grants and indexes. `Create` fails in Alteryx when the table exists; `create_if_not_exists` keeps the old table and says nothing, so ask which the user wants |
 
 ## Scheduling and the platform
 

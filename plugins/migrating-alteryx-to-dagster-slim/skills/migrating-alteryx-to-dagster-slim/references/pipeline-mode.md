@@ -1,6 +1,6 @@
 # Pipeline mode: a workflow as one component
 
-`pandas_pipeline` (`PandasPipelineComponent`) runs a list of named steps: read files, tables and typed-in rows, transform them with operations and DuckDB SQL, write files and tables. **Start here for every workflow.** Most workflows of In/Out, Preparation, Join, Parse and Transform tools need no Python: the expressions become SQL with the translations below, which give Alteryx's results for Null, case, Round and dates. Needs `dagster-community-components` **0.10.317** or later. `polars_pipeline` takes the same steps for large data, and `warehouse_pipeline` runs In-DB chains inside the database ([mapping.md](mapping.md#in-database)). Read the component's schema and README for the fields.
+`pandas_pipeline` (`PandasPipelineComponent`) runs a list of named steps: read files, tables and typed-in rows, transform them with operations and DuckDB SQL, write files and tables. **Start here for every workflow.** Most workflows of In/Out, Preparation, Join, Parse and Transform tools need no Python: the expressions become SQL with the translations below, which give Alteryx's results for Null, case, Round and dates. Needs `dagster-community-components` **0.10.319** or later. `polars_pipeline` takes the same steps for large data, and `warehouse_pipeline` runs In-DB chains inside the database ([mapping.md](mapping.md#in-database)). Read the component's schema and README for the fields.
 
 ## Contents
 
@@ -157,6 +157,7 @@ Someone who knows the workflow should find its tools again in Dagster:
 - **Name each step after what the tool does**, in the words of the canvas (its annotation when it has one), and put the tool ids in a `#` comment. `label:` on an operation names the tool it comes from: `{op: filter, predicate: "...", label: "6 Filter: low stock"}`.
 - **`step_previews: true`**: the asset's `pandas/step_previews` metadata shows, per step, the rows after every operation, the columns added and removed, and a few sample rows, much like clicking an anchor in Designer. The sample rows are stored in Dagster: set `step_preview_rows: 0` when the data is personal or confidential, and tell the user which you chose.
 - **`step_execution: op_per_step`** when the user wants to retry or re-run from a single step: each step is its own op, and re-execution starts at the one that failed. It is slower, because the data is stored between steps. Leave it out unless they ask or a step calls something that often fails.
+- **`step_execution: asset_per_step`** when the user wants to see the workflow in Dagster as it looks in Designer: every top-level step is an asset, `<asset_name>_steps/<step>`, linked to the steps it uses, with its own row count, preview and history, and one step can be materialized again from what the others stored. Then use more, smaller steps: one per tool that matters, named after it. It stores every step's data (in `warehouse_pipeline` a step's asset stands for its query, and no table is made). Select the whole flow with `+key:"<asset_name>"`, in the job too. Offer it; don't turn it on unasked.
 
 ## Rules
 
