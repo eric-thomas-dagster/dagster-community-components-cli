@@ -74,7 +74,20 @@ def multi_row(df, field, fn, out_type=None, size=None, other_rows="0 or Empty", 
 
 **Select Records.** One range per line or comma: `N`, `A-B`, `-B` (1..B), `A+` (A to the end); 1-based; output in record order, each row once.
 
-**Data Cleansing.** Options: remove rows that are Null in every column, remove columns that are Null in every row (empty strings are not Null); for the selected fields: numeric Nulls to 0 and text Nulls to `""` (both on by default), trim leading and trailing whitespace (on by default), collapse runs of whitespace to one space, remove all whitespace, remove letters, remove digits, remove punctuation, change case (upper, lower, title). Text options touch text fields only. The stock Cleanse macro (`Cleanse.yxmc`) saves its options as `Value` elements named after the tools inside it. Their labels, read from the macro:
+**Data Cleansing.** The Data Cleansing tool and the stock Cleanse macro do the same thing. As a step of a pipeline: `with_columns`, below. As its own asset: `data_cleansing` (library **0.10.316** or later has every option). Text options touch text fields only, and a Null stays Null unless it is replaced. The macro works in this order, read from its formulas, so write the SQL in this order too, one inside the next:
+
+| Order, option | SQL | `data_cleansing` |
+|---|---|---|
+| 0. Remove rows / columns that are all Null (newer versions) | `filter` / `drop` | `drop_null_rows`, `drop_null_columns` |
+| 1. Modify case | `upper(s)`, `lower(s)`; title case needs `call_python` with `ax.titlecase` | `normalize_case` |
+| 2. Null text to blank (default) | `COALESCE(s, '')` | `null_handling: fill`, `null_fill_scope: text` |
+| 3. Null number to 0 (default) | `COALESCE(x, 0)` | `null_handling: fill`, `null_fill_scope: numeric`; both: leave the scope out |
+| 4. Remove letters | `regexp_replace(s, '\p{L}', '', 'g')` | `remove_letters` |
+| 5. Remove numbers | `regexp_replace(s, '[0-9]', '', 'g')` | `remove_digits` |
+| 6. Remove punctuation | `regexp_replace(s, '[[:punct:]]', '', 'g')` | `remove_punctuation` |
+| 7. Tabs, line breaks, duplicate whitespace | `regexp_replace(s, '[[:space:]]+', ' ', 'g')` | `collapse_whitespace` |
+| 8. Leading and trailing whitespace (default) | `trim(s, E' \t\r\n')` | `trim_whitespace` |
+| 9. All whitespace | `regexp_replace(s, '[[:space:]]+', '', 'g')` | `remove_all_whitespace` | The stock Cleanse macro (`Cleanse.yxmc`) saves its options as `Value` elements named after the tools inside it. Their labels, read from the macro:
 
 | Saved name | Option |
 |---|---|
