@@ -24,6 +24,7 @@ JavaScript's coercion rules raises SnapLogicCaveat instead of guessing.
 """
 import copy
 import re
+from datetime import timezone
 
 
 class SnapLogicCaveat(RuntimeError):
@@ -67,10 +68,15 @@ def get(doc, path, null_safe: bool = False):
 
 
 def set_path(doc: dict, path, value) -> None:
-    """Mapper target path: creates intermediate objects."""
+    """Mapper target path: creates intermediate objects. '$' replaces the whole document with an object."""
     parts = parse_path(path) if isinstance(path, str) else path
     if not parts:
-        raise SnapLogicCaveat("a Mapper target of '$' is not converted")
+        if not isinstance(value, dict):
+            raise SnapLogicCaveat(f"a Mapper target of '$' needs an object, not {_kind(value)}")
+        new = copy.deepcopy(value)
+        doc.clear()
+        doc.update(new)
+        return
     cur = doc
     for part in parts[:-1]:
         cur = cur.setdefault(part, {})
@@ -80,11 +86,17 @@ def set_path(doc: dict, path, value) -> None:
 
 
 def has_path(doc, path) -> bool:
+    """$.hasPath: the path exists, also when its value is null."""
     try:
         get(doc, path)
         return True
     except SnapLogicCaveat:
         return False
+
+
+def has_own(doc, key) -> bool:
+    """$.hasOwnProperty: false when the key is missing or its value is null."""
+    return isinstance(doc, dict) and doc.get(key) is not None
 
 
 def _kind(v):
@@ -113,6 +125,12 @@ def ne(a, b, strict: bool = False):
 
 
 def _order(a, b, op):
+    if (a is None and _kind(b) == "number") or (b is None and _kind(a) == "number"):
+        # null counts as 0 in JavaScript and as unknown in SQL; only a result both agree on (false) is used
+        x, y = a or 0, b or 0
+        if {"<": x < y, ">": x > y, "<=": x <= y, ">=": x >= y}[op]:
+            raise SnapLogicCaveat(f"ordering of null and a number ({a!r} {op} {b!r}) is not converted")
+        return False
     if _kind(a) != _kind(b) or _kind(a) not in ("number", "string"):
         raise SnapLogicCaveat(f"ordering of {_kind(a)} and {_kind(b)} ({a!r} {op} {b!r}) is not converted")
     return {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
@@ -142,13 +160,53 @@ def b(v) -> bool:
 
 
 def concat(*parts):
-    """'+' where one operand is a string literal: strings and numbers join as text; null, objects and lists raise."""
+    """'+' with text: strings and numbers join as text, null as 'null' (seen in SnapLogic's output); others raise."""
     out = []
     for p in parts:
-        if isinstance(p, bool) or p is None or isinstance(p, (dict, list)):
+        if p is None:
+            out.append("null")
+            continue
+        if isinstance(p, (bool, dict, list)):
             raise SnapLogicCaveat(f"concatenating {_kind(p)} {p!r} to text is not converted")
         out.append(str(int(p)) if isinstance(p, float) and p.is_integer() else str(p))
     return "".join(out)
+
+
+def add(a, b):
+    """'+' of two values whose types are not known from the expression: numbers add, text joins, anything else raises."""
+    if _kind(a) == "number" and _kind(b) == "number":
+        return a + b
+    if isinstance(a, str) or isinstance(b, str):
+        return concat(a, b)
+    raise SnapLogicCaveat(f"{_kind(a)} + {_kind(b)} is not converted")
+
+
+def parse_int(v):
+    """parseInt: the leading whole number of a text or number."""
+    m = re.match(r"\s*([+-]?\d+)", str(v)) if v is not None and not isinstance(v, bool) else None
+    if not m:
+        raise SnapLogicCaveat(f"parseInt({v!r}) is not a number")
+    return int(m.group(1))
+
+
+def parse_float(v):
+    """parseFloat: the leading number of a text or number ('12.34.56' is 12.34)."""
+    m = re.match(r"\s*([+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?)", str(v)) if v is not None and not isinstance(v, bool) else None
+    if not m:
+        raise SnapLogicCaveat(f"parseFloat({v!r}) is not a number")
+    return float(m.group(1))
+
+
+def date_text(d):
+    """The text of a date value (.toString(), or a date written by a formatter): 2026-06-28T00:00:00.000Z."""
+    return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{d.microsecond // 1000:03d}Z"
+
+
+def sprintf(fmt, *args):
+    """'text %s'.sprintf(a, b): only %s, %d and %% are converted."""
+    if re.search(r"%(?![sd%])", fmt):
+        raise SnapLogicCaveat(f"sprintf format {fmt!r} is not converted")
+    return fmt % tuple(concat(a) for a in args)
 
 
 def length(v):
@@ -211,6 +269,18 @@ def deep_copy(doc):
 | `a && b`, `a \|\| b`, `!a` | `(sl.b(a) and sl.b(b))`, `(sl.b(a) or sl.b(b))`, `(not sl.b(a))` |
 | `c ? x : y` | `(x if sl.b(c) else y)` |
 | `"lit" + x`, `x + "lit"` (one operand a string literal) | `sl.concat("lit", x)` |
+| `$a + $b` (types not visible) | `sl.add(a, b)`, left to right |
+| `$.get("k")`, `$.get("k", d)` | `doc.get("k")`, `doc.get("k", d)`: a missing key gives null, no error |
+| `$.hasPath("a.b")`; `$a.hasOwnProperty("b")` | `sl.has_path(doc, "a.b")`; `sl.has_own(sl.get(doc, "a", ns), "b")`: false for a null value |
+| `parseInt(x)`, `parseFloat(x)` | `sl.parse_int(x)`, `sl.parse_float(x)` |
+| `x.contains(t)` | `t in x` after checking `x` is text |
+| `"%s/%s".sprintf(a, b)` | `sl.sprintf("%s/%s", a, b)` |
+| `$list.map(x => ...)`, `.map((x, i) => ...)`, `$list.filter(x => ...)` | a list comprehension (`enumerate` for the index); the body follows this table, and is a separate function when it is long |
+| `$a.merge($b)`; `$a.extend($b)` | a recursive merge; `{**a, **b}` (shallow) |
+| `[..].toObject(e => e.key, e => e.value)`, `$.mapKeys((v, k) => ...)`, `$o.filter((v, k) => ...)`, `.isEmpty()` | dict comprehensions; the value comes **first** in the arguments; `not x` |
+| `jsonPath($, "a[*].b")`, `jsonPath($, "$.name")` | `[e["b"] for e in doc["a"]]`; a path with no wildcard gives the value itself |
+| `$[_param]` | `sl.get(doc, [params["param"]], ns)` |
+| `snap.in.totalCount` | the 1-based number of the document at that snap |
 | `[a, b]` | `[a, b]` |
 | `x.length` | `sl.length(x)` |
 | `x.toLowerCase()`, `toUpperCase()`, `trim()` | `sl.lower(x)`, `sl.upper(x)`, `sl.trim(x)` |
@@ -226,19 +296,23 @@ These have a documented meaning in SnapLogic's expression language reference (do
 |---|---|---|
 | `JSON.parse(s)` | `json.loads(s)` | error message on invalid JSON |
 | `JSON.stringify(v)` | `json.dumps(v, separators=(",", ":"))` | key order and number formatting |
-| `$.hasPath("a.b")` / `$a.hasOwnProperty("b")` | `sl.has_path(doc, "a.b")` | paths with array indices |
-| `$a.get("k", d)` | `(doc["a"].get("k", d))` | a present key holding null |
 | arithmetic `+ - * /` on two numbers | Python arithmetic after checking both are numbers | integer division (`/` gives a float in JavaScript too) and float formatting |
-| `Date.now()` | `datetime.now(timezone.utc)` | SnapLogic returns a date object; its text form must be checked where it is written |
-| `parseInt(s)` / `parseFloat(s)` | a leading-number parse | JavaScript reads the leading number and ignores the rest (`parseInt("12px")` is 12) |
+| `Date.now()` | `datetime.now(timezone.utc)` | a date object; its text form is `sl.date_text(d)`, seen in SnapLogic's output as `2026-06-28T00:00:00.000Z` |
+| `Date.parse(s[, format])` | parse the format given (Java patterns: `yyyy MM dd HH:mm`), or ISO; no zone in the text = the Snaplex's zone, UTC on SnapLogic's cloud | ask which zone a Groundplex runs in. `.toString()` as above; `.getTime()` milliseconds since 1970 |
+| `d.toLocaleDateTimeString({format: "...", timeZone: "..."})` | `strftime` with the Java pattern translated by hand, in that zone | the options are sometimes JSON text: same meaning |
+| `pipe.ruuid` | `context.run_id` | another identifier: fine as a correlation id, not where a value is compared with SnapLogic's |
+| `pipe.startTime`, `pipe.label`, `snap.label` | the run's start time, the pipeline's name, the snap's label | text form of the time |
+| `Digest.md5(s)`, `Base64.encode(s)` / `decode(s)` | `hashlib.md5(s.encode("utf-8")).hexdigest()`, `base64` | letter case and line breaks |
 
 ## Do not translate
 
-`pipe.*` (pipeline run properties: `pipe.ruuid`, `pipe.startTime`, `pipe.label` ... map them to Dagster's run id, run start and asset key only with the user's agreement, and declare it), `lib.*` (expression libraries imported by the pipeline: read the `.expr` file, then translate its functions one by one), `jsonPath(...)` with filters, `sprintf`, `match` and regular expressions, arrow functions and `.map` / `.filter` / `.reduce`, `eval`, `Date` arithmetic and formatting, `+` of two non-literals of unknown type. Leave them loud: `raise SnapLogicCaveat("<expression> not translated: <reason>")` inside the asset, and list the expression in the report. Most frequent in public pipelines: `JSON.parse`, `.hasPath`, `pipe.*`, `jsonPath`, `lib.*`, `Date.now()`, `.hasOwnProperty`.
+`pipe.args` (the request of a triggered pipeline), `pipe.plexPath` and other `pipe.*`, `lib.*` (expression libraries imported by the pipeline: read the `.expr` file, then translate its functions one by one), `jsonPath(...)` with filters, `match` with patterns whose syntax Python does not share, the `match [...] { ... }` form, `.reduce`, `eval` of anything that is not a constant. Leave them loud: `raise SnapLogicCaveat("<expression> not translated: <reason>")` inside the asset, and list the expression in the report. Most frequent in public pipelines: `.hasPath`, `JSON.parse`, `.split`, `.get`, `parseFloat`, `Date.now()`, `.hasOwnProperty`, `pipe.*`, `.toLocaleDateTimeString`, arrow functions, `sprintf`.
 
 ## Tests to copy
 
 ```python
+from datetime import datetime, timezone
+
 import pytest
 from my_project.defs.shared import sl_ops as sl   # your package name
 
@@ -260,7 +334,22 @@ def test_strictness():
         sl.eq("1", 1)
     with pytest.raises(sl.SnapLogicCaveat):
         sl.b("yes")
-    assert sl.concat("id-", 7) == "id-7"
+    assert sl.concat("id-", 7) == "id-7" and sl.concat("x", None) == "xnull"
+    assert sl.add(1, 2) == 3 and sl.add("1", 2) == "12"
     with pytest.raises(sl.SnapLogicCaveat):
-        sl.concat("x", None)
+        sl.concat("x", {})
+    assert sl.gt(None, 5) is False                    # both readings of null agree
+    with pytest.raises(sl.SnapLogicCaveat):
+        sl.lt(None, 5)                                # they do not
+
+
+def test_values():
+    doc = {"a": None}
+    assert sl.has_path(doc, "a") and not sl.has_own(doc, "a")
+    assert sl.parse_int("12px") == 12 and sl.parse_float("12.34.56") == 12.34
+    out = {"old": 1}
+    sl.set_path(out, "$", {"new": 2})
+    assert out == {"new": 2}
+    assert sl.date_text(datetime(2026, 6, 28, tzinfo=timezone.utc)) == "2026-06-28T00:00:00.000Z"
+    assert sl.sprintf("/pets/%s", 7) == "/pets/7"
 ```
