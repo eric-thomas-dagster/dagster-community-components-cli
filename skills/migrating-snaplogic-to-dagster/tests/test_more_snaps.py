@@ -115,7 +115,8 @@ def test_pipeline_execute_feeds_the_childs_open_input_view_runs(tmp_path):
     assert p.returncode == 0, p.stderr[-3000:]
     r = json.loads(p.stdout.split("RESULT", 1)[1])
     assert r["success"], r["fail"]
-    assert json.loads((tmp_path / "files/out/kid.json").read_text(encoding="utf-8")) == [{"x": 1}, {"x": 2}]      # one child run per parent document
+    assert json.loads((tmp_path / "files/out/kid.json").read_text(encoding="utf-8")) == [
+        {"x": 1, "original": {"d": 1}}, {"x": 2, "original": {"d": 2}}]                                # one child run per parent document, which comes back under original
 
 
 _RUN = '''
@@ -240,7 +241,7 @@ def test_second_batch_runs(tmp_path):
     assert read("bin.json") == [{"content": "eA=="}]
     assert read("split.json") == [{"k": 1}, {"k": 2}]
     # the child ran once per parent document with that document's parameters; its open output view came back
-    assert read("child.json") == [{"base": 1, "n": "1", "tag": "t!"}, {"base": 1, "n": "2", "tag": "t!"}]
+    assert read("child.json") == [{"base": 1, "n": n, "tag": "t!", "original": {"d": int(n)}} for n in ("1", "2")]
 
 
 def test_email_sender_and_sql_server_execute_delete_are_converted(tmp_path):

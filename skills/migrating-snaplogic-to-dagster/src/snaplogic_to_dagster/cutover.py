@@ -48,8 +48,11 @@ def render_connections(proj) -> str:
 def render_cutover(proj, manifest: dict) -> str:
     lines = ["# Cutover checklist", "", LABEL, "",
              f"Overall {_cov_line(manifest['total'])}.", "",
-             "One pipeline at a time, only with the pipeline owner's explicit approval at each step. Nothing here changes SnapLogic: a pipeline's tasks (triggered or "
-             "scheduled) live outside the `.slp`, so no schedule is generated and no SnapLogic task is paused by this tool.", ""]
+             "One pipeline at a time, only with the pipeline owner's explicit approval at each step. Nothing here changes SnapLogic: no SnapLogic task is paused by this "
+             "tool. A pipeline's tasks live outside the `.slp`, in `.slt` files: with those in the export the schedules below are the tasks' own, without them each "
+             "schedule is a placeholder. Every schedule is stopped.", ""]
+    if proj.task_notes:
+        lines += ["Task files that match no converted pipeline:", ""] + [f"- {n}" for n in proj.task_notes] + [""]
     for r in proj.pipelines:
         cov = r.coverage()
         blockers = cov["stub"] + cov["unsupported"] + cov["native-with-todo"]
@@ -59,6 +62,9 @@ def render_cutover(proj, manifest: dict) -> str:
                   f"- [ ] Environment names set for: {', '.join(e for a in r.accounts for e in a.env) or 'none needed'} (see `.env.example`)",
                   "- [ ] Resolve every TODO(SNAPLOGIC) in the module and every row for this pipeline in DEFERRED.md",
                   "- [ ] Run the asset in a non-production environment and compare its outputs with a SnapLogic run of the same inputs (this tool compared nothing)",
+                  *[f"- Schedule `{x['name']}` (stopped): cron `{x['cron']}` {x['timezone']}, from SnapLogic task {x['task']!r}" for x in r.schedules],
+                  *[f"- Not run by SnapLogic, so not converted: {x['label']} ({x['class']}): {x['reason']}" for x in r.dropped],
+                  *[f"- Finding: {w}" for w in r.warnings],
                   "- [ ] Who starts it today? Find the SnapLogic task (triggered or scheduled) that runs this pipeline and record it here; the task URL is needed for tier 1 below",
                   "- [ ] With approval, stop the SnapLogic task; keep it, do not delete it, until Dagster has run a full cycle cleanly. Rollback: re-enable the SnapLogic task",
                   "- Tier-1 option (no conversion needed): registry `SnapLogicProjectComponent` with `tasks:` declaring this pipeline's task and its `invoke_url` "
@@ -81,6 +87,9 @@ def render_deferred(proj) -> str:
             n += 1
             why = " ; ".join(o.todos).replace("|", "/").replace("\n", " ")
             lines.append(f"| {r.slug} | {o.label} | {o.class_id.replace('com-snaplogic-snaps-', '')} | {o.status} | {why or '-'} |")
+        for x in r.dropped:
+            n += 1
+            lines.append(f"| {r.slug} | {x['label']} | {x['class']} | dropped | {x['reason']}: SnapLogic does not run it, so it is not converted (nor counted) |")
     for s in proj.skipped:
         lines.append(f"| (file) | {Path(s['source']).name} | - | skipped | {s['reason']} |")
     if not n and not proj.skipped:

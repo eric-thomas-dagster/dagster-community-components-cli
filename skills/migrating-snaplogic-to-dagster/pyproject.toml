@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "snaplogic-to-dagster"
-version = "0.1.0"
-description = "Migrate SnapLogic pipelines (.slp exports) to Dagster: loader, corpus inventory, deterministic converter, cutover pack. Tested against documented behavior only."
+version = "0.2.0"
+description = "Migrate SnapLogic pipelines (.slp exports, .slt tasks) to Dagster: loader, corpus inventory, deterministic converter, cutover pack. Tested against documented behavior only."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }

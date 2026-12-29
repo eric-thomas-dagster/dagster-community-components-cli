@@ -24,7 +24,7 @@ from typing import Any, Callable
 import yaml
 
 from . import expr as xp
-from .loader import SlpError, load
+from .loader import SlpError, Task, load, load_task
 from .lineage import RETRYABLE, SINK_COUNT_VAR, ProjectLineage, snap_io
 from .model import Pipeline, Setting, Snap
 
@@ -33,10 +33,12 @@ RUNTIME_SOURCE = (resources.files("snaplogic_to_dagster") / "runtime.py").read_t
 PREFIX = "com-snaplogic-snaps-"
 
 # settings that change how SnapLogic runs a snap, not what it computes; reported as ignored when they hold a non-default value
-IGNORED = {"execution_mode", "executable_during_suggest", "executeDuringPreview", "preventURLEncoding", "advancedProperties", "enableStaging",
+IGNORED = {"executable_during_suggest", "executeDuringPreview", "preventURLEncoding", "advancedProperties", "enableStaging",
            "retries", "retryInterval", "validate", "flushIntervalKb", "UserPermissionsKey", "cannedAcls", "supportTypeExts", "deriveSchemaLimit",
-           "schema", "ignoreEmptyStream", "errorPolicy", "escapeChar", "charset", "validateHeaders", "preserveSurroundingSpaces", "maxRetryProp",
-           "retryIntervalProp", "sessionParamsProp", "enableIdentityInsert", "writeEmptyFile", "allowNonStandardJson", "newlineCharacter"}
+           "schema", "errorPolicy", "charset", "validateHeaders", "maxRetryProp",
+           "retryIntervalProp", "sessionParamsProp", "enableIdentityInsert", "allowNonStandardJson"}
+# settings that matter to some snaps (their handlers read them) and mean nothing to the others: a snap that refuses unknown settings accepts these
+TOLERATED = IGNORED | {"execution_mode", "ignoreEmptyStream", "escapeChar", "preserveSurroundingSpaces", "writeEmptyFile", "newlineCharacter"}
 
 KNOWN_STUB = {"flow-pipeexec", "flow-pipeloop", "transform-recordreplay", "elt-eltload", "elt-eltscd2"}
 
@@ -203,6 +205,7 @@ class Ctx:
     consumed: set = field(default_factory=set)
     account: Account | None = None
     linked: bool = False              # True when the output views come from real links
+    returned: bool = False            # True when the output goes somewhere: a link, or back to a parent pipeline through an open view
     pip: set = field(default_factory=set)        # pip requirements the generated code for this snap needs beyond dagster and the registry package
     export_names: set = field(default_factory=set)   # pipeline names and file stems in this export (Pipeline Execute: is the child here?)
     bridge: dict | None = None        # Pipeline Execute: the SnapLogicProjectComponent task this snap is bridged to
@@ -257,6 +260,10 @@ class Ctx:
         return bool(self.ins)
 
     def produce(self, view_exprs: dict[str, str]):
+        errs = [] if self.validator else [v for v in view_exprs if v.startswith("error")]
+        if errs:
+            view_exprs = {v: "[]" if v in errs else x for v, x in view_exprs.items()}
+            self.todos.append("the linked error view gets no documents: a document SnapLogic would send there fails this op instead")
         self.w("OUTS = {" + ", ".join(f"{k!r}: {v}" for k, v in view_exprs.items()) + "}")
 
 
@@ -289,16 +296,27 @@ def _union(c: Ctx):
     _all_views(c, "X")
 
 
+_PATH_PART = re.compile(r"""\[\s*(?:'([^']+)'|"([^"]+)")\s*\]|(?:^|\.)([^.\[\]*(){}\s]+)""")
+
+
 def _path_of(target: str) -> list[str] | None:
+    """The plain path a setting names ($a.b, $.a.b, a.b, $['a b'], $['a'].b), or None: '$' itself, wildcards, list indexes and calls are not plain."""
     t = target.strip()
-    m = re.fullmatch(r"\$?\[\s*'([^']+)'\s*\]", t) or re.fullmatch(r'\$?\[\s*"([^"]+)"\s*\]', t)
-    if m:
-        return [m.group(1)]
     t = t[1:] if t.startswith("$") else t
-    t = t[1:] if t.startswith(".") else t
-    if not t or re.search(r"[\[\]*(){}\s]", t):
-        return None
-    return t.split(".")
+    out, i = [], 0
+    while i < len(t):
+        m = _PATH_PART.match(t, i)
+        if not m:
+            return None
+        out.append(m.group(1) or m.group(2) or m.group(3))
+        i = m.end()
+    return out or None
+
+
+def _view_labels(c: "Ctx", views) -> dict[str, str]:
+    """{view id: the view's label}; a view without a label of its own is called by its id."""
+    labels = dict(c.snap.view_labels)
+    return {v: labels.get(v) or v for v in views}
 
 
 @handler("transform-datatransform")
@@ -318,7 +336,7 @@ def _mapper(c: Ctx):
         c.w("sl.caveat('Mapper transformations not readable')")
         c.produce({v: "[]" for v in c.outs})
         return
-    root = ((spec.get("mappingRoot") or {}).get("value")) or "$"
+    root = str(((spec.get("mappingRoot") or {}).get("value")) or "$").strip()
     rows = ((spec.get("mappingTable") or {}).get("value")) or []
     c.w(f"ns = {ns}")
     if c.need_input():
@@ -326,33 +344,63 @@ def _mapper(c: Ctx):
     else:
         c.w("X = [{}]")
         c.todo("Mapper with no input view: run once on an empty document (SnapLogic's behavior for a Mapper without input was not verified)")
-    if root.strip() != "$":
-        c.todo(f"Mapper mappingRoot {root!r} is not '$' (root iteration is not converted)")
+    root_path = _path_of(root[:-3]) if root.endswith("[*]") else None
+    if root != "$" and root_path is None:
+        c.todo(f"Mapper mappingRoot {root!r} is not '$' or $path[*]: not converted")
         c.w(f"sl.caveat({('mappingRoot ' + root)!r} + ' not converted')")
-    c.w("OUT = []")
-    c.w("for doc in X:")
+    if root_path:
+        # the rows run against, and write to, each element of the list
+        c.w("def one(doc):")
+    else:
+        c.w("OUT = []")
+        c.w("for doc in X:")
     c.w("    out = copy.deepcopy(doc) if " + str(pass_through) + " else {}")
     for row in rows:
-        target = ((row.get("targetPath") or {}).get("value"))
-        e = row.get("expression") or {}
-        path = _path_of(target) if isinstance(target, str) else None
+        tp, e = row.get("targetPath") or {}, row.get("expression") or {}
+        target, val, is_expr = tp.get("value"), e.get("value"), bool(e.get("expression"))
+        blank_target = target is None or (isinstance(target, str) and not target.strip())
+        if (is_expr or blank_target) and val in (None, ""):
+            continue                    # a row that names nothing
+        if blank_target:
+            gone = _path_of(val) if is_expr and isinstance(val, str) and val.strip().startswith("$") else None
+            if gone is None:
+                c.todo(f"Mapper row {val!r} has no target and does not name a plain field to remove: not converted")
+                c.w(f"    sl.caveat({('mapper row without a target: ' + str(val))!r} + ' not converted')")
+            elif pass_through:
+                c.w(f"    sl.del_path(out, {gone!r})")
+            else:
+                c.notes.append(f"Mapper row {val!r} has no target (it removes that field), which changes nothing without pass-through")
+            continue
+        ts = str(target).strip()
+        computed = bool(tp.get("expression")) and not re.fullmatch(r"""\$[\w.\[\]'"]*""", ts)
+        spread = ts.endswith(".*")
+        path = None if computed or not isinstance(target, str) else [] if ts in ("$", "$.*") else _path_of(ts[:-2] if spread else ts)
         if path is None:
             c.todo(f"Mapper row with target {target!r} not converted (path form)")
             c.w(f"    sl.caveat({('mapper target ' + str(target)) !r} + ' not converted')")
             continue
-        val = e.get("value")
-        if e.get("expression"):
-            if not val:
-                continue
-            t = xp.translate(val)
-            if not t.ok:
-                c.todo(f"expression not translated ({t.reason}): {val}")
-            py = t.py
+        if tp.get("expression"):
+            c.todo(f"Mapper target {target!r} is marked as an expression; read as that path")
+        if spread:
+            c.todo(f"Mapper target {target!r}: every field of the value is written under {ts[:-2]!r}, over fields of the same name (assumed)")
+        elif not path:
+            c.todo("Mapper target '$': the value becomes the whole document, over what earlier rows set; later rows add to it (assumed)")
+        if is_expr:
+            tr_ = xp.translate(val) if isinstance(val, str) else None
+            if tr_ is not None and not tr_.ok:
+                c.todo(f"expression not translated ({tr_.reason}): {val}")
+            py = tr_.py if tr_ is not None else repr(val)
         else:
             py = repr(val)
-            c.todo(f"Mapper constant {val!r} -> {'.'.join(path)} kept as a string; SnapLogic's typing of a non-expression constant was not verified") if isinstance(val, str) and re.fullmatch(r"-?\d+(\.\d+)?|true|false", val) else None
-        c.w(f"    sl.set_path(out, {path!r}, {py})")
-    c.w("    OUT.append(out)")
+            if isinstance(val, str) and re.fullmatch(r"-?\d+(\.\d+)?|true|false", val):
+                c.todo(f"Mapper constant {val!r} -> {'.'.join(path)} kept as a string; SnapLogic's typing of a non-expression constant was not verified")
+        c.w(f"    sl.{'merge_path' if spread else 'set_path'}(out, {path!r}, {py})")
+    if root_path:
+        c.w("    return out")
+        c.w(f"OUT = [sl.map_root(d, {root_path!r}, {pass_through}, one, ns) for d in X]")
+        c.todo(f"Mapper mapping root {root!r}: the rows run on each element of that list" + ("" if pass_through else "; without pass-through the output holds only the list"))
+    else:
+        c.w("    OUT.append(out)")
     _all_views(c, "OUT")
 
 
@@ -370,25 +418,51 @@ def _filter(c: Ctx):
 
 @handler("flow-router")
 def _router(c: Ctx):
+    """A route writes to the output view whose LABEL is its outputViewName (view ids are output0, output1, output101 ...: not the route's number)."""
     st = c.s("routes")
-    routes = st.value if st else []
-    if isinstance(routes, str):
-        routes = []
-    first = bool(c.val("firstMatch", True))
-    c.w("ns = False")
+    routes = [r for r in st.value if isinstance(r, dict)] if st is not None and isinstance(st.value, list) else []
+    first = c.val("firstMatch", False)
+    c.w(f"ns = {bool(c.val('nullSafeAccess', False))}")
+    exprs = [r.get("expression") or {} for r in routes]
+
+    def refuse(why: str) -> None:
+        c.stub = True
+        c.todo(f"Router: {why}: not converted")
+        c.w(f"sl.caveat({('Router: ' + why + ': not converted')!r})")
+        c.produce({v: "[]" for v in c.outs})
+
+    if not isinstance(first, bool):
+        return refuse("First match is an expression")
+    if not any(str(e.get("value") if e.get("value") is not None else "").strip() for e in exprs):
+        return refuse("no route has an expression (SnapLogic then spreads the documents evenly over the output views)")
+    views = list(dict.fromkeys([*c.snap.output_views, *c.outs]))
+    by_label = {**{v: v for v in views}, **{lab: v for v, lab in _view_labels(c, views).items()}}
+    names = list(dict.fromkeys(str((r.get("outputViewName") or {}).get("value") or "") or f"#{i}" for i, r in enumerate(routes)))
+    view_of = {n: by_label[n] for n in names if n in by_label}
+    lost, free = [n for n in names if n not in view_of], [v for v in views if v not in view_of.values() and not v.startswith("error")]
+    if lost:
+        if len(lost) != len(free):
+            return refuse(f"route outputs {lost} name no output view of the snap (labels: {sorted(by_label)})")
+        view_of.update(zip(lost, free))
+        c.todo(f"Router: route outputs {lost} match no output view label; matched to the views {free} in table order: check it")
     c.w(f"X = sl.docs({c.inp()})")
-    c.w(f"OUTS_ = {{f'output{{i}}': [] for i in range({len(routes)})}}")
+    c.w(f"OUTS_ = {{v: [] for v in {views!r}}}")
     c.w("for doc in X:")
     c.w("    hit = False")
-    for i, r in enumerate(routes):
-        e = r.get("expression") or {}
-        py = c.py(Setting(e.get("value"), bool(e.get("expression"))), "True")
-        c.w(f"    if {'not hit and ' if first else ''}sl.b({py}):")
-        c.w(f"        OUTS_['output{i}'].append(doc); hit = True")
+    for i, (r, e) in enumerate(zip(routes, exprs)):
+        name = str((r.get("outputViewName") or {}).get("value") or "") or f"#{i}"
+        py = c.py(Setting(e.get("value"), bool(e.get("expression", True))), "False")          # an empty expression is false
+        c.w(f"    if {'not hit and ' if first else ''}sl.b({py}):" + ("" if name.startswith("#") else f"  # {re.sub(r'[^ -~]', '?', name)}"))
+        c.w(f"        OUTS_[{view_of[name]!r}].append(copy.deepcopy(doc)); hit = True")
     c.w("    if not hit:")
     c.w("        sl.caveat('Router: a document matched no route (SnapLogic\\'s handling of unmatched documents was not verified)')")
-    c.todo("Router: route i is wired to output view output{i} (in table order); unmatched documents fail instead of being routed anywhere")
+    c.todo("Router: " + ("the first matching route gets the document" if first else "every matching route gets its own copy of the document (First match is off)")
+           + "; a document no route matches fails the op instead of being dropped")
     c.w("OUTS = {k: OUTS_.get(k, []) for k in " + repr(c.outs) + "}")
+
+
+_CONSTRAINTS = ("Required", "Type", "Pattern", "Minimum", "Maximum", "MinLength", "MaxLength")
+_DV_TYPES = ("string", "boolean", "array", "object", "number", "integer", "null", "any")
 
 
 @handler("flow-datavalidator")
@@ -401,8 +475,8 @@ def _validator(c: Ctx):
     for r in rows if isinstance(rows, list) else []:
         sp, con, val = ((r.get(k) or {}).get("value") for k in ("sourcePath", "constraint", "constraintValue"))
         path = _path_of(sp) if isinstance(sp, str) else None
-        if path is None or con not in ("Required", "Type"):
-            c.todo(f"Data Validator constraint {con!r} on {sp!r} is not converted (only Required and Type, on a plain path)")
+        if path is None or con not in _CONSTRAINTS or (con == "Type" and str(val).strip().lower() not in _DV_TYPES):
+            c.todo(f"Data Validator constraint {con!r} {val!r} on {sp!r} is not converted (only {', '.join(_CONSTRAINTS)}, on a plain path)")
             c.w(f"sl.caveat({('Data Validator constraint ' + str(con) + ' on ' + str(sp) + ' is not converted')!r})")
             continue
         rules.append((path, con, val))
@@ -469,19 +543,15 @@ def _splitter(c: Ctx):
         c.todo("JSON Splitter: Include scalar parents copies the scalar fields (not objects or lists) of every object on the path from the document root "
                "to the list into each output document, with the element's own fields winning on a name clash; SnapLogic documents only the root case (the "
                "list at the top level), so the nested-ancestor and clash behaviour are assumptions")
-    for k in ("showNullValues",):
-        if c.val(k, False):
-            c.stub = True
-            c.todo(f"JSON Splitter {k} is not converted")
-            c.w(f"sl.caveat('JSON Splitter {k} is not converted')")
+    extra = (", show_null=True" if c.val("showNullValues", False) is True else "") + (", exclude=True" if c.val("excludeList", False) is True else "")
     if outer is not None:
-        c.w(f"OUT = sl.split_nested(sl.docs({c.inp()}), {outer!r}, {path!r}, {inc!r}, {bool(c.val('nullSafeAccess', False))}, {parents})")
+        c.w(f"OUT = sl.split_nested(sl.docs({c.inp()}), {outer!r}, {path!r}, {inc!r}, {bool(c.val('nullSafeAccess', False))}, {parents}{extra})")
         c.todo("JSON Splitter: a path with [*] in the middle splits every inner list of each outer element, as in SnapLogic's documented nested example "
                "($orders[*].orderlines); an inner object (not a list) becomes one document, and an inner scalar fails the op: both undocumented")
     else:
-        c.w(f"OUT = sl.split(sl.docs({c.inp()}), {path!r}, {inc!r}, {bool(c.val('nullSafeAccess', False))}" + (", parents=True)" if parents else ")"))
-    c.todo("JSON Splitter: each list element (an object) becomes a document, include paths are copied in under their last path segment; a missing list is "
-           "skipped only with null-safe access. Not compared with SnapLogic's output")
+        c.w(f"OUT = sl.split(sl.docs({c.inp()}), {path!r}, {inc!r}, {bool(c.val('nullSafeAccess', False))}" + (", parents=True" if parents else "") + extra + ")")
+    c.todo("JSON Splitter: each list element becomes a document (a text or number as {'splitValue': x}, as in SnapLogic's output); include paths are copied in "
+           "under their last path segment, over a field of that name, a null one only with Show null values; a missing list is skipped only with null-safe access")
     _all_views(c, "OUT")
 
 
@@ -599,17 +669,17 @@ def _gate(c: Ctx):
         c.w(f"sl.caveat({('Gate output ' + str(mode) + ' is not converted')!r})")
         c.produce({v: "[]" for v in c.outs})
         return
-    c.w(f"OUT = sl.gate({{v: sl.docs(sl.cat(p)) for v, p in INS.items()}}, {bool(c.val('ignoreEmptyStream', False))})")
-    c.todo("Gate: one document keyed by input view name, each holding that view's documents, after every input is complete (the op runs once all upstream "
+    c.w(f"OUT = sl.gate({{{', '.join(f'{lab!r}: sl.docs(sl.cat(INS[{v!r}]))' for v, lab in _view_labels(c, c.ins).items())}}}, {bool(c.val('ignoreEmptyStream', False))})")
+    c.todo("Gate: one document keyed by input view label, each holding that view's documents, after every input is complete (the op runs once all upstream "
            "ops finish); the document's shape was not compared with SnapLogic's")
     _all_views(c, "OUT")
 
 
 @handler("transform-documenttobinary")
 def _doc2bin(c: Ctx):
-    codec = str(c.val("codec", "DOCUMENT") or "DOCUMENT").upper()
+    codec = str(c.val("codec", "ENCODE_BASE64") or "ENCODE_BASE64").upper()          # the documented default
     c.consumed.update({"codec", "binaryHeaderProps"})
-    if codec not in ("DOCUMENT", "NONE", "BASE64"):
+    if codec not in ("DOCUMENT", "NONE", "ENCODE_BASE64", "DECODE_BASE64"):
         c.stub = True
         c.todo(f"Document to Binary codec {codec!r} is not converted")
         c.w(f"sl.caveat({('Document to Binary codec ' + codec + ' is not converted')!r})")
@@ -631,10 +701,10 @@ def _doc2bin(c: Ctx):
 
 def _right_views(c: Ctx, names: list[str]) -> list[str] | None:
     """Multi Join names a right input by its view label (input1, target, input2 ...); map each to the op's input view id."""
-    labels = {lab: vid for vid, lab in c.snap.view_labels}
+    labels = {lab: vid for vid, lab in _view_labels(c, c.ins).items()}
     out = []
     for n in names:
-        vid = n if n in c.ins else labels.get(n)
+        vid = labels.get(n) or (n if n in c.ins else None)
         if vid not in c.ins:
             return None
         out.append(vid)
@@ -647,7 +717,7 @@ def _multijoin(c: Ctx):
     c.consumed.update({"joinType", "joinPaths", "noMatchData", "nullGreater", "nullSafeAccess", "sortedStreams", "availableMemoryThreshold", "minimumFreeDiskSpace",
                        "minimumMemory", "outOfResourceTimeout"})
     left = "input0" if "input0" in c.ins else (sorted(c.ins)[0] if c.ins else None)
-    others = [v for v in c.ins if v != left]
+    others = sorted((v for v in c.ins if v != left), key=lambda v: c.snap.input_views.index(v) if v in c.snap.input_views else len(c.snap.input_views))
     if c.val("noMatchData", False):
         c.stub = True
         c.todo("Multi Join 'no match data' is not converted")
@@ -659,8 +729,12 @@ def _multijoin(c: Ctx):
         by_view: dict[str, list] = {}
         rows = c.val("joinPaths", []) or []
         for r in rows:
-            lp, rp = _path_of(str((r.get("leftPath") or {}).get("value") or "")), _path_of(str((r.get("rightPath") or {}).get("value") or ""))
+            raw = [str((r.get(k) or {}).get("value") or "").strip() for k in ("leftPath", "rightPath")]
             view = str((r.get("rightInputView") or {}).get("value") or "")
+            if raw[0].startswith("=") and raw[0] == raw[1]:
+                by_view.setdefault(view, [])                # the same constant on both sides (=1 and =1): every pair matches, a cross join
+                continue
+            lp, rp = (None if x.startswith("=") else _path_of(x) for x in raw)
             if lp is None or rp is None:
                 c.stub = True
                 c.todo(f"Multi Join join path {r!r} is not a pair of plain paths: not converted")
@@ -679,9 +753,15 @@ def _multijoin(c: Ctx):
             c.produce({v: "[]" for v in c.outs})
             return
         rights = [(vid, by_view[n]) for n, vid in zip(names, vids)]
-    c.w(f"OUT = sl.multi_join(sl.docs(sl.cat(INS[{left!r}])), [{', '.join(f'(sl.docs(sl.cat(INS[{v!r}])), {p!r})' for v, p in rights)}], {jt!r})")
-    c.todo("Multi Join: an unsorted hash join (key values compared as JSON); a merged document is the left fields then the right fields, the right value winning "
-           "on a clash, in left-input order; Merge joins by position. Not compared with SnapLogic's output")
+    label = _view_labels(c, others)
+    c.w(f"OUT = sl.multi_join(sl.docs(sl.cat(INS[{left!r}])), [{', '.join(f'({label[v]!r}, sl.docs(sl.cat(INS[{v!r}])), {p!r})' for v, p in rights)}], {jt!r})")
+    c.todo("Multi Join: an unsorted hash join (key values compared as JSON); a merged document is the left fields then the right fields, in left-input order; a right "
+           "field whose name the left has is renamed <input view label>_<name> (documented), the join keys too; Merge joins by position. SnapLogic's own output order "
+           "may differ (it sorts unsorted inputs by the key)")
+    streams = str(c.val("sortedStreams", "") or "")
+    if streams.lower() in ("ascending", "descending"):
+        c.todo(f"Multi Join: sortedStreams is {streams}: SnapLogic gives wrong matches when an input is not sorted that way; this join does not need sorted inputs, so "
+               "results can differ from today's")
     _all_views(c, "OUT")
 
 
@@ -692,7 +772,8 @@ def _structural(c: Ctx):
     rows = []
     for r in c.val("mappingTable", []) or []:
         op = str((r.get("operation") or {}).get("value") or "").lower()
-        src, dst = _path_of(str((r.get("sourcePath") or {}).get("value") or "")), _path_of(str((r.get("targetPath") or {}).get("value") or ""))
+        to = str((r.get("targetPath") or {}).get("value") or "")
+        src, dst = _path_of(str((r.get("sourcePath") or {}).get("value") or "")), [] if to.strip() == "$" else _path_of(to)     # $: the whole document
         if op not in ("move", "copy") or src is None or dst is None:
             c.stub = True
             c.todo(f"Structural Transform row {op!r} {r!r} is not converted (only move and copy between plain paths)")
@@ -714,7 +795,7 @@ def _conditional(c: Ctx):
     c.w(f"X = sl.docs({c.inp()})")
     c.w("OUT = []")
     c.w("for doc in X:")
-    c.w("    out, hit = copy.deepcopy(doc), set()")
+    c.w("    out, hit = copy.deepcopy(doc), False")
     for r in c.val("conditionalTable", []) or []:
         cond, ret = r.get("conditionalExpression") or {}, r.get("returnValue") or {}
         path = _plain_path(c, (r.get("targetPath") or {}).get("value"), "Conditional target")
@@ -722,19 +803,19 @@ def _conditional(c: Ctx):
             continue
         cp = c.py(Setting(cond.get("value"), bool(cond.get("expression", True))), "False")
         rp = c.py(Setting(ret.get("value"), bool(ret.get("expression"))), "None")
-        guard = "" if every else f"{'.'.join(path)!r} not in hit and "
-        c.w(f"    if {guard}sl.b({cp}):")
-        c.w(f"        sl.set_path(out, {path!r}, {rp}); hit.add({'.'.join(path)!r})")
+        c.w(f"    if {'' if every else 'not hit and '}sl.b({cp}):")
+        c.w(f"        sl.set_path(out, {path!r}, {rp}); hit = True")
     dv = c.val("defaultValueTable", None)
     for d in (dv if isinstance(dv, list) else [dv] if isinstance(dv, dict) else []):
         e = d.get("defaultValue") or {}
-        path = _path_of(str((d.get("defaultValuePath") or {}).get("value") or ""))
-        if path and e.get("value") not in (None, ""):
-            c.w(f"    if {'.'.join(path)!r} not in hit:")
+        raw = (d.get("defaultValuePath") or {}).get("value")
+        path = _plain_path(c, raw, "Conditional default value") if raw not in (None, "") and e.get("value") not in (None, "") else None
+        if path:
+            c.w("    if not hit:")
             c.w(f"        sl.set_path(out, {path!r}, {c.py(Setting(e.get('value'), bool(e.get('expression'))), 'None')})")
     c.w("    OUT.append(out)")
     c.todo("Conditional: the input document is kept and each row's return value is written to its target when its condition is true (" +
-           ("every true row" if every else "the first true row per target") + "); a target no row set gets the default. Not compared with SnapLogic's output")
+           ("every true row" if every else "only the first true row, for all targets") + "); the default is written when no row is true (documented)")
     _all_views(c, "OUT")
 
 
@@ -763,7 +844,8 @@ def _excelfmt(c: Ctx):
         c.todo("Excel Formatter convertFormulas is not converted")
         c.w("sl.caveat('Excel Formatter convertFormulas is not converted')")
     c.pip.add("openpyxl")
-    c.w(f"OUT = sl.excel_format(sl.docs({c.inp()}), {c.val('sheetNameProp')!r}, {bool(c.val('writeHeaderProp', True))}, {bool(c.val('convertNumericString', False))})")
+    c.w(f"OUT = sl.excel_format(sl.docs({c.inp()}), {c.val('sheetNameProp')!r}, {bool(c.val('writeHeaderProp', True))}, {bool(c.val('convertNumericString', False))}"
+        + (", ignore_empty=True)" if c.val("ignoreEmptyStream", False) is True else ")"))
     c.todo("Excel Formatter through openpyxl: one sheet, columns are the first document's keys (includeAllColumns is not applied), objects and lists written as "
            "JSON; date handling (translateDateTimeTypes) not compared")
     _all_views(c, "OUT")
@@ -807,7 +889,9 @@ def _sort(c: Ctx):
     keys = []
     for r in c.val("sortPaths", []) or []:
         p = _path_of(str((r.get("sortPath") or {}).get("value") or ""))
-        order = str((r.get("sortOrderInd") or {}).get("value") or c.val("sortOrder", "ascending") or "ascending").lower()
+        order = str((r.get("sortOrderInd") or {}).get("value") or "global").lower()
+        if order == "global":                                                   # the snap's own sort order
+            order = str(c.val("sortOrder", "ascending") or "ascending").lower()
         if p is None:
             c.stub = True
             c.todo(f"Sort path {r!r} is not a plain path: not converted")
@@ -871,16 +955,16 @@ def _groupbyfields(c: Ctx):
 
 @handler("transform-binarytodocument")
 def _bin2doc(c: Ctx):
-    codec = str(c.val("codec", "NONE") or "NONE").upper()
+    codec = str(c.val("codec", "ENCODE_BASE64") or "ENCODE_BASE64").upper()          # the documented default
     c.consumed.update({"codec", "ignoreEmptyStream"})
-    if codec not in ("NONE", "ENCODE_BASE64", "DOCUMENT", "BYTE_ARRAY"):
+    if codec not in ("NONE", "ENCODE_BASE64", "DECODE_BASE64", "DOCUMENT", "BYTE_ARRAY"):
         c.stub = True
         c.todo(f"Binary to Document codec {codec!r} is not converted")
         c.w(f"sl.caveat({('Binary to Document codec ' + codec + ' is not converted')!r})")
         c.produce({v: "[]" for v in c.outs})
         return
     c.w(f"OUT = sl.binary_to_doc(sl.blobs({c.inp()}), {codec!r})")
-    c.todo("Binary to Document: NONE gives {'content': <text, UTF-8>}, ENCODE_BASE64 {'content': <base64>}, BYTE_ARRAY {'content': <bytes>}, DOCUMENT the parsed "
+    c.todo("Binary to Document: NONE gives {'content': <text, UTF-8>}, ENCODE_BASE64 {'content': <base64>}, DECODE_BASE64 the decoded text, BYTE_ARRAY {'content': <bytes>}, DOCUMENT the parsed "
            "JSON document; binary headers are not carried over")
     _all_views(c, "OUT")
 
@@ -979,31 +1063,49 @@ def _jsongen(c: Ctx):
     raw = c.val("editable_content", "null")
     as_docs = bool(c.val("arrayElementsAsDocuments", True))
     c.consumed.add("passThroughProp")
-    if c.need_input():
-        c.todo("JSON Generator with an input view: per-input-document behavior and passThrough were not verified")
-        c.w("sl.caveat('JSON Generator with an input view is not converted')")
+    text = raw if isinstance(raw, str) else json.dumps(raw)
+    text = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("##"))         # Velocity comments: every new snap starts with some
+    refs = {m.group(1) for m in re.finditer(r"\$!?\{?([A-Za-z_]\w*)", text)}
+    params = {p.key for p in c.pipe.parameters}
+    live = sorted(r for r in refs if c.need_input() or r.lstrip("_") in params or r in params)
+    if live or re.search(r"#(?:if|elseif|else|end|foreach|set|include|parse|macro|define)\b", text):
+        c.stub = True
+        c.todo("JSON Generator content is a Velocity template (" + (", ".join("$" + r for r in live) or "directives") + "): not converted")
+        c.w("sl.caveat('JSON Generator content is a Velocity template')")
         c.produce({v: "[]" for v in c.outs})
         return
     try:
-        data = json.loads(raw) if isinstance(raw, str) else raw
+        data = json.loads(text)
     except ValueError:
         c.todo("JSON Generator content is not plain JSON (template or expression): not converted")
         c.w("sl.caveat('JSON Generator content is not plain JSON')")
         c.produce({v: "[]" for v in c.outs})
         return
-    docs = data if isinstance(data, list) and as_docs else [data]
-    c.w(f"OUT = json.loads({json.dumps(docs)!r})")
+    made = f"sl.json_load({text.strip()!r})"
+    made = made if isinstance(data, list) and as_docs else f"[{made}]"
+    if c.need_input():
+        c.w("OUT = []")
+        c.w(f"for doc in sl.docs({c.inp()}):")
+        c.w(f"    OUT.extend(sl.child_docs({made}, doc))" if c.val("passThroughProp", True) else f"    OUT.extend({made})")
+        c.notes.append("JSON Generator with an input view: its documents once per input document"
+                       + (", the input under 'original' (pass-through)" if c.val("passThroughProp", True) else ""))
+    else:
+        c.w(f"OUT = {made}")
     _all_views(c, "OUT")
 
 
 @handler("transform-jsonformatter")
 def _jsonfmt(c: Ctx):
-    if (c.val("contentPath", "$") or "$") != "$":
-        c.todo("JSON Formatter contentPath other than '$' is not converted")
-        c.w("sl.caveat('JSON Formatter contentPath is not $')")
+    docs = f"sl.docs({c.inp()})"
+    content = str(c.val("contentPath", "$") or "$").strip()
+    if content != "$":
+        path = _plain_path(c, content, "JSON Formatter content")
+        docs = f"[sl.get_path(d, {path!r}) for d in {docs}]" if path else docs
     c.consumed.add("header")
-    c.w(f"OUT = sl.json_format(sl.docs({c.inp()}), {bool(c.val('formatSingleDocument', False))}, {bool(c.val('jsonLines', False))}, {bool(c.val('prettyPrint', False))})")
-    c.todo("JSON Formatter: document framing (single document vs array, JSON lines) follows the setting names; not compared with SnapLogic's output")
+    c.w(f"OUT = sl.json_format({docs}, {bool(c.val('formatSingleDocument', False))}, {bool(c.val('jsonLines', False))}, {bool(c.val('prettyPrint', False))}"
+        + (", ignore_empty=True)" if c.val("ignoreEmptyStream", False) is True else ")"))
+    c.todo("JSON Formatter: one compact array of all documents, no newline at the end, matches SnapLogic's own files; JSON lines, and nested lists or empty objects "
+           "with pretty print, were not compared")
     _all_views(c, "OUT")
 
 
@@ -1025,10 +1127,15 @@ def _csvparse(c: Ctx):
     header = bool(c.val("containsHeader", True))
     cols = [(r.get("columns") or {}).get("value") for r in (c.val("columnList", []) or [])] if not header else None
     if not c.val("ignoreEmptyData", True):
+        c.stub = True
         c.todo("CSV Parser ignoreEmptyData=false is not converted (empty rows are always skipped here)")
+        c.w("sl.caveat('CSV Parser ignoreEmptyData=false is not converted')")
+    esc, keep = str(c.val("escapeChar", "") or ""), bool(c.val("preserveSurroundingSpaces", False))
     c.consumed.add("columnList")
-    c.w(f"OUT = sl.csv_parse(sl.blobs({c.inp()}), {c.val('delimiter', ',')!r}, {c.val('quoteCharacter', chr(34))!r}, {header}, {int(c.val('skipLines', 0) or 0)}, {cols!r})")
-    c.notes.append("CSV Parser: every value is a string (no type inference)")
+    c.w(f"OUT = sl.csv_parse(sl.blobs({c.inp()}), {c.val('delimiter', ',')!r}, {c.val('quoteCharacter', chr(34))!r}, {header}, {int(c.val('skipLines', 0) or 0)}, {cols!r}"
+        + (f", escape={esc!r}" if esc else "") + (", keep_spaces=True)" if keep else ")"))
+    c.notes.append("CSV Parser: every value is a string (no type inference); spaces around unquoted values are " + ("kept" if keep else "dropped")
+                   + "; a row with more values than the header fails the op (SnapLogic writes it to the error view)")
     _all_views(c, "OUT")
 
 
@@ -1038,14 +1145,17 @@ def _csvfmt(c: Ctx):
         if bool(c.val(key, ok)) != ok:
             c.todo(f"CSV Formatter {key} is not converted")
             c.w(f"sl.caveat('CSV Formatter {key} is not converted')")
-    if c.val("newlineCharacter", "LF") != "LF":
+    if c.val("newlineCharacter", "LF") not in ("LF", "\n", None, ""):
+        c.stub = True
         c.todo("CSV Formatter newlineCharacter other than LF is not converted")
+        c.w("sl.caveat('CSV Formatter newlineCharacter other than LF is not converted')")
     mode = c.val("quoteMode", "ALL")
     if mode not in ("ALL", "MINIMAL"):
         c.todo(f"CSV Formatter quoteMode {mode!r} is not converted")
         c.w("sl.caveat('CSV Formatter quoteMode is not converted')")
     c.consumed.update({"outputHeader", "userDefinedHeader"})
-    c.w(f"OUT = sl.csv_format(sl.docs({c.inp()}), {c.val('delimiter', ',')!r}, {c.val('quoteCharacter', chr(34))!r}, {mode == 'ALL'}, {bool(c.val('writeHeader', True))})")
+    c.w(f"OUT = sl.csv_format(sl.docs({c.inp()}), {c.val('delimiter', ',')!r}, {c.val('quoteCharacter', chr(34))!r}, {mode == 'ALL'}, {bool(c.val('writeHeader', True))}"
+        + (", ignore_empty=True)" if c.val("ignoreEmptyStream", False) is True else ")"))
     c.notes.append("CSV Formatter: header is the first document's keys in order")
     _all_views(c, "OUT")
 
@@ -1151,7 +1261,7 @@ def _s3upload(c: Ctx):
         c.pip.add("boto3")
     c.w("ns, doc = False, {}")
     c.w("OUT = []")
-    c.w(f"for blob in sl.blobs({c.inp()}):")
+    c.w(f"for blob in sl.non_empty(sl.blobs({c.inp()}), {bool(c.val('writeEmptyFile', False))}):")
     c.w(f"    bucket, key = sl.js_str({c.req('bucket')}), sl.js_str({c.req('objectKey')}).lstrip('/')")
     c.w(f"    sl.write_url(blob, 's3://' + bucket + '/' + key, False, {s3})")
     c.w("    OUT.append({'bucket': bucket, 'objectKey': key})")
@@ -1172,7 +1282,7 @@ def _fwrite(c: Ctx):
     _file_scheme_deps(c, "filename", s3, "x")
     c.consumed.update({"createDir", "writeHeader"})
     c.w("doc, ns = {}, False")
-    c.w(f"blobs, paths = sl.blobs({c.inp()}), []")
+    c.w(f"blobs, paths = sl.non_empty(sl.blobs({c.inp()}), {bool(c.val('writeEmptyFile', False))}), []")
     c.w("for blob in blobs:")
     c.w(f"    path = {py}")
     c.w("    paths.append(str(path))")
@@ -1299,6 +1409,24 @@ def _http(c: Ctx):
         if next_url:
             c.notes.append("Next URL without Has next: SnapLogic stops after the first page (documented: no Has next value stops pagination), so one request is made")
         c.w(f"    OUT.append(sl.http_call({res}, {method}, {uri}, {headers}, {params}, {entity or 'sl.NO_BODY'}, doc, fail_non2xx={to_error_view}, timeout={timeout!r}))")
+    extract = (outp.get("extractEntity") or {}).get("value")
+    where = str((outp.get("extractEntityPath") or {}).get("value") or "$.entity").strip()
+    if extract is True and where not in ("$.entity", "$entity"):
+        c.stub = True
+        c.todo(f"HTTP Client extracts {where!r}, not the entity: not converted")
+        c.w(f"sl.caveat({('HTTP Client extract entity path ' + where + ' is not converted')!r})")
+    if extract is True:
+        c.w("OUT = sl.entities(OUT)")
+        c.todo("HTTP Client 'Extract entity' is on: the output is the response body itself, one document per element of a list, with no entity / statusCode wrapper")
+        after = {l.dst_id for l in c.pipe.links if l.src_id == c.snap.instance_id}
+        readers = [s.label or short(s.class_id) for s in c.pipe.snaps if s.instance_id in after and "$entity" in repr(s.settings)]
+        if readers:
+            c.todo(f"{', '.join(readers)} reads $entity, which these documents do not have: the pipeline is broken in SnapLogic too (or the setting is newer than the "
+                   "export): ask its owner")
+        _all_views(c, "OUT")
+        return
+    if extract is None:
+        c.todo("HTTP Client 'Extract entity' is not in the export (an older one): the wrapper {entity, statusCode, original} is kept, as those versions write it")
     c.todo("HTTP Client output document is {entity, original, statusCode}, inferred from how the corpus's expressions use $entity and $original; other fields were not verified")
     c.notes.append("request through the registry HTTP resource's request(raise_on_failure=False): " + (
         "a non-2xx fails the op ('Write unsuccessful response to Error View' is selected; error views are not converted)" if to_error_view
@@ -1412,7 +1540,7 @@ def _sf_resource(c: Ctx) -> str | None:
 
 def _unconfirmed(c: Ctx, what: str, keep: set) -> None:
     """Any other setting with a value: its .slp key is not confirmed, so the op refuses to run rather than ignore it."""
-    extra = sorted(k for k, v in c.snap.settings.items() if k not in keep and k not in IGNORED and not _blank(v.value) and not k.startswith("execution"))
+    extra = sorted(k for k, v in c.snap.settings.items() if k not in keep and k not in TOLERATED and not _blank(v.value) and not k.startswith("execution"))
     c.consumed.update(extra)
     if extra:
         c.stub = True
@@ -1591,6 +1719,16 @@ def _ms_select(c: Ctx):
     _select(c, "MssqlResourceComponent", False)
 
 
+_STATEMENT_NOTE = ("a statement returning rows gives one document per row keyed by column name (pass-through and the empty-result document as on Select); a statement "
+                   "with no result set gives one document per input, the input under 'original' (documented; the status fields SnapLogic adds are not produced)")
+
+
+def _statement(c: Ctx) -> str:
+    """The output documents of one statement run as `rows, returns_rows = ...`."""
+    return (f"sl.statement_result(rows, returns_rows, doc, {c.need_input()}, pass_through={bool(c.val('passThrough', True))}, "
+            f"ignore_empty={bool(c.val('ignoreEmptyResult', False))})")
+
+
 @handler("sqlserver-execute")
 def _ms_execute(c: Ctx):
     res = _db(c, "MssqlResourceComponent")
@@ -1604,12 +1742,8 @@ def _ms_execute(c: Ctx):
     c.w("OUT = []")
     c.w("for doc in X:")
     c.w(f"    rows, returns_rows = sl.sa_execute({res}.get_engine(), {c.req('sqlStatement')})")
-    if c.linked:
-        c.w("    if not returns_rows:")
-        c.w("        sl.caveat('SQL Server Execute output for a statement that returns no rows is not converted')")
-    c.w(f"    OUT.extend(sl.with_original(rows, doc, pass_through={bool(c.val('passThrough', True)) and c.need_input()}, ignore_empty={bool(c.val('ignoreEmptyResult', False))}))")
-    c.todo("SQL Server Execute: the statement is SQL text run as is (no bind parameters) and committed; a statement returning rows gives one document per row keyed by "
-           "column name (pass-through and the empty-result document as on Select); the output of a statement returning no rows is not converted (fails loudly if linked)")
+    c.w(f"    OUT.extend({_statement(c)})")
+    c.todo("SQL Server Execute: the statement is SQL text run as is (no bind parameters) and committed; " + _STATEMENT_NOTE)
     _all_views(c, "OUT")
 
 
@@ -1660,7 +1794,6 @@ def _family_execute(c: Ctx, multi: bool = False):
     if got is None:
         return
     res, how = got
-    name = c.snap.label or short(c.snap.class_id)
     c.consumed.update(_EXEC_KNOWN)
     c.w("ns = False")
     _unconfirmed(c, "Execute", _EXEC_KNOWN)
@@ -1677,13 +1810,9 @@ def _family_execute(c: Ctx, multi: bool = False):
     c.w("for doc in X:")
     c.w(f"    for sql in {sql_list}:")
     c.w(f"        rows, returns_rows = sl.sql_run({res}, {how!r}, sql)")
-    if c.linked:
-        c.w("        if not returns_rows:")
-        c.w(f"            sl.caveat({(name + ': output for a statement that returns no rows is not converted')!r})")
-    c.w(f"        OUT.extend(sl.with_original(rows, doc, pass_through={bool(c.val('passThrough', True)) and c.need_input()}, ignore_empty={bool(c.val('ignoreEmptyResult', False))}))")
-    c.todo(f"{'Multi Execute' if multi else 'Execute'}: each statement is SQL text run as is (no bind parameters) and committed, once per input document; a "
-           "statement returning rows gives one document per row keyed by column name (pass-through and the empty-result document as on Select); the output of a "
-           "statement returning no rows is not converted (fails loudly if linked); session parameters and retries are not applied")
+    c.w(f"        OUT.extend({_statement(c)})")
+    c.todo(f"{'Multi Execute' if multi else 'Execute'}: each statement is SQL text run as is (no bind parameters) and committed, once per input document; "
+           + _STATEMENT_NOTE + "; session parameters and retries are not applied")
     _all_views(c, "OUT")
 
 
@@ -1712,6 +1841,14 @@ def _family_select(c: Ctx):
     c.todo("Select: SELECT * with the WHERE clause inlined as SQL text (as SnapLogic does); the table setting is used as given (it may be schema-qualified and "
            "quoted); rows keyed by the driver's column names, values in the driver's types")
     _all_views(c, "OUT")
+
+
+def _insert_output(c: Ctx, per_document: bool) -> None:
+    if c.returned and per_document:
+        c.todo("insert output: one document per inserted row, the row under 'original'; the status fields SnapLogic adds are not produced")
+        _all_views(c, "[{'original': d} for d in rows]")
+    else:
+        c.produce({v: "[]" for v in c.outs})
 
 
 def _family_insert(c: Ctx):
@@ -1755,10 +1892,10 @@ def _family_insert(c: Ctx):
               if how in ("dbapi", "ctx") else "")
            + ("; createTable: CREATE TABLE IF NOT EXISTS first, column types inferred from the first non-null value of each column (SnapLogic reads them "
               "from the input view's schema)" if create else "; the table must exist"))
-    if c.linked:
+    if fam == "snowflake" and c.linked:
         c.todo("insert snap output view (its result documents) is not converted")
         c.w("sl.caveat('insert snap output view is not converted')")
-    c.produce({v: "[]" for v in c.outs})
+    _insert_output(c, fam != "snowflake")
 
 
 for _fam in _SQL_FAMILY:
@@ -1773,7 +1910,7 @@ handler("databricks-multiexecute")(lambda c: _family_execute(c, multi=True))
 def _elt_select(c: Ctx):
     c.consumed.update({"databaseName", "schemaName", "tableName", "enableSqlQuery", "sqlQuery", "viewTableMapping", "getPreviewData", "execSqlInPreview",
                        "rowsToReturn", "maxRetryProp", "retryIntervalProp", "warehouseName"})
-    used = {k for k, v in c.snap.settings.items() if not _blank(v.value)} - c.consumed - IGNORED - {"execution_mode", "loadAction", "encryptType"}
+    used = {k for k, v in c.snap.settings.items() if not _blank(v.value)} - c.consumed - TOLERATED - {"loadAction", "encryptType"}
     if c.val("viewTableMapping", []) or used:
         c.stub = True
         c.todo(f"ELT Select settings {sorted(used) or ['viewTableMapping']} are not converted")
@@ -1842,22 +1979,16 @@ def _rs_execute(c: Ctx):
     c.consumed.update(_SQL_KNOWN)
     c.w("ns = False")
     _unconfirmed(c, "Redshift Execute", _SQL_KNOWN)
-    st = c.snap.settings.get("sqlStatement")
-    sql = c.req("sqlStatement")
-    is_query = st is not None and not st.expression and isinstance(st.value, str) and re.match(r"\s*(select|with)\b", st.value, re.I)
     c.pip.update({"dagster-aws", "psycopg2-binary"})
     c.w(f"X = sl.docs({c.inp()}) if {c.need_input()} else [{{}}]")
     c.w("OUT = []")
     c.w("for doc in X:")
-    if is_query:
-        c.w(f"    OUT.extend(sl.with_original({res}.execute_query({sql}, None, fetch_results=True, fetch_dicts=True), doc, pass_through={bool(c.val('passThrough', True)) and c.need_input()}, "
-            f"ignore_empty={bool(c.val('ignoreEmptyResult', False))}))")
-        c.todo("Redshift Execute of a query: one document per row keyed by column name; SnapLogic's output shape for Execute was not compared")
-    else:
-        c.w(f"    {res}.execute_query({sql})")
-        if c.linked:
-            c.todo("Redshift Execute output document for a non-query statement is not converted")
-            c.w("    sl.caveat('Redshift Execute output for a non-query statement is not converted')")
+    c.w(f"    rows, returns_rows = sl.redshift_run({res}, {c.req('sqlStatement')})")
+    c.w(f"    OUT.extend({_statement(c)})")
+    st = c.snap.settings.get("sqlStatement")
+    query = st is None or st.expression or not isinstance(st.value, str) or re.match(r"\s*(select|with|show)\b", st.value, re.I)
+    (c.todo if query or c.returned else c.notes.append)("Redshift Execute: the statement is SQL text run as is and committed, once per input document; rows are fetched "
+                                                        "when it starts with SELECT, WITH or SHOW; " + _STATEMENT_NOTE)
     if c.val("autoCommit", "Use account setting") not in ("Use account setting", "False", False):
         c.notes.append("autoCommit setting ignored: execute_query commits each statement (dagster-aws's cursor)")
     _all_views(c, "OUT")
@@ -1865,6 +1996,42 @@ def _rs_execute(c: Ctx):
 
 def pipe_slug_called(children: dict, slug_: str) -> bool:
     return slug_ in children.get("__called__", ())
+
+
+def open_outputs(pipe: Pipeline, snap: Snap) -> list[str]:
+    """The snap's output views no link takes: a parent's Pipeline Execute gets their documents. A view whose link went to a snap that does not run
+    (disabled in SnapLogic) is not open."""
+    linked = {(l.src_id, l.src_view) for l in pipe.links} | pipe.cut_views
+    return [v for v in snap.output_views if (snap.instance_id, v) not in linked and not v.startswith("error")]
+
+
+def drop_disabled(pipe: Pipeline) -> None:
+    """Take out what SnapLogic does not run: every snap whose execution_mode is Disabled, and every snap fed only by snaps taken out. A snap that also has
+    a running input (a Union) stays, on that input alone."""
+    gone: dict[str, str] = {}
+    for s in pipe.snaps:
+        st = s.settings.get("execution_mode")
+        if st is not None and str(st.value).strip().lower() == "disabled":
+            gone[s.instance_id] = "disabled in SnapLogic"
+    if not gone:
+        return
+    feeds: dict[str, set] = {}
+    for l in pipe.links:
+        feeds.setdefault(l.dst_id, set()).add(l.src_id)
+    more = True
+    while more:
+        more = False
+        for s in pipe.snaps:
+            if s.instance_id not in gone and feeds.get(s.instance_id) and feeds[s.instance_id] <= set(gone):
+                gone[s.instance_id], more = "fed only by a snap that is disabled in SnapLogic", True
+    pipe.dropped = [(s, gone[s.instance_id]) for s in pipe.snaps if s.instance_id in gone]
+    pipe.cut_views = {(l.src_id, l.src_view) for l in pipe.links if l.dst_id in gone and l.src_id not in gone}
+    for s in pipe.snaps:
+        lost = [l.src_id for l in pipe.links if l.dst_id == s.instance_id and l.src_id in gone]
+        if lost and s.instance_id not in gone:
+            pipe.warnings.append(f"snap {s.label or s.instance_id!r} runs without the input(s) from {len(lost)} snap(s) that are disabled in SnapLogic")
+    pipe.snaps = [s for s in pipe.snaps if s.instance_id not in gone]
+    pipe.links = [l for l in pipe.links if l.src_id not in gone and l.dst_id not in gone]
 
 
 def child_info(pipe: Pipeline, slug_: str) -> dict:
@@ -1880,10 +2047,9 @@ def child_info(pipe: Pipeline, slug_: str) -> dict:
     if date_param(pipe):
         info["why"] = "it is partitioned by its date parameter"
         return info
-    src = {l.src_id for l in pipe.links}
     dst = {l.dst_id for l in pipe.links}
     info["takes_input"] = any(s.input_views and s.instance_id not in dst for s in order)
-    info["outputs"] = [f"{slug_}__s{n:02d}_{slug(s.label or short(s.class_id), 24)}" for n, s in enumerate(order) if s.output_views and s.instance_id not in src]
+    info["outputs"] = [(f"{slug_}__s{n:02d}_{slug(s.label or short(s.class_id), 24)}", v) for n, s in enumerate(order) for v in open_outputs(pipe, s)]
     return info
 
 
@@ -1941,12 +2107,13 @@ def _pipeexec(c: Ctx):
         c.w("OUT = []")
         c.w("for doc in X:")
         feed = "[doc]" if info.get("takes_input") and c.need_input() else "None"
-        c.w(f"    OUT.extend(sl.run_child(__name__.split('.defs.')[0], {info['slug']!r}, {{{', '.join(cells)}}}, {info['outputs']!r}, {info['known']!r}, {info['typed']!r}, {feed}))")
+        run = f"sl.run_child(__name__.split('.defs.')[0], {info['slug']!r}, {{{', '.join(cells)}}}, {info['outputs']!r}, {info['known']!r}, {info['typed']!r}, {feed})"
+        c.w(f"    OUT.extend(sl.child_docs({run}, doc))" if c.need_input() else f"    OUT.extend({run})")
         c.w(f"context.log.info(f'child pipeline {child}: {{len(X)}} run(s) in-process, {{len(OUT)}} document(s) back')")
         _all_views(c, "OUT")
         c.todo(f"Pipeline Execute: child {child!r} (converted in this project as {info['slug']!r}) runs in-process " +
                ("once per input document" if c.need_input() else "once") + ", one run at a time, with the parameters from that document; the documents its "
-               "open output views produce come back on this snap's output. The child's runs are nested (an in-process execution: they are not recorded as "
+               "open output views produce come back on this snap's output" + (", each with the input document under 'original'" if c.need_input() else "") + ". The child's runs are nested (an in-process execution: they are not recorded as "
                "materializations of its asset); " + ("each input document is passed to the child's open input view (one document per run)" if info.get("takes_input")
                else "the input document itself is not passed to the child") + "; batchSize, poolSize and reuse are not applied" +
                (f"; parameters the child does not declare are dropped: {unknown}" if unknown else ""))
@@ -2029,10 +2196,7 @@ def _insert(c: Ctx, redshift: bool):
         c.pip.update({"sqlalchemy>=2", "pymssql"})
     if c.val("createTable", False):
         c.todo("createTable is set in SnapLogic; here the table must already exist (creating it would guess column types)")
-    if c.linked:
-        c.todo("insert snap output view (its result documents) is not converted")
-        c.w("sl.caveat('insert snap output view is not converted')")
-    c.produce({v: "[]" for v in c.outs})
+    _insert_output(c, True)
 
 
 @handler("sqlserver-insert")
@@ -2089,13 +2253,16 @@ def _retry_policy(c: Ctx, key: str) -> str:
 
 def build_op(pipe: Pipeline, snap: Snap, idx: int, outs: list[str], ins: dict[str, list[str]], params_key: str, account: Account | None, linked: bool = False,
              prefix: str = "", export_names: set | None = None, src_in: int = 0, sink: dict | None = None,
-             extra_todos: list[str] | None = None, part_param: str | None = None, children: dict | None = None) -> tuple[str, SnapOutcome, set, Account | None]:
+             extra_todos: list[str] | None = None, part_param: str | None = None, children: dict | None = None, returned: bool = False) -> tuple[str, SnapOutcome, set, Account | None]:
     """The op's source, its outcome, the resource keys it needs, and the account it ended up using (an HTTP snap without one gets the anonymous HTTP resource).
     `src_in`: how many upstream assets the op reads (Nothing inputs src0.. wired from the graph's asset inputs, for lineage only). `sink`: the op writes a target
     ({key, kind, target, meta, meta_code}): it yields a `sink_asset` output carrying what it wrote. `part_param`: the parameter the run's partition key sets."""
     key = short(snap.class_id)
     c = Ctx(pipe, snap, outs, ins, account=account, linked=linked, export_names=export_names or set(), pipe_slug=prefix[:-2] if prefix.endswith("__") else prefix,
-            children=children or {})
+            children=children or {}, returned=linked or returned)
+    c.consumed.add("execution_mode")          # Disabled snaps never get here (drop_disabled); the other modes all run in a real run
+    if returned and (key in ("binary-write", "salesforce-create", "snowflake-insert") or key.endswith("-delete")):
+        c.todos.append("open output view: SnapLogic gives its result documents back to the parent pipeline; none are given back here")
     if snap.input_views and not ins and pipe_slug_called(children, c.pipe_slug):
         # an open input view of a pipeline another pipeline of the export executes: SnapLogic feeds it the parent's documents (sl.run_child sets them;
         # run on its own, the view is empty)
@@ -2204,6 +2371,9 @@ class PipelineResult:
     upstream: list[str] = field(default_factory=list)       # pipelines whose asset this one depends on (then it runs on an automation condition, not a schedule)
     partition_start: str | None = None                      # daily partitions from a date parameter: the first partition (its schedule is partitioned too)
     error_pipeline: str | None = None                       # the pipeline (slug) a run-failure sensor runs when this one fails
+    dropped: list[dict] = field(default_factory=list)       # snaps SnapLogic does not run (disabled, or fed only by a disabled one): not converted, not counted
+    typed_params: bool = True                               # the parameters are fields of a typed resource (else one JSON string)
+    schedules: list[dict] = field(default_factory=list)     # schedules written from the export's task files
 
     def counts(self) -> dict[str, int]:
         c = {NATIVE: 0, TODO: 0, STUB: 0, UNSUPPORTED: 0}
@@ -2333,6 +2503,8 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
     for l in links:
         has_out.add(l.src_id)
     read_from = {w for v in io.values() for src in v[0] if src.key not in own for w in lin.upstream(slug_, src.key)}
+    called = pipe_slug_called(lin.children, slug_)
+    open_views: dict[str, list[str]] = {}
     called_by = sorted(u for u in lin.edges.get(slug_, ()) if u not in read_from)      # parents whose Pipeline Execute runs this pipeline
     for s in snaps:
         n = idx[s.instance_id]
@@ -2341,6 +2513,9 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
             if l.src_id == s.instance_id and l.src_view not in outs:
                 outs.append(l.src_view)
         linked = bool(outs)
+        opened = open_outputs(pipe, s) if called else []         # a parent pipeline reads these
+        outs += opened
+        open_views[s.instance_id] = opened
         if not outs:
             outs = ["output0"]
         ins: dict[str, list[str]] = {}
@@ -2408,7 +2583,7 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
                                                                                     ["pipeline graph has a cycle (goto links): not converted"]), set(), None
         else:
             code, outcome, res, used = build_op(pipe, s, n, outs, ins, params_key, acct, linked, slug_ + '__', export_names, len(src_params), sink, cycle_notes,
-                                                part_param, lin.children)
+                                                part_param, lin.children, bool(opened))
         if not cyclic:
             call_args += [f"src{i}={p}" for i, p in enumerate(src_params)]
         if sink is not None and "sink_asset" in outs:
@@ -2429,6 +2604,8 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
         handles[s.instance_id] = (var, outs)
         graph.append(f"    {var} = {opname}({', '.join(call_args)})")
     sinks = [f"{handles[s.instance_id][0]}" + ("" if len(handles[s.instance_id][1]) == 1 else f".{handles[s.instance_id][1][0]}") for s in snaps if s.instance_id not in has_out]
+    # every output has to go somewhere, or Dagster refuses the op's yield: the open views a parent pipeline reads end in the closing op too
+    sinks += [x for s in snaps for v in open_views.get(s.instance_id, []) if (x := f"{handles[s.instance_id][0]}.{v}") not in sinks and len(handles[s.instance_id][1]) > 1]
     done_params = [f"t{i}" for i in range(len(sinks))]
     write_params = [f"w{i}" for i in range(len(write_handles))]
     validates = any(short(s.class_id) == "flow-datavalidator" for s in snaps) and not cyclic
@@ -2475,6 +2652,9 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
         if "= Field(" in params_cls:
             mod = mod.replace("import dagster as dg\n", "import dagster as dg\nfrom pydantic import Field\n", 1)
         mod += params_cls + "\n\n"
+    if pipe.dropped:
+        mod += ("# Not converted, because SnapLogic does not run them:\n"
+                + "".join(f"#   {re.sub(r'[^ -~]', '?', s.label or '')} [{short(s.class_id)}]: {why}\n" for s, why in pipe.dropped) + "\n\n")
     mod += "\n\n".join(codes) + "\n\n" + done + "\n\n"
     # kinds: the systems the pipeline touches, most used first (Dagster shows at most three). Not "snaplogic": nothing here runs on SnapLogic any more.
     tally: dict[str, int] = {}
@@ -2537,7 +2717,9 @@ def convert_pipeline(pipe: Pipeline, slug_: str, acct_registry: dict[str, Accoun
                          [{"key": p.key, "default": p.default, "type": p.data_type, "required": p.required} for p in pipe.parameters],
                          list(used_accounts.values()), list(pipe.warnings) + warnings_, cyclic,
                          {d for o in outcomes for d in o.pip}, [o.bridge for o in outcomes if o.bridge], externals, asset_keys, upstream,
-                         dp[1] if part_param else None, on_error)
+                         dp[1] if part_param else None, on_error,
+                         [{"id": s.instance_id, "label": s.label or short(s.class_id), "class": short(s.class_id), "reason": why} for s, why in pipe.dropped],
+                         bool(params_cls) or not param_defaults)
     return mod, res
 
 
@@ -2586,6 +2768,7 @@ class ProjectResult:
     accounts: dict[str, Account]
     skipped: list[dict]
     tasks: list[dict] = field(default_factory=list)
+    task_notes: list[str] = field(default_factory=list)      # findings about task files (.slt) that belong to no converted pipeline
 
     def coverage(self) -> dict:
         tot = {NATIVE: 0, TODO: 0, STUB: 0, UNSUPPORTED: 0}
@@ -2593,7 +2776,7 @@ class ProjectResult:
             for k, v in p.counts().items():
                 tot[k] += v
         n = sum(tot.values()) or 1
-        return {"pipelines": len(self.pipelines), "skipped": len(self.skipped), "snaps": sum(tot.values()), **tot,
+        return {"pipelines": len(self.pipelines), "skipped": len(self.skipped), "dropped_snaps": sum(len(p.dropped) for p in self.pipelines), "snaps": sum(tot.values()), **tot,
                 "native_pct": round(100 * tot[NATIVE] / n, 1), "converted_pct": round(100 * (tot[NATIVE] + tot[TODO]) / n, 1)}
 
 
@@ -2610,9 +2793,16 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
     accounts: dict[str, Account] = {}
     results: list[PipelineResult] = []
     skipped: list[dict] = []
+    task_files, task_notes = [], []
     seen: set[str] = set(SHARED_FOLDERS)       # a pipeline folder never takes the name of a shared one
     loaded = []
     for p in sorted(paths):
+        if Path(p).suffix.lower() == ".slt":
+            try:
+                task_files.append(load_task(p))
+            except SlpError as e:
+                skipped.append({"source": str(p), "reason": str(e)})
+            continue
         try:
             pipe = load(p)
         except SlpError as e:
@@ -2620,6 +2810,10 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
             continue
         if not pipe.snaps:
             skipped.append({"source": str(p), "reason": "pipeline has no snaps"})
+            continue
+        drop_disabled(pipe)
+        if not pipe.snaps:
+            skipped.append({"source": str(p), "reason": f"SnapLogic runs none of its {len(pipe.dropped)} snap(s): disabled, or fed only by a disabled one"})
             continue
         loaded.append((p, pipe))
     if status is not None:
@@ -2708,7 +2902,7 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
         '''), encoding="utf-8")
     tasks = _write_tasks(results, root)
     _write_sources(results, root)
-    _write_schedules(results, root, error_targets)
+    _write_schedules(results, root, error_targets, _tasks_by_pipeline(task_files, by_name, task_notes))
     _write_automation(results, root)
     deps = ", ".join(f'"{d}"' for d in project_deps(results, emitted, bool(tasks)))
     (out_dir / "pyproject.toml").write_text(textwrap.dedent(f'''\
@@ -2734,7 +2928,7 @@ def convert_files(paths: list[Path], out_dir: Path, pkg: str = "snaplogic_projec
         [tool.dg.project]
         root_module = "{pkg}"
         '''), encoding="utf-8")
-    proj = ProjectResult(pkg, results, accounts, skipped, tasks)
+    proj = ProjectResult(pkg, results, accounts, skipped, tasks, task_notes)
     manifest = manifest_of(proj)
     (out_dir / "coverage.json").write_text(json.dumps(manifest, indent=1, default=str) + "\n", encoding="utf-8")
     cutover.write_all(proj, manifest, out_dir)
@@ -2830,13 +3024,136 @@ def _write_sources(results: list[PipelineResult], root: Path) -> None:
                                                   sort_keys=False), encoding="utf-8")
 
 
-def _write_schedules(results: list[PipelineResult], root: Path, error_targets: set | None = None) -> None:
-    """One stopped schedule per ROOT pipeline (one no other pipeline feeds; the others run on an automation condition) (registry CronScheduleComponent) selecting every asset its graph materializes. The SnapLogic task that runs the
-    pipeline, and so its schedule, is not in the export: the cron is a placeholder to replace before turning the schedule on."""
+_CRON_FIELD = re.compile(r"[\d*/,\-]+|(?:(?:sun|mon|tue|wed|thu|fri|sat|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[,\-]?)+", re.I)
+_OLD_ZONES = {"US/Eastern": "America/New_York", "US/East-Indiana": "America/Indiana/Indianapolis", "US/Michigan": "America/Detroit", "US/Central": "America/Chicago",
+              "US/Indiana-Starke": "America/Indiana/Knox", "US/Mountain": "America/Denver", "US/Arizona": "America/Phoenix", "US/Pacific": "America/Los_Angeles",
+              "US/Alaska": "America/Anchorage", "US/Aleutian": "America/Adak", "US/Hawaii": "Pacific/Honolulu", "US/Samoa": "Pacific/Pago_Pago"}
+
+
+def _tasks_by_pipeline(tasks: list[Task], by_name: dict[str, str], notes: list[str]) -> dict[str, list[Task]]:
+    """The export's task files (.slt) by the pipeline (slug) each one runs, matched as Pipeline Execute names a child: by the last part of the path."""
+    out: dict[str, list[Task]] = {}
+    for t in tasks:
+        leaf = re.sub(r"\.slp$", "", (t.pipeline_path or "").strip().rstrip("/").rsplit("/", 1)[-1])
+        target = (by_name.get(leaf) or by_name.get(slug(leaf, 48))) if leaf else None
+        if target is None:
+            notes.append(f"task {t.name!r} runs pipeline {t.pipeline_path!r}, which is not converted here: no schedule written")
+            if t.has_token:
+                notes.append(_token_note(t))
+        else:
+            out.setdefault(target, []).append(t)
+    return out
+
+
+def _token_note(t: Task) -> str:
+    return (f"task file {Path(t.source).name} holds the task's bearer token (llfeed_token), which lets anyone run the task: it is not copied here; replace the token if "
+            "the file was shared")
+
+
+def _task_cron(t: Task) -> tuple[str | None, str | None]:
+    """(cron, None) for a task that repeats on a cron, or (None, why there is no schedule)."""
+    rep_ = t.schedule.get("repeat")
+    if not isinstance(rep_, dict) or not rep_:
+        return None, ("runs once (a start date with no repeat)" if t.schedule.get("start_date") else "has no schedule: a triggered or Ultra task, started by a call to its URL")
+    cron = rep_.get("cron")
+    if str(rep_.get("by", "")).lower() != "cron" or not isinstance(cron, dict):
+        return None, f"repeats by {rep_.get('by')!r}, which is not converted (only cron)"
+    parts = [str(cron.get(k) if cron.get(k) not in (None, "") else "*").replace(" ", "") for k in ("minute", "hour", "day", "month", "day_of_week")]
+    if not all(_CRON_FIELD.fullmatch(p) for p in parts):
+        return None, f"has a cron that is not a plain five-field one ({' '.join(parts)})"
+    return " ".join(parts), None
+
+
+def _task_schedule(r: PipelineResult, t: Task, cron: str, name: str) -> tuple[dict | None, list[str]]:
+    """The CronScheduleComponent attributes for a task on a pipeline of its own, and what the schedule does not carry over."""
+    says, rep_ = [], t.schedule["repeat"]
+    zone = str(t.schedule.get("time_zone") or "").strip()
+    zone = _OLD_ZONES.get(zone, zone) or "UTC"
+    known = {p["key"] for p in r.params}
+    given = {k: v for k, v in t.parameters.items() if v is not None}
+    unknown = sorted(set(given) - known)
+    if unknown:
+        says.append(f"sets parameters the pipeline does not declare, not passed on: {', '.join(unknown)}")
+    vals = {k: v if isinstance(v, str) else json.dumps(v) for k, v in given.items() if k in known}
+    attrs: dict[str, Any] = {"schedule_name": name, "cron_expression": cron, "asset_keys": r.asset_keys, "default_status": "STOPPED", "execution_timezone": zone,
+                             "description": f"Pipeline {r.name!r}, on the schedule of SnapLogic task {t.name!r}."}
+    if r.partition_start:
+        m, h, *rest = cron.split()
+        if not (m.isdigit() and h.isdigit() and rest == ["*", "*", "*"]):
+            return None, [f"runs on cron {cron!r} ({zone}), but the pipeline has daily partitions and the schedule component only runs those once a day: no schedule written; "
+                          "write one that launches the partition you want"]
+        attrs.pop("execution_timezone")
+        attrs.update(partition_type="daily", partition_start=r.partition_start)
+        if zone != "UTC":
+            says.append(f"the task's timezone is {zone}, but a partitioned schedule runs in the partitions' timezone (UTC): {cron!r} is read as UTC, change the hour")
+        date = date_key(r)
+        if vals.pop(date, None) is not None:
+            says.append(f"sets the date parameter {date!r}, which the partition sets here")
+    if vals:
+        cfg = vals if r.typed_params else {"values_json": json.dumps({**{p["key"]: p["default"] for p in r.params}, **vals})}
+        attrs["run_config"] = {"resources": {f"sl_params_{r.slug}": {"config": cfg}}}
+    if rep_.get("blackout_dates"):
+        says.append(f"blackout dates {', '.join(str(d) for d in rep_['blackout_dates'])} are not applied: it runs on those days")
+    ends = rep_.get("ends")
+    if isinstance(ends, dict) and str(ends.get("when", "never")).lower() != "never":
+        says.append(f"its end ({', '.join(f'{k}: {v}' for k, v in ends.items())}) is not applied")
+    if rep_.get("every") not in (None, 1, "1"):
+        says.append(f"'every {rep_['every']}' is not applied")
+    if re.search(r"\d", cron.split()[4]):
+        says.append(f"its day of week {cron.split()[4]!r} is a number: Dagster reads 0 as Sunday; check that SnapLogic does too")
+    if not t.enabled:
+        says.append("it is disabled in SnapLogic: leave the schedule off")
+    return attrs, says
+
+
+def date_key(r: PipelineResult) -> str | None:
+    """The parameter that names the day of a partitioned pipeline (its default is the first partition)."""
+    return next((p["key"] for p in r.params if str(p["default"]) == r.partition_start and _DATE_NAME.search(p["key"])), None)
+
+
+def _write_schedules(results: list[PipelineResult], root: Path, error_targets: set | None = None, tasks: dict[str, list[Task]] | None = None) -> None:
+    """Stopped schedules (registry CronScheduleComponent) for ROOT pipelines (those no other pipeline feeds; the others run on an automation condition), each
+    selecting every asset its pipeline's graph materializes. A task file (.slt) in the export gives the cron, timezone and parameters: one schedule per task that
+    repeats. A pipeline whose tasks do not repeat gets none. With no task file the schedule is a placeholder to correct before turning it on."""
     for r in results:
-        if r.upstream or r.slug in (error_targets or ()):
-            continue                         # runs when its upstream pipelines update (AutomationCondition), or when the pipeline it handles errors for fails
-        d = root / "defs" / r.slug / "schedule"
+        mine = (tasks or {}).get(r.slug, [])
+        for t in mine:
+            if t.has_token:
+                r.warnings.append(_token_note(t))
+            if t.notifies:
+                r.warnings.append(f"task {t.name!r} sends notifications (" + ", ".join(t.notifies) + "): make them Dagster alerts")
+        crons = [(t, *_task_cron(t)) for t in mine]
+        timed = [(t, cron) for t, cron, why in crons if cron]
+        for t, cron, why in crons:
+            if why:
+                own = {k for k, v in t.parameters.items() if v is not None}
+                r.warnings.append(f"task {t.name!r} {why}: no schedule written" + (f"; it sets parameters {', '.join(sorted(own))}: pass them when you start the run" if own else ""))
+        other = ("runs when its upstream pipelines update (automation condition)" if r.upstream else
+                 "runs when the pipeline it handles errors for fails" if r.slug in (error_targets or ()) else None)
+        if other:
+            for t, cron in timed:
+                zone = t.schedule.get("time_zone") or "UTC"
+                r.warnings.append(f"task {t.name!r} runs this pipeline on cron {cron!r} ({zone}); here it {other}, so no schedule is written")
+            continue
+        d = root / "defs" / r.slug
+        if mine:
+            for t, cron in timed:
+                sub = "schedule" if len(timed) == 1 else "schedule_" + slug(t.name, 40)
+                n = 2
+                while (d / sub).exists():
+                    sub, n = f"schedule_{slug(t.name, 40)}_{n}", n + 1
+                attrs, says = _task_schedule(r, t, cron, f"{r.slug}_{sub}")
+                r.warnings += [f"task {t.name!r}: {x}" for x in says]
+                if attrs is None:
+                    continue
+                (d / sub).mkdir(parents=True)
+                r.schedules.append({"name": attrs["schedule_name"], "task": t.name, "cron": cron, "timezone": attrs.get("execution_timezone", "UTC")})
+                (d / sub / "defs.yaml").write_text(
+                    f"# From SnapLogic task {re.sub(r'[^ -~]', '?', t.name)!r} ({Path(t.source).name}). STOPPED: stop the SnapLogic task first, then switch this on in the UI\n"
+                    "# (or set default_status: RUNNING).\n" + "".join("# Not carried over: " + re.sub(r"[^ -~]", "?", x) + "\n" for x in says)
+                    + yaml.safe_dump({"type": "dagster_community_components.CronScheduleComponent", "attributes": attrs}, sort_keys=False), encoding="utf-8")
+            continue
+        d = d / "schedule"
         d.mkdir(parents=True, exist_ok=True)
         doc = {"type": "dagster_community_components.CronScheduleComponent",
                "attributes": {"schedule_name": f"{r.slug}_schedule", "cron_expression": "0 0 * * *", "asset_keys": r.asset_keys, "default_status": "STOPPED",
@@ -2845,7 +3162,7 @@ def _write_schedules(results: list[PipelineResult], root: Path, error_targets: s
         if r.partition_start:
             # partitioned (a date parameter): each tick runs the latest finished day's partition
             doc["attributes"].update(partition_type="daily", partition_start=r.partition_start)
-        (d / "defs.yaml").write_text("# STOPPED, with a placeholder cron (daily at midnight): the SnapLogic task that runs this pipeline is not in the export.\n"
+        (d / "defs.yaml").write_text("# STOPPED, with a placeholder cron (daily at midnight): the SnapLogic task that runs this pipeline is not in the export (a .slt file).\n"
                                      "# Set cron_expression to that task's schedule, then switch the schedule on in the UI (or set default_status: RUNNING).\n"
                                      + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
@@ -2870,8 +3187,9 @@ def _write_automation(results: list[PipelineResult], root: Path) -> None:
 
 def manifest_of(proj: ProjectResult) -> dict:
     return {"label": "converted and tested against documented behavior only; no SnapLogic engine was available, equivalence is not claimed",
-            "total": proj.coverage(), "skipped": proj.skipped,
+            "total": proj.coverage(), "skipped": proj.skipped, "task_notes": proj.task_notes,
             "pipelines": {r.slug: {"name": r.name, "source": r.source, "module": r.module, "coverage": r.coverage(), "cyclic": r.cyclic,
                                    "snaps": [{"id": o.instance_id, "label": o.label, "class": short(o.class_id), "status": o.status, "notes": o.notes,
                                               "todos": o.todos, "component": o.component} for o in r.outcomes],
+                                   "dropped": r.dropped, "schedules": r.schedules,
                                    "parameters": r.params, "warnings": r.warnings} for r in proj.pipelines}}

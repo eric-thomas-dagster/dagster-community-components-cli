@@ -80,9 +80,11 @@ def test_fixtures_coverage_and_pack(tmp_path):
     assert set(by) == {"load_azurewasb_to_sf", "mini_pipeline", "scd2_s3_to_sf"}
     # the two Apache-2.0 exports are ELT/Snowflake pipelines: only the plain ELT Select converts (SQL text), the rest stay loud
     assert by["load_azurewasb_to_sf"].coverage()["converted_pct"] == 0
-    assert by["scd2_s3_to_sf"].coverage()["converted_pct"] == 16.7
+    assert by["scd2_s3_to_sf"].coverage()["converted_pct"] == 25.0
     assert [o.label for o in by["scd2_s3_to_sf"].outcomes if o.status not in ("stub", "unsupported")] == ["Select from tgt"]
-    assert by["scd2_s3_to_sf"].coverage()["snaps"] == 6
+    assert by["scd2_s3_to_sf"].coverage()["snaps"] == 4
+    # two of its six snaps do not run in SnapLogic: the disabled S3 load and the SCD2 snap only it feeds
+    assert [d["label"] for d in by["scd2_s3_to_sf"].dropped] == ["Load S3 to SF src table", "ELT SCD2 - run1"]
     # honesty: every non-native snap is listed, every stub op fails loudly
     deferred = (tmp_path / "p" / "DEFERRED.md").read_text(encoding="utf-8")
     for r in proj.pipelines:
@@ -90,7 +92,7 @@ def test_fixtures_coverage_and_pack(tmp_path):
             if o.status != "native":
                 assert o.label in deferred
     src = (tmp_path / "p/src/snaplogic_project/defs/scd2_s3_to_sf/scd2_s3_to_sf.py").read_text(encoding="utf-8")
-    assert src.count("sl.caveat(") >= 5                     # one per stub (the ELT Select now converts)
+    assert src.count("sl.caveat(") >= 3                     # one per stub (the ELT Select now converts)
     cutover = (tmp_path / "p" / "CUTOVER.md").read_text(encoding="utf-8")
     assert "component coverage:" in cutover and "not claimed" in cutover and "SnapLogicProjectComponent" in cutover
     cov = json.loads((tmp_path / "p" / "coverage.json").read_text(encoding="utf-8"))
@@ -159,8 +161,8 @@ def test_corpus_converts_and_loads(tmp_path):
     proj = convert_files(sorted(CORPUS.glob("*.slp")), out)
     t = proj.coverage()
     # the 2026-12-14 corpus (docs/corpus.md): 245 files, 226 convertible pipelines
-    assert t["pipelines"] == 226 and t["skipped"] == 19 and t["snaps"] == 1658
-    assert t["native"] + t["native-with-todo"] + t["stub"] + t["unsupported"] == 1658
+    assert t["pipelines"] == 226 and t["skipped"] == 19 and t["snaps"] == 1629 and t["dropped_snaps"] == 29        # disabled in SnapLogic, or fed only by one that is
+    assert t["native"] + t["native-with-todo"] + t["stub"] + t["unsupported"] == 1629
     assert 20 <= t["native_pct"] and 70 <= t["converted_pct"] <= 100        # floor guard, see reference/verdict-snapshot.json for exact numbers
     if not _has("dagster_community_components"):
         pytest.skip("no Python with dagster-community-components")
