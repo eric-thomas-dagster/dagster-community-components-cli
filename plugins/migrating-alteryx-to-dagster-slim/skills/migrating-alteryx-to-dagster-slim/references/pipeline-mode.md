@@ -1,6 +1,6 @@
 # Pipeline mode: a workflow as one component
 
-`pandas_pipeline` (`PandasPipelineComponent`) runs a list of named steps: read files, tables and typed-in rows, transform them with operations and DuckDB SQL, write files and tables. **Start here for every workflow.** Most workflows of In/Out, Preparation, Join, Parse and Transform tools need no Python: the expressions become SQL with the translations below, which give Alteryx's results for Null, case, Round and dates. Needs `dagster-community-components` **0.10.318** or later. `polars_pipeline` takes the same steps for large data, and `warehouse_pipeline` runs In-DB chains inside the database ([mapping.md](mapping.md#in-database)). Read the component's schema and README for the fields.
+`pandas_pipeline` (`PandasPipelineComponent`) runs a list of named steps: read files, tables and typed-in rows, transform them with operations and DuckDB SQL, write files and tables. **Start here for every workflow.** Most workflows of In/Out, Preparation, Join, Parse and Transform tools need no Python: the expressions become SQL with the translations below, which give Alteryx's results for Null, case, Round and dates. Needs `dagster-community-components` **0.10.319** or later. `polars_pipeline` takes the same steps for large data, and `warehouse_pipeline` runs In-DB chains inside the database ([mapping.md](mapping.md#in-database)). Read the component's schema and README for the fields.
 
 ## Contents
 
