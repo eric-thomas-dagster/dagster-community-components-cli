@@ -87,7 +87,9 @@ def multi_row(df, field, fn, out_type=None, size=None, other_rows="0 or Empty", 
 | 6. Remove punctuation | `regexp_replace(s, '[[:punct:]]', '', 'g')` | `remove_punctuation` |
 | 7. Tabs, line breaks, duplicate whitespace | `regexp_replace(s, '[[:space:]]+', ' ', 'g')` | `collapse_whitespace` |
 | 8. Leading and trailing whitespace (default) | `trim(s, E' \t\r\n')` | `trim_whitespace` |
-| 9. All whitespace | `regexp_replace(s, '[[:space:]]+', '', 'g')` | `remove_all_whitespace` | The stock Cleanse macro (`Cleanse.yxmc`) saves its options as `Value` elements named after the tools inside it. Their labels, read from the macro:
+| 9. All whitespace | `regexp_replace(s, '[[:space:]]+', '', 'g')` | `remove_all_whitespace` |
+
+The stock Cleanse macro (`Cleanse.yxmc`) saves its options as `Value` elements named after the tools inside it. Their labels, read from the macro:
 
 | Saved name | Option |
 |---|---|
@@ -213,7 +215,7 @@ def to_english(text: str, table) -> str:
 
 ## Macros
 
-**Applying a call's answers.** The call's `Configuration/Value@name` elements are the answers. Each macro `Action` has `Type`, a `ToolId` (the Action tool; the question is the interface tool wired into it), and a `Destination` written `<tool id>/<element path>[/@attribute]`. `UpdateValue` replaces the whole destination value, or with `Replace` checked every occurrence of `ReplaceText`. A `Dynamic` action whose expression is just `{{INPUT}}` is the same as Update Value. A formula action reading `[Destination]`, `[#1]` or one question: evaluate it with the helper module. An action whose destination tool was deleted is skipped (report it). Any other action type: REDESIGN.
+**Applying a call's answers.** The call's `Configuration/Value@name` elements are the answers. Each macro `Action` has `Type`, a `ToolId` (the Action tool; the question is the interface tool wired into it), and a `Destination` written `<tool id>/<element path>[/@attribute]`. `UpdateValue` replaces the whole destination value, or with `Replace` checked every occurrence of `ReplaceText`. A `Dynamic` action whose expression is just `{{INPUT}}` is the same as Update Value. A formula action reading `[Destination]`, `[#1]` or one question: evaluate it with the helper module. An action whose destination tool was deleted is skipped (report it). `DeleteTool` removes the tool and connects its neighbours; `UpdateSelect` replaces a Select's field list. An action behind a `Condition` tool runs only when the condition holds for this call's answers. The answers of a call are fixed, so work out which tools are left and convert those. Any other action type: REDESIGN.
 
 **Batch macro.** Control parameters are listed at `Properties/RuntimeProperties/BatchMacro/ControlParams/ControlParam/Name`. The body runs once per control record, in order (a repeated record runs again); each control value is passed as text (Null as `""`), and as a number where it fills a numeric setting (a non-number there fails). Every run reads every input record. Outputs are unioned by name (`BatchMacro/OutputMode` `ByName`, or `AllSame`, which also fails when the runs' columns differ; `ByPos`: by position); no control records gives empty outputs with the field names Alteryx saved. `BatchMacroGroupBy` (control field = input field pairs) makes each run read only the input records whose fields match the control record: the full edition stubs it; if you write it, declare it.
 
@@ -224,7 +226,7 @@ def run_batch(body, inputs: dict, control: pd.DataFrame, fields: list, saved_fie
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=list(saved_fields))
 ```
 
-**Iterative macro.** Settings at `Properties/RuntimeProperties/IterativeMacro`: `Input`, `Output` (default `Iteration`), `IterationLimit@value` (default 100), `LimitBehavior` (`Error`, `Warn`, or stop), `OutputMode`. Run the body; what reaches the iteration output becomes the next run's iteration input, until it is empty; every other output collects every run's records (unioned by name). At the limit with records left: `Error` raises; otherwise the records left come out of the iteration output, with a warning for `Warn`. `[Engine.IterationNumber]` is 0, 1, ... (set `ALTERYX_ENGINE_ITERATIONNUMBER` or pass it in).
+**Iterative macro.** Settings at `Properties/RuntimeProperties/IterativeMacro`: `Input`, `Output` (default `Iteration`), `IterationLimit@value` (default 100), `LimitBehavior` (`Error`, `Warn`, or stop), `OutputMode`. Run the body; what reaches the iteration output becomes the next run's iteration input, until it is empty; every other output collects every run's records (unioned by name). At the limit with records left: `Error` raises; otherwise the records left come out of the iteration output, with a warning for `Warn`. `[Engine.IterationNumber]` is 0, 1, .... As a pipeline step, tested: [pipeline-mode.md](pipeline-mode.md#iterative-macro-as-a-loop). In hand-written Python: a loop (set `ALTERYX_ENGINE_ITERATIONNUMBER` or pass the number in).
 
 **Standard macro inside a macro.** Inline recursively; the full edition stops at 6 levels: say how deep you went.
 

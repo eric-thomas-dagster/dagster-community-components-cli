@@ -14,7 +14,7 @@ The expression rules are implemented in [helpers.md](helpers.md); this page is t
 ## Engines and record order
 
 - Designer has two engines: the original single-threaded Engine and AMP (multi-threaded). The workflow XML says which: `RunE2` / `Properties/RunWithE2` means AMP; `Properties/SortedGrouping` means Engine Compatibility Mode (near-original order). Record it in the spec.
-- On the **original Engine**, Join's J output is sorted by the join key (sort-merge), and Unique, Summarize, Cross Tab and other Group By tools come out in key order (Unique documented, the others UNCONFIRMED but implied by "sorted grouping").
+- On the **original Engine**, Join's J output is sorted by the join key (sort-merge), and Unique, Summarize, Cross Tab and other Group By tools come out in key order, by code point: digits, then `A`-`Z`, `_`, `a`-`z` (*observed* for Cross Tab rows; Unique documented, the others UNCONFIRMED but implied by "sorted grouping").
 - On **AMP**, Cross Tab, Data Cleansing (null rows), Join, Join Multiple, Multi-Row Formula, Running Total, Sort (dictionary order with special characters), Summarize, Tile, Union and Unique may change record order.
 - Practical rule: reproduce the original Engine's order (sorted Join and Group By output), and compare outputs as multisets of rows unless the workflow sorts explicitly before the output.
 
@@ -76,7 +76,7 @@ The expression rules are implemented in [helpers.md](helpers.md); this page is t
 
 **Filter.** True rows to T, the rest to F, input order kept. A condition that evaluates to Null: UNCONFIRMED (comparisons with Null are False, so most Null cases go to F). Basic mode operators: `=`, `!=`, `>`, `>=`, `<`, `<=`, Is null, Is not null, Is empty, Is not empty, Contains, Does not contain, Is true, Is false. A double filter `[Value] > 2` can pass values that display as 2.
 
-**Formula.** Expressions run in the configured order; later ones see columns created earlier; disabled ones (`enabled="false"`) are skipped. Each result is converted to the field's saved type and size.
+**Formula.** Expressions run in the configured order; later ones see columns created earlier; disabled ones (`enabled="false"`) are skipped. A new field gets the type and size saved with the formula. **An existing field keeps its own type and size**, whatever type the formula saves (*observed*: a `Double` field stayed Double although the formula saved `Byte`).
 
 **Select.** Includes, excludes, reorders, renames, retypes and resizes fields. The `*Unknown` row (checked by default) passes fields that are new upstream at its position. Fields listed but missing upstream are skipped.
 

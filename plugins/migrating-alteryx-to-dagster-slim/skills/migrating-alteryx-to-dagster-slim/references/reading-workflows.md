@@ -77,6 +77,7 @@ Other short names you will meet: reporting `PortfolioComposerTable`, `PortfolioC
 | Find Replace | `Output` | `Targets` (F), `Source` (R) |
 | Dynamic Rename | `Output` | `Targets` (L), `Source` (R) |
 | Cleanse macro | `Output26` | `Input2` |
+| Any other macro | the `Name` of each Macro Output tool inside it | the `Name` of each Macro Input tool inside it |
 | Detour | `Left`, `Right` | `Input` |
 | Python / R tool | `Output1`..`Output5` | `Input` (named `#1`, `#2`, ...) |
 

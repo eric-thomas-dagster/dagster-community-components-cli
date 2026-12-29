@@ -1,12 +1,14 @@
 # Pipeline mode: a workflow as one component
 
-`pandas_pipeline` (`PandasPipelineComponent`) runs a list of named steps: read files, tables and typed-in rows, transform them with operations and DuckDB SQL, write files and tables. **Start here for every workflow.** Most workflows of In/Out, Preparation, Join, Parse and Transform tools need no Python: the expressions become SQL with the translations below, which give Alteryx's results for Null, case, Round and dates. Needs `dagster-community-components` **0.10.314** or later. `polars_pipeline` takes the same steps for large data. Read the component's schema and README for the fields.
+`pandas_pipeline` (`PandasPipelineComponent`) runs a list of named steps: read files, tables and typed-in rows, transform them with operations and DuckDB SQL, write files and tables. **Start here for every workflow.** Most workflows of In/Out, Preparation, Join, Parse and Transform tools need no Python: the expressions become SQL with the translations below, which give Alteryx's results for Null, case, Round and dates. Needs `dagster-community-components` **0.10.316** or later. `polars_pipeline` takes the same steps for large data. Read the component's schema and README for the fields.
 
 ## Contents
 
 - [When to use it](#when-to-use-it)
 - [Expressions as SQL](#expressions-as-sql)
 - [Tool to step](#tool-to-step)
+- [Iterative macro as a loop](#iterative-macro-as-a-loop)
+- [Every tool visible](#every-tool-visible)
 - [Rules](#rules)
 - [Python for one tool](#python-for-one-tool)
 - [A worked example](#a-worked-example)
@@ -99,11 +101,62 @@ A data step is `{id, source, operations}`; `source: {kind: ref, ref: <id>}` star
 | Output Data, table | `op: write`, `kind: table`, `resource_key`, `table`, `asset_key`, and: Append Existing nothing more; **Delete Data & Append** `mode: delete_and_append`; Overwrite Table (Drop) `if_exists: replace`; Update; Insert if New `mode: upsert_on_match` with `match: [<primary key>]`. It deletes the matching rows and inserts the new ones, so a column of the table that the data does not have is lost: read it first and join it in, or use `dataframe_to_table` with `operation: upsert` |
 | Pre / Post SQL | `op: call_resource` on the connection, `method: execute`, before or after the write (`depends_on`) |
 | Standard macro | Its tools as steps of this pipeline |
+| Iterative macro | `op: until`: [Iterative macro as a loop](#iterative-macro-as-a-loop) |
 | Batch macro | When each run only filters and calculates with the control values: a join with the control rows, ordered by them. Otherwise `op: foreach` over a `lookup` of the control rows |
 | Dynamic Input (a list of files, a query per row) | `op: foreach` with `op: copy` |
 | Test, Message with an error | `op: lookup` that counts, `op: if`, `op: fail` |
 | Run Command that copies files | `object_store_copy_asset` upstream |
 | Browse | Nothing |
+
+## Iterative macro as a loop
+
+`op: until` with the macro's tools as its steps. A step inside it replaces a dataset from outside the loop when it names it with `as:`. Four parts:
+
+```yaml
+  variables:
+    Iteration: {type: int, default: 0}                # [Engine.IterationNumber]
+    RecordsLeft: {type: int, default: 1}              # rows that reached the iteration output
+  steps:
+    - id: levels                                      # 1. what goes into the first run
+      source: {kind: file, path: "@{env('ALTERYX_DATA_DIR')}/top_parts.csv", format: csv, read_as_text: true}
+      operations: [{op: with_columns, expressions: {Level: "0::BIGINT"}}]
+    - id: parts
+      source: {kind: file, path: "@{env('ALTERYX_DATA_DIR')}/parts.csv", format: csv, read_as_text: true}
+    - id: collected                                   # 2. the other output, empty and with its column types
+      source: {kind: ref, ref: levels}
+      operations: [{op: sql, sql: "SELECT Part, Level FROM self LIMIT 0"}]
+    - name: walk_down                                 # 7 (macro call): LimitBehavior Error, limit 100
+      op: until
+      condition: "@equals(variables('RecordsLeft'), 0)"
+      max_iterations: 100
+      fail_on_error: true
+      steps:
+        - id: add_run                                 # 3. add this run's records to the output
+          as: collected
+          source: {kind: ref, ref: collected}
+          operations: [{op: union, other: {ref: levels}}]
+        - id: next_run                                # 4. the iteration output becomes the next run's input
+          as: levels
+          source: {kind: ref, ref: levels}
+          operations:
+            - {op: sql, sql: "SELECT p.Part, l.Level + 1 AS Level FROM self l JOIN parts p ON p.Parent = l.Part ORDER BY p.Part"}
+        - {name: count_left, op: set_variable, variable: RecordsLeft, value: "@activity('next_run').output.rowCount"}
+        - {name: count_run, op: set_variable, variable: Iteration, value: "@add(variables('Iteration'), 1)"}
+  primary_step: collected
+```
+
+- **Always `fail_on_error: true`.** Without it a run that fails is logged and the loop goes on.
+- **The limit.** `Error`: `max_iterations: <limit>`, which fails the step. `Warn` or stop: end the loop in the condition, `"@or(equals(variables('RecordsLeft'), 0), greaterOrEquals(variables('Iteration'), <limit>))"`, and leave `max_iterations` above the limit, because it always fails the step.
+- A step that reads a dataset another step replaces sees the version of that moment, so keep the macro's order: use the old one before you replace it.
+- **A batch macro whose tools call an iterative macro**: carry the control value as a column and run one loop over all control records at once. That is right when the macro never compares records of different control values; the loop then ends when no control value has records left.
+
+## Every tool visible
+
+Someone who knows the workflow should find its tools again in Dagster:
+
+- **Name each step after what the tool does**, in the words of the canvas (its annotation when it has one), and put the tool ids in a `#` comment. `label:` on an operation names the tool it comes from: `{op: filter, predicate: "...", label: "6 Filter: low stock"}`.
+- **`step_previews: true`**: the asset's `pandas/step_previews` metadata shows, per step, the rows after every operation, the columns added and removed, and a few sample rows, much like clicking an anchor in Designer. The sample rows are stored in Dagster: set `step_preview_rows: 0` when the data is personal or confidential, and tell the user which you chose.
+- **`step_execution: op_per_step`** when the user wants to retry or re-run from a single step: each step is its own op, and re-execution starts at the one that failed. It is slower, because the data is stored between steps. Leave it out unless they ask or a step calls something that often fails.
 
 ## Rules
 
@@ -152,6 +205,7 @@ attributes:
   asset_name: stock_lines
   group_name: stock_report
   pipeline_name: stock_report
+  step_previews: true
   steps:
     - id: items                                   # 2 Text Input
       source: {kind: inline, rows: [{Sku: "0071", Name: Bolt, Price: 0.25}, {Sku: "0072", Name: Nut, Price: 0.1}]}
