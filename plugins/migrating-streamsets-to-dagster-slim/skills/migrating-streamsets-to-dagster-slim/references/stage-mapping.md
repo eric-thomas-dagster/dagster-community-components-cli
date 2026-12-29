@@ -1,6 +1,6 @@
 # Stage mapping
 
-What each stage does, what to build for it, and what was verified. "Verified" means checked by feeding the same records through the same configuration in a real Data Collector (3.18.1, REST preview; JDBC and S3 stages against real Postgres and MinIO; encryption and hashing against 6.4.1). Anything not marked verified comes from IBM's documentation or a real export's property names: mark the behaviour *inferred* in the spec until the customer's engine confirms it.
+What each stage does, what to build for it, and what was verified. "Verified" means checked by feeding the same records through the same configuration in a real Data Collector (3.18.1, REST preview; JDBC and S3 stages against real Postgres and MinIO; encryption and hashing against 6.4.1). Anything not marked verified comes from IBM's documentation or a real export's property names: mark the behaviour *inferred* in the spec until the customer's engine confirms it. The rules that change results in edge cases (null, missing, empty, number parsing, file formats, error routing) are in [stage-details.md](stage-details.md): read its entry for every stage the pipeline uses.
 
 ## Contents
 
@@ -73,15 +73,15 @@ For an S3 or Directory origin the sensor lists what arrived after the stored off
 | `SpoolDirDSource` (Directory) | Files matching a GLOB or regex in a directory, in last-modified or lexicographic order, resuming after the stored file; polls forever; archive or delete post-processing | One run reads files after the stored order key; STOPPED sensor or schedule at the polling interval. State "polls forever" and post-processing |
 | `FileTailDSource` | Lines appended to files since the stored byte offset; rolled files followed by pattern | One run reads lines added since the last offset; a partial last line waits; state that rolled files are not followed unless you implement it |
 | `ForceDSource` (Salesforce) | SOQL query mode: `${OFFSET}` replaced by the stored offset, repeated until no rows; the last `offsetColumn` value stored; `queryAll` when deleted records are included; Bulk API option; subscriptions (streaming, CDC, platform events) | `salesforce_resource` with `auth_mode: soap` (username, password, security token, as Data Collector logs in; domain from the auth endpoint) or `simple_salesforce`; loop until empty; offset in metadata; `queryAll` when deleted records are included. Only repeat mode `NO_REPEAT` is a batch (`INCREMENTAL` / `FULL` repeat forever: polling at the stage's interval). The Bulk API setting is a stated difference if you use the REST query API. Subscriptions are unbounded: tier 1. Whole-object replication with no processors: `salesforce_ingestion` |
-| `MultiKafkaDSource` (Kafka Multitopic Consumer) | Consumer group, topics; commits offsets | One run polls from the group's committed offsets until a poll returns nothing, commits after success; schedule, not a sensor. Records carry `topic`, `partition`, `offset`. A value that is not valid JSON is a record error; message keys are not captured unless you add it; JSON values only in the full edition |
+| `MultiKafkaDSource` (Kafka Multitopic Consumer), `KafkaDSource` (the older single-topic consumer, `kafkaConfigBean.topic`, `.consumerGroup`) | Consumer group, topics; commits offsets | One run polls from the group's committed offsets until a poll returns nothing, commits after success; schedule, not a sensor. Records carry `topic`, `partition`, `offset`. A value that is not valid JSON is a record error; message keys are not captured unless you add it; JSON values only in the full edition; SDC_JSON is StreamSets' own envelope: the data is under `value`, typed. The older consumer reads one topic with the same group logic |
 | `ElasticsearchDSource` | Incremental mode: `${OFFSET}` in the query body replaced by the stored offset, repeated until no hits; last hit's offset field stored | `elasticsearch_reader` (`index_name`, `query`, `query_mode: filter` for a `{"range": {<field>: {"gt": ${OFFSET}}}}` query or `substitute` for other shapes, `offset_field`, `offset_type`, `initial_offset`, `page_size`) as an upstream asset; else Python on `elasticsearch_resource` |
 | `MongoDBDSource` | Documents with the offset field greater than the stored offset, in order; OBJECTID (initial offset given as a date), STRING, DATE | `mongodb_reader` (`connection_string_env_var`, `offset_field`, `offset_type: objectid / string / date`, `initial_offset`, `page_size`) as an upstream asset; else `pymongo` |
 | `HttpClientDSource` | Polling mode: one request per interval; pagination modes; JSON or DELIMITED | One request per run (schedule at the interval); pagination is a stage to port or a stated loss. NONE and BASIC auth (password `SDC_SECRET_<STAGE>_PASSWORD`); other auth types, retry/backoff, TLS and proxy settings are your own code or stated differences (proxy: `HTTPS_PROXY`) |
 | `MysqlDSource` (MySQL Binary Log) | Continuous binlog reading; records `/Type /Table /Database /BinLogFilename /BinLogPosition /Data` (and `/OldData` on update), header `sdc.operation.type` 1 insert, 2 delete, 3 update; Include/Ignore Tables, Initial Offset, Start from Beginning | Micro-batches: a STOPPED `mysql_cdc_monitor` sensor (binlog read per tick; `table_patterns`, `ignore_table_patterns`, `server_id`, `initial_offset`, `default_status`) launching a job with `cdc_events_to_dataframe` (`metadata_prefix: _sdc_`, `on_metadata_collision: fail`), then your apply step (`dataframe_to_table` with `operation_column: _cdc_op`, `key_columns: auto`). Set `initial_offset` to Data Collector's last committed `file:position` at cutover: the default `on_first_run: start_now` skips history. The frame has `_cdc_op` (insert / update / delete) instead of `/Type` and `sdc.operation.type`: rewrite stages that read the StreamSets shape. The StreamSets record shape is *inferred*; the before image of an update is not carried. Details: [registry-components.md](registry-components.md#cdc-origins) |
 | `JythonDSource` | Script runs until the pipeline stops, creating batches (`sdc.userParams`, `sdc.lastOffsets`, `sdc.createBatch()`, `sdc.createRecord()`, `batch.add`, `batch.process(entity, offset)`, `sdc.isStopped()`) | One run is one poll: the script's loop ends after one processed batch; the offsets it passed to `batch.process` stored in metadata; schedule at the script's interval. NATIVE_OBJECTS record type only (SDC_RECORDS needs its own port) |
-| `RawDataDSource`, `DevSimulatorDSource` | Dev stages | Fixtures in the test, or drop with the reason |
+| `RawDataDSource`, `DevSimulatorDSource`, `RandomDataGeneratorSource`, `RandomSource` | Dev stages: made-up records | Fixtures in the test, or drop with the reason |
 | Oracle CDC, PostgreSQL CDC, SQL Server CDC | Unbounded change streams | Tier 1 by default. With the owner's decision on lag, micro-batches: a STOPPED `oracle_cdc_monitor` / `postgres_cdc_monitor` / `sqlserver_cdc_monitor` plus `cdc_events_to_dataframe`, as for MySQL ([registry-components.md](registry-components.md#cdc-origins)). Not exercised by the full edition: *inferred* until run against the customer's database |
-| HTTP Server, REST Service, TCP, UDP, WebSocket, CoAP, JMS, MQTT, RabbitMQ, Pulsar, Kinesis, Pub/Sub, MongoDB oplog, Kafka single-topic consumer (old) | Unbounded (push or queue) | Tier 1, or redesign with the owner (a Kafka topic can move to the Multitopic pattern above, or `kafka_monitor` launching a job per poll) |
+| HTTP Server, REST Service, TCP, UDP, WebSocket, CoAP, JMS, MQTT, RabbitMQ, Pulsar, Kinesis, Pub/Sub, MongoDB oplog, Data Collector Edge sensors | Unbounded (push or queue) | Tier 1, or redesign with the owner (`ToOriginResponseDTarget` answers the caller of a REST service: only a service can do that) |
 
 ## Processors
 
@@ -89,10 +89,10 @@ For an S3 or Directory origin the sensor lists what arrived after the stored off
 |---|---|---|
 | `ExpressionDProcessor` (Expression Evaluator) | Field expressions (`expressionProcessorConfigs: [{fieldToSet, expression}]`) and header attribute expressions (`headerAttributeConfigs`), in order; each sees earlier results | Field attribute expressions: no record-level equivalent; port by hand |
 | `SelectorDProcessor` (Stream Selector) | Each record to every lane whose predicate is true; `default` lane for the rest (verified) | Predicates often read header attributes (`record:attribute('sdc.event.type')`, `table`, `sdc.operation.type`) |
-| `FieldFilterDProcessor` (Field Remover) | KEEP or REMOVE listed fields, nested paths (verified) | Other operations: check IBM's documentation for your version |
-| `FieldRenamerDProcessor` | Literal or regex source paths; missing source TO_ERROR / CONTINUE; existing target TO_ERROR / REPLACE (verified for literal paths) | Regex sources: check the documentation |
+| `FieldFilterDProcessor` (Field Remover) | KEEP or REMOVE listed fields, nested paths (verified) | REMOVE_NULL, REMOVE_EMPTY, REMOVE_NULL_EMPTY, REMOVE_CONSTANT: [stage-details.md](stage-details.md#field-processors) |
+| `FieldRenamerDProcessor` | Literal or regex source paths; missing source TO_ERROR / CONTINUE; existing target TO_ERROR / REPLACE (verified for literal paths) | Regex sources with groups, CONTINUE and APPEND_NUMBERS: [stage-details.md](stage-details.md#field-processors) |
 | `FieldMapperDProcessor` | FIELD_NAMES (rename by expression) and FIELD_VALUES (new value by expression), with a conditional expression; `f:name()`, `f:value()`, `f:path()`; aggregation expressions | Rename by expression is computed once per field name; aggregation expressions and other modes: check the documentation |
-| `FieldTypeConverterDProcessor` | By field; numbers, BOOLEAN, STRING, DECIMAL, date targets with a format (verified for numbers, boolean, long) | Locale, scale, rounding and date targets need care: state what you apply |
+| `FieldTypeConverterDProcessor` | By field; numbers, BOOLEAN, STRING, DECIMAL, date targets with a format (verified for numbers, boolean, long) | `12abc` becomes 12, `1.9` becomes 1, an empty text is an error unless the stage says otherwise: [the table](stage-details.md#field-processors) |
 | `FieldFlattenerDProcessor` | SPECIFIC_FIELDS or ENTIRE_RECORD; list elements named with the separator (`l.0`, not `l[0]`, verified); `flattenInPlace` flattens inside the field (verified); name collisions TO_ERROR by default; a root target (`/`) drops the parent's name (*inferred*) | |
 | `FieldOrderDProcessor` | LIST_MAP order; missing TO_ERROR or default; extra fields TO_ERROR / DISCARD (verified) | |
 | `SplitterDProcessor` | Splits a string by a regex separator into fields; fewer parts than fields is a **record error** (verified); TO_LAST_FIELD keeps the rest; keep or remove the original | |
@@ -101,10 +101,14 @@ For an S3 or Directory origin the sensor lists what arrived after the stored off
 | `DeDupDProcessor` | All fields or listed fields; duplicates to the second output lane; record-count or time window; adds an `Info[...].hash` header (verified) | A window across runs needs state; within one run it is a set |
 | `JsonParserDProcessor`, `DataParserDProcessor` | JSON string field to a map (first value only for Data Parser) (verified) | |
 | `LogParserDProcessor` | Common / Combined Log Format with the **grok field names** (`clientip, ident, auth, timestamp, verb, request, httpversion, rawrequest, response, bytes`; combined adds `referrer`, `agent`, quotes included); parsing into `/` **replaces** the record; an unmatched group is null (verified) | |
-| `XMLParserDProcessor` | Attributes as `attr|name`, text as `value`, children grouped by tag into lists of maps; a delimiter with FIRST_ONLY / ALL_AS_LIST / SPLIT_INTO_MULTIPLE_RECORDS (verified) | |
+| `XmlParserDProcessor` | Attributes as `attr|name`, text as `value`, children grouped by tag into lists of maps; a delimiter with FIRST_ONLY / ALL_AS_LIST / SPLIT_INTO_MULTIPLE_RECORDS (verified) | |
 | `XMLFlatteningDProcessor` | Path names joined by the field delimiter, `#` for attributes, `name(0)` for repeated siblings, one record per record-delimiter element; namespace URIs dropped (as IBM documents, tested against its examples) | `xml_parser` (`flatten_style: xml_flattener`, `flatten_record_delimiter`, `flatten_ignore_attributes`, `flatten_on_error`) when it feeds a registry sink directly |
 | `FieldValueReplacerDProcessor` / Field Replacer (6.x) | Older: replace if null with a literal. 6.x: `replacement` is an **expression evaluated per record** with a typed result; ADD_FIELD / CONTINUE / TO_ERROR for a missing field (verified) | |
-| `LocalLookupDProcessor` (Static Lookup) | Key to value; a key with no entry leaves the field **unset**, not null (verified) | |
+| `LocalLookupDProcessor` (Static Lookup) | Key to value; a key with no entry leaves the field **unset**, not null (verified); when the output is the input field, the original value stays | |
+| `MongoDBDProcessor` (MongoDB Lookup), `RedisLookupDProcessor` | One lookup per record into a field | `mongodb_resource`, `redis_resource`; [stage-details.md](stage-details.md#lookups) |
+| `JdbcTeeDProcessor` (JDBC Tee) | Writes the record to a table and passes it on, with the generated key | Python with SQLAlchemy `RETURNING` or `lastrowid`, in the pipeline asset |
+| `HttpRouterDProcessor`, `StartPipelineDProcessor`, `StartJobDProcessor` | Routing by HTTP path; starting other pipelines | [stage-details.md](stage-details.md#scripts-commands-and-events); a started pipeline becomes a dependency between assets |
+| `RandomErrorProcessor`, `RecordCreatorProcessor`, `IdentityProcessor`, `SampleDProcessor` | Dev stages (random errors, copies, no change); a sample stage from the developer tutorial | Drop with the reason; ask before dropping a custom one |
 | `JdbcLookupDProcessor` | Per-record query with EL substituted into the SQL text; FIRST_ONLY / SPLIT_INTO_MULTIPLE_RECORDS / ALL_AS_LIST; no match PASS_RECORD_ON / SEND_TO_ERROR; column mappings `columnName` -> `field` (verified against Postgres); optional cache | A join or a per-key query; keep the SQL verbatim |
 | `HttpDProcessor` (HTTP Client processor) | Request per record; EL in URL, headers, body; response parsed into the output field; pagination; error status to On Record Error | |
 | `Base64EncodingDProcessor`, `Base64DecodingDProcessor` | Byte arrays only: a string field is a **record error** (verified); URL-safe option | |
@@ -125,6 +129,11 @@ For an S3 or Directory origin the sensor lists what arrived after the stored off
 | `HttpClientDTarget` | JSON per batch (`ARRAY_OBJECTS`) or per record; response ignored; error status sends the batch's records to error | Static URL and headers: `dataframe_to_http`; otherwise `requests` |
 | `KafkaDTarget` | One message per record, topic from the stage or an expression (`conf.runtimeTopicResolution`) | `dataframe_to_kafka` (`topic`, or `topic_column` holding the per-record topic; `key_column` for a key); partitioner and serializer settings are not ported (librdkafka defaults); JSON values |
 | `ElasticSearchDTarget` | Bulk index; index template, doc id, op type | `elasticsearch_asset` (`index_column`, `op_type_column`, `default_op_type`, `drop_routing_columns`) for a literal or template index and a simple doc id; note `SDC_ES_URL` must be the HTTP endpoint |
+| `CassandraDTarget` | One INSERT per record by explicit field mapping (`conf.columnNames`: `{field, columnName}`); null and missing fields left out | `cassandra_writer`, or `cassandra_resource` in Python: [stage-details.md](stage-details.md#databases-and-stores) |
+| `RedisDTarget` | A key and value per mapping | `redis_writer` (whole rows as hash, text or list), else `redis_resource` |
+| `KuduDTarget`, `SolrDTarget`, `HBaseDTarget`, `InfluxDTarget`, MapR stages, `FlumeDTarget` | Vendor stores | Search the registry first (`dagster-component search "<vendor>"`), else the vendor's Python client in a resource; MapR and Flume are retired products: ask where the data goes now |
+| `ShellDExecutor`, `DockerDExecutor` | A shell script, or a container, per event record | After the data it waits for: `shell_command_asset`, or `subprocess.run` / `PipesSubprocessClient` in the asset when it needs the record's values; `dagster-docker` for a container |
+| `EmailDExecutor` | One email per event record and condition | `email_send_asset`, or `event_automation` when it only reports the end of the pipeline |
 | `MongoDBDTarget` | Insert / upsert / delete by `sdc.operation.type` on a unique key; an upsert option | `mongodb_writer` (`if_exists: upsert`, `upsert_key`, `operation_column`; codes in registry-components.md) |
 | `AmazonS3DTarget` | Objects per batch under a partition template; JSON or CSV; compression | Literal bucket: `dataframe_to_s3` (`{row.<column>}` in the key, `compression`, `endpoint_url`) |
 | `LocalFileSystemDTarget` | Files per directory, rolled by size or time, late-record handling; DELIMITED, JSON, TEXT, SDC_JSON | One file per directory per run (`<uniquePrefix>_<uuid>`); state rolling, compression and late records. SDC_JSON is StreamSets' own record format: a file only another StreamSets pipeline reads; write JSON lines with `{value, attributes}` and say it is not byte-compatible |
@@ -138,7 +147,7 @@ Use a registry component only when its conditions hold; otherwise write Python a
 
 | Stage | Component | Conditions |
 |---|---|---|
-| JDBC Producer | `dataframe_to_table` | the pipeline's only destination; literal table; no explicit column mappings |
+| JDBC Producer | `dataframe_to_table` | the pipeline's only destination; literal table; explicit column mappings only with `paramValue: ?` (rename the frame's columns first) |
 | Delta Lake destination | `dataframe_to_databricks` | only destination; one literal table; data drift on; CDC only when the table has key columns; not `hive_metastore` |
 | Snowflake destination | `dataframe_to_snowflake` | only destination; literal table |
 | HTTP Client destination | `dataframe_to_http` | only destination; static URL, headers and auth; no pagination; no event lanes |
@@ -170,22 +179,17 @@ The full edition translates the common mode of each stage and refuses the rest w
 | Stage | Options outside the verified path |
 |---|---|
 | S3 origin, Directory | data formats other than DELIMITED and JSON; CSV file formats other than CSV/TDF/custom; Directory path matcher REGEX (GLOB is covered) |
-| JDBC Producer | a change-log format (CDC formats: MySQL binlog, Oracle CDC, ...); explicit field-to-column mappings (fields are otherwise matched by name) |
+| JDBC Producer | a change-log format (CDC formats: MySQL binlog, Oracle CDC, ...); explicit field-to-column mappings whose `paramValue` is not `?` (it is SQL) |
 | JDBC Query executor | batch commit (each query commits separately unless you batch it) |
 | JDBC Lookup | multiple-match or missing-row behaviours other than FIRST_ONLY / SPLIT_INTO_MULTIPLE_RECORDS / ALL_AS_LIST and PASS_RECORD_ON / SEND_TO_ERROR; the cache. Record values are pasted into the SQL text, as StreamSets does: bind them as parameters and say so |
 | Expression Evaluator | field attribute expressions (`attributeToSet` on a field) |
-| Field Remover | operations other than KEEP and REMOVE (for example remove null or constant fields) |
 | Field Mapper | operating on paths other than FIELD_NAMES / FIELD_VALUES; aggregation expressions |
 | Field Type Converter | converting by data type (not by field); field patterns other than exact paths and `/*`; date formats other than the common patterns. DATE and DATETIME both give a datetime with no time zone unless the pattern has one |
-| Field Renamer | regex or expression sources; `multipleFromFieldsMatching` other than TO_ERROR |
-| Field Order | output type other than LIST_MAP; missing-field default value; extra fields other than TO_ERROR / DISCARD |
 | Splitter | too-many-splits action other than TO_LAST_FIELD |
 | Data Parser | formats other than JSON first-value-only |
 | XML Parser | field attributes, XPath attributes, namespaces, an XPath delimiter |
 | Field Replacer (6.x) | wildcard or indexed field paths; several comma-separated paths in one rule are not verified |
-| Field Value Replacer (old) | replace-with-null and conditional replacement (replace-if-null is covered; the value is set as written, not converted to the field's type) |
 | Field Hasher | MURMUR3_128; whole-record hashing; a field separator |
-| List Pivot | saving the original field name |
 | Dedup | the time window (the record-count window within one run is covered) |
 | Geolocation | databases other than one GeoIP2 **City** `.mmdb`; fields other than latitude, longitude, country name and ISO code, city, postal code; a missing-address action other than TO_ERROR. The MaxMind database needs a license key and is not fetched or refreshed by the rewrite |
 | HTTP Client processor | data formats other than JSON; pagination; auth other than NONE / BASIC; an expression as the method. Retry/backoff, timeout, TLS, proxy and response-header capture are differences |
@@ -208,7 +212,7 @@ When a behaviour matters and is *inferred*, check it rather than guess:
 
 ## No translation
 
-JDBC Tee, HBase and Redis lookups, the Spark evaluator, Aggregator, Delay, the Kafka single-topic consumer (old), custom Java stages, the Scala evaluator (Transformer), Slowly Changing Dimension (Transformer). Port by hand with a test, defer, or keep in StreamSets.
+HBase lookup, the Spark and TensorFlow evaluators, Aggregator, Delay, custom Java stages, the Scala evaluator (Transformer), Slowly Changing Dimension (Transformer). Port by hand with a test, defer, or keep in StreamSets.
 
 ## Transformer pipelines
 
@@ -225,7 +229,7 @@ Running the real engine corrected these assumptions; build to the verified behav
 - Base64 works on byte arrays only.
 - List Pivot puts the pivoted field at the end.
 - Local Lookup: a missing key leaves the field unset.
-- `str:matches` and `str:regExCapture` match the whole string.
+- `str:matches` matches the whole string. `str:regExCapture` does not: it finds the first match (read in the source).
 - Jython `/` on two integers is integer division; JavaScript (Nashorn) record lists and maps are Java collections (`list.add`, `size`, `get`; `map.put`, `containsKey`; no `push`).
 - The S3 origin's `Name` is the full object key and it emits `new-file` and `finished-file`.
 - The multitable origin, JDBC Lookup, JDBC Producer and JDBC Query executor give the same rows as Data Collector on Postgres.

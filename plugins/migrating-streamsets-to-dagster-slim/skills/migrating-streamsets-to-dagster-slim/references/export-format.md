@@ -1,6 +1,6 @@
 # Reading a pipeline export
 
-Verified against six public Data Collector exports (schema version 6) and a Data Collector 6.4.1 trial export. Read the JSON with `python -c "import json; ..."` or `jq`; never execute anything from it.
+Verified against 221 public Data Collector exports (created 2015 to 2024) and a Data Collector 6.4.1 trial export. Read the JSON with `python -c "import json; ..."` or `jq`; never execute anything from it.
 
 ## Contents
 
@@ -14,7 +14,7 @@ Verified against six public Data Collector exports (schema version 6) and a Data
 
 ## The envelope
 
-A Data Collector export is one JSON object; the pipeline is under `pipelineConfig` (some exports put it at the top level). A Control Hub export is a `.zip` of such files (with or without library definitions; both read the same). The Python SDK's `export_pipelines()` gives the same shape.
+A Data Collector export is one JSON object; the pipeline is under `pipelineConfig` (older exports, and the `pipeline.json` files from an engine's data folder, put it at the top level; there the title can be missing: use `info.title`, then `info.name`). A folder copied from an engine also holds `info.json`, `uiinfo.json` and `offset.json`: only `pipeline.json` is the pipeline. A Control Hub export is a `.zip` of such files (with or without library definitions; both read the same). The Python SDK's `export_pipelines()` gives the same shape.
 
 | Key | Meaning |
 |---|---|
@@ -108,13 +108,14 @@ import json, re, sys
 SECRET = re.compile(r"(passw|pwd|secret|token|apikey|api_key|accesskey|privatekey|credential|keystore|passphrase|sas|connectionstring|(^|[_.])key$)", re.I)
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 pc = d.get("pipelineConfig", d)
-conf = {c["name"]: c["value"] for c in pc["configuration"]}
-print(pc["title"], pc.get("pipelineId"), conf.get("executionMode"), "retry:", conf.get("shouldRetry"), conf.get("retryAttempts"))
+conf = {c["name"]: c.get("value") for c in pc["configuration"]}
+info = pc.get("info") or {}
+print(pc.get("title") or info.get("title") or info.get("name"), pc.get("pipelineId") or info.get("pipelineId"), conf.get("executionMode"), "retry:", conf.get("shouldRetry"), conf.get("retryAttempts"))
 print("error:", conf.get("badRecordsHandling"), "| params:", [c["key"] for c in conf.get("constants") or []])
 for s in pc["stages"]:
-    print("---", s["instanceName"], s["stageName"].rsplit("_", 1)[-1], "in", s["inputLanes"], "out", s["outputLanes"], "events", s["eventLanes"])
-    for c in s["configuration"] + [c for sv in s.get("services", []) for c in sv.get("configuration", [])]:
-        v = c["value"]
+    print("---", s["instanceName"], s["stageName"].rsplit("_", 1)[-1], "in", s["inputLanes"], "out", s["outputLanes"], "events", s.get("eventLanes") or [])
+    for c in s["configuration"] + [c for sv in s.get("services") or [] for c in sv.get("configuration", [])]:
+        v = c.get("value")
         if v in (None, "", [], False):
             continue
         if SECRET.search(c["name"].rsplit(".", 1)[-1]) and not re.fullmatch(r"\s*\$\{[^}]*\}\s*", str(v)):

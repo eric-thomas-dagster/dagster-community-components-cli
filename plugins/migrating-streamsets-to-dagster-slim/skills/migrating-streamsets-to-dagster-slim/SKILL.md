@@ -5,7 +5,7 @@ license: MIT
 compatibility: Best in Claude Code or another agent with a shell. Building and checking the Dagster project needs Python 3.10+, uv (uvx) and network access to PyPI; the pipeline exports are only read as JSON. Needs no environment variables, API keys or credentials, and sends no data anywhere.
 metadata:
   author: Eric Thomas
-  version: "1.2.0"
+  version: "1.5.0"
 ---
 
 # StreamSets to Dagster: spec, then rewrite
@@ -27,7 +27,7 @@ A StreamSets pipeline is a *record stream*: usually a continuously running job w
 | Shape | Origins | Dagster |
 |---|---|---|
 | **batch** | bounded: files or objects present now, JDBC tables, a Salesforce query; the pipeline ends on `no-more-data` (often a Pipeline Finisher) | an asset that runs the stage graph once per materialization, on a schedule or a sensor |
-| **polling** | continuous in StreamSets but readable as micro-batches: Directory, File Tail, Kafka consumer, Elasticsearch, MongoDB, HTTP Client polling, JDBC Query Consumer incremental, MySQL Binary Log, Jython origin | an asset that reads what is new since its stored offset and stops; scheduled or sensor-driven at the polling interval |
+| **polling** | continuous in StreamSets but readable as micro-batches: Directory, File Tail, Kafka consumers (Multitopic and the older single-topic one), Elasticsearch, MongoDB, HTTP Client polling, JDBC Query Consumer incremental, MySQL Binary Log, Jython origin | an asset that reads what is new since its stored offset and stops; scheduled or sensor-driven at the polling interval |
 | **unbounded** | a stream with no micro-batch reader: HTTP/REST/TCP/UDP/WebSocket servers, JMS, MQTT, RabbitMQ, Kinesis, Pub/Sub, Salesforce subscriptions, Oracle, PostgreSQL and SQL Server CDC | stays in StreamSets and is observed (tier 1), or is redesigned with the owner's decision on lag and ordering. The three CDC origins can be redesigned as micro-batches on the registry CDC monitors (`oracle_cdc_monitor`, `postgres_cdc_monitor`, `sqlserver_cdc_monitor`, as MySQL is): [references/registry-components.md](references/registry-components.md#cdc-origins) |
 
 ## Companion skills and tools
@@ -102,7 +102,7 @@ Build the pipeline in its own folder, `src/<pkg>/defs/<unit>/`. Use a plain Pyth
 
 **Runtime parameters.** A `dg.Config` class on the asset with one field per non-secret parameter, its default read from `SDC_PARAM_<NAME>` and falling back to the exported default (`os.environ.get("SDC_PARAM_<NAME>", "<default>")`), so a run can override it from the launchpad. Secret parameters are never fields: read `SDC_SECRET_<NAME>` where the client is built.
 
-**Records.** Records may become DataFrames (pandas or polars) as long as every record keeps its path. Stage semantics that differ from intuition are in [references/stage-mapping.md](references/stage-mapping.md) and [references/el-and-scripting.md](references/el-and-scripting.md): read the entries for every stage and EL function the pipeline uses.
+**Records.** Records may become DataFrames (pandas or polars) as long as every record keeps its path. Stage semantics that differ from intuition are in [references/stage-mapping.md](references/stage-mapping.md), [references/stage-details.md](references/stage-details.md) and [references/el-and-scripting.md](references/el-and-scripting.md): read the entries for every stage and EL function the pipeline uses.
 
 **Errors.** For each stage, apply its On Record Error: TO_ERROR counts the record against the stage and drops it (the usual error destinations `ToErrorNullDTarget` / Discard write it nowhere; another error destination is a stage to port); DISCARD drops it uncounted (`discarded_records`); STOP_PIPELINE raises. Report error counts in materialization metadata (`error_records` per stage) and an asset check `no_error_records` with severity WARN (the run still succeeds, as a StreamSets pipeline keeps running). A whole-source pipeline (no stored offset) also gets a `records_written` check that warns when a run wrote nothing.
 
@@ -164,7 +164,9 @@ Before cutover, run both systems on the same bounded input into scratch destinat
 
 - **The error and event stages are classes, not stage instances.** `badRecordsHandling`, `startEventStage` and `stopEventStage` hold a stage class (`...ToErrorNullDTarget::1`); account for them as `error_handling`, `start_event`, `stop_event`, and only when they are not Null.
 - **6.x moved property names** (JDBC connection under `hikariConfigBean.connection.*`, S3 under `s3ConfigBean.s3Config.connection.awsConfig.*`, Databricks under `config.destinationConfig.connection.*`). Read both generations: [references/export-format.md](references/export-format.md#property-names-by-generation).
-- **`str:matches` and `str:regExCapture` are whole-string matches**; Java `Math.round` is half-up; Jython `/` on two integers is integer division. More in el-and-scripting.md.
+- **`str:matches` needs the whole string, `str:regExCapture` finds the first match**; Java `Math.round` is half-up; Jython `/` on two integers is integer division; `+` never joins text. More in el-and-scripting.md.
+- **Missing, null and empty are different**, and pandas makes them one. Read delimited files as text, keep records as dictionaries where a later stage tells them apart, and write numbers as Java does when the file must match: [references/stage-details.md](references/stage-details.md).
+- **A JDBC full-mode query with a Pipeline Finisher and `resetOffset`** is a full read per run: no stored offset, no `max(id)`.
 - **A table name from a record** (`${record:attribute('jdbc.tables')}`) means one destination per source table: a registry sink that writes one literal table does not fit; write the loop in Python.
 - **Post-processing is not free**: the S3 and Directory origins can archive or delete processed files; a rewrite that does not must say so.
 - **A Data Collector's batch size, threads and rate limits** have no Dagster meaning; do not port them as behaviour.
@@ -179,6 +181,7 @@ Before cutover, run both systems on the same bounded input into scratch destinat
 
 - [references/export-format.md](references/export-format.md): reading a pipeline export: the envelope, stages and lanes, property names by generation, secrets and parameters, environment variable names.
 - [references/stage-mapping.md](references/stage-mapping.md): what each stage does (verified against a real Data Collector where stated), pipeline-level and Control Hub constructs, lineage keys, polling interval to cron, options outside the verified path, checking an assumption on a real engine, stages with no translation, Transformer pipelines.
+- [references/stage-details.md](references/stage-details.md): the rules that change results: missing, null and empty, reading and writing delimited files, numbers as text, error routing, each field processor, lookups, databases, scripts.
 - [references/registry-components.md](references/registry-components.md): when a stage fits a component from Eric's component library and how each field is filled: sinks and their operation codes, readers, CDC monitors, `object_store_copy_asset`, Hive and XML, orchestration, deprecated components.
 - [references/el-and-scripting.md](references/el-and-scripting.md): the expression language, function by function, the refused functions, scripting evaluators, encryption and hashing.
 - [references/examples.md](references/examples.md): a worked pipeline with its rewrite and test, a registry-sink pipeline, tier 1 YAML.
