@@ -7,6 +7,7 @@ Translate only what you can translate exactly. JavaScript's coercion rules (`"1"
 ## Contents
 
 - [The helper module](#the-helper-module)
+- [The document helpers](#the-document-helpers)
 - [Translation table](#translation-table)
 - [Translate with a declared difference](#translate-with-a-declared-difference)
 - [Do not translate](#do-not-translate)
@@ -25,6 +26,8 @@ JavaScript's coercion rules raises SnapLogicCaveat instead of guessing.
 import copy
 import re
 from datetime import timezone
+from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 
 class SnapLogicCaveat(RuntimeError):
@@ -104,7 +107,7 @@ def _kind(v):
         return "null"
     if isinstance(v, bool):
         return "bool"
-    if isinstance(v, (int, float)):
+    if isinstance(v, (int, float, Decimal)):  # Decimal: database drivers and json_load
         return "number"
     if isinstance(v, str):
         return "string"
@@ -166,7 +169,7 @@ def concat(*parts):
         if p is None:
             out.append("null")
             continue
-        if isinstance(p, (bool, dict, list)):
+        if _kind(p) not in ("string", "number"):  # a date too: str(date) is not SnapLogic's text
             raise SnapLogicCaveat(f"concatenating {_kind(p)} {p!r} to text is not converted")
         out.append(str(int(p)) if isinstance(p, float) and p.is_integer() else str(p))
     return "".join(out)
@@ -249,9 +252,155 @@ def split(v, sep):
     return _s(v, "split").split(sep)
 
 
+def contains(v, t):
+    return _s(t, "contains") in _s(v, "contains")
+
+
+def at(v, i):
+    """x[i] on a list."""
+    if not isinstance(v, list) or not 0 <= i < len(v):
+        raise SnapLogicCaveat(f"index [{i}] of {_kind(v)} is out of range or not a list")
+    return v[i]
+
+
+def local_date_text(d, zone="UTC", fmt=""):
+    """toLocaleDateTimeString; `fmt` is a strftime pattern, without one the text is 2024-03-29T00:00:00.000."""
+    local = d.astimezone(ZoneInfo(zone))
+    return local.strftime(fmt) if fmt else local.strftime("%Y-%m-%dT%H:%M:%S.") + f"{local.microsecond // 1000:03d}"
+
+
 def deep_copy(doc):
     """Copy snap: each output view gets its own copy."""
     return copy.deepcopy(doc)
+```
+
+## The document helpers
+
+Write this once per project at `src/<pkg>/defs/shared/sl_docs.py`, next to `sl_ops.py`: the parser, formatter, join and splitter rules that most pipelines share ([snap-rules.md](snap-rules.md) has the reasons). Its CSV and JSON output matched files written by SnapLogic byte for byte.
+
+```python
+"""SnapLogic's file and document rules (migrating-snaplogic-to-dagster-slim, references/expressions.md)."""
+import csv
+import io
+import json
+import os
+from decimal import Decimal
+from pathlib import Path
+
+from my_project.defs.shared import sl_ops as sl   # your package name
+
+
+def file_path(p: str) -> Path:
+    """A path with no scheme: SnapLogic's file store, under SNAPLOGIC_FILE_ROOT."""
+    return Path(os.environ["SNAPLOGIC_FILE_ROOT"]) / p.lstrip("/")
+
+
+def json_load(text):
+    """JSON with decimals kept as written, so 62.0 and 1.10 come out again as they came in."""
+    return json.loads(text, parse_float=Decimal)
+
+
+def csv_parse(data: bytes, columns=None, delimiter=",", quote='"', skip_lines=0) -> list:
+    """CSV Parser. Every value is text; spaces around unquoted values are dropped, inside quotes they stay."""
+    text = data.decode("utf-8-sig")
+    rows, row, cell, quoted, was_quoted, i = [], [], [], False, False, 0
+
+    def end_cell():
+        nonlocal cell, was_quoted
+        value = "".join(cell)
+        row.append(value if was_quoted else value.strip(" "))
+        cell, was_quoted = [], False
+
+    while i < len(text):
+        ch = text[i]
+        if quoted:
+            if ch == quote and text[i + 1:i + 2] == quote:
+                cell.append(quote)
+                i += 1
+            elif ch == quote:
+                quoted = False
+            else:
+                cell.append(ch)
+        elif ch == quote and not "".join(cell).strip(" "):
+            cell, quoted, was_quoted = [], True, True
+        elif ch == delimiter:
+            end_cell()
+        elif ch in "\r\n":
+            end_cell()
+            rows.append(row)
+            row = []
+            i += text[i:i + 2] == "\r\n"
+        elif not (was_quoted and ch == " "):
+            cell.append(ch)
+        i += 1
+    if quoted:
+        raise ValueError("CSV Parser: a quoted value is not closed")
+    if cell or row or was_quoted:
+        end_cell()
+        rows.append(row)
+    rows = rows[skip_lines:]
+    if columns is None:
+        if not rows:
+            return []
+        columns, rows = rows[0], rows[1:]
+    docs = []
+    for r in rows:
+        if not any(c.strip() for c in r):
+            continue
+        if len(r) > len(columns):
+            raise ValueError(f"CSV Parser: a row has {len(r)} values for {len(columns)} columns")
+        docs.append({n: (r[k] if k < len(r) else None) for k, n in enumerate(columns)})
+    return docs
+
+
+def _cell(v) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return json.dumps(v, separators=(",", ":"), ensure_ascii=False, default=float) if isinstance(v, (dict, list)) else str(v)
+
+
+def csv_format(docs: list, quote_all=True, header=True, delimiter=",") -> bytes:
+    """CSV Formatter: the first document's keys are the columns; LF after every row; a number keeps its decimals (62.0)."""
+    if not docs:
+        return b""
+    buf, names = io.StringIO(), list(docs[0])
+    w = csv.writer(buf, delimiter=delimiter, quoting=csv.QUOTE_ALL if quote_all else csv.QUOTE_MINIMAL, lineterminator="\n")
+    if header:
+        w.writerow(names)
+    w.writerows([_cell(d.get(n)) for n in names] for d in docs)
+    return buf.getvalue().encode("utf-8")
+
+
+def json_format(docs: list, pretty=False) -> bytes:
+    """JSON Formatter: one array of all documents, no newline at the end ('[]' for none)."""
+    kw = {"indent": 2, "separators": (",", " : ")} if pretty else {"separators": (",", ":")}
+    return json.dumps(docs, ensure_ascii=False, default=float, **kw).encode("utf-8")
+
+
+def merge_docs(left: dict, right: dict, label: str) -> dict:
+    """A right field whose name the left has becomes <label>_<name>."""
+    return {**left, **{(f"{label}_{k}" if k in left else k): v for k, v in right.items()}}
+
+
+def merge_join(left: list, *rights) -> list:
+    """Multi Join, joinType Merge: document i of each input; `rights` are (view label, documents)."""
+    out = []
+    for i in range(max(len(left), *(len(d) for _, d in rights))):
+        doc = dict(left[i]) if i < len(left) else {}
+        for label, docs in rights:
+            doc = merge_docs(doc, docs[i], label) if i < len(docs) else doc
+        out.append(doc)
+    return out
+
+
+def split_list(value) -> list:
+    """JSON Splitter: each object is a document, text or a number becomes {"splitValue": x}."""
+    items = value if isinstance(value, list) else [value]
+    if any(isinstance(x, list) for x in items):
+        raise sl.SnapLogicCaveat("JSON Splitter: an element that is a list is not converted")
+    return [x if isinstance(x, dict) else {"splitValue": x} for x in items]
 ```
 
 ## Translation table
@@ -273,7 +422,7 @@ def deep_copy(doc):
 | `$.get("k")`, `$.get("k", d)` | `doc.get("k")`, `doc.get("k", d)`: a missing key gives null, no error |
 | `$.hasPath("a.b")`; `$a.hasOwnProperty("b")` | `sl.has_path(doc, "a.b")`; `sl.has_own(sl.get(doc, "a", ns), "b")`: false for a null value |
 | `parseInt(x)`, `parseFloat(x)` | `sl.parse_int(x)`, `sl.parse_float(x)` |
-| `x.contains(t)` | `t in x` after checking `x` is text |
+| `x.contains(t)`; `x[0]` on a list | `sl.contains(x, t)`; `sl.at(x, 0)` |
 | `"%s/%s".sprintf(a, b)` | `sl.sprintf("%s/%s", a, b)` |
 | `$list.map(x => ...)`, `.map((x, i) => ...)`, `$list.filter(x => ...)` | a list comprehension (`enumerate` for the index); the body follows this table, and is a separate function when it is long |
 | `$a.merge($b)`; `$a.extend($b)` | a recursive merge; `{**a, **b}` (shallow) |
@@ -299,7 +448,7 @@ These have a documented meaning in SnapLogic's expression language reference (do
 | arithmetic `+ - * /` on two numbers | Python arithmetic after checking both are numbers | integer division (`/` gives a float in JavaScript too) and float formatting |
 | `Date.now()` | `datetime.now(timezone.utc)` | a date object; its text form is `sl.date_text(d)`, seen in SnapLogic's output as `2026-06-28T00:00:00.000Z` |
 | `Date.parse(s[, format])` | parse the format given (Java patterns: `yyyy MM dd HH:mm`), or ISO; no zone in the text = the Snaplex's zone, UTC on SnapLogic's cloud | ask which zone a Groundplex runs in. `.toString()` as above; `.getTime()` milliseconds since 1970 |
-| `d.toLocaleDateTimeString({format: "...", timeZone: "..."})` | `strftime` with the Java pattern translated by hand, in that zone | the options are sometimes JSON text: same meaning |
+| `d.toLocaleDateTimeString({format: "...", timeZone: "..."})` | `sl.local_date_text(d, zone, <the Java pattern as strftime>)` | the options are sometimes JSON text: same meaning. With no format the documented example gives `2024-03-29T00:00:00.000`. A misspelt option (`timezone`) is assumed ignored: declare. `EST` is a fixed -05:00, without daylight saving. On Windows `ZoneInfo` needs the `tzdata` package |
 | `pipe.ruuid` | `context.run_id` | another identifier: fine as a correlation id, not where a value is compared with SnapLogic's |
 | `pipe.startTime`, `pipe.label`, `snap.label` | the run's start time, the pipeline's name, the snap's label | text form of the time |
 | `Digest.md5(s)`, `Base64.encode(s)` / `decode(s)` | `hashlib.md5(s.encode("utf-8")).hexdigest()`, `base64` | letter case and line breaks |
@@ -352,4 +501,38 @@ def test_values():
     assert out == {"new": 2}
     assert sl.date_text(datetime(2026, 6, 28, tzinfo=timezone.utc)) == "2026-06-28T00:00:00.000Z"
     assert sl.sprintf("/pets/%s", 7) == "/pets/7"
+
+
+def test_dates_and_lists():
+    d = datetime(2026, 7, 1, 16, 5, tzinfo=timezone.utc)
+    assert sl.local_date_text(d, "US/Eastern", "%Y-%m-%d %H:%M") == "2026-07-01 12:05"
+    assert sl.local_date_text(d) == "2026-07-01T16:05:00.000"
+    assert sl.at([1, 2], 1) == 2 and sl.contains("island", "land")
+    with pytest.raises(sl.SnapLogicCaveat):
+        sl.concat("day ", d)
+```
+
+`tests/test_sl_docs.py`:
+
+```python
+import pytest
+from my_project.defs.shared import sl_docs   # your package name
+
+
+def test_csv():
+    data = b'\xef\xbb\xbfa, b ,c\r\n1,  x y ," z "\r\n\r\n2,"q ""r"", s"\r\n3,"two\nlines",'
+    assert sl_docs.csv_parse(data) == [{"a": "1", "b": "x y", "c": " z "}, {"a": "2", "b": 'q "r", s', "c": None},
+                                       {"a": "3", "b": "two\nlines", "c": ""}]
+    with pytest.raises(ValueError):
+        sl_docs.csv_parse(b"a\n1,2\n")
+    docs = [{"t": x, "ok": True, "n": None} for x in sl_docs.json_load("[62.0, 62, 1.10]")]
+    assert sl_docs.csv_format(docs) == b'"t","ok","n"\n"62.0","true",""\n"62","true",""\n"1.10","true",""\n'
+    assert sl_docs.csv_format([{"a": "x,y", "b": 1}], quote_all=False) == b'a,b\n"x,y",1\n' and sl_docs.csv_format([]) == b""
+
+
+def test_json_join_and_split():
+    assert sl_docs.json_format([]) == b"[]" and sl_docs.json_format([{"a": "\u00e9"}]) == '[{"a":"\u00e9"}]'.encode("utf-8")
+    assert sl_docs.json_format([{"a": 1}], pretty=True) == b'[\n  {\n    "a" : 1\n  }\n]'
+    assert sl_docs.merge_join([{"v": 1}], ("input1", [{"v": 2}, {"v": 3}])) == [{"v": 1, "input1_v": 2}, {"v": 3}]
+    assert sl_docs.split_list([1, {"a": 2}]) == [{"splitValue": 1}, {"a": 2}]
 ```

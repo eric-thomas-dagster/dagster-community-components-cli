@@ -62,7 +62,7 @@ Class suffix after `com-snaplogic-snaps-`. Keys confirmed from public exports un
 | Snap | Class | Settings |
 |---|---|---|
 | File Reader | `binary-simpleread` | `filePath` (URL: `s3://`, `sftp://`, `http(s)://`, `file:///`; no scheme, `sldb:///` or `plexfs:/` = SnapLogic's own file store). Binary output |
-| File Writer | `binary-write` | `filename`, `fileAction` (`OVERWRITE`, `APPEND`, `IGNORE`, `ERROR`), `createDir`, `writeHeader`. Binary input |
+| File Writer | `binary-write` | `filename`, `fileAction` (`OVERWRITE`, `APPEND`, `IGNORE`, `ERROR`), `createDir`, `writeEmptyFile` (off: a zero-byte file is not written), `writeHeader` (a second file, `<name>.header`). Binary input |
 | S3 File Reader / Writer | `binary-s3filereader`, `binary-s3filewriter` | as File Reader / Writer on an `s3://` path (SnapLogic also writes `s3:///bucket@endpoint/key`) |
 | S3 Upload / Download | `s3-s3upload`, `s3-s3download` | `bucket`, `objectKey`; `acl`, `cannedACL`, `userDefinedMetadata`, `objectTags`, `versionId` |
 | File Delete, Directory Browser | `binary-delete`, `binary-directorybrowser` | `deleteAction`; `Directory`, `Filter` |
@@ -122,7 +122,7 @@ A project exported to Git also holds one `.slt` file per task (JSON). Look for t
 |---|---|
 | `job_name`, `note` | the task's name |
 | `parameters.pipeline_path` | the pipeline it runs (a name or path) |
-| `parameters.pipeline_parameters` | values that override the pipeline's defaults: they go in the job's or schedule's run config |
+| `parameters.pipeline_parameters` | values that override the pipeline's defaults: they go in the job's or schedule's run config. Several tasks on one pipeline: the job named after the pipeline keeps the export's defaults, and each task with its own values is a schedule (or, when triggered, a second job named after the task) that passes them |
 | `parameters.enabled`, `parameters.snaplex_path`, `parameters.notification` (`recipients`, `states`), `max_in_flight`, `execution_timeout` | record; notifications become alerts |
 | `schedule.repeat` | `by: cron` with `cron` (`minute`, `hour`, `day`, `month`, `day_of_week`): write `"<minute> <hour> <day> <month> <day_of_week>"`. `blackout_dates`, `ends` (`end_date`, `occurrences`), `every`: Dagster schedules have none of these: declare each, or skip the tick in the schedule function |
 | `schedule` with `start_date` / `start_time` and no `repeat` | runs **once**, in the past: no schedule, a finding |
