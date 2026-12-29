@@ -88,7 +88,7 @@ Element paths are relative to `Properties/Configuration`.
 | Tool (short plugin name) | Where its settings are |
 |---|---|
 | `TextInput` | `Fields/Field@name,type,size`, rows in `Data/r/c` (an empty `<c />` is Null) |
-| `DbFileInput` (Input Data) | `File` (text; `@FileFormat`, `@RecordLimit`, `@SearchSubDirs`, `@OutputFileName`), `FormatSpecificOptions` (`Delimeter` [sic], `HeaderRow`, `FieldLen`, `CodePage`, ...); saved schema in MetaInfo |
+| `DbFileInput` (Input Data) | `File` (text; `@FileFormat`, `@RecordLimit`, `@SearchSubDirs`, `@OutputFileName`: `No`, `FileName` (the name only) or `FullPath` / `Yes` (the whole path), added as a field named `FileName`; *values not confirmed: compare with the saved field list*), `FormatSpecificOptions` (`Delimeter` [sic], `HeaderRow`, `FieldLen`, `CodePage`, ...); saved schema in MetaInfo |
 | `DbFileOutput` (Output Data) | `File`, `FormatSpecificOptions/OutputOption` (database: Create, Append, Overwrite, Update, ...), `MultiFile`, `MultiFileField`, `MultiFileType`, `KeepField`, `Disable` (True: the tool writes nothing) |
 | `AlteryxSelect` / `Select` | `SelectFields/SelectField@field,selected,rename,type,size` (`*Unknown` is the row for new fields), `OrderChanged` |
 | `Filter` | `Mode` (`Simple` or `Custom`); Custom: `Expression`; Simple: `Simple/Field`, `Simple/Operator`, `Simple/Operands/Operand` |
@@ -110,7 +110,7 @@ Element paths are relative to `Properties/Configuration`.
 | `Tile` | `Method`, `EqualRecords/NumTiles`, `EqualRecords/SortField`, `Manual/Field`, `Manual/Cutoffs`, `UniqueValue/Field`, `GroupFields/Field` |
 | `GenerateRows` | `UpdateField`, `UpdateField_Name`, `CreateField_Name`, `CreateField_Type`, `CreateField_Size`, `Expression_Init`, `Expression_Cond`, `Expression_Loop` |
 | `FindReplace` | `FieldFind` (the searched field), `FieldSearch` (the lookup's find value), `FindMode`, `NoCase`, `MatchWholeWord`, `ReplaceMode`, `ReplaceAppendFields/Field` |
-| `TextToColumns` | `Field`, `Delimeters@value` [sic], `NumFields`, `ErrorHandling`, `RootName`, `Flags` (split to rows saves neither ErrorHandling nor RootName) |
+| `TextToColumns` | `Field`, `Delimeters@value` [sic], `NumFields`, `ErrorHandling`, `RootName`, `Flags` (split to rows saves neither ErrorHandling nor RootName: no `RootName` means split to rows, whatever `NumFields` says) |
 | `RegEx` | `Field`, `RegExExpression@value`, `CaseInsensitve` [sic], `Method`, `ParseComplex/Field`, `Match/ErrorUnmatched` |
 | `DateTime` | `IsFrom`, `InputFieldName`, `Format`, `OutputFieldName`, `Language` |
 | `DynamicRename` | `RenameMode`, `Fields/Field`, `Expression`, `AddPrefixSuffix/Type`, `AddPrefixSuffix/Text`, `RemovePrefixSuffix/...` |
