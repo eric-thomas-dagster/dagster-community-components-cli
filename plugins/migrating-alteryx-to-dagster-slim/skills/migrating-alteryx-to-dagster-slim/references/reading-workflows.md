@@ -102,7 +102,7 @@ Element paths are relative to `Properties/Configuration`.
 | `RecordID` | `FieldName`, `StartValue`, `FieldType`, `FieldSize`, `Position`, `GroupFields/Field` |
 | `Join` | `JoinInfo[@connection='Left']/Field@field`, `JoinInfo[@connection='Right']/Field@field` (pairs in order), `Configuration@joinByRecordPos` ("True" joins by record position), `SelectConfiguration/Configuration/SelectFields` (the grid, names `Left_<f>` / `Right_<f>`) |
 | `JoinMultiple` | `JoinByRecPos`, `JoinFields/JoinInfo`, `OutputJoinOnly`, `CartesianMode`, `SelectConfiguration` |
-| `Union` | `Mode` (ByName, ByPos, Manual), `ByName_OutputMode`, `SetOutputOrder`, `OutputOrder/Connection` |
+| `Union` | `Mode` (`ByName`, `ByPos`, `ManualDelayed`; the manual mapping is `MultiMetaInfo/MetaInfo@name` = the connection, `RecordInfo/Field@name,column`: fields with the same `column` number go together, and the first input names them), `ByName_OutputMode`, `SetOutputOrder`, `OutputOrder/Connection` |
 | `AppendFields` | `CartesianMode`, `SelectConfiguration` |
 | `Summarize` | `SummarizeFields/SummarizeField@field,action,rename` (`action` is `GroupBy`, `Sum`, `Count`, `CountNonNull`, `CountNull`, `CountDistinct`, `Min`, `Max`, `Avg`, `AvgNo0`, `First`, `Last`, `Median`, `Concat` with `Concat_Start`, `Separator`, `Concat_End`, ...) |
 | `CrossTab` | `GroupFields/Field`, `HeaderField@field`, `DataField@field`, `Methods/Method@method`, `Methods/Separator` |
@@ -110,9 +110,10 @@ Element paths are relative to `Properties/Configuration`.
 | `RunningTotal` | `RunningTotalFields/Field`, `GroupByFields/Field` |
 | `Tile` | `Method`, `EqualRecords/NumTiles`, `EqualRecords/SortField`, `Manual/Field`, `Manual/Cutoffs`, `UniqueValue/Field`, `GroupFields/Field` |
 | `GenerateRows` | `UpdateField`, `UpdateField_Name`, `CreateField_Name`, `CreateField_Type`, `CreateField_Size`, `Expression_Init`, `Expression_Cond`, `Expression_Loop` |
-| `FindReplace` | `FieldFind` (the searched field), `FieldSearch` (the lookup's find value), `FindMode`, `NoCase`, `MatchWholeWord`, `ReplaceMode`, `ReplaceAppendFields/Field` |
+| `FindReplace` | `FieldFind` (the searched field), `FieldSearch` (the lookup's find value), `ReplaceFoundField` (the lookup's new text), `FindMode` (`FindAny`, `FindWhole`, `FindBegin`), `NoCase`, `MatchWholeWord`, `ReplaceMode` (`Replace`, `Append`), `ReplaceMultipleFound`, `ReplaceAppendFields/Field` |
+| `DynamicReplace` | `Field_FieldName` (the lookup column that names the field to change), `Field_Expression` (the column with the condition), `Field_OutputValue` (the column with the new value), `ValueIsExpression`, `FieldTypeMode`, `Unmatched_Behavior`; anchors `Input` (data) and `Expressions` (lookup) |
 | `TextToColumns` | `Field`, `Delimeters@value` [sic], `NumFields`, `ErrorHandling`, `RootName`, `Flags` (split to rows saves neither ErrorHandling nor RootName: no `RootName` element means split to rows, whatever `NumFields` says; an empty `RootName` element means columns named `1`, `2`, `3`) |
-| `RegEx` | `Field`, `RegExExpression@value`, `CaseInsensitve` [sic], `Method`, `ParseComplex/Field`, `Match/ErrorUnmatched` |
+| `RegEx` | `Field`, `RegExExpression@value`, `CaseInsensitve` [sic], `Method` (`ParseComplex` is Parse, `ParseSimple` is Tokenize, `Replace`, `Match`), `ParseSimple/SplitToRows`, `ParseComplex/Field`, `Match/ErrorUnmatched` |
 | `DateTime` | `IsFrom`, `InputFieldName`, `Format`, `OutputFieldName`, `Language` |
 | `DynamicRename` | `RenameMode` (`FirstRow`, `Formula`, `Add`, `Remove`, `RightInputRows`), `Fields/Field`, `NamesFromRows/OldName`, `NamesFromRows/NewName`, `NamesFromRows/InputMode`, `Expression`, `AddPrefixSuffix/Type`, `AddPrefixSuffix/Text`, `RemovePrefixSuffix/...` |
 | `DynamicInput` | `Mode`, `InputConfiguration/Configuration/File`, `ReadList_Field`, `ReadList_Type` |
