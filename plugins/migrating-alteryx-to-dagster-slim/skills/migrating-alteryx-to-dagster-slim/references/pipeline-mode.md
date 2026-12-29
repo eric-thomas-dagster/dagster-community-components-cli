@@ -1,12 +1,14 @@
 # Pipeline mode: a workflow as one component
 
-`pandas_pipeline` (`PandasPipelineComponent`) runs a list of named steps: read files, tables and typed-in rows, transform them with operations and DuckDB SQL, write files and tables. **Start here for every workflow.** Most workflows of In/Out, Preparation, Join, Parse and Transform tools need no Python: the expressions become SQL with the translations below, which give Alteryx's results for Null, case, Round and dates. Needs `dagster-community-components` **0.10.314** or later. `polars_pipeline` takes the same steps for large data. Read the component's schema and README for the fields.
+`pandas_pipeline` (`PandasPipelineComponent`) runs a list of named steps: read files, tables and typed-in rows, transform them with operations and DuckDB SQL, write files and tables. **Start here for every workflow.** Most workflows of In/Out, Preparation, Join, Parse and Transform tools need no Python: the expressions become SQL with the translations below, which give Alteryx's results for Null, case, Round and dates. Needs `dagster-community-components` **0.10.316** or later. `polars_pipeline` takes the same steps for large data. Read the component's schema and README for the fields.
 
 ## Contents
 
 - [When to use it](#when-to-use-it)
 - [Expressions as SQL](#expressions-as-sql)
 - [Tool to step](#tool-to-step)
+- [Iterative macro as a loop](#iterative-macro-as-a-loop)
+- [Every tool visible](#every-tool-visible)
 - [Rules](#rules)
 - [Python for one tool](#python-for-one-tool)
 - [A worked example](#a-worked-example)
@@ -72,32 +74,89 @@ A data step is `{id, source, operations}`; `source: {kind: ref, ref: <id>}` star
 |---|---|
 | Input Data, CSV | `source: {kind: file, path, format: csv, delimiter, read_as_text: true}`: every field is text, as in Alteryx, and `""` stays `""`. A wildcard path (`count_*.csv`) reads all matching files, matched by name (*Alteryx may skip a file whose fields differ: check*). Field Length cuts every value: when longer ones can occur, `op: sql` with `SELECT left(COLUMNS(*), 254) FROM self` (leave out the file name column, which has its own size). `@OutputFileName` other than `No`: `file_name_field: FileName`, with `file_name_format: name` or `full_path` |
 | Input Data, database | `source: {kind: sql, resource_key, query}`, the query as written |
-| Text Input | `source: {kind: inline, rows: [{Sku: "0071", Price: 0.25}]}`: quote text with leading zeros; an empty cell is `null` |
+| Text Input | `source: {kind: inline, rows: [{Sku: "0071", Price: 0.25}]}`: quote text with leading zeros; an empty cell is `null`. More than about 20 rows: `{kind: inline, format: csv, read_as_text: true, null_value: "", text: \|` and the rows as CSV below it `}` (write that text with a script from the XML, not by hand), then a `CAST` for the numbers. A list with one column that has empty cells still needs `rows:`, because blank lines are skipped |
 | Select | `rename`, then `with_columns` with a `CAST` for each type change, then `select` (or `drop`) in the grid's order |
 | Filter | T: `filter` with the condition. F: a second step with `NOT (condition)`; every translation above gives TRUE or FALSE, never Null, so the two add up. Wrap anything else in `COALESCE(..., FALSE)` |
 | Formula | `with_columns`; one per level when formulas read each other |
 | Join | J (sorted by the keys on the original engine: add a `sort`): `op: join`, `how: inner`, `on_columns` (or `left_on` + `right_on`). L: the left step again with `how: anti`. R: the right step with `how: anti`. When both sides share a field that is not a key, `op: sql` with the columns listed (`r.Name AS Right_Name`). Keys that can be Null: `op: sql` with `IS NOT DISTINCT FROM` |
 | Union | `op: union`, `other: {ref: <id>}`, `mode: by_name` or `by_position` |
-| Append Fields, Find Replace | `op: join`, `how: cross`; `op: sql` with a join on the find rule |
+| Append Fields, Find Replace | `op: join`, `how: cross`; for Find Replace of an entire field, or Append, `op: sql` with a join on the find rule. Several finds inside one text: `call_python`, one pass ([tool-recipes.md](tool-recipes.md#join-family-and-union)) |
 | Sort | `op: sort`, `by`, `descending`, `nulls_last: false`. It orders text by code point. Alteryx's dictionary order differs only for mixed case, punctuation and digits inside text: `call_python` with `ax.dict_key` when that reaches an output |
 | Unique | `surrogate_key` `_row`, then `window` `row_number` with `group_by` the fields and `order_by: [_row]`: 1 is U, the rest D. The original engine puts both out in the order of the unique fields: add a `sort` when a later tool or an output depends on it |
 | Record ID | `op: surrogate_key`, `column: RecordID` (from 1) |
+| Generate Rows | A counter with step 1: `op: sql` with `unnest(generate_series(<start>, <last>)) AS f`, where `<last>` is the last value for which the condition is true (`f < n` ends at `n - 1`); no row when the start already fails. Step 0.25 up to 9.5: `unnest(generate_series(0, 38)) * 0.25`. Days: `strftime(unnest(generate_series(s::DATE, e::DATE, INTERVAL 1 DAY)), '%Y-%m-%d')`. Any other loop: `call_python` with a small function that follows the rule in [tool-recipes.md](tool-recipes.md#row-and-field-tools) |
+| Dynamic Rename | The new names are known from the workflow (a Text Input, a fixed formula or prefix): `rename`. First row, names from a file that changes: the `dynamic_rename` component or `call_python`. Names that go straight into a Transpose: a join on the field name does it without renaming |
+| DateTime tool | `IsFrom` True (date to text): `strftime(f::TIMESTAMP, '<codes>')`. False (text to date): the `DateTimeParse` line above. Its formats `yyyy MM dd Mon Month hh mm ss` are `%Y %m %d %b %B %H %M %S` |
+| Data Cleansing, Cleanse macro | `with_columns` on the chosen fields: `COALESCE(s, '')`, `COALESCE(x, 0)`, `trim(...)`; line breaks and duplicate spaces `trim(regexp_replace(s, '[[:space:]]+', ' ', 'g'))`. What each saved option means: [tool-recipes.md](tool-recipes.md#row-and-field-tools) |
+| Multi-Field Formula | The same expression once per field in `with_columns` |
 | Sample | `op: sql`: `SELECT * FROM self ORDER BY _row LIMIT n`, or a `row_number` per group |
 | Summarize | `op: sql` with `GROUP BY`: Null stays a group, a Sum of only Nulls is Null. Count is `COUNT(*)`, Count Distinct is `COUNT(DISTINCT f) + CASE WHEN COUNT(*) > COUNT(f) THEN 1 ELSE 0 END` (Null counts as a value; Count Distinct Non Null is `COUNT(DISTINCT f)`), Concatenate is `string_agg(f, ',' ORDER BY _row)`, First and Last are `first(f ORDER BY _row)` and `last(f ORDER BY _row)` (Null included, as in Alteryx). With no Group By add `HAVING COUNT(*) > 0`: Alteryx gives no row for no input |
-| Multi-Row Formula | A window over the input order. `[X] - [Row-1:X]`: `X - lag(X, 1, 0) OVER (PARTITION BY <group> ORDER BY _row)`; the third argument is what a missing row gives (0, `''` or `NULL`). A formula that adds to its own result (`[Row-1:Bal] + [X]`): `list_reduce(list(X) OVER (PARTITION BY <group> ORDER BY _row ROWS UNBOUNDED PRECEDING), lambda a, c: a + c)`. It adds row by row, and a Null makes every later value Null, both as in Alteryx. **Not `SUM(X) OVER`**: it adds in another order, so a balance that should be 0 can come out as `-0.00000000001` and change a `< 0` test. Groups of more than about 10,000 rows: `python_expressions: {Bal: "df.groupby('<group>', dropna=False)['X'].transform(lambda s: s.to_numpy().cumsum())"}` (Python built-ins are not available there). Any other formula that reads its own previous result: `call_python` with `multi_row` |
-| Running Total | The same `list_reduce`, with `COALESCE(X, 0)` |
-| Cross Tab | `with_columns` to clean the header, `regexp_replace(COALESCE(h, 'Null'), '[^A-Za-z0-9_]', '_', 'g')`, then `op: sql`: `PIVOT self ON h USING SUM(v) GROUP BY k ORDER BY k`. The new columns come in code-point order; Alteryx uses dictionary order (`apr` before `Mar`, `a9` before `a10`): list them in a `select` when that matters. Headers that differ only by case are one column: `lower()` them if the data has both |
-| Transpose | `op: unpivot`, `id_columns`, `value_columns`, `var_name: Name`, `value_name: Value`; add a sort when the row order matters (Alteryx goes row by row) |
+| Multi-Row Formula | A window over the input order. `[X] - [Row-1:X]`: `X - lag(X, 1, 0) OVER (PARTITION BY <group> ORDER BY _row)`; the third argument is what a missing row gives (0, `''` or `NULL`). A formula that adds to its own result (`[Row-1:Bal] + [X]`): `list_reduce(list(X) OVER (PARTITION BY <group> ORDER BY _row ROWS UNBOUNDED PRECEDING), lambda a, c: a + c)`. It adds row by row, and a Null makes every later value Null, both as in Alteryx. **Not `SUM(X) OVER`**: it adds in another order, so a balance that should be 0 can come out as `-0.00000000001` and change a `< 0` test. Groups of more than about 10,000 rows: `python_expressions: {Bal: "df.groupby('<group>', dropna=False)['X'].transform(lambda s: s.to_numpy().cumsum())"}` (Python built-ins are not available there). A fill-down (`IF IsEmpty([X]) THEN [Row-1:X] ELSE [X] ENDIF`): `COALESCE(last_value(NULLIF(X, '') IGNORE NULLS) OVER (ORDER BY _row ROWS UNBOUNDED PRECEDING), '')`; for `IsNull`, without the `NULLIF` and the `COALESCE`. A group counter (`IF <new group> THEN [Row-1:G] + 1 ELSE [Row-1:G] ENDIF`): `(sum(CASE WHEN <new group> THEN 1 ELSE 0 END) OVER (ORDER BY _row ROWS UNBOUNDED PRECEDING))::BIGINT`. Any other formula that reads its own previous result: `call_python` with `multi_row` |
+| Running Total | The same `list_reduce`, with `COALESCE(X, 0)`. The new field is `RunTot_X`; a second Running Total of the same field further on gives `RunTot_X_2` |
+| Cross Tab | `with_columns` to clean the header, `regexp_replace(COALESCE(h, 'Null'), '[^A-Za-z0-9_]', '_', 'g')`, then `op: sql`: `PIVOT self ON h USING SUM(v) GROUP BY k ORDER BY k`. The new columns come in code-point order; Alteryx uses dictionary order (`apr` before `Mar`, `a9` before `a10`): list them in a `select` when that matters and the headers are fixed (a `select` silently drops a new one). Headers that differ only by case are one column: `lower()` them if the data has both |
+| Transpose | `op: unpivot`, `id_columns`, `value_columns`, `var_name: Name`, `value_name: Value`; when the row order matters (Alteryx goes record by record, fields in their order), number the rows straight after it, `{op: surrogate_key, column: _field}`, and sort by the record's `_row`, then `_field`. Never by `Name` |
 | Text To Columns | To rows: `SELECT * REPLACE (unnest(COALESCE(string_split(f, '\|'), [NULL])) AS f), generate_subscripts(COALESCE(string_split(f, '\|'), [NULL]), 1) AS _part FROM self ORDER BY _row, _part` (the plain `unnest` loses rows whose field is Null). To N columns: `string_split(f, ',')[1]`, `[2]`, ... and `NULLIF(array_to_string(string_split(f, ',')[N:], ','), '')` for the last, which keeps the rest. Several delimiter characters: `string_split_regex(f, '[,;]')` |
+| RegEx tool, Tokenize | To rows, one match per row: `unnest(regexp_extract_all(s, 'p', 0, 'i'))` with `generate_subscripts` for the order (group 1 when the pattern has a group); one character per row (`.`): `unnest(string_split(s, ''))`. To columns: `regexp_extract_all(s, 'p')[1]`, `[2]`, ... |
 | Output Data, file | `op: write`, `kind: csv`, `path`, `line_ending: crlf`, `asset_key`. The folder must exist. One file per value ("Take File Name From Field"): `split_by: Site` with `{Site}` in the path (`MultiFileType` AppendSuffix `x{Site}.csv`, PrependPrefix `{Site}x.csv`, change the file name `{Site}.csv`; no separator is added), and `keep_split_columns` from the tool's "Keep Field in Output" |
 | Output Data, table | `op: write`, `kind: table`, `resource_key`, `table`, `asset_key`, and: Append Existing nothing more; **Delete Data & Append** `mode: delete_and_append`; Overwrite Table (Drop) `if_exists: replace`; Update; Insert if New `mode: upsert_on_match` with `match: [<primary key>]`. It deletes the matching rows and inserts the new ones, so a column of the table that the data does not have is lost: read it first and join it in, or use `dataframe_to_table` with `operation: upsert` |
 | Pre / Post SQL | `op: call_resource` on the connection, `method: execute`, before or after the write (`depends_on`) |
 | Standard macro | Its tools as steps of this pipeline |
+| Iterative macro | `op: until`: [Iterative macro as a loop](#iterative-macro-as-a-loop) |
 | Batch macro | When each run only filters and calculates with the control values: a join with the control rows, ordered by them. Otherwise `op: foreach` over a `lookup` of the control rows |
 | Dynamic Input (a list of files, a query per row) | `op: foreach` with `op: copy` |
 | Test, Message with an error | `op: lookup` that counts, `op: if`, `op: fail` |
 | Run Command that copies files | `object_store_copy_asset` upstream |
 | Browse | Nothing |
+
+## Iterative macro as a loop
+
+`op: until` with the macro's tools as its steps. A step inside it replaces a dataset from outside the loop when it names it with `as:`. Four parts:
+
+```yaml
+  variables:
+    Iteration: {type: int, default: 0}                # [Engine.IterationNumber]
+    RecordsLeft: {type: int, default: 1}              # rows that reached the iteration output
+  steps:
+    - id: levels                                      # 1. what goes into the first run
+      source: {kind: file, path: "@{env('ALTERYX_DATA_DIR')}/top_parts.csv", format: csv, read_as_text: true}
+      operations: [{op: with_columns, expressions: {Level: "0::BIGINT"}}]
+    - id: parts
+      source: {kind: file, path: "@{env('ALTERYX_DATA_DIR')}/parts.csv", format: csv, read_as_text: true}
+    - id: collected                                   # 2. the other output, empty and with its column types
+      source: {kind: ref, ref: levels}
+      operations: [{op: sql, sql: "SELECT Part, Level FROM self LIMIT 0"}]
+    - name: walk_down                                 # 7 (macro call): LimitBehavior Error, limit 100
+      op: until
+      condition: "@equals(variables('RecordsLeft'), 0)"
+      max_iterations: 100
+      fail_on_error: true
+      steps:
+        - id: add_run                                 # 3. add this run's records to the output
+          as: collected
+          source: {kind: ref, ref: collected}
+          operations: [{op: union, other: {ref: levels}}]
+        - id: next_run                                # 4. the iteration output becomes the next run's input
+          as: levels
+          source: {kind: ref, ref: levels}
+          operations:
+            - {op: sql, sql: "SELECT p.Part, l.Level + 1 AS Level FROM self l JOIN parts p ON p.Parent = l.Part ORDER BY p.Part"}
+        - {name: count_left, op: set_variable, variable: RecordsLeft, value: "@activity('next_run').output.rowCount"}
+        - {name: count_run, op: set_variable, variable: Iteration, value: "@add(variables('Iteration'), 1)"}
+  primary_step: collected
+```
+
+- **Always `fail_on_error: true`.** Without it a run that fails is logged and the loop goes on.
+- **The limit.** `Error`: `max_iterations: <limit>`, which fails the step. `Warn` or stop: end the loop in the condition, `"@or(equals(variables('RecordsLeft'), 0), greaterOrEquals(variables('Iteration'), <limit>))"`, and leave `max_iterations` above the limit, because it always fails the step.
+- A step that reads a dataset another step replaces sees the version of that moment, so keep the macro's order: use the old one before you replace it.
+- **A batch macro whose tools call an iterative macro**: carry the control value as a column and run one loop over all control records at once. That is right when the macro never compares records of different control values; the loop then ends when no control value has records left.
+
+## Every tool visible
+
+Someone who knows the workflow should find its tools again in Dagster:
+
+- **Name each step after what the tool does**, in the words of the canvas (its annotation when it has one), and put the tool ids in a `#` comment. `label:` on an operation names the tool it comes from: `{op: filter, predicate: "...", label: "6 Filter: low stock"}`.
+- **`step_previews: true`**: the asset's `pandas/step_previews` metadata shows, per step, the rows after every operation, the columns added and removed, and a few sample rows, much like clicking an anchor in Designer. The sample rows are stored in Dagster: set `step_preview_rows: 0` when the data is personal or confidential, and tell the user which you chose.
+- **`step_execution: op_per_step`** when the user wants to retry or re-run from a single step: each step is its own op, and re-execution starts at the one that failed. It is slower, because the data is stored between steps. Leave it out unless they ask or a step calls something that often fails.
 
 ## Rules
 
@@ -125,7 +184,7 @@ def dictionary_order(df, column):                         # 8 Sort: dictionary o
     return df.sort_values(column, key=lambda s: s.map(ax.dict_key), kind="stable", ignore_index=True)
 ```
 
-`inputs: {left: <step>, right: <step>}` passes several by name. Add one `fallback` line per `call_python` to the decision record, with the reason.
+`inputs: {left: <step>, right: <step>}` passes several by name; give the other values as `kwargs: {column: Name}` then, because `args` are positional and would land on the first frame. Add one `fallback` line per `call_python` to the decision record, with the reason.
 
 ## A worked example
 
@@ -146,6 +205,7 @@ attributes:
   asset_name: stock_lines
   group_name: stock_report
   pipeline_name: stock_report
+  step_previews: true
   steps:
     - id: items                                   # 2 Text Input
       source: {kind: inline, rows: [{Sku: "0071", Name: Bolt, Price: 0.25}, {Sku: "0072", Name: Nut, Price: 0.1}]}

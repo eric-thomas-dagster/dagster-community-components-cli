@@ -74,7 +74,35 @@ def multi_row(df, field, fn, out_type=None, size=None, other_rows="0 or Empty", 
 
 **Select Records.** One range per line or comma: `N`, `A-B`, `-B` (1..B), `A+` (A to the end); 1-based; output in record order, each row once.
 
-**Data Cleansing.** Options: remove rows that are Null in every column, remove columns that are Null in every row (empty strings are not Null); for the selected fields: numeric Nulls to 0 and text Nulls to `""` (both on by default), trim leading and trailing whitespace (on by default), collapse runs of whitespace to one space, remove all whitespace, remove letters, remove digits, remove punctuation, change case (upper, lower, title). Text options touch text fields only. The stock Cleanse macro saves its options as `Value` elements with undocumented names: record each one in the spec and confirm what it means with the user.
+**Data Cleansing.** The Data Cleansing tool and the stock Cleanse macro do the same thing. As a step of a pipeline: `with_columns`, below. As its own asset: `data_cleansing` (library **0.10.316** or later has every option). Text options touch text fields only, and a Null stays Null unless it is replaced. The macro works in this order, read from its formulas, so write the SQL in this order too, one inside the next:
+
+| Order, option | SQL | `data_cleansing` |
+|---|---|---|
+| 0. Remove rows / columns that are all Null (newer versions) | `filter` / `drop` | `drop_null_rows`, `drop_null_columns` |
+| 1. Modify case | `upper(s)`, `lower(s)`; title case needs `call_python` with `ax.titlecase` | `normalize_case` |
+| 2. Null text to blank (default) | `COALESCE(s, '')` | `null_handling: fill`, `null_fill_scope: text` |
+| 3. Null number to 0 (default) | `COALESCE(x, 0)` | `null_handling: fill`, `null_fill_scope: numeric`; both: leave the scope out |
+| 4. Remove letters | `regexp_replace(s, '\p{L}', '', 'g')` | `remove_letters` |
+| 5. Remove numbers | `regexp_replace(s, '[0-9]', '', 'g')` | `remove_digits` |
+| 6. Remove punctuation | `regexp_replace(s, '[[:punct:]]', '', 'g')` | `remove_punctuation` |
+| 7. Tabs, line breaks, duplicate whitespace | `regexp_replace(s, '[[:space:]]+', ' ', 'g')` | `collapse_whitespace` |
+| 8. Leading and trailing whitespace (default) | `trim(s, E' \t\r\n')` | `trim_whitespace` |
+| 9. All whitespace | `regexp_replace(s, '[[:space:]]+', '', 'g')` | `remove_all_whitespace` |
+
+The stock Cleanse macro (`Cleanse.yxmc`) saves its options as `Value` elements named after the tools inside it. Their labels, read from the macro:
+
+| Saved name | Option |
+|---|---|
+| `List Box (11)` | The fields to cleanse |
+| `Check Box (84)` | Replace Nulls with blanks (text fields) |
+| `Check Box (117)` | Replace Nulls with 0 (numeric fields) |
+| `Check Box (15)` | Leading and trailing whitespace |
+| `Check Box (109)` | Tabs, line breaks and duplicate whitespace |
+| `Check Box (122)` | All whitespace |
+| `Check Box (53)`, `(58)`, `(70)` | Letters, numbers, punctuation |
+| `Check Box (77)`, `Drop Down (81)` | Modify case, and which (`upper`, `lower`, `title`); the drop-down counts only when the box is `True` |
+
+Newer versions add `Check Box (135)` and `(136)`, for rows and columns that are all Null: which is which is UNCONFIRMED, so ask when only one is `True`.
 
 **Dynamic Select and Dynamic Rename by formula.** Build one metadata row per field: `Name`, `Type` (saved type, else inferred: Int64, Double, Bool, DateTime, V_WString), `Size`, `Scale`, plus `_CurrentField_` and `_CurrentFieldType_`; evaluate the expression per row. Select keeps the fields whose result is True. Rename uses the result as the new name; a Null or empty result keeps the old name (UNCONFIRMED). Dynamic Select by type: a field with a saved type matches only that type; an inferred type matches its family (an inferred integer matches Int16..Int64).
 
@@ -111,7 +139,7 @@ def multi_row(df, field, fn, out_type=None, size=None, other_rows="0 or Empty", 
 
 ## Parse tools
 
-**Text To Columns.** The delimiter string is a set of single characters (`\t`, `\n`, `\s` mean tab, newline, space), each splitting on its own. Split to columns: N columns named `<root>1..<root>N` (root = `RootName`, default the field name), split at most N-1 times so the last column keeps the rest; with "drop extra" or "error" in `ErrorHandling`, split fully, then drop the extra parts or fail. Missing parts are Null; a Null input gives Nulls. Split to rows: one row per part, other fields repeated. Values are not trimmed. `Flags` bits (ignore delimiters in quotes, single quotes, parentheses, skip empty columns) are not documented precisely: record them and confirm with the user.
+**Text To Columns.** The delimiter string is a set of single characters (`\t`, `\n`, `\s` mean tab, newline, space), each splitting on its own. Split to columns: N columns named `<root>1..<root>N` (root = `RootName`, default the field name), split at most N-1 times so the last column keeps the rest; with "drop extra" or "error" in `ErrorHandling`, split fully, then drop the extra parts or fail. Missing parts are Null; a Null input gives Nulls. Split to rows: one row per part, other fields repeated. Values are not trimmed. `Flags` bits (ignore delimiters in quotes, single quotes, parentheses, skip empty columns) are not documented precisely; `0` is none, and `16` probably skips empty parts (UNCONFIRMED). Record any other value and confirm it with the user.
 
 **RegEx tool** (pattern through `ax.boost_re`, case-insensitive unless `CaseInsensitve` is False):
 - Match: appends `<field>_Matched` (or the saved name), True when the whole value matches; Null is False.
@@ -159,9 +187,11 @@ def to_english(text: str, table) -> str:
 
 **Append Fields.** Every target row with every source row, target-major order. A source field whose name a target field has becomes `Source_<name>` (UNCONFIRMED; the grid usually renames or drops it). Warn or Error when Source has more than 16 records, per `CartesianMode`.
 
-**Find Replace.** Build one pattern per lookup (R) row from its find value (escaped; `\b...\b` for whole word; `^` for beginning of field; `^...$` for entire field), case-insensitive with "Case Insensitive Find". Replace: the first lookup row that matches (R order, UNCONFIRMED) replaces the found text (one occurrence for "any part" unless "Replace Multiple Found Items"). Append: the first matching lookup row's fields are appended, Null when nothing matches; a clashing name gets `_2`.
+**Find Replace.** Build one pattern per lookup (R) row from its find value (escaped; `\b...\b` for whole word; `^` for beginning of field; `^...$` for entire field), case-insensitive with "Case Insensitive Find". Replace: the first lookup row that matches (R order, UNCONFIRMED) replaces the found text (one occurrence for "any part" unless "Replace Multiple Found Items"). With several finds in one text it is **one pass from left to right**: at each position the first lookup row that fits is replaced, and replaced text is not searched again. Never replace lookup row by lookup row: with `VII` = 7 and `I` = 1 a second pass would find the `I` in text already changed. In Python: one pattern `'|'.join(re.escape(f) for f in finds)` and `re.sub` with a function that looks the match up. Append: the first matching lookup row's fields are appended, Null when nothing matches; a clashing name gets `_2`.
 
-**Union.** By name: concatenate in connection-name order (`#1`, `#2`, ...) or the saved output order; missing fields Null (integers turn float). By position: names from the first input, every other input renamed by position. Common Subset: only fields every input has. Manual: the saved field mapping.
+**Dynamic Replace.** Each lookup row names a field, a condition and a new value. For each data row and each named field, the first lookup row whose condition is true gives the value, which is itself an expression when `ValueIsExpression` is `True`; when no condition is true the field keeps its value, with a warning. When the lookup is typed into the workflow, write it as one `CASE WHEN` per field. When its expressions come from data, it needs `call_python` with a small parser for the operators that occur (never `eval`), and an error for anything else.
+
+**Union.** By name: concatenate in connection-name order (`#1`, `#2`, ...) or the saved output order; missing fields Null (integers turn float). By position: names from the first input, every other input renamed by position. Common Subset: only fields every input has. Manual (`ManualDelayed`): `UNION ALL` of the fields with the same saved `column` number ([reading-workflows.md](reading-workflows.md)).
 
 ## Files, paths and connectors
 
@@ -185,7 +215,7 @@ def to_english(text: str, table) -> str:
 
 ## Macros
 
-**Applying a call's answers.** The call's `Configuration/Value@name` elements are the answers. Each macro `Action` has `Type`, a `ToolId` (the Action tool; the question is the interface tool wired into it), and a `Destination` written `<tool id>/<element path>[/@attribute]`. `UpdateValue` replaces the whole destination value, or with `Replace` checked every occurrence of `ReplaceText`. A `Dynamic` action whose expression is just `{{INPUT}}` is the same as Update Value. A formula action reading `[Destination]`, `[#1]` or one question: evaluate it with the helper module. An action whose destination tool was deleted is skipped (report it). Any other action type: REDESIGN.
+**Applying a call's answers.** The call's `Configuration/Value@name` elements are the answers. Each macro `Action` has `Type`, a `ToolId` (the Action tool; the question is the interface tool wired into it), and a `Destination` written `<tool id>/<element path>[/@attribute]`. `UpdateValue` replaces the whole destination value, or with `Replace` checked every occurrence of `ReplaceText`. A `Dynamic` action whose expression is just `{{INPUT}}` is the same as Update Value. A formula action reading `[Destination]`, `[#1]` or one question: evaluate it with the helper module. An action whose destination tool was deleted is skipped (report it). `DeleteTool` removes the tool and connects its neighbours; `UpdateSelect` replaces a Select's field list. An action behind a `Condition` tool runs only when the condition holds for this call's answers. The answers of a call are fixed, so work out which tools are left and convert those. Any other action type: REDESIGN.
 
 **Batch macro.** Control parameters are listed at `Properties/RuntimeProperties/BatchMacro/ControlParams/ControlParam/Name`. The body runs once per control record, in order (a repeated record runs again); each control value is passed as text (Null as `""`), and as a number where it fills a numeric setting (a non-number there fails). Every run reads every input record. Outputs are unioned by name (`BatchMacro/OutputMode` `ByName`, or `AllSame`, which also fails when the runs' columns differ; `ByPos`: by position); no control records gives empty outputs with the field names Alteryx saved. `BatchMacroGroupBy` (control field = input field pairs) makes each run read only the input records whose fields match the control record: the full edition stubs it; if you write it, declare it.
 
@@ -196,7 +226,7 @@ def run_batch(body, inputs: dict, control: pd.DataFrame, fields: list, saved_fie
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=list(saved_fields))
 ```
 
-**Iterative macro.** Settings at `Properties/RuntimeProperties/IterativeMacro`: `Input`, `Output` (default `Iteration`), `IterationLimit@value` (default 100), `LimitBehavior` (`Error`, `Warn`, or stop), `OutputMode`. Run the body; what reaches the iteration output becomes the next run's iteration input, until it is empty; every other output collects every run's records (unioned by name). At the limit with records left: `Error` raises; otherwise the records left come out of the iteration output, with a warning for `Warn`. `[Engine.IterationNumber]` is 0, 1, ... (set `ALTERYX_ENGINE_ITERATIONNUMBER` or pass it in).
+**Iterative macro.** Settings at `Properties/RuntimeProperties/IterativeMacro`: `Input`, `Output` (default `Iteration`), `IterationLimit@value` (default 100), `LimitBehavior` (`Error`, `Warn`, or stop), `OutputMode`. Run the body; what reaches the iteration output becomes the next run's iteration input, until it is empty; every other output collects every run's records (unioned by name). At the limit with records left: `Error` raises; otherwise the records left come out of the iteration output, with a warning for `Warn`. `[Engine.IterationNumber]` is 0, 1, .... As a pipeline step, tested: [pipeline-mode.md](pipeline-mode.md#iterative-macro-as-a-loop). In hand-written Python: a loop (set `ALTERYX_ENGINE_ITERATIONNUMBER` or pass the number in).
 
 **Standard macro inside a macro.** Inline recursively; the full edition stops at 6 levels: say how deep you went.
 

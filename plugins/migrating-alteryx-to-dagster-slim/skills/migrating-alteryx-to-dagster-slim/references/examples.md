@@ -264,7 +264,7 @@ def tagged_orders(orders: pd.DataFrame, region_labels: pd.DataFrame) -> pd.DataF
     return pd.concat(parts, ignore_index=True) if parts else orders.iloc[0:0].assign(tag=pd.Series(dtype=object))
 ```
 
-An iterative macro feeds its Iteration output back until it is empty or the iteration limit is reached (`[Engine.IterationNumber]` counts from 0); write the loop with the limit and the limit behaviour (error, warn, or stop) the macro saved. Header lines name each macro tool as `<macro tool id>@<call id>` (`3@9 (Filter): folded into `tagged_orders``).
+As pipeline steps: [pipeline-mode.md](pipeline-mode.md#iterative-macro-as-a-loop). An iterative macro feeds its Iteration output back until it is empty or the iteration limit is reached (`[Engine.IterationNumber]` counts from 0); write the loop with the limit and the limit behaviour (error, warn, or stop) the macro saved. Header lines name each macro tool as `<macro tool id>@<call id>` (`3@9 (Filter): folded into `tagged_orders``).
 
 ## 4. An In-DB chain
 
