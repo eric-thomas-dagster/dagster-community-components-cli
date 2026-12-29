@@ -56,6 +56,19 @@ class Parameter:
     description: str | None
 
 
+@dataclass(frozen=True)
+class Task:
+    """A SnapLogic task (.slt): what runs a pipeline, when, and with which parameters. The bearer token some hold is never kept."""
+    name: str
+    source: str
+    pipeline_path: str | None
+    parameters: dict             # pipeline parameter values that override the pipeline's defaults
+    schedule: dict               # as exported: {} (triggered), a start with no repeat (once), or repeat {by, cron, ...} and time_zone
+    enabled: bool = True
+    notifies: tuple = ()         # the run states it sends a notification for
+    has_token: bool = False
+
+
 @dataclass
 class Pipeline:
     name: str | None
@@ -70,6 +83,8 @@ class Pipeline:
     error_pipeline: Any = None
     imports: Any = None
     warnings: list[str] = field(default_factory=list)
+    dropped: list = field(default_factory=list)      # (Snap, reason) the converter took out because SnapLogic does not run them
+    cut_views: set = field(default_factory=set)      # (snap id, output view) whose link went to a dropped snap
 
     def snap(self, instance_id: str) -> Snap | None:
         return next((s for s in self.snaps if s.instance_id == instance_id), None)

@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .model import AccountRef, Link, Parameter, Pipeline, Setting, Snap
+from .model import AccountRef, Link, Parameter, Pipeline, Setting, Snap, Task
 
 
 class SlpError(ValueError):
@@ -110,3 +110,20 @@ def load(path: str | Path) -> Pipeline:
     except json.JSONDecodeError as e:
         raise SlpError(f"{p.name}: invalid JSON ({e})") from e
     return parse(doc, source=str(p))
+
+
+def load_task(path: str | Path) -> Task:
+    """A task file (.slt) of a project exported to Git."""
+    p = Path(path)
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise SlpError(f"{p.name}: invalid JSON ({e})") from e
+    par = doc.get("parameters") if isinstance(doc, dict) else None
+    if not isinstance(par, dict) or "pipeline_path" not in par:
+        raise SlpError(f"{p.name}: not a SnapLogic task export: no parameters.pipeline_path")
+    values, sched, note = par.get("pipeline_parameters"), doc.get("schedule"), par.get("notification")
+    note = note if isinstance(note, dict) else {}
+    return Task(name=str(doc.get("job_name") or p.stem), source=str(p), pipeline_path=par.get("pipeline_path"), parameters=values if isinstance(values, dict) else {},
+                schedule=sched if isinstance(sched, dict) else {}, enabled=par.get("enabled") is not False,
+                notifies=tuple(str(s) for s in note.get("states") or ()) if note.get("recipients") else (), has_token=bool(par.get("llfeed_token")))
