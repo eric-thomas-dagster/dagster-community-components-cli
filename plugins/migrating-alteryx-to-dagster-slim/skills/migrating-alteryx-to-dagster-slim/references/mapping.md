@@ -138,17 +138,24 @@ Objects are GeoJSON text in WGS84; measures are geodesic, in miles unless a unit
 
 ## In-Database
 
-The whole In-DB chain runs in the database. Compile it into one SQL query per Data Stream Out (or Browse In-DB) and read it with `dataframe_from_sql`; the intermediate tools are `merged into` that asset. The SQL is ANSI-quoted: check it against the target dialect.
+The whole In-DB chain runs in the database, and it stays there: write it as **`warehouse_pipeline`** (`WarehousePipelineComponent`), with one step per tool or short run of tools and each operation labelled with its tool. The data never leaves the warehouse, and `step_previews` shows every tool's result. The tools before and after the chain stay in `pandas_pipeline` or `polars_pipeline`, so a mixed workflow is a warehouse asset next to a pandas one. See [examples.md](examples.md#4-an-in-db-chain).
 
-| Alteryx tool | SQL | Differences |
+- The chain ends in **Write Data In-DB**: the table is a `sinks:` entry, and nothing is loaded into Python.
+- The chain ends in **Data Stream Out**: set `return_dataframe: true` and give the pandas pipeline `upstream_asset_key: <the warehouse asset>`. The component always writes a table, or a view with `mode: view`: name it as the user agrees. When neither may be made, compile the chain into one query and read it with `dataframe_from_sql`.
+- **Data Stream In**: the pandas pipeline writes the table (a `sinks:` entry with `kind: table`), and the warehouse pipeline names that asset in `deps:` and reads the table.
+
+The expressions are the database's own SQL, so copy them. Check quoting and functions against the target `dialect`.
+
+| Alteryx tool | `warehouse_pipeline` (or SQL) | Differences |
 |---|---|---|
-| Connect In-DB | the saved query, or `SELECT * FROM <table>` | The connection alias becomes the URL environment variable (or the shared resource) |
-| Filter In-DB | `WHERE ...` (True) / `WHERE NOT (...)` (False) | Rows where the condition is NULL are in neither output |
-| Formula In-DB | the expressions copied as written (they are already SQL) | |
-| Select / Summarize / Union / Join In-DB | `SELECT` list, `GROUP BY`, `UNION ALL`, `JOIN` | Union In-DB matches fields by name, `UNION ALL` by position: list the columns in one order. A join of same-name columns needs explicit aliases (Alteryx's naming is not documented) |
-| Data Stream Out | `dataframe_from_sql` | "Sort records before streaming out": add the `ORDER BY` of its sort fields; otherwise order is not guaranteed |
-| Browse In-DB | `dataframe_from_sql` | Materialized as an asset so the logic is kept (Alteryx only showed it) |
-| Data Stream In, Write Data In-DB | hand-written with a SQL resource (`sql_url_resource` `execute`), or `dataframe_to_table` for a plain write | Temporary tables become a CTE or a staging table. A chain that ends in a table can stay in the warehouse with `warehouse_filter` / `warehouse_formula` / `warehouse_union` (CTAS) after reading their schema |
+| Connect In-DB | `source: {kind: table, table}`, or `{kind: sql, sql}` with the saved query | The connection alias becomes the URL environment variable (or the shared resource) |
+| Filter In-DB | `filter` with the condition (True) / with `NOT (...)` (False), a step each when both are used | Rows where the condition is NULL are in neither output |
+| Formula In-DB | `with_columns`, the expressions copied as written (they are already SQL) | It adds columns: to change an existing one, derive a new name, then `select` |
+| Select / Summarize / Union / Join In-DB | `select`, `group_by`, `union`, `join` (`right:` a table name, or `{ref: <step>}`), or `op: sql` | Union In-DB matches fields by name, `UNION ALL` by position: list the columns in one order. A join of same-name columns needs explicit aliases (Alteryx's naming is not documented) |
+| Data Stream Out | `return_dataframe: true` and an `upstream_asset_key` in the next pipeline | "Sort records before streaming out": add the `ORDER BY` of its sort fields; otherwise order is not guaranteed |
+| Browse In-DB | `step_previews: true` | Dropped as a tool; the preview shows the same rows |
+| Data Stream In | a `kind: table` sink of the pandas pipeline, then `deps:` | A temporary table becomes a staging table: agree its name with the user |
+| Write Data In-DB | `sinks: [{from, table, mode}]`: `replace`, `append`, `truncate_insert`, `merge` | Map the saved mode; `replace` rebuilds the table, which drops its grants and indexes |
 
 ## Scheduling and the platform
 
