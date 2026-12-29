@@ -13,7 +13,7 @@ How each linked service is reached from Dagster, and the credential rules the fu
 
 ## One resource per linked service
 
-A linked service used by one component: the component's own `*_env_var` fields are enough. Used by several components or by hand-written assets too: register **one** resource for it (named after the linked service, `adf_<name>`) and point every component at it through its connection field, so credentials are set once. The fields that take a shared resource, as of 0.10.290 (read each schema):
+A linked service used by one component: the component's own `*_env_var` fields are enough. Used by several components or by hand-written assets too: register **one** resource for it (named after the linked service: `sqldw` for `SqlDw`) and point every component at it through its connection field, so credentials are set once. The fields that take a shared resource, as of 0.10.290 (read each schema):
 
 | Component | Shared-resource field |
 |---|---|

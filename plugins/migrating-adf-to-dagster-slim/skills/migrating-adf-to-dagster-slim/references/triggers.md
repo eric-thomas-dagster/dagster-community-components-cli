@@ -19,7 +19,7 @@ Read `properties.typeProperties.recurrence`: `frequency`, `interval`, `startTime
 |---|---|---|
 | Minute, interval n | `*/n * * * *` (`* * * * *` for 1) | n must divide 60, else refuse |
 | Hour, interval 1 | `<m> * * * *` | `m` = `schedule.minutes`, else the start time's minute |
-| Hour, interval n (n divides 24) | `<m> */n * * *` | Cron aligns to midnight, ADF to the start time: declare it. n that does not divide 24 (5, 7): refuse. Hour 24 is Day 1 |
+| Hour, interval n (n divides 24) | `<m> <hours> * * *`, hours = `start hour % n`, then every n | Start 01:15, every 4 h: `15 1,5,9,13,17,21 * * *`. `*/n` only when `start hour % n` is 0. n that does not divide 24 (5, 7): refuse. Hour 24 is Day 1 |
 | Day, interval 1 | `<m> <h> * * *` | Hours not listed come from `startTime`; **minutes listed without hours mean every hour** (`<m> * * * *`) |
 | Day, interval n | `<m> <h> */n * *` | Restarts on the 1st of each month: declare it |
 | Week, interval 1 | `<m> <h> * * <d>` | `weekDays` as Sunday 0 to Saturday 6; none listed: the start time's weekday |
@@ -47,9 +47,9 @@ Tumbling windows are UTC and anchored to `startTime`: the first window is `start
 Settings:
 
 - `windowStartTime` / `windowEndTime` → the partition's time window (`context.partition_time_window`). A registry component on these assets takes the same partitions through its `partition_type: cron`, `partition_cron_schedule`, `partition_start`, `partition_timezone: UTC` fields; a job of ops through `task_graph_job` or `python_callable_job`, which take the same `partition_*` fields.
-- `retryPolicy` (`count`, `intervalInSeconds`) → the asset's `RetryPolicy`, delay at least 30 s (*documented*).
-- `maxConcurrency` → a pool on the assets; when the pipeline also has `concurrency`, the smaller limit.
-- `delay` (shorter than the window, whole minutes) → a schedule that runs each window that long after it ends (rebuild the cron from `startTime + delay`). A delay as long as the window or longer: not applied, declare it.
+- `retryPolicy` (`count`, `intervalInSeconds`) → the asset's `RetryPolicy`, delay at least 30 s (*documented*); for a pipeline component, `op_retry_policy=dg.RetryPolicy(...)` on `define_asset_job`.
+- `maxConcurrency` → a pool on the assets (`pool: adf_<pipeline>` on the component); when the pipeline also has `concurrency`, the smaller limit.
+- `delay` (shorter than the window, whole minutes) → a schedule that runs each window that long after it ends (rebuild the cron from `startTime + delay`). For a daily window from midnight with a delay of 1 hour: `dg.build_schedule_from_partitioned_job(job, name=..., hour_of_day=1, minute_of_hour=0, default_status=dg.DefaultScheduleStatus.STOPPED)`. A delay as long as the window or longer: not applied, declare it.
 - `dependsOn`: a self-dependency (`SelfDependencyTumblingWindowTriggerReference`, negative `offset`) or a dependency on another tumbling window trigger with the same window → a `TimeWindowPartitionMapping` (offsets in whole windows) between the assets, so a backfill runs windows in order. Only offsets and sizes that are whole windows of an hourly or by-the-minute trigger translate; others: declare. A window whose dependency is not materialized fails in Dagster, where ADF waits: declare it.
 - ADF runs every window since `startTime`, oldest first. A Dagster schedule creates only new windows: launch a backfill for the history (print the command) and declare it.
 - `endTime` → the schedule's end (`cron_schedule` `end_date`, or stopped by hand); the partitions keep going unless you end them: declare it.
@@ -113,4 +113,24 @@ ADF triggers and `convertTimeZone` / `convertFromUtc` / `convertToUtc` use Windo
 
 ## Freshness from the trigger
 
-A pipeline with a schedule or tumbling window trigger gets a freshness policy on its output assets: find the longest gap between two consecutive ticks of its cron (over the next 60 ticks), then warn at 1.5 times that gap and fail at 2 times (a daily trigger: warn at 36 hours, fail at 48). Hand-written assets: Dagster's `FreshnessPolicy` (check the current spelling with `dagster-expert`); registry components: their `freshness_max_lag_minutes` / `freshness_cron` fields. A pipeline with no time-based trigger gets none. This changes no run; it makes a missed ADF-style run visible.
+A pipeline with a schedule or tumbling window trigger gets a freshness policy on its output assets: find the longest gap between two consecutive ticks of its cron (over the next 60 ticks), then warn at 1.5 times that gap and fail at 2 times (a daily trigger: warn at 36 hours, fail at 48). Hand-written assets: Dagster's `FreshnessPolicy` (check the current spelling with `dagster-expert`); registry components: their `freshness_max_lag_minutes` / `freshness_cron` fields where the schema has them. The pipeline components have none: use `post_processing` and a template variable, in the same folder (`template_vars.py` next to `defs.yaml`):
+
+```yaml
+type: dagster_community_components.PandasPipelineComponent
+template_vars_module: .template_vars
+attributes: {...}
+post_processing:
+  assets:
+    - target: "*"
+      attributes: {freshness_policy: "{{ freshness }}"}
+```
+
+A table that is written only when files arrive goes stale on a normal quiet day: leave it out of the `target` (`"key:a or key:b"`).
+
+```python
+@dg.template_var
+def freshness() -> dg.FreshnessPolicy:
+    return dg.FreshnessPolicy.time_window(warn_window=timedelta(hours=36), fail_window=timedelta(hours=48))
+```
+
+ A pipeline with no time-based trigger gets none. This changes no run; it makes a missed ADF-style run visible.

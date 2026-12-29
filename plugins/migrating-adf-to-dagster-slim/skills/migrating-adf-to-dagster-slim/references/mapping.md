@@ -1,6 +1,6 @@
 # ADF to Dagster mapping
 
-Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's confirmation; **REDESIGN** = needs a design decision. Component ids are from Eric's component library (`dagster-community-components` 0.10.290; the Mapping Data Flow ops need 0.10.307); a `defs.yaml` names the class (`type: dagster_community_components.<ClassName>`). Read each component's schema before writing YAML (`dagster-component schema <id> --format json`): fields change between releases. Check every Dagster name with `dagster-expert`.
+Class: **MECH** = mechanical; **JUDG** = needs a judgment call or the user's confirmation; **REDESIGN** = needs a design decision. Component ids are from Eric's component library (`dagster-community-components` 0.10.290; the Mapping Data Flow ops need 0.10.307, pipeline mode 0.10.313); a `defs.yaml` names the class (`type: dagster_community_components.<ClassName>`). Read each component's schema before writing YAML (`dagster-component schema <id> --format json`): fields change between releases. Check every Dagster name with `dagster-expert`.
 
 ADF behaviour marked *documented* is from Microsoft's ADF documentation (the full edition runs each documented example as a test); *unverified* means the documentation does not say and the rewrite must declare its choice.
 
@@ -15,6 +15,8 @@ ADF behaviour marked *documented* is from Microsoft's ADF documentation (the ful
 - [Known differences that apply to every pipeline](#known-differences-that-apply-to-every-pipeline)
 
 ## Activities
+
+**Control flow and passed values go to [pipeline mode](pipeline-mode.md) first.** The "inside the asset" forms below are for an activity in a hand-written asset, when pipeline mode can't hold the pipeline.
 
 | ADF activity | Dagster | Class | Notes |
 |---|---|---|---|
@@ -69,7 +71,7 @@ Pick by the source and sink dataset types. The component applies only when the c
 | Fabric Lakehouse table to or from a Warehouse / SQL table | `fabric_lakehouse_warehouse_copy` | |
 | SQL Server stored-procedure sink, SAP, Jira, Office 365 and other application connectors | REDESIGN | Name the gap; search the registry for the vendor first |
 
-*Documented* Copy rules to keep: the default column mapping is by case-sensitive name; an explicit mapping copies only the listed columns; ordinals start at 1; a translator with only `typeConversion` settings is the default mapping. Settings such as `enableSkipIncompatibleRow`, `validateDataConsistency`, `parallelCopies` and DIUs have no counterpart: declare them. ADF's default `escapeChar` is a backslash; pandas doubles quotes: declare it when quoted values can contain quotes. When writing pandas for a delimited-text source, read every column as text (`dtype=str, keep_default_na=False`) and turn only the dataset's `nullValue` into NULL, as ADF does; otherwise `'001'` becomes 1.
+*Documented* Copy rules to keep: the default column mapping is by case-sensitive name; an explicit mapping copies only the listed columns; ordinals start at 1; a translator with only `typeConversion` settings is the default mapping. Settings such as `enableSkipIncompatibleRow`, `validateDataConsistency`, `parallelCopies` and DIUs have no counterpart: declare them. ADF's default `escapeChar` is a backslash, and the readers here expect doubled quotes: `object_store_copy_asset` takes `csv_escapechar: "\\"`; the pipelines take `escape_char: "\\"` on a file source. *Documented*: an incompatible row (a value the sink type can't take, a wrong column count) fails the Copy unless `enableSkipIncompatibleRow`. `additionalColumns` adds constants, expressions or `$$FILEPATH` to the source rows: `with_columns` in pipeline mode; not in `object_store_copy_asset`. When writing pandas for a delimited-text source, read every column as text (`dtype=str, keep_default_na=False`) and turn only the dataset's `nullValue` into NULL, as ADF does; otherwise `'001'` becomes 1.
 
 ### File-to-table copies
 
@@ -117,13 +119,13 @@ One component, and so one asset, per data flow; the asset writes the flow's sink
 
 | Data flow transformation | Component op | Fields | Caveats |
 |---|---|---|---|
-| Source | warehouse: `source: {kind: table, table}` or `{kind: sql, sql}`. pandas / polars: `source: {kind: file \| url, path \| url, format}` or `{kind: upstream, upstream_asset_key}` | CSV: `delimiter`, `has_header`, `quote_char`, `dtype_overrides` (the types from the script's `output(...)`) | Delimited text: pin the declared types; a headerless file (`has_header: false`) takes its column names from the projection by position. `wildcardPaths`, file lists, partition options: JUDG. A SQL source or an Excel sheet in a pandas / polars flow: an upstream asset that returns the rows, read with `kind: upstream` |
+| Source | warehouse: `source: {kind: table, table}` or `{kind: sql, sql}`. pandas / polars: `source: {kind: file \| url, path \| url, format}` or `{kind: upstream, upstream_asset_key}` | CSV: `delimiter`, `has_header`, `quote_char`, `dtype_overrides` (the types from the script's `output(...)`) | Delimited text: pin the declared types; a headerless file (`has_header: false`) takes its column names from the projection by position. `wildcardPaths`, file lists, partition options: JUDG. A SQL source in a pandas / polars flow: `{kind: sql, resource_key, query \| table}`. An Excel sheet: an upstream asset, read with `kind: upstream`. `escapeChar` is `escape_char` (default a backslash: set it) |
 | Sink | warehouse: `sinks: [{from, table, mode}]`. pandas / polars: `sinks: [{from, kind: parquet \| csv \| ndjson \| table, path \| table, ...}]` | warehouse `mode`: `truncate_insert` (truncate), `replace` (recreate), `append` (insert only), `merge` + `merge_keys` (keys with update / upsert). pandas / polars `kind: table`: `resource_key`, `table`, `if_exists`, `mode: upsert_on_match` + `match` | `replace` drops grants and indexes: declare it. `preSQLs` / `postSQLs`: a `sql_asset` before or after. A file sink writes one file (`partitionFileNames` with one name); Spark's `part-00000-...` names and `truncate` clearing the folder are not reproduced: declare it. Write only columns the table has. Lake database, Cosmos DB, Dynamics sinks: REDESIGN |
 | Derived Column (`derive`) | `with_columns` | `expressions: {column: <expression>}` | Whether a derived column sees siblings derived in the same step is *unverified* in ADF: when one uses another, chain a second `with_columns`. In `warehouse_pipeline` a derived column must use a new name (SQL can't replace a column it doesn't know about): derive under a new name, then `select` |
 | Select (`select`, `mapColumn`) | `select` (and `rename` / `drop` in pandas / polars) | `columns`; `mapping: {old: new}`. warehouse: `columns: ["old AS new", ...]` | A rule-based mapping: expand it against the declared columns now; polars' `rename.name_expression` for a pattern |
 | Filter | `filter` | `predicate` | |
-| Aggregate | `group_by` | `group_by: [cols]`, `aggregations: {out: {col, agg}}` (sum, mean / avg, min, max, count, nunique, median; pandas also first, last, std, var) | An expression inside an aggregate (`sum(qty * price)`) or as a group key: a `with_columns` first. `countIf`, `collect`, `sumDistinct`: `op: sql` |
-| Join | `join` | `right: {ref}`, `how: inner \| left \| right \| cross`, full outer (`outer` in warehouse, `full` in pandas / polars), `on_columns` or `left_on` + `right_on` | Only equality keys; any other condition: `op: sql`. Fuzzy joins: REDESIGN. Clashing column names get suffixes (ADF uses `Stream@column`): `select` after |
+| Aggregate | `group_by` | `group_by: [cols]`, `aggregations: {out: {col, agg}}` (sum, mean / avg, min, max, count, nunique, median; pandas also first, last, std, var) | An expression inside an aggregate (`sum(qty * price)`) or as a group key: a `with_columns` first. `count()` of rows is `{agg: count_all}`. A `sum` of only nulls is null in ADF and 0 in pandas / polars: add `n: {col, agg: count}` and set the sum to null where `n` is 0, when it can happen. `countIf`, `collect`, `sumDistinct`: `op: sql` |
+| Join | `join` | `right: {ref}`, `how: inner \| left \| right \| cross`, full outer (`outer` in warehouse, `full` in pandas / polars), `on_columns` or `left_on` + `right_on` | A null key matches a null key in pandas_pipeline, never in ADF, polars or SQL: filter the right side with `<key> IS NOT NULL`. Only equality keys; any other condition: `op: sql`. Fuzzy joins: REDESIGN. Clashing column names get suffixes (ADF uses `Stream@column`): `select` after |
 | Lookup | `lookup` | `right: {ref}`, `on_columns`, `match_sort_by` + `match_sort_ascending` (pickup first / last), `output_mode: is_match` + `output_column` (`isMatch()`); pandas / polars also `multiple_match: first \| last \| all` | `pickup: any` is no `match_sort_by`. Check each component's README: the lookup fields differ a little between them |
 | Exists | `join` with `how: semi` (or `anti` for `negate: true`) | `right: {ref}`, `on_columns` | A non-key condition: `op: sql` with `WHERE [NOT] EXISTS` |
 | Union | `union` | `other: {ref}`, `distinct`; pandas / polars `mode: by_name \| by_position` | warehouse unions by position: set `select_cols` to align by name |
@@ -161,7 +163,8 @@ Common rewrites (DuckDB spelling):
 | `isNull(x)` | `x IS NULL` |
 | `==`, `!=`, `&&`, `\|\|`, `!` | `=`, `<>`, `AND`, `OR`, `NOT`. Watch for `\|\|`: in SQL it is string concatenation |
 | `concat(a, b)`, `a + b` on strings | `concat(a, b)` (null in, null out: `a \|\| b`) |
-| `toString(x)`, `toInteger(x)`, `toDate(x, 'yyyy-MM-dd')` | `CAST(x AS VARCHAR)`, `TRY_CAST(x AS INTEGER)`, `strptime(x, '%Y-%m-%d')::DATE` |
+| `toString(x)`, `toInteger(x)`, `toDate(x, 'yyyy-MM-dd')` | `CAST(x AS VARCHAR)`, `TRY_CAST(x AS INTEGER)`, `TRY_STRPTIME(x, '%Y-%m-%d')::DATE` (null when it is not a date) |
+| `toInteger` of text that may hold decimals | DuckDB rounds `'2.5'` to 3: `CASE WHEN regexp_full_match(trim(x), '[+-]?[0-9]+') THEN TRY_CAST(x AS INTEGER) END` |
 | `substring(s, 1, 3)`, `left(s, 3)` | `substring(s, 1, 3)` (1-based in both) |
 | `currentDate()`, `addDays(d, n)` | `current_date`, `d + INTERVAL (n) DAY` |
 | `$param` | the component's `parameters`, read in SQL text as `@{pipeline().parameters.<name>}` (see the component README's Expressions section) |
@@ -229,7 +232,7 @@ When both sources and the sink are tables in one SQL database, use `warehouse_pi
 - the derived `status` takes a new name (`status_upper`);
 - the sink is `{from: totals, table: dbo.CustomerTotals, mode: merge, merge_keys: [customer_id], row_action_column: _row_action}`.
 
-Data flow `parameters{...}` defaults are overridden by the activity's values. Output: `runStatus.metrics.<sink>.rowsWritten` is the sink's `row_count` metadata. Compute, staging and logging settings have no counterpart: declare them. Spark's output row order and part-file names are not reproduced.
+Data flow `parameters{...}` defaults are overridden by the activity's values. Output: `runStatus.metrics.<sink>.rowsWritten` is `activity('<write step>').output.rowsWritten` in pipeline mode (write each sink with `op: write`), else the sink's `row_count` metadata. Compute, staging and logging settings have no counterpart: declare them. Spark's output row order and part-file names are not reproduced.
 
 REDESIGN (no component form): External Call; `#outputs()`; fuzzy joins; window frames with range offsets or an end after the current row; parsing delimited text or XML; casts to complex types; rule-based flatten mappings; a pivot with no `columnNaming`; column patterns under schema drift with nothing declared; `===` (undefined in the reference); lake database, Cosmos DB and Dynamics sinks.
 
@@ -261,7 +264,7 @@ REDESIGN (no component form): External Call; `#outputs()`; fuzzy joins; window f
 | Dataset | Folded into the activities that use it: table and schema, or container, folder, file and format settings | A parameterised dataset is resolved at the call site |
 | Dataset written by one pipeline and read by another | An asset dependency between the two pipelines' assets | See repo-migration.md, the dataset map |
 | Dataset read but written by no pipeline | An external `dg.AssetSpec` upstream of its readers, keyed `<linked service>/<dataset>` (plus the literal parameter value, lowercased: `sqldb/generic/customers` for `tableName: Customers`; a reference with expression parameters keeps the plain key and its metadata says it stands for every table it reaches), kinds from the linked service (`sqlserver`, `postgres`, `snowflake`, `azure`, `s3`, ...) and the format (`csv`, `parquet`, `json`, `excel`) | |
-| Dataset written but read by no pipeline (a terminal output) | An `AssetSpec` downstream of its writer, reported only when the writing activity succeeded (in a ForEach, the last iteration), with `dagster/row_count` from the rows copied | A SQL table output: a non-blocking `has_rows` check (`SELECT COUNT(*)`, warn when empty) |
+| Dataset written but read by no pipeline (a terminal output) | An `AssetSpec` downstream of its writer, reported only when the writing activity succeeded (in a ForEach, the last iteration), with `rows_copied` metadata (`dagster/row_count` means the whole table's rows: set it only from a `COUNT(*)`) | A SQL table output: a non-blocking `has_rows` check (`sql_check`, or `SELECT COUNT(*)` in an `@dg.asset_check`; warn when empty) |
 | Linked service credentials, Key Vault, REST and HTTP auth, ARM deploy-time linked services | [connections.md](connections.md) | |
 
 ## Components that differ from ADF
@@ -270,6 +273,7 @@ Using these is fine; write the matching decision-record line.
 
 | Component | Difference from ADF | What to do |
 |---|---|---|
+| `pandas_pipeline` / `polars_pipeline` `copy` | Reads all rows into memory, then writes; a timed-out step is not retried; a missing sink table is created, where ADF fails | Declare the first two; the third only when the table may be missing |
 | `sql_to_database_asset` | Writes with pandas in chunks; `column_mapping_mode` defaults to `rename_and_keep_all` | Set `column_mapping_mode: mapped_only` when the Copy has a mapping (ADF copies only mapped columns) |
 | `object_store_copy_asset` | Streams bytes; no DIU or parallelism settings; glob rules for `wildcard` unless `wildcard_question_mark: zero_or_one`; a flatten clash fails unless `flatten_name_conflict: rename` | Declare `validateDataConsistency` (or add `verify_manifest` when the sender writes a hash manifest) |
 | `http_file_download_asset` | One request, no pagination; writes exactly the `dest_url` you give | Set `dest_url` to the sink dataset's file name, else the URL's last path segment, as ADF names it |
