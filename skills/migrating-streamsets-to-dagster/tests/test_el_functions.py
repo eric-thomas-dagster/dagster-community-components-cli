@@ -3,7 +3,7 @@
 Expected values come from documentation (Java `Math`/commons-lang javadoc, the JSP EL specification's coercion rules, and the StreamSets function
 reference as remembered by the author: docs.streamsets.com returned HTTP 403 to automated fetches, so no page was re-read in this pass). Nothing
 here was compared against a Data Collector. Where a test docstring says AMBIGUOUS, the behavior asserted is the converter's chosen policy, not a
-documented fact.
+documented fact. The rules taken from Data Collector's own source are in test_sdc_source_rules.py.
 """
 import math
 
@@ -99,8 +99,7 @@ def rec_wise(s, rows=ROWS):
     "${str:contains(record:value('/a'), 'W')}", "${str:startsWith(record:value('/a'), 'A')}", "${str:endsWith(record:value('/b'), '2')}",
     "${str:matches(record:value('/b'), '[a-z]\\\\d+')}", "${str:regExCapture(record:value('/b'), '([a-z])(\\\\d+)', 2)}",
     "${str:substring(record:value('/a'), 0, 3)}", "${str:substring(record:value('/a'), 2)}",
-    "${record:value('/n') + 1}", "${record:value('/n') * 2}", "${math:abs(record:value('/n'))}",
-    "${math:floor(record:value('/n'))}", "${math:ceil(record:value('/n'))}", "${math:round(record:value('/n'))}",
+    "${record:value('/n') + 1}", "${record:value('/n') * 2}",
     "${record:value('/b') == 'x1'}", "${record:value('/b') != 'x1'}", "${record:value('/n') > 2}", "${empty record:value('/e')}",
     "${record:value('/b') == 'x1' || str:startsWith(record:value('/b'), 'y')}", "${!(record:value('/n') > 2) && record:value('/b') == 'x22'}",
     "${record:value('/e') == '' ? 'blank' : str:toUpper(record:value('/e'))}",
@@ -135,11 +134,9 @@ def test_vectorized_field_mapper_value_expressions():
 
 
 def test_null_policy_documented_and_asserted():
-    """AMBIGUOUS (see reference/el-coverage.md): the EL specification coerces a null String argument to "" and a null number to 0; the converter's fx
-    propagates None through str: functions instead. The vectorized form matches fx (null in, null out); concat and interpolation treat null as ''
-    (as fx does); arithmetic treats null as 0 (JSP EL rule)."""
+    """A null text argument arrives as "" and a null number as 0 (JSP EL, which Data Collector uses): so the text functions give text, never null."""
     rows = [{"a": None, "n": None}]
-    assert vec("${str:toUpper(record:value('/a'))}", rows) == [None]
+    assert vec("${str:toUpper(record:value('/a'))}", rows) == [""]
     assert vec("${str:concat(record:value('/a'), 'x')}", rows) == ["x"]
     assert vec("${record:value('/n') + 1}", rows) == [1.0]
 
@@ -148,6 +145,7 @@ def test_null_policy_documented_and_asserted():
     "${record:attribute('table')}", "${record:eventType() == 'x'}", "${time:now()}", "${uuid()}", "${record:value('/a/b')}",
     "${record:value('/n') == 5}", "${record:value('/n') / 2}", "${str:replaceAll(record:value('/a'), '(a)', '$1')}",
     "${str:matches(record:value('/a'), '(?<=x)y')}", "${str:split(record:value('/a'), ',')}", "${record:value('/a') && true}",
+    "${math:round(record:value('/n'))}", "${math:ceil(record:value('/n'))}", "${math:floor(record:value('/n'))}", "${math:abs(record:value('/n'))}",
 ])
 def test_not_columnwise_is_loud_and_names_the_expression(expr):
     with pytest.raises(NotColumnwise) as e:

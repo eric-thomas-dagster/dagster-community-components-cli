@@ -79,14 +79,14 @@ def test_field_and_header_expressions_become_python_expressions_and_agree_with_t
     assert out["__attr_first"].to_list() == [r.attrs["first"] for r in want] == ["settlement_id"] * 2
 
 
-def test_a_later_field_expression_sees_an_earlier_one_and_headers_see_the_record_before_field_changes():
-    """Record graph: header attributes are evaluated first (record as it entered), then fields in order, each seeing the previous one's result."""
+def test_a_later_field_expression_sees_an_earlier_one_and_headers_see_the_changed_record():
+    """Fields are set in order, each expression seeing the previous one's result; header attributes come after them and see the changed record."""
     s = ee([("/a", "new"), ("/b", "${str:concat(record:value('/a'), '!')}")], [("old", "${str:toLower(record:value('/a'))}")])
     ops, why = stage_ops(s, CONSTS, set())
     assert not why
     out = run_ops(ops, [{"a": "orig", "b": "x"}])
     want = record_wise_expression(s, [{"a": "orig", "b": "x"}])[0]
-    assert (out["a"][0], out["b"][0], out["__attr_old"][0]) == (want.value["a"], want.value["b"], want.attrs["old"]) == ("new", "new!", "orig")
+    assert (out["a"][0], out["b"][0], out["__attr_old"][0]) == (want.value["a"], want.value["b"], want.attrs["old"]) == ("new", "new!", "new")
 
 
 def test_attribute_written_by_an_earlier_stage_is_readable_and_a_selector_routes_on_it():
@@ -178,9 +178,9 @@ def test_field_mapper_string_values_become_bulk_python_expressions_and_run():
     ap = _apply()
     df = pl.DataFrame({"a": ["x", None], "n": [1, 2], "b": ["yY", "z"]}).lazy()
     ops, why = stage_ops(_mapper("FIELD_VALUES", "${str:toUpper(f:value())}", "${f:type() == 'STRING'}"), CONSTS, set())
-    assert not why and ops[0]["bulk_python_expressions"] == ["(pl.col(pl.String)).cast(pl.Utf8).str.to_uppercase()"]
+    assert not why and ops[0]["bulk_python_expressions"] == ["(pl.col(pl.String)).cast(pl.Utf8).fill_null('').str.to_uppercase()"]
     out = ap(pl, df, ops[0], {}).collect()
-    assert out.columns == ["a", "n", "b"] and out["a"].to_list() == ["X", None] and out["n"].to_list() == [1, 2] and out["b"].to_list() == ["YY", "Z"]
+    assert out.columns == ["a", "n", "b"] and out["a"].to_list() == ["X", ""] and out["n"].to_list() == [1, 2] and out["b"].to_list() == ["YY", "Z"]
 
 
 @pytest.mark.parametrize("stage, needle", [

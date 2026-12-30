@@ -4,7 +4,7 @@
 
 - Source of the function list: **the StreamSets documentation could not be fetched** (docs.streamsets.com returned HTTP 403 to automated requests; the public source repository was not reachable either). The "documented" column below is the author's recollection of the Data Collector function reference (string, math, time, record, pipeline, runtime, file, job, miscellaneous, field-mapper namespaces), not a re-read of the pages. Treat any function not seen in a fixture as "probably documented as listed"; check it before relying on it.
 - Occurrence counts are exact, over the six fixtures in `tests/fixtures/sdc` (160 `${...}` bodies, 74 distinct). They include config properties that are never evaluated by the converter (for example the Databricks `str:unescapeJava('\n')` newline default).
-- Nothing was run against a Data Collector. "Translated" means: the converter emits Python that passes unit tests derived from documentation and from the JSP EL rules; it does not mean the result was compared with StreamSets output.
+- The rules in this file come from the **open-source Data Collector code** (Apache 2.0, the 3.x line) and the JSP 2.0 expression language it evaluates, read in December 2026, and are held by `tests/test_sdc_source_rules.py`. They were read, not run: no engine was started for them. An IBM 5.x/6.x release can differ.
 
 ## Correction to the premise of this task
 
@@ -22,25 +22,25 @@ Status key: **T** translated and tested (record-wise `translate`); **T+V** also 
 | `record:attributeOrDefault` | 0 | T | |
 | `record:eventType()` | 2 | T | |
 | `record:fieldAttribute*`, `record:type`, `record:id` | 0 | E | field attributes, StreamSets type names, engine record ids have no representation. Loud TODO |
-| `str:toUpper`, `str:toLower`, `str:trim` | 2 (toLower) | T+V | `trim`: Java trims chars <= U+0020, Python/polars strip Unicode whitespace; AMBIGUOUS |
+| `str:toUpper`, `str:toLower`, `str:trim` | 2 (toLower) | T+V | a null argument is `""`, so the result is `""`, never null. `trim` removes characters up to U+0020 only (a no-break space stays) |
 | `str:length`, `str:isNullOrEmpty` | 0 | T+V | |
 | `str:concat` | 14 | T+V | null treated as empty (matches `interp`) |
 | `str:replace` (literal) | 5 | T+V | |
-| `str:replaceAll` | 3 | T+V (literal pattern, replacement without `$`/`\`) | Java vs Rust regex: lookaround, backreferences, possessive, `\p` refused |
+| `str:replaceAll` | 3 | T+V (literal pattern, replacement without `$`/`\`) | the replacement is Java's: `$1`, `${name}`, `\$`. Java vs Rust regex: lookaround, backreferences, possessive, `\p` refused column-wise |
 | `str:contains`, `startsWith`, `endsWith`, `indexOf` | 0 | T (V for the first three) | |
 | `str:matches` | 2 | T+V | whole-string match |
-| `str:regExCapture` | 8 | T+V | whole-string match, no match gives `""`: AMBIGUOUS, mapping.md says verify |
-| `str:substring` | 3 | T+V (literal non-negative bounds) | Java throws on out-of-range, Python/polars clamp; AMBIGUOUS |
-| `str:truncate` | 0 | T | |
+| `str:regExCapture` | 8 | T+V | the **first match anywhere** in the text (`Matcher.find`), and **null** when nothing matches. Not a whole-string match, unlike `str:matches` |
+| `str:substring` | 3 | T+V (literal non-negative bounds) | positions past the end are cut to the text; a negative position, or an end before the start, is a record error |
+| `str:truncate` | 0 | T | a negative length is a record error |
 | `str:unescapeJava` | 7 | **T (new)** | commons-lang unescapeJava; null gives null |
 | `str:substringBefore`, `substringAfter`, `lastIndexOf` | 0 | **T (new)** | commons-lang / Java String semantics |
 | `str:split`, `str:splitKV` | 0 | E (refused) | separator semantics not verifiable |
 | `str:urlEncode`, `str:urlDecode` | 0 | E (refused) | Java `URLEncoder` is not Python `quote_plus` |
-| `math:abs`, `ceil`, `floor`, `round`, `max`, `min` | 0 | T (abs, ceil, floor, round: V) | `math:round` fixed to Java half-up (was Python banker's); `abs`/`max`/`min` now coerce numeric strings |
+| `math:abs`, `ceil`, `floor`, `round`, `max`, `min` | 0 | T; **not** V | null gives null. `ceil`, `floor` and `round` of a **whole number are a record error** (they take a double); `ceil` and `floor` give a double, `round` a whole number, half up. `max` and `min` need two numbers of one type. Text is a double when it has a `.`, else a whole number (`1e3` and ` 3` are errors) |
 | `math:sqrt`, `pow`, `log`, `log10`, `exp` | 0 | **T (new)** | Java edge cases (NaN, -Infinity) |
 | other `math:` (trig, `cbrt`, `hypot`, ...) | 0 | D | not done: no fixture or request |
 | `time:now()` | 2 | T | per-record in StreamSets; not vectorizable (would change the value) |
-| `time:createDateFromString*`, `extractStringFromDate`, `dateTimeToMilliseconds`, `millisecondsToDateTime`, `dateTimeZoneOffset` | 0 | T | Java date pattern to strptime is a subset (`_JAVA` table); AMBIGUOUS beyond it |
+| `time:createDateFromString*`, `extractStringFromDate`, `dateTimeToMilliseconds`, `millisecondsToDateTime`, `dateTimeZoneOffset` | 0 | T | empty or null text gives null; a wrong text is an error, except in `createDateFromStringTZ` (null). `SSS` writes milliseconds. Java date pattern to strptime is a subset (`_JAVA` table); AMBIGUOUS beyond it |
 | `time:extractStringFromDateTZ`, `extractLongFromDate`, other `time:` | 0 | E / D | refused or not done |
 | `YYYY()`, `MM()`, `DD()`, `hh()`, `mm()`, `ss()` | 2, 2, 2, 1, 0, 0 | T | datetime helpers of the Hive/HDFS path templates; UTC |
 | `uuid()` | 1 | T | per-record; not vectorizable |
@@ -51,24 +51,26 @@ Status key: **T** translated and tested (record-wise `translate`); **T+V** also 
 | `runtime:resourcesDirPath`, `loadResource`, `availableProcessors` | 0 | E | |
 | `sdc:id()` | 3 | **T (new)** | env var `SDC_ID`, loud if unset |
 | `sdc:hostname()` | 0 | **T (new)** | |
-| `file:fileName`, `parentPath`, `pathElement`, `removeExtension` | 1 (pathElement) | T | |
+| `file:fileName`, `parentPath`, `pathElement`, `removeExtension` | 1 (pathElement) | T | null or empty gives null; a negative `pathElement` counts from the end, one outside the path gives null |
 | `f:name`, `f:value`, `f:path`, `f:type`, `f:index`, `f:parentPath` | 2 name, 4 value | T; f:name and f:value in Field Mapper also T+V | `f:type` returns the Python type name, not the StreamSets type: AMBIGUOUS |
 | `field:field()` | 2 | E (refused) | exists only in the Hive Metadata column-info context |
 | `emptyMap()`, `emptyList()` | 0 | T | |
 | runtime parameter reference (`${NAME}`) | ~101 | T (V as `pl.lit(C[...])`) | |
 | time units `SECONDS`..`DAYS` | 25 | T | |
-| `==`, `!=` (and `eq`, `ne`) | 7 | T; V for string/string and any-vs-non-numeric-literal | numeric-string coercion record-wise (`fx.eq`); column-wise refuses numeric comparison of unknown types |
-| `<` `>` `<=` `>=` | 2 | T; V | |
+| `==`, `!=` (and `eq`, `ne`) | 7 | T; V for string/string and any-vs-non-numeric-literal | null equals only null. With a number on one side a text is read as a number, and a text that is not one is a record error; column-wise refuses numeric comparison of unknown types |
+| `<` `>` `<=` `>=` | 2 | T; V | null on one side gives false, on both sides true for `<=` and `>=` |
 | `&&` `\|\|` `!` (and `and`, `or`, `not`), `?:` | 0 | T; V for boolean operands | |
-| `+` `-` `*` | 2 (+), 25 (* with units) | T; V (strict float cast, null as 0) | integer vs double result type: AMBIGUOUS |
-| `/` `%` (`div`, `mod`) | 0 | T; **not** V | division by zero and result type not verified |
+| `+` `-` `*` | 2 (+), 25 (* with units) | T; V (strict float cast, null as 0) | null and `""` are 0; a boolean or a text that is not a number is an error; a double when either side is a double or a text with `.`, `e` or `E`, else a whole number (record-wise). Column-wise gives doubles |
+| `/` `%` (`div`, `mod`) | 0 | T; **not** V | `/` is always a double (by zero: Infinity or NaN); `%` takes the sign of the left side, and by a whole zero is an error |
 | `empty` | 0 | T; V | |
 
 "Needs engine semantics" proper, in the sense of values only the Data Collector holds: `sdc:id` (env-configurable here), `pipeline:user`, `runtime:*` host properties, record ids, field attributes, StreamSets type names. Everything else on the list is deterministic.
 
-## Null and coercion policy (AMBIGUOUS, stated once)
+## Null and coercion policy
 
-The JSP EL specification coerces a null `String` argument to `""` and a null number to `0` in arithmetic. The converter's `fx` string functions instead propagate `None` (`str:toUpper(null)` is null), `concat` and interpolation treat null as `""`, arithmetic treats null as 0, and comparisons follow `fx.eq`. Whether the Data Collector's functions follow the spec for null strings was **not checked**. The column-wise forms copy `fx`, so the two agree with each other (differential tests) but neither is verified. First thing to check against a Data Collector: `${str:toUpper(record:value('/missing'))}` on a record without that field.
+As in JSP EL, which Data Collector uses: a null (or missing field) passed to a text parameter is `""`, and in arithmetic it is 0. So `str:toUpper(null)` is `""`, `str:length(null)` is 0, `${null}` inside a longer text writes nothing, and a header attribute set to null is `""`. Never the text `None`. Functions that take a number object (`math:*`) and the `file:*` functions give null for null. `str:unescapeJava`, `substringBefore` and `substringAfter` keep null as null (not re-checked in this pass). Numbers become text as Java writes them (`1.0E10`, `true`): `runtime.java_text`. An expression that raises makes the record an error record; in a Stream Selector too, and lanes before the failing condition keep their copy. An Expression Evaluator sets its fields first, then its header attributes, which see the changed record.
+
+Earlier versions of this file said the opposite for null text and called `str:regExCapture` a whole-string match "confirmed on 3.18.1". That confirmation was empty: one expression in the same parity case sent every record to error on both sides, so nothing was compared.
 
 ## What changed in the code
 
@@ -124,8 +126,8 @@ Totals: of 25 EL uses in the blocked stages, **15 column-wise** (13 vectorized b
 
 ## Wiring into the planner (this pass)
 
-- `components_plan.stage_ops(stage, consts, attrs)`: Expression Evaluator becomes `with_columns` ops carrying `python_expressions` (polars source, `pl` only in scope: runtime parameters are inlined as literals and anything needing `fx` is refused, because the component evaluates with no builtins). Header attributes first (evaluated against the record as it entered the stage), then each field expression as its own op so a later expression sees an earlier one, as the record graph does. On `NotColumnwise` the stage keeps today's behavior (no op, a gap with the reason and the original expression).
-- Header attributes are carried as ordinary string columns `__attr_<name>`, but only when the writer is in the same DataFrame segment and the expression is string-typed (a numeric or boolean value would need Java's string form; the record graph uses Python's). Reading `record:attribute('x')` maps only when an earlier mapped stage wrote `x`; origin and event attributes (`Name`, `sdc.operation.type`, `sdc.event.type`) are not columns, so those stages stay record-wise. Sinks need no component change: the planner appends an explicit `drop` of the `__attr_*` names before the sink (`drop` takes a column list; read in `polars_pipeline/component.py`). `select` (Field Remover KEEP) gets the carried attribute names added, and an all-fields Dedup is refused while attributes ride (the attribute columns would count as fields).
+- `components_plan.stage_ops(stage, consts, attrs)`: Expression Evaluator becomes `with_columns` ops carrying `python_expressions` (polars source, `pl` only in scope: runtime parameters are inlined as literals and anything needing `fx` is refused, because the component evaluates with no builtins). Each field expression is its own op so a later expression sees an earlier one, then the header attributes, which see the changed record, as in the record graph. On `NotColumnwise` the stage keeps today's behavior (no op, a gap with the reason and the original expression).
+- Header attributes are carried as ordinary string columns `__attr_<name>`, but only when the writer is in the same DataFrame segment and the expression is string-typed (a numeric or boolean value would need Java's string form). Reading `record:attribute('x')` maps only when an earlier mapped stage wrote `x`; origin and event attributes (`Name`, `sdc.operation.type`, `sdc.event.type`) are not columns, so those stages stay record-wise. Sinks need no component change: the planner appends an explicit `drop` of the `__attr_*` names before the sink (`drop` takes a column list; read in `polars_pipeline/component.py`). `select` (Field Remover KEEP) gets the carried attribute names added, and an all-fields Dedup is refused while attributes ride (the attribute columns would count as fields).
 - Stream Selector maps to a `route` op only when every lane predicate translates to a boolean column expression. Each lane condition is computed as a boolean column `__lane_<i>` (python_expressions; still needed because `route` predicates are polars-SQL), and the route predicates are those plain columns. Since 0.10.206 the default lane is `NOT COALESCE((p), FALSE)` per lane, so a NULL predicate lands in the default lane, as in the record graph (RUN: `test_selector_null_predicate_goes_to_default_lane_without_a_fill_null_workaround`); the `.fill_null(False)` the converter used to add is removed. A row matching several lanes goes to each (same as the record graph; differential test). Selector ops are planned only: `sdc_frame` refuses fan-out, so no Selector is emitted.
 - Field Mapper (0.10.206, RUN): FIELD_NAMES maps to `rename.name_expression` (an EL string of `f:name()`: toLower, toUpper, trim, concat, replace; `name` is bound per column); FIELD_VALUES maps to `with_columns.bulk_python_expressions` over `pl.col(pl.String)` only with the condition `f:type() == 'STRING'` and a string-valued expression (every string column keeps its name). Kept record-wise, with the reason in the plan: a condition that selects fields by name or value (a value-dependent condition gives one column values of two types, so the fixtures' `str:matches(f:value(), ...)` then `0.0 + f:value()` mappers stay), an aggregation expression, FIELD_PATHS, and any Field Mapper while header attributes ride as `__attr_*` columns (they would be renamed or mapped too).
 - Expression Evaluators with stage preconditions or required fields stay record-wise (record filtering has no op); that is what keeps both AWS `ExpressionEvaluator_02` (event-type preconditions) out.
@@ -164,9 +166,7 @@ Evidence limit: six public sample pipelines. The 27 public and 14 trial exports 
 
 ## Open verification (needs a Data Collector)
 
-1. Null handling of string functions (above).
-2. `str:regExCapture` no-match result and whole-string vs find semantics.
-3. `str:substring` out of range (error record or clamp).
-4. Integer vs double result types of `+ - * math:ceil math:floor`.
-5. `math:round` result type (Java `Math.round` returns a long).
-6. `str:trim` whitespace set; `str:replaceAll` replacement escapes (`$1`) are a different syntax in Java and Python; the record-wise `fx.replace_all` uses Python `re.sub` and so does not honor `$1` (not changed in this pass).
+The rules above were read in the source, not run. Worth one run on the customer's version:
+
+1. Null text arguments, `str:regExCapture` without a match, and `math:round` of a whole number (`tests/test_sdc_parity.py` has cases for the first two groups; its text-arithmetic expression is now a case of its own).
+2. `f:type()`: the converter gives the Python type name, not the StreamSets type.

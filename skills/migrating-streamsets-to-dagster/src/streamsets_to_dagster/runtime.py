@@ -15,8 +15,10 @@ import copy
 import datetime as _dt
 import fnmatch
 import json
+import math
 import os
 import re
+import struct
 import uuid as _uuid
 from dataclasses import dataclass, field
 
@@ -137,36 +139,159 @@ def _truthy(x) -> bool:
     return bool(x) if not isinstance(x, str) else x.lower() == "true"
 
 
+# ---- values as Data Collector (Java) holds and writes them --------------------------------------------------------------------------------------
+class Float32(float):
+    """A FLOAT field. Data Collector keeps it in 32 bits: the value is rounded to that, arithmetic on it is 64-bit, and its text is the shortest that reads back."""
+    def __new__(cls, x):
+        try:
+            return super().__new__(cls, struct.unpack("f", struct.pack("f", float(x)))[0])
+        except OverflowError:                            # past the 32-bit range Java gives Infinity
+            return super().__new__(cls, math.copysign(math.inf, float(x)))
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+def java_text(v) -> str:
+    """The text Java writes for a value: null is empty, booleans are lower case, and a double is `1.0`, `1.0E-4` or `3.717184E7`."""
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if not isinstance(v, float):
+        return str(v)
+    if math.isnan(v):
+        return "NaN"
+    size, sign, single = abs(float(v)), "-" if math.copysign(1, v) < 0 else "", isinstance(v, Float32)
+    if math.isinf(size):
+        return sign + "Infinity"
+    if size == 0:
+        return sign + "0.0"
+    bits = 24 if single else 53
+    if 2 ** bits <= size < 2 ** 62:                      # Java writes these from the exact whole number
+        step = 10 ** int(max(0, math.frexp(size)[1] - bits - 2) * math.log10(2))
+        whole, rest = divmod(int(size), step)
+        shortest = str((whole + (rest * 2 >= step > 1)) * step)
+    elif single:
+        shortest = next(s for s in (f"{size:.{p}g}" for p in range(1, 18)) if float(Float32(s)) == size)
+    else:
+        shortest = repr(size)
+    import decimal
+    _, digits, exponent = decimal.Decimal(shortest).normalize().as_tuple()
+    text, point = "".join(map(str, digits)), len(digits) + exponent
+    if not -3 < point <= 7:
+        return f"{sign}{text[0]}.{text[1:] or '0'}E{point - 1}"
+    if point <= 0:
+        return f"{sign}0.{'0' * -point}{text}"
+    if point >= len(text):
+        return f"{sign}{text}{'0' * (point - len(text))}.0"
+    return f"{sign}{text[:point]}.{text[point:]}"
+
+
+def _dumps(v) -> str:
+    """A value as JSON; a FLOAT is written with its own digits (0.1), not those of its 64-bit form (0.10000000149011612)."""
+    def plain(x):
+        if isinstance(x, Float32):
+            return float(java_text(x))
+        if isinstance(x, dict):
+            return {k: plain(y) for k, y in x.items()}
+        return [plain(y) for y in x] if isinstance(x, (list, tuple)) else x
+    return json.dumps(plain(v), default=str)
+
+
+_JAVA_SPACE = "".join(map(chr, range(33)))               # what Java's trim() removes; Python's strip() also takes Unicode spaces
+
+
+def _coerce(x):
+    """A value used as a number: null is 0, text is a whole number unless it has a `.`, `e` or `E`. Text that is not a number and booleans are errors."""
+    if x is None or x == "":
+        return 0
+    if isinstance(x, bool):
+        raise TypeError("a boolean is not a number")
+    if isinstance(x, str):
+        return float(x) if re.search(r"[.eE]", x) else int(x)
+    if not isinstance(x, (int, float)) and type(x).__name__ != "Decimal":
+        raise TypeError(f"{type(x).__name__} is not a number")
+    return x
+
+
+def _java_replacement(repl: str):
+    """A Java replacement text ($1, ${name}, backslash escapes) as a function of the match."""
+    def go(m):
+        out, i = [], 0
+        while i < len(repl):
+            c = repl[i]
+            if c == "\\":
+                if i + 1 >= len(repl):
+                    raise ValueError("the replacement ends with a backslash")
+                out.append(repl[i + 1])
+                i += 2
+            elif c == "$":
+                name = re.match(r"\{([A-Za-z][A-Za-z0-9]*)\}", repl[i + 1:])
+                if name:
+                    out.append(m.group(name.group(1)) or "")
+                    i += 1 + name.end()
+                    continue
+                if not repl[i + 1:i + 2].isdigit():
+                    raise ValueError("illegal group reference in the replacement")
+                j = i + 2
+                while repl[j:j + 1].isdigit() and int(repl[i + 1:j + 1]) <= m.re.groups:
+                    j += 1
+                out.append(m.group(int(repl[i + 1:j])) or "")
+                i = j
+            else:
+                out.append(c)
+                i += 1
+        return "".join(out)
+    return go
+
+
 class fx:
-    """Implementations of the supported EL functions. Names match `el.FUNCS`."""
+    """Implementations of the supported EL functions. Names match `el.FUNCS`. The rules come from the open-source Data Collector code and the JSP 2.0 expression
+    language it evaluates (reference/el-coverage.md). A function that raises makes the record an error record."""
 
     @staticmethod
     def interp(parts):
-        return "".join("" if p is None else str(p) for p in parts)
+        return "".join(java_text(p) for p in parts)
 
     @staticmethod
     def eq(a, b):
         if a is None or b is None:
             return a is b
-        try:
-            return float(a) == float(b) if not (isinstance(a, str) and isinstance(b, str)) else a == b
-        except (TypeError, ValueError):
-            return str(a) == str(b)
+        if isinstance(a, bool) or isinstance(b, bool):
+            return _truthy(a) == _truthy(b)
+        if isinstance(a, (int, float)) or isinstance(b, (int, float)):
+            return _coerce(a) == _coerce(b)              # a text that is not a number is an error
+        return a == b if type(a) is type(b) else java_text(a) == java_text(b)
 
     @staticmethod
     def cmp(a, op, b):
-        try:
-            a, b = (float(a), float(b)) if not (isinstance(a, str) and isinstance(b, str)) else (a, b)
-        except (TypeError, ValueError):
-            a, b = str(a), str(b)
+        if a is None or b is None:
+            return a is b and op in ("<=", ">=")
+        if isinstance(a, (int, float)) or isinstance(b, (int, float)):
+            a, b = _coerce(a), _coerce(b)
+        elif type(a) is not type(b):
+            a, b = java_text(a), java_text(b)
         return {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
 
     @staticmethod
     def arith(a, op, b):
-        ints = all(isinstance(x, int) or (isinstance(x, str) and re.fullmatch(r"-?\d+", x.strip() or "x")) for x in (a, b))
-        x, y = float(a or 0), float(b or 0)
-        r = {"+": x + y, "-": x - y, "*": x * y, "/": x / y if y else float("inf"), "%": x % y if y else 0.0}[op]
-        return int(r) if ints and op != "/" else r
+        x, y = _coerce(a), _coerce(b)
+        if op == "/":                                    # always a double; by zero Infinity or NaN
+            x, y = float(x), float(y)
+            return x / y if y else math.nan if not x or math.isnan(x) else math.copysign(math.inf, x) * math.copysign(1, y)
+        if op == "%":
+            if isinstance(x, int) and isinstance(y, int):
+                r = abs(x) % abs(y)                      # by zero an error; the sign is the left side's
+                return -r if x < 0 else r
+            x, y = float(x), float(y)
+            return math.fmod(x, y) if y and not math.isinf(x) else math.nan
+        if isinstance(x, float) or isinstance(y, float):
+            x, y = float(x), float(y)
+        return x + y if op == "+" else x - y if op == "-" else x * y
 
     @staticmethod
     def empty(x):
@@ -198,39 +323,49 @@ class fx:
     def record_event_type(rec):
         return rec.event
 
-    to_lower = staticmethod(lambda s: None if s is None else str(s).lower())
-    to_upper = staticmethod(lambda s: None if s is None else str(s).upper())
-    trim = staticmethod(lambda s: None if s is None else str(s).strip())
-    length = staticmethod(lambda s: len(str(s or "")))
-    concat = staticmethod(lambda a, b: f"{'' if a is None else a}{'' if b is None else b}")
-    replace = staticmethod(lambda s, a, b: str(s).replace(a, b))
-    contains = staticmethod(lambda s, sub: sub in str(s))
-    starts_with = staticmethod(lambda s, p: str(s).startswith(p))
-    ends_with = staticmethod(lambda s, p: str(s).endswith(p))
-    index_of = staticmethod(lambda s, sub: str(s).find(sub))
+    # A text argument that is null arrives as "" (JSP EL), so these give text, never null and never the word "None".
+    to_lower = staticmethod(lambda s: java_text(s).lower())
+    to_upper = staticmethod(lambda s: java_text(s).upper())
+    trim = staticmethod(lambda s: java_text(s).strip(_JAVA_SPACE))
+    length = staticmethod(lambda s: len(java_text(s)))
+    concat = staticmethod(lambda a, b: java_text(a) + java_text(b))
+    replace = staticmethod(lambda s, a, b: java_text(s).replace(java_text(a), java_text(b)))
+    contains = staticmethod(lambda s, sub: java_text(sub) in java_text(s))
+    starts_with = staticmethod(lambda s, p: java_text(s).startswith(java_text(p)))
+    ends_with = staticmethod(lambda s, p: java_text(s).endswith(java_text(p)))
+    index_of = staticmethod(lambda s, sub: java_text(s).find(java_text(sub)))
     is_null_or_empty = staticmethod(lambda s: s is None or s == "")
 
     @staticmethod
     def substring(s, start, end=None):
-        s = "" if s is None else str(s)                  # a missing field is an empty string, never the text "None"
-        return s[int(start):] if end is None else s[int(start):int(end)]
+        """Positions past the end are cut to the text; a negative one, or an end before the start, is an error."""
+        s, start = java_text(s), int(start)
+        end = len(s) if end is None else int(end)
+        if start < 0 or end < 0:
+            raise ValueError("a substring position is negative")
+        if s and min(end, len(s)) < start <= len(s):
+            raise ValueError("the substring ends before it starts")
+        return s[start:end]
 
     @staticmethod
     def truncate(s, n):
-        return str(s)[:int(n)]
+        if int(n) < 0:
+            raise ValueError("a truncate length is negative")
+        return java_text(s)[:int(n)]
 
     @staticmethod
     def replace_all(s, pattern, repl):
-        return re.sub(pattern, repl, str(s))
+        return re.sub(pattern, _java_replacement(java_text(repl)), java_text(s))
 
     @staticmethod
     def matches(s, pattern):
-        return re.fullmatch(pattern, str(s)) is not None     # whole-string match, as Java's String.matches (mapping.md)
+        return re.fullmatch(pattern, java_text(s)) is not None     # whole-string match, as Java's String.matches (mapping.md)
 
     @staticmethod
     def reg_ex_capture(s, pattern, group):
-        m = re.fullmatch(pattern, str(s))       # StreamSets documents a whole-string match; verify against your version (mapping.md)
-        return m.group(int(group)) if m else ""
+        """The group of the first match anywhere in the text (Java's Matcher.find), or null without a match. Not a whole-string match, unlike `matches`."""
+        m = re.search(pattern, java_text(s))
+        return m.group(int(group)) if m else None
 
     @staticmethod
     def unescape_java(s):
@@ -286,12 +421,11 @@ class fx:
         i = s.find(str(sep)) if sep else -1
         return "" if i < 0 else s[i + len(str(sep)):]
 
-    last_index_of = staticmethod(lambda s, sub: str(s).rfind(sub))
+    last_index_of = staticmethod(lambda s, sub: java_text(s).rfind(java_text(sub)))
 
     @staticmethod
     def _java_math(fn, *xs):
         """Java Math semantics at the edges: domain errors give NaN, overflow gives +-Infinity (Python raises)."""
-        import math
         try:
             return fn(*[float(x) for x in xs])
         except ValueError:
@@ -322,18 +456,45 @@ class fx:
 
     @staticmethod
     def _n(x):
-        """EL numeric coercion of a string field value: integral text stays int, otherwise float (null -> 0, JSP EL rule)."""
-        if x is None:
-            return 0
-        if isinstance(x, str):
-            return int(x) if re.fullmatch(r"\s*-?\d+\s*", x) else float(x)
-        return x
+        """A math:* argument: null stays null, text with a `.` is a double and other text a whole number (`1e3` and ` 3` are errors)."""
+        if x is None or (isinstance(x, (int, float)) and not isinstance(x, bool)) or type(x).__name__ == "Decimal":
+            return x
+        if isinstance(x, str) and "." in x:
+            return float(x)
+        if isinstance(x, str) and re.fullmatch(r"[-+]?[0-9]+", x):
+            return int(x)
+        raise ValueError(f"{x!r} is not a number")
 
-    m_abs = staticmethod(lambda x: abs(fx._n(x)))
-    m_max = staticmethod(lambda a, b: max(fx._n(a), fx._n(b)))
-    m_min = staticmethod(lambda a, b: min(fx._n(a), fx._n(b)))
-    m_ceil = staticmethod(lambda x: int(-(-float(x) // 1)))
-    m_floor, m_round = staticmethod(lambda x: int(float(x) // 1)), staticmethod(lambda x: int(float(x) // 1 + (1 if float(x) - float(x) // 1 >= 0.5 else 0)))   # Java Math.round: floor(x + 0.5), half up (not Python banker's round)
+    @staticmethod
+    def _pick(fn, a, b):
+        a, b = fx._n(a), fx._n(b)
+        if a is None or b is None:
+            return None
+        if type(a) is not type(b) and not (isinstance(a, float) and isinstance(b, float)):
+            raise TypeError("math:max and math:min need two numbers of the same type")
+        return fn(a, b)
+
+    @staticmethod
+    def _to_whole(x, how):
+        x = fx._n(x)
+        if x is None:
+            return None
+        if isinstance(x, int):
+            raise TypeError(f"math:{how} of a whole number is an error in Data Collector")
+        x = float(x)
+        if math.isnan(x) or math.isinf(x):
+            return x if how != "round" else 0 if math.isnan(x) else (2 ** 63 - 1 if x > 0 else -2 ** 63)
+        if how == "ceil":
+            return float(math.ceil(x))
+        f = math.floor(x)
+        return float(f) if how == "floor" else f + (x - f >= 0.5)          # half up; floor(x + 0.5) gives 1 for 0.49999999999999994
+
+    m_abs = staticmethod(lambda x: None if fx._n(x) is None else abs(fx._n(x)))
+    m_max = staticmethod(lambda a, b: fx._pick(max, a, b))
+    m_min = staticmethod(lambda a, b: fx._pick(min, a, b))
+    m_ceil = staticmethod(lambda x: fx._to_whole(x, "ceil"))
+    m_floor = staticmethod(lambda x: fx._to_whole(x, "floor"))
+    m_round = staticmethod(lambda x: fx._to_whole(x, "round"))
 
     @staticmethod
     def time_now():
@@ -370,12 +531,15 @@ class fx:
 
     @staticmethod
     def create_date_from_string(s, java_fmt):
-        return parse_date(s, java_fmt)
+        return None if s is None or s == "" else parse_date(s, java_fmt)          # an empty text is null, a wrong one an error
 
     @staticmethod
     def create_date_from_string_tz(s, tz, java_fmt):
         import zoneinfo
-        d = parse_date(s, java_fmt)
+        try:
+            d = parse_date(s, java_fmt)
+        except ValueError:                               # unlike createDateFromString, this one gives null for a wrong text
+            return None
         return d if d.tzinfo else d.replace(tzinfo=zoneinfo.ZoneInfo(tz))
 
     @staticmethod
@@ -386,18 +550,22 @@ class fx:
 
     @staticmethod
     def extract_string_from_date(d, java_fmt):
-        return d.strftime(_strptime_format(java_fmt))
+        if d is None:
+            return ""
+        ms = f"{d.microsecond // 1000:03d}"              # SSS is milliseconds; strftime's %f would write microseconds
+        return d.strftime(_strptime_format(java_fmt).replace("%f", ms))
     empty_map = staticmethod(lambda: {})
     empty_list = staticmethod(lambda: [])
 
-    file_name = staticmethod(lambda p: str(p).rstrip("/").rsplit("/", 1)[-1])
-    file_parent_path = staticmethod(lambda p: str(p).rstrip("/").rsplit("/", 1)[0] if "/" in str(p).strip("/") else "/")
-    file_remove_extension = staticmethod(lambda p: str(p).rsplit(".", 1)[0])
+    file_name = staticmethod(lambda p: None if not p else str(p).rstrip("/").rsplit("/", 1)[-1])
+    file_parent_path = staticmethod(lambda p: None if not p else str(p).rstrip("/").rsplit("/", 1)[0] if "/" in str(p).strip("/") else "/")
+    file_remove_extension = staticmethod(lambda p: None if not p else str(p).rsplit(".", 1)[0])
 
     @staticmethod
     def file_path_element(p, i):
-        parts = [x for x in str(p).split("/") if x]
-        return parts[int(i)]
+        """A negative index counts from the end; one outside the path gives null."""
+        parts, i = [x for x in str(p or "").split("/") if x], int(i)
+        return parts[i] if -len(parts) <= i < len(parts) else None
 
     # Field Mapper context: `f` is a dict {name, value, path, type, index}
     f_name = staticmethod(lambda rec, f: f["name"])
@@ -480,7 +648,7 @@ class Run:
             if isinstance(r.value, dict):
                 for k, v in r.value.items():
                     if v is not None and self.columns.get(k) in (None, "unknown"):
-                        self.columns[k] = type(v).__name__
+                        self.columns[k] = "float" if isinstance(v, Float32) else type(v).__name__
                     self.columns.setdefault(k, "unknown")
 
     def add(self, stage: Stage) -> None:
@@ -496,7 +664,7 @@ class Run:
         for r in recs:
             if st.req and any(get_path(r.value, f, _MISSING) is _MISSING for f in st.req):
                 self._err(st, r, "required field missing")
-            elif all(fx_truthy(p(r)) for p in st.pre):
+            elif all(_holds(p, r) for p in st.pre):
                 keep.append(r)
             else:
                 self._err(st, r, "stageRecordPreconditions not met", drop_ok=True)
@@ -567,6 +735,14 @@ def fx_truthy(x) -> bool:
     return _truthy(x)
 
 
+def _holds(cond, rec) -> bool:
+    """A stage precondition; one that cannot be evaluated counts as not met."""
+    try:
+        return fx_truthy(cond(rec))
+    except Exception:                                    # noqa: BLE001 - the record follows stageOnRecordError
+        return False
+
+
 def _topo(stages: list[Stage]) -> list[Stage]:
     prod = {ln: s.instance for s in stages for ln in [*s.outputs, *s.events]}
     by = {s.instance: s for s in stages}
@@ -604,14 +780,15 @@ def _each(st_holder: dict, run: Run, fn):
 
 
 def expression(run: Run, inst: str, fields, headers, *, inputs, outputs, on_error="TO_ERROR", pre=(), req=()):
-    """Expression Evaluator: fields = [(path, fn)], headers = [(attribute, fn)]. Header expressions see the record before field changes (as in SDC)."""
+    """Expression Evaluator: fields = [(path, fn)], headers = [(attribute, fn)]. Fields are set first, in
+    order, so each expression sees the earlier results and header expressions see the changed record. A header attribute is text: null gives ""."""
     holder: dict = {}
 
     def one(r: Record):
-        for name, fn in headers:
-            r.attrs[name] = None if (v := fn(r)) is None else str(v)
         for path, fn in fields:
             set_path(r.value, path, fn(r))
+        for name, fn in headers:
+            r.attrs[name] = java_text(fn(r))
         return r
     each = _each(holder, run, one)
     st = Stage(inst, lambda recs: {outputs[0]: each(recs)} if outputs else {}, inputs=inputs, outputs=outputs, on_error=on_error, pre=pre, req=req)
@@ -684,21 +861,28 @@ def field_flattener(run: Run, inst: str, fields: list[str], sep: str, target: st
 
 
 def selector(run: Run, inst: str, preds, *, inputs, outputs, on_error="TO_ERROR", pre=(), req=()):
-    """Stream Selector: preds = [(lane, fn)] in order; fn None marks the `default` lane. A record goes to every lane whose predicate is true."""
+    """Stream Selector: preds = [(lane, fn)] in order; fn None marks the `default` lane. A record goes to every lane whose predicate is true.
+    A predicate that cannot be evaluated sends the record to error; lanes before it keep their copy, lanes after it (and `default`) get none."""
     def go(recs):
         out = {ln: [] for ln, _ in preds}
         for r in recs:
-            hit = False
+            hit = bad = False
             for ln, fn in preds:
-                if fn is not None and fx_truthy(fn(r)):
-                    out[ln].append(r.copy() if hit else r)
-                    hit = True
-            if not hit:
+                try:
+                    if fn is not None and fx_truthy(fn(r)):
+                        out[ln].append(r.copy() if hit else r)
+                        hit = True
+                except Exception as e:                   # noqa: BLE001 - a bad record follows stageOnRecordError
+                    run._err(st, r, f"{type(e).__name__}: {e}")
+                    bad = True
+                    break
+            if not hit and not bad:
                 for ln, fn in preds:
                     if fn is None:
                         out[ln].append(r)
         return out
-    run.add(Stage(inst, go, inputs=inputs, outputs=outputs, on_error=on_error, pre=pre, req=req))
+    st = Stage(inst, go, inputs=inputs, outputs=outputs, on_error=on_error, pre=pre, req=req)
+    run.add(st)
 
 
 def field_mapper(run: Run, inst: str, operate_on: str, mapping, cond, *, inputs, outputs, on_error="TO_ERROR", pre=(), req=()):
@@ -995,7 +1179,7 @@ def _s3_mark(m: str) -> tuple[str, str]:
     return (stamp, key) if sep else (stamp, "\uffff")
 
 
-def s3_origin(run: Run, inst: str, bucket_fn, prefix_fn, pattern: str, fmt: str, *, header: bool, delimiter: str, outputs, events, batch: int = 1000,
+def s3_origin(run: Run, inst: str, bucket_fn, prefix_fn, pattern: str, fmt: str, *, csv: dict | None = None, header: bool, delimiter: str, outputs, events, batch: int = 1000,
               key_fn=None, secret_fn=None, region: str = "", endpoint_fn=None, path_style: bool = False):
     """Amazon S3 origin for DELIMITED (CSV) and JSON: lists `<bucket>/<prefix>` matching `pattern`, emits batches, and a finished-file event per object.
     The client comes from the registry's aws_s3_resource (`s3_client`)."""
@@ -1034,7 +1218,7 @@ def s3_origin(run: Run, inst: str, bucket_fn, prefix_fn, pattern: str, fmt: str,
             if events:
                 yield {events[0]: [Record({"filepath": key_name}, {"sdc.event.type": "new-file"}, "new-file")]}
             fh = io.StringIO(obj["Body"].read().decode("utf-8"), newline="")
-            rows = _parse(fh, fmt, header, delimiter)
+            rows = _parse(fh, fmt, header, delimiter, bad=_count_error(run, inst), **(csv or {}))
             buf = []
             for row in rows:
                 buf.append(Record(row, dict(meta)))
@@ -1068,7 +1252,20 @@ def parse_log(line: str, mode: str):
     return dict(m.groupdict())
 
 
-def _parse(fh, fmt: str, header: bool, delimiter: str, log_mode: str = "", quote: str = '"'):
+def _count_error(run: Run, inst: str):
+    """An origin's record that could not be read: counted as an error record, reading goes on."""
+    def bad(why: str) -> None:
+        run.counts["errors"][inst] = run.counts["errors"].get(inst, 0) + 1
+        run.log(f"{inst}: {why}")
+    return bad
+
+
+def _parse(fh, fmt: str, header: bool, delimiter: str, log_mode: str = "", quote: str = '"', *, bad=None, extra: bool = False, limit: int = 1024, null: str | None = None,
+           skip_header: bool = False, skip_lines: int = 0):
+    """Records of a text file. DELIMITED, as Data Collector reads it: every value is text and an empty one is "", a row shorter than the header leaves its last fields
+    missing, a longer one is an error record (extra: its values become _extra_01, _extra_02, ...), and so is a record of more than `limit` characters (Max Record
+    Length; 0 is no limit). Without a header the fields are named 0, 1, 2; a blank name in the header becomes
+    empty-<position>. skip_lines: lines left out before the header (Lines to Skip). null: the text that means null (Parse NULLs). bad(reason) is called for an error record."""
     import csv
     if fmt == "LOG":
         for line in fh:
@@ -1076,15 +1273,38 @@ def _parse(fh, fmt: str, header: bool, delimiter: str, log_mode: str = "", quote
                 yield parse_log(line, log_mode)
         return
     if fmt == "DELIMITED":
-        rd = csv.reader(fh, delimiter=delimiter, quotechar=quote)
-        cols = None
-        for i, row in enumerate(rd):
+        size = [0]
+
+        def lines():
+            for i, line in enumerate(fh):
+                if i >= skip_lines:
+                    size[0] += len(line)
+                    yield line
+        cols, first = None, True
+        for row in csv.reader(lines(), delimiter=delimiter, quotechar=quote):
+            length, size[0] = size[0], 0
             if not row:
                 continue
-            if header and cols is None:
-                cols = row
+            if first and (header or skip_header):
+                first, cols = False, [c or f"empty-{j}" for j, c in enumerate(row)] if header else None
                 continue
-            yield dict(zip(cols, row)) if cols else {str(j): v for j, v in enumerate(row)}
+            first = False
+            why = ""
+            if limit and length > limit:
+                why = f"a record of {length} characters is longer than the Max Record Length ({limit})"
+            elif cols is not None and len(row) > len(cols) and not extra:
+                why = f"a row has {len(row)} values and the header {len(cols)}"
+            if why:
+                if bad is None:
+                    raise ValueError(why)
+                bad(why)
+                continue
+            if null is not None:
+                row = [None if v == null else v for v in row]
+            if cols is None:
+                yield {str(j): v for j, v in enumerate(row)}
+            else:
+                yield {**dict(zip(cols, row)), **{f"_extra_{j:02d}": v for j, v in enumerate(row[len(cols):], 1)}}
     elif fmt == "JSON":
         for line in fh:
             line = line.strip()
@@ -1107,36 +1327,60 @@ def _map_records(run, inst, one, *, inputs, outputs, on_error="TO_ERROR", pre=()
     holder["st"] = _stage(run, inst, lambda recs: {outputs[0]: each(recs)}, inputs=inputs, outputs=outputs, on_error=on_error, pre=pre, req=req)
 
 
-_CONV = {
-    "BOOLEAN": lambda v: v if isinstance(v, bool) else str(v).strip().lower() in ("true", "1", "t", "yes"),
-    "BYTE": lambda v: int(float(v)), "SHORT": lambda v: int(float(v)), "INTEGER": lambda v: int(float(v)), "LONG": lambda v: int(float(v)),
-    "FLOAT": float, "DOUBLE": float, "STRING": lambda v: v if isinstance(v, str) else str(v),
-}
+_NUMBER = re.compile(r"-?(?:[0-9][0-9,]*(?:\.[0-9]*)?|\.[0-9]+)(?:E-?[0-9]+)?")
+_WHOLE = {"BYTE": 8, "SHORT": 16, "INTEGER": 32, "LONG": 64}
+
+
+def _leading_number(text: str):
+    """Java's NumberFormat.parse (English): the number the trimmed text starts with. `12abc` is 12, `1,234` is 1234, `1e3` is 1, `1E3` is 1000; `abc` and `+5` are errors."""
+    import decimal
+    m = _NUMBER.match(text.strip(_JAVA_SPACE))
+    if not m:
+        raise ValueError(f"unparseable number: {text!r}")
+    return decimal.Decimal(m.group(0).replace(",", ""))
+
+
+def _to_type(v, t: str, fmt: str | None = None):
+    """One value converted to a Data Collector field type (Field Type Converter)."""
+    import decimal
+    if v is None:
+        return None
+    if t == "STRING":
+        return v if isinstance(v, str) else fx.extract_string_from_date(v, fmt) if fmt and isinstance(v, (_dt.datetime, _dt.date)) else java_text(v)
+    if t == "BOOLEAN":
+        return v.strip(_JAVA_SPACE).lower() == "true" if isinstance(v, str) else bool(v)          # text: only `true`, in any case
+    if t in ("DATE", "DATETIME"):
+        return parse_date(v, fmt)
+    if isinstance(v, _dt.datetime):
+        v = fx.date_time_to_ms(v)
+    x = _leading_number(v) if isinstance(v, str) else int(v) if isinstance(v, bool) else v
+    if t == "DECIMAL":
+        return x if isinstance(x, decimal.Decimal) else decimal.Decimal(java_text(x))
+    if t in ("FLOAT", "DOUBLE"):
+        return Float32(x) if t == "FLOAT" else float(x)
+    bits = _WHOLE[t]                                     # the fraction is cut; a whole number too large for the type wraps, as in Java
+    return (int(x) + 2 ** (bits - 1)) % 2 ** bits - 2 ** (bits - 1)
 
 
 def field_type_converter(run: Run, inst: str, rules, *, inputs, outputs, on_error="TO_ERROR", pre=(), req=()):
-    """Field Type Converter by field: rules = [([paths], TARGET_TYPE[, java date pattern])]; `/*` means every top-level field. DECIMAL keeps full
-    precision; DATE and DATETIME parse with the Java pattern and give a datetime."""
-    import decimal
-
-    def conv(t, v, fmt=None):
-        if v is None:
-            return None
-        if t == "DECIMAL":
-            return decimal.Decimal(str(v).strip())
-        if t in ("DATE", "DATETIME"):
-            return parse_date(v, fmt)
-        return _CONV[t](v)
-
+    """Field Type Converter by field: rules = [([paths], TARGET_TYPE[, java date pattern[, empty]])]; `/*` means every top-level field. A missing field is left
+    out and null stays null. DECIMAL keeps full precision; DATE and DATETIME parse with the Java pattern and give a datetime; FLOAT is 32-bit. empty: what an empty
+    text becomes when the target is a number or a date: ERROR (default), NULL, DELETE (the field) or IGNORE."""
     def one(r: Record):
         for rule in rules:
-            paths, t, fmt = rule[0], rule[1], (rule[2] if len(rule) > 2 else None)
+            paths, t, fmt, empty = (*rule, *(None, None, "ERROR")[len(rule) - 1:])
             for p in paths:
                 for q in (list(r.value) and [f"/{k}" for k in r.value]) if p == "/*" else [p]:
                     cur = get_path(r.value, q, _MISSING)
                     if cur is _MISSING:
                         continue
-                    set_path(r.value, q, conv(t, cur, fmt))
+                    if cur == "" and empty != "ERROR" and t not in ("STRING", "BOOLEAN"):
+                        if empty == "DELETE":
+                            del_path(r.value, q)
+                        elif empty == "NULL":
+                            set_path(r.value, q, None)
+                        continue
+                    set_path(r.value, q, _to_type(cur, t, fmt))
         return r
     _map_records(run, inst, one, inputs=inputs, outputs=outputs, on_error=on_error, pre=pre, req=req)
 
@@ -1399,9 +1643,12 @@ def jython_processor(run: Run, inst: str, script: str, init: str, destroy: str, 
             for r in recs:
                 ns = namespace(sdc)
                 ns["record"] = r
-                exec(code, ns)
+                try:
+                    exec(code, ns)
+                except Exception as e:                   # noqa: BLE001 - RECORD mode: only this record goes to error
+                    sdc.errors.append((r, f"{type(e).__name__}: {e}"))
         else:
-            exec(code, namespace(sdc))
+            exec(code, namespace(sdc))                   # BATCH mode: an exception the script does not catch stops the pipeline
         for rec, msg in sdc.errors:
             run._err(holder["st"], rec, msg or "script error")
         return sdc.output.out
@@ -1412,7 +1659,7 @@ def local_lookup(run: Run, inst: str, table: dict, lookups, *, inputs, outputs, 
     """Local Lookup: lookups = [(key_fn, output_path)]; the static table maps keys to values. A key with no entry leaves the output field unset."""
     def one(r: Record):
         for key_fn, path in lookups:
-            k = str(key_fn(r))
+            k = java_text(key_fn(r))
             if k in table:                               # a key with no entry leaves the field unset (checked against Data Collector 6.4.1)
                 set_path(r.value, path, table[k])
         return r
@@ -1455,11 +1702,11 @@ def http_target(run: Run, inst: str, url_fn, method: str, headers_fn, auth_fn, j
         try:
             if per_batch:
                 vals = [r.value for r in recs]
-                send(recs, json.dumps(vals if json_mode == "ARRAY_OBJECTS" else None, default=str) if json_mode == "ARRAY_OBJECTS"
-                     else "\n".join(json.dumps(v, default=str) for v in vals))
+                send(recs, _dumps(vals if json_mode == "ARRAY_OBJECTS" else None) if json_mode == "ARRAY_OBJECTS"
+                     else "\n".join(_dumps(v) for v in vals))
             else:
                 for r in recs:
-                    send([r], json.dumps(r.value, default=str))
+                    send([r], _dumps(r.value))
         except Exception as e:                                # noqa: BLE001 - a failed send sends its records to the error policy
             for r in recs:
                 run._err(holder["st"], r, f"{type(e).__name__}: {e}")
@@ -1701,7 +1948,7 @@ def file_tail_origin(run: Run, inst: str, paths: list[str], fmt: str, log_mode: 
     run.add(Stage(inst, gen=gen, outputs=outputs, events=events))
 
 
-def raw_data_origin(run: Run, inst: str, text: str, fmt: str, *, header: bool = True, delimiter: str = ",", outputs, events=()):
+def raw_data_origin(run: Run, inst: str, text: str, fmt: str, *, header: bool = True, delimiter: str = ",", csv: dict | None = None, outputs, events=()):
     """Dev Raw Data Source: emits the configured text once (JSON objects, or delimited rows)."""
     def gen():
         import io
@@ -1714,7 +1961,7 @@ def raw_data_origin(run: Run, inst: str, text: str, fmt: str, *, header: bool = 
                 obj, i = dec.raw_decode(text, i)
                 out.append(Record(obj if isinstance(obj, dict) else {"value": obj}))
         else:
-            out = [Record(row) for row in _parse(io.StringIO(text), fmt, header, delimiter)]
+            out = [Record(row) for row in _parse(io.StringIO(text, newline=""), fmt, header, delimiter, bad=_count_error(run, inst), **(csv or {}))]
         yield {outputs[0]: out}
     run.add(Stage(inst, gen=gen, outputs=outputs, events=events))
 
@@ -1813,14 +2060,16 @@ def kafka_origin(run: Run, inst: str, brokers: str, group: str, topics: list[str
     run.add(Stage(inst, gen=gen, outputs=outputs, events=events))
 
 
-def frame_sink(run: Run, inst: str, *, inputs, cols=None, on_error="TO_ERROR", pre=(), req=()):
+def frame_sink(run: Run, inst: str, *, inputs, cols=None, only=False, on_error="TO_ERROR", pre=(), req=()):
     """Stands in for a destination that a registry component now runs: the records that reach it become the asset's DataFrame (`frame(run)`).
     cols: {column: fn(record)} added to each row, for what the component reads per row but the record keeps outside its fields: the sdc.operation.type header
-    (CDC sinks' operation_column) or an evaluated index template (elasticsearch_asset's index_column)."""
+    (CDC sinks' operation_column) or an evaluated index template (elasticsearch_asset's index_column). only: the row holds just `cols` (a destination with explicit field mappings)."""
     rows: list = run.__dict__.setdefault("frame_rows", [])
 
     def go(recs):
-        rows.extend({**r.value, **{k: fn(r) for k, fn in (cols or {}).items()}} for r in recs)
+        for r in recs:
+            row = {**({} if only else r.value), **{k: fn(r) for k, fn in (cols or {}).items()}}
+            rows.append({k: float(v) if isinstance(v, Float32) else v for k, v in row.items()})
         return {}
     run.add(Stage(inst, go, inputs=inputs, on_error=on_error, pre=pre, req=req))
 
@@ -1912,7 +2161,7 @@ def kafka_target(run: Run, inst: str, brokers: str, topic_fn, *, inputs, on_erro
             import confluent_kafka as ck
             prod.append(ck.Producer({"bootstrap.servers": brokers}))
         for r in recs:
-            prod[0].produce(topic_fn(r), json.dumps(r.value, default=str).encode())
+            prod[0].produce(topic_fn(r), _dumps(r.value).encode())
         prod[0].flush()
         return {}
     run.add(Stage(inst, go, inputs=inputs, on_error=on_error, pre=pre, req=req))
@@ -2134,7 +2383,7 @@ def mongo_origin(run: Run, inst: str, conn_fn, database: str, collection: str, o
     run.add(Stage(inst, gen=gen, outputs=outputs, events=events))
 
 
-def http_origin(run: Run, inst: str, url_fn, method: str, auth_fn, fmt: str, header: bool, delimiter: str, *, outputs, events=()):
+def http_origin(run: Run, inst: str, url_fn, method: str, auth_fn, fmt: str, header: bool, delimiter: str, *, csv: dict | None = None, outputs, events=()):
     """HTTP Client origin in polling mode, as one request per run; the response body is parsed as DELIMITED or JSON."""
     def gen():
         if run.dry:
@@ -2142,7 +2391,7 @@ def http_origin(run: Run, inst: str, url_fn, method: str, auth_fn, fmt: str, hea
             return
         import io
         resp = _http(run, inst, method, url_fn(), auth=auth_fn())
-        rows = list(_parse(io.StringIO(resp.text), fmt, header, delimiter)) if fmt != "JSON" else (
+        rows = list(_parse(io.StringIO(resp.text, newline=""), fmt, header, delimiter, bad=_count_error(run, inst), **(csv or {}))) if fmt != "JSON" else (
             resp.json() if isinstance(resp.json(), list) else [resp.json()])
         yield {outputs[0]: [Record(x if isinstance(x, dict) else {"value": x}) for x in rows]}
     run.add(Stage(inst, gen=gen, outputs=outputs, events=events))
@@ -2241,9 +2490,9 @@ def log_parser(run: Run, inst: str, src: str, dst: str, log_mode: str, *, inputs
     _map_records(run, inst, one, inputs=inputs, outputs=outputs, on_error=on_error, pre=pre, req=req)
 
 
-def jdbc_lookup(run: Run, inst: str, url_fn, query_fn, mappings, multiple: str, missing: str, *, inputs, outputs, on_error="TO_ERROR", pre=(), req=()):
+def jdbc_lookup(run: Run, inst: str, url_fn, query_fn, mappings, multiple: str, missing: str, *, defaults: dict | None = None, inputs, outputs, on_error="TO_ERROR", pre=(), req=()):
     """JDBC Lookup: runs `query_fn(record)` (EL substituted into the SQL text, as StreamSets does) and writes columns to fields. mappings = [(column, field)];
-    none means every column to a field of the same name. multiple: FIRST_ONLY | SPLIT_INTO_MULTIPLE_RECORDS | ALL_AS_LIST. missing: PASS_RECORD_ON | SEND_TO_ERROR."""
+    a column without one goes to a field of the same name, over a field that is already there. defaults = {column: value}: written when no row is found, instead of `missing`. multiple: FIRST_ONLY | SPLIT_INTO_MULTIPLE_RECORDS | ALL_AS_LIST. missing: PASS_RECORD_ON | SEND_TO_ERROR."""
     holder: dict = {}
     res: list = []
 
@@ -2254,11 +2503,14 @@ def jdbc_lookup(run: Run, inst: str, url_fn, query_fn, mappings, multiple: str, 
         if not res:
             res.append(sql_resource(url_fn(), no_parameters=True))
         rows = [dict(x) for x in (res[0].execute(query_fn(r)) or [])]          # the SQL as written (no_parameters), as StreamSets sends it
+        if not rows and defaults:
+            rows = [dict(defaults)]
         if not rows:
             if missing == "SEND_TO_ERROR":
                 raise LookupError("no rows returned by the lookup query")
             return [r]
-        cols = mappings or [(c, "/" + c) for c in rows[0]]
+        named = dict(mappings)
+        cols = [(c, named.get(c, "/" + c)) for c in rows[0]]
         if multiple == "FIRST_ONLY":
             rows = rows[:1]
         if multiple == "SPLIT_INTO_MULTIPLE_RECORDS":
@@ -2288,8 +2540,8 @@ def dev_simulator_origin(run: Run, inst: str, directory: str, pattern: str, rout
         anchor = int(_dt.datetime.now(_dt.timezone.utc).timestamp() * 1000)
         for p in sorted(glob.glob(os.path.join(directory, pattern))):
             lanes: dict = {}
-            with open(p, newline="", encoding="utf-8-sig") as fh:
-                for row in _parse(fh, "DELIMITED", True, delimiter, quote=quote):
+            with open(p, newline="", encoding="utf-8") as fh:
+                for row in _parse(fh, "DELIMITED", True, delimiter, quote=quote, bad=_count_error(run, inst), limit=0):
                     if ts_out and ts_field:
                         row[ts_out.strip("/")] = anchor + int(float(row.get(ts_field.strip("/"), 0) or 0))
                     lane = next((ln for val, ln in routes if str(row.get(disc_field.strip("/"))) == val), routes[0][1] if len(routes) == 1 else None)
@@ -2323,7 +2575,10 @@ def out = { r -> [value: r.value, attributes: r.attributes ?: [:], eventType: r.
 def run = { String file, boolean perRecord ->
   def src = new File(file).text
   if (perRecord) {
-    sdc.records.each { rec -> new GroovyShell(new Binding([sdc: sdc, records: sdc.records, output: sdc.output, error: sdc.error, log: sdc.log, state: sdc.state, record: rec])).evaluate(src) }
+    sdc.records.each { rec ->
+      def shell = new GroovyShell(new Binding([sdc: sdc, records: sdc.records, output: sdc.output, error: sdc.error, log: sdc.log, state: sdc.state, record: rec]))
+      try { shell.evaluate(src) } catch (Exception e) { sdc.error.write(rec, e.toString()) }
+    }
   } else {
     new GroovyShell(new Binding([sdc: sdc, records: sdc.records, output: sdc.output, error: sdc.error, log: sdc.log, state: sdc.state])).evaluate(src)
   }
@@ -2432,7 +2687,7 @@ def xml_flatten(run: Run, inst: str, src: str, delimiter: str | None, field_deli
 
 # ---- more origins and destinations -----------------------------------------------------------------------------------------------------------
 def spooldir_origin(run: Run, inst: str, directory: str, pattern: str, fmt: str, *, header: bool, delimiter: str, outputs, events, batch: int = 1000,
-                    order: str = "LEXICOGRAPHICAL", log_mode: str = ""):
+                    order: str = "LEXICOGRAPHICAL", log_mode: str = "", csv: dict | None = None):
     """Directory origin as one batch: reads the files that match when the run starts, in order, then stops (StreamSets keeps polling).
     Files already read by an earlier run are skipped (the last file's order key is stored as an offset)."""
     def gen():
@@ -2452,9 +2707,9 @@ def spooldir_origin(run: Run, inst: str, directory: str, pattern: str, fmt: str,
                 continue
             n, meta = 0, {"file": p, "filename": os.path.basename(p), "Name": os.path.basename(p)}
             import gzip
-            with (gzip.open(p, "rt", newline="", encoding="utf-8") if p.endswith(".gz") else open(p, newline="", encoding="utf-8-sig")) as fh:
+            with (gzip.open(p, "rt", newline="", encoding="utf-8") if p.endswith(".gz") else open(p, newline="", encoding="utf-8")) as fh:          # a byte-order mark stays in the first field name
                 buf = []
-                for row in _parse(fh, fmt, header, delimiter, log_mode):
+                for row in _parse(fh, fmt, header, delimiter, log_mode, bad=_count_error(run, inst), **(csv or {})):
                     buf.append(Record(row, dict(meta)))
                     n += 1
                     if len(buf) >= batch:
@@ -2593,41 +2848,59 @@ def delta_target(run: Run, inst: str, url_fn, table_fn, *, auto_create: bool, dr
     run.add(Stage(inst, go, inputs=inputs, on_error=on_error, pre=pre, req=req))
 
 
-def local_fs_target(run: Run, inst: str, dir_fn, prefix: str, fmt: str, *, header: bool, delimiter: str, text_path: str = "/text", inputs, on_error="TO_ERROR", pre=(), req=()):
-    """Local FS destination: one file per directory per run, named `<prefix>_<uuid>`; DELIMITED, JSON (one object per line) and TEXT."""
-    import csv
+def csv_line(values, delimiter: str = ",") -> str:
+    """One delimited line as Data Collector writes it (Apache Commons CSV, minimal quoting): CRLF, null as nothing, Java's number text. A value is quoted when it holds the
+    delimiter, a quote or a line break, starts with a character up to `#`, ends with a space or control character, or is empty and first on the line."""
+    out = []
+    for i, v in enumerate(values):
+        text = java_text(v)
+        quote = i == 0 if not text else text[0] <= "#" or text[-1] <= " " or any(c in text for c in (delimiter, '"', "\r", "\n"))
+        out.append('"' + text.replace('"', '""') + '"' if quote else text)
+    return delimiter.join(out) + "\r\n"
+
+
+def local_fs_target(run: Run, inst: str, dir_fn, prefix: str, fmt: str, *, header: bool, delimiter: str, text_path: str = "/text", suffix: str = "", newline: str | None = None,
+                    inputs, on_error="TO_ERROR", pre=(), req=()):
+    """Local FS destination: one file per directory per run, named `<prefix>_<uuid>.<suffix>`; DELIMITED, JSON (one object per line) and TEXT. The header line comes from the
+    file's first record and every record is written in its own field order, unchecked, as in Data Collector: records with different fields shift columns.
+    newline: what replaces each line-break character in a value (Replace New Line Characters), None to keep them."""
     files: dict = {}
 
     def close():
-        for fh, _ in files.values():
+        for fh in files.values():
             fh.close()
     run.closers.append(close)
 
     def go(recs):
         for r in recs:
-            d = str(dir_fn(r))
+            try:
+                d = java_text(dir_fn(r))
+            except Exception as e:                       # noqa: BLE001 - a bad record follows stageOnRecordError
+                run._err(st, r, f"{type(e).__name__}: {e}")
+                continue
             if run.dry:
                 run.log(f"[dry run] {inst}: would write to {d}")
                 continue
-            if d not in files:
+            first = d not in files
+            if first:
                 os.makedirs(d, exist_ok=True)
-                files[d] = (open(os.path.join(d, f"{prefix}_{_uuid.uuid4()}"), "w", newline="", encoding="utf-8"), {})
-            fh, st = files[d]
+                name = (prefix + "_" if prefix else "") + str(_uuid.uuid4()) + ("." + suffix if suffix else "")
+                files[d] = open(os.path.join(d, name), "w", newline="", encoding="utf-8")
+            fh = files[d]
             if fmt == "SDC_JSON":
-                fh.write(json.dumps({"value": r.value, "attributes": r.attrs}, default=str) + "\n")
+                fh.write(_dumps({"value": r.value, "attributes": r.attrs}) + "\n")
             elif fmt == "JSON":
-                fh.write(json.dumps(r.value, default=str) + "\n")
+                fh.write(_dumps(r.value) + "\n")
             elif fmt == "TEXT":
-                fh.write(str(get_path(r.value, text_path, "")) + "\n")
+                fh.write(java_text(get_path(r.value, text_path, "")) + "\n")
             else:
-                w = csv.writer(fh, delimiter=delimiter)
-                if "cols" not in st:
-                    st["cols"] = list(r.value)
-                    if header:
-                        w.writerow(st["cols"])
-                w.writerow([r.value.get(c) for c in st["cols"]])
+                if first and header:
+                    fh.write(csv_line(r.value, delimiter))
+                row = [java_text(v) for v in r.value.values()]
+                fh.write(csv_line(row if newline is None else [re.sub("[\r\n]", lambda _m: newline, v) for v in row], delimiter))
         return {}
-    run.add(Stage(inst, go, inputs=inputs, on_error=on_error, pre=pre, req=req))
+    st = Stage(inst, go, inputs=inputs, on_error=on_error, pre=pre, req=req)
+    run.add(st)
 
 
 def finish(run: Run) -> dict:

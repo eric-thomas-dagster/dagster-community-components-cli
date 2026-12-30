@@ -54,11 +54,11 @@ def column_name(name: str) -> str:
     return re.sub(r"['.()]", "", n)
 
 
-def from_object_name(key: str, prefix: str, table_prefix: str) -> tuple[str, str]:
-    """(effective_date, table) from an object name, as ExpressionEvaluator_01 and _02 compute them (str:regExCapture: empty when nothing matches)."""
+def from_object_name(key: str, prefix: str, table_prefix: str) -> tuple[str | None, str]:
+    """(effective_date, table) from an object name, as ExpressionEvaluator_01 and _02 compute them (str:regExCapture: null when nothing matches, which concat writes as nothing)."""
     d = re.search(re.escape(prefix) + r"/\w*?_(\d{4}-\d{2}-\d{2}).csv", key)
     t = re.search(re.escape(prefix) + r"/(\w*?)_\d{4}-\d{2}-\d{2}.csv", key)
-    return (d.group(1) if d else ""), table_prefix + (t.group(1) if t else "")
+    return (d.group(1) if d else None), table_prefix + (t.group(1) if t else "")
 
 
 def map_value(v):
@@ -112,7 +112,7 @@ def ss_aws_marketplace_data_disbursed(context: dg.AssetExecutionContext, config:
     written = 0
     for o in objects:
         body = client.get_object(Bucket=config.aws_bucket, Key=o["Key"])["Body"].read().decode("utf-8")
-        rows = [r for r in csv.DictReader(io.StringIO(body)) if any((v or "").strip() for v in r.values())]
+        rows = [r for r in csv.DictReader(io.StringIO(body.partition("\n")[2])) if any((v or "").strip() for v in r.values())]
         effective_date, table = from_object_name(o["Key"], config.aws_prefix, config.table_prefix)
         cols = None
         for r in rows:

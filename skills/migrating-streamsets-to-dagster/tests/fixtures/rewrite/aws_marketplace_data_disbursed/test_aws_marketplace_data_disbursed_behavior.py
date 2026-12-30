@@ -42,9 +42,9 @@ def test_rows_land_older_rows_are_retired_errors_are_counted_and_a_second_run_re
     monkeypatch.setenv("SDC_SQLALCHEMY_URL_JDBCQUERY_01", url)
     bucket = "aws-marketplace-cas-bucket"
     CLIENT.objects.clear()
-    CLIENT.put(bucket, "aws-marketplace-cas/sales_2020-01-02.csv", b"Line Item #,Amount\nA1,12.50\nA2,7\n", 1)
-    CLIENT.put(bucket, "aws-marketplace-cas/empty_2020-01-02.csv", b"Line Item #,Amount\n", 2)       # record-count 0: the event is discarded, no UPDATE
-    CLIENT.put(bucket, "aws-marketplace-cas/nosuch_2020-01-03.csv", b"Line Item #,Amount\nB1,1.00\n", 3)  # no table aws_nosuch: the row goes to error
+    CLIENT.put(bucket, "aws-marketplace-cas/sales_2020-01-02.csv", b"Report\nLine Item #,Amount\nA1,12.50\nA2,7\n", 1)
+    CLIENT.put(bucket, "aws-marketplace-cas/empty_2020-01-02.csv", b"Report\nLine Item #,Amount\n", 2)       # record-count 0: the event is discarded, no UPDATE
+    CLIENT.put(bucket, "aws-marketplace-cas/nosuch_2020-01-03.csv", b"Report\nLine Item #,Amount\nB1,1.00\n", 3)  # no table aws_nosuch: the row goes to error
     CLIENT.put(bucket, "aws-marketplace-cas/readme.txt", b"not a csv", 4)
     inst = dg.DagsterInstance.ephemeral()
 

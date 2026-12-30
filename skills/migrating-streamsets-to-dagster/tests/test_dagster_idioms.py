@@ -102,7 +102,7 @@ def test_launchpad_config_and_the_connection_resource_drive_a_run(tmp_path, fix,
         with sa.create_engine(url).begin() as c:
             c.execute(sa.text("CREATE TABLE aws_sales (line_item_number TEXT, amount REAL, effective_date TEXT, current INTEGER)"))
         s3 = FakeS3().install(monkeypatch)
-        s3.put("other-bucket", "aws-marketplace-cas/sales_2020-01-02.csv", b"Line Item #,Amount\nA1,12.50\n")
+        s3.put("other-bucket", "aws-marketplace-cas/sales_2020-01-02.csv", b"Report\nLine Item #,Amount\nA1,12.50\n")
         monkeypatch.setenv("SDC_CONN_MYSQL_DATABASE_URL", url)                             # one variable for both JDBC stages
         r = dg.materialize([getattr(mod, DISB)], resources=mod.resources, instance=dg.DagsterInstance.ephemeral(),
                            run_config={"ops": {DISB: {"config": {"AWS_BUCKET": "other-bucket"}}}})

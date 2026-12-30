@@ -19,6 +19,7 @@ ORIGINS = {
     "AmazonS3DSource": "S3ToDatabaseAssetComponent with s3_monitor",
     "ForceDSource": "SalesforceIngestionComponent",
     "MultiKafkaDSource": "KafkaToDatabaseAssetComponent with kafka_monitor",
+    "KafkaDSource": "KafkaToDatabaseAssetComponent with kafka_monitor",
     "MongoDBDSource": "mongodb_reader",
     "ElasticsearchDSource": "elasticsearch_reader",
     "HttpClientDSource": "rest_api_ingestion / rest_api_fetcher",
@@ -29,6 +30,7 @@ DESTINATIONS = {
     "DatabricksDeltaLakeDTarget": "warehouse_pipeline sink on the databricks dialect (mode: merge with merge_keys for CDC) ",
     "LocalFileSystemDTarget": "polars_pipeline `sinks: [{kind: parquet|csv}]`",
     "ElasticSearchDTarget": "elasticsearch_asset",
+    "CassandraDTarget": "cassandra_writer (null_values: keep)",
 }
 
 
@@ -43,8 +45,8 @@ def _rows(v) -> list[dict]:
 def _expression_ops(s: Stage, consts: dict, attrs: set) -> tuple[list[dict], str]:
     """Expression Evaluator as `with_columns` ops (`python_expressions`: polars source, `pl` only in scope), or ([], why not).
 
-    Order matters and is kept: header attributes are evaluated first, against the record as it entered the stage (as in the record graph); field expressions then
-    run one at a time because a later expression may read a field an earlier one just set. Header attributes become `__attr_<name>` string columns (null stays null)."""
+    Order matters and is kept: field expressions run first, one at a time because a later expression may read a field an earlier one just set; header attributes are
+    evaluated after them, against the changed record (as in the record graph). Header attributes become `__attr_<name>` string columns (null becomes "")."""
     c = s.conf
     if s.preconditions or c.get("stageRequiredFields"):
         return [], "Expression Evaluator with stage preconditions or required fields: record filtering has no op"
@@ -58,14 +60,14 @@ def _expression_ops(s: Stage, consts: dict, attrs: set) -> tuple[list[dict], str
         return [], "Expression Evaluator writing a nested field path: no struct-path ops"
     ops, new_attrs = [], set()
     try:
+        for path, expr in fields:
+            ops.append({"op": "with_columns", "python_expressions": {path[1:]: el.translate_polars(expr, consts=consts, attrs=attrs)}})
         for name, expr in heads:
             src, kind = el.translate_polars_kind(expr, consts=consts, attrs=attrs)
             if kind in ("bool", "num", "any"):
-                return [], f"header attribute {name!r}: a {kind} value would need Java's string form (record-wise code uses Python's); only string-typed expressions are carried"
-            ops.append({"op": "with_columns", "python_expressions": {el.ATTR_PREFIX + name: f"({src}).cast(pl.Utf8)"}})
+                return [], f"header attribute {name!r}: a {kind} value would need Java's string form; only string-typed expressions are carried"
+            ops.append({"op": "with_columns", "python_expressions": {el.ATTR_PREFIX + name: f"({src}).cast(pl.Utf8).fill_null('')"}})
             new_attrs.add(name)
-        for path, expr in fields:
-            ops.append({"op": "with_columns", "python_expressions": {path[1:]: el.translate_polars(expr, consts=consts, attrs=attrs | new_attrs)}})
     except el.NotColumnwise as e:
         return [], f"Expression Evaluator stays record-wise: {e}"
     attrs |= new_attrs
@@ -235,6 +237,10 @@ def stage_ops(s: Stage, consts: dict | None = None, attrs: set | None = None) ->
         for r in c.get("fieldTypeConverterConfigs") or []:
             if not isinstance(r, dict) or not r:
                 continue
+            if r.get("targetType") in ("STRING", "BOOLEAN", "FLOAT", "DOUBLE"):
+                return [], f"type {r['targetType']}: a DataFrame cast reads and writes such values differently (Java's number text, `1e3` read as 1, only `true` is true)"
+            if (r.get("inputFieldEmpty") or "ERROR") != "ERROR":
+                return [], "Field Type Converter with an empty-text setting: no cast-with-empty op"
             if r.get("targetType") not in DTYPES or not _top(r.get("fields") or []):
                 return [], f"type {r.get('targetType')} (dates, decimals) or nested field: no cast-with-format op"
             for f in r.get("fields") or []:
