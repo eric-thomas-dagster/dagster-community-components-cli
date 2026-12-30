@@ -9,7 +9,7 @@ What already runs on registry components (adopted; see `mapping.md`):
 - `file_to_database_asset`: a delimited flat file into one table. Run.
 - `dataframe_from_sql` + `dataframe_transform_chain` + `dataframe_to_table` / `dataframe_to_excel`: a data flow with one SQL source, the transforms the chain covers and table / sheet destinations. Run.
 - `lookup` (SQL reference query, no-match output), `pivot` (SSIS rules), `scd_type_2` (the SCD wizard's start / end date flow, `warehouse_merge`). Run.
-- `ftp_transfer_asset` + `ftp_resource`, `cloud_storage_copy_asset` (copy, move, directory operations): literal FTP and File System tasks. Run.
+- `ftp_transfer_asset` + `ftp_resource`, `object_store_copy_asset` (copy, move, create a folder), `fsspec_delete_asset`: literal FTP and File System tasks. Run.
 - `email_send_asset` + `smtp_resource`: a Send Mail with literal fields and no attachments, Priority High / Low included. Run with a recording SMTP fake.
 - `shell_command_asset`: an Execute Process with exit code 0 as success and no standard input / output variables. Read: the schema is validated in the tests; no sample package has such a top-level task, so it was not run.
 

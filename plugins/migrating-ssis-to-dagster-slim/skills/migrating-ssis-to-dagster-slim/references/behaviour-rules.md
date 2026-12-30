@@ -35,7 +35,7 @@ What plain Python must reproduce when a task or data flow is not on a component.
 - **SingleRow.** The first row of the last batch that returns rows. No row: the task **fails** (SSIS: "the single row result set is specified, but no rows were returned"). `ResultName` is a column name (match case-insensitively) or an ordinal (`0`, `1`, ...).
 - **Full result set.** A list of row dicts in the Object variable; a Foreach ADO enumerator iterates its rows as lists in column order.
 - **Statement source.** `SqlStatementSourceType` Variable: the variable's value; FileConnection: the file's text (`encoding="utf-8-sig"`, or its code page).
-- **Commit.** Without a transaction SSIS commits each batch as it runs; the full edition's runtime runs all batches in one transaction. Commit per batch to match SSIS, or declare the difference.
+- **Commit.** Without a transaction SSIS commits each batch as it runs. Commit per batch too: a failing batch must not undo the ones before it.
 - **`IsStoredProc`.** The statement is sent as written; for a non-SQL Server ADO.NET provider write the call out.
 
 ## File System Task

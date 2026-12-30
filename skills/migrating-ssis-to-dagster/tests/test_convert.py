@@ -32,6 +32,7 @@ def test_registry_components_carry_dry_run_and_env_vars_only(cookbook):
     copy = yaml.safe_load((out / "stgcustomers__copy_customers_to_staging" / "defs.yaml").read_text(encoding="utf-8"))
     assert sql["type"] == "dagster_community_components.SqlAssetComponent"
     assert sql["attributes"]["connection_string_env_var"] == "SSIS_CONN_CMGR_DW" and len(sql["attributes"]["sql_statements"]) == 2
+    assert sql["attributes"]["commit_per_statement"] is True
     assert copy["type"] == "dagster_community_components.SQLToDatabaseAssetComponent"
     a = copy["attributes"]
     assert (a["source_url_env_var"], a["destination_url_env_var"], a["source_table"], a["destination_table"]) == \

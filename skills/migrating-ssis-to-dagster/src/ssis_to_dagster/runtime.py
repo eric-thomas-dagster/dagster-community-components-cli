@@ -696,7 +696,7 @@ def exec_sql(ctx, task, conn, sql, params=(), result_type="None", results=(), ti
         return None
     eng = ctx.engine(conn)
     rows, cols = None, []
-    with eng.begin() as cx:
+    with eng.connect() as cx:            # one connection (temp tables live on), each batch committed as it ends, as SSIS does without a transaction
         for b in batches:
             text, nq = _qmark_to_named(b)
             bind = {}
@@ -712,6 +712,7 @@ def exec_sql(ctx, task, conn, sql, params=(), result_type="None", results=(), ti
             if res.returns_rows:
                 cols = list(res.keys())
                 rows = res.fetchall()
+            cx.commit()
     if result_type == "SingleRow":
         if not rows:
             raise SsisError(f"{task}: the single row result set is specified, but no rows were returned")
@@ -733,14 +734,19 @@ def exec_package(ctx, task, runner, assignments):
     runner(overrides, log=ctx.log, parent=ctx)
 
 
-def exec_process(ctx, task, executable, arguments="", working_dir="", success_value=0, fail_on_code=True, timeout=0):
+def exec_process(ctx, task, executable, arguments="", working_dir="", success_value=0, fail_on_code=True, timeout=0, stdin=None, stdout=None, stderr=None):
+    """Execute Process Task. stdin / stdout / stderr name the variables of StandardInputVariable / StandardOutputVariable / StandardErrorVariable."""
     import shlex
     cmd = [executable] + (shlex.split(arguments, posix=False) if arguments else [])
     if dry_run():
         ctx.log(f"[dry run] {task}: {cmd} in {working_dir or '.'}")
         return 0
-    p = subprocess.run(cmd, cwd=working_dir or None, capture_output=True, text=True, timeout=timeout or None, encoding="utf-8", errors="replace")
+    p = subprocess.run(cmd, cwd=working_dir or None, capture_output=True, text=True, timeout=timeout or None, encoding="utf-8", errors="replace",
+                       **({"input": str(ctx.v(stdin) or "")} if stdin else {}))
     ctx.log(p.stdout[-2000:])
+    for var, text in ((stdout, p.stdout), (stderr, p.stderr)):
+        if var:
+            ctx.set(var, text)
     if fail_on_code and p.returncode != success_value:
         raise SsisError(f"{task}: process exited with {p.returncode}, expected {success_value}: {p.stderr[-500:]}")
     return p.returncode
@@ -996,9 +1002,15 @@ def _df_flat_source(ctx, task, c, ins):
         if c.get("header") and rows:
             rows = rows[1:]
         rows = rows[int(c.get("data_rows_to_skip") or 0):]
+        short = 0
         for n, r in enumerate(rows, 1):
+            if len(r) < len(names) and c.get("short_rows"):
+                r.extend([""] * (len(names) - len(r)))
+                short += 1
             if len(r) != len(names):
                 raise SsisError(f"{task}: {c['name']}: data row {n} has {len(r)} column(s), the connection declares {len(names)}")
+        if short:
+            ctx.log(f"{task}: {c['name']}: {short} row(s) end before the last column; the missing columns are empty")
         df = pd.DataFrame(rows, columns=names, dtype=object)
     out = pd.DataFrame(index=df.index)
     for src, o, dtype, length, scale in cols:

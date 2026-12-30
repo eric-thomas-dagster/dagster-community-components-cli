@@ -137,7 +137,7 @@ def read_conn(el, scope: str) -> ConnMgr:
         c.provider = conn_props(raw).get("provider", "")
     if inner is not None:
         for k in ("Format", "Unicode", "CodePage", "ColumnNamesInFirstDataRow", "HeaderRowsToSkip", "HeaderRowDelimiter", "RowDelimiter",
-                  "TextQualifier", "DataRowsToSkip", "FileUsageType", "LocaleID"):
+                  "TextQualifier", "DataRowsToSkip", "FileUsageType", "LocaleID", "AlwaysCheckForRowDelimiters"):
             v = attr(inner, k, None)
             if v is not None:
                 c.props[k] = xml_unescape(v)

@@ -19,7 +19,7 @@ import yaml
 from . import expr as X
 from .model import Component, Executable, Package, Project
 
-REGISTRY_PIN = "dagster-community-components>=0.10.237"   # 0.10.235: dry_run on the DataFrame components, if_exists, end-date-only SCD
+REGISTRY_PIN = "dagster-community-components>=0.10.328"   # object_store_copy_asset and fsspec_delete_asset for the File System Task
 SQL_KINDS = ("OLEDB", "ADO.NET", "ODBC")
 
 
@@ -379,8 +379,10 @@ class PackageGen:
         fn = self.fname("proc", e.name)
         self.fns.append(f"def {fn}(ctx):\n    exec_process(ctx, {e.name!r}, {exe}, {args}, {pr.get('WorkingDirectory', '')!r}, "
                         f"success_value={int(pr.get('SuccessValue', '0') or 0)}, fail_on_code={pr.get('FailTaskIfReturnCodeIsNotSuccessValue', 'True') != 'False'}, "
-                        f"timeout={int(pr.get('TimeOut', '0') or 0)})\n")
-        self.rows.append(TaskRow(p, "ExecuteProcess", f"Python {fn}", ["StandardInput / output variables are not wired"]))
+                        f"timeout={int(pr.get('TimeOut', '0') or 0)}"
+                        + "".join(f", {k}={pr[v]!r}" for k, v in (("stdin", "StandardInputVariable"), ("stdout", "StandardOutputVariable"), ("stderr", "StandardErrorVariable")) if pr.get(v))
+                        + ")\n")
+        self.rows.append(TaskRow(p, "ExecuteProcess", f"Python {fn}", ["output is decoded as UTF-8 (undecodable bytes are replaced)"]))
         return fn
 
     def task_DataFlow(self, e: Executable, p: str) -> str:
@@ -567,7 +569,9 @@ class DataFlowGen:
                      "header": p.get("ColumnNamesInFirstDataRow") == "True", "qualifier": "" if p.get("TextQualifier", "<none>") == "<none>" else p.get("TextQualifier"),
                      "codepage": int(p.get("CodePage", "1252") or 1252), "unicode": p.get("Unicode") == "True",
                      "header_rows_to_skip": int(p.get("HeaderRowsToSkip", "0") or 0), "data_rows_to_skip": int(p.get("DataRowsToSkip", "0") or 0),
-                     "retain_nulls": c.props.get("RetainNulls") == "true", "output": o.name})
+                     "retain_nulls": c.props.get("RetainNulls") == "true", "output": o.name,
+                     # on by default since SQL Server 2012: a row that ends early has its missing columns empty; off (or older), it fails
+                     "short_rows": p.get("AlwaysCheckForRowDelimiters", "True") != "False"})
         spec["columns"] = [(self.ext_name(o, col.external) if col.external else col.name, col.name, col.dtype, col.length, col.scale) for col in o.columns]
         if c.props.get("FileNameColumnName"):
             raise Stub(f"{c.name}: FileNameColumnName is not translated")
@@ -966,7 +970,10 @@ def component_for(proj: Project, pkg: Package, e: Executable) -> tuple[str | Non
         if not stmts:
             return None, {}, ["empty statement"]
         attrs = {"connection_string_env_var": env_conn(c.name), "sql_statements": stmts}
-        notes = ["runs on sql_asset: the GO batches are run in order in one transaction committed at the end"]
+        notes = ["runs on sql_asset: the statement is committed when it ends"]
+        if len(stmts) > 1:
+            attrs["commit_per_statement"] = True          # SSIS without a transaction keeps what the batches before a failing one wrote
+            notes = ["runs on sql_asset: the GO batches are run in order, each committed as it ends"]
         if pr.get("params"):
             # `?` markers bound to variables no task writes (constants for the run): sql_asset's named parameters, one value per marker
             consts = {v.qname: v for v in pkg.variables if not v.expression}
@@ -987,7 +994,7 @@ def component_for(proj: Project, pkg: Package, e: Executable) -> tuple[str | Non
         if rows != "none":                              # registry 0.10.232 (templates #197): the result set is the asset's value
             attrs["return_rows"] = rows
             binds = ", ".join(f"{n} -> {v}" for n, v in pr.get("results", []))
-            notes.append(("single row: the first row of the last statement, as a dict" if rows == "single" else "full result set: every row, as a list of dicts")
+            notes.append(("single row: the first row of the last statement, as a dict; no row gives None and a warning, where SSIS fails the task" if rows == "single" else "full result set: every row, as a list of dicts")
                          + " (return_rows " + rows + "), is the asset's value for downstream assets" + (f"; the bindings ({binds}) set no variable: no other task reads them"
                                                                                                     if binds else ""))
         return "SqlAssetComponent", attrs, notes
