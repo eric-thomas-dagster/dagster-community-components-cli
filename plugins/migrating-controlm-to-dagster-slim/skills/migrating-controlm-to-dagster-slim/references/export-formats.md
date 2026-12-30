@@ -38,7 +38,7 @@ Reading rules:
 - **Escapes.** `Script` text in `Job:EmbeddedScript` uses `\n` for newlines (sometimes `\\n` in exported files): restore real lines.
 - **Strings everywhere.** Numbers and times are strings (`"0800"`, `"2"`, `"1KB"`); booleans may be `true` or `"Y"`.
 - **Events.** `{"Event": "NAME", "OrderDate": "ODAT"}` (default ODAT); `"OR"`, `"AND"`, `"("`, `")"` entries in the list are operators.
-- **If actions.** An `If` has `CompletionStatus` (`OK`, `NOTOK`, an exit code, `ANY`, `Even`, `Odd`, `>3`), and one or more action objects: `Mail`, `Action:SetToOK`, `Action:SetToNotOK`, `Action:Rerun`, `Run` / `Action:Run`, `Event:Add`, `Event:Delete`, `Action:Set`, `Action:Notify`. `If:Output` has `Code` (a pattern).
+- **If actions.** An `If` has `CompletionStatus` (`OK`, `NOTOK`, an exit code, `ANY`, `Even`, `Odd`, `>3`), and one or more action objects: `Mail`, `Action:SetToOK`, `Action:SetToNotOK`, `Action:Rerun`, `Run` / `Action:Run`, `Event:Add`, `Event:Delete`, `Action:Set`, `Action:Notify`. `If:Output` has `Code` (a pattern). Newer files spell the same things `If:CompletionStatus` and `Action:Mail`.
 
 ## XML DEFTABLE
 
@@ -67,13 +67,13 @@ From `exportdeffolder` or the Planning domain. Structure:
 | `TASKTYPE` `Command` (+ `CMDLINE`), `Job` (+ `MEMLIB` / `MEMNAME`), `Dummy`, `Embedded Script` | job type | `Job:Command`, `Job:Script`, `Job:Dummy`, `Job:EmbeddedScript` |
 | `APPL_TYPE` other than `OS` (SAP, Informatica, ...) | a plug-in job | `Job:SAP:*`, `Job:...` |
 | `CMDLINE` starting with `ctmfw` | a file watcher | `Job:FileWatcher:*` |
-| `NODEID`, `RUN_AS` | host, Run-As | `Host`, `RunAs` |
-| `TIMEFROM`, `TIMETO` | time window | `FromTime`, `ToTime` |
+| `NODEID` (older: `HOST`), `RUN_AS` | host, Run-As | `Host`, `RunAs` |
+| `TIMEFROM`, `TIMETO` | time window; on a folder: for every job without its own | `FromTime`, `ToTime` |
 | `DAYS`, `WEEKDAYS` (0-6, 0 = Sunday), `DAYSCAL`, `WEEKSCAL`, `DAYS_AND_OR`, `JAN` .. `DEC` (`1` = active), `DATE`, `ACTIVE_FROM`, `ACTIVE_TILL`, `CONFCAL` + `SHIFT` | When | `MonthDays`, `WeekDays`, `MonthDaysCalendar`, `WeekDaysCalendar`, `DaysRelation`, `Months`, `SpecificDates`, `StartDate`, `EndDate`, `ConfirmationCalendars` |
-| `RULE_BASED_CALENDARS` children | rule-based calendars | `RuleBasedCalendars` |
+| `RULE_BASED_CALENDARS NAME` (`*` = all of the parent's), `RULE_BASED_CALENDAR` (the definition, in the folder), `RULE_BASED_CALENDAR_RELATIONSHIP` | rule-based calendars | `RuleBasedCalendars` |
 | `CONFIRM="1"` | needs confirmation | `Confirm: true` |
 | `CYCLIC="1"`, `INTERVAL` (`010M`), `CYCLIC_TYPE`, `CYCLIC_TIMES_SEQUENCE` | cyclic | `Rerun` / `RerunIntervals` / `RerunSpecificTimes` |
-| `MAXRERUN` (non-cyclic) | reruns | `RerunLimit.Times` |
+| `MAXRERUN` (non-cyclic) | the most automatic reruns; nothing reruns without a rerun action | `RerunLimit.Times` |
 | `FOLDER_ORDER_METHOD` `SYSTEM` (ordered at New Day) or empty (manual) | ordering | `OrderMethod` |
 | `VARIABLE NAME VALUE` | AutoEdit variables (`%%PARMn` for script arguments) | `Variables` |
 | `INCOND NAME ODATE AND_OR` | in-condition (`A` and / `O` or) | `WaitForEvents` |
@@ -81,7 +81,31 @@ From `exportdeffolder` or the Planning domain. Structure:
 | `QUANTITATIVE NAME QUANT` | quantitative resource | `Resource:Semaphore` |
 | `CONTROL NAME TYPE` | control resource (`E` exclusive, `S` shared) | `Resource:Mutex` |
 | `ON STMT CODE` (`OK`, `NOTOK`, `COMPSTAT=n`, a pattern) + `DOMAIL`, `DOACTION ACTION="OK"\|"NOTOK"\|"RERUN"`, `DOCOND`, `DOFORCEJOB`, `DOSHOUT`, `DOAUTOEDIT` | On-Do actions | `If` / `If:Output` |
+| `DOMAIL DEST`, `CC_DEST` (or `CC`), `SUBJECT`, `MESSAGE`, `ATTACH_SYSOUT` | mail fields | `To`, `CC`, `Subject`, `Message`, `AttachOutput` |
+| `ADJUST_COND="Y"` | a wait for a job that is not ordered that day is dropped, so the waiter still runs: with a waiter ordered on more days than its upstream, ask, and declare it (the rule waits for the upstream) | - |
+| `AUTOARCH`, `SYSDB`, `MAXDAYS`, `MAXRUNS` | output archive settings: no counterpart, header line | - |
+| `CALENDAR` on a folder or job | a calendar name: treat it like `DAYSCAL`, and as a finding when the calendar is not in the files | - |
 | `SHOUT WHEN="LATETIME" TIME`, `WHEN="OK"\|"NOTOK"` | notifications | `Notify:*` |
+
+### Spellings that differ between files
+
+Real exports come from many versions and tools. Read these as the same thing, and list any other spelling as a finding:
+
+| Meaning | Spellings |
+|---|---|
+| yes / no attributes (`CYCLIC`, `CONFIRM`, `CRITICAL`) | `1` / `0`, `Y` / `N` |
+| AND / OR | `A` / `O`, `AND` / `OR` |
+| variables | `VARIABLE`, `AUTOEDIT`, `AUTOEDIT2`; `%%NAME` |
+| ended OK in `ON CODE` | `OK`, `ENDEDOK`, `0`, `COMPSTAT=0` |
+| exit code n in `ON CODE` | `COMPSTAT=n`, `n`; also comparisons (`COMPSTAT>4`) |
+| ended NOTOK in `DOACTION` | `NOTOK`, `SETERROR` (no effect on a job that already failed) |
+| interval | `00015M`, `00002H`, `00001D`, `00:05` (HH:MM) |
+| interval type (`CYCLIC_TYPE`) | `C`, `Interval`; `S` / `IntervalSequence` |
+| interval counted from (`IND_CYCLIC`) | `S` / `START`, `E` / `END` |
+| quantitative resource | `QUANTITATIVE NAME QUANT`, `RESOURCE NAME QUANTITY` |
+| `WEEKDAYS="ALL"` | every day |
+
+`TASKTYPE="Job"` can carry both `MEMLIB` / `MEMNAME` and a `CMDLINE`: Control-M runs the script file for `Job` and the command line for `Command`. When both are there and differ (arguments only in `CMDLINE`), that is a finding: ask which one runs.
 
 ## Calendars (DEFCAL and Calendar objects)
 
