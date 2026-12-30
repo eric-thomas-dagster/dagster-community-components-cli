@@ -13,7 +13,9 @@ dbt Core runs the dbt project unchanged. This table covers what dbt Cloud did ar
 | Development environment | `type: development` | Not converted: developers keep a local profile (`--local-duckdb` adds a DuckDB output) | unit |
 | Connection | `connection.type` / `adapter_version`, `details` (or the legacy `connection_details.fields.*.value` shape), `extended_attributes` | The output's connection settings, as literals (account, host, database, warehouse, role, project, location, http_path, …) | unit |
 | Credentials | `credentials.user`, `schema` / `dataset`, `threads`, `auth_type`, `target_name` | user / schema / threads; secrets become `{{ env_var('DBT_<ENV>_<FIELD>') }}` with no default. The loader drops password, token and private key fields before anything reads them | unit |
-| dbt version | `environment.dbt_version` (`1.9.0-latest`, or a release track `latest` / `compatible` / `extended`) | `dbt-core~=1.9.0` plus the adapter, same minor version; a release track becomes `dbt-core>=1.10` with a note | unit |
+| dbt version | `environment.dbt_version` (`1.9.0-latest`, or a release track `latest` / `compatible` / `extended`) | `dbt-core~=1.9.0` plus the adapter, same minor version; a release track or Fusion becomes the dbt Core minor that parsed the project (`DBT_VERSION`, `FUSION_ENGINE`) | unit |
+| Jobs kept as code | `dbtcloud_*` Terraform resources, `terraform show -json`, dbt-jobs-as-code YAML | Read instead of an Admin API export. Jobs have no id there: their address names them. Values not in the files become questions in MIGRATION.md | unit |
+| Cross-project refs (dbt Mesh) | `dependencies.yml` `projects:` | `upstream_projects` on the enriched component, one key rule for all projects, `dbt-loom` in the requirements | e2e |
 | Custom branch | `use_custom_branch`, `custom_branch` | The branch to check out (clone script, intake) | unit |
 
 ## Environment variables (v3)

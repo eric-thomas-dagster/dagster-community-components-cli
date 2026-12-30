@@ -25,9 +25,18 @@ Without a token, ask for the JSON body of each call below, saved under the file 
 
 dbt Cloud masks secret values in these responses, and the converter drops them anyway. Tell the customer not to edit secrets *into* the files.
 
+### Jobs kept as code instead
+
+If the account is managed with Terraform (`dbtcloud_*` resources) or dbt-jobs-as-code YAML, those files can replace the export. Pass the folder or file where the commands take `export/`. Ask for:
+
+- the folder with the `.tf` files and any local modules, plus the `.tfvars` with non-secret values (`--tf-vars`), or the output of `terraform show -json` (it holds every value, so ask for it only if state has no secrets the customer wants kept back);
+- for YAML, the variables file too (`--vars-yml`).
+
+Files do not show what the UI added later, the run history, or a schedule's exact minute. MIGRATION.md lists what they leave open under Questions.
+
 ## 2. The repositories
 
-For each dbt Cloud project: the git URL, the branch production deploys (environment `custom_branch`, else the default branch) and the subdirectory (`dbt_project_subdirectory`). Clone each one, then pass `--dbt-project <project_id>=<path>`. Private packages in `packages.yml` need git access from wherever Dagster runs.
+For each dbt Cloud project: the git URL, the branch production deploys (environment `custom_branch`, else the default branch) and the subdirectory (`dbt_project_subdirectory`). Clone each one, then pass `--dbt-project <project_id>=<path>`. A project whose `dependencies.yml` lists other dbt projects needs those too (or their `manifest.json`, passed with `--upstream-manifest NAME=PATH`). Private packages in `packages.yml` need git access from wherever Dagster runs.
 
 ## 3. Questions the export cannot answer
 

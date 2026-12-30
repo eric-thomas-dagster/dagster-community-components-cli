@@ -1,6 +1,6 @@
 # dbt-cloud-to-dagster
 
-Moves a dbt Cloud account to **dbt Core orchestrated by Dagster**. The dbt project and its SQL stay unchanged and dbt Core runs them. Dagster takes over what dbt Cloud did around the project:
+Moves a dbt Cloud account to **dbt Core orchestrated by Dagster**. It reads an Admin API export, Terraform (`dbtcloud_*`) or dbt-jobs-as-code YAML. The dbt project and its SQL stay unchanged and dbt Core runs them. Dagster takes over what dbt Cloud did around the project:
 
 - jobs, schedules and job-completion triggers;
 - environments, credentials and environment variables;

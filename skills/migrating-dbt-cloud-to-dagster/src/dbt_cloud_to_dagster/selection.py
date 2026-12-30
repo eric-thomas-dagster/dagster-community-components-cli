@@ -33,18 +33,33 @@ def _cwd(path: str | None):
         os.chdir(old)
 
 
-class Resolver:
-    """Selection over one dbt project's manifest."""
+# One key rule for every project when two of them have a model of the same name, or one reads another's models: `package/alias`
+# for nodes. Sources keep their own `source/table` key: they have no alias, so without the condition they would all share one key.
+KEY_RULE = "{{ (node.source_name ~ '/' ~ node.name) if node.resource_type == 'source' else (node.package_name ~ '/' ~ node.alias) }}"
 
-    def __init__(self, manifest_path: str | Path, project_dir: str | Path | None = None):
+
+class Resolver:
+    """Selection over one dbt project's manifest. `upstream`: dbt projects whose models are in the manifest (through dbt-loom) but
+    belong to another component. `key_rule`: keys as KEY_RULE writes them, instead of dagster-dbt's default."""
+
+    def __init__(self, manifest_path: str | Path, project_dir: str | Path | None = None, *, upstream: list[str] | None = None, key_rule: bool = False):
+        from dagster import AssetKey
         from dagster_dbt import DagsterDbtTranslator, DagsterDbtTranslatorSettings
         from dagster_dbt.asset_utils import build_dbt_specs
 
         self.manifest_path = str(manifest_path)
         self.manifest: dict[str, Any] = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
         self.project_dir = str(project_dir) if project_dir else None
-        translator = DagsterDbtTranslator(DagsterDbtTranslatorSettings(enable_source_tests_as_checks=False))
-        assets, checks = build_dbt_specs(translator=translator, manifest=self.manifest, select="fqn:*", exclude="", selector="",
+        self.upstream = list(upstream or [])
+
+        class PackageKeys(DagsterDbtTranslator):
+            def get_asset_key(self, props):
+                if props["resource_type"] == "source":
+                    return AssetKey([props["source_name"], props["name"]])
+                return AssetKey([props["package_name"], props["alias"]])
+
+        translator = (PackageKeys if key_rule else DagsterDbtTranslator)(DagsterDbtTranslatorSettings(enable_source_tests_as_checks=False))
+        assets, checks = build_dbt_specs(translator=translator, manifest=self.manifest, select="fqn:*", exclude=" ".join(f"package:{u}" for u in self.upstream), selector="",
                                          project=None, io_manager_key=None)
         self.asset_key = {s.metadata["dagster_dbt/unique_id"]: s.key.to_user_string() for s in assets}
         self.check_key = {c.metadata["dagster_dbt/unique_id"]: f"{c.key.asset_key.to_user_string()}:{c.key.name}" for c in checks}
@@ -76,6 +91,9 @@ class Resolver:
         assets, checks, unmapped = [], [], []
         for uid in sorted(uids):
             rtype = uid.split(".", 1)[0]
+            if rtype == "unit_test" and step.command in ("build", "test") and (not step.resource_types or "unit_test" in step.resource_types):
+                unmapped.append(uid)
+                continue
             if rtype not in types:
                 continue
             if rtype in ASSET_TYPES:

@@ -21,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from .convert import parse_manifest
+from .convert import loom_config, parse_manifest, ref, restore_upstream
 from .selection import Resolver
 from .steps import parse_steps
 
@@ -77,9 +77,28 @@ def gate_defs(root: Path) -> tuple[bool, str]:
     return r.returncode == 0, (r.stdout + r.stderr)[-4000:]
 
 
+def _manifest(root: Path, pkg: str, report: dict[str, Any], proj: dict[str, Any], target: str | None, done: dict[str, str]) -> Path:
+    """The project's manifest as it is now, with the projects it refers to parsed first."""
+    base = root / "src" / pkg
+    work = Path(tempfile.mkdtemp(prefix="dbtc2d_drift_"))
+    names = proj.get("upstream") or []
+    for n in names:
+        if n not in done:
+            up = next((p for p in report["projects"] if p.get("dbt_name") == n and (base / "dbt_projects" / p["slug"]).is_dir()), None)
+            done[n] = str(_manifest(root, pkg, report, up, target, done) if up else base / "dbt_manifests" / f"{n}.json")
+    pdir = base / "dbt_profiles" / proj["slug"]
+    creds = re.findall(r"env_var\('([A-Z0-9_]+)'\)", (pdir / "profiles.yml").read_text(encoding="utf-8"))
+    loom = loom_config(names, done, work / "upstream")
+    mf = parse_manifest(base / "dbt_projects" / proj["slug"], pdir, proj["profile"], target or proj.get("parse_target") or proj["default_target"], creds, work, loom)
+    if names:
+        restore_upstream(mf, names, work / "upstream")
+    return mf
+
+
 def gate_drift(root: Path, report: dict[str, Any], target: str | None = None) -> list[str]:
     pkg = _pkg(root)
     problems: list[str] = []
+    done: dict[str, str] = {}
     for proj in report["projects"]:
         if proj["status"] == "defer":
             continue
@@ -91,11 +110,8 @@ def gate_drift(root: Path, report: dict[str, Any], target: str | None = None) ->
                 continue                        # inventoried only (not cloned yet): no converted job to drift
             problems.append(f"{proj['name']}: {dbt_dir} is missing (clone it first)")
             continue
-        work = Path(tempfile.mkdtemp(prefix="dbtc2d_drift_"))
-        pdir = root / "src" / pkg / "dbt_profiles" / proj["slug"]
-        creds = re.findall(r"env_var\('([A-Z0-9_]+)'\)", (pdir / "profiles.yml").read_text(encoding="utf-8"))
-        mf = parse_manifest(dbt_dir, pdir, proj["profile"], target or proj.get("parse_target") or proj["default_target"], creds, work)
-        res = Resolver(mf, dbt_dir)
+        mf = _manifest(root, pkg, report, proj, target, done)
+        res = Resolver(mf, dbt_dir, upstream=proj.get("upstream"), key_rule=bool(report.get("key_rule")))
         for j in report["jobs"]:
             if j["status"] != "convert" or j["project_id"] != proj["id"] or j.get("dbt_selection"):
                 continue
@@ -107,7 +123,7 @@ def gate_drift(root: Path, report: dict[str, Any], target: str | None = None) ->
                     assets += [a for a in r["assets"] if a not in assets]
                     checks += [c for c in r["checks"] if c not in checks]
             if set(assets) != set(j["assets"]) or set(checks) != set(j["checks"]):
-                problems.append(f"job {j['id']} ({j['name']}): selection now gives +{sorted(set(assets) - set(j['assets']))} "
+                problems.append(f"job {ref(j)} ({j['name']}): selection now gives +{sorted(set(assets) - set(j['assets']))} "
                                 f"-{sorted(set(j['assets']) - set(assets))} assets, +{len(set(checks) - set(j['checks']))} "
                                 f"-{len(set(j['checks']) - set(checks))} checks; convert again")
     return problems

@@ -1,0 +1,4 @@
+name: sales
+version: "1.0"
+profile: sales
+model-paths: [models]

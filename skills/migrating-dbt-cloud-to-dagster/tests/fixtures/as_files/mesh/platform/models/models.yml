@@ -1,0 +1,7 @@
+version: 2
+models:
+  - name: stores
+    access: public
+    columns:
+      - name: store_id
+        data_tests: [unique, not_null]

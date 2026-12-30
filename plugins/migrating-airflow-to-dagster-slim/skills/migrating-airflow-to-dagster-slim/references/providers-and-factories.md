@@ -117,7 +117,7 @@ All on `databricks_resource` (`databricks_sql_resource` for SQL). The job keeps 
 `DbtDag` / `DbtTaskGroup` (any execution mode) become one `dagster_dbt.DbtProjectComponent`: every model, seed and snapshot an asset, every test an asset check. The dbt project itself is copied unchanged.
 
 - **Asset keys.** A model with a `+schema` is `<schema>/<name>`, a versioned model uses its alias, any other is `<name>`. Read them from `dg list defs --json` before another DAG's assets depend on them.
-- **Several dbt projects.** Two projects with a model of the same name need the same `translation: {key: "{{ node.package_name }}/{{ node.alias }}"}` in each component. When one reads another with `ref('other_project', 'model')`, use the library's `enriched_dbt_project` with `upstream_projects` (needs `dbt-loom`; library 0.10.327+).
+- **Several dbt projects.** Two projects with a model of the same name need the same `translation: {key: "{{ (node.source_name ~ '/' ~ node.name) if node.resource_type == 'source' else (node.package_name ~ '/' ~ node.alias) }}"}` in each component (a source has no alias, so the condition keeps its own `source/table` key). When one reads another with `ref('other_project', 'model')`, use the library's `enriched_dbt_project` with `upstream_projects` (needs `dbt-loom`; library 0.10.327+).
 - **Unit tests** run in the build but have no asset check.
 
 | Cosmos | Dagster | Difference to declare |

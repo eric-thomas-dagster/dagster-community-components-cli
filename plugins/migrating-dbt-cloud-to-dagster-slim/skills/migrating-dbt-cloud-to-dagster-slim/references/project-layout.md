@@ -460,7 +460,8 @@ attributes:
       project_dir: "{{ project_root }}/src/<pkg>/dbt_projects/weather_climate"
       profiles_dir: "{{ project_root }}/src/<pkg>/dbt_profiles/weather_climate"
   translation:
-    key: "{{ node.package_name }}/{{ node.alias }}"     # the same rule in every linked project, so the keys meet
+    # the same rule in every linked project, so the keys meet; sources have no alias and keep `source/table`
+    key: "{{ (node.source_name ~ '/' ~ node.name) if node.resource_type == 'source' else (node.package_name ~ '/' ~ node.alias) }}"
     group_name: weather_transport
 ```
 

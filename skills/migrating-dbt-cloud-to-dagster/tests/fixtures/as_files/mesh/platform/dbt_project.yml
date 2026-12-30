@@ -1,0 +1,5 @@
+name: platform
+version: "1.0"
+profile: platform
+model-paths: [models]
+macro-paths: [macros]
