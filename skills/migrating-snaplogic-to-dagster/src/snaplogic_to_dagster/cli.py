@@ -54,18 +54,18 @@ def inventory(corpus, out, top):
 @click.option("--out", required=True, type=click.Path(file_okay=False), help="Output project directory.")
 @click.option("--pkg", default="snaplogic_project", show_default=True, help="Python package name of the generated project.")
 def convert(sources, out, pkg):
-    """Convert .slp files (or folders of them) to a Dagster project and print each pipeline's component coverage."""
+    """Convert .slp files (or folders of them) to a Dagster project and print each pipeline's component coverage. Task files (.slt) beside them give the schedules."""
     from .convert import convert_files
     paths: list[Path] = []
     for s in sources:
         p = Path(s)
-        paths += sorted(p.rglob("*.slp")) if p.is_dir() else [p]
+        paths += sorted([*p.rglob("*.slp"), *p.rglob("*.slt")]) if p.is_dir() else [p]
     with Status(SKILL) as st:                 # MIGRATION_STATUS lines on stderr; status.json when MIGRATION_STATUS_FILE is set
         proj = convert_files(paths, Path(out), pkg, status=st)
     for r in proj.pipelines:
         c = r.coverage()
         click.echo(f"{r.slug}: {c['snaps']} snaps: {c['native']} native, {c['native-with-todo']} native-with-todo, {c['stub']} stub, {c['unsupported']} unsupported "
-                   f"({c['native_pct']}% native, {c['converted_pct']}% converted)")
+                   f"({c['native_pct']}% native, {c['converted_pct']}% converted)" + (f"; {len(r.dropped)} not run by SnapLogic (disabled)" if r.dropped else ""))
     for s in proj.skipped:
         click.echo(f"skipped {s['source']}: {s['reason']}")
     t = proj.coverage()

@@ -106,6 +106,7 @@ def build_unit(pipe: Pipeline, source_name: str, unit_id: str, result: Any, by_n
     linked_in = {(l.dst_id, l.dst_view) for l in pipe.links}
     linked_out = {(l.src_id, l.src_view) for l in pipe.links}
     outcomes = {o.instance_id: o for o in (result.outcomes if result else [])}
+    dropped = {x["id"]: x["reason"] for x in (result.dropped if result else [])}          # snaps SnapLogic does not run
     snaps, open_views, children, accounts = [], [], [], {}
     for s in sorted(pipe.snaps, key=lambda x: x.instance_id):
         o = outcomes.get(s.instance_id)
@@ -116,7 +117,8 @@ def build_unit(pipe: Pipeline, source_name: str, unit_id: str, result: Any, by_n
             "input_views": list(s.input_views), "output_views": list(s.output_views), "view_labels": [list(x) for x in s.view_labels],
             "error_behavior": s.error_behavior,
             "converter": {"status": o.status, "todos": list(o.todos), "notes": list(o.notes), "component": o.component} if o else
-                         {"status": "not converted", "todos": [], "notes": [], "component": None},
+                         {"status": "dropped" if s.instance_id in dropped else "not converted", "todos": [], "component": None,
+                          "notes": [dropped[s.instance_id] + ": SnapLogic does not run it, so leave it out"] if s.instance_id in dropped else []},
             "rewrite_hint": _hint(s.class_id),
         })
         open_views += [{"snap": s.instance_id, "label": s.label, "kind": "input", "view": v} for v in s.input_views if (s.instance_id, v) not in linked_in]
@@ -142,7 +144,7 @@ def build_unit(pipe: Pipeline, source_name: str, unit_id: str, result: Any, by_n
         if s["converter"]["status"] in counts:
             counts[s["converter"]["status"]] += 1
     disposition = ("not converted" if result is None else "stubbed" if counts[STUB] or counts[UNSUPPORTED] else "converted with TODOs" if counts[TODO] else "native")
-    accounting = [{"id": s["id"], "what": f"snap {s['short']} {s['label']!r}"} for s in snaps]
+    accounting = [{"id": s["id"], "what": f"snap {s['short']} {s['label']!r}" + (f" ({dropped[s['id']]}: left out)" if s["id"] in dropped else "")} for s in snaps]
     if error_pipeline:
         accounting.append({"id": "error_pipeline", "what": f"error pipeline {ep!r}"})
     return {

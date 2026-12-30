@@ -84,7 +84,7 @@ def test_postgres_insert_keeps_mixed_case_names_through_insert_rows(tmp_path):
 
 
 @needs_dagster
-def test_postgres_execute_query_with_no_rows_runs_and_ddl_with_linked_output_is_loud(tmp_path):
+def test_postgres_execute_query_with_no_rows_runs_and_ddl_with_linked_output_gives_one_document(tmp_path):
     def ex(iid, sql):
         return _with_account(_snap(iid, "postgres-execute", "Ex" + iid, {"sqlStatement": _lit(sql), "passThrough": _lit(False)}), *PG)
     ok = {"q": ex("q", "SELECT id FROM t WHERE false"), "f": _fmt("f"), "w": _writer("w", "none.json")}
@@ -93,8 +93,8 @@ def test_postgres_execute_query_with_no_rows_runs_and_ddl_with_linked_output_is_
     assert _read(tmp_path / "ok", "none.json") == [{}]                       # the empty-result document (Ignore empty result is off), as on Select
     ddl = {"q": ex("q", "CREATE TABLE t (id int)"), "f": _fmt("f"), "w": _writer("w", "ddl.json")}
     out, _ = _convert(tmp_path / "ddl", ddl, [("q", "output0", "f", "input0"), ("f", "output0", "w", "input0")])
-    stdout = _run(tmp_path / "ddl", out, "p1", _FAKE_PG, PG_ENV, expect_ok=False)
-    assert "output for a statement that returns no rows is not converted" in stdout
+    _run(tmp_path / "ddl", out, "p1", _FAKE_PG, PG_ENV)
+    assert _read(tmp_path / "ddl", "ddl.json") == [{}]                       # no result set: the input under original, and here there is no input
 
 
 @needs_dagster
