@@ -122,7 +122,7 @@ def test_untranslated_formula_is_stub_with_reason(tmp_path):
 def test_unknown_tool_is_unsupported_and_downstream_still_converted(tmp_path):
     """An unsupported tool becomes a failing stub asset; tools after it are converted against that asset, so the
     rest of the logic is kept and runs once the stub is replaced."""
-    f = _wf(tmp_path, TI + '<Node ToolID="2"><GuiSettings Plugin="SpatialGui.Buffer.Buffer" /><Properties><Configuration /></Properties></Node>'
+    f = _wf(tmp_path, TI + '<Node ToolID="2"><GuiSettings Plugin="SpatialGui.MakeGrid.MakeGrid" /><Properties><Configuration /></Properties></Node>'
             '<Node ToolID="3"><GuiSettings Plugin="AlteryxBasePluginsGui.Sort.Sort" /><Properties><Configuration><SortInfo><Field field="a" order="Ascending" />'
             '</SortInfo></Configuration></Properties></Node>', _conn(1, 2) + _conn(2, 3))
     r = convert_paths([f], tmp_path / "o", "p", [])[0]

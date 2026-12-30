@@ -150,10 +150,48 @@ def _broadcast(out, df):
     return _series([out] * len(df), df.index)
 
 
+def field(df, name):
+    """The column a tool means by `name`: Alteryx matches field names case-blind, pandas does not."""
+    if name in df.columns:
+        return name
+    low = str(name).lower()
+    return next((c for c in df.columns if str(c).lower() == low), name)
+
+
+_field = field      # for the functions that have a parameter called field
+
+
+class _AnyCase:
+    """The records an expression reads: df[name] finds the field whatever its case."""
+
+    def __init__(self, df):
+        self._df = df
+
+    def __getitem__(self, name):
+        return self._df[field(self._df, name) if isinstance(name, str) else name]
+
+    def __getattr__(self, name):
+        return getattr(self._df, name)
+
+    def __len__(self):
+        return len(self._df)
+
+
+class _CaseBlind(dict):
+    """One row's values, found whatever the case of the name."""
+
+    def __missing__(self, name):
+        low = str(name).lower()
+        for k in self:
+            if str(k).lower() == low:
+                return self[k]
+        raise KeyError(name)
+
+
 def formula(df, fn, out_type=None, size=None, scale=None):
     """Evaluate a translated expression over `df`; convert to the Alteryx output type when known."""
     try:
-        out = _broadcast(fn(df, _THIS), df)
+        out = _broadcast(fn(_AnyCase(df), _THIS), df)
         if out_type:
             out = convert_type(out, out_type, size, scale)
         return out
@@ -167,7 +205,7 @@ def condition(df, fn):
     """Evaluate a translated filter condition: a boolean mask; Null counts as False (rows go to the F output).
     UNCONFIRMED: Alteryx's documentation does not say where a Null condition goes; comparisons never return Null."""
     try:
-        out = _broadcast(fn(df, _THIS), df)
+        out = _broadcast(fn(_AnyCase(df), _THIS), df)
         return pd.Series([(not _null(v)) and bool(v) for v in out.tolist()], index=df.index, dtype=bool)
     except FormulaError:
         raise
@@ -596,6 +634,10 @@ def boost_re(pattern):
                 out.append(r"\b(?=\w)")
             elif not in_cls and d == ">":
                 out.append(r"\b(?<=\w)")
+            elif d in "ulUL":
+                # Boost: \\u an upper case letter, \\l a lower case one (a case-insensitive match takes either); \\U and \\L the opposite
+                rng = "A-Z" if d in "uU" else "a-z"
+                out.append(rng if in_cls and d in "ul" else f"[{'^' if d in 'UL' else ''}{rng}]")
             elif d == "h":
                 out.append(r" \t" if in_cls else r"[ \t]")
             else:
@@ -1334,6 +1376,7 @@ def apply_select(df, fields, unknown=True, prefix_map=None):
     `unknown` keeps fields that are not listed at the position of the *Unknown row (or at the end). A listed field that
     is not in the input is skipped (Alteryx warns)."""
     cols = list(df.columns)
+    fields = [{**f, "field": field(df, f["field"])} for f in fields]
     listed = {f["field"] for f in fields if f["field"] != "*Unknown"}
     out = {}
     order = []
@@ -1388,7 +1431,7 @@ def sort(df, keys, ascending, dictionary_order=True):
     """Stable multi-key sort. UNCONFIRMED: Nulls sort first ascending."""
     order = list(range(len(df)))
     for k, asc in reversed(list(zip(keys, ascending))):
-        vals = df[k].tolist()
+        vals = df[field(df, k)].tolist()
         if dictionary_order:
             keyf = lambda i: _dict_key(vals[i])  # noqa: E731
         else:
@@ -1407,7 +1450,9 @@ def multi_row(df, field, fn, out_type=None, size=None, other_rows="0 or Empty", 
     data = df.copy().reset_index(drop=True)
     if create and field not in data.columns:
         data[field] = None
-    values = {c: data[c].tolist() for c in data.columns}
+    field = _field(data, field)
+    group_by = [_field(data, g) for g in group_by]
+    values = _CaseBlind({c: data[c].tolist() for c in data.columns})
     numeric = {c: pd.api.types.is_numeric_dtype(data[c]) for c in data.columns}
     if out_type:
         numeric[field] = out_type in _INT_TYPES or out_type in _FLOAT_TYPES
@@ -1423,6 +1468,7 @@ def multi_row(df, field, fn, out_type=None, size=None, other_rows="0 or Empty", 
     for rows in groups.values():
         for pos, i in enumerate(rows):
             def R(off, name, pos=pos, rows=rows):
+                name = _field(data, name)
                 j = pos + off
                 if 0 <= j < len(rows):
                     src = result if name == field else values[name]
@@ -1434,7 +1480,7 @@ def multi_row(df, field, fn, out_type=None, size=None, other_rows="0 or Empty", 
                     src = result if name == field else values[name]
                     return src[rows[jj]]
                 return 0 if numeric.get(name) else ""
-            row = {c: (result[i] if c == field else values[c][i]) for c in values}
+            row = _CaseBlind({c: (result[i] if c == field else values[c][i]) for c in values})
             try:
                 v = fn(row, R, _THIS)
             except FormulaError:
@@ -1582,6 +1628,8 @@ def summarize(df, group_by, actions):
     """actions: [(field, action, output_name, opts)]. Group By output is sorted by the group keys (original-engine
     behaviour; AMP does not guarantee order) and a Null key forms its own group (Group By is case-sensitive)."""
     names = [a[2] for a in actions]
+    actions = [(field(df, f), act, name, o) for f, act, name, o in actions]
+    group_by = [field(df, g) for g in group_by]
     if not group_by:
         if len(df) == 0:
             return pd.DataFrame(columns=names)
@@ -1612,6 +1660,7 @@ def crosstab(df, group_by, header, data, method, sep=","):
     """Header values that differ only by case merge (first spelling seen wins); special characters in new column names
     become '_'. UNCONFIRMED: new columns are in sorted order and a missing cell is Null."""
     m = method.lower()
+    group_by, header, data = [field(df, g) for g in group_by], field(df, header), field(df, data)
     spelling = {}
     for v in df[header].tolist():
         k = _s(v).casefold() if not _null(v) else None
@@ -1644,7 +1693,10 @@ def crosstab(df, group_by, header, data, method, sep=","):
 
 
 def transpose(df, key_fields, data_fields):
-    """Row-major Name/Value pairs. Value is a number when every data field is numeric, otherwise text (UNCONFIRMED)."""
+    """Row-major Name/Value pairs. Value is a number when every data field is numeric, otherwise text (UNCONFIRMED).
+    A chosen data field the records do not have is left out (Designer warns)."""
+    key_fields = [field(df, c) for c in key_fields]
+    data_fields = [c for c in (field(df, c) for c in data_fields) if c in df.columns]
     numeric = all(pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c]) for c in data_fields)
     rows = []
     for _, r in df.iterrows():
@@ -1664,10 +1716,11 @@ def remap_select(select, alias):
     """Join and Append Fields grids name fields by input (Left_x / Right_x, Target_x / Source_x, with an `input`
     attribute); map them to the output columns."""
     out = []
+    low = {k.lower(): v for k, v in alias.items()}
     for f in select or []:
         f = dict(f)
-        if f["field"] != "*Unknown" and (f.get("input") or f["field"] in alias):
-            f["field"] = alias.get(f["field"], f["field"])
+        if f["field"] != "*Unknown":
+            f["field"] = alias.get(f["field"], low.get(f["field"].lower(), f["field"]))
         out.append(f)
     return out
 
@@ -1682,7 +1735,13 @@ def join(left, right, left_keys, right_keys, select=None, by_position=False):
     * Keys compare case-sensitively (UNCONFIRMED).
     * L and R keep input order."""
     lcols = list(left.columns)
-    rnames = {c: (f"Right_{c}" if c in lcols else c) for c in right.columns}
+    left_keys, right_keys = [field(left, k) for k in left_keys], [field(right, k) for k in right_keys]
+    rnames = {}
+    for c in right.columns:          # a new name the right side already has pushes that one on: Right_x becomes Right_Right_x
+        if c in lcols or c in rnames.values() or any(c == f"Right_{o}" for o in right.columns if o in lcols):
+            rnames[c] = f"Right_{c}"
+        else:
+            rnames[c] = c
     alias = {**{"Left_" + c: c for c in lcols}, **{"Right_" + c: rnames[c] for c in right.columns}}
     if by_position:
         n = min(len(left), len(right))
@@ -1743,7 +1802,7 @@ def join_multiple(frames, keys, inner_only=False, select=None, numbers=None):
     out, alias = None, {}
     for j0, (df, k) in enumerate(zip(frames, keys)):
         n = numbers[j0] if numbers else j0 + 1  # the input's connection number (#n)
-        d = df.copy()
+        d, k = df.copy(), [field(df, c) for c in k]
         if j0 > 0:
             d = d.rename(columns={c: (f"Input_#{n}_{c}" if out is not None and c in out.columns else c) for c in d.columns})
             k = [(f"Input_#{n}_{c}" if c in df.columns and out is not None and c in out.columns else c) for c in k]
@@ -1755,11 +1814,13 @@ def join_multiple(frames, keys, inner_only=False, select=None, numbers=None):
 
 
 def append_fields(target, source, select=None):
-    """Every target row with every source row (cartesian); a source field whose name exists becomes Source_<name>
-    (UNCONFIRMED naming; the select grid usually renames or drops it)."""
+    """Every target row with every source row (cartesian). A source field whose name the target has becomes Source_<name>;
+    a target field that already has that new name (from an earlier Append Fields) becomes Target_<its name>."""
     snames = {c: (f"Source_{c}" if c in target.columns else c) for c in source.columns}
-    alias = {**{"Target_" + c: c for c in target.columns}, **{"Source_" + c: snames[c] for c in source.columns}}
-    out = target.reset_index(drop=True).merge(source.rename(columns=snames).reset_index(drop=True), how="cross")
+    taken = {n for c, n in snames.items() if n != c}
+    tnames = {c: (f"Target_{c}" if c in taken else c) for c in target.columns}
+    alias = {**{"Target_" + c: tnames[c] for c in target.columns}, **{"Source_" + c: snames[c] for c in source.columns}}
+    out = target.rename(columns=tnames).reset_index(drop=True).merge(source.rename(columns=snames).reset_index(drop=True), how="cross")
     return apply_select(out, remap_select(select, alias)) if select is not None else out
 
 
@@ -1945,12 +2006,22 @@ def record_id(df, name="RecordID", start=1, field_type="Int32", size=None, first
     return out
 
 
+def _new_name(df, name, sep=""):
+    """A new field's name when the records already have one so called: numbered from 2 (a second RegEx Match on Name gives
+    Name_Matched2, a second Running Total of X gives RunTot_X_2)."""
+    n, out = 2, name
+    while out in df.columns:
+        out, n = f"{name}{sep}{n}", n + 1
+    return out
+
+
 def running_total(df, fields, group_by=()):
     """RunTot_<field> per field: a cumulative sum where Null adds 0 (UNCONFIRMED)."""
     out = df.copy()
+    group_by = [field(df, g) for g in group_by]
     for f in fields:
-        v = _as_num(df[f]).fillna(0)
-        out["RunTot_" + f] = v.groupby([df[g] for g in group_by], sort=False, dropna=False).cumsum() if group_by else v.cumsum()
+        v = _as_num(df[field(df, f)]).fillna(0)
+        out[_new_name(df, "RunTot_" + f, "_")] = v.groupby([df[g] for g in group_by], sort=False, dropna=False).cumsum() if group_by else v.cumsum()
     return out
 
 
@@ -2009,6 +2080,9 @@ def generate_rows(df, field, init_fn, cond_fn, loop_fn, out_type=None, size=None
 def data_cleansing(df, fields, replace_null_str=True, replace_null_num=True, trim=True, collapse_ws=False,
                    remove_all_ws=False, remove_letters=False, remove_numbers=False, remove_punct=False, case=None,
                    remove_null_rows=False, remove_null_cols=False):
+    """Data Cleansing. The options run in the order of the stock Cleanse macro's own formulas: case, Null replacement, letters,
+    numbers, punctuation, inner whitespace, leading and trailing whitespace, all whitespace. So a blank left at an end by a
+    removed letter is trimmed too."""
     out = df.copy()
     if remove_null_rows:
         out = out[~out.isna().all(axis=1)]
@@ -2028,33 +2102,90 @@ def data_cleansing(df, fields, replace_null_str=True, replace_null_num=True, tri
             if _null(v):
                 return "" if replace_null_str else None
             v = _s(v)
-            if trim:
-                v = v.strip()
-            if collapse_ws:
-                v = re.sub(r"\s+", " ", v)
-            if remove_all_ws:
-                v = re.sub(r"\s+", "", v)
-            if remove_letters:
-                v = "".join(c for c in v if not c.isalpha())
-            if remove_numbers:
-                v = "".join(c for c in v if not c.isdigit())
-            if remove_punct:
-                v = "".join(c for c in v if c not in punct)
             if case == "upper":
                 v = v.upper()
             elif case == "lower":
                 v = v.lower()
             elif case == "title":
                 v = v.title()
+            if remove_letters:
+                v = "".join(c for c in v if not c.isalpha())
+            if remove_numbers:
+                v = "".join(c for c in v if not c.isdigit())
+            if remove_punct:
+                v = "".join(c for c in v if c not in punct)
+            if collapse_ws:
+                v = re.sub(r"\s+", " ", v)
+            if trim:
+                v = v.strip()
+            if remove_all_ws:
+                v = re.sub(r"\s+", "", v)
             return v
         out[f] = pd.Series([clean(v) for v in s.tolist()], index=s.index, dtype=object)
     return out.reset_index(drop=True)
+
+
+def xml_parse(df, field, element=None, parse_root=False, child_values=False, outer_xml=False, ignore_errors=False):
+    """XML Parse. One record per parsed element: the root (parse_root, or no element named), else every element called
+    `element` at any depth. Appended fields: its attributes; without child_values its own text as <element>, with child_values
+    the text of each child as <child>, a repeated name numbered from <child>_2; with outer_xml also <name>_OuterXML. A child's
+    attributes are <child>_<attribute> (UNCONFIRMED). A record with no such element keeps its fields, the new ones Null."""
+    import xml.etree.ElementTree as ET
+    rows, new = [], []
+
+    def name(tag):
+        return tag.rsplit("}", 1)[-1]
+
+    def raw(e):
+        t, tail = "", e.tail
+        e.tail = None
+        t = ET.tostring(e, encoding="unicode")
+        e.tail = tail
+        return t
+
+    for rec in df.to_dict("records"):
+        v = rec[field]
+        hits = []
+        if not _null(v) and _s(v).strip():
+            if "<!ENTITY" in _s(v):
+                raise FormulaError("XML Parse: entity definitions in the data are refused")
+            try:
+                root = ET.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", _s(v)))        # the text is decoded already: drop its encoding line
+                hits = [root] if parse_root or not element else [e for e in root.iter() if name(e.tag) == element]
+            except ET.ParseError:
+                if not ignore_errors:
+                    raise
+        if not hits:
+            rows.append(dict(rec))
+        for e in hits:
+            got, seen = {}, {}
+            got.update({name(k): x for k, x in e.attrib.items()})
+            if child_values:
+                for c in e:
+                    seen[name(c.tag)] = seen.get(name(c.tag), 0) + 1
+                    n = name(c.tag) if seen[name(c.tag)] == 1 else f"{name(c.tag)}_{seen[name(c.tag)]}"
+                    got[n] = c.text
+                    got.update({f"{n}_{name(k)}": x for k, x in c.attrib.items()})
+                    if outer_xml:
+                        got[f"{n}_OuterXML"] = raw(c)
+            else:
+                got[name(e.tag)] = e.text
+                if outer_xml:
+                    got[f"{name(e.tag)}_OuterXML"] = raw(e)
+            for k in got:
+                if k not in new:
+                    new.append(k)
+            rows.append({**rec, **got})
+    cols = list(df.columns) + [c for c in new if c not in df.columns]
+    return pd.DataFrame([[r.get(c) for c in cols] for r in rows], columns=cols, dtype=object).astype({c: df[c].dtype for c in df.columns if c not in new})
 
 
 def find_replace(df, lookup, find_field, search_field, find_mode="any", case_insensitive=False, whole_word=False,
                  replace_field=None, append_fields=None, replace_multiple=False):
     """Find Replace. find_mode 'any' | 'start' | 'entire'. With replace_field the found text is replaced by that lookup
     value; with append_fields the lookup row's fields are appended to the record (no match -> Null).
+    replace_multiple is one pass from left to right: at each position the first lookup row that fits is replaced, and
+    replaced text is not searched again (with VII = 7 and I = 1, XVII gives X7).
     UNCONFIRMED: with several lookup matches the first lookup row (in R order) wins."""
     flags = re.IGNORECASE if case_insensitive else 0
     pats = []
@@ -2073,18 +2204,21 @@ def find_replace(df, lookup, find_field, search_field, find_mode="any", case_ins
     out = df.copy()
     vals = out[search_field].tolist()
     if replace_field:
+        reps = ["" if _null(r[replace_field]) else _s(r[replace_field]) for _, r in pats]
+        every = re.compile("|".join(f"({p.pattern})" for p, _ in pats), flags) if pats else None
         res = []
         for v in vals:
             if _null(v):
                 res.append(v)
                 continue
             s = _s(v)
-            for p, r in pats:
+            if replace_multiple and find_mode == "any":
+                res.append(every.sub(lambda m: reps[m.lastindex - 1], s) if every else s)
+                continue
+            for i, (p, _r) in enumerate(pats):
                 if p.search(s):
-                    rep = "" if _null(r[replace_field]) else _s(r[replace_field])
-                    s = p.sub(lambda _m, rep=rep: rep, s, count=0 if replace_multiple or find_mode != "any" else 1)
-                    if not replace_multiple:
-                        break
+                    s = p.sub(lambda _m, i=i: reps[i], s, count=1)
+                    break
             res.append(s)
         out[search_field] = res
         return out
@@ -2108,7 +2242,8 @@ def text_to_columns(df, field, delimiters, num_fields=None, to_rows=False, extra
     extra text stays in the last column by default."""
     d = delimiters.replace("\\t", "\t").replace("\\n", "\n").replace("\\s", " ")
     rx = re.compile("[" + re.escape(d) + "]") if d else None
-    root = root or field
+    field = _field(df, field)
+    root = field if root is None else root
     out = df.copy()
     vals = out[field].tolist()
     if to_rows:
@@ -2149,11 +2284,12 @@ def regex_tool(df, field, pattern, method, case_insensitive=True, outputs=None, 
     """RegEx tool: 'match' appends a True/False field (full match, UNCONFIRMED); 'parse' writes one column per group;
     'replace' rewrites the field; 'tokenize' splits matches into columns or rows."""
     rx = re.compile(boost_re(pattern), re.IGNORECASE if case_insensitive else 0)
+    field = _field(df, field)
     out = df.copy()
     vals = out[field].tolist()
     m = method.lower()
     if m == "match":
-        out[match_field or f"{field}_Matched"] = [False if _null(v) else rx.fullmatch(_s(v)) is not None for v in vals]
+        out[_new_name(out, match_field or f"{field}_Matched")] = [False if _null(v) else rx.fullmatch(_s(v)) is not None for v in vals]
     elif m in ("parse", "parsesimple", "parsecomplex"):
         names = outputs or [f"RegExOut{i + 1}" for i in range(rx.groups)]
         cols = {n: [] for n in names}
@@ -2219,7 +2355,10 @@ def tool_format(fmt):
 
 
 def datetime_tool(df, field, fmt, to_string, out_field="DateTime_Out", out_type="DateTime"):
+    if not to_string:                    # reading: "Mon." also takes a month without the full stop, and "d/-" is a day (public workflow)
+        fmt = fmt.replace("Mon.", "Mon").replace("d/-", "d-")
     f = tool_format(fmt)
+    field = _field(df, field)
     out = df.copy()
     vals = out[field].tolist()
     if to_string:
@@ -2253,6 +2392,24 @@ def union(frames, by_position=False):
     return pd.concat(frames, ignore_index=True)
 
 
+def union_manual(frames, columns):
+    """Union with a manual mapping. `columns` has one {field: output column number} per input: fields with the same number go
+    together, in number order, and the first input that has the number names the field. A field with no number is left out."""
+    names = {}
+    for m in columns:
+        for f, n in m.items():
+            names.setdefault(n, f)
+    order = sorted(names)
+    parts = []
+    for df, m in zip(frames, columns):
+        by_n = {n: f for f, n in m.items()}
+        missing = [f for f in m if f not in df.columns]
+        if missing:
+            raise AlteryxCaveat(f"Union: the manual mapping names {missing}, which the input does not have (its fields: {list(df.columns)})")
+        parts.append(pd.DataFrame({names[n]: (df[by_n[n]] if n in by_n else pd.Series([None] * len(df), index=df.index, dtype=object)) for n in order}))
+    return pd.concat(parts, ignore_index=True)
+
+
 def dynamic_rename(df, mode, prefix="", suffix="", fields=None, right=None, old_col=None, new_col=None):
     out = df.copy()
     fields = fields or list(out.columns)
@@ -2268,8 +2425,14 @@ def dynamic_rename(df, mode, prefix="", suffix="", fields=None, right=None, old_
                 names.append(f"Field_{n + 1}" if _null(v) else _s(v))
             else:
                 names.append(c)
+        seen = []
+        for name in names:                      # a repeated name is numbered: Field_15, Field_15_2, Field_15_3 (saved MetaInfo)
+            k, new = 2, name
+            while new in seen:
+                new, k = f"{name}_{k}", k + 1
+            seen.append(new)
         out = out.iloc[1:].reset_index(drop=True)
-        out.columns = names
+        out.columns = seen
         return out
     if m == "addprefix":
         return out.rename(columns={c: prefix + c for c in fields})
@@ -2607,7 +2770,7 @@ def expand_path(p):
     s = _s(p).replace("${ALTERYX_DATA_DIR}", base)
     path, sep, spec = s.partition("|||")
     if path.startswith(base):
-        rest = path[len(base):].lstrip("/\\")
+        rest = re.sub(r"^[/\\]", "", path[len(base):])         # one separator only: "/data/x.csv" keeps its own leading slash
         if re.match(r"^[A-Za-z]:[/\\]", rest) or rest.startswith(("\\\\", "//")) or rest.startswith("/"):
             path = rest if os.path.exists(rest) else os.path.join(base, rest.replace("\\", "/").split("/")[-1])
     return path + sep + spec

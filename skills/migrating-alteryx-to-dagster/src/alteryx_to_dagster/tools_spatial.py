@@ -83,19 +83,20 @@ def h_spatial_info(ctx, tool: Tool, p: ToolPlan) -> None:
         for anchor in _used_anchors(ctx, tool) or ["Output"]:
             ctx.alias[(tool.tool_id, anchor)] = (ins[0].origin, ins[0].origin_anchor)
         return
-    known = {"AreaMi", "AreaKm"}
+    known = {"AreaMi", "AreaKm", "LengthMi", "LengthKm", "CentroidXY", "CentroidObj"}
     unknown = [i for i in items if i not in known]
     if unknown:
         raise Stub(f"Spatial Info item(s) {', '.join(unknown)} not converted (their output field names are not confirmed)")
     if not field:
         raise Stub("Spatial Info with no spatial field saved")
-    todos = ["AreaKm -> field AreaSqKm: the name is inferred from AreaMi -> AreaSqMi; check it"] if "AreaKm" in items else []
+    guessed = {"AreaKm": "AreaSqKm", "LengthKm": "LengthKm", "CentroidObj": "Centroid"}
+    todos = [f"{i} -> field {guessed[i]}: the name is inferred; check it" for i in items if i in guessed]
     _deps(ctx)
     _single(ctx, tool, p, f"return rt.spatial_info(in0, {field!r}, {items!r})",
             "spatial_info (registry) computes area in a projected CRS (default EPSG:3857, Web Mercator, which inflates "
             "area by 1/cos^2(latitude): about 1.7x in Colorado) and adds area_<unit> columns besides AreaSqMi; it reads "
             "geometry objects, not GeoJSON text", [up], todos=todos,
-            notes=[f"Spatial Info ({', '.join(items)} of {field}) -> rt.spatial_info: geodesic area on the WGS84 ellipsoid "
+            notes=[f"Spatial Info ({', '.join(items)} of {field}) -> rt.spatial_info: geodesic measures on the WGS84 ellipsoid "
                    "(pyproj); AreaMi is written as AreaSqMi (the name downstream tools in the corpus read)"])
 
 
@@ -173,7 +174,7 @@ def h_find_nearest(ctx, tool: Tool, p: ToolPlan) -> None:
 def h_spatial_process(ctx, tool: Tool, p: ToolPlan) -> None:
     f1, f2 = _field_attr(tool, "SpatialObjFields", "field1"), _field_attr(tool, "SpatialObjFields", "field2")
     action = _field_attr(tool, "Action", "action")
-    if action != "Intersection" or not f1 or not f2:
+    if action not in ("Intersection", "Cut1_From2", "Cut2_From1") or not f1 or not f2:
         raise Stub(f"Spatial Process action {action or '(none)'!r}" + ("" if f1 and f2 else " with fewer than two fields") + " is not converted")
     no_empty = _field_attr(tool, "Action", "noEmpty").lower() == "true"
     up = _one_input(ctx, tool)
@@ -182,7 +183,7 @@ def h_spatial_process(ctx, tool: Tool, p: ToolPlan) -> None:
             "spatial_process (registry) applies a one-geometry method (centroid, buffer, ...) per row; it has no two-field intersection",
             [up], todos=["Spatial Process: the input fields are kept and an empty intersection is Null"
                          + (" (records dropped: noEmpty)" if no_empty else "") + " (UNCONFIRMED); check the output fields"],
-            notes=[f"Spatial Process (Intersection of {f1} and {f2}) -> rt.spatial_process_pair, result in SpatialObj_Process"])
+            notes=[f"Spatial Process ({action}: 1 = {f1}, 2 = {f2}) -> rt.spatial_process_pair, result in SpatialObj_Process"])
 
 
 # ---------------------------------------------------------------- Trade Area
@@ -302,7 +303,98 @@ def h_sd_print(ctx, tool: Tool, p: ToolPlan) -> None:
             notes=[f"AlteryxPlugin_SdPrint (Server engine plugin) -> rt.sd_print: decodes the BSON in {field} (bson from pymongo) into {field}_DebugPrint"])
 
 
+# ---------------------------------------------------------------- Distance, Buffer, Poly-Build, Poly-Split, Map Input
+
+def _on(tool: Tool, path: str) -> bool:
+    return _field_attr(tool, path, "value").lower() == "true"
+
+
+def _units(tool: Tool, path: str, what: str) -> str:
+    units = (tool.text(path) or "Miles").strip()
+    if units not in ("Miles", "Kilometers"):
+        raise Stub(f"{what} units {units!r} are not converted")
+    return units
+
+
+def h_distance(ctx, tool: Tool, p: ToolPlan) -> None:
+    a, b = (tool.text("SpatialObjSource") or "").strip(), (tool.text("SpatialObjDest") or "").strip()
+    if not a or not b:
+        raise Stub("Distance with no source or destination spatial field saved")
+    if _on(tool, "OutputDriveTimeAndDistance"):
+        raise Stub("Distance with drive time or drive distance: it needs a routing service (a street network), which Alteryx ships as licensed data")
+    for path, what in (("DistToInsideEdge", "distance to the inside edge"), ("ReturnNearest", "the nearest point"), ("OutputCardinalDirection", "the compass direction")):
+        if _on(tool, path):
+            raise Stub(f"Distance with {what} on: the output field's name is not confirmed")
+    units = _units(tool, "OutputUnits", "Distance")
+    up = _one_input(ctx, tool)
+    _deps(ctx)
+    _single(ctx, tool, p, f"return rt.spatial_distance(in0, {a!r}, {b!r}, {units!r}, distance={_on(tool, 'OutputDistance')!r}, degrees={_on(tool, 'OutputDirectionDegrees')!r})",
+            "distance_calculator (registry) takes latitude/longitude columns; Distance takes two spatial objects of any kind", [up],
+            todos=(["the distance field is named DistanceKilometers by analogy with DistanceMiles (UNCONFIRMED)"] if units == "Kilometers" else []),
+            notes=[f"Distance ({a} to {b}, {units}) -> rt.spatial_distance: shortest geodesic distance (0 when they touch); DistanceMiles and "
+                   "DirectionDegrees are the names downstream tools in the corpus read"])
+
+
+def h_buffer(ctx, tool: Tool, p: ToolPlan) -> None:
+    field = (tool.text("SpatialObjectField") or "").strip()
+    source = (tool.text("BufferSizeSource") or "SpecificValue").strip()
+    if not field:
+        raise Stub("Buffer with no spatial field saved")
+    if source != "SpecificValue":
+        raise Stub(f"Buffer size from {source!r} is not converted")
+    try:
+        size = float(tool.text("BufferSizeSpecificValue"))
+    except (TypeError, ValueError):
+        raise Stub(f"Buffer size {tool.text('BufferSizeSpecificValue')!r} is not a number")
+    units = _units(tool, "Units", "Buffer")
+    up = _one_input(ctx, tool)
+    _deps(ctx)
+    _single(ctx, tool, p, f"return rt.spatial_buffer(in0, {field!r}, {size!r}, {units!r}, include_source={_on(tool, 'IncludeSourceInOutput')!r})",
+            "geo_buffer / buffer (registry) buffer in EPSG:3857 (Web Mercator) by default, which is too small on the ground away from the equator", [up],
+            notes=[f"Buffer ({size} {units} around {field}) -> rt.spatial_buffer, result in {field}_Buffer (the name downstream tools in the corpus read)"
+                   + ("; 'generalize to 1%' is not applied: the shape has more vertices than Alteryx's" if _on(tool, "GeneralizeToOnePercent") else "")])
+
+
+def h_poly_build(ctx, tool: Tool, p: ToolPlan) -> None:
+    field, group, seq = (_field_attr(tool, n, "field") for n in ("SpatialObj", "GroupField", "SequenceField"))
+    kind = (tool.text("BuildType") or "").strip()
+    if not field:
+        raise Stub("Poly-Build with no spatial field saved")
+    if kind not in ("SequencePolyline", "SequencePolygon", "ConvexHull"):
+        raise Stub(f"Poly-Build type {kind!r} is not converted")
+    up = _one_input(ctx, tool)
+    _deps(ctx)
+    _single(ctx, tool, p, f"return rt.poly_build(in0, {field!r}, {kind!r}, group={group or None!r}, sequence={seq or None!r})",
+            "poly_build (registry) reads latitude/longitude columns and writes WKT; the tool reads point objects", [up],
+            notes=[f"Poly-Build ({kind} of {field}" + (f" per {group}" if group else "") + (f" by {seq}" if seq else "") + f") -> rt.poly_build, result in {field}_Built "
+                   "(the name downstream tools in the corpus read); the output holds the group field and the object"])
+
+
+def h_poly_split(ctx, tool: Tool, p: ToolPlan) -> None:
+    field, to = _field_attr(tool, "SpatialObj", "field"), _field_attr(tool, "SplitTo", "type")
+    if not field:
+        raise Stub("Poly-Split with no spatial field saved")
+    if to not in ("Region", "Point"):
+        raise Stub(f"Poly-Split to {to!r} is not converted")
+    up = _one_input(ctx, tool)
+    _deps(ctx)
+    _single(ctx, tool, p, f"return rt.poly_split(in0, {field!r}, {to!r})", "no registry component splits a spatial object into its parts", [up],
+            notes=[f"Poly-Split ({field} to {to}) -> rt.poly_split: one record per part in Split_{field} (the name downstream tools in the corpus read), other fields repeated"])
+
+
+def h_map_input(ctx, tool: Tool, p: ToolPlan) -> None:
+    fields = [f.get("name", "") for f in tool.config.findall("Fields/Field")]
+    rows = [[c.text for c in r.findall("c")] for r in tool.config.findall("Data/r")]
+    if (tool.text("Mode") or "Draw").strip() != "Draw" or not fields or not rows:
+        raise Stub("Map Input reading a file, or with nothing drawn, is not converted")
+    if any(len(r) != len(fields) for r in rows):
+        raise Stub("Map Input rows do not match its fields")
+    _single(ctx, tool, p, f"return pd.DataFrame({rows!r}, columns={fields!r}, dtype=object)", "the drawn objects are GeoJSON text saved in the workflow", [],
+            notes=[f"Map Input -> the {len(rows)} drawn object(s) as saved, GeoJSON text in {', '.join(fields)}"])
+
+
 HANDLERS_SPATIAL: dict = {
+    "Distance": h_distance, "Buffer": h_buffer, "PolyBuild": h_poly_build, "PolySplit": h_poly_split, "MapInput": h_map_input,
     "CreatePoints": h_create_points, "SpatialInfo": h_spatial_info, "SpatialMatch": h_spatial_match,
     "FindNearest": h_find_nearest, "SpatialProcess": h_spatial_process, "TradeArea": h_trade_area,
     "Directory": h_directory, "BlobInput": h_blob_input, "AlteryxPlugin_SdPrint": h_sd_print,

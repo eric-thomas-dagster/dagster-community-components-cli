@@ -430,6 +430,7 @@ single-threaded Engine and AMP, which is multi-threaded. AMP can change output r
   - Punctuation from the listed set `!"#$%&'()*+,\-./:;<=>?@[/]^_\`{|}~`.
 - **Modify Case.** Upper, Lower or Title. [CLEANSE]
 - **Scope.** String options apply only to string fields. The tool is not dynamic for unknown fields. [CLEANSE]
+- **Order.** Case, Null replacement, letters, numbers, punctuation, inner whitespace, leading and trailing whitespace, all whitespace, each on the result of the one before (the stock macro's formulas).
 
 ### Find Replace
 
@@ -437,7 +438,13 @@ single-threaded Engine and AMP, which is multi-threaded. AMP can change output r
 - **Find modes.** Beginning of Field, Any Part of Field, or Entire Field. [FINDREP]
 - **Options.** "Case Insensitive Find" is optional, so matching is case-sensitive unless checked. "Match Whole Word Only" is also available. [FINDREP]
 - **Replace modes.** "Replace Found Text With Value", optionally with Replace Multiple Found Items for Any Part mode, or "Append Field(s) to Record". [FINDREP]
-- **Multiple R matches.** UNCONFIRMED.
+- **Several finds in one text.** One pass from left to right: a replaced part is not searched again (saved answers of public workflows).
+- **The same find value twice in R.** UNCONFIRMED.
+
+### Field names
+
+- **Case.** A tool finds a field whatever the case of the name in its settings (observed: settings saying `Required` read `required`).
+- **Repeats.** A new field whose name is taken is numbered: `Name_Matched2`, `RunTot_X_2`, `Field_15_2` (saved field lists of public workflows).
 
 ### Text To Columns
 

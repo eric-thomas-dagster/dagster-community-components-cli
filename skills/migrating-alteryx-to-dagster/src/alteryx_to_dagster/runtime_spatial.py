@@ -248,20 +248,25 @@ def create_points(df, x_field, y_field, whole_number=False, out_field="Centroid"
 
 # ---------------------------------------------------------------- Spatial Info
 
-_SP_INFO = {"AreaMi": ("AreaSqMi", lambda g: _sp_area_m2(g) / _SP_MILE_M ** 2),
-            "AreaKm": ("AreaSqKm", lambda g: _sp_area_m2(g) / 1e6)}
+_SP_INFO = {"AreaMi": (("AreaSqMi", lambda g: _sp_area_m2(g) / _SP_MILE_M ** 2),),
+            "AreaKm": (("AreaSqKm", lambda g: _sp_area_m2(g) / 1e6),),
+            "LengthMi": (("LengthMi", lambda g: _sp_geod().geometry_length(g) / _SP_MILE_M),),
+            "LengthKm": (("LengthKm", lambda g: _sp_geod().geometry_length(g) / 1000.0),),
+            "CentroidObj": (("Centroid", lambda g: sp_text(g.centroid)),),
+            "CentroidXY": (("CentroidX", lambda g: float(g.centroid.x)), ("CentroidY", lambda g: float(g.centroid.y)))}
 
 
 def spatial_info(df, field, items):
     """Spatial Info: appends one field per selected item. AreaMi -> AreaSqMi (geodesic square miles; the field name
-    is what downstream tools in the corpus read). AreaKm -> AreaSqKm (name by analogy, UNCONFIRMED)."""
+    is what downstream tools in the corpus read). LengthMi keeps its name and CentroidXY gives CentroidX and CentroidY (both
+    read downstream in the corpus). AreaKm -> AreaSqKm, LengthKm and CentroidObj -> Centroid are UNCONFIRMED names."""
     out = df.copy()
     geoms = [sp_geom(v) for v in df[field].tolist()]
     for item in items:
         if item not in _SP_INFO:
             raise FormulaError(f"Spatial Info item {item!r} is not converted")
-        name, fn = _SP_INFO[item]
-        out[name] = [None if g is None else fn(g) for g in geoms]
+        for name, fn in _SP_INFO[item]:
+            out[name] = [None if g is None else fn(g) for g in geoms]
     return out
 
 
@@ -381,16 +386,21 @@ def find_nearest(targets, universe, target_field, universe_field, how_many=1, ma
 # ---------------------------------------------------------------- Spatial Process / Trade Area
 
 def spatial_process_pair(df, field1, field2, action="Intersection", no_empty=False, out_field="SpatialObj_Process"):
-    """Spatial Process on two objects of the same record. Intersection: the part common to both. The result is appended
+    """Spatial Process on two objects of the same record. Intersection: the part common to both. Cut1_From2: the second object
+    without the first; Cut2_From1 the other way round. The result is appended
     as SpatialObj_Process (the name downstream tools in the corpus read); input fields are kept (UNCONFIRMED). An empty
     result is Null, and no_empty drops those records (UNCONFIRMED reading of 'noEmpty')."""
     act = re.sub(r"[^a-z]", "", str(action).lower())
-    if act != "intersection":
+    if act not in ("intersection", "cutfrom"):
         raise FormulaError(f"Spatial Process action {action!r} is not converted")
     out = df.copy()
     vals = []
     for a, b in zip(df[field1].tolist(), df[field2].tolist()):
         ga, gb = sp_geom(a), sp_geom(b)
+        if act == "cutfrom":
+            keep, cut = (gb, ga) if str(action).lower().startswith("cut1") else (ga, gb)
+            vals.append(None if keep is None else sp_text(keep if cut is None else keep.difference(cut)))
+            continue
         vals.append(None if ga is None or gb is None else sp_text(ga.intersection(gb)))
     out[out_field] = vals
     if no_empty:
@@ -416,6 +426,72 @@ def trade_area(df, field, radius, units="Miles", include_source=True, out_field=
     out[out_field] = vals
     if not include_source and field != out_field:
         out = out.drop(columns=[field])
+    return out
+
+
+def spatial_distance(df, source, dest, units="Miles", distance=True, degrees=False):
+    """Distance: between two objects of the same record. DistanceMiles / DistanceKilometers is the shortest geodesic distance;
+    DirectionDegrees is the bearing from the source's centroid to the destination's (0 = north, clockwise)."""
+    out = df.copy()
+    pairs = [(sp_geom(a), sp_geom(b)) for a, b in zip(df[source].tolist(), df[dest].tolist())]
+    if distance:
+        out[f"Distance{units}"] = [None if a is None or b is None else _sp_distance_m(a, b) / _sp_unit_m(units) for a, b in pairs]
+    if degrees:
+        def bearing(a, b):
+            p, q = a.centroid, b.centroid
+            return _sp_geod().inv(p.x, p.y, q.x, q.y)[0] % 360.0
+        out["DirectionDegrees"] = [None if a is None or b is None else bearing(a, b) for a, b in pairs]
+    return out
+
+
+def spatial_buffer(df, field, size, units="Miles", include_source=True):
+    """Buffer: each object grown (or shrunk, with a negative size) by `size`, appended as <field>_Buffer. `size` is a number or
+    a field name. Alteryx can simplify the result ("generalize to 1%"); this keeps the full shape, so vertex counts differ."""
+    sizes = df[size].tolist() if isinstance(size, str) else [size] * len(df)
+    out, vals = df.copy(), []
+    for v, r in zip(df[field].tolist(), sizes):
+        g = sp_geom(v)
+        if g is None or _null(r):
+            vals.append(None)
+            continue
+        fwd, inv = _sp_local(g)
+        vals.append(sp_text(_sp_project(_sp_project(g, fwd).buffer(float(r) * _sp_unit_m(units), quad_segs=32), inv)))
+    out[f"{field}_Buffer"] = vals
+    return out if include_source else out.drop(columns=[field])
+
+
+def poly_build(df, field, build_type="SequencePolyline", group=None, sequence=None):
+    """Poly-Build: one object per group from its records' points, in the order of `sequence` (else record order), as
+    <field>_Built. SequencePolyline a line, SequencePolygon a polygon, ConvexHull the hull. Output: the group field and the object."""
+    shapes = _sp_need("shapely.geometry")
+    need = {"SequencePolyline": 2, "SequencePolygon": 3, "ConvexHull": 1}[build_type]
+    src = df.sort_values(sequence, kind="stable") if sequence else df
+    rows = []
+    for key, part in (src.groupby(group, sort=True, dropna=False) if group else [(None, src)]):
+        if build_type == "ConvexHull":
+            geoms = [g for g in (sp_geom(v) for v in part[field].tolist()) if g is not None]
+            g = _sp_need("shapely.ops").unary_union(geoms).convex_hull if geoms else None
+        else:
+            pts = _sp_coords(part[field].tolist())
+            g = None if len(pts) < need else (shapes.LineString(pts) if need == 2 else shapes.Polygon(pts))
+        rows.append(([key] if group else []) + [sp_text(g)])
+    return pd.DataFrame(rows, columns=([group] if group else []) + [f"{field}_Built"])
+
+
+def poly_split(df, field, to="Region"):
+    """Poly-Split: one record per part of each object, as Split_<field>, the other fields repeated. Region: each separate
+    polygon or line, with its holes. Point: each vertex. A Null object keeps one record with Null."""
+    rows = []
+    for i, v in enumerate(df[field].tolist()):
+        g = sp_geom(v)
+        if g is None:
+            rows.append((i, None))
+        elif to == "Point":
+            rows.extend((i, sp_text(_sp_need("shapely.geometry").Point(c))) for c in _sp_need("shapely").get_coordinates(g))
+        else:
+            rows.extend((i, sp_text(x)) for x in (getattr(g, "geoms", None) or [g]))
+    out = df.iloc[[i for i, _ in rows]].reset_index(drop=True)
+    out[f"Split_{field}"] = [t for _, t in rows]
     return out
 
 
